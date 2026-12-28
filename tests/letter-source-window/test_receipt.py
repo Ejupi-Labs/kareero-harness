@@ -5,6 +5,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -117,6 +118,13 @@ def write_case(folder, report, image):
 
 
 class ReceiptTests(unittest.TestCase):
+    def setUp(self):
+        revision, tree, _ = window.SUBJECTS['current']
+        fixture = {**window.SUBJECTS['before'][2], 'index.html': sha256(b'fixture').hexdigest()}
+        pins = patch.dict(window.SUBJECTS, current=(revision, tree, fixture))
+        pins.start()
+        self.addCleanup(pins.stop)
+
     def test_exact_files_geometry_and_receipt_for_all_eight_cases(self):
         for product in visit.PRODUCTS:
             for source in visit.SOURCES:

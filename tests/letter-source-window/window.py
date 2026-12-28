@@ -844,6 +844,7 @@ def main(args):
     try:
         require(len(args) == 3, 'environment')
         product, appearance, source = args
+        require(all(item[2] for item in SUBJECTS.values()), 'assets')
         require(product in SUBJECTS and appearance in journey.FONTS and source in journey.SOURCES and os.getuid() != 0
                 and os.environ.get('GDK_BACKEND') in (None, 'x11')
                 and 'WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS' not in os.environ, 'environment')

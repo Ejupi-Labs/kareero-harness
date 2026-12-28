@@ -56,7 +56,8 @@ class ComparisonTests(unittest.TestCase):
 
     def test_identity_rejects_wrong_event_head_tree_ancestry_or_branch(self):
         head = 'a' * 40
-        environment = {'GITHUB_SHA': head, 'GITHUB_REPOSITORY': 'Ejupi-Labs/kareero-harness',
+        environment = {'GITHUB_REPOSITORY_OWNER': 'Ejupi-Labs',
+                       'GITHUB_SHA': head, 'GITHUB_REPOSITORY': 'Ejupi-Labs/kareero-harness',
                        'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/' + compare.BRANCH,
                        'GITHUB_RUN_ATTEMPT': '1', 'LETTER_VERIFIER_REVISION': head,
                        'GITHUB_WORKFLOW_SHA': head, 'LETTER_VERIFIER_WORKFLOW': head, 'GITHUB_WORKFLOW_REF':
@@ -69,13 +70,14 @@ class ComparisonTests(unittest.TestCase):
             if args == ('rev-parse', changed[0] + '^{tree}'): return changed[1]
             if args == ('rev-parse', 'refs/remotes/origin/main'): return '1e1c0283c384a00a813aca289fb4168a376cd324'
             if args == ('rev-parse', 'refs/remotes/origin/feature/check-the-letter-sources-under-the-current-applicant'): return changed[0]
+            if args == ('rev-parse', 'refs/remotes/origin/' + compare.BRANCH): return head
             if args[:2] == ('merge-base', '--is-ancestor'): return ''
             raise AssertionError(args)
         with patch.dict(compare.os.environ, environment, clear=True), patch.object(compare, 'git', side_effect=git):
             self.assertEqual(compare.identity(), head)
             for field, value in (('GITHUB_SHA', 'b' * 40), ('GITHUB_REF', 'refs/heads/main'),
                                  ('GITHUB_WORKFLOW_SHA', 'e' * 40), ('LETTER_VERIFIER_REVISION', 'f' * 40),
-                                 ('GITHUB_WORKFLOW_REF', 'other'),
+                                 ('GITHUB_WORKFLOW_REF', 'other'), ('GITHUB_REPOSITORY_OWNER', 'elsewhere'),
                                  ('GITHUB_RUN_ATTEMPT', '2'), ('GITHUB_EVENT_NAME', 'push')):
                 with self.subTest(field=field), patch.dict(compare.os.environ, {field: value}), self.assertRaises(compare.Stopped):
                     compare.identity()
@@ -119,9 +121,11 @@ class ComparisonTests(unittest.TestCase):
             with self.subTest(failure=type(failure)), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 with patch.object(compare, 'REPO', root), patch.object(compare, 'identity', return_value='a' * 40), \
-                     patch.object(compare, 'build'), patch.object(compare, 'verify_run', side_effect=failure), \
-                     patch('builtins.print'):
+                     patch.object(compare, 'build'), patch.object(compare, 'verify_run', side_effect=failure) as run, \
+                     patch.object(compare, 'pinned'), patch.dict(compare.os.environ, {
+                         'LETTER_MODE': 'visit', 'GITHUB_JOB': 'letter-source-window'}), patch('builtins.print'):
                     self.assertEqual(compare.main(['current', 'light', 'campaign']), 1)
+                run.assert_called_once()
                 self.assertFalse((root / 'checked-frames').exists())
 
     def test_all_eight_visits_bind_distinct_subject_source_and_appearance(self):

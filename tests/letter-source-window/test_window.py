@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import window
 
@@ -92,10 +92,19 @@ class LetterWindowTests(unittest.TestCase):
                 self.assertFalse(any(c.args[:2] == ('click', '1') for c in viewer.xdo.call_args_list))
                 self.assertEqual(viewer.keys, 0)
 
+    def test_unpinned_candidate_blocks_both_subjects_before_output_or_gtk(self):
+        revision, tree, _ = window.SUBJECTS['current']
+        with (patch.dict(window.SUBJECTS, current=(revision, tree, {})), patch.object(window.os, 'getuid', return_value=1),
+              patch.object(window, 'Output') as output, patch.object(window, 'gtk_modules') as gtk):
+            for product in window.SUBJECTS:
+                self.assertEqual(window.main([product, 'light', 'campaign']), 1)
+            output.assert_not_called()
+            gtk.assert_not_called()
+
     def test_resource_observer_only_records_pinned_renderer_members(self):
         view = object.__new__(window.Window)
         view.failure, view.requests = None, []
-        view.expected = window.SUBJECTS['current'][2]
+        view.expected = window.SUBJECTS['before'][2]
         request = Mock()
         request.get_uri.return_value = window.START
         view.resource_started(None, None, request)

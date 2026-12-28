@@ -21,7 +21,7 @@ BRANCH = 'check-the-letter-source-count-in-both-draft-editors'
 APPEARANCES = ('light', 'doubled-dark')
 SCOPES = ('campaign', 'panta')
 REVISIONS = {'before': 'f19d8c27a2ebb9db4aed451399d590b00e6f868b',
-             'current': 'f6b2adaec266680a3755afb0fc5fd2197dacafc8'}
+             'current': '206e0b5fdc010d0f8347fe84ed74a9a9f17ab035'}
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
@@ -52,6 +52,7 @@ def git(folder, *args):
 def identity():
     head = os.environ.get('GITHUB_SHA', '')
     require(os.environ.get('GITHUB_REPOSITORY') == 'Ejupi-Labs/kareero-harness'
+            and os.environ.get('GITHUB_REPOSITORY_OWNER') == 'Ejupi-Labs'
             and os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
             and os.environ.get('GITHUB_REF') == 'refs/heads/' + BRANCH
             and os.environ.get('GITHUB_RUN_ATTEMPT') == '1'
@@ -70,6 +71,7 @@ def identity():
     git(REPO, 'merge-base', '--is-ancestor', SUBJECTS['before'][0], SUBJECTS['current'][0])
     require(git(REPO, 'rev-parse', 'refs/remotes/origin/feature/check-the-letter-sources-under-the-current-applicant')
             == SUBJECTS['current'][0])
+    require(git(REPO, 'rev-parse', 'refs/remotes/origin/' + BRANCH) == head)
     return head
 
 
@@ -88,7 +90,56 @@ def check_app(directory, inventory):
         checked_file(directory / name, digest)
 
 
-def build(root, product):
+def validate_manifest(items):
+    require(type(items) is dict and len(items) == 6 and 'index.html' in items)
+    require(all(type(key) is str and type(digest) is str and re.fullmatch('[a-f0-9]{64}', digest)
+                for key, digest in items.items()))
+    patterns = [r'index-[a-zA-Z0-9_-]{8}\.js', r'index-[a-zA-Z0-9_-]{8}\.css',
+                r'kareero-mark-[a-zA-Z0-9_-]{8}\.png', r'vortex-[a-zA-Z0-9_-]{8}\.png',
+                r'vortex-static-[a-zA-Z0-9_-]{8}\.png']
+    for pattern in patterns:
+        require(sum(bool(re.fullmatch('assets/' + pattern, key)) for key in items) == 1)
+
+
+def pinned():
+    for _, _, inventory in SUBJECTS.values():
+        validate_manifest(inventory)
+    require(SUBJECTS['before'][2] != SUBJECTS['current'][2])
+
+
+def discover(directory):
+    require(stat.S_ISDIR(directory.lstat().st_mode) and stat.S_ISDIR((directory / 'assets').lstat().st_mode))
+    files = ['index.html'] + ['assets/' + f.name for f in (directory / 'assets').iterdir()]
+    names = dict.fromkeys(files, '0' * 64)
+    validate_manifest(names)
+    for name in names:
+        file = directory / name
+        info = file.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= 16 * 1024 * 1024)
+        names[name] = sha256(file.read_bytes()).hexdigest()
+    check_app(directory, names)
+    return names
+
+
+def identify(product, replica, revision):
+    require(os.environ.get('LETTER_MODE') == 'inventory' and os.environ.get('GITHUB_JOB') == 'letter-source-inventory')
+    require(product in SUBJECTS and replica in ('first', 'second'))
+    run = os.environ.get('GITHUB_RUN_ID', '')
+    require(re.fullmatch('[1-9][0-9]{0,20}', run))
+    with tempfile.TemporaryDirectory() as work:
+        inventory = build(Path(work), product, discovery=True)
+    validate_manifest(inventory)
+    if product == 'before':
+        require(inventory == SUBJECTS['before'][2])
+    require(identity() == revision)
+    report = {'schema': 'letter-source-inventory-v1', 'subject': SUBJECTS[product][0], 'tree': SUBJECTS[product][1],
+              'product': product, 'replica': replica, 'run': run, 'attempt': 1, 'job': os.environ['GITHUB_JOB'],
+              'workflow': os.environ['GITHUB_WORKFLOW_REF'], 'workflowSha': revision, 'verifier': revision,
+              'node': '24.18.1', 'lock': LOCK, 'inventory': inventory}
+    publish(REPO / 'checked-inventory', {'report.json': (json.dumps(report, sort_keys=True) + chr(10)).encode('ascii')})
+
+
+def build(root, product, *, discovery=False):
     revision, tree, inventory = SUBJECTS[product]
     subject = root / 'subject'
     git(REPO, 'worktree', 'add', '--detach', '--quiet', str(subject), revision)
@@ -96,10 +147,13 @@ def build(root, product):
         require(git(subject, 'log', '-1', '--format=%H %T') == revision + ' ' + tree)
         require(not git(subject, 'status', '--porcelain', '--ignored'))
         checked_file(subject / 'package-lock.json', LOCK)
-        command(('npm', 'ci', '--no-fund', '--no-audit'), subject, 180)
+        require(command(('node', '--version'), subject, 10, True).strip() == b'v24.18.1')
+        command(('npm', 'ci', '--cache', str(root / 'empty-cache'), '--no-fund', '--no-audit'), subject, 180)
         command(('npm', 'run', 'build'), subject, 120)
         require(not git(subject, 'status', '--porcelain'))
         checked_file(subject / 'package-lock.json', LOCK)
+        if discovery:
+            return discover(subject / 'dist')
         check_app(subject / 'dist', inventory)
         (subject / 'dist').rename(root / 'renderer')
     finally:
@@ -199,10 +253,18 @@ def main(args):
     try:
         revision = identity()
         if args == ['check']:
-            print('Pinned input identities verified')
+            require(os.environ.get('LETTER_MODE') in ('inventory', 'visit'))
+            if os.environ['LETTER_MODE'] == 'visit':
+                pinned()
+            print('Source identities verified')
             return 0
+        if len(args) == 3 and args[0] == 'inventory':
+            identify(args[1], args[2], revision)
+            return 0
+        require(os.environ.get('LETTER_MODE') == 'visit' and os.environ.get('GITHUB_JOB') == 'letter-source-window')
         require(len(args) == 3 and args[0] in SUBJECTS and args[1] in APPEARANCES
                 and args[2] in SCOPES)
+        pinned()
         destination = REPO / 'checked-frames'
         require(not destination.exists() and not destination.is_symlink())
         stage = 'renderer'

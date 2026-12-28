@@ -10,6 +10,12 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      comparison_mode:
+        description: Build inventories only or visit using independently reviewed pins
+        type: choice
+        options: [inventory, visit]
+        default: inventory
+        required: true
       comparison_revision:
         description: Exact verifier revision for the temporary letter source comparison
         type: string
@@ -27,6 +33,8 @@ jobs:
     name: Verify letter source comparison controls
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.repository_owner == 'Ejupi-Labs' &&
+      (inputs.comparison_mode == 'inventory' || inputs.comparison_mode == 'visit') &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
       github.ref == 'refs/heads/check-the-letter-source-count-in-both-draft-editors' &&
       github.sha == inputs.comparison_revision &&
@@ -34,6 +42,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
+      LETTER_MODE: ${{ inputs.comparison_mode }}
       LETTER_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
       LETTER_VERIFIER_WORKFLOW: ${{ inputs.comparison_workflow }}
     steps:
@@ -67,6 +76,8 @@ jobs:
     name: Analyze the comparison code
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.repository_owner == 'Ejupi-Labs' &&
+      (inputs.comparison_mode == 'inventory' || inputs.comparison_mode == 'visit') &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
       github.ref == 'refs/heads/check-the-letter-source-count-in-both-draft-editors' &&
       github.sha == inputs.comparison_revision &&
@@ -116,10 +127,60 @@ jobs:
                       raise SystemExit('Comparison analysis did not confirm a clean run')
           PYTHON
 
+  letter-source-inventory:
+    name: Build ${{ matrix.product }} inventory on the ${{ matrix.replica }} independent runner
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.repository_owner == 'Ejupi-Labs' &&
+      inputs.comparison_mode == 'inventory' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-the-letter-source-count-in-both-draft-editors' &&
+      github.sha == inputs.comparison_revision &&
+      github.workflow_sha == inputs.comparison_workflow
+    needs: [letter-source-controls, letter-source-analysis]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 21
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        replica: [first, second]
+        product: [before, current]
+    env:
+      LETTER_MODE: ${{ inputs.comparison_mode }}
+      LETTER_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
+      LETTER_VERIFIER_WORKFLOW: ${{ inputs.comparison_workflow }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Verify the stock builder and inventory without opening a display
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(grep -x 'ID=.*' /etc/os-release)" = 'ID=ubuntu'
+          test "$(grep -x 'VERSION_ID=.*' /etc/os-release)" = 'VERSION_ID="22.04"'
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends python3-pil
+          /usr/bin/python3 -Bs tests/letter-source-window/compare.py inventory ${{ matrix.product }} ${{ matrix.replica }}
+      - name: Retain only the identity report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: letter-source-inventory-${{ matrix.product }}-${{ matrix.replica }}
+          path: checked-inventory/report.json
+          retention-days: 1
+          if-no-files-found: error
+
   letter-source-window:
     name: Inspect ${{ matrix.product }} letter sources from ${{ matrix.source }} in ${{ matrix.appearance }}
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.repository_owner == 'Ejupi-Labs' &&
+      inputs.comparison_mode == 'visit' &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
       github.ref == 'refs/heads/check-the-letter-source-count-in-both-draft-editors' &&
       github.sha == inputs.comparison_revision &&
@@ -135,6 +196,7 @@ jobs:
         product: [before, current]
         source: [campaign, panta]
     env:
+      LETTER_MODE: ${{ inputs.comparison_mode }}
       LETTER_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
       LETTER_VERIFIER_WORKFLOW: ${{ inputs.comparison_workflow }}
     steps:
