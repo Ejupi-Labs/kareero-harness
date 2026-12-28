@@ -21,7 +21,7 @@ BRANCH = 'check-the-saved-model-and-port-in-the-running-window'
 APPEARANCES = ('light', 'doubled-dark')
 SCOPES = visit.SOURCES
 REVISIONS = {'before': '0a12d4678ff8b0efa09175a5b1f98e9524f7d749',
-             'current': 'c1751a29f68fe0e4742c81c8c4baa354a724acb3'}
+             'current': '20ca0862946e0715f3a6621454a7f9a3d85cb7d6'}
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
@@ -130,6 +130,8 @@ def identify(product, replica, revision):
     with tempfile.TemporaryDirectory() as work:
         inventory = build(Path(work), product, discovery=True)
     validate_manifest(inventory)
+    if product == 'before' or SUBJECTS[product][2]:
+        require(inventory == SUBJECTS[product][2])
     require(identity() == revision)
     report = {'schema': 'saved-model-inventory-v1', 'subject': SUBJECTS[product][0], 'tree': SUBJECTS[product][1],
               'product': product, 'replica': replica, 'run': run, 'attempt': 1, 'job': os.environ['GITHUB_JOB'],

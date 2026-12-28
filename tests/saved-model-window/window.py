@@ -31,7 +31,8 @@ LOAD_PHASES = ('load-entered', 'load-returned', 'load-first-asset',
 PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'finished')
 REASONS = ('pending', 'success', 'environment', 'sandbox', 'settings', 'gtk', 'assets', 'load',
            'web-process-terminated', 'ownership', 'javascript', 'input', 'export', 'document', 'route',
-           'content', 'release', 'target', 'ledger', 'focus-order', 'geometry', 'snapshot-image',
+           'content', 'release', 'target', 'trace', 'edge', 'call', 'event-owner', 'continuity',
+           'paint', 'focus-order', 'geometry', 'snapshot-image',
            'snapshot-viewport-changed', 'unexpected', *journey.REVERSE_REASONS)
 REASON_PHASES = {
     'success': ('finished',), 'gtk': ('load-renderer',), 'route': journey.PHASES,
@@ -296,8 +297,9 @@ def valid_measure(value, max_lines=24):
             and value['unobscured'] is all(value['paintedHits']))
 
 
-MEASUREMENTS = (*journey.CONTROLS, 'description', 'status', *journey.HEADERS.values())
-CONTEXT = ('heading', 'description', 'status', *journey.HEADERS.values())
+ROW_TEXT = (*journey.CONTEXT['first'], *journey.CONTEXT['check'])
+MEASUREMENTS = (*journey.CONTROLS, 'status', *ROW_TEXT)
+CONTEXT = ('heading', 'status', *ROW_TEXT)
 BUTTONS = set(journey.CONTROLS) - {'heading', 'port'}
 FOCUS = set(journey.FRAME_FOCUS.values())
 
@@ -362,10 +364,56 @@ def layout(value, focus):
 def readable(value, field):
     item = value[field]
     viewport = [0,0,*value['viewport'][2:4]]
-    return (item is not None and item['unobscured'] and len(item['lines']) >= (1 if field == 'description' else 2)
+    return (item is not None and item['unobscured'] and len(item['lines']) >= (2 if field in journey.HEADERS.values() else 1)
             and len(item['lineHits']) == len(item['lines']) and all(item['lineHits'])
             and inside(item['box'],viewport) and inside(item['box'],item['clip'])
             and all(inside(line,item['box']) for line in item['lines']))
+
+
+def fits_context(value, focus):
+    header = value[journey.CONTEXT[focus][0]]
+    return value[focus]['box'][3] - header['box'][1] + 20*64 <= value['viewport'][3]
+
+
+def visible_context(value, focus, appearance, *, reading=False):
+    header, endpoint, notice = journey.CONTEXT[focus]
+    if not all(value[field] for field in (focus,header,endpoint,notice)):
+        return False
+    flags = layout(value,focus)
+    if not readable(value,header) or not flags['noHorizontalOverflow']:
+        return False
+    if not (value[header]['box'][3] <= value[endpoint]['box'][1]
+            and value[endpoint]['box'][3] <= value[notice]['box'][1]
+            and value[notice]['box'][3] <= value[focus]['box'][1]):
+        return False
+    if appearance == 'doubled-dark' and not fits_context(value,focus):
+        return True
+    return (not reading and readable(value,endpoint) and readable(value,notice)
+            and flags['actionWhole'] and flags['focusOutline']
+            and value[notice]['box'][3] <= value[focus]['box'][1] - sum(value[focus]['outline']))
+
+
+def stable_paint(observe, until, appearance, focus, initial, last_serial):
+    previous = None
+
+    def stable():
+        nonlocal previous
+        observed = observe()
+        require(type(observed) is list and len(observed) == 2 and journey.integer(observed[0],0,20000), 'paint')
+        serial, value = observed
+        require(valid_geometry(value,appearance) and focus in FOCUS and valid_measure(value[focus]),'geometry')
+        if serial == 0:
+            require(initial and last_serial == 0 and previous is None,'paint')
+            return None
+        require(serial >= last_serial,'paint')
+        if previous is not None:
+            require(serial >= previous[0],'paint')
+            if serial > previous[0] and value == previous[1]:
+                return observed
+        previous = observed
+        return None
+
+    return until(stable, 'snapshot-viewport-changed', 2)
 
 
 class Window:
@@ -380,6 +428,7 @@ class Window:
         self.keys = 0
         self.primary_used = 0
         self.frames = []
+        self.last_serial = 0
         self.progress = None
         self.failure = None
         self.loaded = False
@@ -698,6 +747,8 @@ class Window:
                 and value[focus]['box'] == state['bounds']
                 and value[field]['clip'][1] == 0
                 and layout(value,focus)['noHorizontalOverflow'], 'geometry')
+        if value[field]['box'][1] < 0:
+            require(self.dark and not fits_context(value,focus),'geometry')
         return value[field]['box']
 
     def measure_now(self, focus):
@@ -747,28 +798,9 @@ class Window:
         self.owner()
         self.settings()
         require(journey.valid_frame_facts(facts, name, self.product, self.source), 'content')
-        previous = None
-
-        def measure(*, after_capture=False):
-            observed = observe(after_capture=after_capture)
-            require(type(observed) is list and len(observed) == 2 and journey.integer(observed[0], 1, 20000)
-                    and valid_geometry(observed[1], self.appearance)
-                    and focus in FOCUS and valid_measure(observed[1][focus]), 'geometry')
-            return observed
-
-        def stable():
-            nonlocal previous
-            current = measure()
-            if previous is not None:
-                require(current[0] >= previous[0], 'geometry')
-                if current[0] > previous[0] and current[1] == previous[1]:
-                    return current
-            previous = current
-            return None
-
-        serial, before = self.until(stable, 'snapshot-viewport-changed', 2)
+        serial, before = stable_paint(observe,self.until,self.appearance,focus,name == 'today',self.last_serial)
         if name in journey.HEADERS:
-            require(readable(before,journey.HEADERS[name]) and layout(before,focus)['noHorizontalOverflow'],'geometry')
+            require(visible_context(before,focus,self.appearance),'geometry')
         if name in ('action', 'pending', 'answer'):
             flags = layout(before, focus)
             require(all(flags.get(k) is True for k in ('actionWhole', 'clearSeparation', 'noHorizontalOverflow')), 'geometry')
@@ -783,8 +815,10 @@ class Window:
             lambda obj, operation: obj.get_snapshot_finish(operation), 'snapshot-image')
         require(surface is not None and surface.get_width() == self.width and surface.get_height() == self.height,
                 'snapshot-image')
-        final_serial, after = measure(after_capture=True)
-        require(final_serial >= serial and after == before, 'snapshot-viewport-changed')
+        final = observe(after_capture=True)
+        require(type(final) is list and len(final) == 2 and journey.integer(final[0],serial,20000),'paint')
+        require(valid_geometry(final[1],self.appearance) and final[1] == before,'snapshot-viewport-changed')
+        self.last_serial = final[0]
         self.settings()
         out = io.BytesIO()
         try:

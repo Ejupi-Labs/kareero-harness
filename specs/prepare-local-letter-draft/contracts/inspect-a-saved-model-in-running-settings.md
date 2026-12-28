@@ -7,7 +7,7 @@ Can a reader distinguish two saved servers for the same model, check the intende
 | Subject | Revision | Tree |
 | --- | --- | --- |
 | Original #113 | `0a12d4678ff8b0efa09175a5b1f98e9524f7d749` | `e7f54188fb1f156409a9505f52c404f9b746aad6` |
-| Changed #148 | `c1751a29f68fe0e4742c81c8c4baa354a724acb3` | `7efd2157012d824479bdd18088271e351d173fc5` |
+| Changed #148 | `20ca0862946e0715f3a6621454a7f9a3d85cb7d6` | `a97f2c1582d69e0c27970d49f52b9cf7b1367047` |
 
 1. Preserve the controls in `tests/due-search-window` and `.github/workflows/check.yml` at `08081021064b6aeba6ebcf04c8fd36326200e684`. Bind each reviewed first-attempt manual dispatch to `Ejupi-Labs/kareero-harness`, the exact workflow and verifier revision on `check-the-saved-model-and-port-in-the-running-window`. Require clean trees, ancestry, the original and changed remote heads and main at `1e1c0283c384a00a813aca289fb4168a376cd324`. Exclude unrelated jobs. Preserve pinned actions, read-only checkout without retained credentials, analysis and independent review.
 2. Build each detached subject with Node 24.18.1, uncached `npm ci` and `npm run build`. Require `package-lock.json` SHA-256 `32228a5f0997d72b23543b94922e51f639bc07ab99fa3fa5d302a0d4f2447c3c` before and after. Require a reviewed, exact inventory of every output name and digest. If unavailable, first run two independent clean hosted builds per subject on fresh runners without any window visit. Authenticate both reports against the actual workflow, run, attempt, job, source and verifier identities. Independently review their identical inventories per subject and commit the pins before a separate reviewed visit dispatch. Never learn expected bytes during a visit.

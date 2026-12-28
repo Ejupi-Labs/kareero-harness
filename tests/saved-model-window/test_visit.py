@@ -87,17 +87,18 @@ def observation(subject='current', scope='matched', appearance='light'):
             controls[k] = {'id': offset+i, 'disabled':False,'held':expect['pending'] and k in ('check','first')}
             data[k] = data[k] or measurement([1800,5000,13000,7000],data[focus]['clip'],edge=False)
         if expect['proof']:
-            for field in visit.HEADERS.values():
-                header = data[field] = measurement([1800,14000,23000,18500],data[focus]['clip'],edge=False)
-                header.update(lines=[[1800,14000,10000,16000],[14000,14000,22500,16000]],lineHits=[True,True])
-            data['description'] = measurement([1800,8000,13000,9500],data[focus]['clip'],edge=False)
+            for field,endpoint,notice in visit.CONTEXT.values():
+                header = data[field] = measurement([1800,500,23000,1500],data[focus]['clip'],edge=False)
+                header.update(lines=[[1800,500,10000,1500],[14000,500,22500,1500]],lineHits=[True,True])
+                data[endpoint] = measurement([1800,1600,23000,2600],data[focus]['clip'],edge=False)
+                data[notice] = measurement([1800,2700,23000,3900],data[focus]['clip'],edge=False)
             if expect['messages'][1]!='empty':
                 data['status'] = measurement([1800,10000,13000,13000],data[focus]['clip'],edge=False)
         target = [focus,controls[focus]['id']]
         if active != target:
             send('shift+Tab' if name in (*visit.HEADERS,'back') else 'Tab',target)
         facts = {**expect,'main':55,'focused':target[1],'owners':[offset+20,offset+21] if expect['rows'] else [],
-                 'contextIds':[offset+23,offset+24,offset+25] if expect['proof'] else [],
+                 'contextIds':list(range(offset+23,offset+29)) if expect['proof'] else [],
                  'statusId':offset+22 if expect['proof'] else 0,'inputCount':len(ledger['keys']),'controls':controls}
         rows.append({'name':name,'measurements':data,'facts':facts,'layout':window.layout(data,focus),
                      'focus':focus,'sha256':'a'*64})
@@ -200,9 +201,11 @@ class VisitTests(unittest.TestCase):
         index = frame['facts']['inputCount']
         owner = ['check',frame['facts']['focused']]
         item = frame['measurements']['secondHeader']
-        item.update(box=[1800,500,23000,3500],lines=[[1800,500,10000,2500],[14000,500,22500,2500]])
         step = gesture('Up',owner,owner)
-        step['fromBox'] = keys[index-1]['toBox'] = [1800,3000,13000,5000]
+        step['fromBox'] = keys[index-1]['toBox'] = [1800,28000,13000,30000]
+        step['toBox'] = keys[index]['fromBox'] = [1800,30000,13000,32000]
+        frame['measurements']['check'] = measurement(step['toBox'],item['clip'])
+        frame['layout'] = window.layout(frame['measurements'],'check')
         keys.insert(index,step)
         case['keyCount'] += 1
         for row in case['frames']:
@@ -339,3 +342,85 @@ class VisitTests(unittest.TestCase):
                 self.assertTrue(by_name['answer']['layout']['statusWhole'])
                 with self.assertRaises(receipt.ReceiptError):
                     receipt.checked_report(data,'current',appearance,source)
+
+    def test_require_the_whole_focused_row_when_it_fits(self):
+        for appearance, name, change in product(window.SIZES, visit.HEADERS,
+                                               ('covered','notice','port','endpoint','ring','control','crossed')):
+            with self.subTest(appearance=appearance,name=name,change=change):
+                case = observation(appearance=appearance)
+                frame = next(row for row in case['frames'] if row['name'] == name)
+                focus = frame['focus']
+                data = frame['measurements']
+                header, endpoint, notice = visit.CONTEXT[focus]
+                if change == 'covered': data[endpoint]['lineHits'][0] = False
+                if change == 'notice': data[notice]['lineHits'][0] = False
+                if change == 'port': data[header]['lines'][1][2] = data[header]['box'][2]+1
+                if change == 'endpoint': data[endpoint]['clip'][1] = data[endpoint]['box'][1]+1
+                if change == 'ring': data[focus]['focusVisible'] = False
+                if change == 'control': data[focus]['clip'][3] = data[focus]['box'][3]-1
+                if change == 'crossed': frame['facts']['contextIds'][2:4] = reversed(frame['facts']['contextIds'][2:4])
+                frame['layout'] = window.layout(data,focus)
+                with self.assertRaises(receipt.ReceiptError):
+                    receipt.checked_report(case,'current',appearance,'matched')
+
+    def test_compact_reading_only_when_header_through_button_exceeds_clearance(self):
+        row = next(r for r in observation(appearance='doubled-dark')['frames'] if r['name']=='first-header')
+        data = row['measurements']
+        self.assertFalse(window.visible_context(data,'first','doubled-dark',reading=True))
+        data['first']['box'][3] = data['firstHeader']['box'][1] + 460*64
+        self.assertTrue(window.fits_context(data,'first'))
+        data['first']['box'][3] += 1
+        self.assertFalse(window.fits_context(data,'first'))
+        self.assertTrue(window.visible_context(data,'first','doubled-dark',reading=True))
+        self.assertFalse(window.visible_context(data,'first','light',reading=True))
+
+    def test_back_refusal_retains_only_the_validated_primary_prefix(self):
+        case = observation(appearance='doubled-dark')
+        keys = case['ledger']['keys']
+        primary = next(i for i,row in enumerate(keys) if row['key']=='primary')
+        ui = object.__new__(window.Window)
+        ui.appearance = 'doubled-dark'
+        journey = visit.Journey(ui,'current','matched')
+        calls = ['get_today']
+        for row in keys[:primary+1]:
+            if row['key']=='Return' and row['before'][0]=='connections':
+                calls = [*calls,*visit.READS]
+            if row['key']=='primary':
+                calls = [*calls,visit.COMMAND]
+            journey.commit(row,journey.offset+len(row['events']),calls)
+        prefix = case['frames'][:visit.FRAMES.index('answer')+1]
+        previous = deepcopy((journey.gestures,journey.offset,journey.calls))
+        for change in ('owner','partial','offset','call','text','time'):
+            with self.subTest(change=change):
+                step = deepcopy(keys[primary+1])
+                count = journey.offset + len(step['events'])
+                proposed = calls
+                if change=='owner': step['before'][1] += 1
+                if change=='partial': step['events'].pop()
+                if change=='offset': count += 1
+                if change=='call': proposed = [*calls,visit.READS[0]]
+                if change=='text': step['events'][0]['arbitrary'] = 'unreviewed'
+                if change=='time': step['start'] -= 1
+                with self.assertRaises(window.Refused):
+                    journey.commit(step,count,proposed)
+                self.assertEqual((journey.gestures,journey.offset,journey.calls),previous)
+                ledger = {'keys':journey.gestures,'calls':journey.calls}
+                receipt.checked_frames(prefix,ledger,'current','doubled-dark','matched',complete=False)
+        self.assertFalse(visit.calls_match_inputs(calls,keys[:primary]))
+        prefix[-1]['measurements']['scroll'][5] += 64
+        with self.assertRaises(receipt.ReceiptError):
+            receipt.checked_frames(prefix,ledger,'current','doubled-dark','matched',complete=False)
+
+    def test_inventory_stage_refuses_substituted_reference(self):
+        env = {'MODEL_MODE':'inventory','GITHUB_JOB':'saved-model-inventory','GITHUB_RUN_ID':'1234',
+               'GITHUB_WORKFLOW_REF':'workflow'}
+        with (patch.dict(compare.os.environ,env,clear=True),
+              patch.object(compare,'identity',return_value='a'*40),
+              patch.object(compare,'build',return_value=window.SUBJECTS['current'][2]),
+              patch.object(compare,'publish') as publish,
+              patch.object(compare,'verify_run') as run,
+              patch('builtins.print')):
+            for replica in ('first','second'):
+                self.assertEqual(compare.main(['inventory','before',replica]),1)
+            publish.assert_not_called()
+            run.assert_not_called()

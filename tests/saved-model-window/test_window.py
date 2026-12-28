@@ -176,5 +176,39 @@ class ModelWindowTests(unittest.TestCase):
         self.assertFalse(window.valid_geometry(value, 'light'))
 
 
+class PaintTests(unittest.TestCase):
+    def observe(self, serials, *, initial=True, last=0, first=None):
+        data = geometry()
+        samples = iter([[serial, first if i == 0 and first is not None else data]
+                        for i,serial in enumerate(serials)])
+
+        def until(test, reason, seconds):
+            self.assertEqual((reason,seconds),('snapshot-viewport-changed',2))
+            for _ in serials:
+                result = test()
+                if result:
+                    return result
+            raise window.Refused(reason)
+
+        return window.stable_paint(lambda:next(samples),until,'light','heading',initial,last)
+
+    def test_initial_zero_checks_geometry_but_never_proves_stability(self):
+        self.assertEqual(self.observe([0,0,1,1,2])[0],2)
+        with self.assertRaisesRegex(window.Refused,'geometry'):
+            self.observe([0,1,2], first={})
+        for serials in ([0,1],[0,2,2],[0,0],[1,1]):
+            with self.subTest(serials=serials), self.assertRaisesRegex(window.Refused,'snapshot-viewport-changed'):
+                self.observe(serials)
+        changed = geometry()
+        changed['scroll'][5] += 64
+        self.assertEqual(self.observe([1,2,3],first=changed)[0],3)
+
+    def test_zero_after_arrival_or_regression_stops_the_visit(self):
+        for serials,initial,last in (([0,1,2],False,0),([2,0,3],True,0),([2,1,3],True,0),
+                                     ([1,2,3],False,2),([False,1,2],True,0)):
+            with self.subTest(serials=serials), self.assertRaisesRegex(window.Refused,'paint'):
+                self.observe(serials,initial=initial,last=last)
+
+
 if __name__ == '__main__':
     unittest.main()

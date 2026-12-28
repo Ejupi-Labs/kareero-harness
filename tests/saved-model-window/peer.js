@@ -115,9 +115,11 @@
       firstDisconnect:action(entries[0],'native-disconnect','Disconnect '+label),
       secondDisconnect:action(entries[1],'native-disconnect','Disconnect '+label),
     };
+    const endpoints = entries.map((row,i) => one(row,'p',n=>named(n,
+      (checks[i] ? 'Saved on this device · ' : 'Destination: ')+rows[i]?.endpoint)));
     const validRows = entries.length === 2 && !!one(card,'h2',n=>named(n,'Local AI model')) &&
       entries.every((row,i) => visible(row) && !!one(row,'strong',n=>named(n,label)) &&
-        !!one(row,'p',n=>named(n,(checks[i] ? 'Saved on this device · ' : 'Destination: ')+rows[i].endpoint)) &&
+        !!endpoints[i] &&
         [controls.firstDisconnect,controls.secondDisconnect][i]?.dataset.index === String(i));
     const setup = !!controls.port && controls.port.value === '11434' &&
       !!one(card,'input[data-connection-field=model]',n=>n.value === '') && !!controls.cancel && !!controls.find;
@@ -137,7 +139,8 @@
     const headers = entries.map(row => one(row,'header[id]'));
     const proof = validRows && total === 2 && entries.every((row,i) => {
       const header = headers[i], note = notes[i], button = checks[i], status = statuses[i];
-      return indexedHeader(row,header,note,button,i) && [...header.children].every(visible) &&
+      return endpoints[i].parentElement === row && !endpoints[i].children.length &&
+        indexedHeader(row,header,note,button,i) && [...header.children].every(visible) &&
         status && status.getAttribute('aria-atomic') === 'true' &&
         ['polite',null].includes(status.getAttribute('aria-live')) &&
         [header,note].every(node=>[...document.querySelectorAll('[id]')].filter(el=>el.id===node.id).length===1) &&
@@ -149,7 +152,7 @@
     const clean = total === 0 && !main?.querySelector('.saved-model-check') &&
       !main?.textContent.includes('Check local model') && ![...messages.keys()].some(msg=>msg && main?.textContent.includes(msg));
     return {main,kind,controls,entries,rows:validRows,setup,proof,clean,
-      headers,description:notes[1],statusNode:statuses[1],statuses};
+      headers,endpoints,notes,description:notes[1],statusNode:statuses[1],statuses};
   }
   const clock = () => Math.round(performance.now() * 1000);
   const owner = (node,controls) => Object.keys(controls).find(key => node && controls[key] === node) ?? 'other';
@@ -198,7 +201,7 @@
       }])),
       route:v.kind, rows:v.rows, owners:v.entries.map(id), setup:v.setup, proof:v.proof, clean:v.clean,
       messages:v.statuses.map(node=>node ? messages.get(node.textContent) ?? 'other' : null),
-      contextIds:v.proof ? [...v.headers.map(id),id(v.description)] : [], statusId:id(v.statusNode)};
+      contextIds:v.proof ? [...v.headers.map(id),...v.endpoints.map(id),...v.notes.map(id)] : [], statusId:id(v.statusNode)};
   }
   const unit = number => Math.round(number * 64);
   const box = rect => [rect.left, rect.top, rect.right, rect.bottom].map(unit);
@@ -315,6 +318,9 @@
       timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone === 'UTC',
       ...Object.fromEntries(Object.entries(view.controls).map(([key,node]) => [key,measure(node,node?.tagName === 'BUTTON')])),
       firstHeader:measure(view.headers[0],false,true), secondHeader:measure(view.headers[1],false,true),
+      firstEndpoint:view.proof ? measure(view.endpoints[0],false,true) : null,
+      secondEndpoint:view.proof ? measure(view.endpoints[1],false,true) : null,
+      firstNotice:measure(view.notes[0],false,true),
       description:measure(view.description,false,true), status:measure(view.statusNode),
     };
   }

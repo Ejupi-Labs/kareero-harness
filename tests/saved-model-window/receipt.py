@@ -154,13 +154,13 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
         insist(last <= index <= len(keys) and facts['callCount'] <= len(ledger['calls'])
                and sum(k['key'] not in visit.NAVIGATION for k in keys[:index]) == milestones[name]
                and (measurements['check'] is not None) is facts['proof']
-               and all((measurements[field] is not None) is facts['proof'] for field in visit.HEADERS.values())
-               and (measurements['description'] is not None) is facts['proof']
+               and all((measurements[field] is not None) is facts['proof'] for field in window.ROW_TEXT)
                and (measurements['status'] is not None) is (name in ('pending','answer','back') and facts['proof']))
         for control in visit.CONTROLS:
             insist((measurements[control] is None) is (facts['controls'][control] is None))
         if name in visit.HEADERS:
-            insist(window.readable(measurements,visit.HEADERS[name]) and row['layout']['noHorizontalOverflow'])
+            insist(window.visible_context(measurements,focus,appearance,
+                                          reading=any(k['key']=='Up' for k in keys[last:index])))
             insist(index > last and keys[index-1]['toBox'] == measurements[focus]['box'])
             reading = False
             header_top = measurements[visit.HEADERS[name]]['box'][1]
@@ -210,6 +210,17 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
                                for k,v in first['controls'].items()))
     if all_names[-1] in by_name:
         insist(by_name[all_names[-1]]['facts']['inputCount'] == len(keys))
+    # Apply the same correspondence to a stopped visit, up to its last frame.
+    if 'pending' in by_name:
+        a, h = by_name['action'], by_name['pending']
+        index = a['facts']['inputCount']
+        insist(index < len(keys) and h['facts']['inputCount'] == index + 1
+               and visit.same_row(a['facts'],h['facts'])
+               and keys[index]['before'] == ['check',a['facts']['focused']])
+        if 'answer' in by_name:
+            r = by_name['answer']
+            insist(r['facts']['inputCount'] == index + 1 and visit.same_row(h['facts'],r['facts'])
+                   and visit.answer_fits(h,r))
     return by_name
 
 
@@ -250,17 +261,6 @@ def checked_report(value, product, appearance, scope):
            and type(value['keyCount']) is int and value['keyCount'] == len(ledger['keys'])
            - visit.pointer_count(product, scope, appearance))
     by_name = checked_frames(value['frames'], ledger, product, appearance, scope, complete=True)
-    if scope in visit.ACTIVE:
-        a,h,r = (by_name[key] for key in ('action','pending','answer'))
-        index = a['facts']['inputCount']
-        insist(index < len(ledger['keys']) and h['facts']['inputCount'] == r['facts']['inputCount'] == index + 1
-               and visit.same_row(a['facts'],h['facts']) and visit.same_row(h['facts'],r['facts'])
-               and visit.answer_fits(h,r)
-               and ledger['keys'][index]['before'] == ['check',a['facts']['focused']])
-        event = ledger['keys'][index]
-        if event['key'] == 'primary':
-            left, top, right, bottom = a['measurements']['check']['box']
-            insist(event['point'] == [(left + right) // 128, (top + bottom) // 128])
     return width, height
 
 
@@ -310,7 +310,8 @@ def read_partial(directory, product, appearance, scope):
         ledger = value['ledger']
         insist(type(ledger) is dict and ledger.keys() == {'calls', 'keys'}
                and visit.valid_calls(ledger['calls'], product, scope, complete=False)
-               and visit.valid_gestures(ledger['keys'], product, scope, appearance, complete=False))
+               and visit.valid_gestures(ledger['keys'], product, scope, appearance, complete=False)
+               and visit.calls_match_inputs(ledger['calls'],ledger['keys']))
         rows = checked_frames(value['frames'], ledger, product, appearance, scope, complete=False)
         files = {'partial.json', 'status', *(name + '.png' for name in rows)}
         insist(frozenset(os.listdir(root)) == files)
