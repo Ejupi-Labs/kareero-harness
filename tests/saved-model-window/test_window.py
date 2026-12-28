@@ -11,7 +11,7 @@ import window
 
 
 def measurement(box, clip, *, edge=True):
-    return {'box': box, 'lines': [box.copy()], 'clip': clip, 'scroll': [],
+    return {'box': box, 'lines': [box.copy()], 'lineHits':[True], 'clip': clip, 'scroll': [],
             'outline': [192, 192] if edge else [0, 0], 'focusVisible': edge, 'unobscured': True,
             'rectangleHits': [True] * 9, 'paintedHits': [True] * 9}
 

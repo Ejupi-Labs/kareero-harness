@@ -12,12 +12,15 @@ SOURCES = ('original', *ACTIVE, 'absent', 'foreign', 'unsupported')
 PRODUCTS = ('before', 'current')
 FONTS = {'light': 16, 'doubled-dark': 32}
 MAX_INPUT = 78
-KEYBOARD_EDGES = {'Tab': ('tab', 'Tab', 9), 'Return': ('return', 'Enter', 13)}
+MAX_READING_KEYS = 12
+NAVIGATION = ('Tab','shift+Tab','Up')
+KEYBOARD_EDGES = {'Up': ('up','ArrowUp',38), 'Tab': ('tab', 'Tab', 9), 'Return': ('return', 'Enter', 13)}
 KEYS = (*KEYBOARD_EDGES, 'shift+Tab')
 COMMON = {'today':'settings', 'settings':'connections', 'first-row':'firstDisconnect',
           'second-row':'secondDisconnect', 'setup':'setup', 'editor':'port', 'discovery':'find',
           'cancel':'cancel', 'restored':'setup'}
-CHECK = {'action':'check', 'pending':'check', 'answer':'check'}
+HEADERS = {'second-header':'secondHeader','first-header':'firstHeader'}
+CHECK = {'second-header':'check', 'first-header':'first', 'action':'check', 'pending':'check', 'answer':'check'}
 REOPEN = {'reopened':'heading', 'final-back':'back', 'finished-back':'connections'}
 FRAME_FOCUS = {**COMMON, **CHECK, 'back':'back', 'returned':'connections', **REOPEN}
 FRAMES = tuple(FRAME_FOCUS)
@@ -237,6 +240,8 @@ def valid_edges(events, key, before, after, *, start, end, point=None, native=Fa
             return False
         return reverse_issue(events, tuple(before), tuple(after), start=start, end=end,
                              through=through if through is not None else 4) is None
+    if key == 'Up' and (before != after or before[0] not in ('first','check')):
+        return False
     if key not in KEYBOARD_EDGES or native:
         return False
     logical, code, number = KEYBOARD_EDGES[key]
@@ -275,10 +280,16 @@ def valid_bounds(box):
             and box[0] < box[2] and box[1] < box[3])
 
 
+def reading_motion(before, after):
+    delta = after[1] - before[1]
+    return (0 < delta <= 96*64 and after[3] - before[3] == delta and before[::2] == after[::2])
+
+
 def valid_gestures(rows, product, source, appearance, *, complete=True):
     if type(rows) is not list or not int(complete) <= len(rows) <= MAX_INPUT:
         return False
     actions, previous, previous_key, observed_end = [], None, None, 0
+    reading = {'first':0,'check':0}
     for row in rows:
         if (type(row) is not dict or row.keys() != {'key', 'before', 'after', 'start', 'end', 'point', 'native', 'events', 'fromBox', 'toBox'}
                 or not valid_bounds(row['fromBox']) or not valid_bounds(row['toBox'])
@@ -289,7 +300,14 @@ def valid_gestures(rows, product, source, appearance, *, complete=True):
                                    start=row['start'], end=row['end'], point=row['point'], native=row['native'])):
             return False
         observed_end, previous, previous_key = row['end'], row['after'], row['key']
-        if row['key'] in ('Tab', 'shift+Tab'):
+        if row['key'] == 'Up':
+            owner = row['before'][0]
+            reading[owner] += 1
+            if (not pointer_count(product,source,appearance) or len(actions) != 4
+                    or reading[owner] > MAX_READING_KEYS or owner == 'check' and reading['first']
+                    or not reading_motion(row['fromBox'],row['toBox'])):
+                return False
+        elif row['key'] in ('Tab', 'shift+Tab'):
             if row['before'] == row['after'] or actions == expected_actions(product, source, appearance):
                 return False
         else:
@@ -355,8 +373,12 @@ class Journey:
     def send(self, key, before, allow=None):
         self.ui.require(len(self.gestures) < MAX_INPUT and valid_owner(self.owner(before)), 'input')
         initial = self.owner(before)
-        if key not in ('Tab', 'shift+Tab'):
-            index = sum(row['key'] not in ('Tab', 'shift+Tab') for row in self.gestures)
+        if key == 'Up':
+            self.ui.require(pointer_count(self.product,self.source,self.appearance) and self.ui.step == 'choose'
+                            and initial[0] in ('first','check') and self.focuses(before,initial[0]) and before['proof']
+                            and before['calls'] == ['get_today',*READS] and not before['pending'], 'target')
+        if key not in NAVIGATION:
+            index = sum(row['key'] not in NAVIGATION for row in self.gestures)
             actions = expected_actions(self.product, self.source, self.appearance)
             self.ui.require(index < len(actions) and actions[index] == (key, initial[0])
                             and self.focuses(before, initial[0])
@@ -405,6 +427,8 @@ class Journey:
         if key != 'primary':
             self.ui.key(key, preflight, edge)
         after = self.state()
+        if key == 'Up':
+            self.ui.require(after == {**before,'bounds':after['bounds']},'target')
         self.ui.require(allow is None or after['focus'] in allow, 'target')
         trace = self.trace()
         self.ui.require(trace['events'][:len(last_prefix)] == last_prefix
@@ -463,7 +487,7 @@ class Journey:
         return state
 
 
-FIELDS = ('main', 'route', 'focused', 'rows', 'owners', 'setup', 'proof', 'clean', 'pending', 'messages', 'statusId')
+FIELDS = ('main', 'route', 'focused', 'rows', 'owners', 'setup', 'proof', 'clean', 'pending', 'messages', 'statusId', 'contextIds')
 
 
 def facts_for_frame(state, inputs):
@@ -510,6 +534,9 @@ def valid_frame_facts(value, name, product, source):
     ids = [value['main'], *value['owners']]
     if len(value['owners']) != (2 if value['rows'] else 0):
         return False
+    if type(value['contextIds']) is not list or len(value['contextIds']) != (3 if value['proof'] else 0):
+        return False
+    ids.extend(value['contextIds'])
     if value['proof']:
         ids.append(value['statusId'])
     elif not integer(value['statusId'],0,0):
@@ -573,8 +600,28 @@ def visit(ui, product, source):
     restored = journey.frame('restored',ready(lambda s: s['rows'] and journey.focuses(s,'setup')))
     require(not set(restored['owners']).intersection(ui.frames[4]['facts']['owners']), 'target')
     if source in ACTIVE:
-        ui.phase('choose')
-        action = journey.frame('action',journey.focus('check',reverse=True))
+        # Visit each header with its own check focused. Read upward only while
+        # the header starts above the compact viewport, then Tab back to check.
+        for name,field in HEADERS.items():
+            ui.phase('choose')
+            state = journey.focus(CHECK[name],reverse=True)
+            prior = None
+            for count in range(MAX_READING_KEYS+1):
+                require(state['proof'] and state['contextIds'] == restored['contextIds']
+                        and state['owners'] == restored['owners'] and state['controls'] == restored['controls']
+                        and state['statusId'] == restored['statusId'], 'target')
+                current = ui.header_position(field,state)
+                if prior:
+                    require(reading_motion(prior,current) and current[1]-prior[1] == state['bounds'][1]-anchor, 'geometry')
+                if current[1] >= 0:
+                    break
+                require(count < MAX_READING_KEYS and ui.appearance == 'doubled-dark','geometry')
+                prior,anchor = current,state['bounds'][1]
+                state = journey.send('Up',state)
+            journey.frame(name,state)
+        action = journey.frame('action',journey.focus('check'))
+        require(action['contextIds'] == restored['contextIds'] and action['owners'] == restored['owners']
+                and action['controls'] == restored['controls'] and action['statusId'] == restored['statusId'],'target')
         journey.activate(action,key='primary' if ui.appearance == 'doubled-dark' else 'Return',allow=('check',))
         held = ready(lambda s: s['pending'] and s['messages'] == ['empty','pending'])
         require(same_row(action,held),'target')
@@ -601,7 +648,8 @@ def visit(ui, product, source):
 
 
 def same_row(a,b):
-    return (a['owners'] == b['owners'] and a['statusId'] == b['statusId'] and a['focused'] == b['focused']
+    return (a['owners'] == b['owners'] and a['contextIds'] == b['contextIds']
+            and a['statusId'] == b['statusId'] and a['focused'] == b['focused']
             and all(a['controls'][key]['id'] == b['controls'][key]['id'] for key in ('first','check')))
 
 

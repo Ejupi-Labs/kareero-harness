@@ -277,11 +277,13 @@ def valid_hits(hits):
 
 
 def valid_measure(value, max_lines=24):
-    return (type(value) is dict and value.keys() == {'box', 'lines', 'clip', 'scroll', 'outline',
+    return (type(value) is dict and value.keys() == {'box', 'lines', 'lineHits', 'clip', 'scroll', 'outline',
                                                      'focusVisible', 'unobscured',
                                                      'rectangleHits', 'paintedHits'}
             and valid_box(value['box']) and valid_box(value['clip'], empty=True) and type(value['lines']) is list
             and 1 <= len(value['lines']) <= max_lines and all(valid_box(line) for line in value['lines'])
+            and type(value['lineHits']) is list and len(value['lineHits']) in (0,len(value['lines']))
+            and all(type(hit) is bool for hit in value['lineHits'])
             and type(value['scroll']) is list and len(value['scroll']) <= 12
             and all(type(row) is list and len(row) == 6
                     and all(journey.integer(x, 0, 100000) for x in row[:4])
@@ -294,8 +296,8 @@ def valid_measure(value, max_lines=24):
             and value['unobscured'] is all(value['paintedHits']))
 
 
-MEASUREMENTS = (*journey.CONTROLS, 'description', 'status')
-CONTEXT = ('heading', 'description', 'status')
+MEASUREMENTS = (*journey.CONTROLS, 'description', 'status', *journey.HEADERS.values())
+CONTEXT = ('heading', 'description', 'status', *journey.HEADERS.values())
 BUTTONS = set(journey.CONTROLS) - {'heading', 'port'}
 FOCUS = set(journey.FRAME_FOCUS.values())
 
@@ -355,6 +357,15 @@ def layout(value, focus):
         if value[name] is not None:
             result[name + 'Whole'] = whole(value[name])
     return result
+
+
+def readable(value, field):
+    item = value[field]
+    viewport = [0,0,*value['viewport'][2:4]]
+    return (item is not None and item['unobscured'] and len(item['lines']) >= (1 if field == 'description' else 2)
+            and len(item['lineHits']) == len(item['lines']) and all(item['lineHits'])
+            and inside(item['box'],viewport) and inside(item['box'],item['clip'])
+            and all(inside(line,item['box']) for line in item['lines']))
 
 
 class Window:
@@ -642,6 +653,8 @@ class Window:
 
     def key(self, key, checkpoint, reverse_edge):
         require(key in journey.KEYS and self.keys < MAX_INPUT, 'input')
+        if key == 'Up':
+            require(self.step == 'choose' and journey.pointer_count(self.product,self.source,self.appearance),'input')
         shifted = key.startswith('shift+')
         if shifted:
             permitted = ('choose', 'back')
@@ -664,7 +677,7 @@ class Window:
         else:
             self.xdo('key', '--delay', '35', key, reason='input')
         self.keys += 1
-        self.pump_after_input(.09)
+        self.pump_after_input(.35 if key == 'Up' else .09)
         self.owner()
 
     def pump_after_input(self, seconds, reason='input'):
@@ -677,10 +690,22 @@ class Window:
                 time.sleep(min(.005, remaining))
         require(time.monotonic() < self.deadline, reason)
 
+    def header_position(self, field, state):
+        self.owner()
+        value = self.read('window.modelVisit?.geometry()')
+        focus = state['focus']
+        require(valid_geometry(value,self.appearance) and value[field] and value[focus]
+                and value[focus]['box'] == state['bounds']
+                and value[field]['clip'][1] == 0
+                and layout(value,focus)['noHorizontalOverflow'], 'geometry')
+        return value[field]['box']
+
     def measure_now(self, focus):
         value = self.read('window.modelVisit?.geometry()')
         require(valid_geometry(value, self.appearance) and focus in MEASUREMENTS
                 and valid_measure(value.get(focus)), 'geometry')
+        if focus == 'check':
+            require(readable(value,'description'),'geometry')
         sample = value[focus]
         return (inside(sample['box'], sample['clip']) and all(inside(line, sample['clip']) for line in sample['lines'])
                 and sample['unobscured'])
@@ -692,6 +717,7 @@ class Window:
         self.owner()
         before = self.read('window.modelVisit?.geometry()')
         require(valid_geometry(before, self.appearance), 'geometry')
+        require(readable(before,'description'),'geometry')
         flags = layout(before, 'check')
         require(all(flags.get(name) is True for name in ('actionWhole', 'focusOutline', 'clearSeparation',
                                                          'noHorizontalOverflow', 'descriptionWhole')), 'geometry')
@@ -741,11 +767,13 @@ class Window:
             return None
 
         serial, before = self.until(stable, 'snapshot-viewport-changed', 2)
+        if name in journey.HEADERS:
+            require(readable(before,journey.HEADERS[name]) and layout(before,focus)['noHorizontalOverflow'],'geometry')
         if name in ('action', 'pending', 'answer'):
             flags = layout(before, focus)
             require(all(flags.get(k) is True for k in ('actionWhole', 'clearSeparation', 'noHorizontalOverflow')), 'geometry')
             if name == 'action':
-                require(flags.get('descriptionWhole') and flags['focusOutline'], 'geometry')
+                require(readable(before,'description') and flags.get('descriptionWhole') and flags['focusOutline'], 'geometry')
             else:
                 require(flags.get('statusWhole') and before['status']['unobscured'], 'geometry')
         wk = self.webkit

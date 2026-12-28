@@ -134,7 +134,7 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
     by_name = {}
     last = -1
     milestones = {'today':0, 'settings':1, 'first-row':2, 'second-row':2, 'setup':2, 'editor':3,
-                  'discovery':3, 'cancel':3, 'restored':4, 'action':4, 'pending':5, 'answer':5,
+                  'discovery':3, 'cancel':3, 'restored':4, 'second-header':4, 'first-header':4, 'action':4, 'pending':5, 'answer':5,
                   'back':5 if scope in visit.ACTIVE else 4, 'returned':6 if scope in visit.ACTIVE else 5,
                   'reopened':7, 'final-back':7, 'finished-back':8}
     for row, name in zip(rows, names, strict=True):
@@ -152,16 +152,33 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
         facts = row['facts']
         measurements = row['measurements']
         insist(last <= index <= len(keys) and facts['callCount'] <= len(ledger['calls'])
-               and sum(k['key'] not in ('Tab', 'shift+Tab') for k in keys[:index]) == milestones[name]
+               and sum(k['key'] not in visit.NAVIGATION for k in keys[:index]) == milestones[name]
                and (measurements['check'] is not None) is facts['proof']
+               and all((measurements[field] is not None) is facts['proof'] for field in visit.HEADERS.values())
                and (measurements['description'] is not None) is facts['proof']
                and (measurements['status'] is not None) is (name in ('pending','answer','back') and facts['proof']))
         for control in visit.CONTROLS:
             insist((measurements[control] is None) is (facts['controls'][control] is None))
+        if name in visit.HEADERS:
+            insist(window.readable(measurements,visit.HEADERS[name]) and row['layout']['noHorizontalOverflow'])
+            insist(index > last and keys[index-1]['toBox'] == measurements[focus]['box'])
+            reading = False
+            header_top = measurements[visit.HEADERS[name]]['box'][1]
+            for pos in range(last,index):
+                step = keys[pos]
+                if step['key'] == 'Up':
+                    reading = True
+                    insist(pos > last and step['before'] == [focus,facts['focused']]
+                           and step['fromBox'] == keys[pos-1]['toBox']
+                           and header_top < measurements[focus]['box'][1] - step['fromBox'][1])
+                else:
+                    insist(not reading and step['key'] == 'shift+Tab')
+        if name == 'action':
+            insist(index > last and all(step['key'] == 'Tab' for step in keys[last:index]))
         if name in ('action','pending','answer'):
             insist(all(row['layout'].get(key) is True for key in ('actionWhole','clearSeparation','noHorizontalOverflow')))
             if name == 'action':
-                insist(row['layout'].get('descriptionWhole') and row['layout']['focusOutline'])
+                insist(window.readable(measurements,'description') and row['layout'].get('descriptionWhole') and row['layout']['focusOutline'])
             else:
                 insist(row['layout'].get('statusWhole') and measurements['status']['unobscured'])
         if index:
@@ -170,23 +187,25 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
             insist(keys[index]['before'] == [focus, facts['focused']]
                    and keys[index]['fromBox'] == measurements[focus]['box'])
         if name in ('today','settings','setup','cancel','action','back','final-back') and (complete or index < len(keys)):
-            insist(index < len(keys) and keys[index]['key'] not in ('Tab', 'shift+Tab'))
+            insist(index < len(keys) and keys[index]['key'] not in visit.NAVIGATION)
         last = index
         by_name[name] = row
     insist(len({row['facts']['main'] for row in by_name.values()}) <= 1)
     seen = set()
     for group in (('first-row','second-row','setup'), ('editor','discovery','cancel'),
-                  ('restored','action','pending','answer','back'), ('reopened','final-back')):
+                  ('restored',*visit.HEADERS,'action','pending','answer','back'), ('reopened','final-back')):
         observed = [by_name[k]['facts'] for k in group if k in by_name]
         if observed:
             first = observed[0]
             current = set(first['owners'] + [v['id'] for k,v in first['controls'].items() if v and k != 'settings'])
             if first['proof']:
                 current.add(first['statusId'])
+                current.update(first['contextIds'])
             insist(not current.intersection(seen))
             seen.update(current)
             for item in observed:
                 insist(item['owners'] == first['owners'] and item['statusId'] == first['statusId']
+                       and item['contextIds'] == first['contextIds']
                        and all((v and v['id']) == (item['controls'][k] and item['controls'][k]['id'])
                                for k,v in first['controls'].items()))
     if all_names[-1] in by_name:

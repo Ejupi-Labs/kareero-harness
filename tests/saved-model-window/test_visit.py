@@ -87,13 +87,17 @@ def observation(subject='current', scope='matched', appearance='light'):
             controls[k] = {'id': offset+i, 'disabled':False,'held':expect['pending'] and k in ('check','first')}
             data[k] = data[k] or measurement([1800,5000,13000,7000],data[focus]['clip'],edge=False)
         if expect['proof']:
+            for field in visit.HEADERS.values():
+                header = data[field] = measurement([1800,14000,23000,18500],data[focus]['clip'],edge=False)
+                header.update(lines=[[1800,14000,10000,16000],[14000,14000,22500,16000]],lineHits=[True,True])
             data['description'] = measurement([1800,8000,13000,9500],data[focus]['clip'],edge=False)
             if expect['messages'][1]!='empty':
                 data['status'] = measurement([1800,10000,13000,13000],data[focus]['clip'],edge=False)
         target = [focus,controls[focus]['id']]
         if active != target:
-            send('shift+Tab' if name in ('action','back') else 'Tab',target)
+            send('shift+Tab' if name in (*visit.HEADERS,'back') else 'Tab',target)
         facts = {**expect,'main':55,'focused':target[1],'owners':[offset+20,offset+21] if expect['rows'] else [],
+                 'contextIds':[offset+23,offset+24,offset+25] if expect['proof'] else [],
                  'statusId':offset+22 if expect['proof'] else 0,'inputCount':len(ledger['keys']),'controls':controls}
         rows.append({'name':name,'measurements':data,'facts':facts,'layout':window.layout(data,focus),
                      'focus':focus,'sha256':'a'*64})
@@ -164,6 +168,62 @@ class VisitTests(unittest.TestCase):
                 if change=='status': facts['statusId'] += 1
                 with self.assertRaises(receipt.ReceiptError):
                     receipt.checked_report(attempt,'current','light','matched')
+
+    def test_requires_both_reacquired_headers_and_uncovered_notice(self):
+        for appearance in window.SIZES:
+            for name,field in {**visit.HEADERS,'action':'description'}.items():
+                for change in ('covered','line-covered','clipped','detached','removed-line'):
+                    with self.subTest(appearance=appearance,name=name,change=change):
+                        case = observation(appearance=appearance)
+                        frame = next(row for row in case['frames'] if row['name'] == name)
+                        item = frame['measurements'][field]
+                        if change == 'covered':
+                            item['rectangleHits'][3] = item['paintedHits'][3] = item['unobscured'] = False
+                        if change == 'line-covered':
+                            item['lineHits'][-1] = False
+                        if change == 'clipped':
+                            item['lines'][-1][2] = item['clip'][2]+1
+                        if change == 'detached':
+                            frame['facts']['contextIds'][-1] += 300
+                        if change == 'removed-line':
+                            item['lines'].pop()
+                            item['lineHits'].pop()
+                        if item['lines']:
+                            frame['layout'] = window.layout(frame['measurements'],frame['focus'])
+                        with self.assertRaises(receipt.ReceiptError):
+                            receipt.checked_report(case,'current',appearance,'matched')
+
+    def test_reading_key_only_on_anchored_dark_check_before_activation(self):
+        case = observation(appearance='doubled-dark')
+        keys = case['ledger']['keys']
+        frame = next(row for row in case['frames'] if row['name']=='second-header')
+        index = frame['facts']['inputCount']
+        owner = ['check',frame['facts']['focused']]
+        item = frame['measurements']['secondHeader']
+        item.update(box=[1800,500,23000,3500],lines=[[1800,500,10000,2500],[14000,500,22500,2500]])
+        step = gesture('Up',owner,owner)
+        step['fromBox'] = keys[index-1]['toBox'] = [1800,3000,13000,5000]
+        keys.insert(index,step)
+        case['keyCount'] += 1
+        for row in case['frames']:
+            if row['facts']['inputCount'] >= index:
+                row['facts']['inputCount'] += 1
+        self.assertEqual(receipt.checked_report(case,'current','doubled-dark','matched'),window.SIZES['doubled-dark'])
+        self.assertFalse(visit.valid_gestures(keys[:index+1],'current','matched','light',complete=False))
+        for change in ('release','shift','control','owner','click','moved','still','excess','untrusted'):
+            with self.subTest(change=change):
+                attempt = deepcopy(case)
+                key = attempt['ledger']['keys'][index]
+                if change == 'release': key['events'].pop()
+                if change in ('shift','control'): key['events'][0][change] = True
+                if change == 'owner': key['events'][1]['identity'] += 1
+                if change == 'click': key['events'].append(edge('click',None,'',None,owner))
+                if change == 'moved': key['toBox'][0] += 10
+                if change == 'still': key['toBox'] = key['fromBox']
+                if change == 'excess': key['toBox'] = [1800,13000,13000,15000]
+                if change == 'untrusted': key['events'][0]['trusted'] = False
+                with self.assertRaises(receipt.ReceiptError):
+                    receipt.checked_report(attempt,'current','doubled-dark','matched')
 
     def test_inventory_must_be_reviewed_and_distinct(self):
         compare.pinned()

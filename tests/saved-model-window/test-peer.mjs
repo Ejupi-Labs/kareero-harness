@@ -83,3 +83,30 @@ test('rejects early or late release, lookup, writes and out-of-order setup',asyn
   ui.advance(9000);
   assert.throws(ui.release);
 });
+
+test('requires both indexed references and both exact labels inside each header',()=>{
+  const {indexedHeader} = fixture().window.modelVisit;
+  for (const index of [0,1]) {
+    const id = 'saved-model-label-'+index, note = {id:'saved-model-use-'+index,children:[]};
+    const row = {getAttribute:key=>key==='aria-labelledby' ? id : null};
+    const button = {getAttribute:key=>key==='aria-describedby' ? id+' '+note.id : null};
+    const model = {tagName:'STRONG',textContent:'sample-model',children:[]};
+    const port = {tagName:'SPAN',textContent:'Port '+(11434+index),children:[]};
+    const header = {parentElement:row,id,children:[model,port],textContent:'sample-model '+port.textContent};
+    const valid = () => indexedHeader(row,header,note,button,index);
+    assert.equal(valid(),true);
+    row.detachedLabel = model;
+    header.children = [port];
+    assert.equal(valid(),false);
+    header.children = [model,port];
+    header.parentElement = {};
+    assert.equal(valid(),false);
+    header.parentElement = row;
+    header.id = 'saved-model-label-'+(1-index);
+    assert.equal(valid(),false);
+    header.id = id;
+    port.textContent = 'Port '+(11435-index);
+    header.textContent = 'sample-model '+port.textContent;
+    assert.equal(valid(),false);
+  }
+});

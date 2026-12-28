@@ -57,8 +57,19 @@
   Object.defineProperty(window,'__TAURI_INTERNALS__',{value:Object.freeze({invoke})});
   if (source !== 'foreign') Object.defineProperty(window,'isTauri',{value:true});
   if (source !== 'absent') Object.defineProperty(window,'__KAREERO_SAVED_MODEL_CHECK__',{value:source === 'unsupported' ? 2 : 1});
+  function indexedHeader(row,header,note,button,index) {
+    if (!header || !note || !button || header.parentElement !== row || header.children.length !== 2 ||
+        header.id !== 'saved-model-label-'+index || note.id !== 'saved-model-use-'+index ||
+        row.getAttribute('aria-labelledby') !== header.id ||
+        button.getAttribute('aria-describedby') !== header.id+' '+note.id) return false;
+    const [model,port] = header.children;
+    return model.tagName === 'STRONG' && port.tagName === 'SPAN' &&
+      !model.children.length && !port.children.length && !note.children.length &&
+      model.textContent === label && port.textContent === 'Port '+(11434+index) &&
+      header.textContent.trim().replace(/\s+/g,' ') === label+' '+port.textContent;
+  }
   if (typeof document === 'undefined') {
-    Object.defineProperty(window,'modelVisit',{value:Object.freeze({release})});
+    Object.defineProperty(window,'modelVisit',{value:Object.freeze({release,indexedHeader})});
     return;
   }
   const ids = new WeakMap(), events = [];
@@ -123,12 +134,12 @@
       return status;
     });
     const notes = entries.map(row => one(row,'.saved-model-check p[id]',n=>named(n,notice)));
+    const headers = entries.map(row => one(row,'header[id]'));
     const proof = validRows && total === 2 && entries.every((row,i) => {
-      const header = one(row,'header[id]'), note = notes[i], button = checks[i], status = statuses[i];
-      return header && note && button && status && status.getAttribute('aria-atomic') === 'true' &&
-        ['polite',null].includes(status.getAttribute('aria-live')) && header.id && note.id &&
-        row.getAttribute('aria-labelledby') === header.id && !!one(header,'span',n=>named(n,'Port '+(11434+i))) &&
-        button.getAttribute('aria-describedby') === header.id+' '+note.id &&
+      const header = headers[i], note = notes[i], button = checks[i], status = statuses[i];
+      return indexedHeader(row,header,note,button,i) && [...header.children].every(visible) &&
+        status && status.getAttribute('aria-atomic') === 'true' &&
+        ['polite',null].includes(status.getAttribute('aria-live')) &&
         [header,note].every(node=>[...document.querySelectorAll('[id]')].filter(el=>el.id===node.id).length===1) &&
         button.closest('.saved-model-check')?.dataset.modelIndex === String(i) &&
         button.parentElement === note.parentElement && button.parentElement === status.parentElement.parentElement;
@@ -138,13 +149,13 @@
     const clean = total === 0 && !main?.querySelector('.saved-model-check') &&
       !main?.textContent.includes('Check local model') && ![...messages.keys()].some(msg=>msg && main?.textContent.includes(msg));
     return {main,kind,controls,entries,rows:validRows,setup,proof,clean,
-      description:notes[1],statusNode:statuses[1],statuses};
+      headers,description:notes[1],statusNode:statuses[1],statuses};
   }
   const clock = () => Math.round(performance.now() * 1000);
   const owner = (node,controls) => Object.keys(controls).find(key => node && controls[key] === node) ?? 'other';
   const focused = () => document.hasFocus() && document.visibilityState === 'visible' && window === top;
-  const names = new Map([['Enter','return'],['Tab','tab'],['Shift','shift']]);
-  const codes = ['Enter','Tab','ShiftLeft'];
+  const names = new Map([['Enter','return'],['Tab','tab'],['Shift','shift'],['ArrowUp','up']]);
+  const codes = ['Enter','Tab','ShiftLeft','ArrowUp'];
   function logical(event) {
     if (event.shiftKey && event.code === 'Tab' && event.keyCode === 9) {
       return ({'Tab':'shift-tab','Unidentified':'unidentified','':'empty','ISO_Left_Tab':'x11-reverse-tab'})[event.key] ?? 'other';
@@ -187,7 +198,7 @@
       }])),
       route:v.kind, rows:v.rows, owners:v.entries.map(id), setup:v.setup, proof:v.proof, clean:v.clean,
       messages:v.statuses.map(node=>node ? messages.get(node.textContent) ?? 'other' : null),
-      statusId:id(v.statusNode)};
+      contextIds:v.proof ? [...v.headers.map(id),id(v.description)] : [], statusId:id(v.statusNode)};
   }
   const unit = number => Math.round(number * 64);
   const box = rect => [rect.left, rect.top, rect.right, rect.bottom].map(unit);
@@ -240,16 +251,27 @@
     return points.map(([x, y]) => node.contains(elementAt(x, y)));
   }
 
-  function measure(node, rounded = false) {
+  function measure(node, rounded = false, context = false) {
     if (!visible(node)) return null;
     const bounds = node.getBoundingClientRect();
     const range = document.createRange();
     const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    const lines = [];
+    const lines = [], lineHits = [];
     for (let leaf = text.nextNode(); leaf; leaf = text.nextNode()) {
       if (!leaf.textContent.trim() || !visible(leaf.parentElement)) continue;
       range.selectNodeContents(leaf);
-      lines.push(...[...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0).map(box));
+      const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+      if (context && !rects.length) return null;
+      for (const rect of rects) {
+        lines.push(box(rect));
+        if (context) {
+          const owner = leaf.parentElement, points = probePoints(rect,null,false);
+          const outer = owner.getBoundingClientRect();
+          lineHits.push(!!points && rect.left >= outer.left && rect.right <= outer.right &&
+            rect.top >= outer.top && rect.bottom <= outer.bottom && getComputedStyle(owner).opacity === '1' &&
+            probeHits(owner,points.original,(x,y)=>document.elementFromPoint(x,y)).every(Boolean));
+        }
+      }
     }
     const field = node.matches('input,select');
     if (!lines.length && field) lines.push(box(bounds));
@@ -260,6 +282,7 @@
       bottom = Math.min(innerHeight, visualViewport.height);
     for (let parent = node.parentElement; parent && parent !== document.scrollingElement; parent = parent.parentElement) {
       const css = getComputedStyle(parent);
+      if (context && css.opacity !== '1') lineHits.fill(false);
       const clipsX = /^(auto|scroll|hidden|clip)$/.test(css.overflowX);
       const clipsY = /^(auto|scroll|hidden|clip)$/.test(css.overflowY);
       if (!clipsX && !clipsY) continue;
@@ -271,13 +294,14 @@
         unit(parent.scrollLeft), unit(parent.scrollTop)]);
     }
     const style = getComputedStyle(node);
+    if (context && style.opacity !== '1') lineHits.fill(false);
     const outline = style.outlineStyle === 'none' ? 0
       : Math.max(0, unit(parseFloat(style.outlineWidth)));
     const points = probePoints(bounds, style, rounded);
     if (!points) return null;
     const rectangleHits = probeHits(node, points.original, (x, y) => document.elementFromPoint(x, y));
     const paintedHits = probeHits(node, points.adjusted, (x, y) => document.elementFromPoint(x, y));
-    return { box: box(bounds), lines, clip: [left, top, Math.max(left, right), Math.max(top, bottom)].map(unit), scroll,
+    return { box: box(bounds), lines, lineHits, clip: [left, top, Math.max(left, right), Math.max(top, bottom)].map(unit), scroll,
       outline: [outline, unit(parseFloat(style.outlineOffset))], focusVisible: node.matches(':focus-visible'),
       unobscured: paintedHits.every(Boolean), rectangleHits, paintedHits };
   }
@@ -290,7 +314,8 @@
       font:getComputedStyle(document.documentElement).fontSize, dark:matchMedia('(prefers-color-scheme: dark)').matches,
       timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone === 'UTC',
       ...Object.fromEntries(Object.entries(view.controls).map(([key,node]) => [key,measure(node,node?.tagName === 'BUTTON')])),
-      description:measure(view.description), status:measure(view.statusNode),
+      firstHeader:measure(view.headers[0],false,true), secondHeader:measure(view.headers[1],false,true),
+      description:measure(view.description,false,true), status:measure(view.statusNode),
     };
   }
   Object.defineProperty(window,'modelVisit',{ value:Object.freeze({
