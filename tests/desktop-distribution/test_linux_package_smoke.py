@@ -255,6 +255,74 @@ class ReceiptControls(unittest.TestCase):
         self.assertLess(len(json.dumps(receipt)),512)
 
 
+class PairDispatchTests(unittest.TestCase):
+    revision = "e288572be44095e0e7d13a595347e2551435748d"
+    workflow = "a" * 40
+    branch = "check-the-saved-graphical-receipt-after-reopening"
+    repository = "Ejupi-Labs/kareero-harness"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        self.product = root / "product"
+        self.product.mkdir()
+        self.verifier = root / "verifier"
+        self.script = self.verifier / "tests/desktop-distribution/linux_package_smoke.py"
+        self.script.parent.mkdir(parents=True)
+        self.script.touch()
+        ref = "refs/heads/" + self.branch
+        self.env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ATTEMPT="1",
+                        GITHUB_REPOSITORY=self.repository, GITHUB_SHA=self.workflow,
+                        GITHUB_WORKFLOW_SHA=self.workflow, GITHUB_REF=ref, GITHUB_WORKSPACE=str(root),
+                        GITHUB_WORKFLOW_REF=self.repository + "/.github/workflows/linux-desktop.yml@" + ref,
+                        RUNNER_ENVIRONMENT="github-hosted", RUNNER_OS="Linux", RUNNER_ARCH="X64")
+        self.event = {"ref": self.branch, "repository": {"full_name": self.repository}}
+
+    def dispatch(self, *, product=None, script=None, revision=None, event=None, env=None, fault=None):
+        import linux_package_smoke as smoke
+
+        def git(root, *args):
+            self.assertEqual(root, self.verifier)
+            if args == ("rev-parse", "HEAD"):
+                return (self.revision if fault == "head" else self.workflow).encode() + b"\n"
+            if args == ("status", "--porcelain", "--untracked-files=all"):
+                return b"?? extra\n" if fault == "dirty" else b""
+            self.assertEqual(args, ("merge-base", "--is-ancestor", self.revision, "HEAD"))
+            if fault == "ancestry":
+                raise RuntimeError("Unrelated checkout")
+            return b""
+
+        with patch.dict("os.environ", self.env | (env or {}), clear=True), \
+                patch.object(smoke, "__file__", str(script or self.script)), patch.object(smoke, "git", git):
+            return smoke.pair_dispatch(product or self.product, revision or self.revision, self.workflow,
+                                       self.event if event is None else event)
+
+    def test_exact_dispatch(self):
+        self.assertIsNone(self.dispatch())
+
+    def test_dispatch_authority(self):
+        for key, value in dict(GITHUB_EVENT_NAME="push", GITHUB_RUN_ATTEMPT="2",
+                               GITHUB_REPOSITORY="other/repo", GITHUB_SHA=self.revision,
+                               GITHUB_WORKFLOW_SHA=self.revision, GITHUB_REF="refs/heads/main",
+                               GITHUB_WORKFLOW_REF=self.env["GITHUB_WORKFLOW_REF"].replace("linux-desktop", "check"),
+                               RUNNER_ENVIRONMENT="self-hosted", RUNNER_OS="Windows", RUNNER_ARCH="ARM64").items():
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                self.dispatch(env={key: value})
+        for change in ({"ref": "main"}, {"repository": {"full_name": "other/repo"}}):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                self.dispatch(event=self.event | change)
+
+    def test_checkout_identity(self):
+        other = self.product / self.script.relative_to(self.verifier)
+        other.parent.mkdir(parents=True)
+        other.touch()
+        for change in ({"product": self.verifier}, {"script": other},
+                       {"revision": "b" * 40}, {"fault": "head"}, {"fault": "dirty"}, {"fault": "ancestry"}):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                self.dispatch(**change)
+
+
 def control_report():
     SmokeControls.observed = {}
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(SmokeControls)
