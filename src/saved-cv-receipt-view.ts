@@ -535,6 +535,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   panel.append(action);
   let open = false, generation = 0, stopReading: (() => void) | undefined;
   let comparison: AbortController | undefined, words: HTMLElement | undefined, details: HTMLElement | undefined;
+  let readingComparison: AbortController | undefined;
   let inspectionRecordControl: ReturnType<typeof inspectionRecord> | undefined;
   let openingDraft: AbortController | undefined;
   const viewPages = doc.createElement('button'), pagesFeedback = doc.createElement('p');
@@ -678,7 +679,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   function closeComparison() {
     requiredPassages?.dispose(); requiredPassages = undefined;
     closePassages?.();
-    comparison?.abort(); comparison = undefined;
+    comparison?.abort(); comparison = readingComparison = undefined;
     textOutcome.remove(); textStatus.textContent = ''; textOutcome.style.minHeight = '';
     words?.remove(); words = undefined;
     label(compare, compareText);
@@ -1011,7 +1012,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     }
 
     const request = new AbortController();
-    comparison = request;
+    comparison = readingComparison = request;
     const active = () => comparison === request && owned() && panel.contains(compare) && !request.signal.aborted;
     label(compare, returnToFile);
     textStatus.textContent = textPending;
@@ -1031,6 +1032,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     const handoff = !pending && reading.waiting();
     reading.dispose();
     request.signal.removeEventListener('abort', reading.dispose);
+    if (readingComparison === request) readingComparison = undefined;
     if (!active()) return;
 
     const restoreReader = preserveOtherReader(doc, panel, details);
@@ -1050,5 +1052,8 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     textOutcome.focus({ preventScroll: true });
     if (active()) revealSavedCvControl(compare, textOutcome, textOutcome);
   };
-  return { panel, action, close };
+  // A settled comparison may stay open. Only an outstanding visit still needs its host.
+  const pending = () => !!(stopReading || readingComparison || openingDraft || readingChanges || pagesVisit ||
+    inspectionRecordControl?.pending() || requiredPassages?.pending());
+  return { panel, action, close, pending };
 }

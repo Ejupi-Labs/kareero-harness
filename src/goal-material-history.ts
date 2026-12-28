@@ -9,7 +9,9 @@ import { observeReviewText } from './review-text-interaction';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { SavedCvReceipts } from './saved-cv-receipt';
 import { revealSavedCvControl, savedCvReceiptControl, unconfirmedCvFile, watchCvFileReader, type ReadSavedCvPages } from './saved-cv-receipt-view';
-import { revealWorkspaceControl } from './workspace-focus';
+import { focusWithoutMovingReadingPosition, revealWorkspaceControl } from './workspace-focus';
+import { createSavedApplicationPackets } from './native-saved-application-packets';
+import { mountSavedApplicationPackets } from './saved-application-packets';
 import type { SavedDocument } from './career-documents';
 import type { SavedBinding } from './saved-cv-inspection-contract';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
@@ -178,7 +180,13 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   checkLetter.setAttribute('aria-describedby', letterMessage.id);
   section.append(heading, exit);
   if (letter) section.append(letterMessage, checkLetter);
-  section.append(lookup, catalogMessage, list, paging, reviewMessage, detail, letterAnnouncement);
+  const packets = button('Saved application packets', openPackets);
+  const packetHint = doc.createElement('p');
+  packetHint.setAttribute('role', 'status');
+  packetHint.id = idField.id + '-packets';
+  packets.setAttribute('aria-describedby', packetHint.id);
+  let packetVisit: { host: HTMLElement; view: ReturnType<typeof mountSavedApplicationPackets> } | undefined;
+  section.append(lookup, catalogMessage, list, paging, reviewMessage, detail, letterAnnouncement, packets, packetHint);
   host.replaceChildren(section);
   const currentHost = () => !disposed && host.isConnected && section.parentElement === host && !section.hidden;
   const draftHandoffReady = () => currentHost() && !checkingReturn && pendingCatalogRead === undefined &&
@@ -204,10 +212,40 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   section.addEventListener('focusin', event => {
     const target = event.target;
     if (restoring || !(target instanceof HTMLElement)) return;
-    if (target === heading || target === exit || target === checkLetter || target === idField || target === find ||
+    if (target === heading || target === exit || target === packets || target === checkLetter || target === idField || target === find ||
         list.contains(target) || paging.contains(target) || target === displayed?.title) revealHistoryFocus(target);
   });
   if (initialLetter?.focusOnMount ?? !!activeElement()) heading.focus();
+
+  function openPackets() {
+    if (packetVisit || !currentHost()) return;
+    if (!draftHandoffReady() || progress.size || heldInteractions.size || cvDetail?.receipt?.pending()) {
+      packetHint.textContent = 'Wait for the current review to finish, then choose Saved application packets again.';
+      return;
+    }
+    packetHint.textContent = '';
+    const position = captureDocumentScroll(doc), selection = doc.getSelection();
+    const range = selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode &&
+        section.contains(selection.anchorNode) && section.contains(selection.focusNode)
+      ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : null;
+    const child = doc.createElement('div');
+    section.hidden = true; section.inert = true;
+    host.append(child);
+    const view = mountSavedApplicationPackets(child, goalId, createSavedApplicationPackets(goalId, call), () => {
+      if (disposed || packetVisit?.host !== child || child.parentElement !== host || section.parentElement !== host) return;
+      packetVisit = undefined;
+      child.remove();
+      section.hidden = false; section.inert = false;
+      if (!currentHost()) return;
+      restoring = true;
+      try {
+        focusWithoutMovingReadingPosition(packets);
+        if (range && section.contains(range[0]) && section.contains(range[2])) selection?.setBaseAndExtent(...range);
+        position.restore();
+      } finally { restoring = false; }
+    });
+    packetVisit = { host: child, view };
+  }
 
   function rememberLetterFile(row: MaterialReview) {
     const id = row.operation.operationId;
@@ -1041,6 +1079,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   if (letter) void open(letter.original.operationId, heading);
   return { dispose() {
     disposed = true; draftVisit++; draftEditor?.dispose(); draftEditor = undefined;
+    packetVisit?.view.dispose(); packetVisit?.host.remove(); packetVisit = undefined;
     pendingRecoveryReads.clear();
     cvDetail?.receipt?.close();
     host.querySelector(':scope > .history-current-draft')?.remove();

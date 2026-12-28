@@ -1,0 +1,63 @@
+.saved-application-packets {
+  max-inline-size: 48rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.saved-application-packets > h1 {
+  margin-block: 0 .75rem;
+  font-size: 2rem;
+  line-height: 1.2;
+}
+.saved-application-packets > p,
+.saved-application-packets > button { margin-block-start: 1rem; }
+.saved-application-packets > [role=status] { font-weight: 600; }
+.saved-application-packets :is(button, summary, [tabindex="-1"]) {
+  scroll-margin-block: .8rem;
+}
+.saved-application-packets :is(button, summary, [tabindex="-1"]):focus {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.saved-application-packets .button {
+  white-space: normal;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+.saved-application-packets .button[aria-disabled=true] {
+  background: var(--soft);
+  color: var(--muted);
+  cursor: default;
+}
+.packet-history-list, .packet-history-files {
+  margin: 0;
+  padding: 0;
+}
+.packet-history-list { list-style: none; }
+.packet-history-files { padding-inline-start: 1.75rem; }
+.packet-history-list > li, .packet-history-files > li {
+  border-block-start: 1px solid var(--border);
+  margin-block-start: 1.25rem;
+  padding-block-start: 1rem;
+}
+.packet-history-identity > h2, .packet-history-files > li > h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  line-height: 1.35;
+}
+.packet-history-identity > p, .packet-history-files > li > p { margin-block: .4rem 0; }
+.packet-history-identity > p, .packet-history-files > li > p:not([dir]) {
+  color: var(--muted);
+  font-size: .95rem;
+  font-variant-numeric: tabular-nums;
+}
+.packet-history-list > li > .button,
+.packet-history-files > li > .button { margin-block-start: .8rem; }
+.packet-history-files .saved-packet-cv-reader {
+  margin-block-start: 1rem;
+  padding-block-start: .5rem;
+  border-block-start: 1px solid var(--border);
+}
+.packet-history-files .saved-cv-text p { white-space: pre-wrap; }
+@media (forced-colors: active) {
+  .saved-application-packets .button[aria-disabled=true] { color: GrayText; border-color: GrayText; }
+}

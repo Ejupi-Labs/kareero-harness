@@ -1,5 +1,6 @@
 import type { CvDraftWorkspace, LocalOrderIntent } from './campaign-cv-draft';
 import './styles.css';
+import './saved-application-packets.css';
 import { button, createStatusPublisher, escapeHtml } from './workspace-controls';
 import { watchPendingGoalFields } from './goal-field-position';
 import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
@@ -309,7 +310,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       </section>
       <div class="goal-next">
         <div class="goal-task" data-focus-context>
-          <div><h2>Work on this goal</h2><p>Search saved vacancies in the agent session or return to a document.</p></div>
+          <div><h2>Work on this goal</h2><p>Search saved vacancies in the agent session. Find documents and saved application packets in review history.</p></div>
           <div class="actions">${button('Open agent session', 'open-agent')}${button('Document review history', 'open-material-history', { secondary: true })}</div>
         </div>
         <div class="goal-task" data-focus-context>

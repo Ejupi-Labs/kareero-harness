@@ -208,7 +208,7 @@ function compareResponse(value: unknown, original: ConfirmedPacketCv): PacketCvC
   return { state: 'matches', reference, review, paragraphs };
 }
 
-function savedPacketCvReaders(call: Call): Pick<SavedPacketCvService, 'read' | 'compare'> {
+export function savedPacketCvReaders(call: Call): Pick<SavedPacketCvService, 'read' | 'compare'> {
   return {
     async read(reference) {
       let frozen: SavedPacketCvReference;
