@@ -201,3 +201,101 @@ it('keeps the ordinary review action usable without running a source check', asy
   expect(ordinary).toHaveLength(1);
   expect(app.writing.open).not.toHaveBeenCalled();
 });
+
+it.each(['Campaign', 'Panta'] as const)('associates the unavailable %s hint and reveals the complete group on focus', async scope => {
+  const app = setup(scope, async () => null); await flush();
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  for (const language of ['', 'it']) {
+    if (language) app.language(language);
+    const check = app.checkButton();
+    const panel = check.closest<HTMLElement>('.letter-input-check')!;
+    const description = panel.querySelector<HTMLElement>('p:first-child')!;
+    const status = panel.querySelector<HTMLElement>('[role="status"]')!;
+    expect(description.textContent).toContain('No model is contacted.');
+    expect(status.textContent).toBe(language ? 'Choose at least one confirmed fact.' : 'Use it for Italian or fr-CH for Swiss French.');
+    expect(check.getAttribute('aria-describedby')).toBe(description.id + ' ' + status.id);
+    expect(document.getElementById(status.id)).toBe(status);
+    const bottom = window.innerHeight;
+    vi.spyOn(check, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, bottom - 100, 260, 74));
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, bottom - 300, 360, 370));
+    scroll.mockClear();
+    check.focus();
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 80, behavior: 'instant' });
+    check.click();
+    expect(app.checks()).toHaveLength(0);
+  }
+  app.choose();
+  const check = app.checkButton();
+  expect(check.getAttribute('aria-describedby')).toBe(check.parentElement!.querySelector('p')!.id);
+});
+
+it.each(['Campaign', 'Panta'] as const)('measures %s answers on activation and never scrolls on settlement', async scope => {
+  const reply = pending();
+  const app = setup(scope, () => reply.promise); await flush();
+  app.language(scope === 'Campaign' ? 'it' : 'fr-CH'); app.choose();
+  const check = app.checkButton();
+  const panel = check.parentElement!;
+  const status = panel.querySelector<HTMLElement>('[role="status"]')!;
+  check.focus();
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const bottom = window.innerHeight;
+  vi.spyOn(check, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, bottom - 142, 460, 110));
+  let answers: string[] = [];
+  vi.spyOn(status, 'getBoundingClientRect').mockImplementation(() => {
+    const samples = [...panel.querySelectorAll('p[aria-hidden="true"]')];
+    answers = samples.map(node => node.textContent ?? '');
+    return new DOMRect(10, bottom - 16, 524, samples.length ? 220 : 44);
+  });
+  check.click();
+  expect(answers).toContain('A contribution exceeds 2,000 bytes. Choose a shorter confirmed fact.');
+  expect(answers).toContain('1 confirmed fact · 12,288 of 12,288 UTF-8 bytes. Text fits. Model, full request and token limit still unchecked.');
+  expect(answers).toHaveLength(14);
+  expect(panel.querySelector('[aria-hidden]')).toBeNull();
+  expect(panel.querySelectorAll('[role="status"]')).toHaveLength(1);
+  expect(status.style.minBlockSize).toBe('220px');
+  expect(status.textContent).toBe('Checking sources on this device…');
+  expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 214, behavior: 'instant' });
+  app.control('review').focus();
+  scroll.mockClear();
+  reply.resolve(scope === 'Campaign' ? { status: 'checked', factCount: 1, selectedBytes: 27 } : { status: 'fact_size' });
+  await flush();
+  expect(document.activeElement).toBe(app.control('review'));
+  expect(status.style.minBlockSize).toBe('220px');
+  expect(status.textContent).toContain(scope === 'Campaign' ? '1 confirmed fact · 27 of 12,288 UTF-8 bytes' : '2,000 bytes');
+  expect(app.checks()).toHaveLength(1);
+  expect(scroll).not.toHaveBeenCalled();
+});
+
+it.each(['current', 'language', 'source', 'back'])('preserves selected progress across a %s answer and rechecks ownership on release', async change => {
+  const reply = pending();
+  const app = setup('Campaign', () => reply.promise); await flush();
+  app.language('it'); app.choose();
+  const check = app.checkButton();
+  check.focus(); check.click();
+  const status = check.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+  const selection = document.getSelection()!;
+  const range = document.createRange();
+  range.setStartBefore(check);
+  range.setEndAfter(status);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const initial = selection.toString();
+  expect(initial).toContain('Checking sources on this device…');
+  reply.resolve({ status: 'checked', factCount: 1, selectedBytes: 909 }); await flush();
+  document.dispatchEvent(new Event('selectionchange'));
+  expect(selection.toString()).toBe(initial);
+  expect(status.textContent).toBe('Checking sources on this device…');
+  if (change === 'language') { app.language('fr-CH'); app.language('it'); }
+  if (change === 'source') { app.choose(); app.choose(); }
+  if (change === 'back') { app.control('back').click(); app.view.dispose(); }
+  selection.removeAllRanges();
+  document.dispatchEvent(new Event('selectionchange'));
+  if (change === 'current') {
+    expect(status.textContent).toContain('909 of 12,288 UTF-8 bytes');
+    expect(document.activeElement).toBe(check);
+  } else {
+    expect(status.textContent).not.toContain('909');
+    expect(app.host.textContent).not.toContain('909');
+  }
+  expect(app.checks()).toHaveLength(1);
+});
