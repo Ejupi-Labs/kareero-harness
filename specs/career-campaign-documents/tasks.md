@@ -83,3 +83,10 @@
 - [x] Specify [saving a Word copy](contracts/save-a-word-copy-for-the-employer-website.md) from the reviewed Campaign packet with a separate user-selected letter, private folder choice and read-only Check.
 - [ ] Verify the actual CV and letter after changing the working draft and restarting. Check complete original bytes, intentionally omitted sections, cancellation, outstanding choices, existing folders, interruption and recovery on the supported Linux desktop.
 - [ ] Confirm Direct and Agent with keyboard and pointer in compact and enlarged layouts. Confirm the application never sends files, updates delivery status or treats a matching local copy as evidence of contact.
+
+## Return to a saved set through its goal
+
+- [x] Define [historical packet access](contracts/reopen-a-saved-application-packet-from-a-goal.md) independent of current eligibility.
+- [ ] Verify and implement complete page validation, immutable receipt checks and a read-only Campaign CV service.
+- [ ] Exercise the goal history entry, packet list, details, original reader, explicit retry and exact keyboard return. Guard busy and departed visits and preserve unfinished work.
+- [ ] Check the actual running comparison, then confirm saved versions after an installed cold reopen in Direct and Agent. Obtain independent functional and visual review on the exact candidate.
