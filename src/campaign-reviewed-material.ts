@@ -449,7 +449,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   const ready = () => sourcesAvailable && !loading && !busy && !checking && !pending && !awaitingReview && validLanguage(language) && (selected.size > 0 || !!narrative) && (!narrative || (text(narrative.excerpt, 2400) && narrativePage.includes(narrative.excerpt))) && [...selected].every(([id, choice]) => { const fact = facts.find(f => f.id === id); return !!fact && fact.revision === choice.revision && choice.wording === fact.contribution && text(choice.wording, 2000); });
   let preparationVersion = 0;
   function ownsPreparationControl(node: HTMLElement) {
-    return !disposed && !draftEditor && !letterEditor && node.isConnected && host?.contains(node) &&
+    return !disposed && !draftEditor && !letterEditor && node.isConnected && host?.contains(node) === true &&
       !node.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
   }
 
