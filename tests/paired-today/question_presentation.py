@@ -15,10 +15,30 @@ EVENTS = (
     "object:state-changed:selected", "object:bounds-changed", "window:deactivate",
     *CONTENT_EVENTS,
 )
+SYSTEM_EVENTS = {
+    kind + ":system": kind for kind in (
+        "object:children-changed:add", "object:children-changed:remove",
+        "object:text-changed:insert", "object:text-changed:delete",
+    )
+}
 # A single fixed interval. Its second half must be quiet, even if the
 # initial layout takes longer. No event can move either boundary.
 SETTLE = 0.5
 LIMIT = 512
+
+
+def event_kind(raw):
+    require(type(raw) is str and 0 < len(raw) <= 128, PREFIX + "kind-invalid")
+    kind = SYSTEM_EVENTS.get(raw, raw)
+    if kind in EVENTS:
+        return kind
+    # These distinctions describe a refusal only. Never trim a detail to
+    # make a signal eligible or subscribe twice to the same transition.
+    if raw.endswith(":"):
+        raise CheckFailure(PREFIX + "kind-empty")
+    if raw.endswith(":system"):
+        raise CheckFailure(PREFIX + "kind-system")
+    raise CheckFailure(PREFIX + "kind")
 
 
 def visible(node):
@@ -83,9 +103,8 @@ class QuestionPresentation:
         try:
             self.events += 1
             require(self.events <= LIMIT, PREFIX + "limit")
-            self.cause = "kind"
-            require(event.type in EVENTS, PREFIX + "kind")
-            self.record(event)
+            self.cause = "kind-invalid"
+            self.record(event, event_kind(event.type))
             return
         except CheckFailure as failed:
             self.cause = failed.reason.removeprefix(PREFIX) if isinstance(failed.reason, str) else "unknown"
@@ -116,9 +135,9 @@ class QuestionPresentation:
         self.popup_departed = True
         return True
 
-    def record(self, event):
+    def record(self, event, kind):
         self.cause = "source"
-        kind, source = event.type, event.source
+        source = event.source
         require(isinstance(source, self.accessible) and source.get_application() == self.registration,
                 PREFIX + "source")
         if kind == "window:deactivate":

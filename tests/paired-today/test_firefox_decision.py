@@ -184,7 +184,7 @@ class FirefoxDecision(unittest.TestCase):
         self.assertEqual(inventory.call_count, 1)
         self.assertEqual(evidence.call_count, 1)
 
-    def question(self, fault="none", *, cleanup=True):
+    def question(self, fault="none", *, cleanup=True, kinds=None):
         today = self.stage(False)
         import installed_firefox_popup as popup
         import question_presentation as proof
@@ -299,6 +299,8 @@ class FirefoxDecision(unittest.TestCase):
             queue.append((0.10 if fault == "early" else 0.4, movement, child, 1))
         if fault == "text":
             queue.append((0.2, "object:property-change:accessible-name", child, 1))
+        if fault in ("insert", "delete"):
+            queue.append((0.2, "object:text-changed:" + fault, child, 1))
         if fault == "departed":
             queue.append((0.15, show, root, 0))
         if fault == "duplicate":
@@ -323,6 +325,8 @@ class FirefoxDecision(unittest.TestCase):
                 data = outgoing if fault.startswith("popup-") else None if fault == "payload" else child
                 if fault.startswith("pair-add-") and kind == "object:children-changed:add":
                     data = added_child
+                if kinds:
+                    kind = kinds.get(kind, kind)
                 event = SimpleNamespace(source=node, type=kind, detail1=value, any_data=data)
                 for _ in range(proof.LIMIT + 1 if fault == "limit" else 1):
                     create.call_args.args[0](event, None)
@@ -410,6 +414,51 @@ class FirefoxDecision(unittest.TestCase):
                     self.assertLess(self.samples[0], 0.81)
                 self.assertAlmostEqual(self.samples[1]-self.samples[0], 0.12)
                 self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
+
+    def test_system_details_keep_the_first_witness_and_all_refusals(self):
+        add = "object:children-changed:add"
+        remove = "object:children-changed:remove"
+        for fault, kind, refusal in (
+                ("empty-add", add, None), ("pair-add-same", add, None), ("popup-depart", remove, None),
+                ("pair-add-competing", add, "settle-identity"), ("pair-add-detached", add, "settle-parent"),
+                ("popup-index", remove, "await-removal"), ("popup-owner", remove, "await-removal"),
+                ("insert", "object:text-changed:insert", "settle-changed"),
+                ("delete", "object:text-changed:delete", "settle-changed")):
+            for suffix in ("", ":system"):
+                with self.subTest(fault=fault, suffix=suffix):
+                    reason = self.question(fault, kinds={kind: kind + suffix})
+                    self.assertEqual(self.keys, ["Return"])
+                    registered = [row.args[0] for row in self.listener.register_with_app.call_args_list]
+                    self.assertEqual([row.args[0] for row in self.listener.deregister.call_args_list], registered)
+                    self.assertFalse(any(kind.endswith(":system") for kind in registered))
+                    if refusal:
+                        self.assertEqual(reason, "firefox-permission-request-presentation-" + refusal)
+                        self.assertEqual(self.samples, [])
+                    else:
+                        self.assertIsNone(reason)
+                        self.assertEqual(len(self.samples), 2)
+                        self.assertGreaterEqual(self.samples[0], 0.70)
+                        self.assertLess(self.samples[0], 0.81)
+                        self.assertAlmostEqual(self.samples[1] - self.samples[0], 0.12)
+
+    def test_unknown_details_never_become_a_positive_signal(self):
+        add = "object:children-changed:add"
+        for kind, cause in (
+                ("object:bounds-changed:", "kind-empty"), (add + ":", "kind-empty"),
+                ("object:state-changed:showing:system", "kind-system"),
+                ("object:property-change:accessible-name:system", "kind-system"),
+                (add + ":system:system", "kind-system"), (add + ":SYSTEM", "kind"),
+                (add + ":system:extra", "kind"), (add + ":other", "kind"),
+                (None, "kind-invalid"), ([add], "kind-invalid"), ("", "kind-invalid")):
+            with self.subTest(kind=kind):
+                reason = self.question("empty-add", kinds={add: kind})
+                self.assertEqual(reason, "firefox-permission-request-presentation-await-" + cause)
+                self.assertEqual((self.keys, self.samples), (["Return"], []))
+                self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
+                data = dict(reason=reason, observations=list(self.check.FIREFOX_VISIT[:16]), outcome="FAIL",
+                            viewports=[dict(width=960, height=700)]*2)
+                self.assertIsNotNone(self.read(**data))
+                self.assertIsNone(self.read(**{**data, "reason": reason + "-private"}))
 
     def test_no_decision_without_one_live_settled_question(self):
         for fault, detail in (("registration", "registration"), ("stale", "before-stale"), ("missing", "timeout"),
