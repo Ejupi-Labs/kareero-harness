@@ -24,8 +24,6 @@ use crate::{
         page_manifest_digest, verified_page_coverage,
     },
 };
-#[cfg(test)]
-use std::fs;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
