@@ -1,26 +1,48 @@
 //! A diagnostic for a saved connection. A matched report is never a worker proof.
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(try_from = "Value")]
 pub(crate) struct Input {
     version: u8,
-    #[serde(deserialize_with = "canonical_id")]
     connection_id: Uuid,
-    #[serde(deserialize_with = "canonical_id")]
     generation: Uuid,
 }
 
-fn canonical_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Uuid, D::Error> {
-    use serde::de::Error;
-    let value = String::deserialize(deserializer)?;
-    let id = Uuid::parse_str(&value).map_err(|_| D::Error::custom("invalid connection ID"))?;
+// A derived struct decoder alone would also accept a positional array.
+impl TryFrom<Value> for Input {
+    type Error = &'static str;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        let row = value
+            .as_object()
+            .filter(|row| row.len() == 3)
+            .ok_or("invalid input")?;
+        let version = row
+            .get("version")
+            .and_then(Value::as_u64)
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or("invalid version")?;
+        Ok(Self {
+            version,
+            connection_id: canonical_id(row.get("connectionId"))?,
+            generation: canonical_id(row.get("generation"))?,
+        })
+    }
+}
+
+fn canonical_id(value: Option<&Value>) -> Result<Uuid, &'static str> {
+    let value = value
+        .and_then(Value::as_str)
+        .ok_or("invalid connection ID")?;
+    let id = Uuid::parse_str(value).map_err(|_| "invalid connection ID")?;
     if id.get_version_num() != 4
         || id.get_variant() != uuid::Variant::RFC4122
         || id.hyphenated().to_string() != value
     {
-        return Err(D::Error::custom("invalid connection ID"));
+        return Err("invalid connection ID");
     }
     Ok(id)
 }

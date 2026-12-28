@@ -1,11 +1,12 @@
 use super::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[test]
 fn readiness_wire_requires_the_exact_saved_identity_and_closed_reply() {
     let identity = Uuid::new_v4();
     let generation = Uuid::parse_str("abcd1234-1234-4123-a123-123456789abc").unwrap();
     let wire = json!({"version":1,"connectionId":identity,"generation":generation});
+    assert!(serde_json::from_value::<Input>(json!([1, identity, generation])).is_err());
     let input: Input = serde_json::from_value(wire.clone()).unwrap();
     assert!(input.supported_version());
     assert_eq!(
@@ -28,7 +29,7 @@ fn readiness_wire_requires_the_exact_saved_identity_and_closed_reply() {
     for value in [
         json!(null),
         json!("not-an-id"),
-        json!(identity.to_string().to_uppercase()),
+        json!(generation.to_string().to_uppercase()),
     ] {
         let mut malformed = wire.clone();
         malformed["generation"] = value;

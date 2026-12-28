@@ -522,6 +522,8 @@ fn saved_model_command_fixture() {
     let body =
         json!({"input": {"version":1,"connectionId":selected.id,"generation":selected.generation}});
     assert!(get_ipc_response(&other, request(body.clone())).is_err());
+    let positional = json!({"input": [1, selected.id, selected.generation]});
+    assert!(get_ipc_response(&main, request(positional)).is_err());
     let mut malformed = body.clone();
     malformed["input"]["port"] = json!(port);
     assert!(get_ipc_response(&main, request(malformed)).is_err());
