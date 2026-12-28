@@ -262,16 +262,23 @@ export function mountApplicationPacket(
     ] as const) {
       const section = el('section');
       const heading = el('h3', name);
-      let version: HTMLSpanElement | undefined;
+      let version: HTMLParagraphElement | undefined;
       if (savedLabel) {
-        version = el('span', savedLabel);
+        version = el('p', savedLabel);
         version.className = 'packet-document-version';
         version.id = 'application-packet-document-version-' + ++nextPacketLabel;
         heading.setAttribute('aria-describedby', version.id);
         section.append(version);
       }
       section.append(heading);
-      for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
+      let firstBody: HTMLParagraphElement | undefined;
+      for (const p of paragraphs) {
+        if (p.style === 'body') {
+          const paragraph = el('p', p.text);
+          firstBody ??= paragraph;
+          section.append(paragraph);
+        } else section.append(el('h4', p.text));
+      }
       part.append(section);
       if (navigation) {
         heading.tabIndex = -1;
@@ -281,9 +288,8 @@ export function mountApplicationPacket(
           if (!canJump()) return;
           heading.focus({ preventScroll: true });
           if (doc.activeElement === heading && canJump()) {
-            const paragraph = section.querySelector('p');
-            if (version) revealWorkspaceControl(heading, version, paragraph);
-            else revealWorkspaceControl(heading, paragraph);
+            if (version) revealWorkspaceControl(heading, version, firstBody);
+            else revealWorkspaceControl(heading, firstBody);
           }
         });
         read.setAttribute('data-packet-read-document', '');
