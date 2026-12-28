@@ -42,6 +42,10 @@ RELEASE_REASONS = tuple(f'reverse-release-{reason}-4' for reason in ('unavailabl
 REVERSE_REASONS = tuple('reverse-' + reason for reason in REVERSE_FAILURES) + tuple(
     f'reverse-{reason}-{position}' for reason in POSITIONAL_REVERSE_FAILURES for position in range(1, 5)
 ) + RELEASE_REASONS
+RETURN_REASONS = ('first-preflight', 'first-drift', 'first-replaced', 'first-wrong', 'first-late',
+                  'first-transient', 'first-proof', 'later-preflight', 'later-drift', 'later-owner') + tuple(
+    f'first-still-{mouse}-{tab}-{motion}' for mouse in ('prevented', 'native')
+    for tab in ('cancelled', 'open') for motion in ('moved', 'fixed'))
 DISPLAY = ':86'
 XAUTHORITY = '/visit/home/display.auth'
 X11_LIBRARY = '/usr/lib/x86_64-linux-gnu/libX11.so.6'
@@ -287,13 +291,29 @@ def reading_motion(before, after):
     return (0 < delta <= 96*64 and after[3] - before[3] == delta and before[::2] == after[::2])
 
 
+def forward_owner(step, controls):
+    disconnect, check = controls['firstDisconnect'], controls['check']
+    return bool(step and step['key'] == 'Tab' and disconnect and not disconnect['disabled']
+                and not disconnect['held'] and check and step['before'] == ['firstDisconnect', disconnect['id']]
+                and step['after'] == ['check', check['id']])
+
+
+def valid_return(proof, path):
+    return (type(proof) is dict and proof.keys() == {'mouse', 'tab', 'path', 'moved'}
+            and type(proof['mouse']) is bool and type(proof['moved']) is bool
+            and type(proof['tab']) is bool and proof['path'] == path)
+
+
 def valid_gestures(rows, product, source, appearance, *, complete=True):
     if type(rows) is not list or not int(complete) <= len(rows) <= MAX_INPUT:
         return False
     actions, previous, previous_key, observed_end = [], None, None, 0
     reading = {'first':0,'check':0}
     for row in rows:
-        if (type(row) is not dict or row.keys() != {'key', 'before', 'after', 'start', 'end', 'point', 'native', 'events', 'fromBox', 'toBox'}
+        fields = {'key', 'before', 'after', 'start', 'end', 'point', 'native', 'events', 'fromBox', 'toBox'}
+        if previous_key == 'primary':
+            fields.add('returnProof')
+        if (type(row) is not dict or row.keys() != fields
                 or not valid_bounds(row['fromBox']) or not valid_bounds(row['toBox'])
                 or type(row['key']) is not str or type(row['native']) is not bool
                 or not integer(row['start'], observed_end, 120_000_000)
@@ -301,7 +321,8 @@ def valid_gestures(rows, product, source, appearance, *, complete=True):
                 or not valid_edges(row['events'], row['key'], row['before'], row['after'],
                                    start=row['start'], end=row['end'], point=row['point'], native=row['native'])):
             return False
-        if previous_key == 'primary' and (row['key'] != 'shift+Tab' or row['after'][0] != 'firstDisconnect'):
+        if previous_key == 'primary' and (row['key'] != 'shift+Tab' or row['after'][0] != 'firstDisconnect'
+                                          or not valid_return(row['returnProof'], 'direct')):
             return False
         observed_end, previous, previous_key = row['end'], row['after'], row['key']
         if row['key'] == 'primary':
@@ -356,11 +377,13 @@ class Journey:
         self.gestures = []
         self.calls = []
         self.main = None
+        self.returning = None
 
     def state(self, *, staged=False):
         value = self.ui.read('window.modelVisit?.inspect()')
         self.ui.require(type(value) is dict and value.get('document') is True and value.get('failed') is False,
                         'document')
+        self.returning = value.pop('returning', None)
         calls = value.get('calls')
         self.ui.require(valid_calls(calls, self.product, self.source, complete=False)
                         and calls[:len(self.calls)] == self.calls, 'call')
@@ -401,7 +424,8 @@ class Journey:
         # Use the first step of the existing traversal, never a corrective key.
         target = action['controls']['firstDisconnect']
         self.ui.require(target and integer(target['id']) and not target['disabled'] and not target['held']
-                        and self.gestures and self.gestures[-1]['key'] == 'primary'
+                        and len(self.gestures) >= 2 and self.gestures[-1]['key'] == 'primary'
+                        and forward_owner(self.gestures[-2], action['controls'])
                         and all(state['controls']['firstDisconnect'] == target and self.focuses(state, 'check')
                                 and self.owner(state) == self.gestures[-1]['after']
                                 for state in (action, held, answer)), 'target')
@@ -420,6 +444,8 @@ class Journey:
     def send(self, key, before, allow=None):
         self.ui.require(len(self.gestures) < MAX_INPUT and valid_owner(self.owner(before)), 'input')
         initial = self.owner(before)
+        first = bool(self.gestures and self.gestures[-1]['key'] == 'primary')
+        later = not first and self.ui.step == 'back' and key == 'shift+Tab'
         self.ui.require(not self.gestures or initial == self.gestures[-1]['after'],'continuity')
         if key == 'Up':
             self.ui.require(pointer_count(self.product,self.source,self.appearance) and self.ui.step == 'choose'
@@ -438,7 +464,10 @@ class Journey:
 
         def preflight():
             nonlocal start
-            self.ui.require(self.state(staged=True) == before, 'event-owner')
+            self.ui.require(self.state(staged=True) == before,
+                            'first-preflight' if first else 'later-preflight' if later else 'event-owner')
+            if first:
+                self.ui.require(self.returning and self.returning.get('path') == 'held', 'first-transient')
             trace = self.trace()
             self.ui.require(not trace['events'], 'trace')
             start = trace['observedAt']
@@ -448,7 +477,11 @@ class Journey:
             nonlocal settled, release_proved, last_prefix
             fresh = self.state(staged=True)
             self.ui.require(fresh['calls'] == before['calls'], 'call')
-            self.ui.require(shifted_state(before, fresh, key, position), 'event-owner')
+            if first:
+                self.ui.require(all(fresh['controls'][k] == before['controls'][k]
+                                    for k in ('check','firstDisconnect')), 'first-replaced')
+            self.ui.require(shifted_state(before, fresh, key, position),
+                            'first-drift' if first else 'later-drift' if later else 'event-owner')
             trace = self.trace()
             result = trace['events']
             self.ui.require(result[:len(last_prefix)] == last_prefix and len(result) == position,
@@ -457,7 +490,8 @@ class Journey:
             if position == 2:
                 settled = after
             expected = initial if position == 1 else settled
-            self.ui.require(key == 'shift+Tab' and after == expected, 'event-owner')
+            self.ui.require(key == 'shift+Tab' and after == expected,
+                            'first-late' if first else 'later-owner' if later else 'event-owner')
             reason = reverse_issue(result, tuple(initial), tuple(after), start=start,
                                    end=trace['observedAt'], through=position)
             self.ui.require(exact_events(result, start, trace['observedAt']) and reason is None,
@@ -479,6 +513,20 @@ class Journey:
         after = self.state(staged=True)
         if key == 'Up':
             self.ui.require(after == {**before,'bounds':after['bounds']},'target')
+        if first:
+            self.ui.require(self.owner(after) == settled, 'first-late')
+            self.ui.require(all(after['controls'][k] == before['controls'][k]
+                                for k in ('check','firstDisconnect')), 'first-replaced')
+            self.ui.require(shifted_state(before, after, key, 4), 'first-drift')
+            proof = self.returning
+            if settled == initial and valid_return(proof, 'held'):
+                mouse = 'prevented' if proof['mouse'] else 'native'
+                tab = 'cancelled' if proof['tab'] else 'open'
+                motion = 'moved' if proof['moved'] else 'fixed'
+                self.ui.require(False, f'first-still-{mouse}-{tab}-{motion}')
+            self.ui.require(settled == initial or self.focuses(after, 'firstDisconnect'), 'first-wrong')
+            self.ui.require(proof and proof.get('path') != 'transient', 'first-transient')
+            self.ui.require(valid_return(proof, 'direct'), 'first-proof')
         self.ui.require(allow is None or after['focus'] in allow, 'event-owner')
         trace = self.trace()
         self.ui.require(trace['events'][:len(last_prefix)] == last_prefix, 'trace')
@@ -487,12 +535,13 @@ class Journey:
         if initial[0] not in ('connections', 'check') or key not in ('Return', 'primary'):
             self.ui.require(after['calls'] == before['calls'] and after['pending'] == before['pending'],
                             'call')
-        if self.gestures and self.gestures[-1]['key'] == 'primary':
+        if first:
             self.ui.require(key == 'shift+Tab' and self.focuses(after, 'firstDisconnect')
-                            and after['controls']['firstDisconnect'] == before['controls']['firstDisconnect'], 'event-owner')
+                            and after['controls']['firstDisconnect'] == before['controls']['firstDisconnect'], 'first-replaced')
         self.commit({'key': key, 'before': initial, 'after': self.owner(after), 'start': start,
                               'end': trace['observedAt'], 'point': point, 'native': release_proved,
-                              'events': trace['events'], 'fromBox': before['bounds'], 'toBox': after['bounds']},
+                              'events': trace['events'], 'fromBox': before['bounds'], 'toBox': after['bounds'],
+                              **({'returnProof': proof} if first else {})},
                     trace['count'], after['calls'])
         return after
 
@@ -670,7 +719,10 @@ def visit(ui, product, source):
                 prior,anchor = current,state['bounds'][1]
                 state = journey.send('Up',state)
             journey.frame(name,state)
-        action = journey.frame('action',journey.focus('check'))
+        focused = journey.focus('check')
+        if pointer_count(product, source, ui.appearance):
+            require(journey.gestures and forward_owner(journey.gestures[-1], restored['controls']), 'target')
+        action = journey.frame('action',focused)
         require(action['contextIds'] == restored['contextIds'] and action['owners'] == restored['owners']
                 and action['controls'] == restored['controls'] and action['statusId'] == restored['statusId'],'target')
         journey.activate(action,key='primary' if ui.appearance == 'doubled-dark' else 'Return',allow=('check',))

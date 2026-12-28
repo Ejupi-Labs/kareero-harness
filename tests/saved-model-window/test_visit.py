@@ -94,8 +94,11 @@ def observation(subject='current', scope='matched', appearance='light'):
                 data[notice] = measurement([1800,2700,23000,3900],data[focus]['clip'],edge=False)
             if expect['messages'][1]!='empty':
                 data['status'] = measurement([1800,10000,13000,13000],data[focus]['clip'],edge=False)
+        if name == 'action' and visit.pointer_count(subject, scope, appearance):
+            send('Tab', ['firstDisconnect', controls['firstDisconnect']['id']])
         if name == 'back' and visit.pointer_count(subject, scope, appearance):
             send('shift+Tab', ['firstDisconnect', controls['firstDisconnect']['id']])
+            ledger['keys'][-1]['returnProof'] = dict(mouse=True, tab=False, path='direct', moved=True)
         target = [focus,controls[focus]['id']]
         if active != target:
             send('shift+Tab' if name in (*visit.HEADERS,'back') else 'Tab',target)
@@ -376,6 +379,30 @@ class VisitTests(unittest.TestCase):
         self.assertTrue(window.visible_context(data,'first','doubled-dark',reading=True))
         self.assertFalse(window.visible_context(data,'first','light',reading=True))
 
+    def test_compact_predecessor_and_return_path_are_bound_to_the_restored_controls(self):
+        for source in visit.ACTIVE:
+            case = observation('current', source, 'doubled-dark')
+            receipt.checked_report(case, 'current', 'doubled-dark', source)
+            for fault in ('replaced', 'other', 'transient', 'missing', 'invalid'):
+                changed = deepcopy(case)
+                keys = changed['ledger']['keys']
+                index = next(i for i, step in enumerate(keys) if step['key'] == 'primary')
+                step = keys[index + 1]
+                if fault in ('replaced', 'other'):
+                    owner = ['firstDisconnect' if fault == 'replaced' else 'secondDisconnect', 801]
+                    keys[index-2] = gesture('Tab', keys[index-2]['before'], owner)
+                    keys[index-1] = gesture('Tab', owner, keys[index-1]['after'])
+                    self.assertFalse(visit.forward_owner(keys[index-1], next(
+                        f['facts']['controls'] for f in case['frames'] if f['name'] == 'restored')))
+                elif fault == 'missing':
+                    del step['returnProof']
+                elif fault == 'invalid':
+                    step['returnProof']['tab'] = 0
+                else:
+                    step['returnProof']['path'] = 'transient'
+                with self.subTest(source=source, fault=fault), self.assertRaises(receipt.ReceiptError):
+                    receipt.checked_report(changed, 'current', 'doubled-dark', source)
+
     def test_first_reverse_step_requires_the_original_first_disconnect(self):
         for source in visit.ACTIVE:
             case = observation('current', source, 'doubled-dark')
@@ -392,6 +419,7 @@ class VisitTests(unittest.TestCase):
                               'replacement': ['firstDisconnect', 801]}.get(fault, after)
                     key = {'activate': 'Return', 'forward': 'Tab'}.get(fault, 'shift+Tab')
                     rows[index] = gesture(key, before, target)
+                    rows[index]['returnProof'] = deepcopy(keys[index]['returnProof'])
                     following = rows[index + 1]
                     rows[index + 1] = gesture(following['key'], target, following['after'])
                     if fault == 'release':
@@ -409,7 +437,7 @@ class VisitTests(unittest.TestCase):
         ui = Mock(appearance='doubled-dark', require=window.require)
         journey = visit.Journey(ui, 'current', 'stale')
         owner = ['check', 7]
-        journey.gestures = [gesture('primary', owner, owner)]
+        journey.gestures = [gesture('Tab', ['firstDisconnect', 8], owner), gesture('primary', owner, owner)]
         state = {'focus': 'check', 'focused': 7, 'controls': {
             'check': {'id': 7, 'disabled': False, 'held': False},
             'firstDisconnect': {'id': 8, 'disabled': False, 'held': False}}}

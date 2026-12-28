@@ -31,6 +31,29 @@ function fixture(source='matched') {
 }
 
 for (const source of ['matched','stale']) {
+  test('samples final cancellation and detects transient departures for '+source,()=>{
+    const {watchReturn}=fixture(source).window.modelVisit;
+    const check={}, previous={}, press={defaultPrevented:false}, tab={code:'Tab',defaultPrevented:false};
+    let top=10;
+    const watch=watchReturn(press,check,previous,()=>[0,top]);
+    press.defaultPrevented=true;
+    assert.deepEqual(structuredClone(watch.sample()),{mouse:true,tab:null,path:'held',moved:false});
+    watch.key(tab);
+    tab.defaultPrevented=true;
+    assert.deepEqual(structuredClone(watch.sample()),{mouse:true,tab:true,path:'held',moved:false});
+    const direct=watchReturn(press,check,previous,()=>[0,top]);
+    direct.key({code:'Tab',defaultPrevented:false});
+    direct.focus({type:'blur',target:check});
+    direct.focus({type:'focus',target:previous});
+    top=20;
+    assert.deepEqual(structuredClone(direct.sample()),{mouse:true,tab:false,path:'direct',moved:true});
+    for (const [monitor,node] of [[watch,check],[direct,previous]]) {
+      monitor.focus({type:'blur',target:node});
+      monitor.focus({type:'focus',target:node});
+      assert.equal(monitor.sample().path,'transient');
+    }
+  });
+
   test('holds the intended second row until release for '+source,async()=>{
     const ui=fixture(source);
     const [,input]=await ui.enter();

@@ -175,6 +175,8 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
                     insist(not reading and step['key'] == 'shift+Tab')
         if name == 'action':
             insist(index > last and all(step['key'] == 'Tab' for step in keys[last:index]))
+            if visit.pointer_count(product, scope, appearance):
+                insist(visit.forward_owner(keys[index-1], by_name['restored']['facts']['controls']))
         if name in ('action','pending','answer'):
             insist(all(row['layout'].get(key) is True for key in ('actionWhole','clearSeparation','noHorizontalOverflow')))
             if name == 'action':

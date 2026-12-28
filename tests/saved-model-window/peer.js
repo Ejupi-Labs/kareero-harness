@@ -68,8 +68,25 @@
       model.textContent === label && port.textContent === 'Port '+(11434+index) &&
       header.textContent.trim().replace(/\s+/g,' ') === label+' '+port.textContent;
   }
+  // Hold event references locally so cancellation is sampled after dispatch.
+  function watchReturn(press, check, previous, position) {
+    let tab = null, path = 'held', moved = false;
+    const start = position();
+    return {
+      key(event) { if (!tab && event.code === 'Tab') tab = event; },
+      focus(event) {
+        if (tab && path === 'held' && event.type === 'blur' && event.target === check) path = 'left';
+        else if (path === 'left' && event.type === 'focus' && event.target === previous) path = 'direct';
+        else path = 'transient';
+      },
+      sample() {
+        moved ||= position().some((value,i) => value !== start[i]);
+        return {mouse:press.defaultPrevented, tab:tab ? tab.defaultPrevented : null, path, moved};
+      },
+    };
+  }
   if (typeof document === 'undefined') {
-    Object.defineProperty(window,'modelVisit',{value:Object.freeze({release,indexedHeader})});
+    Object.defineProperty(window,'modelVisit',{value:Object.freeze({release,indexedHeader,watchReturn})});
     return;
   }
   const ids = new WeakMap(), events = [];
@@ -165,12 +182,23 @@
     }
     return names.get(event.key) ?? 'other';
   }
+  let returning = null;
+  for (const kind of ['blur','focus']) {
+    window.addEventListener(kind,event => returning?.focus(event),true);
+  }
   for (const kind of ['keydown','keyup','mousedown','mouseup','click']) {
     window.addEventListener(kind,event => {
       const mouse = !kind.startsWith('key'), view = targets();
       const node = event.target instanceof Element
         ? (mouse ? (event.target.closest('button,input,select,a,textarea') ?? event.target) : event.target) : null;
       if (events.length === 360) { spill = true; return; }
+      if (kind === 'mousedown' && node && node === view.controls.check && !returning) {
+        returning = watchReturn(event,node,view.controls.firstDisconnect,() => {
+          const box = node.getBoundingClientRect();
+          return [scrollX,scrollY,visualViewport.offsetLeft,visualViewport.offsetTop,box.left,box.top];
+        });
+      }
+      if (kind === 'keydown') returning?.key(event);
       if (kind === 'click') {
         activation = owner(node, view.controls);
         if (activation === 'check' && (!view.rows || !view.proof || !enabled)) failed = true;
@@ -194,6 +222,7 @@
   function inspect() {
     const v = targets(), active = document.activeElement;
     return {document:focused(), failed:failed || spill, calls:calls.slice(), pending:!!pending,
+      returning:returning?.sample(),
       main:id(v.main), focus:owner(active,v.controls), focused:id(active),
       bounds:active ? box(active.getBoundingClientRect()) : null,
       controls:Object.fromEntries(Object.entries(v.controls).map(([name,node]) => [name,node && {

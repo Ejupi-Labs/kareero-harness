@@ -33,12 +33,13 @@ REASONS = ('pending', 'success', 'environment', 'sandbox', 'settings', 'gtk', 'a
            'web-process-terminated', 'ownership', 'javascript', 'input', 'export', 'document', 'route',
            'content', 'release', 'target', 'trace', 'edge', 'call', 'event-owner', 'continuity',
            'paint', 'focus-order', 'geometry', 'snapshot-image',
-           'snapshot-viewport-changed', 'unexpected', *journey.REVERSE_REASONS)
+           'snapshot-viewport-changed', 'unexpected', *journey.REVERSE_REASONS, *journey.RETURN_REASONS)
 REASON_PHASES = {
     'success': ('finished',), 'gtk': ('load-renderer',), 'route': journey.PHASES,
     'focus-order': journey.PHASES, 'snapshot-image': journey.FRAMES,
     'snapshot-viewport-changed': journey.FRAMES,
     **{reason: ('choose', 'back') for reason in journey.REVERSE_REASONS},
+    **{reason: ('back',) for reason in journey.RETURN_REASONS},
 }
 
 class Refused(Exception):
