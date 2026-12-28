@@ -165,6 +165,71 @@ class VisitTests(unittest.TestCase):
                 n += 1
         self.assertEqual(n,9)
 
+    def test_departure_pairs_the_same_physical_boundaries_or_stops_at_the_first_mismatch(self):
+        import time
+        from unittest.mock import Mock
+
+        for appearance in visit.FONTS:
+            for fault, sent in ((None, 4), ('short', 0), ('order', 0), ('changed', 1), ('lost', 1),
+                                ('early-stop', 1), ('bad-trace', 2), ('release', 4), ('post-order', 4),
+                                ('post-state', 4), ('post-time', 4), ('final', 4)):
+                with self.subTest(appearance=appearance, fault=fault):
+                    ui = object.__new__(window.Window)
+                    ui.appearance, ui.step, ui.keys = appearance, 'back', 0
+                    ui.deadline = time.monotonic() + 42
+                    ui.owner, ui.xdo, ui.pump_after_input = Mock(), Mock(), Mock()
+                    journey = visit.Journey(ui, 'current', 'departure')
+                    proof = observation(scope='departure', appearance=appearance)
+                    facts = next(frame['facts'] for frame in proof['frames'] if frame['name'] == 'checking')
+                    index = facts['inputCount']
+                    journey.gestures = proof['ledger']['keys'][:index]
+                    journey.calls = proof['ledger']['calls'][:facts['callCount']]
+                    journey.offset = offset = sum(len(row['events']) for row in journey.gestures)
+                    row = proof['ledger']['keys'][index]
+                    before = {name: facts[name] for name in (*visit.FIELDS, 'controls')}
+                    before.update(document=True, failed=False, calls=journey.calls, focus='start', bounds=row['fromBox'])
+                    inspect, trace = 'window.modelVisit?.inspect()', f'window.modelVisit.trace({offset})'
+                    reads = []
+
+                    def observe(expression):
+                        released = len(reads) == 5
+                        expected = (trace, inspect) if released else (inspect, trace)
+                        self.assertEqual(expression, '[' + ', '.join(expected) + ']')
+                        reads.append(expression)
+                        n = ui.xdo.call_count
+                        state = deepcopy(before)
+                        if n >= 2:
+                            state['focus'], state['focused'] = row['after']
+                        events = {'events': deepcopy(row['events'][:n]), 'count': offset + n,
+                                  'observedAt': 10, 'failed': False}
+                        if fault == 'short': return [state]
+                        if fault == 'order': return [events, state]
+                        if fault == 'changed' and n == 1: state['trialIds'][1] += 1
+                        if fault == 'lost' and n == 1: state['document'] = False
+                        if fault == 'early-stop' and n == 1: state['calls'].append('stop')
+                        if fault == 'bad-trace' and n == 2: del events['count']
+                        if released:
+                            if fault == 'post-order': return [state, events]
+                            if fault == 'post-state': state['focused'] += 1
+                            if fault == 'post-time': events['observedAt'] = 9
+                            return [events, state]
+                        if fault == 'final' and len(reads) == 7: state['calls'].append('stop')
+                        return [state, events]
+
+                    ui.read = observe
+                    with patch.object(visit, 'native_release', return_value='keys' if fault == 'release' else 'released') as release:
+                        if fault:
+                            with self.assertRaises(window.Refused):
+                                journey.send('shift+Tab', before)
+                            self.assertEqual(journey.offset, offset)
+                            self.assertEqual(len(journey.gestures), index)
+                        else:
+                            journey.send('shift+Tab', before)
+                            self.assertEqual(journey.gestures[-1], row)
+                            self.assertEqual(len(reads), 7)
+                        self.assertEqual(release.call_count, int(sent == 4))
+                    self.assertEqual(ui.xdo.call_count, sent)
+
     def test_trial_and_retirement_require_the_same_visible_owner_and_one_bounded_reply(self):
         for scope in visit.TRIAL:
             case = observation('current',scope,'doubled-dark')

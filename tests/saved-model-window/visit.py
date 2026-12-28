@@ -416,7 +416,9 @@ class Journey:
         self.returning = None
 
     def state(self, *, staged=False):
-        value = self.ui.read('window.modelVisit?.inspect()')
+        return self.checked_state(self.ui.read('window.modelVisit?.inspect()'), staged=staged)
+
+    def checked_state(self, value, *, staged):
         self.ui.require(type(value) is dict and value.get('document') is True and value.get('failed') is False,
                         'document')
         self.returning = value.pop('returning', None)
@@ -439,13 +441,29 @@ class Journey:
         return self.ui.until(read, reason, 5)
 
     def trace(self):
-        result = self.ui.read(f'window.modelVisit.trace({self.offset})')
+        return self.checked_trace(self.ui.read(f'window.modelVisit.trace({self.offset})'))
+
+    def checked_trace(self, result):
         self.ui.require(type(result) is dict and result.keys() == {'events','count','observedAt','failed'}
                         and result['failed'] is False and type(result['events']) is list
                         and integer(result['count'],0,360)
                         and result.get('count') == self.offset + len(result['events'])
                         and integer(result.get('observedAt'), 0, 120_000_000), 'trace')
         return result
+
+    def departure_pair(self, *, released):
+        state = 'window.modelVisit?.inspect()'
+        trace = f'window.modelVisit.trace({self.offset})'
+        expressions = (trace, state) if released else (state, trace)
+        # read checks the native owner at entry. Retain the second check
+        # immediately after this one synchronous observation.
+        pair = self.ui.read('[' + ', '.join(expressions) + ']')
+        self.ui.owner()
+        self.ui.require(type(pair) is list and len(pair) == 2, 'trace')
+        sample, events = reversed(pair) if released else pair
+        self.ui.require(type(sample) is dict and sample.keys() == {
+            *FIELDS, 'document', 'failed', 'calls', 'focus', 'bounds', 'controls'}, 'document')
+        return sample, events
 
     @staticmethod
     def owner(state):
@@ -500,28 +518,47 @@ class Journey:
         last_prefix = []
         release_proved = False
         settled = None
+        pair = (later and self.product == 'current' and self.source == 'departure'
+                and before.get('trial') == 'checking' and before['calls'] == [*self.plan_before_trial(), 'start'])
+        last_sample = 0
+
+        def paired_trace(events):
+            nonlocal last_sample
+            trace = self.checked_trace(events)
+            self.ui.require(trace['observedAt'] >= last_sample, 'trace')
+            last_sample = trace['observedAt']
+            return trace
+
+        def boundary():
+            if not pair:
+                return self.state(staged=True), self.trace
+            sample, events = self.departure_pair(released=False)
+            state = self.checked_state(sample, staged=True)
+            self.ui.require(state.keys() == before.keys(), 'document')
+            return state, lambda: paired_trace(events)
 
         def preflight():
             nonlocal start
-            self.ui.require(self.state(staged=True) == before,
+            state, read_trace = boundary()
+            self.ui.require(state == before,
                             'first-preflight' if first else 'later-preflight' if later else 'event-owner')
             if first:
                 self.ui.require(self.returning and self.returning.get('path') == 'held', 'first-transient')
-            trace = self.trace()
+            trace = read_trace()
             self.ui.require(not trace['events'], 'trace')
             start = trace['observedAt']
             return True
 
         def edge(position):
             nonlocal settled, release_proved, last_prefix
-            fresh = self.state(staged=True)
+            fresh, read_trace = boundary()
             self.ui.require(fresh['calls'] == before['calls'], 'call')
             if first:
                 self.ui.require(all(fresh['controls'][k] == before['controls'][k]
                                     for k in ('check','firstDisconnect')), 'first-replaced')
             self.ui.require(shifted_state(before, fresh, key, position),
                             'first-drift' if first else 'later-drift' if later else 'event-owner')
-            trace = self.trace()
+            trace = read_trace()
             result = trace['events']
             self.ui.require(result[:len(last_prefix)] == last_prefix and len(result) == position,
                             'trace')
@@ -541,15 +578,24 @@ class Journey:
                 self.ui.owner()
                 issue = native if native in ('mask','keys') else 'unavailable'
                 self.ui.require(native == 'released', f'reverse-release-{issue}-4')
-                repeated = self.trace()
-                self.ui.require(repeated['events'] == result and self.state(staged=True) == fresh, 'reverse-release-trace-4')
+                if pair:
+                    sample, events = self.departure_pair(released=True)
+                    repeated = paired_trace(events)
+                    self.ui.require(repeated['events'] == result
+                                    and exact_events(repeated['events'], start, repeated['observedAt'])
+                                    and self.checked_state(sample, staged=True) == fresh, 'reverse-release-trace-4')
+                else:
+                    repeated = self.trace()
+                    self.ui.require(repeated['events'] == result and self.state(staged=True) == fresh, 'reverse-release-trace-4')
                 release_proved = True
             last_prefix = result
 
         point = self.ui.primary_check(preflight) if key == 'primary' else None
         if key != 'primary':
             self.ui.key(key, preflight, edge)
-        after = self.state(staged=True)
+        after, read_trace = boundary()
+        if pair:
+            self.ui.require(shifted_state(before, after, key, 4) and self.owner(after) == settled, 'later-drift')
         if key == 'Up':
             self.ui.require(after == {**before,'bounds':after['bounds']},'target')
         if first:
@@ -567,7 +613,7 @@ class Journey:
             self.ui.require(proof and proof.get('path') != 'transient', 'first-transient')
             self.ui.require(valid_return(proof, 'direct'), 'first-proof')
         self.ui.require(allow is None or after['focus'] in allow, 'event-owner')
-        trace = self.trace()
+        trace = read_trace()
         self.ui.require(trace['events'][:len(last_prefix)] == last_prefix, 'trace')
         self.ui.require(valid_edges(trace['events'], key, initial, self.owner(after), start=start,
                                         end=trace['observedAt'], point=point, native=release_proved), 'edge')

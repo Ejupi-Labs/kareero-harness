@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import window
 
@@ -32,6 +32,44 @@ def geometry(appearance='light', focus='heading'):
 
 
 class ModelWindowTests(unittest.TestCase):
+    def test_completion_yields_briefly_and_never_extends_either_deadline(self):
+        for deadline, delay, passed in ((10, .002, True), (10, 4, False), (.0015, .0015, False)):
+            viewer = object.__new__(window.Window)
+            viewer.deadline, viewer.gio = deadline, Mock()
+            clock = [0]
+            callback = []
+
+            def pump():
+                if clock[0] >= delay:
+                    callback[0](None, 'reply', None)
+
+            def sleep(seconds):
+                self.assertTrue(0 < seconds <= .001)
+                self.assertLessEqual(clock[0] + seconds, min(deadline, 4))
+                clock[0] += seconds
+                if delay == 4:
+                    clock[0] = 4
+
+            viewer.pump = pump
+            start = lambda _, done: callback.append(done)
+            with patch.object(time, 'monotonic', side_effect=lambda: clock[0]), patch.object(time, 'sleep', sleep):
+                if passed:
+                    self.assertEqual(viewer.async_result(start, lambda _, reply: reply, 'javascript'), 'reply')
+                    viewer.gio.Cancellable.return_value.cancel.assert_not_called()
+                else:
+                    with self.assertRaisesRegex(window.Refused, 'javascript'):
+                        viewer.async_result(start, Mock(), 'javascript')
+                    viewer.gio.Cancellable.return_value.cancel.assert_called_once_with()
+
+    def test_pair_keeps_the_existing_javascript_bound_and_native_owner(self):
+        viewer = object.__new__(window.Window)
+        viewer.owner = Mock()
+        for reply in ('[', '[' + ' ' * 8191 + ']'):
+            viewer.async_result = Mock(return_value=reply)
+            with self.assertRaisesRegex(window.Refused, 'javascript'):
+                viewer.read('[window.modelVisit?.inspect(), window.modelVisit.trace(0)]')
+        self.assertEqual(viewer.owner.call_count, 2)
+
     def test_lossless_geometry_transport_requires_every_field_and_row(self):
         sample = geometry(focus='start')
         sample['trialNotice'] = measurement([1800,100,13000,4000],sample['start']['clip'])

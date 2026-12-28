@@ -734,12 +734,21 @@ class Window:
                 result.append((False, None))
 
         start(cancel, done)
+        end = min(self.deadline, time.monotonic() + 4)
         try:
-            self.until(lambda: result, reason, 4)
+            while time.monotonic() < end:
+                self.pump()
+                remaining = end - time.monotonic()
+                require(remaining > 0, reason)
+                if result:
+                    break
+                time.sleep(min(.001, remaining))
+            else:
+                raise Refused(reason)
         except Refused:
             cancel.cancel()
             raise
-        require(result[0][0], reason)
+        require(len(result) == 1 and result[0][0], reason)
         return result[0][1]
 
     def read(self, expression, world=None):
