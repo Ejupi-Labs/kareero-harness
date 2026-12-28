@@ -20,7 +20,7 @@ function load(changed = true) {
   const window = { compareOriginalApplications: changed, addEventListener(name, callback) { handlers.set(name, callback); } };
   const script = readFileSync(new URL('./peer.js', import.meta.url), 'utf8')
     .replace('  function targets() {', '  function targets() { if (window.view) return window.view;')
-    .replace('  function inspect() {', '  window.checks = { evidence, documentView, disclosed, roundedControl, probePoints }; function inspect() {');
+    .replace('  function inspect() {', '  window.checks = { evidence, documentView, disclosed, roundedControl, probePoints, applicationsOwner, ringStyle, helpHit }; function inspect() {');
   runInNewContext(script, { window, top: window, structuredClone, performance: { now: () => now }, document, Element,
     scrollX: 0, scrollY: 0, getComputedStyle: () => ({ visibility: 'visible', display: 'block' }) });
   function focus(name, phase, qualified = true) {
@@ -99,6 +99,53 @@ test('only the response field and buttons use measured corners with five fixed i
   for (const index of [1, 3, 4, 5, 7]) assert.deepEqual(original[index], adjusted[index]);
   for (const index of [0, 2, 6, 8]) assert.notDeepEqual(original[index], adjusted[index]);
   assert.equal(probePoints(rect, { ...style, borderTopLeftRadius: 'invalid' }, true), null);
+});
+
+test('only the original adjacent description in the saved Applications row owns the focus context', () => {
+  const { checks, document } = load();
+  const heading = { textContent: 'Saved work', matches: () => true, nextElementSibling: {} };
+  const help = { matches: selector => selector === 'p', textContent: 'Check outcomes and follow up.' };
+  const button = { matches: () => true, textContent: 'Applications', nextElementSibling: help };
+  const row = { matches: () => true, firstElementChild: button, parentElement: heading.nextElementSibling,
+    children: [button, help] };
+  button.parentElement = row;
+  const descriptions = [help];
+  document.querySelectorAll = selector => selector === '#saved-heading' ? [heading] : descriptions;
+  const owns = () => checks.applicationsOwner(button);
+  assert.equal(owns(), true);
+  assert.equal(checks.helpHit(help, button, button), help);
+  assert.equal(checks.helpHit(help, button, help), help);
+  for (const cover of [null, row, { ...button }, { ...help }]) assert.equal(checks.helpHit(help, button, cover), null);
+  descriptions.push({ ...help });
+  assert.equal(owns(), false);
+  descriptions.pop();
+  button.parentElement = { ...row, parentElement: {} };
+  assert.equal(owns(), false);
+  button.parentElement = row;
+  button.nextElementSibling = { ...help };
+  assert.equal(owns(), false);
+  descriptions[0] = row.children[1] = button.nextElementSibling;
+  assert.equal(owns(), false);
+});
+
+test('a visible transparent zero-inset pseudo-element must carry the actual focus outline', () => {
+  const { checks } = load();
+  const bounds = { top: 5, left: 10, right: 410, bottom: 155 };
+  const style = { content: '""', position: 'absolute', display: 'block', visibility: 'visible', opacity: '1',
+    transform: 'none', clipPath: 'none', boxShadow: 'none', filter: 'none', backgroundImage: 'none', backgroundColor: 'rgba(0, 0, 0, 0)',
+    width: '400px', height: '150px', outlineStyle: 'solid', outlineWidth: '3px', outlineOffset: '3px',
+    outlineColor: 'rgb(21, 78, 117)' };
+  for (const side of ['Top', 'Left', 'Bottom', 'Right']) {
+    style[side.toLowerCase()] = style['margin' + side] = style['padding' + side] = style['border' + side + 'Width'] = '0px';
+  }
+  assert.equal(checks.ringStyle(style, bounds, false), true);
+  assert.equal(checks.ringStyle({ ...style, outlineColor: 'rgb(137, 200, 242)' }, bounds, true), true);
+  for (const change of [{ content: 'none' }, { visibility: 'hidden' }, { opacity: '0' }, { position: 'fixed' },
+    { bottom: '1px' }, { marginLeft: '1px' }, { height: '151px' }, { backgroundColor: 'white' },
+    { transform: 'translateY(1px)' }, { outlineColor: 'transparent' }, { outlineStyle: 'none' },
+    { outlineWidth: '2px' }, { outlineOffset: '1px' }]) {
+    assert.equal(checks.ringStyle({ ...style, ...change }, bounds, false), false);
+  }
 });
 
 test('the original visit reads only list and follow-up on each attempt', async () => {

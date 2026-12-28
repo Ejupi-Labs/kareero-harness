@@ -122,6 +122,20 @@
     return box.width > 0 && box.height > 0 && style.visibility === 'visible' && style.display !== 'none';
   }
 
+  let savedRow;
+  function applicationsOwner(button) {
+    const heading = one(document, '#saved-heading');
+    const row = button.parentElement, help = one(document, '#applications-help');
+    if (!named(heading, 'Saved work') || !heading.matches('main#main-content .today-destinations > section[aria-labelledby="saved-heading"] > h2') ||
+        !row?.matches('ul > li.workspace-link[data-focus-context]') || heading.nextElementSibling !== row.parentElement ||
+        row.children.length !== 2 || row.firstElementChild !== button || !help || button.nextElementSibling !== help ||
+        !button.matches('button[type="button"][data-action="applications"][data-focus="applications"][aria-describedby="applications-help"]') ||
+        !named(button, 'Applications') || button.childElementCount || !help.matches('p') || help.childElementCount ||
+        !named(help, 'Check outcomes and follow up.')) return false;
+    savedRow ??= { heading, row, button, help };
+    return savedRow.heading === heading && savedRow.row === row && savedRow.button === button && savedRow.help === help;
+  }
+
   function today(main, root, controls) {
     controls.navToday = one(document, '.workspace-nav [data-action="today"]');
     controls.navSettings = one(document, '.workspace-nav [data-action="settings"]');
@@ -136,7 +150,7 @@
       links?.length === 6 && Object.entries(labels).every(([name, text], index) => {
         controls[name] = links[index];
         return named(links[index], text);
-      }) && controls.applications.dataset.action === 'applications';
+      }) && controls.applications.dataset.action === 'applications' && applicationsOwner(controls.applications);
   }
 
   function listView(root, controls, content) {
@@ -412,7 +426,12 @@
     return points.map(([x, y]) => node.contains(elementAt(x, y)));
   }
 
-  function measure(node, rounded = false) {
+  function helpHit(help, button, actual) {
+    // A hit on ::before is reported as its originating button, never the row.
+    return actual === button || actual === help ? help : null;
+  }
+
+  function measure(node, rounded = false, overlay = null) {
     if (!visible(node)) return null;
     const bounds = node.getBoundingClientRect();
     const range = document.createRange();
@@ -443,11 +462,64 @@
       : Math.max(0, unit(parseFloat(style.outlineWidth)));
     const points = probePoints(bounds, style, rounded);
     if (!points) return null;
-    const rectangleHits = probeHits(node, points.original, (x, y) => document.elementFromPoint(x, y));
-    const paintedHits = probeHits(node, points.adjusted, (x, y) => document.elementFromPoint(x, y));
+    const hit = (x, y) => {
+      const actual = document.elementFromPoint(x, y);
+      return overlay ? helpHit(node, overlay, actual) : actual;
+    };
+    const rectangleHits = probeHits(node, points.original, hit);
+    const paintedHits = probeHits(node, points.adjusted, hit);
+    if (overlay && lines.some(([x, y, right, bottom]) =>
+      hit((x + right) / 128, (y + bottom) / 128) !== node)) return null;
     return { box: box(bounds), lines, clip: [left, top, Math.max(left, right), Math.max(top, bottom)].map(unit), scroll,
       outline: [outline, unit(parseFloat(style.outlineOffset))], focusVisible: node.matches(':focus-visible'),
       unobscured: paintedHits.every(Boolean), rectangleHits, paintedHits };
+  }
+
+  function ringStyle(style, bounds, dark) {
+    const sized = (size, span) => size === 'auto' || (size.endsWith('px') && unit(parseFloat(size)) === unit(span));
+    return ['""', "''"].includes(style.content) && style.position === 'absolute' &&
+      style.display !== 'none' && style.visibility === 'visible' && style.opacity === '1' &&
+      style.transform === 'none' && style.clipPath === 'none' && style.boxShadow === 'none' && style.filter === 'none' &&
+      style.backgroundImage === 'none' && ['transparent', 'rgba(0, 0, 0, 0)'].includes(style.backgroundColor) &&
+      ['top', 'left', 'bottom', 'right'].every(side => style[side] === '0px') &&
+      ['Top', 'Left', 'Bottom', 'Right'].every(side => style['margin' + side] === '0px' &&
+        style['padding' + side] === '0px' && style['border' + side + 'Width'] === '0px') &&
+      sized(style.width, bounds.right - bounds.left) && sized(style.height, bounds.bottom - bounds.top) &&
+      style.outlineStyle === 'solid' && style.outlineWidth === '3px' && style.outlineOffset === '3px' &&
+      style.outlineColor === (dark ? 'rgb(137, 200, 242)' : 'rgb(21, 78, 117)');
+  }
+
+  function applicationsGeometry(view, dark) {
+    const absent = { applicationRow: null, applicationHelp: null, applicationRing: null };
+    const button = view.controls.applications;
+    if (view.phase !== 'today' || !view.qualified || view.active !== button || !button.matches(':focus-visible') ||
+        !applicationsOwner(button)) return absent;
+    const { row, help } = savedRow;
+    const owner = getComputedStyle(row);
+    if (button.offsetParent !== row || getComputedStyle(button).position !== 'static' ||
+        owner.position !== 'relative' || owner.borderBottomWidth !== '1px' ||
+        [owner.borderLeftWidth, owner.borderRightWidth, owner.borderTopWidth].some(width => width !== '0px') ||
+        owner.overflowX !== 'visible' || owner.overflowY !== 'visible' ||
+        ![row, button, help].every(node => {
+          const css = getComputedStyle(node);
+          return visible(node) && css.opacity === '1' && css.transform === 'none' && css.clipPath === 'none';
+        })) return absent;
+    const { left, top, right, bottom } = row.getBoundingClientRect();
+    const bounds = { left, top, right, bottom: bottom - parseFloat(owner.borderBottomWidth) };
+    const style = getComputedStyle(button, '::before');
+    if (!ringStyle(style, bounds, dark)) return absent;
+    const points = probePoints(bounds, style, true);
+    // Only the verified transparent button pseudo-element may cover the adjacent text.
+    const applicationRow = measure(row), applicationHelp = measure(help, false, button);
+    if (!points || !applicationRow || !applicationHelp) return absent;
+    const hits = probes => probeHits(button, probes, (x, y) => document.elementFromPoint(x, y));
+    const paintedHits = hits(points.adjusted);
+    return { applicationRow, applicationHelp, applicationRing: {
+      box: box(bounds), lines: [], clip: applicationRow.clip, scroll: applicationRow.scroll,
+      outline: [unit(parseFloat(style.outlineWidth)), unit(parseFloat(style.outlineOffset))],
+      focusVisible: button.matches(':focus-visible'), unobscured: paintedHits.every(Boolean),
+      rectangleHits: hits(points.original), paintedHits,
+    } };
   }
 
   function roundedControl(node, key) {
@@ -456,6 +528,7 @@
   }
   function geometry() {
     const v = targets();
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
     const root = document.scrollingElement;
     return {
       viewport: [innerWidth, innerHeight, visualViewport.width, visualViewport.height, visualViewport.scale,
@@ -463,7 +536,7 @@
       scroll: [root.clientWidth, root.scrollWidth, root.clientHeight, root.scrollHeight,
         unit(scrollX), unit(scrollY)],
       font: getComputedStyle(document.documentElement).fontSize,
-      dark: matchMedia('(prefers-color-scheme: dark)').matches,
+      dark, ...applicationsGeometry(v, dark),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone === 'UTC',
       ...Object.fromEntries(measurementNames.map(key => {
         const node = v.controls[key] ?? v.content[key];

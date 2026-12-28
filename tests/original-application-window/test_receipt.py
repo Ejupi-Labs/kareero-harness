@@ -80,6 +80,27 @@ class ReceiptTests(unittest.TestCase):
                 with self.assertRaises(receipt.ReceiptError):
                     accepted({**case, 'frames': reversed_frames})
 
+    def test_reconstruct_applications_ring_even_with_recomputed_layout_flags(self):
+        case, _ = observation('original', 'doubled-dark')
+        for field in ('applications', *window.APPLICATION_ROW):
+            for change in ('cover', 'shift', 'focus', 'missing'):
+                altered = deepcopy(case)
+                frame = altered['frames'][0]
+                data = frame['measurements']
+                item = data[field]
+                if change == 'cover':
+                    item['rectangleHits'][4] = item['paintedHits'][4] = item['unobscured'] = False
+                elif change == 'shift':
+                    item['box'][0] += 1
+                elif change == 'focus':
+                    item['focusVisible'] = not item['focusVisible']
+                else:
+                    data[field] = None
+                if data['applications']:
+                    frame['layout'] = window.layout(data, 'applications')
+                with self.subTest(field=field, change=change), self.assertRaises(receipt.ReceiptError):
+                    receipt.checked_report(altered, 'original', 'doubled-dark', 'original')
+
     def test_missing_or_crossed_measurements_do_not_survive_export(self):
         normal, _ = observation('changed')
         for where, field in (('list', 'sentStatus'), ('outcome', 'delivery'), ('pending', 'feedback'),

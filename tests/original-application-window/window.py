@@ -299,11 +299,12 @@ def valid_measure(value, max_lines=24, *, empty=False):
 
 BUTTONS = {'navToday', 'navSettings', 'create', 'inbox', 'listings', 'applications', 'profile', 'draft',
            'directions', 'sent', 'unconfirmed', 'todayBack', 'open', 'close', 'retry', 'save', 'remind', 'back'}
-EMPTY = {'note', 'date', 'next', 'blank'}
+APPLICATION_ROW = ('applicationRow', 'applicationHelp', 'applicationRing')
+EMPTY = {'note', 'date', 'next', 'blank', 'applicationRing'}
 CONTEXT = ('heading', 'review', 'sentStatus', 'unconfirmedStatus', 'delivery', 'goal', 'source',
            'observed', 'version', 'destination', 'receipt', 'received', 'feedback', 'approved', 'message',
            'first', 'blank', 'long', 'cvDigest', 'letterStart', 'letterEnd', 'letterDigest')
-MEASUREMENTS = (*sorted(BUTTONS), 'kind', 'date', 'next', 'note', 'cv', 'letter', *CONTEXT)
+MEASUREMENTS = (*sorted(BUTTONS), 'kind', 'date', 'next', 'note', 'cv', 'letter', *CONTEXT, *APPLICATION_ROW)
 FOCUS = set().union(*(roles.values() for roles in journey.FOCUS.values()))
 
 
@@ -320,7 +321,7 @@ def required_context(scope, name):
     phase = journey.PHASE[scope][name]
     fields = journey.names(scope, phase)
     if phase == 'today':
-        return fields
+        return fields.union(APPLICATION_ROW)
     if phase == 'list':
         return fields | {'sentStatus', 'unconfirmedStatus'}
     fields.update(('delivery', 'goal', 'source', 'observed', 'version', 'destination'))
@@ -354,13 +355,14 @@ def valid_appearance(value, appearance):
 def matching_hits(label, item):
     if item is None:
         return True
-    compared = (1, 3, 4, 5, 7) if label in BUTTONS or label == 'note' else range(9)
+    compared = (1, 3, 4, 5, 7) if label in BUTTONS or label in ('note', 'applicationRing') else range(9)
     return all(item['rectangleHits'][index] == item['paintedHits'][index] for index in compared)
 
 
 def valid_geometry(value, appearance, *, frame=None):
     return (valid_appearance(value, appearance)
             and (frame is None or frame in journey.FRAMES)
+            and (frame is None or all((value[key] is not None) == (frame == 'applications') for key in APPLICATION_ROW))
             and type(value['scroll']) is list and len(value['scroll']) == 6
             and all(journey.integer(x, 0, 100000) for x in value['scroll'][:4])
             and all(coordinate(x) for x in value['scroll'][4:])
@@ -371,6 +373,30 @@ def valid_geometry(value, appearance, *, frame=None):
 
 def inside(box, clip):
     return clip[0] <= box[0] and clip[1] <= box[1] and box[2] <= clip[2] and box[3] <= clip[3]
+
+
+def applications_outline(value):
+    button = value['applications']
+    row, help_text, ring = (value[key] for key in APPLICATION_ROW)
+    if not all((row, help_text, ring)):
+        return False
+    left, top, right, bottom = row['box']
+    # In 1/64 CSS pixels the row's single bottom border is outside the
+    # containing block. The 3px outline starts another 3px beyond it.
+    padding = [left, top, right, bottom - 64]
+    outside = [left - 384, top - 384, right + 384, padding[3] + 384]
+    clip = row['clip']
+    return (button['focusVisible'] and button['outline'][0] == 0
+            and ring['focusVisible'] and ring['outline'] == [192, 192]
+            and not row['focusVisible'] and not help_text['focusVisible']
+            and ring['box'] == padding and button['box'][:3] == padding[:3]
+            and help_text['box'][:3] == [left, button['box'][3], right]
+            and help_text['box'][3] < padding[3]
+            and row['lines'] == button['lines'] + help_text['lines']
+            and all(inside(line, item['box']) for item in (button, help_text) for line in item['lines'])
+            and all(item['unobscured'] and item['clip'] == clip and item['scroll'] == row['scroll']
+                    for item in (button, row, help_text, ring))
+            and inside(clip, [0, 0, *value['viewport'][2:4]]) and inside(outside, clip))
 
 
 def layout(value, focus):
@@ -398,6 +424,8 @@ def layout(value, focus):
               'noHorizontalOverflow': value['scroll'][1] <= value['scroll'][0] and all(
                   row[1] <= row[0] for label in MEASUREMENTS if value[label] is not None
                   for row in value[label]['scroll'])}
+    if focus == 'applications':
+        result['focusOutline'] = applications_outline(value)
     for name in CONTEXT:
         if value[name] is not None:
             result[name + 'Whole'] = whole(value[name])

@@ -28,6 +28,13 @@ def geometry(appearance='light', focus='heading'):
         value['heading'] = measurement([1800, 1000, 13000, 2500], clip, edge=False)
     if focus in window.EMPTY or focus == 'kind':
         value[focus]['lines'] = []
+    if focus == 'applications':
+        value[focus]['outline'] = [0, 192]
+        value['applicationHelp'] = measurement([1800, 7000, 13000, 8500], clip, edge=False)
+        value['applicationRow'] = measurement([1800, 5000, 13000, 9564], clip, edge=False)
+        value['applicationRow']['lines'] = value[focus]['lines'] + value['applicationHelp']['lines']
+        value['applicationRing'] = measurement([1800, 5000, 13000, 9500], clip)
+        value['applicationRing']['lines'] = []
     return value
 
 
@@ -43,7 +50,7 @@ def sample(scope, name, appearance='light'):
 
 
 class ApplicationWindowTests(unittest.TestCase):
-    def test_only_native_value_controls_and_the_blank_paragraph_can_have_no_text_rectangles(self):
+    def test_zero_text_rectangles_only_for_native_values_blank_paragraph_and_empty_ring(self):
         for label in window.MEASUREMENTS:
             with self.subTest(field=label):
                 rect = measurement([30, 30, 60, 60], [0, 0, 100, 100])
@@ -128,6 +135,33 @@ class ApplicationWindowTests(unittest.TestCase):
                     self.assertFalse(window.valid_geometry(value, 'doubled-dark' if appearance == 'light' else 'light'))
                     value[focus] = None
                     self.assertTrue(window.valid_geometry(value, appearance))
+
+    def test_only_the_applications_frame_can_use_the_row_padding_box(self):
+        data = sample('original', 'applications')
+        self.assertFalse(window.valid_geometry(data, 'light', frame='list'))
+        ring = data['applicationRing']
+        clip = ring['clip']
+        def accepted():
+            return window.evidence('applications', data, window.layout(data, 'applications'), 'original')
+        clip[:] = [1416, 4616, 13384, 9884]
+        self.assertTrue(accepted())
+        for side, delta in enumerate((1, 1, -1, -1)):
+            clip[side] += delta
+            self.assertFalse(accepted())
+            clip[side] -= delta
+        ring['box'][3] += 64
+        self.assertFalse(accepted())
+        ring['box'][3] -= 64
+        ring['outline'] = [128, 256]
+        self.assertFalse(accepted())
+        ring['outline'] = [192, 192]
+        data['applicationRow']['lines'].reverse()
+        self.assertFalse(accepted())
+        data['applicationRow']['lines'].reverse()
+        self.assertTrue(accepted())
+        data['applicationRing'] = None
+        data['applications']['outline'] = [192, 192]
+        self.assertFalse(accepted())
 
     def test_only_reading_frames_allow_a_physical_scroll(self):
         for scope, name in (('original', 'list'), ('changed', 'retry'), ('changed', 'letter-start'),
