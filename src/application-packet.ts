@@ -784,6 +784,9 @@ export function mountApplicationPacket(
     function openProfile() {
       if (closeFact || !host.isConnected || !host.contains(prompt)) return;
       goalStateChanged();
+      // An open choice would be suspended with the other controls and could not be answered.
+      confirmation?.remove();
+      confirmation = departureFrom = null;
       const step = el('section');
       step.className = 'application-fact-visit';
       const origin = el('p', evidence.goalTitle + ' · ' + evidence.listingTitle);
@@ -1639,7 +1642,7 @@ export function mountApplicationPacket(
     });
   }
   function requestBack(from: HTMLButtonElement) {
-    if (!alive || closeFact || !host.isConnected || !from.isConnected) return;
+    if (!alive || !host.isConnected || !from.isConnected) return;
     if (manual && !visibleManualPacket(from)) return;
     if (!localListing || !hasUncoveredDraft()) {
       leaveListing();
@@ -1693,6 +1696,7 @@ export function mountApplicationPacket(
       departureFrom = from;
       keep.setAttribute('data-packet-decision', '');
       discard.setAttribute('data-packet-decision', '');
+      for (const control of [keep, discard]) control.setAttribute('data-packet-departure', '');
       for (const control of [keep, discard]) control.addEventListener('keydown', event => {
         if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
       });

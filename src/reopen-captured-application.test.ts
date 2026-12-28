@@ -1594,6 +1594,44 @@ it.each([false, true])('asks before leaving edited answers while a career fact i
   expect(field(view.panel(), 'What did you do?').value).toBe(facts[0].contribution);
 });
 
+it.each([false, true])('keeps the Agent return usable while a career fact is open, edited answers %s', async edited => {
+  const peer = publicApplicationPeer(true, true);
+  installPeer(peer);
+  const view = mount(peer);
+  await openPublicApplication(view, 'Agent');
+  const editor = view.panel();
+  if (edited) setText(editor, 'Name (optional)', draft1.name);
+  await press(button(editor, 'Add a career fact'));
+  const back = button(view.root, 'Back to agent session');
+  await press(back);
+  if (edited) {
+    await press(button(editor, 'Keep editing'));
+    expect(document.activeElement).toBe(back);
+    expect(editor.querySelector('.application-fact-visit')).not.toBeNull();
+    await press(back);
+    await press(button(editor, 'Discard edits and go back'));
+  }
+  expect(editor.isConnected).toBe(false);
+  expect(view.root.querySelector('.application-fact-visit')).toBeNull();
+  expect(document.activeElement).toBe(button(view.materials(), resume));
+});
+
+it('withdraws an open Agent return choice when a career fact visit starts', async () => {
+  const peer = publicApplicationPeer(true, true);
+  installPeer(peer);
+  const view = mount(peer);
+  await openPublicApplication(view, 'Agent');
+  const editor = view.panel();
+  setText(editor, 'Name (optional)', draft1.name);
+  const back = button(view.root, 'Back to agent session');
+  await press(back);
+  await press(button(editor, 'Add a career fact'));
+  expect(buttons(editor, 'Keep editing')).toHaveLength(0);
+  await press(back);
+  await press(button(editor, 'Discard edits and go back'));
+  expect(editor.isConnected).toBe(false);
+});
+
 it.each(['Direct', 'Agent'] as const)('confirms the first career fact in a %s Browser application and reopens the exact saved pair elsewhere', async entry => {
   const peer = publicApplicationPeer(true);
   const external = installPeer(peer);
