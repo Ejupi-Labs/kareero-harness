@@ -25,7 +25,9 @@ COMPARISON = {'heading', 'status', 'shared', 'layout', 'photo', 'lists', 'order'
     f'{owner}-{part}' for owner in ('file', 'word') for part in ('owner', 'count', 'order', 'marker')
 } | {
     'file-text', 'word-missing', 'word-first-role', 'word-ancestry', 'word-extra', 'word-child-role',
-    'word-parent-name', 'word-parent-text', 'word-name-ordinal', 'word-text-ordinal', 'word-terminal'
+    'word-parent-name', 'word-parent-text', 'word-name-ordinal', 'word-text-ordinal', 'word-terminal',
+    'word-item-marked-pair', 'word-item-pair', 'word-item-number', 'word-item-number-words',
+    'word-item-text', 'word-nested-pair', 'word-nested-text'
 }
 WORD_FAILURES = {'pair-cv-words-' + part for part in COMPARISON}
 FAILURES |= WORD_FAILURES | {'pair-cv-words-wait-' + part for part in COMPARISON}

@@ -395,6 +395,20 @@ def receipt(tree, seed, saved, amount):
     return rows, groups
 
 
+def refused_parent_text(value, outer, marked, index, text, ordinal):
+    if value in ordinal:
+        return 'text-ordinal'
+    if not outer:
+        return 'nested-pair' if value == '\ufffc\ufffc' else 'nested-text'
+    if value == '\ufffc\ufffc':
+        return 'item-marked-pair' if marked else 'item-pair'
+    if value == f'{index}.':
+        return 'item-number'
+    if value in (f'{index}.{text}', f'{index}. {text}'):
+        return 'item-number-words'
+    return 'item-text'
+
+
 def numbered_paragraph(item, content, index, text):
     prefix = 'pair-cv-words-word-'
     marker_reason = 'pair-cv-words-word-marker'
@@ -423,8 +437,9 @@ def numbered_paragraph(item, content, index, text):
         cv.require(parent is item or child['role'] in ('text', 'static'), prefix + 'child-role')
         cv.require(parent['name'] in ('', text),
                    prefix + ('name-ordinal' if parent['name'] in ordinal else 'parent-name'))
-        cv.require(parent['text'] in ('', text, '\ufffc'),
-                   prefix + ('text-ordinal' if parent['text'] in ordinal else 'parent-text'))
+        if parent['text'] not in ('', text, '\ufffc'):
+            part = refused_parent_text(parent['text'], parent is item, bool(markers), index, text, ordinal)
+            cv.require(False, prefix + part)
         ancestors.add(parent['address'])
         parent = child
     cv.require(cv.text_values(parent) == {text}, prefix + 'terminal')

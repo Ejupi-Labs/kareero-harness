@@ -515,7 +515,21 @@ class PairWindow(unittest.TestCase):
                 (item, [paragraph, sibling], 'extra'),
                 (item, [paragraph, dict(child, role='paragraph')], 'child-role'),
                 (dict(item, name=base.ORIGINAL), [paragraph], 'parent-name'),
-                (dict(item, text='4. \ufffc'), [paragraph], 'parent-text'),
+                (dict(item, text='4. \ufffc'), [paragraph], 'item-text'),
+                (dict(item, text='\ufffc\ufffc'), [paragraph], 'item-pair'),
+                (dict(item, text='\ufffc\ufffc'), [marker, paragraph], 'item-marked-pair'),
+                (dict(item, text='\ufffc\ufffc'), [dict(marker, text='4.'), paragraph], 'marker'),
+                (dict(item, text='\ufffc \ufffc'), [paragraph], 'item-text'),
+                (dict(item, text='5.'), [paragraph], 'item-number'),
+                (dict(item, text='5.' + base.REVISED), [paragraph], 'item-number-words'),
+                (dict(item, text='5. ' + base.REVISED), [marker, paragraph], 'item-number-words'),
+                (dict(item, text='5. ' + base.ORIGINAL), [paragraph], 'item-text'),
+                (item, [dict(paragraph, text='\ufffc\ufffc'), child], 'nested-pair'),
+                (item, [dict(paragraph, text='5. ' + base.REVISED), child], 'nested-text'),
+                (item, [dict(paragraph, text='5.\ufffc'), child], 'text-ordinal'),
+                (item, [paragraph, dict(child, text='\ufffc\ufffc'),
+                        node((*child['address'], 0), base.REVISED, 'static')], 'nested-pair'),
+                (item, [dict(paragraph, text='\ufffc\ufffc')], 'terminal'),
                 (dict(item, name='5.\ufffc'), [paragraph], 'name-ordinal'),
                 (ordinal, [paragraph], 'text-ordinal'),
                 (item, [paragraph, dict(child, text=base.ORIGINAL)], 'terminal'),
@@ -561,6 +575,8 @@ class PairWindow(unittest.TestCase):
         next(row for row in switched if row['address'] == OPENER)['address'] = (1, 25)
         ordinal = deepcopy(ready)
         ordinal[-3]['text'] = '5. \ufffc'
+        marked = deepcopy(ready)
+        marked[-3]['text'] = '\ufffc\ufffc'
         partial = deepcopy(ready)
         partial[-1]['states'].discard('SHOWING')
 
@@ -572,6 +588,8 @@ class PairWindow(unittest.TestCase):
                 ([missing], [], 'pair-cv-words-wait-lists'),
                 ([missing, label], [], 'pair-cv-words-wait-label'),
                 ([label, ordinal], [], 'pair-cv-words-wait-word-text-ordinal'),
+                ([ordinal, marked], [], 'pair-cv-words-wait-word-item-marked-pair'),
+                ([ready], [marked, ordinal], 'pair-cv-words-word-item-marked-pair'),
                 ([ordinal, ready], [ready], None),
                 ([ready], [ordinal, label], 'pair-cv-words-word-text-ordinal'),
                 ([missing, switched, ready], [], 'pair-cv-identity'),
