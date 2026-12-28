@@ -310,12 +310,14 @@ it.each([
   ['uncertain', 'Still unconfirmed'],
   ['rejected', 'Run unsuccessful'],
   ['completed', 'Results unavailable'],
-] as const)('reports a %s record beside Check without suggesting zero results', async (outcome, label) => {
+] as const)('reports the %s state beside Check without suggesting zero results', async (outcome, label) => {
   const run = checkedRun('completed', 1);
   const runs = outcome === 'missing' ? [newerRun] :
     [newerRun, { ...run, outcome, candidateCount: null, recordKey: null }];
   const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(laterPage)
-    .mockResolvedValueOnce(selection()).mockResolvedValueOnce({ ...savedPage(run), runs });
+    .mockResolvedValueOnce(selection()).mockResolvedValueOnce({
+      ...savedPage(run), row: { ...advanced, unresolvedCurrent: outcome === 'uncertain' }, runs,
+    });
   const discovery = vi.fn<Invoke>().mockResolvedValueOnce(status).mockRejectedValueOnce(Error('lost'));
   const view = await openSubmittedReview(activity, discovery);
   await view.press(view.button('Run due search'));
