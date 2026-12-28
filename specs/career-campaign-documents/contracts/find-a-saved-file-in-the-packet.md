@@ -36,3 +36,11 @@ Before the visit qualify two independent inventories of each renderer from one f
 ## Bind the same journey to the corrected test order
 
 Use `6270a4aeee28c19e78c0dcd4aa6dd9048fbc5d76` (tree `86eb92c418291078af1855bde869af3467a1bd3b`) as the changed source for both inventories and visits. Against `420fb0e543da69aa1602735727613c368a6696a6` this changes only the test for the order of the single reviewed packet after the refreshed library presents the letter before the CV. Prove that the production files match, keep both original and changed identities explicit, and qualify new inventories. The task, controls and interaction requirements are unchanged.
+
+## Prove the painted packet fields before the first key
+
+Run 52251831997 stopped at the first focused packet field in both builds and both appearances. A rectangular corner miss alone cannot distinguish clipped content from a rounded field. Do not classify this as a product defect until the native result is known.
+
+Limit the existing computed corner method to buttons and the exact packet checkboxes and role radios identified by the current view, field key, tag and type. Require the exact control node. Reject ambiguous identity, unsupported radii, transforms and clipping paths. Keep all nine raw hit results. Move a probe only when its original point falls outside its own computed corner, only into that painted corner, never to rescue a covered point. Preserve all five center and straight-edge probes and require all nine painted hits. Keep non-eligible raw and painted arrays equal. Preserve the full box, line, clipping, focus, ring, selection and nearby label requirements in both live and retained verification.
+
+Identify failures of clipping, center or straight edges, and painted corners separately using fixed reasons. Exercise square and rounded fields, covered edges and corners, a substituted control, wrong type, non-packet inputs and malformed measurements. Keep the existing source pins, inventories, physical gestures and before and after receipts. One fresh paired journey across both appearances may run after independent review and required controls. No extra input, production changes or access to external services.
