@@ -192,3 +192,89 @@ jobs:
           test "$#" -eq 1
           test -f "$1"
           python3 -B tests/desktop-distribution/linux_package_smoke.py --product "$PWD" --revision "$EXPECTED_REVISION" --archive "$1"
+
+  installed-order-focus:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.ref == 'refs/heads/check-the-focused-wording-control-during-an-order-save'
+    name: Follow Check through the first order save in two installed sessions
+    runs-on: ubuntu-26.04
+    timeout-minutes: 80
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      SOURCE: 6567d9c25476847f650774b0e5ab83fcd16228d4
+      SOURCE_TREE: 4c23615526193eab2f1b8e90536ff102ed320c42
+    steps:
+      - name: Check out the verification driver
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: verifier
+          persist-credentials: false
+      - name: Check out the original product
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 6567d9c25476847f650774b0e5ab83fcd16228d4
+          path: subject
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Install native build and accessibility dependencies
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf
+          sudo apt-get install -y --no-install-recommends libgl1-mesa-dri xvfb xauth xdotool wmctrl x11-utils dbus-x11 bubblewrap xdg-dbus-proxy openbox libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi python3-pyatspi python3-pil
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
+      - name: Check the package sources and installed order controls
+        working-directory: verifier/tests/desktop-distribution
+        run: |
+          set -euo pipefail
+          umask 077
+          /usr/bin/python3 -IBS installed_order_package.py
+          bash -n run_installed_sourced_cv.sh
+          /usr/bin/python3 -EsB - <<'PY'
+          from pathlib import Path
+          import unittest
+
+          expected = set("test_installed_order_evidence.py test_installed_sourced_cv_check.py test_installed_sourced_cv_producer.py test_installed_sourced_cv_records.py test_installed_sourced_cv_window.py test_installed_order_focus.py".split())
+          if {p.name for p in Path('.').glob('test_installed_*.py')} != expected:
+              raise SystemExit(1)
+          suite = unittest.defaultTestLoader.discover('.', pattern='test_installed_*.py')
+          result = unittest.TextTestRunner(verbosity=1).run(suite)
+          if (not result.wasSuccessful() or result.testsRun != 48 or result.skipped
+                  or result.expectedFailures or result.unexpectedSuccesses):
+              raise SystemExit(1)
+          PY
+      - name: Build and verify the stock desktop package
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          driver="$GITHUB_WORKSPACE/verifier/tests/desktop-distribution"
+          output=$(mktemp -d "$RUNNER_TEMP/order-package.XXXXXXXXXX")
+          trap 'rm -rf -- "$output"' EXIT
+          python3 -B tools/distribution/package_unix.py --product "$PWD" --output "$output"
+          set -- "$output"/*.tar.gz
+          test "$#" -eq 1
+          test -f "$1"
+          /usr/bin/python3 -IBS "$driver/installed_order_package.py" --archive "$1" >"$output/package.json"
+          cd "$GITHUB_WORKSPACE/verifier"
+          bash "$driver/run_installed_sourced_cv.sh" "$1" "$output/package.json" "$SOURCE" "$SOURCE_TREE"
+      - name: Keep the two verified synthetic visits for independent review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installed-order-focus-${{ github.sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/installed-order-evidence/
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: false

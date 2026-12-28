@@ -32,13 +32,17 @@ fn goal(root: &Path) -> Uuid {
 }
 
 fn fact(root: &Path, contribution: &str) -> FactChoice {
+    fact_with_source(root, contribution, "Synthetic work log")
+}
+
+fn fact_with_source(root: &Path, contribution: &str, source: &str) -> FactChoice {
     let confirmation = ConfirmationInput {
         request_id: Uuid::new_v4().to_string(),
         fact_id: None,
         expected_revision: None,
         kind: "employment".into(),
         contribution: contribution.into(),
-        source: "Synthetic work log".into(),
+        source: source.into(),
     };
     let ConfirmationResult::Committed { current_fact, .. } =
         ProfileFactStore::new(root).confirm(confirmation).unwrap()
@@ -2898,6 +2902,7 @@ fn campaign_order_subprocess() {
                 );
             });
         }
+        SOURCED_CV_SEED_ACTION => seed_disposable_sourced_cv(root),
         _ => panic!("unknown synthetic action"),
     }
 }
@@ -2910,6 +2915,404 @@ fn succeeded(output: std::process::Output) {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+const SOURCED_CV_SEED_ACTION: &str = "seed-disposable-sourced-cv";
+const SOURCED_CV_SEED_SCHEMA: &str = "installed-sourced-cv-seed-v1";
+const SOURCED_CV_SENTENCE: &str = "I checked 12 deliveries on 8 March 2024.";
+const SOURCED_CV_SOURCES: [&str; 4] = [
+    "Warehouse shift note A",
+    "Warehouse shift note B",
+    "Warehouse shift note C",
+    "Warehouse shift note D",
+];
+
+// The installed visit consumes this one private receipt after the producer exits.
+// Read the actual stored grants rather than deriving a new expiry from the clock.
+fn sourced_cv_publication(
+    db: &Connection,
+    goal_id: Uuid,
+    posting: &str,
+    adoption: &draft_order_fixture::Adoption,
+) -> serde_json::Value {
+    let Scope::Campaign(campaign_id) = &adoption.scope else {
+        panic!("expected a campaign publication");
+    };
+    let lookup = |id: &str| -> serde_json::Value {
+        let raw: String = db
+            .query_row("SELECT receipt FROM requests WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    let assessment = lookup(&adoption.assessment.to_string());
+    let assessment_review_id = assessment["assessmentOnlyReviewId"].as_str().unwrap();
+    let assessment_review = lookup(assessment_review_id);
+    let assessment_scope = &assessment_review["assessmentOnly"];
+    assert_eq!(assessment_review["kind"], "retained_assessment_review");
+    assert_eq!(assessment_scope["goalId"], json!(goal_id));
+    assert_eq!(assessment_scope["campaignId"], json!(campaign_id));
+    let observation = &assessment_review["observation"];
+    assert_eq!(
+        assessment_scope["verificationId"],
+        observation["verificationId"]
+    );
+    assert_eq!(observation["identity"]["authority"], "greenhouse");
+    assert_eq!(observation["identity"]["tenant"], "synthetic");
+    assert_eq!(observation["identity"]["postingId"], posting);
+    assert_eq!(observation["title"], "Synthetic warehouse role");
+    assert_eq!(
+        observation["sourceUrl"],
+        json!(format!(
+            "https://boards.greenhouse.io/synthetic/jobs/{posting}"
+        ))
+    );
+
+    let mut statement = db
+        .prepare(
+            "SELECT receipt FROM requests WHERE json_extract(receipt,'$.kind')='retained_vacancy_adoption'
+         AND json_extract(receipt,'$.adoptAssessmentOnly.goalId')=?1
+         AND json_extract(receipt,'$.adoptAssessmentOnly.campaignId')=?2
+         AND json_extract(receipt,'$.adoptAssessmentOnly.assessmentId')=?3 LIMIT 2",
+        )
+        .unwrap();
+    let records = statement
+        .query_map(
+            params![
+                goal_id.to_string(),
+                campaign_id.to_string(),
+                adoption.assessment.to_string()
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let [raw] = records.as_slice() else {
+        panic!("expected one retained adoption");
+    };
+    let adopted: serde_json::Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(adopted["status"], "adopted");
+    assert_eq!(adopted["selection"], json!(adoption.selection));
+    assert_eq!(adopted["eligibility"]["observationRevision"], *observation);
+    let adoption_review_id = adopted["reviewId"].as_str().unwrap();
+    let adoption_review = lookup(adoption_review_id);
+    assert_eq!(adoption_review["kind"], "retained_vacancy_adoption_review");
+    assert_eq!(
+        adoption_review["adoptAssessmentOnly"],
+        adopted["adoptAssessmentOnly"]
+    );
+    assert_eq!(adoption_review["reviewDigest"], adopted["reviewDigest"]);
+    let assessment_expires = assessment_scope["expiresAt"].as_i64().unwrap();
+    let adoption_expires = adopted["adoptAssessmentOnly"]["expiresAt"]
+        .as_i64()
+        .unwrap();
+    json!({
+        "campaignId": campaign_id,
+        "assessmentId": adoption.assessment,
+        "assessmentReviewId": assessment_review_id,
+        "adoptionReviewId": adoption_review_id,
+        "adoptionId": adopted["adoptionId"],
+        "assessmentExpiresAt": assessment_expires,
+        "adoptionExpiresAt": adoption_expires,
+        "selection": adoption.selection,
+        "observation": observation,
+    })
+}
+
+fn assert_empty_seed_root(root: &Path) {
+    assert!(root.is_absolute() && root.canonicalize().unwrap().as_path() == root);
+    assert!(
+        fs::read_dir(root).unwrap().next().is_none(),
+        "use an empty disposable desktop profile"
+    );
+}
+
+fn seed_sourced_cv_materials(
+    root: &Path,
+    chosen: &draft_order_fixture::Adoption,
+) -> (Review, super::super::StoredDocument, DraftView) {
+    let contribution = format!("{SOURCED_CV_SENTENCE}\n\n{SOURCED_CV_SENTENCE}");
+    let facts: Vec<_> = SOURCED_CV_SOURCES
+        .iter()
+        .map(|source| fact_with_source(root, &contribution, source))
+        .collect();
+    let reviews = Reviews::default();
+    let letter = reviews
+        .review(root, material(chosen, Kind::Letter, facts.clone()))
+        .unwrap();
+    let letter_file = reviews.save(root, &letter.operation).unwrap();
+    let cv = reviews
+        .review(root, material(chosen, Kind::Cv, facts))
+        .unwrap();
+    let view = selected(root, &cv);
+    assert_eq!(view.head.ordinal, 1);
+    assert!(view.head.parent.is_none() && view.previous.is_none());
+    assert!(view.review.draft.authored_wording.is_none());
+    assert_eq!(view.head.order, order_for(&view.review.draft));
+    let facts = &view.review.draft.facts;
+    assert_eq!(facts.len(), SOURCED_CV_SOURCES.len());
+    for (index, fact) in facts.iter().enumerate() {
+        for other in &facts[..index] {
+            assert_ne!(fact.id, other.id);
+            assert_ne!(fact.revision, other.revision);
+        }
+    }
+    for (fact, source) in facts.iter().zip(SOURCED_CV_SOURCES) {
+        assert_eq!(fact.source, source);
+        assert_eq!(fact.contribution, contribution);
+    }
+    assert_eq!(material_counts(root), (2, 1, 0));
+    let materials = store(root, false).unwrap().unwrap();
+    assert_eq!(
+        schema_version(&materials.db).unwrap(),
+        (super::super::APP, 2, 7)
+    );
+    assert_eq!(
+        materials
+            .db
+            .query_row("SELECT count(*) FROM cv_order_saves", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    (letter, letter_file, view)
+}
+
+fn seed_disposable_sourced_cv(root: &Path) {
+    assert_empty_seed_root(root);
+    tauri::async_runtime::block_on(async {
+        let goal_id = goal(root);
+        let namesake = draft_order_fixture::assessment_only(root, goal_id, "43").await;
+        let chosen = draft_order_fixture::assessment_only(root, goal_id, "42").await;
+        assert_ne!(chosen.selection, namesake.selection);
+        let (letter, letter_file, view) = seed_sourced_cv_materials(root, &chosen);
+
+        let db = Connection::open_with_flags(
+            root.join("campaigns.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .unwrap();
+        let namesake = sourced_cv_publication(&db, goal_id, "43", &namesake);
+        let chosen = sourced_cv_publication(&db, goal_id, "42", &chosen);
+        drop(db);
+        assert_eq!(json!(view.binding.scope.publication), chosen["observation"]);
+        let now = campaign::now();
+        let valid_until = [&chosen, &namesake]
+            .into_iter()
+            .flat_map(|publication| {
+                [
+                    publication["assessmentExpiresAt"].as_i64().unwrap(),
+                    publication["adoptionExpiresAt"].as_i64().unwrap(),
+                ]
+            })
+            .min()
+            .unwrap();
+        assert!(valid_until > now && valid_until <= now + 600);
+        // Single-thread libtest can print the selected test name on this line.
+        // Keep the receipt on a complete line in either output layout.
+        println!(
+            "\n{}",
+            json!({
+                "schema": SOURCED_CV_SEED_SCHEMA,
+                "goalId": goal_id,
+                "goalTitle": "Synthetic warehouse goal",
+                "chosen": chosen,
+                "namesake": namesake,
+                "validUntil": valid_until,
+                "binding": view.binding,
+                "root": view.root,
+                "rootContentDigest": view.review.content_digest,
+                "facts": view.review.draft.facts,
+                "letter": {"operation": letter.operation, "file": letter_file},
+            })
+        );
+    });
+}
+
+#[test]
+fn installed_sourced_cv_seed_has_one_unedited_draft_and_two_bound_publications() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let output = child(&root, SOURCED_CV_SEED_ACTION);
+    assert!(output.status.success(), "synthetic seed failed");
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(stdout.contains("1 passed"));
+    let receipts: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    assert_eq!(receipts.len(), 1);
+    let seed = &receipts[0];
+    assert_eq!(seed["schema"], SOURCED_CV_SEED_SCHEMA);
+    assert_eq!(seed["goalTitle"], "Synthetic warehouse goal");
+
+    let binding: DraftBinding = serde_json::from_value(seed["binding"].clone()).unwrap();
+    let goal_id = Uuid::parse_str(seed["goalId"].as_str().unwrap()).unwrap();
+    assert_eq!(binding.scope.context.selection.goal_id, goal_id.to_string());
+    assert_eq!(
+        json!(binding.scope.context.assessment_id),
+        seed["chosen"]["assessmentId"]
+    );
+    assert_eq!(
+        json!(binding.scope.context.selection),
+        seed["chosen"]["selection"]
+    );
+    assert_eq!(
+        json!(binding.scope.publication),
+        seed["chosen"]["observation"]
+    );
+    assert_ne!(seed["chosen"]["campaignId"], seed["namesake"]["campaignId"]);
+    assert_ne!(seed["chosen"]["selection"], seed["namesake"]["selection"]);
+    assert_eq!(
+        seed["chosen"]["observation"]["title"],
+        seed["namesake"]["observation"]["title"]
+    );
+
+    let campaign_file = root.join("campaigns.sqlite3");
+    let before = fs::read(&campaign_file).unwrap();
+    let db =
+        Connection::open_with_flags(&campaign_file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let receipt = |id: &serde_json::Value| -> serde_json::Value {
+        let raw: String = db
+            .query_row(
+                "SELECT receipt FROM requests WHERE id=?1",
+                [id.as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    let mut expiries = Vec::new();
+    for (name, posting) in [("chosen", "42"), ("namesake", "43")] {
+        let published = &seed[name];
+        assert_eq!(published["observation"]["identity"]["tenant"], "synthetic");
+        assert_eq!(published["observation"]["identity"]["postingId"], posting);
+        assert_eq!(
+            published["observation"]["sourceUrl"],
+            json!(format!(
+                "https://boards.greenhouse.io/synthetic/jobs/{posting}"
+            ))
+        );
+        assert_eq!(
+            receipt(&published["assessmentId"])["assessmentOnlyReviewId"],
+            published["assessmentReviewId"]
+        );
+        let assessment_review = receipt(&published["assessmentReviewId"]);
+        let adoption = receipt(&published["adoptionId"]);
+        let adoption_review = receipt(&published["adoptionReviewId"]);
+        assert_eq!(adoption["reviewId"], published["adoptionReviewId"]);
+        assert_eq!(adoption["selection"], published["selection"]);
+        assert_eq!(assessment_review["observation"], published["observation"]);
+        assert_eq!(
+            adoption_review["adoptAssessmentOnly"],
+            adoption["adoptAssessmentOnly"]
+        );
+        assert_eq!(
+            assessment_review["assessmentOnly"]["expiresAt"],
+            published["assessmentExpiresAt"]
+        );
+        assert_eq!(
+            adoption["adoptAssessmentOnly"]["expiresAt"],
+            published["adoptionExpiresAt"]
+        );
+        for key in ["assessmentExpiresAt", "adoptionExpiresAt"] {
+            let expiry = published[key].as_i64().unwrap();
+            assert!(expiry > campaign::now() && expiry <= campaign::now() + 600);
+            expiries.push(expiry);
+        }
+    }
+    assert_eq!(
+        seed["validUntil"].as_i64().unwrap(),
+        *expiries.iter().min().unwrap()
+    );
+    drop(db);
+    assert_eq!(fs::read(&campaign_file).unwrap(), before);
+
+    let view = read_draft(
+        &root,
+        ReadInput {
+            context: binding.scope.context.clone(),
+            draft_id: Some(binding.draft_id),
+            review: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(view.binding, binding);
+    assert_eq!(json!(view.root), seed["root"]);
+    assert_eq!(view.head.ordinal, 1);
+    assert!(view.head.parent.is_none() && view.previous.is_none());
+    assert_eq!(view.head.operation, view.root);
+    assert_eq!(json!(view.review.content_digest), seed["rootContentDigest"]);
+    assert_eq!(json!(view.review.draft.facts), seed["facts"]);
+    assert!(view.review.draft.authored_wording.is_none());
+    assert_eq!(view.head.order, order_for(&view.review.draft));
+    let facts = &view.review.draft.facts;
+    assert_eq!(facts.len(), SOURCED_CV_SOURCES.len());
+    for (index, fact) in facts.iter().enumerate() {
+        for other in &facts[..index] {
+            assert_ne!(fact.id, other.id);
+            assert_ne!(fact.revision, other.revision);
+        }
+    }
+    let expected_contribution = format!("{SOURCED_CV_SENTENCE}\n\n{SOURCED_CV_SENTENCE}");
+    for (fact, source) in facts.iter().zip(SOURCED_CV_SOURCES) {
+        assert_eq!(fact.source, source);
+        assert_eq!(fact.contribution, expected_contribution);
+        assert_eq!(fact.kind, "employment");
+        assert!(ProfileFactStore::new(&root).list().unwrap().contains(fact));
+        let paragraphs: Vec<_> = view
+            .review
+            .draft
+            .paragraphs
+            .iter()
+            .filter(|paragraph| {
+                matches!(&paragraph.provenance, super::super::Provenance::Fact { id, revision }
+                if id == &fact.id && revision == &fact.revision)
+            })
+            .map(|paragraph| paragraph.text.as_str())
+            .collect();
+        assert_eq!(paragraphs, [SOURCED_CV_SENTENCE, SOURCED_CV_SENTENCE]);
+    }
+    assert_eq!(material_counts(&root), (2, 1, 0));
+    let materials = store(&root, false).unwrap().unwrap();
+    assert_eq!(
+        schema_version(&materials.db).unwrap(),
+        (super::super::APP, 2, 7)
+    );
+    assert_eq!(
+        materials
+            .db
+            .query_row("SELECT count(*) FROM cv_order_saves", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(materials);
+    let letter: Operation = serde_json::from_value(seed["letter"]["operation"].clone()).unwrap();
+    assert_eq!(
+        json!(Reviews::default().check(&root, &letter).unwrap().unwrap()),
+        seed["letter"]["file"]
+    );
+    assert_ne!(letter, view.root);
+}
+
+#[test]
+fn installed_sourced_cv_seed_refuses_occupied_or_non_directory_roots() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let marker = root.join("existing");
+    fs::write(&marker, b"synthetic existing file").unwrap();
+    for path in [&root, &marker] {
+        let output = child(path, SOURCED_CV_SEED_ACTION);
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(SOURCED_CV_SEED_SCHEMA));
+    }
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    assert_eq!(fs::read(&marker).unwrap(), b"synthetic existing file");
 }
 
 #[test]
