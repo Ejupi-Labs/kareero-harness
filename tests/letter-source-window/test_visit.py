@@ -79,6 +79,10 @@ def ledger(product, source, appearance):
         successor = target if label != 'back' else ['prepare', identity['prepare']]
         result.append(gesture(key, target, successor, source, sum(r['key'] == 'space' for r in result)))
         active = successor
+        if key == 'primary':
+            review = ['review', identity['review']]
+            result.append(gesture('shift+Tab', active, review))
+            active = review
     return {'calls': calls(product, source), 'keys': result}
 
 

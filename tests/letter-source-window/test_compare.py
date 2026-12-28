@@ -128,15 +128,18 @@ class ComparisonTests(unittest.TestCase):
                 run.assert_called_once()
                 self.assertFalse((root / 'checked-frames').exists())
 
-    def test_only_the_two_unfinished_visits_reach_a_build(self):
+    def test_all_eight_valid_visits_can_reach_a_build_with_reviewed_pins(self):
+        revision, tree, _ = compare.SUBJECTS['current']
+        files = {**compare.SUBJECTS['before'][2], 'index.html': 'f' * 64}
         for case in combinations(compare.SUBJECTS, compare.APPEARANCES, compare.SCOPES):
             with (self.subTest(case=case), tempfile.TemporaryDirectory() as work,
                   patch.object(compare, 'REPO', Path(work)), patch.object(compare, 'identity', return_value='a' * 40),
+                  patch.dict(compare.SUBJECTS, current=(revision, tree, files)),
                   patch.object(compare, 'build', side_effect=compare.Stopped('fixture')) as build,
                   patch.dict(compare.os.environ, LETTER_MODE='visit', GITHUB_JOB='letter-source-window'),
                   patch('builtins.print')):
                 self.assertEqual(compare.main(list(case)), 1)
-                self.assertEqual(build.call_count, int(case[:2] == ('current', 'doubled-dark')))
+                build.assert_called_once()
 
     def test_all_eight_visits_bind_distinct_subject_source_and_appearance(self):
         for product, appearance, source in combinations(compare.SUBJECTS, compare.APPEARANCES, compare.SCOPES):

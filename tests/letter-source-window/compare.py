@@ -21,7 +21,7 @@ BRANCH = 'check-the-letter-source-count-in-both-draft-editors'
 APPEARANCES = ('light', 'doubled-dark')
 SCOPES = ('campaign', 'panta')
 REVISIONS = {'before': 'f19d8c27a2ebb9db4aed451399d590b00e6f868b',
-             'current': '206e0b5fdc010d0f8347fe84ed74a9a9f17ab035'}
+             'current': '87839ea828a0bdf8cc6e0b737251d15044a2eed4'}
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
@@ -263,7 +263,7 @@ def main(args):
             identify(args[1], args[2], revision)
             return 0
         require(os.environ.get('LETTER_MODE') == 'visit' and os.environ.get('GITHUB_JOB') == 'letter-source-window')
-        require(len(args) == 3 and args[:2] == ['current', 'doubled-dark'] and args[2] in SCOPES)
+        require(len(args) == 3 and args[0] in SUBJECTS and args[1] in APPEARANCES and args[2] in SCOPES)
         pinned()
         destination = REPO / 'checked-frames'
         require(not destination.exists() and not destination.is_symlink())

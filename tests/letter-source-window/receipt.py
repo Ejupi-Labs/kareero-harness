@@ -208,6 +208,13 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
             event = keys[index]
             insist(index == a['facts']['inputCount'] and event['before'] == ['check', a['facts']['focused']])
             if event['key'] == 'primary':
+                review = a['facts']['reviewId']
+                prior = by_name['selected' if number == 0 else 'corrected']['facts']
+                insist(review == prior['reviewId'] and a['facts']['form'] == prior['form'])
+                if index + 1 < len(keys):
+                    step = keys[index + 1]
+                    insist(result in by_name and step['key'] == 'shift+Tab'
+                           and step['before'] == event['after'] and step['after'] == ['review', review])
                 left, top, right, bottom = a['measurements']['check']['box']
                 insist(event['point'] == [(left + right) // 128, (top + bottom) // 128]
                        and all(a['layout'].get(flag) is True for flag in
@@ -225,7 +232,7 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
                        and row['facts']['callCount'] == a['facts']['callCount'] + 1
                        and ledger['calls'][a['facts']['callCount']] == visit.REVIEW
                        and all(row['facts'][field] == a['facts'][field] for field in
-                               ('focused', 'statusId', 'form', 'descriptionId', 'selected', 'language'))
+                               ('focused', 'statusId', 'form', 'descriptionId', 'reviewId', 'selected', 'language'))
                        and event['toBox'] == row['measurements']['check']['box'])
         if 'changed' in by_name:
             insist(by_name['changed']['facts']['statusId'] != by_name['checked']['facts']['statusId'])

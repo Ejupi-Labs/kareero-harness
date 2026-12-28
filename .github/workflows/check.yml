@@ -192,8 +192,8 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        appearance: [doubled-dark]
-        product: [current]
+        appearance: [light, doubled-dark]
+        product: [before, current]
         source: [campaign, panta]
     env:
       LETTER_MODE: ${{ inputs.comparison_mode }}

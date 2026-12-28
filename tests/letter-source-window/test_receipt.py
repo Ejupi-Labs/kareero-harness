@@ -57,6 +57,7 @@ def observation(product='before', source='campaign', appearance='light'):
             data['status'] = measurement([1800, 10000, 13000, 12000], clip, edge=False)
         details = {**expected, 'main': 55, 'focused': ids[focus], 'inputCount': len(inputs),
                    'form': 80 if expected['letter'] else 0,
+                   'reviewId': ids['review'] if expected['letter'] else 0,
                    'descriptionId': 92 if expected['description'] else 0,
                    'statusId': (93 if name == 'changed' else 91) if expected['description'] else 0,
                    'check': {'id': ids['check'], 'disabled': False, 'held': name in (
@@ -97,6 +98,10 @@ def observation(product='before', source='campaign', appearance='light'):
             snapshot('retry-checking' if check_count else 'checking')
             check_count += 1
             snapshot('adjust' if check_count == 1 and source == 'panta' else 'checked')
+            if key == 'primary':
+                review = ['review', ids['review']]
+                inputs.append(gesture('shift+Tab', active, review))
+                active = review
         if key == 'BackSpace':
             snapshot('changed')
         if label == 'back':
@@ -268,6 +273,53 @@ class ReceiptTests(unittest.TestCase):
                 data.write_bytes(window.json_line({**prefix, **fault}))
                 with self.assertRaises(receipt.ReceiptError):
                     receipt.read_partial(folder, 'current', 'doubled-dark', 'panta')
+
+    def test_first_reverse_step_requires_the_original_review(self):
+        for source in visit.SOURCES:
+            case, _ = observation('current', source, 'doubled-dark')
+            keys = case['ledger']['keys']
+            positions = [n + 1 for n, step in enumerate(keys) if step['key'] == 'primary']
+            self.assertEqual(len(positions), visit.pointer_count('current', source, 'doubled-dark'))
+            for index in positions:
+                before, after = keys[index]['before'], keys[index]['after']
+                self.assertEqual((keys[index]['key'], after[0]), ('shift+Tab', 'review'))
+                for fault in ('stationary', 'skip', 'replacement', 'activate', 'second', 'release', 'forward'):
+                    changed = deepcopy(case)
+                    rows = changed['ledger']['keys']
+                    target = {'stationary': before, 'skip': ['first', 800],
+                              'replacement': ['review', 801]}.get(fault, after)
+                    key = {'activate': 'Return', 'forward': 'Tab'}.get(fault, 'shift+Tab')
+                    rows[index] = gesture(key, before, target)
+                    following = rows[index + 1]
+                    rows[index + 1] = gesture(following['key'], target, following['after'])
+                    if fault == 'release':
+                        rows[index]['native'] = False
+                    if fault == 'second':
+                        rows[index]['events'] += deepcopy(rows[index]['events'])
+                    if fault == 'replacement':
+                        # A consistent trace with the right label must still match the original frame.
+                        self.assertTrue(visit.valid_gestures(rows, 'current', source, 'doubled-dark'))
+                    with self.subTest(source=source, index=index, fault=fault), self.assertRaises(receipt.ReceiptError):
+                        receipt.checked_report(changed, 'current', 'doubled-dark', source)
+
+    def test_replaced_review_stops_before_a_return_gesture(self):
+        from unittest.mock import Mock
+        ui = Mock(appearance='doubled-dark', require=window.require)
+        journey = visit.Journey(ui, 'current', 'panta')
+        owner = ['check', 7]
+        journey.gestures = [gesture('primary', owner, owner)]
+        state = {'focus': 'check', 'focused': 7, 'controls': {
+            'check': {'id': 7, 'disabled': False, 'held': False},
+            'review': {'id': 8, 'disabled': False, 'held': False}}}
+        changed = deepcopy(state)
+        changed['controls']['review']['id'] = 9
+        journey.send = Mock()
+        for phases in ((changed, state, state), (state, changed, state), (state, state, changed)):
+            with self.assertRaises(window.Refused):
+                journey.return_from_check(*phases)
+        journey.send.assert_not_called()
+        journey.return_from_check(state, state, state)
+        journey.send.assert_called_once_with('shift+Tab', state, allow=('review',))
 
     def test_rejected_reverse_keeps_the_verified_primary_and_answer_only(self):
         from unittest.mock import Mock

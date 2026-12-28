@@ -382,6 +382,8 @@ def valid_gestures(rows, product, source, appearance, *, complete=True):
                 return False
         elif edit is not None:
             return False
+        if previous_key == 'primary' and (row['key'] != 'shift+Tab' or row['after'][0] != 'review'):
+            return False
         observed_end, previous, previous_key = row['end'], row['after'], row['key']
         if row['key'] in ('Tab', 'shift+Tab'):
             if row['before'] == row['after'] or actions and actions[-1] == ('Return', 'back'):
@@ -489,6 +491,16 @@ class Journey:
         review = controls['review']
         self.ui.require(review and not review['disabled'] and review['held'] is (not any(pair)), 'fact-review')
 
+    def return_from_check(self, action, held, answer):
+        # Use the first step of the existing traversal, never a corrective key.
+        target = action['controls']['review']
+        self.ui.require(target and integer(target['id']) and not target['disabled'] and not target['held']
+                        and self.gestures and self.gestures[-1]['key'] == 'primary'
+                        and all(state['controls']['review'] == target and self.focuses(state, 'check')
+                                and self.owner(state) == self.gestures[-1]['after']
+                                for state in (action, held, answer)), 'target')
+        self.send('shift+Tab', answer, allow=('review',))
+
     def commit(self, row, count, calls):
         # Keep the last proven prefix intact if any part of the next gesture fails.
         candidate = [*self.gestures, row]
@@ -582,6 +594,8 @@ class Journey:
         if key != 'primary':
             self.ui.key(key, preflight, edge)
         after = self.state('fact-events' if fact else 'document', staged=True)
+        if self.gestures and self.gestures[-1]['key'] == 'primary':
+            self.ui.require(initial != self.owner(after), 'stationary')
         self.ui.require(allow is None or after['focus'] in allow, 'fact-restoration' if fact else 'target')
         trace = self.trace()
         self.ui.require(trace['events'][:len(last_prefix)] == last_prefix, 'trace')
@@ -600,6 +614,9 @@ class Journey:
                             'target')
             if key == 'End':
                 self.ui.require(after == {**before, 'caret': after['caret']}, 'target')
+        if self.gestures and self.gestures[-1]['key'] == 'primary':
+            self.ui.require(key == 'shift+Tab' and self.focuses(after, 'review')
+                            and after['controls']['review'] == before['controls']['review'], 'event-owner')
         self.commit({'key': key, 'before': initial, 'after': self.owner(after), 'start': start,
                               'end': trace['observedAt'], 'point': point, 'native': release_proved,
                               'events': trace['events'], 'fromBox': before['bounds'], 'toBox': after['bounds'],
@@ -656,6 +673,7 @@ FRAME_FACT_FIELDS = ('main', 'form', 'focused', 'letter', 'languageLabel', 'fact
 def facts_for_frame(state, inputs):
     return {**{field: state[field] for field in FRAME_FACT_FIELDS},
             'inputCount': inputs, 'callCount': len(state['calls']), 'check': state['controls']['check'],
+            'reviewId': state['controls']['review']['id'] if state['controls']['review'] else 0,
             'reviewAvailable': bool(state['controls']['review'] and not state['controls']['review']['held']
                                     and not state['controls']['review']['disabled'])}
 
@@ -697,7 +715,7 @@ def expected_frame_facts(name, product, source):
 
 
 def valid_frame_facts(value, name, product, source):
-    if (type(value) is not dict or value.keys() != {*FRAME_FACT_FIELDS, 'inputCount', 'callCount', 'check', 'reviewAvailable'}
+    if (type(value) is not dict or value.keys() != {*FRAME_FACT_FIELDS, 'inputCount', 'callCount', 'check', 'reviewId', 'reviewAvailable'}
             or not integer(value['main']) or not integer(value['focused'])
             or not integer(value['inputCount'], 0, MAX_INPUT) or not integer(value['checks'], 0, 2)
             or not (value['bytes'] is None or integer(value['bytes'], 69, 87))
@@ -708,13 +726,16 @@ def valid_frame_facts(value, name, product, source):
         return False
     if not integer(value['form'], int(expected['letter']), 4096 if expected['letter'] else 0):
         return False
+    if (not integer(value['reviewId'], int(expected['letter']), 4096 if expected['letter'] else 0)
+            or name == 'selected' and value['reviewId'] != value['focused']):
+        return False
     if not expected['description']:
         return (value['check'] is None and integer(value['statusId'], 0, 0)
                 and integer(value['descriptionId'], 0, 0))
     check = value['check']
     return (integer(value['statusId']) and type(check) is dict and check.keys() == {'id', 'disabled', 'held'}
             and integer(check['id']) and integer(value['descriptionId'])
-            and len({value['descriptionId'], value['statusId'], check['id'], value['form'], value['main']}) == 5
+            and len({value['descriptionId'], value['statusId'], check['id'], value['form'], value['main'], value['reviewId']}) == 6
             and check['disabled'] is False
             and check['held'] is (name in ('choices', 'unavailable', 'fact-required', 'checking', 'retry-checking', 'changed'))
             and (FRAME_FOCUS[name] != 'check' or check['id'] == value['focused']))
@@ -770,16 +791,21 @@ def visit(ui, product, source):
     require(selected['selected'] == [True, False] and selected['checks'] == 0 and not selected['pending'], 'fact-state')
     journey.frame('selected', selected)
 
-    def check(index, fact, answer):
+    def check(index, fact, answer, prior):
         prefix = 'retry-' if index == 2 else ''
         action_name, pending_name = prefix + 'action', prefix + 'checking'
         action = journey.frame(action_name, journey.focus('check'))
         expected = [fact == 'first', fact == 'second']
         require(action['checks'] == index - 1 and action['selected'] == expected and not action['pending'], 'content')
         key = 'primary' if ui.appearance == 'doubled-dark' else 'Return'
+        if key == 'primary':
+            review = action['controls']['review']
+            require(review and not review['held'] and not review['disabled']
+                    and prior['form'] == action['form'] and prior['controls']['review'] == review, 'target')
         journey.activate(action, allow=('check',), key=key)
         held = ready(lambda s: s['pending'] and s['checks'] == index and s['status'] == 'pending')
         require(held['selected'] == expected and held['form'] == action['form']
+                and held['controls']['review'] == action['controls']['review']
                 and held['descriptionId'] == action['descriptionId']
                 and held['statusId'] == action['statusId'] and Journey.owner(held) == Journey.owner(action), 'target')
         journey.frame(pending_name, held)
@@ -790,21 +816,23 @@ def visit(ui, product, source):
         require(ui.read('window.letterVisit.release()') is True, 'release')
         result = ready(lambda s: not s['pending'] and s['status'] == answer)
         require(result['selected'] == expected and result['form'] == held['form']
+                and result['controls']['review'] == held['controls']['review']
                 and result['descriptionId'] == held['descriptionId']
                 and result['statusId'] == held['statusId'] and Journey.owner(result) == Journey.owner(held)
                 and result['language'] == held['language'] and result['calls'] == held['calls'], 'target')
         journey.frame('adjust' if answer == 'fact-size' else 'checked', result)
+        ui.phase('correction' if answer == 'fact-size' else 'language')
+        if key == 'primary':
+            journey.return_from_check(action, held, result)
 
     if current:
-        check(1, 'first', 'fact-size' if panta else 'checked-69')
+        check(1, 'first', 'fact-size' if panta else 'checked-69', selected)
         if panta:
-            ui.phase('correction')
             journey.activate(journey.focus('first', reverse=True), key='space', allow=('first',))
             ready(lambda s: s['selected'] == [False, False] and s['status'] == 'fact')
             journey.activate(journey.focus('second'), key='space', allow=('second',))
-            journey.frame('corrected', journey.focus('check'))
-            check(2, 'second', 'checked-87')
-        ui.phase('language')
+            corrected = journey.frame('corrected', journey.focus('check'))
+            check(2, 'second', 'checked-87', corrected)
         field = journey.focus('language', reverse=True)
         # Reverse traversal may select all text. Collapse it with a native key
         # and recheck the same field and selection in the deletion preflight.
