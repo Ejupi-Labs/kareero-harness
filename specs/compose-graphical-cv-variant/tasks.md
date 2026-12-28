@@ -30,3 +30,37 @@
 - [ ] T012 Collect the independent Architecture, Product Design, QA, applicable Brand and both implementation-lead dispositions for the precise revision and artifacts. Before merge reconcile all applicable findings, current head/base/merge, hosted checks, provider lineage and measured platform scope. Keep original plain, editor, inspection and release approval records independent. [SC-001–SC-004]
 
 Unit fixtures for the compositor and media guards can proceed in parallel after the native contract is accepted. Shared editor and Save ownership stays with the same implementation workstream. Installed acceptance requires the accepted editor and inspection integrations and completed combined source checks.
+
+## Compare the saved revision in the shared editor
+
+- [ ] Obtain independent specification review and record the saved head, Plain controls, existing editor lineage and independent ordered fixtures for this step.
+- [ ] Add failing native checks before connecting the passive read. Test the actual generated XML, ordered occurrences, one-line break, geometry and original custody, including reviewed wording and membership.
+- [ ] Add failing client and mounted editor journeys before changing either entry. Test stale replies, failure recovery, order versus placement, reading and keyboard return.
+- [ ] Wire the native command and both entries, verify the client, packaged capability, existing Plain flows and native tests, then obtain independent code, functional and visual review on the combined revision.
+- [ ] Keep separate the full graphical review, versioned Save, inspection, physical page, photo, History and installed gates. A comparison cannot finish those tasks.
+
+## Retain a separate two-column file
+
+- [ ] Review the [Photo-off contract](contracts/save-two-column-cv.md), original Plain file and current comparison. Confirm accepted source, legacy readers, claim and History boundaries before implementation.
+- [ ] Start with failing review, claim, byte, recovery and editor cases. Add the separate frozen review and explicit Save, then verify the exact native Generated document after cold Check.
+- [ ] Exercise the first authorized upgrade and both directions of operation exclusion. Add bounded mixed History, version-specific origin and return to the correct editor.
+- [ ] Check the actual command, Direct and Agent interactions, unchanged Plain path, receipt recovery and installed keyboard journeys on the combined candidate. Obtain independent functional and visual review. Keep graphical inspection and media acceptance separate.
+
+## Recover the optional photo from the saved editor
+
+- [ ] Check the [photo contract](contracts/retained-cv-photo.md) on the existing Photo-off parent, pinned reader configuration and bounded input controls.
+- [ ] Exercise the chooser, identity through capture, oriented normalized pixels, exact resampling, print metrics and marked-source exclusions before integrating the stage.
+- [ ] Verify keyboard staging, cancel, confirmation, removal, replacement, remembered crop, concurrent edits, loss and cold recovery for the same document.
+- [ ] Prove the reviewed file, claim, exact internal drawing, inspected version and mixed History. Retest both installed entries and preserve all outstanding platform requirements.
+
+## Read the original contents during T009
+
+- [ ] Review the [saved file contract](contracts/read-saved-file.md), existing graphical readback, image custody and History ownership before implementation.
+- [ ] Begin with failures for a real retained file, changed editor, sibling versions, damaged evidence and a lost reply. Verify exact text and a bounded projection of the embedded photo through the original file boundary.
+- [ ] Exercise the shared History detail, direct receipt return, stale results, accessible status, retry and close. Check both document selections and the existing Plain routes.
+- [ ] Independently verify stored content, no writes, ordinary launch and the keyboard journey. Keep page-level inspection and its provider gates open.
+
+## Navigate the estimated columns before saving a pair
+
+- [ ] Check the [column headings](contracts/compare-the-two-saved-files-from-one-revision.md#find-each-column-in-the-preview) in the mounted preview. Cover repeated paragraphs, an empty column, opening text alone, unchanged tab order, Plain output and both Word files.
+- [ ] Verify the two named headings and their contents in the installed application, including stacked columns and enlarged text. Obtain independent visual and keyboard review and complete the save and cold comparison.

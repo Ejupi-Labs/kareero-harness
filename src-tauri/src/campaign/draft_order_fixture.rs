@@ -618,9 +618,22 @@ pub(crate) async fn retained_panta_with_content(
     goal: Uuid,
     content: &str,
 ) -> Adoption {
+    retained_panta_with_content_for_posting(root, goal, PANTA_FIXTURE_POSTING, content).await
+}
+
+pub(crate) async fn retained_panta_for_posting(root: &Path, goal: Uuid, posting: &str) -> Adoption {
+    retained_panta_with_content_for_posting(root, goal, posting, PANTA_CONTENT).await
+}
+
+async fn retained_panta_with_content_for_posting(
+    root: &Path,
+    goal: Uuid,
+    posting: &str,
+    content: &str,
+) -> Adoption {
     let expires = now() + 600;
     let context = new_panta_context(root, goal, expires).await;
-    let read = prepare_panta_verification(root, goal, context).await;
+    let read = prepare_panta_verification_for_posting(root, goal, context, posting).await;
     let operation = read["operationId"].clone();
     let verification = read["requestId"].clone();
     let verified = persist_panta_verification_with_content(root, &read, &"a".repeat(64), content)
@@ -687,7 +700,9 @@ pub(crate) async fn prepare_panta_verification_for_posting(
         &occurrence,
         lead,
         vec!["workplace".into()],
-        "2026-01-01T00:00:00Z".into(),
+        time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap(),
     )
     .unwrap();
     let intake_id = Uuid::new_v4();

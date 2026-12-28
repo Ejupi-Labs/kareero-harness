@@ -1,3 +1,4 @@
+import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { invoke } from '@tauri-apps/api/core';
 import type { PacketContext, PacketReceipt } from './campaign-document-packet';
 import type { LetterHistoryAnchor } from './campaign-reviewed-material';
@@ -5,7 +6,7 @@ import { isGoalId, type Invoke } from './local-goals';
 import { createNativeCampaignPacket } from './native-campaign-document-packet';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
-import type { OpenCareerProfile } from './campaign-cv-wording-editor';
+import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
 
 import { approveAdoption, object, reviewAdoption, sameIdentity, samePublication, sameRow, sameSelection,
@@ -16,7 +17,7 @@ type Candidate = {
   officialIdentity: PublicationIdentity;
 };
 type MountDelivery = (host: HTMLElement, receipt: PacketReceipt, back: () => void) => { dispose(): void };
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; mountDelivery?: MountDelivery; goalId: string; goalTitle?: string; target?: PacketEntryTarget; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onReviewEmail?: (packet: PacketReceipt) => void; announce: (message: string) => void; appStatus?: HTMLElement; call?: Invoke };
+type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; mountDelivery?: MountDelivery; goalId: string; goalTitle?: string; target?: PacketEntryTarget; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onReviewEmail?: (packet: PacketReceipt) => void; announce: (message: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Invoke };
 
 function digest(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
@@ -291,9 +292,12 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
       return;
     }
     const currentPanta = activePanta;
-    packet = createNativeCampaignPacket({
+    const next = createNativeCampaignPacket({
       context: selected, goalTitle: options.goalTitle, onLetterHistory: options.onLetterHistory,
-      announce: options.announce, appStatus: options.appStatus, onReviewEmail: options.onReviewEmail, cvDraftWorkspace: options.cvDraftWorkspace, correctSource: options.correctSource, call,
+      onGraphicalHistory: options.onGraphicalHistory && (file => {
+        if (!disposed && packet === next && !delivery && file.goalId === options.goalId) options.onGraphicalHistory?.(file);
+      }),
+      announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication, onReviewEmail: options.onReviewEmail, cvDraftWorkspace: options.cvDraftWorkspace, correctSource: options.correctSource, call,
       publication: currentPanta?.observation,
       checkPrepareMaterial: currentPanta ? async () => (await lookupPanta(currentPanta)).candidateDigest === item.candidateDigest : undefined,
       onReviewDelivery: selected.campaignId && options.mountDelivery ? receipt => {
@@ -314,6 +318,7 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
         control.focus();
       },
     });
+    packet = next;
     host.replaceChildren();
     packet.mount(host);
   }

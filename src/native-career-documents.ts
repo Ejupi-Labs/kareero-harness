@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { createCareerDocuments, type DocumentService, type InspectedDocument, type SavedDocument } from './career-documents';
+import { createCareerDocuments, type DocumentService, type InspectedDocument, type ListedDocument, type SavedDocument } from './career-documents';
+import { documentOriginDetails } from './career-document-origin';
 import { createNativeHistoryDraftStaging } from './native-history-draft-staging';
 
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -15,8 +16,15 @@ export function createNativeCareerDocuments(options: Options) {
       try {
         const value = await call('list_career_documents', { input: { before } });
         if (!object(value) || !Array.isArray(value.documents) || !(value.nextBefore === null || typeof value.nextBefore === 'string')) return { outcome: 'unavailable' };
-        return { outcome: 'available', documents: value.documents as SavedDocument[], nextBefore: value.nextBefore };
+        return { outcome: 'available', documents: value.documents as ListedDocument[], nextBefore: value.nextBefore };
       } catch { return { outcome: 'unavailable' }; }
+    },
+    async readOrigin(document) {
+      try {
+        if (document.origin !== 'generated' || document.format !== 'docx') return null;
+        const value = await call('read_campaign_material_origin', { input: { fileVersionId: document.fileVersionId, contentDigest: document.contentDigest } });
+        return documentOriginDetails(value, document);
+      } catch { return null; }
     },
     async choose() {
       try {

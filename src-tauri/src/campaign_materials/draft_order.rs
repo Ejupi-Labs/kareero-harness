@@ -10,7 +10,10 @@ use std::path::Path;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
+pub(crate) mod graphical_file;
 mod historical_file;
+pub(crate) mod layout_preview;
+pub(crate) mod retained_photo;
 #[cfg(all(test, unix))]
 pub(super) use historical_file::row_reads as historical_row_reads;
 pub(crate) mod saved_binding;
@@ -1010,7 +1013,14 @@ pub(crate) fn read_draft(root: &Path, input: ReadInput) -> Result<Option<DraftVi
                     draft.scope.context == input.context
                         && input.draft_id.is_none_or(|id| draft.id == id)
                 })
-                .map(|draft| snapshot_in(db, draft))
+                .map(|draft| {
+                    let original = draft.exact_revision(db, &anchor.review)?;
+                    let current = snapshot_in(db, draft)?;
+                    if current.head.ordinal < original.ordinal {
+                        return Err(Error::StoreUnavailable);
+                    }
+                    Ok(current)
+                })
                 .transpose();
         }
         let draft = match input.draft_id {

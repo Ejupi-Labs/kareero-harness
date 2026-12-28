@@ -271,7 +271,7 @@ describe.each(['Direct', 'Agent'] as const)('%s CV decisions', entry => {
   it.each(['held', 'late cancellation', 'opposite', 'typed', 'composition', 'start in field'])(
     'preserves a direct wording handoff only while it belongs to its opener (%s)', async mode => {
       const f = await open(entry);
-      named(f.host, 'Edit paragraph 2 · Checked stock.').focus(); down(pad);
+      named(f.host, 'Edit paragraph 2 · Section 1').focus(); down(pad);
       const field = f.host.querySelector('textarea')!;
       field.setSelectionRange(2, 7, 'backward');
       const original = field.value;
@@ -297,7 +297,7 @@ describe.each(['Direct', 'Agent'] as const)('%s CV decisions', entry => {
     ['capture', 'field', 'location', 'beforeinput', 'edit'].map(mode => ({ opener, mode, reset })))))(
     'keeps the original $opener.code after the other Enter ($mode, reset $reset)', async ({ opener, mode, reset }) => {
       const f = await open(entry);
-      named(f.host, 'Edit paragraph 2 · Checked stock.').focus(); down(opener);
+      named(f.host, 'Edit paragraph 2 · Section 1').focus(); down(opener);
       const field = f.host.querySelector('textarea')!;
       field.setSelectionRange(2, 7, 'backward');
       const read = () => [field.value, field.selectionStart, field.selectionEnd, field.selectionDirection];
@@ -327,7 +327,7 @@ describe.each(['Direct', 'Agent'] as const)('%s CV decisions', entry => {
     'touch', 'touch cancel', 'touch caret', 'copy', 'focus', 'composition', 'typed', 'release', 'dispose',
   ].map(mode => ({ opener, mode }))))('protects the open field during $mode with $opener.code', async ({ opener, mode }) => {
     const f = await open(entry);
-    named(f.host, 'Edit paragraph 2 · Checked stock.').focus(); down(opener);
+    named(f.host, 'Edit paragraph 2 · Section 1').focus(); down(opener);
     const field = f.host.querySelector('textarea')!;
     field.setSelectionRange(2, 7, 'backward');
     const read = () => [field.value, field.selectionStart, field.selectionEnd, field.selectionDirection];
@@ -396,7 +396,7 @@ describe.each(['Direct', 'Agent'] as const)('%s CV decisions', entry => {
   it.each(['edit', 'Undo wording change', 'Keep editing'])(
     'preserves the paragraph across the opening key on %s', async mode => {
       const f = await open(entry);
-      const button = named(f.host, 'Edit paragraph 2 · Checked stock.');
+      const button = named(f.host, 'Edit paragraph 2 · Section 1');
       button.focus(); down();
       const field = f.host.querySelector('textarea')!;
       if (mode !== 'edit') {
@@ -427,7 +427,7 @@ describe.each(['Direct', 'Agent'] as const)('%s CV decisions', entry => {
     'keeps the original $opener.code from replacing a selection across $code (cancelled $cancelled)',
     async ({ opener, key, code, cancelled }) => {
       const f = await open(entry);
-      named(f.host, 'Edit paragraph 2 · Checked stock.').focus(); down(opener);
+      named(f.host, 'Edit paragraph 2 · Section 1').focus(); down(opener);
       const field = f.host.querySelector('textarea')!;
       field.setSelectionRange(2, 7, 'backward');
       const read = () => [field.value, field.selectionStart, field.selectionEnd, field.selectionDirection];
@@ -445,7 +445,7 @@ describe.each(['Direct', 'Agent'] as const)('%s CV decisions', entry => {
   it.each(keys.flatMap(opener => ['arrow', 'selection', 'select all', 'copy', 'copy shortcut', 'read and return']
     .map(mode => ({ opener, mode }))))('keeps the selection while holding $opener.code through $mode', async ({ opener, mode }) => {
     const f = await open(entry);
-    named(f.host, 'Edit paragraph 2 · Checked stock.').focus(); down(opener);
+    named(f.host, 'Edit paragraph 2 · Section 1').focus(); down(opener);
     const field = f.host.querySelector('textarea')!;
     const original = field.value;
     const copy = () => field.dispatchEvent(new Event('copy', { bubbles: true, cancelable: true }));
@@ -483,7 +483,7 @@ describe.each(['Direct', 'Agent'] as const)('%s CV decisions', entry => {
   it.each(['fresh key', 'edit', 'departure', 'reverse Tab'])(
     'relinquishes the direct transfer after a modifier and %s', async mode => {
       const f = await open(entry);
-      named(f.host, 'Edit paragraph 2 · Checked stock.').focus(); down();
+      named(f.host, 'Edit paragraph 2 · Section 1').focus(); down();
       const field = f.host.querySelector('textarea')!;
       const ctrl = { key: 'Control', code: 'ControlLeft', ctrlKey: true };
       expect(down(ctrl).defaultPrevented).toBe(false);
@@ -502,7 +502,7 @@ describe.each(['Direct', 'Agent'] as const)('%s CV decisions', entry => {
   it.each(['manual return', 'input', 'composition', 'blur'])(
     'leaves ordinary field input alone after %s', async mode => {
       const f = await open(entry);
-      named(f.host, 'Edit paragraph 2 · Checked stock.').focus(); down();
+      named(f.host, 'Edit paragraph 2 · Section 1').focus(); down();
       const field = f.host.querySelector('textarea')!;
       if (mode === 'manual return') { named(f.host, 'Cancel edit').focus(); field.focus(); }
       if (mode === 'input') field.dispatchEvent(new Event('input', { bubbles: true }));

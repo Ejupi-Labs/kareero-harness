@@ -27,11 +27,15 @@ fn identity(path: &Path, directory: bool, private: bool) -> Result<Identity, Fil
     Ok((m.dev(), m.ino()))
 }
 
+pub(crate) fn directory_identity(path: &Path) -> Result<Identity, FileError> {
+    identity(path, true, false)
+}
+
 pub fn directory_exists(path: &Path) -> Result<bool, FileError> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Ok(_) => {
-            identity(path, true, false)?;
+            directory_identity(path)?;
             Ok(true)
         }
         Err(_) => Err(FileError),

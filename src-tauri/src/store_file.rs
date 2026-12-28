@@ -81,13 +81,16 @@ fn identity(file: &File, directory: bool, _private: bool) -> Result<Identity, Fi
         (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
     ))
 }
+pub(crate) fn directory_identity(path: &Path) -> Result<(u64, u64), FileError> {
+    identity(&open_bound(path, true)?, true, false)
+}
+
 /// A missing directory can represent absence; linked or non-directory roots cannot.
 pub fn directory_exists(path: &Path) -> Result<bool, FileError> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {
-            let file = open_bound(path, true)?;
-            identity(&file, true, false)?;
+            directory_identity(path)?;
             Ok(true)
         }
         _ => Err(FileError),

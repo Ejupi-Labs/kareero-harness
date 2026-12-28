@@ -260,7 +260,10 @@ function savedText(doc: Document, language: string, compared: Extract<TextCompar
         details.add('Narrative SHA-256', source.contentDigest);
       }
     }
-    const item = doc.createElement('li'), words = doc.createElement('p'), attribution = doc.createElement('small');
+    const item = doc.createElement('li'), words = doc.createElement('p');
+    // Keep each source readable separately, even for identical passages.
+    const attribution = doc.createElement('p');
+    attribution.className = 'saved-cv-attribution';
     words.dataset.savedCvParagraph = style;
     words.textContent = text;
     words.lang = language;

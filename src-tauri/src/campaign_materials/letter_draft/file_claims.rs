@@ -98,7 +98,8 @@ pub(in crate::campaign_materials) fn require_unused_request(
     db: &Connection,
     id: Uuid,
 ) -> Result<(), Error> {
-    if storage_schema::recognize(db)? == storage_schema::Catalogue::AuthoredFiles {
+    storage_schema::require_no_graphical_review(db, id)?;
+    if storage_schema::recognize(db)?.has_letter_files() {
         let used: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM letter_file_claims WHERE request=?)",
@@ -118,9 +119,10 @@ fn read_claim(
     materials: Witness,
     request: &FileRequest,
 ) -> Result<Option<Claim>, Error> {
-    if storage_schema::recognize(db)? != storage_schema::Catalogue::AuthoredFiles {
+    if !storage_schema::recognize(db)?.has_letter_files() {
         return Ok(None);
     }
+    storage_schema::require_no_graphical_review(db, request.request_id)?;
     let raw = db.query_row(
         "SELECT original,revision,CASE WHEN length(CAST(frozen AS BLOB)) <= 65536 THEN frozen END,
             binding_digest,CASE WHEN length(docx) BETWEEN 1 AND ?2 THEN docx END,
@@ -428,6 +430,7 @@ fn admit_file(
         ).map_err(|_| Error::StoreUnavailable)?;
         if occupied { return Err(Error::RequestConflict); }
         draft_order::wording::reject_admitted_key(db, request.request_id)?;
+        storage_schema::require_no_graphical_review(db, request.request_id)?;
         #[cfg(test)]
         draft_order::tests::interrupt_letter_file_claim(root, db, "before-file-upgrade");
         if let Some(validate) = presentation {

@@ -563,6 +563,19 @@ impl DocumentStore {
         bound.witness.witness().map_err(|_| VacancyError::store())
     }
 
+    pub(crate) fn claim_graphical_destination(
+        &self,
+        owner: ClaimDestination,
+    ) -> Result<crate::store_file::Witness, VacancyError> {
+        if owner.existing.is_some() {
+            return self.claim_destination(owner);
+        }
+        let root = self.0.parent().ok_or_else(VacancyError::store)?;
+        let bound = career_document_db::create_claimed_documents(root, FILE, owner.profile)?;
+        let bound = Self::initialize_connection(bound, true, Some(owner))?;
+        bound.witness.witness().map_err(|_| VacancyError::store())
+    }
+
     fn connection(&self, create: bool) -> Result<Option<BoundDatabase>, VacancyError> {
         self.connection_for_owner(create, None)
     }
@@ -578,9 +591,17 @@ impl DocumentStore {
         } else {
             career_document_db::open(root, FILE, create, StoreKind::Documents)?
         };
-        let Some(mut bound) = opened else {
+        let Some(bound) = opened else {
             return Ok(None);
         };
+        Self::initialize_connection(bound, create, owner).map(Some)
+    }
+
+    fn initialize_connection(
+        mut bound: BoundDatabase,
+        create: bool,
+        owner: Option<ClaimDestination>,
+    ) -> Result<BoundDatabase, VacancyError> {
         if let Some(owner) = owner {
             let actual = bound.witness.witness().map_err(|_| VacancyError::store())?;
             if owner.profile != actual.0
@@ -605,7 +626,7 @@ impl DocumentStore {
         career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)?;
         tx.commit()?;
         bound.recheck()?;
-        Ok(Some(bound))
+        Ok(bound)
     }
 
     /// Resolve a retained Generated import in one initialized, read-only snapshot.
@@ -1289,6 +1310,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = DocumentStore::new(dir.path());
         (dir, store)
+    }
+
+    #[test]
+    fn a_graphical_claim_never_adopts_an_intervening_documents_store() {
+        let (dir, store) = setup();
+        let (other_dir, other) = setup();
+        let profile = crate::store_file::directory_identity(dir.path()).unwrap();
+        let absent = ClaimDestination {
+            profile,
+            existing: None,
+        };
+        assert!(other.claim_graphical_destination(absent).is_err());
+        assert!(!other_dir.path().join(FILE).exists());
+        assert_eq!(store.read_file_destination().unwrap(), None);
+        let first = store.claim_graphical_destination(absent).unwrap();
+        assert_eq!(first.0, profile);
+        assert_eq!(store.read_file_destination().unwrap(), Some(first));
+        let before = std::fs::read(dir.path().join(FILE)).unwrap();
+        assert!(store.claim_graphical_destination(absent).is_err());
+        let exact = ClaimDestination {
+            profile,
+            existing: Some(first),
+        };
+        assert_eq!(store.claim_graphical_destination(exact).unwrap(), first);
+        assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), before);
     }
     fn import(store: &DocumentStore, filename: &str, bytes: &[u8]) -> StoredDocument {
         let item = inspect(filename, bytes.to_vec()).unwrap();

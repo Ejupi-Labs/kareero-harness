@@ -127,6 +127,7 @@ fn read_revision(
     let revision: Revision =
         serde_json::from_str(record.as_deref().ok_or(Error::StoreUnavailable)?)
             .map_err(|_| Error::StoreUnavailable)?;
+    storage_schema::require_no_graphical_review(db, revision.id)?;
     if evidence_digest(&revision).map_err(|_| Error::StoreUnavailable)? != digest
         || revision.id.to_string() != id
         || !valid_id(revision.id)
@@ -320,6 +321,7 @@ fn append(db: &Connection, input: &SaveInput) -> Result<SaveResult, Error> {
                 wording: input.wording.clone(),
                 changed_slots,
             };
+            storage_schema::require_no_graphical_review(db, revision.id)?;
             db.execute("INSERT INTO letter_draft_revisions(revision,original,ordinal,record,digest) VALUES(?,?,?,?,?)",
                 params![revision.id.to_string(), input.anchor.original.operation_id.to_string(), ordinal, encode(&revision)?, evidence_digest(&revision).map_err(|_| Error::StoreUnavailable)?],
             ).map_err(|_| Error::StoreUnavailable)?;

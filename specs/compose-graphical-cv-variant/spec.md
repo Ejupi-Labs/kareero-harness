@@ -78,3 +78,23 @@ The person explicitly saves the reviewed DOCX, then checks the exact retained fi
 ## Assumptions and Dependencies
 
 The approved acceptance of [CV order and Save](https://github.com/Ejupi-Labs/kareero-harness/issues/38) supplies source and editor lineage, including both actual routes. [Retained rendering](https://github.com/Ejupi-Labs/kareero-harness/issues/37) supplies a qualification method. [Saved-file inspection](https://github.com/Ejupi-Labs/kareero-harness/issues/44) supplies page, decision and cold recovery interfaces. The graphical branch and each platform require their own measured acceptance. The [plan](plan.md), [native contract](contracts/graphical-cv-export.md), and [verification guide](quickstart.md) define the proposed bounds and review dependencies.
+
+## Compare the saved CV before choosing a graphical file
+
+A person with a retained Campaign or Panta CV can open **Compare CV layouts** beside the ordinary file controls. Show the vacancy and exact saved revision. Let the person read **Plain** and try **Graphical**, choose a width and optionally start one later section in the next column. Show all the words in reading order, including any revised paragraph, and identify the estimated column starts. Keep the original file, any earlier reviews, confirmed facts and the current application choice unchanged.
+
+Use a real in-memory DOCX for the graphical comparison. Make clear which information is estimated, what the actual generated file contains, and that no file was saved or inspected. Comparison requires no photo and infers no identity roles. A separate affirmative review and Save remain required to create any new version. See [the comparison contract](contracts/compare-retained-cv-layouts.md). This is one step toward US1. Mixed History, graphical Save, photo handling and inspection still require the [full export contract](contracts/graphical-cv-export.md).
+
+## Save a two-column CV and reopen that version
+
+When I have compared layouts, I can deliberately **Review graphical CV** and then **Save this document** with Photo off. I can find that exact version beside earlier documents after a restart. My previous Plain file, current draft, selected application material and approved text remain intact. Later draft edits do not change what the earlier file shows. An uncertain save tells me what I can check without creating a second file.
+
+Follow the [file and History contract](contracts/save-two-column-cv.md) and [repeatable verification](quickstart.md#recover-a-separate-two-column-file). This adds a deliberate step after passive comparison. Use in an application, inspection of physical pages, identity roles and photo inclusion still require their own verification.
+
+## Add a photo only to the selected document
+
+From the saved CV comparison choose a local image, inspect the framing, switch between the full photo and a remembered crop and explicitly apply the choice. Review the current result before saving it separately. The [local photo contract](contracts/retained-cv-photo.md) defines recovery after cancellation, replacement, a stale review, asset loss and a restart. Existing Plain and Photo-off versions stay available.
+
+## Check the contents of an earlier version
+
+After I save a graphical CV, I can [read that file](contracts/read-saved-file.md) from its History entry. I can check the words and the actual embedded photo even if I have since changed the draft. Page layout still needs inspection.

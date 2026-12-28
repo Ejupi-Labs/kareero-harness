@@ -82,7 +82,7 @@ it.each(['Campaign', 'retained Panta'])('distinguishes exported versions and dra
     expect.soft(reviewed.textContent).toContain('Review only');
     expect.soft(saving.textContent).toContain('Save pending');
     expect.soft(reviewed.textContent).not.toContain('File version');
-    expect(call.mock.calls).toEqual([['list_campaign_materials', { input: { goalId, before: null } }]]);
+    expect(call.mock.calls).toEqual([['list_campaign_materials', { input: { goalId, before: null, view: 'document_history' } }]]);
     expect.soft(newFile.textContent).not.toContain(first.document!.fileVersionId);
     newFile.focus(); newFile.click(); await flush();
     expect(call.mock.calls.at(-1)).toEqual(['list_campaign_materials', { input: { goalId, before: null, operationId: second.operation.operationId } }]);
@@ -204,7 +204,7 @@ it.each(['file version', 'review digest', 'content digest', 'source', 'matching 
         refresh(); await flush();
         expect.soft(row.getAttribute('aria-label')).toBe(originalLabel);
       }
-      const readPage = ['list_campaign_materials', { input: { goalId, before: null } }];
+      const readPage = ['list_campaign_materials', { input: { goalId, before: null, view: 'document_history' } }];
       const readExact = ['list_campaign_materials', { input: { goalId, before: null, originalLetter: saved.operation } }];
       expect(call.mock.calls).toEqual(change === 'matching review only' ? [readPage, readExact, readPage]
         : change === 'file version' ? [readPage, readExact, readPage, readExact, readPage]
@@ -288,7 +288,7 @@ it.each(['field', 'button'] as const)('keeps an invalid %s submission beside the
   submit();
   history.finishDetail(); await flush();
   expect(history.native.mock.calls).toEqual([
-    ['list_campaign_materials', { input: { goalId: draftContext.selection.goalId, before: null } }],
+    ['list_campaign_materials', { input: { goalId: draftContext.selection.goalId, before: null, view: 'document_history' } }],
     ['list_campaign_materials', { input: { goalId: draftContext.selection.goalId, before: null, operationId: id } }],
   ]);
   expect(document.activeElement).toBe(field);
