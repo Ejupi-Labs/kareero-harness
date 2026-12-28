@@ -131,6 +131,55 @@ it('handles a lost placement response with passive readback only, including afte
   expect(reopened.deliver.mock.calls.map(([, command]) => command.action)).toEqual(['status']);
 });
 
+it('restores both channels once a refused placement has expired without a recorded attempt', async () => {
+  const campaignId = packet.binding.campaignId!;
+  const { assessmentId } = packet.binding;
+  const reference = { goalId: id(3), campaignId, operationId: id(15), verificationId: id(5) };
+  const channelReview = { reference, assessmentId, version: 1, status: 'channel_review',
+    reason: 'form_observation_required', authorizesSend: false, destination: origin + '/synthetic/apply', reviewDigest: digest };
+  const expiresAt = Math.floor(Date.now() / 1000) + 60;
+  const call = vi.fn<Invoke>(async (name, args) => {
+    switch (name) {
+      case 'get_companion_application_context':
+        return { revision: 1, reference, inspectionId: id(16), channelReview, attempt: null };
+      case 'manage_companion_connection':
+        return { status: 'paired', extensionId: 'ecmebohahpppjkdmbelpjhgjajogncjk' };
+      case 'get_companion_application_status':
+        return { revision: 1, attempt: null };
+    }
+    const { action } = (args as { input: { action: string } }).input;
+    if (action === 'open') return { sessionId: id(8), destination: origin + '/synthetic/apply', expiresAt, controls: [
+      ...(form as Extract<DeliveryState, { kind: 'form' }>).controls,
+      { id: 'apply', label: 'Apply', kind: 'activate', required: false, acceptedMediaTypes: [] } ] };
+    if (action === 'review') return { attemptId: id(20), reviewDigest: browserDigest, expectedRevision: 1,
+      destination: origin + '/synthetic/apply', disclosures: [{ kind: 'document', label: 'Résumé', fileVersionId: id(7),
+        filename: 'original.pdf', mediaType: 'application/pdf', size: 18, sha256: digest, controlId: 'field-2', role: 'cv' }] };
+    throw new Error('The tab was closed');
+  });
+  const native = createNativeApplicationDelivery(createNativeApplicationReadiness(call), call);
+  let requests = 30;
+  const onReviewEmail = vi.fn();
+  close = mountApplicationDelivery(root, { packet, deliver: native, onReviewEmail, onBack: vi.fn(),
+    onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(requests++) }).dispose;
+  await reachReview();
+  click('place');
+  await flush();
+  click('check');
+  await flush();
+  expect(root.textContent).toContain('outcome is still unconfirmed');
+  expect(key('open')).toBeNull();
+  expect(key('email')?.disabled).toBe(true);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue((expiresAt + 1) * 1000);
+  click('check');
+  await flush();
+  expect(root.textContent).not.toContain('unconfirmed');
+  expect(key('open')).not.toBeNull();
+  expect(key('email')?.disabled).toBe(false);
+  click('email');
+  expect(onReviewEmail).toHaveBeenCalledTimes(1);
+  clock.mockRestore();
+});
+
 it('keeps Gmail available when the browser form is unsupported without starting a browser effect', async () => {
   const { deliver, onReviewEmail } = delivery(() => ({ kind: 'not_available' }));
   await flush();

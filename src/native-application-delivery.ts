@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { ApplicationControl, ApplicationDelivery, AttemptDocument, DeliveryContext } from './application-delivery';
+import type {
+  ApplicationControl, ApplicationDelivery, AttemptDocument, DeliveryContext, DeliveryReply, DeliveryState,
+} from './application-delivery';
 import { isGoalId, type Invoke } from './local-goals';
 import { createNativeCompanionSetup } from './native-companion-setup';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
@@ -121,6 +123,7 @@ type LiveForm = {
     documents?: AttemptDocument[];
     requestId: string | null;
     canSubmit: boolean;
+    placing?: boolean;
     receipt?: Readback;
   };
 };
@@ -164,6 +167,11 @@ function readback(record: unknown, origin: string | null, requestId: string | nu
     return { kind: 'uncertain', ...base, phase };
   }
   throw new Error();
+}
+
+// A valid status answer, no older than the review, that records no attempt.
+function unrecorded(record: unknown, reviewRevision: number) {
+  return object(record) && record.attempt === null && revision(record.revision) && record.revision >= reviewRevision;
 }
 
 export function createNativeApplicationDelivery(resolve: ResolveApplication, call: Invoke = invoke): ApplicationDelivery {
@@ -211,14 +219,29 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
       const form = live?.scope === scope ? live : null;
       const review = form?.review;
       const stopped = review?.receipt?.kind === 'stopped' ? review.receipt : null;
+      let refused: { requestId: string; attemptId: string } | null = null;
       if (form && review?.requestId && !stopped) {
         review.canSubmit = false;
-        const receipt = liveReceipt(await readAttempt(review.attemptId), review, form.origin);
-        return { context, state: current(await checkStop(receipt, review)) };
+        // The browser side can refuse a placement without recording an attempt. Release it only when
+        // the request has returned and its form session had expired before this read started.
+        const ended = !review.receipt && !review.placing && form.expiresAt <= Date.now() / 1000;
+        const result = current(await readAttempt(review.attemptId));
+        if (!ended || !unrecorded(result, review.revision)) {
+          const receipt = liveReceipt(result, review, form.origin);
+          return { context, state: current(await checkStop(receipt, review)) };
+        }
+        refused = { requestId: review.requestId, attemptId: review.attemptId };
+      }
+      // Keep the live review until the packet has been resolved and validated.
+      function settle(next: DeliveryState): DeliveryReply {
+        if (!refused) return { context, state: next };
+        live = null;
+        return { context, state: next, unrecordedRequestId: refused.requestId };
       }
       const state = current(await resolve(context));
       if (stopped && state.kind !== 'attempt') throw new Error();
       if (state.kind === 'attempt') {
+        if (refused?.attemptId === state.receipt.id) throw new Error();
         let selected = state.receipt;
         const sameStop = stopped && stopped.id === selected.id;
         if (stopped && sameStop) {
@@ -229,10 +252,10 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
         if (!sameOrLaterReceipt(selected, receipt)) throw new Error();
         if (sameStop && review) review.receipt = receipt;
         else if (stopped) live = null;
-        return { context, state: receipt };
+        return settle(receipt);
       }
       if (state.kind === 'ready' && !resume(state.retained)) throw new Error();
-      return { context, state: state.kind === 'can_inspect' ? { kind: 'can_inspect', origin: state.origin } : { kind: state.kind } };
+      return settle(state.kind === 'can_inspect' ? { kind: 'can_inspect', origin: state.origin } : { kind: state.kind });
     }
 
     if (command.action === 'inspect') {
@@ -286,9 +309,16 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
     if (command.action === 'place' ? review.requestId !== null : !review.canSubmit || command.requestId === review.requestId) throw new Error();
     review.canSubmit = false;
     review.requestId = command.requestId;
-    const receipt = liveReceipt(await manage({ action: command.action, sessionId: form.sessionId, approval: {
-      attemptId: review.attemptId, expectedRevision: review.revision, reviewDigest: review.digest, requestId: review.requestId,
-    } }), review, form.origin);
+    review.placing = command.action === 'place';
+    let result: unknown;
+    try {
+      result = await manage({ action: command.action, sessionId: form.sessionId, approval: {
+        attemptId: review.attemptId, expectedRevision: review.revision, reviewDigest: review.digest, requestId: review.requestId,
+      } });
+    } finally {
+      review.placing = false;
+    }
+    const receipt = liveReceipt(result, review, form.origin);
     if (command.action === 'place' && receipt.phase === 'placed') {
       review.revision = receipt.revision;
       review.canSubmit = true;
