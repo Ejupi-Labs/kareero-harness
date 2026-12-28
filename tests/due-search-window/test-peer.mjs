@@ -264,11 +264,11 @@ test('fractional rounded arcs stay painted under integer floor and ceil', () => 
   assert.equal(probePoints({left: 0, top: 0, right: 100, bottom: 50}, roundedStyle('9'.repeat(400) + 'px'), true), null);
 });
 
-function visibleReviewFixtures() {
+function visibleReviewFixtures(loseDueReply = false) {
   const script = readFileSync(new URL('./peer.js', import.meta.url), 'utf8')
     .replace('  function targets() {',
       '  window.__test = { reviewGroups, decisionTerms, historyEntry, runDisclosure, savedListing, checkSection, originalReplyOwned, instant, expires, prior };\n  function targets() {');
-  const window = { addEventListener() {} };
+  const window = { addEventListener() {}, loseDueReply };
   const idMatches = [];
   const document = { querySelectorAll: () => idMatches, getElementById: name => idMatches.find(node => node.id === name) };
   const getComputedStyle = node => ({ visibility: node.hidden ? 'hidden' : 'visible', display: 'block' });
@@ -497,7 +497,7 @@ test('saved listing requires the sole inert row and exact independently displaye
 
 test('original reply and unique atomic status stay on their exact decision and feedback owners', () => {
   const { originalReplyOwned } = visibleReviewFixtures();
-  const status = fixtureElement('P', 'Search completed. Open recorded runs in Campaign activity to see the results.');
+  const status = fixtureElement('P', 'The first reply confirmed the search finished.');
   status.attrs.role = 'status'; status.attrs['aria-atomic'] = 'true';
   const decision = fixtureElement('DIV'); const feedback = fixtureElement('DIV');
   status.parentElement = decision;
@@ -509,12 +509,31 @@ test('original reply and unique atomic status stay on their exact decision and f
   status.parentElement = feedback; feedback.children.push(status);
   assert.equal(originalReplyOwned(status, decision, reply, {feedback}), true);
   reply.textContent = 'Other outcome'; assert.equal(originalReplyOwned(status, decision, reply, {feedback}), false);
-  reply.textContent = 'Search completed. Open recorded runs in Campaign activity to see the results.';
+  reply.textContent = 'The first reply confirmed the search finished.';
   feedback.children.push(fixtureElement('P')); assert.equal(originalReplyOwned(status, decision, reply, {feedback}), false);
   feedback.children.pop(); status.parentElement = fixtureElement('DIV');
   assert.equal(originalReplyOwned(status, decision, reply, {feedback}), false);
 });
 
+
+test('a lost initial response cannot borrow the successful run’s reply after the local count appears', () => {
+  const { originalReplyOwned } = visibleReviewFixtures(true);
+  const status = fixtureElement('P', 'Kareero could not confirm this run at first.');
+  status.attrs.role = 'status';
+  status.attrs['aria-atomic'] = 'true';
+  const decision = fixtureElement('DIV');
+  const feedback = fixtureElement('DIV');
+  status.parentElement = decision;
+  assert.equal(originalReplyOwned(status, decision, null, { feedback }), true);
+  assert.equal(visibleReviewFixtures(false).originalReplyOwned(status, decision, null, { feedback }), false);
+  const earlier = fixtureElement('P', status.textContent);
+  status.textContent = '1 saved listing';
+  status.parentElement = feedback;
+  feedback.children.push(status);
+  assert.equal(originalReplyOwned(status, decision, earlier, { feedback }), true);
+  earlier.textContent = 'The first reply confirmed the search finished.';
+  assert.equal(originalReplyOwned(status, decision, earlier, { feedback }), false);
+});
 
 test('check action requires its own ordered local explanation, feedback and result area', () => {
   const {checkSection, idMatches} = visibleReviewFixtures();

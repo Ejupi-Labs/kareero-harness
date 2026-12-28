@@ -269,8 +269,8 @@
   const readyText = 'Ready to run once.';
   const runningText = 'Running this search… Leaving this page will not cancel it.';
   const runReply = loseReply
-    ? 'Kareero could not confirm this run. Check recorded runs before taking any further action.'
-    : 'Search completed. Open recorded runs in Campaign activity to see the results.';
+    ? 'Kareero could not confirm this run at first.'
+    : 'The first reply confirmed the search finished.';
   const localText = 'Reads saved results on this device. No new search will run.';
   const listingText = 'Saved results for this run';
   const checkingText = 'Checking saved results…';
