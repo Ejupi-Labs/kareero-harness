@@ -187,6 +187,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const savedFileMessage = 'CV file saved on this device.';
   const pendingFileMessage = 'An earlier file save is unconfirmed. Its original receipt is available in document review history when confirmed.';
   const unconfirmedFile = 'This file save is unconfirmed. Check this file save for its receipt.';
+  const unconfirmedFileDescription = 'Unconfirmed. Recheck this saved file in Document review history.';
   const exportReference = (): ExportReference => ({ binding, revision: view.head.operation });
   const pendingMembershipFile = () => view.review.draft.sectionMembership && view.review.state === 'save_pending'
     ? exportReference() : null;
@@ -200,6 +201,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   let fileFeedback = unconfirmedFile;
   let checkedReceipt = !inconsistent && !pending && first && first.outcome.state !== 'pending' ? first : null;
   let savedFile: SavedDocument | null = view.review.document;
+  let recordedFileOnly = false;
   let confirmedFile: ExportReceipt | null = null;
   // Remember only verified versions in this editor. A later passive read
   // cannot withdraw an existing file or assign it to a different revision.
@@ -226,6 +228,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (confirmedFile && (!exactOperation(confirmedFile.revision, view.head.operation) ||
         !options.documentIsValid(confirmedFile.document, view.review))) confirmedFile = null;
     savedFile = confirmedFile?.document ?? view.review.document;
+    recordedFileOnly = false;
     filePending = savedFile ? null : pendingMembershipFile();
     retainedFilePending = savedFile ? null : pendingOrdinaryFile() ??
       (exactExport(retainedFilePending, exportReference()) ? retainedFilePending : null);
@@ -417,11 +420,18 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     next.splice(restoredPosition(next, { target, orderAtOmission: block.orderAtOmission }), 0, target);
     return next;
   }
+  function originalFileAgrees() {
+    if (recordedFileOnly || (savedFile && savedFile.duplicateOf === undefined)) return false;
+    const current = savedFile ? { ...view.review, state: 'saved' as const, document: savedFile } : view.review;
+    return options.receipts?.agreesForComparison(current) !== false;
+  }
   function comparisonHold() {
     if (retainedFilePending || retainedRead)
       return 'Check the earlier file save before comparing layouts. Find the confirmed receipt in Document review history.';
     if (pending || filePending || unsettledHeadReceipt || recovery.heldOrders(view).length)
       return 'Check the earlier save before comparing layouts.';
+    if (!originalFileAgrees())
+      return 'Recheck the file in Document review history before comparing layouts.';
     // A cold read can still describe a pending claim after Check has recovered
     // the exact receipt. A receipt for any other head cannot release the hold.
     const claimed = fileReview?.state === 'save_pending' || view.review.state === 'save_pending';
@@ -435,16 +445,26 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (editsHeld() || reviewingFile || checkingFromContinue) return 'Finish the current check before comparing layouts.';
     return '';
   }
-  function compareLayouts(opener: HTMLButtonElement) {
-    const original = mountedSection;
-    if (!original || !service.previewLayout || layoutVisit || comparisonHold() || !original.contains(opener)) return;
+  function compareLayouts(opener: HTMLButtonElement, update: () => void) {
+    const original = mountedSection, preview = service.previewLayout;
+    if (!original || !preview || layoutVisit || !original.contains(opener)) return;
+    if (comparisonHold()) { update(); return; }
     const position = captureDocumentScroll(doc);
     const revision = view;
     original.hidden = true;
     original.inert = true;
+    const unchanged = options.receipts?.watchOriginal(revision.review.operation.operationId);
+    const originalCurrent = () => originalFileAgrees() && (!unchanged || unchanged());
     const visit = mountCvLayoutComparison(host, {
-      draft: revision, preview: service.previewLayout,
-      graphicalFile: service.graphicalFile, makeId: options.makeId, onHistory: options.onGraphicalHistory,
+      draft: revision,
+      async preview(source, layout) {
+        const unavailable = { ok: false, reason: 'unavailable' } as const;
+        if (!originalCurrent()) return unavailable;
+        const result = await preview(source, layout);
+        return originalCurrent() ? result : unavailable;
+      },
+      graphicalFile: service.graphicalFile, originalFile: savedFile && structuredClone(savedFile), originalCurrent,
+      makeId: options.makeId, onHistory: options.onGraphicalHistory,
       active: () => !disposed && mountedSection === original && original.parentElement === host && view === revision,
       back() {
         if (layoutVisit !== visit) return;
@@ -707,7 +727,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       control.onclick = event => {
         const current = actionsFor.get(control);
         if (!event.defaultPrevented && !layoutVisit && current && !current.disabled && !control.hasAttribute('aria-disabled') &&
-            !disposed && mountedSection === section && section.parentElement === host && section.contains(control)) current.action(control);
+            !control.closest('[hidden], [inert]') && !disposed && mountedSection === section &&
+            section.parentElement === host && section.contains(control)) current.action(control);
       };
       return control;
     };
@@ -1224,7 +1245,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       info.tabIndex = -1; info.dataset.cvFocus = 'file-saved';
       info.setAttribute('role', 'group');
       files.append(info);
-      if (confirmedFile && options.receipts) {
+      if (recordedFileOnly) {
+        files.append(text('p', unconfirmedFileDescription));
+      } else if (confirmedFile && options.receipts) {
         const receipt = confirmedFile;
         const entry = { ...view.review, state: 'saved' as const, document: receipt.document };
         const selection = !refreshRequired && options.receipts.select(entry, { receipt, view });
@@ -1235,7 +1258,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           receiptActions.set(control.action, receipt);
           files.append(control.panel);
         } else {
-          files.append(text('p', 'Unconfirmed. Recheck this saved file in Document review history.'));
+          files.append(text('p', unconfirmedFileDescription));
         }
       } else if (options.receipts) {
         files.append(text('p', 'To check this file, open Document review history.'));
@@ -1378,7 +1401,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       }
     }
     if (service.previewLayout) {
-      const compare = button('Compare CV layouts', 'compare-layouts', compareLayouts);
+      const compare = button('Compare CV layouts', 'compare-layouts', opener =>
+        compareLayouts(opener, () => updateComparison?.()));
       const help = text('p', '', 'layout-comparison-step');
       help.id = 'cv-layout-comparison-step';
       help.className = 'hint';
@@ -1608,6 +1632,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (!service.wording || editsHeld() || omission || restoration || !mountedSection) return;
     ordinaryOrderCue = undefined;
     retirePage();
+    retireRetainedRead();
     retireDrag?.(); retireDrag = undefined;
     const editing = doc.createElement('div');
     editing.className = 'campaign-cv-wording-host';
@@ -2923,24 +2948,57 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (release) await release;
     const preserve = release || !origin.waiting() ? 'reader' : undefined;
     origin.dispose();
-    if (disposed || fileReader !== origin || !exactExport(input, exportReference())) return;
+    if (disposed || fileReader !== origin || !exactExport(filePending, input) ||
+        !exactExport(input, exportReference())) return;
     fileReader = undefined;
     busy = false;
     const refused = action === 'save' && !result.ok && fileRefused(result.reason, true);
-    if (result.ok && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
-        exactOperation(result.value.origin.review, input.revision) && result.value.document && options.documentIsValid(result.value.document, view.review) &&
-        acceptFileVersion(view.head, result.value.document)) {
-      confirmedFile = structuredClone({ ...result.value, document: result.value.document, origin: result.value.origin });
-      options.receipts?.observe({ ...view.review, state: 'saved', document: confirmedFile.document },
-        { receipt: confirmedFile, view });
-      savedFile = confirmedFile.document; filePending = null; retainedFilePending = null; record(savedFileMessage);
+    let confirmed: ExportReceipt | null = null;
+    let recorded: SavedDocument | undefined;
+    if (result.ok && currentHead(view.head) && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
+        exactOperation(result.value.origin.review, input.revision) && result.value.document &&
+        options.documentIsValid(result.value.document, view.review)) {
+      const { document } = result.value;
+      const saved = { ...view.review, state: 'saved' as const, document };
+      if (document.duplicateOf === undefined) {
+        if (!knownFiles.has(view.head.operation.operationId) && acceptFileVersion(view.head, document, false)) {
+          // Both document and generated origin were checked above. Compare
+          // the original object before cloning can drop an unexpected field.
+          const description = options.receipts?.recordedDraft(saved, { receipt: result.value as ExportReceipt, view });
+          if (description) recorded = structuredClone(description);
+        }
+      } else if (acceptFileVersion(view.head, document, false)) {
+        const candidate = structuredClone(result.value as ExportReceipt);
+        if (options.receipts?.observe(saved, { receipt: candidate, view }) !== false) confirmed = candidate;
+      }
+    }
+    if (confirmed) {
+      acceptFileVersion(view.head, confirmed.document);
+      confirmedFile = confirmed;
+      recordedFileOnly = false;
+      savedFile = confirmed.document; filePending = null; retainedFilePending = null; record(savedFileMessage);
+      render('file-saved', 'file-check', false, preserve);
+    } else if (recorded) {
+      recordedFileOnly = true;
+      savedFile = recorded;
+      filePending = null;
+      retainedFilePending = null;
+      record('');
+      quietFileResult = true;
       render('file-saved', 'file-check', false, preserve);
     } else if (refused) {
       filePending = null; fileReview = null; refreshRequired = true;
       say(refused);
       render('refresh', 'file-check', false, preserve);
     } else {
-      sayFile(action === 'save' ? unconfirmedFile : 'This file save is unconfirmed. You can check it again.');
+      const message = action === 'save' ? unconfirmedFile : 'This file save is unconfirmed. You can check it again.';
+      if (preserve || fileProgress?.current?.() === false) {
+        fileFeedback = message;
+        record(message);
+        quietFileResult = true;
+      } else {
+        sayFile(message);
+      }
       render(undefined, undefined, false, preserve ?? 'reveal');
     }
   }

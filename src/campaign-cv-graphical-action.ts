@@ -1,8 +1,10 @@
 import type { DraftView, Result } from './campaign-cv-draft';
 import { watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { matchesGraphicalPreview, type GraphicalFileService, type GraphicalReview } from './campaign-cv-graphical-file';
-import type { CvLayoutPreview } from './campaign-cv-layout';
+import { matches, type CvLayoutPreview } from './campaign-cv-layout';
 import type { PhotoDecision } from './native-cv-photo';
+import type { SavedDocument } from './career-documents';
+import { distinctGeneratedVersion } from './campaign-material-document';
 
 export type GraphicalFileReference = { goalId: string; requestId: string; reviewDigest: string | null };
 type Options = {
@@ -10,6 +12,9 @@ type Options = {
   preview: CvLayoutPreview;
   photo?: PhotoDecision;
   service: GraphicalFileService;
+  originalFile?: SavedDocument | null;
+  originalCurrent(): boolean;
+  onFilePending(pending: boolean): void;
   makeId(): string;
   active(): boolean;
   onHistory?(file: GraphicalFileReference): void;
@@ -47,9 +52,12 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
   const doc = host.ownerDocument;
   const { source, service } = options;
   const preview = structuredClone(options.preview), photo = structuredClone(options.photo ?? 'off');
+  const originalFile = options.originalFile && structuredClone(options.originalFile);
   const goal = preview.binding.scope.context.selection.goalId;
   let requestId: string | undefined, digest: string | null = null;
   let presented: GraphicalReview | undefined;
+  let confirmedCopy: SavedDocument | undefined;
+  let claimObserved = false;
   let action: Action | null = null, busy = false, blocked = false, disposed = false;
   let control: HTMLButtonElement | undefined;
   const owns = () => !disposed && host.isConnected && options.active();
@@ -79,7 +87,13 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
     }
   });
   actions.append(history);
-  host.append(summary, explanation, actions, notice, receipt);
+  host.append(summary, explanation);
+  if (originalFile) {
+    const original = doc.createElement('p');
+    original.textContent = 'Existing Plain file: ' + originalFile.filename + ' · Version ' + originalFile.fileVersionId;
+    host.append(original);
+  }
+  host.append(actions, notice, receipt);
 
   function available(next: Action | null) {
     if (control && next !== action) {
@@ -92,7 +106,7 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
       control = undefined;
     }
     action = next;
-    if (requestId && (next === 'check-review' || next === 'check-file') && !receipt.hasChildNodes()) {
+    if (requestId && (next === null || next === 'check-review' || next === 'check-file') && !receipt.hasChildNodes()) {
       const reference = doc.createElement('p');
       reference.textContent = 'Review ID ' + requestId;
       receipt.append(reference);
@@ -129,7 +143,7 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
       version.textContent = 'Saved file version ' + file.fileVersionId;
       receipt.replaceChildren(name, version);
       notice.textContent = 'Two-column CV saved locally. Find this version in Document review history.';
-    } else if (value.state === 'save_pending') {
+    } else if (claimObserved) {
       available('check-file');
       notice.textContent = 'Save not yet confirmed. Check this file or return to Document review history.';
     } else if (from === 'review') {
@@ -142,8 +156,23 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
     }
   }
 
+  function recheckOriginal(saveRequested: boolean) {
+    presented = undefined;
+    service.retire();
+    available(saveRequested ? 'check-file' : null);
+    notice.textContent = saveRequested
+      ? 'Check the original Word file in Document review history. Check this separate save before continuing.'
+      : 'Check the original Word file in Document review history. Return to the CV for a fresh comparison.';
+  }
+
   async function decide(which: Action) {
+    const authorizing = which === 'review' || which === 'save';
+    if (authorizing && !options.originalCurrent()) {
+      recheckOriginal(false);
+      return;
+    }
     busy = true;
+    options.onFilePending(true);
     control?.setAttribute('aria-disabled', 'true');
     const writing = which === 'save' || which === 'check-file';
     const original = presented;
@@ -165,9 +194,33 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
         throw Error('Missing document review');
       }
       if (!owns()) return;
+      const current = options.originalCurrent();
       if (result.ok && result.value && matchesGraphicalPreview(result.value, preview, photo) &&
-        result.value.operation.operationId === requestId && (digest === null || digest === result.value.operation.reviewDigest)) {
+        result.value.operation.operationId === requestId && (digest === null || digest === result.value.operation.reviewDigest) &&
+        (!confirmedCopy || matches(result.value.document, confirmedCopy)) &&
+        (result.value.state !== 'saved' || !originalFile ||
+          distinctGeneratedVersion(result.value.document, [{ document: originalFile }]))) {
+        // This decision owns one request and digest. An older review cannot
+        // retract a verified claim, even if the original receipt was held.
+        claimObserved ||= result.value.state === 'save_pending';
+        if (!current) {
+          // A change to the original can postpone the announcement, but a
+          // passive Check cannot substitute another file with identical bytes.
+          if (result.value.state === 'saved') confirmedCopy ??= structuredClone(result.value.document);
+          digest = result.value.operation.reviewDigest;
+          if (!authorizing && result.value.state === 'saved') {
+            publish(result.value, which);
+            notice.textContent += ' Check the original Word file separately in Document review history.';
+          } else {
+            recheckOriginal(writing || claimObserved);
+          }
+          return;
+        }
         publish(result.value, which);
+        return;
+      }
+      if (!current) {
+        recheckOriginal(writing);
         return;
       }
       if (which === 'check-review' && result.ok && result.value === null && digest === null) {
@@ -180,9 +233,23 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
         notice.textContent = 'The saved CV or its sources changed. Return to the CV and refresh before reviewing.';
         return;
       }
-    } catch { /* Native details and local paths stay outside the workspace. */ }
-    finally { busy = false; refreshAvailability(); }
-    if (!owns()) return;
+      unresolved(writing);
+    } catch {
+      // Keep native details and local paths outside the workspace.
+      if (owns()) unresolved(writing);
+    } finally {
+      busy = false;
+      refreshAvailability();
+      // Keep Check tied to this preview until the separate save is settled.
+      if (owns()) options.onFilePending(action === 'check-file');
+    }
+  }
+
+  function unresolved(writing: boolean) {
+    if (!options.originalCurrent()) {
+      recheckOriginal(writing);
+      return;
+    }
     if (!requestId) {
       available('review');
       notice.textContent = 'Could not start this review. Try again.';
