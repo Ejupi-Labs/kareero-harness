@@ -686,8 +686,11 @@ export function mountApplicationPacket(
     if (entry?.origin === 'agent' && entry.packet && selected === null)
       history.append(el('p', 'The version selected in this session could not be confirmed.'));
     const versions = el('ol');
+    // Keep the list available to assistive technology when the visual markers are hidden.
+    if (captured) versions.setAttribute('role', 'list');
     for (const [index, item] of context.history.entries()) {
       const row = el('li');
+      if (captured) row.setAttribute('role', 'listitem');
       const open = button(
         captured ? 'Open saved version ' + item.version : 'Open version ' + item.version + ' · ' + item.savedAt,
         () => protectDraft(open, 'open version ' + item.version, () => {

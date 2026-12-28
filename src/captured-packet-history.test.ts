@@ -947,6 +947,15 @@ describe('Descriptions of saved Browser versions', () => {
   function descriptions(f: ReturnType<typeof fixture>, selected: Saved | null) {
     const recent = localDescription(f, latest, selected === latest);
     const prior = localDescription(f, earlier, selected === earlier);
+    const lists = f.host.querySelectorAll('.packet-history > ol[role="list"]');
+    expect(lists).toHaveLength(1);
+    const list = lists[0];
+    const rows = [...list.querySelectorAll(':scope > li[role="listitem"]')];
+    expect(rows).toHaveLength(2);
+    expect([...list.children]).toEqual(rows);
+    expect(rows.map(row => row.querySelector('button'))).toEqual([recent.action, prior.action]);
+    expect(rows.every(row => !row.hasAttribute('tabindex'))).toBe(true);
+    expect(list.hasAttribute('tabindex')).toBe(false);
     const references = [...recent.references, ...prior.references];
     expect(new Set(references).size).toBe(references.length);
     return { recent, prior, references, nodes: [...recent.targets, ...prior.targets] };
