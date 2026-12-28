@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCampaignReviewedMaterial, type MaterialRequest, type MaterialReview, type MaterialService } from './campaign-reviewed-material';
 import type { CvDraftService, DraftView, Result } from './campaign-cv-draft';
 import { draftContext, draftFixture } from './campaign-cv-draft.test-fixture';
 import type { PacketContext } from './campaign-document-packet';
+import { SavedCvReceipts } from './saved-cv-receipt';
 import type { Fact } from './local-profile-facts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
@@ -1316,5 +1317,138 @@ describe('delayed CV entry keeps later local interaction', () => {
       expect(app.service.save).not.toHaveBeenCalled();
       expect(app.root.textContent).toContain(draft.root.operationId);
     } finally { hasFocus.mockRestore(); app.view.dispose(); }
+  });
+});
+
+describe('Locate a confirmed material in the current packet', () => {
+  const documentFile = { ...saved, duplicateOf: null };
+  type Locate = NonNullable<Parameters<typeof createCampaignReviewedMaterial>[0]['onLocateSavedFile']>;
+  beforeEach(() => { vi.spyOn(document, 'hasFocus').mockReturnValue(true); });
+  afterEach(() => {
+    document.getSelection()?.removeAllRanges();
+    vi.restoreAllMocks();
+  });
+
+  async function prepare(onLocateSavedFile: Locate, kind: 'letter' | 'cv' = 'letter') {
+    const cvReceipts = new SavedCvReceipts(context.selection.goalId, vi.fn());
+    const app = setup(context, { onLocateSavedFile, cvReceipts });
+    await flush();
+    if (kind === 'cv') {
+      const field = app.control<HTMLSelectElement>('kind');
+      field.value = kind;
+      field.dispatchEvent(new Event('change'));
+    }
+    setLanguage(app);
+    app.control(`fact-${fact.id}`).click();
+    app.control('review').click();
+    await flush();
+    expect(app.control('locate-file')).toBeNull();
+    return { ...app, cvReceipts };
+  }
+
+  it('passes the original CV only while its live receipt remains selectable', async () => {
+    const locate = vi.fn<Locate>(async () => false);
+    const app = await prepare(locate, 'cv');
+    const file = { ...documentFile, filename: 'CV variant.docx' };
+    vi.mocked(app.service.save).mockResolvedValueOnce({ outcome: 'available', value: { operation, document: file } });
+    app.control('save').click(); await flush();
+    const action = app.control('locate-file');
+    expect(action.textContent).toBe('Find this file in my packet');
+    action.focus(); action.click(); await flush();
+    expect(locate).toHaveBeenCalledWith({ context, operation, kind: 'cv', document: file }, expect.any(Function));
+    expect(document.activeElement).toBe(action);
+    expect(app.root.textContent).toContain('Could not return to the packet');
+    app.cvReceipts.hold(operation.operationId);
+    action.click();
+    expect(locate).toHaveBeenCalledOnce();
+    app.view.dispose();
+  });
+
+  it('does not navigate from an unresolved CV inspection or a cancelled locate click', async () => {
+    const locate = vi.fn<Locate>(async () => false);
+    const app = await prepare(locate, 'cv');
+    vi.mocked(app.service.save).mockResolvedValueOnce({ outcome: 'available',
+      value: { operation, document: { ...documentFile, filename: 'CV variant.docx' } } });
+    app.control('save').click(); await flush();
+    const action = app.control('locate-file');
+    action.focus();
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    click.preventDefault();
+    action.dispatchEvent(click);
+    const inspect = app.control('inspect-file');
+    inspect.focus(); inspect.click(); action.click();
+    await flush();
+    inspect.click(); action.click();
+    expect(locate).not.toHaveBeenCalled();
+    app.view.dispose();
+  });
+
+  it.each(['save', 'check'])('uses a matching letter %s without requiring a second custody field', async mode => {
+    let owned = false;
+    const locate = vi.fn<Locate>(async (_file, current) => {
+      owned = current();
+      throw new Error('private');
+    });
+    const app = await prepare(locate);
+    vi.mocked(app.service.save).mockResolvedValueOnce(mode === 'save'
+      ? { outcome: 'available', value: { operation, document: documentFile } } : { outcome: 'unavailable' });
+    app.control('save').click(); await flush();
+    if (mode === 'check') {
+      expect(app.control('locate-file')).toBeNull();
+      vi.mocked(app.service.check).mockResolvedValueOnce({ outcome: 'saved', operation, document: documentFile });
+      app.control('check').click(); await flush();
+    }
+    const action = app.control('locate-file');
+    action.focus(); action.click(); await flush();
+    expect(locate).toHaveBeenCalledWith({ context, operation, kind: 'letter', document: documentFile }, expect.any(Function));
+    expect(app.root.textContent).toContain('Could not return to the packet');
+    expect(owned).toBe(true);
+    expect(app.root.textContent).not.toContain('private');
+    expect(app.service.save).toHaveBeenCalledOnce();
+    app.view.dispose();
+    action.click();
+    expect(locate).toHaveBeenCalledOnce();
+  });
+
+  it.each(['verified', 'catalogue', 'held', 'changed'])('requires verified current original letter proof on reopen (%s)', async mode => {
+    const row: MaterialReview = { ...value({ ...context, kind: 'letter', language: 'en', narrative: null,
+      facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }] }), state: 'saved', document: documentFile };
+    const original: MaterialReview = { ...row, ...(mode === 'catalogue' ? {} : { letterFileCustody: { status: 'verified' as const } }),
+      document: mode === 'changed' ? { ...documentFile, fileVersionId: id(99) } : documentFile };
+    const locate = vi.fn<Locate>(async () => false);
+    const app = setup(context, { onLocateSavedFile: locate,
+      readLetter: async () => ({ status: mode === 'held' ? 'held' : 'editable', original }) });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [row], nextBefore: null } });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    app.control(`open-${operation.operationId}`).click(); await flush();
+    const action = app.control('locate-file');
+    if (mode === 'verified') {
+      action.focus(); action.click(); await flush();
+      expect(locate).toHaveBeenCalledWith({ context, operation, kind: 'letter', document: documentFile }, expect.any(Function));
+    } else expect(action).toBeNull();
+    app.view.dispose();
+  });
+
+  it.each(['focus', 'selection', 'wheel', 'copy', 'departure'])('retires a single pending return on later %s', async mode => {
+    let finish!: () => void;
+    const locate = vi.fn<Locate>(() => new Promise(resolve => { finish = () => resolve(false); }));
+    const app = await prepare(locate);
+    vi.mocked(app.service.save).mockResolvedValueOnce({ outcome: 'available', value: { operation, document: documentFile } });
+    app.control('save').click(); await flush();
+    const action = app.control('locate-file');
+    action.focus(); action.click(); action.click();
+    expect(locate).toHaveBeenCalledOnce();
+    const current = locate.mock.calls[0][1];
+    expect(current()).toBe(true);
+    if (mode === 'focus') app.control('back').focus();
+    if (mode === 'selection') document.getSelection()!.selectAllChildren(app.root.querySelector('[data-material-original-file]')!);
+    if (mode === 'wheel' || mode === 'copy') action.dispatchEvent(new Event(mode, { bubbles: true }));
+    if (mode === 'departure') app.view.unmount();
+    expect(current()).toBe(false);
+    finish(); await flush();
+    expect(app.root.textContent).not.toContain('Could not return to the packet');
+    if (mode === 'focus') expect(document.activeElement).toBe(app.control('back'));
+    if (mode === 'selection') expect(document.getSelection()?.toString()).toContain(saved.fileVersionId);
+    app.view.dispose();
   });
 });

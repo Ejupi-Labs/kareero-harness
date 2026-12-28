@@ -6,14 +6,14 @@ import { SavedCvReceipts } from './saved-cv-receipt';
 import { createProfileAdapter } from './local-profile-facts';
 import { createCampaignReviewedMaterial, validHistoricalProjection, validHistoricalMaterial, type LetterDraftSave, type LetterHistoryAnchor, type LetterRead, type MaterialOperation, type MaterialRequest, type MaterialReview, type MaterialService, type HistoryPage, type HistoryItem, type UnavailableSectionReview } from './campaign-reviewed-material';
 import { readLetterDraftResult, validLetterRevision } from './campaign-letter-draft';
-import type { PacketContext } from './campaign-document-packet';
+import type { PacketContext, SavedMaterialLocation } from './campaign-document-packet';
 import type { PacketPublication } from './campaign-packet-row';
 import type { SavedDocument } from './career-documents';
 import { exactOperation, sameValue, validOperation, type DraftView, type CvDraftService, type CvDraftWorkspace, type ExportReference, type Result } from './campaign-cv-draft';
 import type { OpenCareerProfile } from './campaign-cv-wording-editor';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; call?: Call; makeId?: () => string };
+type Options = { onLocateSavedFile?: (file: SavedMaterialLocation, current: () => boolean) => Promise<boolean>; cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; call?: Call; makeId?: () => string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvDraftService {
@@ -222,6 +222,6 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     saveLetterDraft: createNativeLetterSave(call),
     letterFile: original => createLetterFileService(call, letterAnchor(options.context, original.operation), original),
     letterRecovery: original => createLetterRecovery(call, { goal: options.context.selection.goalId, original }),
-    onLetterHistory: options.onLetterHistory, onBack: options.onBack,
+    onLocateSavedFile: options.onLocateSavedFile, onLetterHistory: options.onLetterHistory, onBack: options.onBack,
     announce: options.announce, appStatus: options.appStatus, makeId: options.makeId, correctSource: options.correctSource, cvDraftWorkspace: options.cvDraftWorkspace });
 }

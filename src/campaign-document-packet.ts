@@ -1,6 +1,7 @@
 import type { SavedDocument } from './career-documents';
 import { captureDocumentScroll } from './document-recovery-feedback';
-import { packetRoles, PacketChoices } from './campaign-packet-choices';
+import { packetRoles, PacketChoices, samePacketDocument } from './campaign-packet-choices';
+import { focusWorkspaceControl } from './workspace-focus';
 import { watchPacketReading } from './campaign-packet-reading';
 import { exactSavedPacketValue, type SavedPacketCvReference, type SavedPacketCvService } from './native-saved-campaign-packet-cv';
 import { mountSavedPacketCvReader, watchSavedPacketCvPress } from './saved-campaign-packet-cv';
@@ -10,6 +11,12 @@ export type PacketMember = { role: PacketRole; fileVersionId: string; filename: 
 export type PacketOperation = { packetVersionId: string; reviewDigest: string };
 export type PacketSelection = { goalId: string; vacancyId: string; postingIndex: number | null; revision: string };
 export type PacketContext = { campaignId?: string; pantaContextId?: string; assessmentId: string; selection: PacketSelection };
+export type SavedMaterialLocation = {
+  context: PacketContext;
+  operation: { operationId: string; reviewDigest: string };
+  kind: 'cv' | 'letter';
+  document: SavedDocument;
+};
 type SourceIdentity = { authority: string; tenant: string; postingId: string };
 type SourceVersion = SourceIdentity & { verificationId: string; responseSha256: string; contentSha256: string; textSha256: string };
 export type PacketReceipt = {
@@ -106,6 +113,26 @@ function validDocument(value: SavedDocument): boolean {
 
 let packetInstance = 0;
 
+const locationMessages = {
+  loading: 'Looking for this version…',
+  more: 'This version is not on the pages shown yet. Load more documents to keep looking.',
+  retry: 'The next page could not be checked. Choose Load more documents to try again.',
+  unavailable: 'The list could not be checked. Refresh documents and reviews to try again.',
+  conflict: 'The file details conflict. Refresh documents and reviews to check this version again.',
+  missing: 'This version was not found. Refresh documents and reviews to check again.',
+  locked: 'This version is here. Finish the pending packet action before changing your choice.',
+  found: 'This is the saved version. You decide whether to include it.',
+};
+
+function matchesLocation(value: SavedMaterialLocation, context: PacketContext) {
+  const { context: source, document, operation, kind } = value;
+  return source && validPacketScope(source) && source.campaignId === context.campaignId &&
+    source.pantaContextId === context.pantaContextId && source.assessmentId === context.assessmentId &&
+    source.selection && sameSelection(source.selection, context.selection) &&
+    operation && uuid(operation.operationId) && digest(operation.reviewDigest) && (kind === 'cv' || kind === 'letter') &&
+    validLibraryRecord(document) && document.format === 'docx';
+}
+
 /** A persistent, scoped controller. Reads do not grant a save or an external action. */
 export function createCampaignPacket(options: Options) {
   const context = structuredClone(options.context);
@@ -116,6 +143,7 @@ export function createCampaignPacket(options: Options) {
   let documents: SavedDocument[] = [], history: PacketReceipt[] = [];
   const prefix = 'campaign-packet-' + ++packetInstance + '-';
   const choices = new PacketChoices();
+  let locator: { target: SavedMaterialLocation; result: keyof typeof locationMessages } | undefined;
   const confirmed = new Map<string, PacketReceipt>(), conflicting = new Set<string>();
   // The reader retains the complete saved receipt without changing the existing decision gates.
   const savedCvPackets = new Map<string, PacketReceipt>(), savedCvConflicts = new Set<string>();
@@ -257,6 +285,27 @@ export function createCampaignPacket(options: Options) {
     reader.startRead();
   }
 
+  // Only an accepted page can add evidence. An invalid page can still contradict
+  // the receipt, even when the offending version was hidden by format filtering.
+  function locateOnPage(raw: SavedDocument[] | undefined, accepted: boolean, append = false) {
+    // Only a new refresh may clear conflicting evidence from an earlier page.
+    if (!locator || (append && locator.result === 'conflict')) return;
+    const file = locator.target.document;
+    const matches = Array.isArray(raw) ? raw.filter(d => d?.fileVersionId === file.fileVersionId) : [];
+    if (matches.length > 1 || matches.some(d => !samePacketDocument(file, d)) ||
+        (append && !accepted && matches.length && documentSeen.has(file.fileVersionId))) {
+      locator.result = 'conflict';
+    } else if (!accepted) {
+      locator.result = append && !documentSeen.has(file.fileVersionId) ? 'retry' : 'unavailable';
+    } else if (choices.conflicting(file.fileVersionId)) {
+      locator.result = 'conflict';
+    } else if (documents.some(d => samePacketDocument(file, d))) {
+      locator.result = 'found';
+    } else {
+      locator.result = documentCursor ? 'more' : 'missing';
+    }
+  }
+
   function render(focus?: string, force = false, passive = false, entryFailure?: string) {
     if (!host || disposed) return;
     awaitingRelease = reading?.defer(() => render(undefined, false, true)) ?? false;
@@ -394,6 +443,46 @@ export function createCampaignPacket(options: Options) {
     }
     const library = doc.createElement('section'); const lh = doc.createElement('h2'); lh.tabIndex = -1; lh.dataset.packetFocus = 'library'; lh.textContent = 'Saved documents';
     lh.id = prefix + 'library'; library.setAttribute('aria-labelledby', lh.id); library.append(lh);
+    const more = documentCursor && docsAvailable
+      ? button(doc, 'Load more documents', 'more-documents', () => void moreDocuments(), loading || working || checking)
+      : null;
+    let located: HTMLInputElement | undefined;
+    let destination: HTMLElement = lh;
+    let notice: HTMLElement | undefined;
+    if (locator) {
+      const { target, result } = locator;
+      const { fileVersionId, filename } = target.document;
+      const state = result === 'found' && !editable() ? loading ? 'loading' : 'locked' : result;
+      notice = doc.createElement('div');
+      notice.className = 'packet-file-location';
+      const identity = doc.createElement('p');
+      identity.id = prefix + 'located-file';
+      identity.textContent = filename + ' · Version ' + fileVersionId;
+      const message = doc.createElement('p');
+      message.textContent = locationMessages[state];
+      message.id = prefix + 'location';
+      const stop = button(doc, 'Stop looking', 'stop-looking', () => {
+        locator = undefined;
+        render('library', true);
+      });
+      notice.append(identity, message);
+      destination = stop;
+      if ((state === 'more' || state === 'retry') && more) {
+        notice.append(more);
+        destination = more;
+      } else if (state === 'found') {
+        const go = button(doc, 'Go to this file', 'go-to-file', () => {
+          if (located && live(located) && !located.disabled && editable() && !reading?.isReading()) {
+            focusWorkspaceControl(located, located.labels?.[0]);
+          }
+        });
+        notice.append(go);
+        destination = go;
+      }
+      destination.setAttribute('aria-describedby', identity.id + ' ' + message.id);
+      notice.append(stop);
+      library.append(notice);
+    }
     if (loading) { const p = doc.createElement('p'); p.textContent = 'Loading saved documents and reviews…'; library.append(p); }
     else if (!docsAvailable) { const p = doc.createElement('p'); p.textContent = 'Saved documents could not be loaded.'; library.append(p); }
     else if (!documents.length) { const p = doc.createElement('p'); p.textContent = 'No saved PDF or Word documents were found.'; library.append(p); }
@@ -450,6 +539,11 @@ export function createCampaignPacket(options: Options) {
       }
       connectLabel(name, check);
       check.checked = !!selected; check.disabled = !editable() || !docsAvailable || conflict;
+      if (locator?.result === 'found' && !check.disabled && samePacketDocument(locator.target.document, d)) {
+        located = check;
+        row.classList.add('packet-located-file');
+        check.setAttribute('aria-describedby', prefix + 'location');
+      }
       check.onclick = event => {
         if (!live(check) || check.disabled || !editable()) event.preventDefault();
       };
@@ -511,7 +605,7 @@ export function createCampaignPacket(options: Options) {
       }
       library.append(row);
     }
-    if (documentCursor && docsAvailable) library.append(button(doc, 'Load more documents', 'more-documents', () => void moreDocuments(), loading || working || checking));
+    if (more && !more.parentElement) library.append(more);
     library.append(button(doc, 'Review selected documents', 'start', () => void start(), !choices.members() || !docsAvailable || !editable())); section.append(library);
     const prior = doc.createElement('section'); const ph = doc.createElement('h2'); ph.tabIndex = -1; ph.dataset.packetFocus = 'history'; ph.textContent = 'Saved reviews and packets'; prior.append(ph);
     if (!loading && !historyAvailable) { const p = doc.createElement('p'); p.textContent = 'Saved reviews could not be loaded.'; prior.append(p); }
@@ -545,10 +639,16 @@ export function createCampaignPacket(options: Options) {
       prior.append(row);
     }
     if (packetCursor && historyAvailable) prior.append(button(doc, 'Load more reviews', 'more-reviews', () => void morePackets(), loading || working || checking));
-    prior.append(button(doc, 'Refresh documents and reviews', 'refresh-all', () => void load(), !contextValid || loading || working || checking));
+    prior.append(button(doc, 'Refresh documents and reviews', 'refresh-all',
+      () => void load(false, locator?.result !== 'found'), !contextValid || loading || working || checking));
     section.append(prior);
     controls = new WeakSet(section.querySelectorAll('button, input, select'));
     root.append(section);
+    if (focus === 'locate' && locator && !passive) {
+      if (located) focusWorkspaceControl(located, located.labels?.[0]);
+      else focusWorkspaceControl(destination, notice);
+      return;
+    }
     const target = previous || force ? focus ?? previous : undefined;
     if (target) {
       const find = (key: string) => root.querySelector<HTMLElement>(`[data-packet-focus="${key}"]`);
@@ -588,6 +688,7 @@ export function createCampaignPacket(options: Options) {
         loadFailures.clear();
       }
       const current = !passive && !!owns?.();
+      if (focus !== 'more-reviews') locateOnPage(undefined, false, focus === 'more-documents');
       loadFailure(focus, failure, current);
       render(current ? focus : undefined, false, !current);
     }, options.deadlineMs ?? 10_000);
@@ -598,8 +699,9 @@ export function createCampaignPacket(options: Options) {
       return !passive && !!owns?.();
     };
   }
-  async function load(passive = false) {
+  async function load(passive = false, seek = false) {
     if (!contextValid || disposed || !host) return;
+    if (locator) locator.result = 'loading';
     const finish = beginPage('The refresh is unavailable. Try again.', 'refresh-all', passive);
     const epoch = listGeneration;
     // Either response can contradict a known identity before its sibling
@@ -646,7 +748,8 @@ export function createCampaignPacket(options: Options) {
       history = [];
       loadFailure('reviews', 'Saved reviews are unavailable. Refresh to try again.', current);
     }
-    render(undefined, false, !current);
+    locateOnPage(docs?.outcome === 'available' ? docs.value?.documents : undefined, docsAvailable);
+    render(current && seek && locator ? 'locate' : undefined, false, !current);
   }
   function belongs(p: PacketReceipt) { return p.binding.campaignId === context.campaignId && p.binding.pantaContextId === context.pantaContextId && p.binding.selection.vacancyId === context.selection.vacancyId; }
   function validDocumentPage(page: { documents: SavedDocument[]; nextBefore: string | null }) {
@@ -660,6 +763,7 @@ export function createCampaignPacket(options: Options) {
   async function moreDocuments() {
     const cursor = documentCursor;
     if (!cursor || !docsAvailable || loading || working || checking) return;
+    const seeking = locator?.result === 'more' || locator?.result === 'retry';
     const failure = 'More documents could not be loaded. Try again.';
     const finish = beginPage(failure, 'more-documents');
     const result = await options.service.documents(cursor).catch(() => null);
@@ -672,11 +776,14 @@ export function createCampaignPacket(options: Options) {
       for (const doc of raw) documentSeen.add(doc.fileVersionId);
       choices.accept(raw, true); documents.push(...raw.filter(validDocument));
       documentCursor = page.nextBefore;
+      locateOnPage(raw, true, true);
     } else {
       if (Array.isArray(page?.documents)) choices.reject(page.documents);
+      locateOnPage(page?.documents, false, true);
       loadFailure('more-documents', failure, current);
     }
-    render(current ? documentCursor ? 'more-documents' : 'library' : undefined, false, !current);
+    const destination = seeking && locator ? 'locate' : documentCursor ? 'more-documents' : 'library';
+    render(current ? destination : undefined, false, !current);
   }
   async function morePackets() {
     const cursor = packetCursor;
@@ -802,6 +909,7 @@ export function createCampaignPacket(options: Options) {
   }
   function unmount() {
     generation++; listGeneration++;
+    locator = undefined;
     retireCvReader(); readerNotice = '';
     reading?.dispose(); reading = undefined;
     readerPress?.dispose(); readerPress = undefined;
@@ -812,17 +920,29 @@ export function createCampaignPacket(options: Options) {
     retireEntryName?.();
   }
   return {
-    mount(target: HTMLElement, focus = 'heading', continuesEntry?: (event: KeyboardEvent) => boolean) {
+    mount(target: HTMLElement, focus = 'heading', continuesEntry?: (event: KeyboardEvent) => boolean,
+      location?: SavedMaterialLocation) {
       if (disposed) return;
       if (host) unmount();
       host = target;
+      if (location && contextValid && matchesLocation(location, context)) {
+        locator = { target: structuredClone(location), result: 'loading' };
+        focus = 'library';
+      }
       readerPress = watchSavedPacketCvPress(target);
       reading = watchPacketReading(target,
-        event => !!continuesEntry?.(event) || !!readerPress?.continues(event),
+        event => {
+          if (locator && event.repeat && event.key === 'Enter' && event.target instanceof HTMLElement &&
+              target.contains(event.target) && event.target.closest('.packet-file-location')) {
+            event.preventDefault();
+            return true;
+          }
+          return !!continuesEntry?.(event) || !!readerPress?.continues(event);
+        },
         event => !!cvReader?.repeatsRead(event));
       if (!contextValid) say('This opportunity is unavailable. Return to the campaign and review it again.');
       render(focus, true);
-      if (contextValid) void load();
+      if (contextValid) void load(false, !!locator);
     },
     unmount,
     dispose() { disposed = true; unmount(); },

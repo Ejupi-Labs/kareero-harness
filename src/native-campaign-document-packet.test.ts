@@ -64,13 +64,14 @@ describe('native campaign packet adapter', () => {
     root.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
     expect((document.activeElement as HTMLElement).dataset.packetFocus).toBe('prepare-material'); controller.dispose();
   });
-  it('returns a reviewed local document to the packet alongside an unchanged original', async () => {
+  it.each(['back', 'locate-file', 'stale-panta'] as const)('returns a reviewed letter alongside an unchanged original via %s', async route => {
     const fact = { id: id(10), revision: id(11), kind: 'employment', contribution: 'Organised inventory.', source: 'Synthetic note', confirmedAt: '2026-12-01T09:00:00.000Z' };
     let operation: { operationId: string; reviewDigest: string };
-    const created = { fileVersionId: id(13), filename: 'Cover letter.docx', format: 'docx', interpretation: 'document', byteLength: 200, contentDigest: '2'.repeat(64), parentVersionId: null };
+    const created = { fileVersionId: id(13), filename: 'Cover letter.docx', format: 'docx', interpretation: 'document', byteLength: 200, contentDigest: '2'.repeat(64), parentVersionId: null, duplicateOf: null };
+    const copy = { ...created, fileVersionId: id(14), duplicateOf: created.fileVersionId };
     let hasCreated = false;
     const call = vi.fn(async (command: string, args: Record<string, unknown>) => {
-      if (command === 'list_career_documents') return { documents: hasCreated ? [doc, created] : [doc], nextBefore: null };
+      if (command === 'list_career_documents') return { documents: hasCreated ? [copy, created, doc] : [doc], nextBefore: null };
       if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
       if (command === 'list_profile_facts') return { facts: [fact] };
       if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
@@ -81,13 +82,51 @@ describe('native campaign packet adapter', () => {
       throw new Error('unexpected command');
     });
     const root = document.createElement('main'); document.body.append(root);
-    const controller = createNativeCampaignPacket({ context, onBack: vi.fn(), call }); controller.mount(root); await flush();
+    const check = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    const stale = route === 'stale-panta';
+    const controller = createNativeCampaignPacket({
+      context: stale ? { pantaContextId: id(50), assessmentId: context.assessmentId, selection: context.selection } : context,
+      checkPrepareMaterial: stale ? check : undefined, onBack: vi.fn(), call,
+    });
+    controller.mount(root); await flush();
+    const choice = (file: string) => root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${file}"]`)!;
+    if (route === 'locate-file') {
+      choice(doc.fileVersionId).click();
+      root.querySelector<HTMLInputElement>(`[data-packet-focus="role-${doc.fileVersionId}-cv"]`)!.click();
+    }
     root.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await flush();
     const lang = root.querySelector<HTMLInputElement>('[data-material-focus="language"]')!; lang.value = 'en'; lang.dispatchEvent(new Event('input')); root.querySelector<HTMLInputElement>(`[data-material-focus="fact-${fact.id}"]`)!.click(); root.querySelector<HTMLButtonElement>('[data-material-focus="review"]')!.click(); await flush();
     root.querySelector<HTMLButtonElement>('[data-material-focus="save"]')!.click(); await flush();
-    root.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
-    root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${doc.fileVersionId}"]`)!.click();
-    root.querySelector<HTMLInputElement>('[data-packet-focus="role-' + doc.fileVersionId + '-cv"]')!.click();
+    if (route === 'back') {
+      root.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
+      choice(doc.fileVersionId).click();
+      root.querySelector<HTMLInputElement>(`[data-packet-focus="role-${doc.fileVersionId}-cv"]`)!.click();
+    } else {
+      const find = root.querySelector<HTMLButtonElement>('[data-material-focus="locate-file"]')!;
+      expect(find.textContent).toBe('Find this file in my packet');
+      const before = call.mock.calls.length;
+      find.focus();
+      find.click();
+      await flush();
+      if (stale) {
+        expect(check).toHaveBeenCalledTimes(2);
+        expect(call.mock.calls).toHaveLength(before);
+        expect(document.activeElement).toBe(find);
+        expect(root.textContent).toContain(created.fileVersionId);
+        expect(root.querySelector('[data-packet-focus="library"]')).toBeNull();
+        controller.dispose();
+        return;
+      }
+      expect(call.mock.calls.slice(before)).toEqual([
+        ['list_career_documents', { input: { before: null } }],
+        ['list_campaign_document_packets', { input: { goalId: context.selection.goalId, before: null } }],
+      ]);
+      expect(document.activeElement).toBe(choice(created.fileVersionId));
+      expect(choice(created.fileVersionId).checked).toBe(false);
+      expect(choice(copy.fileVersionId).checked).toBe(false);
+      expect(choice(doc.fileVersionId).checked).toBe(true);
+      expect(root.querySelector<HTMLInputElement>(`[data-packet-focus="role-${doc.fileVersionId}-cv"]`)!.checked).toBe(true);
+    }
     root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${created.fileVersionId}"]`)!.click();
     root.querySelector<HTMLInputElement>('[data-packet-focus="role-' + created.fileVersionId + '-cover_letter"]')!.click();
     root.querySelector<HTMLButtonElement>('[data-packet-focus="start"]')!.click(); await flush();

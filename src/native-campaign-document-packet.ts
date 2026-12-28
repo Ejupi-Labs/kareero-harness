@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketReceipt } from './campaign-document-packet';
 import type { SavedDocument } from './career-documents';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
-import { createNativeSavedPacketCvService } from './native-saved-campaign-packet-cv';
+import { createNativeSavedPacketCvService, exactSavedPacketValue } from './native-saved-campaign-packet-cv';
 import type { LetterHistoryAnchor } from './campaign-reviewed-material';
 import type { PacketPublication } from './campaign-packet-row';
 import { watchPantaEntryPress } from './panta-document-entry-press';
@@ -17,6 +17,7 @@ const receipt = (value: unknown): value is PacketReceipt => object(value) && obj
 /** Native bodies require registration by the app owner; the controller rechecks every receipt and scope. */
 export function createNativeCampaignPacket(options: Options) {
   const call: Call = options.call ?? invoke;
+  const packetContext = structuredClone(options.context);
   const service: CampaignPacketService = {
     async documents(before) {
       try {
@@ -81,6 +82,24 @@ export function createNativeCampaignPacket(options: Options) {
         checkDraftEntry: options.checkPrepareMaterial, onLetterHistory: options.onLetterHistory,
         cvDraftWorkspace: options.cvDraftWorkspace, correctSource: options.correctSource,
         call: (command, args) => call(command, args ?? {}), announce: options.announce, appStatus: options.appStatus,
+        async onLocateSavedFile(file, current) {
+          const owner = host;
+          const location = structuredClone(file);
+          const ownsReceipt = () => !disposed && material === next && host === owner && current() &&
+            exactSavedPacketValue(options.context, packetContext) &&
+            exactSavedPacketValue(location.context, packetContext);
+          if (!owner || !ownsReceipt()) return false;
+          if (options.checkPrepareMaterial) {
+            // The retained Panta opportunity may have changed during preparation.
+            try {
+              if (await options.checkPrepareMaterial() !== true || !ownsReceipt()) return false;
+            } catch { return false; }
+          }
+          material = null;
+          next.dispose();
+          packet.mount(owner, 'library', press?.continues, location);
+          return true;
+        },
         onBack() {
           if (material !== next || !host || disposed) return;
           material = null;
@@ -98,7 +117,7 @@ export function createNativeCampaignPacket(options: Options) {
       if (host && material) material.unmount();
       preparing = undefined; host = target;
       press?.dispose();
-      press = options.checkPrepareMaterial && options.context.pantaContextId ? watchPantaEntryPress(target) : undefined;
+      press = watchPantaEntryPress(target, !!options.checkPrepareMaterial && !!packetContext.pantaContextId);
       if (material) material.mount(target); else packet.mount(target, 'heading', press?.continues);
     },
     unmount() {

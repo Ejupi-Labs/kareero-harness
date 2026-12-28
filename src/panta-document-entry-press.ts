@@ -8,7 +8,7 @@ function enterKey(event: KeyboardEvent) {
 }
 
 /** Tracks the physical opener for this visit. Only a normal click can start a check. */
-export function watchPantaEntryPress(host: HTMLElement) {
+export function watchPantaEntryPress(host: HTMLElement, guardPreparation = true) {
   const doc = host.ownerDocument;
   const owner = new AbortController(), options = { signal: owner.signal, capture: true };
   const held = new Map<string, { reset: boolean }>();
@@ -32,7 +32,8 @@ export function watchPantaEntryPress(host: HTMLElement) {
     if (!inherited) held.delete(key);
     const target = event.target;
     if (!(target instanceof HTMLButtonElement) || target !== doc.activeElement || !host.contains(target)) return;
-    const opener = target.dataset.packetFocus === 'prepare-material';
+    const opener = (guardPreparation && target.dataset.packetFocus === 'prepare-material') ||
+      target.dataset.materialFocus === 'locate-file';
     if (inherited) {
       if (opener || (prior && (target.dataset.packetFocus || target.dataset.materialFocus))) {
         event.preventDefault();
