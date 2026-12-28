@@ -87,6 +87,8 @@ pub(crate) enum Observation<'a> {
 #[cfg(test)]
 pub(crate) type Observer<'a> = &'a dyn Fn(&Path, Observation<'_>);
 
+type CapturedFileIdentities = BTreeMap<String, Option<(u64, u64)>>;
+
 pub(super) struct Work<'a> {
     pub(super) path: PathBuf,
     directory: Option<File>,
@@ -96,7 +98,7 @@ pub(super) struct Work<'a> {
     captured: RefCell<BTreeMap<String, String>>,
     runtime: process::Runtime<'a>,
     owner: &'a dyn Fn() -> bool,
-    pub(super) captured_physical: Option<RefCell<BTreeMap<String, Option<(u64, u64)>>>>,
+    pub(super) captured_physical: Option<RefCell<CapturedFileIdentities>>,
 }
 
 impl<'a> Work<'a> {
