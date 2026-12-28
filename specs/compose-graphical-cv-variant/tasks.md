@@ -59,3 +59,8 @@ Unit fixtures for the compositor and media guards can proceed in parallel after 
 - [ ] Begin with failures for a real retained file, changed editor, sibling versions, damaged evidence and a lost reply. Verify exact text and a bounded projection of the embedded photo through the original file boundary.
 - [ ] Exercise the shared History detail, direct receipt return, stale results, accessible status, retry and close. Check both document selections and the existing Plain routes.
 - [ ] Independently verify stored content, no writes, ordinary launch and the keyboard journey. Keep page-level inspection and its provider gates open.
+
+## Navigate the estimated columns before saving a pair
+
+- [ ] Check the [column headings](contracts/compare-the-two-saved-files-from-one-revision.md#find-each-column-in-the-preview) in the mounted preview. Cover repeated paragraphs, an empty column, opening text alone, unchanged tab order, Plain output and both Word files.
+- [ ] Verify the two named headings and their contents in the installed application, including stacked columns and enlarged text. Obtain independent visual and keyboard review and complete the save and cold comparison.
