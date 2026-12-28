@@ -69,8 +69,16 @@ it('shows both exact identities and switches the selectable spelling and layout 
   await settle();
   const section = view.section()!;
   expect(section.textContent).toContain(revision);
-  for (const token of ['Graphical CV.docx', 'Plain CV.docx', 'original-graphical-version', 'original-plain-version'])
-    expect(section.textContent).toContain(token);
+  const files = section.querySelector('ul[role="list"]')!;
+  function expectSavedFiles() {
+    expect(section.querySelector('ul[role="list"]')).toBe(files);
+    expect([...files.children].map(item => [item.tagName, item.textContent])).toEqual([
+      ['LI', 'Plain · Plain CV.docx · File version original-plain-version'],
+      ['LI', 'Graphical · Graphical CV.docx · File version original-graphical-version'],
+    ]);
+    expect(files.querySelector('button, a, input, [tabindex], [contenteditable]')).toBeNull();
+  }
+  expectSavedFiles();
   expect(section.textContent).toMatch(/5 paragraphs/i);
   expect(section.textContent + view.notice.textContent).toMatch(/canonical|equivalent/i);
   expect(document.activeElement).toBe(section.querySelector('h3'));
@@ -79,6 +87,8 @@ it('shows both exact identities and switches the selectable spelling and layout 
     view.activate(button);
     expect(button.getAttribute('aria-pressed')).toBe('true');
     expect(document.activeElement).toBe(button);
+    expectSavedFiles();
+    expect(section.querySelector('ol')?.getAttribute('aria-label')).toBe('Text in the saved ' + label + ' file');
     expect(texts(section)).toEqual(expected);
   }
   expect(read).toHaveBeenCalledTimes(1);

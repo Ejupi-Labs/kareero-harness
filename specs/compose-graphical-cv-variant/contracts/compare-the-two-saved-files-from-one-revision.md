@@ -45,6 +45,12 @@ After saving the two-column document, show the original file name and exact disp
 
 Verify the ordered paragraphs, their exact values, the absence of editing controls and their separation from the earlier copy in the mounted workflow. The installed visit of 52233031984 reached the saved notice and stopped while identifying the file. The cause remains open. Keep the installed file name, measured size token, version, viewport, document contents and cold History checks unchanged.
 
+## Identify both saved files as one list
+
+When someone opens **Compare saved CV files** in History, expose the two source files together as a semantic list even in readers that infer list semantics from visible markers. Keep the unbulleted presentation. Use the existing unordered list with an explicit list role. Its two direct items identify Plain then Graphical with the exact saved names and version IDs. Neither is an action. Keep the ordered paragraphs for each layout separate.
+
+Verify the same file list, order and item text before and after switching layouts, together with the existing focus, wording and single-read behavior. Preserve refusal and recovery states, file storage and the receipt. Run 52238363745 reached the reopened comparison and stopped before the Plain reading was verified. The exact cause is unknown. Require the installed visit to verify both lists, the exact file identities and all five paragraphs in each layout, then return to the same receipt without a write.
+
 ## First installed pair with Photo off
 
 Qualify the default Linux x86-64 package from the exact reviewed source revision `739df2334dc1fdc50d6095880544a6907c78118e`, tree `032069cfb1817b7d6308886e7af6d6897264609f`. A separate manually dispatched verifier may change only this contract, its desktop verifier files and the temporary Linux dispatch workflow. Verify the event, first attempt, verifier identity, ancestry, the allowlisted difference and the clean product checkout. Build and install the product and its locked seed producer from that exact product tree. Require the original package, executable, source, input and process identities throughout. The verifier may never supply a replacement product asset or runtime command. Use the existing isolated private account, new test home, private desktop, no external network, no host profile and no added product authority. Keep all existing checks, branches and time bounds for their original users.
