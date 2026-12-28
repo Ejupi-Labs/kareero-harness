@@ -12,5 +12,10 @@ SUBJECTS = {
         'assets/index-99avoa1x.css': 'a48b9511879d9c6333264af9d5516a2e557f3e53cb823fd9e7fbcbb25bbea9f4',
         'assets/index-BBaSdh2b.js': '8f68d2d66449aa60957afc58644572b03db6a047cc39977080e404de7a79f6af',
     }),
-    'current': ('206e0b5fdc010d0f8347fe84ed74a9a9f17ab035', '9895d8973eebcf0b11f0e60b332f6df9bc8cf047', {}),
+    'current': ('206e0b5fdc010d0f8347fe84ed74a9a9f17ab035', '9895d8973eebcf0b11f0e60b332f6df9bc8cf047', {
+        **IMAGES,
+        'assets/index-BUhzFafq.js': 'ed48573caa30446c750fccf83c7603bded02ee118b613b41d0a43bfc820c208d',
+        'assets/index-obedA33j.css': 'f2a2cc77ef9a6c25386fc64d0dd4058728c33f1661d45c61dd48d5f26204d68b',
+        'index.html': 'b53e9d98ae45f04cacc4740b24aacde12d94d19c94901f245abdf872280511c3',
+    }),
 }
