@@ -38,3 +38,9 @@
 T001 and T002 precede production implementation. T003 precedes T004 and admission. T005 precedes T006, T008 and Save. T007 protects every claimed main-window path before an installed operation. T010 is a prerequisite for the separately released T011. Verify deterministic fallback throughout. Later writing-preference integration and vacancy-local human editing retain their own gates.
 
 T003a is a separately reviewable controlled comparison. It can proceed on the existing isolated components while ordinary applicant and worker proof is pending. It cannot complete ordinary T002 or T004, authorize T005 or enable an installed action.
+
+## Check selected letter sources without generating
+
+- [ ] T001a Independently review [the source check](contracts/check-the-selected-letter-sources.md) and its read-only first-applicant boundary. This checks T001 source prerequisites. T002 remains required for model access.
+- [ ] T001b Verify typed source custody and bounded byte counts through the existing Materials command. Keep disclosure, generation and Save unavailable through this read.
+- [ ] T001c Connect the explicit read to the original Cover letter choices. Check correction, focus, interrupted reads and ordinary letter work in both source routes and the installed desktop.
