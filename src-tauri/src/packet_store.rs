@@ -57,6 +57,34 @@ impl PacketStore {
         Ok(())
     }
 
+    fn create_schema(db: &Connection) -> Result<(), VacancyError> {
+        db.execute(SCHEMA, [])?;
+        db.pragma_update(None, "application_id", APP)?;
+        db.pragma_update(None, "user_version", 1)?;
+        Ok(())
+    }
+
+    /// A private zero-length file is what remains when a writer stopped between
+    /// creating the database and committing its schema. It holds no record.
+    fn leftover_empty(&self) -> Result<bool, VacancyError> {
+        let _opening = OPENING.lock().map_err(|_| VacancyError::store())?;
+        if absent(&self.0)? {
+            return Ok(false);
+        }
+        let root = self.0.parent().ok_or_else(VacancyError::store)?;
+        let original = bind(root, FILE)?;
+        let empty = Self::zero_length(&self.0)?;
+        original.recheck().map_err(|_| VacancyError::store())?;
+        Ok(empty)
+    }
+
+    fn zero_length(path: &Path) -> Result<bool, VacancyError> {
+        Ok(std::fs::symlink_metadata(path)
+            .map_err(|_| VacancyError::store())?
+            .len()
+            == 0)
+    }
+
     fn initialize(root: &Path) -> Result<Option<Witness>, VacancyError> {
         let stage = Stage::new(root, ".application-packets-init-")?;
         interrupt("packet-created");
@@ -70,9 +98,7 @@ impl PacketStore {
             return Err(VacancyError::store());
         }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(SCHEMA, [])?;
-        tx.pragma_update(None, "application_id", APP)?;
-        tx.pragma_update(None, "user_version", 1)?;
+        Self::create_schema(&tx)?;
         interrupt("packet-journal");
         tx.commit()?;
         db.close().map_err(|_| VacancyError::store())?;
@@ -122,7 +148,7 @@ impl PacketStore {
         }
         #[cfg(not(unix))]
         original
-            .rollback_header(false)
+            .rollback_header(write)
             .map_err(|_| VacancyError::store())?;
         let mut db = Connection::open_with_flags(
             &self.0,
@@ -130,7 +156,7 @@ impl PacketStore {
         )?;
         #[cfg(unix)]
         original
-            .rollback_header(&db, false)
+            .rollback_header(&db, write)
             .map_err(|_| VacancyError::store())?;
         db.busy_timeout(std::time::Duration::from_millis(500))?;
         let mode: String = db.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
@@ -143,6 +169,11 @@ impl PacketStore {
         } else {
             TransactionBehavior::Deferred
         })?;
+        // Only a write may adopt a leftover empty file. The length is read while
+        // this transaction holds the writer lock, so no other writer can fill it.
+        if write && Self::zero_length(&self.0)? {
+            Self::create_schema(&tx)?;
+        }
         Self::validate_schema(&tx)?;
         tx.commit()?;
         original.recheck().map_err(|_| VacancyError::store())?;
@@ -227,6 +258,9 @@ impl PacketStore {
         }
     }
     pub fn history(&self, goal: &str, vacancy: &str) -> Result<Vec<VersionSummary>, VacancyError> {
+        if self.leftover_empty()? {
+            return Ok(Vec::new());
+        }
         let Some((mut db, _original)) = self.connection(false)? else {
             return Ok(Vec::new());
         };
@@ -321,6 +355,15 @@ impl PacketStore {
         original.recheck().map_err(|_| VacancyError::store())?;
         tx.commit()?;
         Ok(result)
+    }
+
+    /// The replay lookup made by Save itself. Unlike Check it may pass over a
+    /// leftover empty file, which the following write initializes.
+    pub(crate) fn replay(&self, id: &VersionId) -> Result<Option<PacketVersion>, VacancyError> {
+        if self.leftover_empty()? {
+            return Ok(None);
+        }
+        self.get(id)
     }
 
     pub fn save(

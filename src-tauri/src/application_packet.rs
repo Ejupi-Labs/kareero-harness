@@ -372,7 +372,8 @@ impl PacketReviews {
         op: PacketOperation,
         after_check: impl FnOnce(),
     ) -> Result<PacketVersion, VacancyError> {
-        if let Some(done) = check(dir, &op)? {
+        let id = version_of(&op);
+        if let Some(done) = same_operation(PacketStore::new(dir).replay(&id)?, &op)? {
             return Ok(done);
         }
         let reviewed = self
@@ -478,14 +479,21 @@ pub fn get(dir: &Path, id: &VersionId) -> Result<Option<PacketVersion>, VacancyE
     PacketStore::new(dir).get(id)
 }
 pub fn check(dir: &Path, op: &PacketOperation) -> Result<Option<PacketVersion>, VacancyError> {
-    let prior = get(
-        dir,
-        &VersionId {
-            goal_id: op.goal_id.clone(),
-            vacancy_id: op.vacancy_id.clone(),
-            operation_id: op.operation_id.clone(),
-        },
-    )?;
+    same_operation(get(dir, &version_of(op))?, op)
+}
+
+fn version_of(op: &PacketOperation) -> VersionId {
+    VersionId {
+        goal_id: op.goal_id.clone(),
+        vacancy_id: op.vacancy_id.clone(),
+        operation_id: op.operation_id.clone(),
+    }
+}
+
+fn same_operation(
+    prior: Option<PacketVersion>,
+    op: &PacketOperation,
+) -> Result<Option<PacketVersion>, VacancyError> {
     if prior.as_ref().is_some_and(|p| p.operation != *op) {
         return Err(error("packet_conflict"));
     }

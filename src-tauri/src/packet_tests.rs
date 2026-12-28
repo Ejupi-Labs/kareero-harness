@@ -235,6 +235,60 @@ fn corrupted_manual_packet_history_cannot_be_authorized_by_a_matching_digest() {
     assert!(!dir.join("application-exports").exists());
 }
 #[test]
+fn a_leftover_empty_packet_file_is_initialised_by_the_first_save() {
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let (vacancy, draft, _) = sample(&f);
+    let path = dir.join("application-packets.sqlite3");
+    private_file(&path, b"");
+
+    // Reading shows no saved version and writes nothing.
+    let context = packet::context(dir, scope(&vacancy)).unwrap();
+    assert!(context.history.is_empty());
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+
+    let reviews = PacketReviews::default();
+    let operation = reviews.preview(dir, draft).unwrap().operation.unwrap();
+    let saved = reviews.save(dir, operation.clone()).unwrap();
+    assert_eq!(saved.version, 1);
+    assert_eq!(packet::check(dir, &operation).unwrap(), Some(saved));
+    assert_eq!(
+        packet::context(dir, scope(&vacancy)).unwrap().history.len(),
+        1
+    );
+}
+
+#[test]
+fn a_packet_file_with_unknown_content_is_refused_unchanged() {
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let (vacancy, draft, _) = sample(&f);
+    let path = dir.join("application-packets.sqlite3");
+    let reviews = PacketReviews::default();
+    let operation = reviews.preview(dir, draft).unwrap().operation.unwrap();
+    private_file(&path, b"");
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE unrelated(note TEXT)")
+        .unwrap();
+    for unknown in [fs::read(&path).unwrap(), b"not a database".to_vec()] {
+        fs::write(&path, &unknown).unwrap();
+        assert!(packet::context(dir, scope(&vacancy)).is_err());
+        assert!(reviews.save(dir, operation.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), unknown);
+    }
+}
+
+fn private_file(path: &std::path::Path, content: &[u8]) {
+    fs::write(path, content).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+#[test]
 fn missing_evidence_and_unapproved_changes_ask_questions_without_writing() {
     let f = Fixture::new();
     let dir = f.dir.path();
