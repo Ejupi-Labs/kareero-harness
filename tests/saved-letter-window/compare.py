@@ -21,7 +21,7 @@ BRANCH = 'check-my-saved-letter-against-the-existing-packet-choice'
 APPEARANCES = ('light', 'doubled-dark')
 SCOPES = ('original', 'changed')
 REVISIONS = {'original': 'e24866bc397bdeb197840c0d265869597a75bebf',
-             'changed': '6270a4aeee28c19e78c0dcd4aa6dd9048fbc5d76'}
+             'changed': 'c2b54c9896f0c54acd1b73a31bb1d56d8251614b'}
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
