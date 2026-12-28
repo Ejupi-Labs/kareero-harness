@@ -87,6 +87,7 @@ pub mod profile_fact_store;
 pub mod profile_facts;
 mod provider_connection_actions;
 mod provider_connection_commands;
+mod recorded_object;
 mod saved_cv_inspection;
 mod schedule_commands;
 mod search_schedule;
