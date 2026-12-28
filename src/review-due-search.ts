@@ -45,12 +45,30 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
   heading.tabIndex = -1;
   root.setAttribute('aria-labelledby', heading.id);
 
+  // A modifier change can make WebKit report a held Enter as a new press.
+  // Keep the physical key through the local reply, even if focus has moved.
+  const held = new Set<string>();
+  const lifetime = new AbortController();
+  const enterKey = (event: KeyboardEvent) =>
+    event.code === 'NumpadEnter' || event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD ? 'NumpadEnter' : 'Enter';
+  doc.defaultView?.addEventListener('keyup', event => {
+    if (event.key === 'Enter') held.delete(enterKey(event));
+  }, { capture: true, signal: lifetime.signal });
+  doc.defaultView?.addEventListener('blur', () => held.clear(), { signal: lifetime.signal });
+  doc.addEventListener('visibilitychange', () => {
+    if (doc.hidden) held.clear();
+  }, { signal: lifetime.signal });
+
   function button(label: string, primary = false) {
     const node = el('button', label);
     node.type = 'button';
     node.className = primary ? 'button button-primary' : 'button button-secondary';
     node.onkeydown = event => {
-      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+      if (event.key === 'Enter') {
+        const key = enterKey(event);
+        if (event.repeat || held.has(key)) event.preventDefault();
+        else if (!event.defaultPrevented && !event.isComposing) held.add(key);
+      } else if (event.repeat && event.key === ' ') event.preventDefault();
     };
     return node;
   }
@@ -241,5 +259,5 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
   }, () => {
     if (active()) message.textContent = 'Kareero could not check this search. Return to Campaign activity to refresh.';
   });
-  return () => { live = false; reading.dispose(); root.remove(); };
+  return () => { live = false; lifetime.abort(); reading.dispose(); root.remove(); };
 }

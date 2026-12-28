@@ -324,6 +324,39 @@ it.each(['lost', 'malformed', 'read unavailable'] as const)(
     expect(view.online).toHaveBeenCalledTimes(2);
   });
 
+it.each(['Enter', 'NumpadEnter'])('waits for the matching %s release before another deliberate local check', async code => {
+  const run = checkedRun('completed', 0);
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(laterPage)
+    .mockResolvedValueOnce(selection()).mockResolvedValueOnce(savedPage(run)).mockResolvedValueOnce(savedResults(run, []))
+    .mockResolvedValueOnce(savedPage(run)).mockResolvedValueOnce(savedResults(run, []));
+  const discovery = vi.fn<Invoke>().mockResolvedValueOnce(status).mockRejectedValueOnce(Error('lost'));
+  const view = await openSubmittedReview(activity, discovery);
+  await view.press(view.button('Run due search'));
+  const check = view.button('Check this run');
+  check.focus();
+  const press = async (shiftKey: boolean) => {
+    const event = new KeyboardEvent('keydown', { key: 'Enter', code, shiftKey, repeat: false, bubbles: true, cancelable: true });
+    if (check.dispatchEvent(event)) check.click();
+    await flush();
+    return event.defaultPrevented;
+  };
+  const release = (physical: string) => check.dispatchEvent(
+    new KeyboardEvent('keyup', { key: 'Enter', code: physical, bubbles: true }));
+  expect(await press(false)).toBe(false);
+  expect(view.native).toHaveBeenCalledTimes(5);
+  check.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true, bubbles: true }));
+  expect(await press(true)).toBe(true);
+  release(code === 'Enter' ? 'NumpadEnter' : 'Enter');
+  check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', code: 'ShiftLeft', bubbles: true }));
+  expect(await press(false)).toBe(true);
+  expect(view.native).toHaveBeenCalledTimes(5);
+  release(code);
+  expect(await press(false)).toBe(false);
+  release(code);
+  expect(view.native).toHaveBeenCalledTimes(7);
+  expect(view.online).toHaveBeenCalledTimes(2);
+});
+
 it('prevents repeated or late checks from reading another decision after Back', async () => {
   const held = pending();
   const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(laterPage)
@@ -333,7 +366,8 @@ it('prevents repeated or late checks from reading another decision after Back', 
   const view = await openSubmittedReview(activity, discovery);
   await view.press(view.button('Run due search'));
   const check = view.button('Check this run'); check.focus();
-  check.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true }));
+  expect(check.dispatchEvent(new KeyboardEvent('keydown',
+    { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true }))).toBe(false);
   await flush(); expect(view.native).toHaveBeenCalledTimes(3);
   check.click(); check.click(); await flush();
   expect(view.host.textContent).toContain('Checking saved results');
