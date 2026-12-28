@@ -26,6 +26,7 @@ type Choice = {
 export function createSavedModelChecks(read: ReadModel) {
   let choices: Choice[] = [];
   let active: Choice | null = null;
+  let deferred: {choice: Choice; message: string} | null = null;
   let lifetime: AbortController | null = null;
   const held = new Set<string>();
   const physical = (event: KeyboardEvent) =>
@@ -43,10 +44,28 @@ export function createSavedModelChecks(read: ReadModel) {
     }
   }
 
+  function publish() {
+    if (!deferred) return;
+    const {choice, message} = deferred;
+    if (current(choice)) {
+      // A selection may end inside the status or extend into a later row.
+      // Even appending text could change what gets copied.
+      const selection = choice.feedback.ownerDocument.getSelection();
+      if (selection && !selection.isCollapsed) {
+        for (let i = 0; i < selection.rangeCount; i++) {
+          if (selection.getRangeAt(i).intersectsNode(choice.feedback)) return;
+        }
+      }
+      choice.feedback.textContent = message;
+    }
+    deferred = null;
+  }
+
   async function check(choice: Choice) {
     if (active || !current(choice)) return;
     const doc = choice.button.ownerDocument;
     const top = choice.button.getBoundingClientRect().top;
+    deferred = null;
     active = choice;
     enableChecks();
     for (const other of choices) {
@@ -73,16 +92,8 @@ export function createSavedModelChecks(read: ReadModel) {
       enableChecks();
     }
     if (!current(choice)) return;
-    const selection = doc.getSelection();
-    const message = describe(result);
-    if (selection && !selection.isCollapsed && selection.rangeCount &&
-        selection.getRangeAt(0).intersectsNode(choice.feedback)) {
-      // The short past-tense progress note stays true. Append only the new
-      // answer so the selected text and its range remain in the document.
-      choice.feedback.append(' ' + message);
-    } else {
-      choice.feedback.textContent = message;
-    }
+    deferred = {choice, message: describe(result)};
+    publish();
   }
 
   return {
@@ -90,6 +101,9 @@ export function createSavedModelChecks(read: ReadModel) {
       lifetime = new AbortController();
       const {signal} = lifetime;
       const doc = root.ownerDocument;
+      doc.addEventListener('selectionchange', publish, {signal});
+      doc.addEventListener('pointerup', publish, {signal});
+      doc.addEventListener('pointercancel', publish, {signal});
       // Keep Return and keypad Enter independent when a modifier changes during a read.
       doc.defaultView?.addEventListener('keyup', event => {
         if (event.key === 'Enter') held.delete(physical(event));
@@ -99,6 +113,7 @@ export function createSavedModelChecks(read: ReadModel) {
     },
     render(root: HTMLElement, entries: NativeConnectionStatus[]) {
       // Each render replaces the bindings, even if a refresh brings the same IDs back.
+      deferred = null;
       choices = [];
       for (const group of root.querySelectorAll<HTMLElement>('.saved-model-check')) {
         const button = group.querySelector<HTMLButtonElement>('[data-connection-action="check-saved-model"]');
@@ -125,6 +140,7 @@ export function createSavedModelChecks(read: ReadModel) {
     unmount() {
       lifetime?.abort();
       lifetime = null;
+      deferred = null;
       choices = [];
       held.clear();
     },

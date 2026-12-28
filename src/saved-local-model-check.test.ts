@@ -141,13 +141,17 @@ describe('saved local model check', () => {
     late.controller.dispose();
   });
 
-  it('keeps the selected progress text when a result arrives in the same live area', async () => {
+  it.each(['status', 'both rows'])('keeps a selection across %s until the reader releases it', async scope => {
     const ui = setup(); await tick();
     const button = ui.buttons()[0]; button.focus(); button.click();
     const region = button.closest('.connection-entry')!.querySelector('[role="status"]')!;
     const content = region.firstChild!;
     const range = document.createRange();
     range.selectNodeContents(content);
+    if (scope === 'both rows') {
+      const next = ui.buttons()[1].closest('.connection-entry')!.querySelector('strong')!;
+      range.setEndAfter(next);
+    }
     const selection = document.getSelection()!;
     selection.removeAllRanges(); selection.addRange(range);
     const initial = selection.toString();
@@ -157,10 +161,36 @@ describe('saved local model check', () => {
     expect(selection.anchorNode).toBe(content);
     expect(selection.toString()).toBe(initial);
     expect(document.activeElement).toBe(button);
-    expect(region.getAttribute('aria-atomic')).toBe('false');
+    expect(region.textContent).not.toContain('Open the saved model');
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(selection.toString()).toBe(initial);
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(region.getAttribute('aria-atomic')).toBe('true');
     expect(region.textContent?.match(/Open the saved model/g)).toHaveLength(1);
     expect(button.closest('.connection-entry')?.querySelectorAll('[role="status"]')).toHaveLength(1);
     selection.removeAllRanges(); ui.controller.dispose();
+  });
+
+  it.each(['refresh', 'unmount', 'other model'])('drops deferred feedback on %s', async action => {
+    const ui = setup(); await tick();
+    const firstCheck = ui.buttons()[0]; firstCheck.click();
+    const old = firstCheck.closest('.connection-entry')!.querySelector('[role="status"]')!;
+    const range = document.createRange();
+    range.selectNodeContents(old);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges(); selection.addRange(range);
+    ui.pending.resolve({version:1,connectionId:first,generation,status:'needs_model'});
+    await tick();
+    if (action === 'refresh') ui.host.querySelector<HTMLButtonElement>('[data-connection-action="refresh"]')!.click();
+    else if (action === 'other model') ui.buttons()[1].click();
+    else ui.controller.unmount();
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+    await tick();
+    expect(old.textContent).not.toContain('Open the saved model');
+    expect(ui.host.textContent).not.toContain('Open the saved model');
+    expect(ui.checks()).toHaveLength(action === 'other model' ? 2 : 1);
+    ui.controller.dispose();
   });
 
   it.each(['Enter', 'NumpadEnter'])('waits for the matching %s release after a fast result', async code => {
