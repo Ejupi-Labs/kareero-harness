@@ -40,11 +40,19 @@ pub(crate) async fn assessment_only_for_title(
     posting_id: &str,
     title: &str,
 ) -> Adoption {
-    campaign_adoption(root, goal, posting_id, false, title).await
+    campaign_adoption(root, goal, posting_id, false, title, None).await
 }
 
 pub(crate) async fn current_campaign(root: &Path, goal: Uuid, posting_id: &str) -> Adoption {
-    campaign_adoption(root, goal, posting_id, true, WAREHOUSE_TITLE).await
+    campaign_adoption(root, goal, posting_id, true, WAREHOUSE_TITLE, None).await
+}
+
+pub(crate) async fn campaign_with_letter_employer(
+    root: &Path,
+    goal: Uuid,
+    employer: &str,
+) -> Adoption {
+    campaign_adoption(root, goal, "484801", false, WAREHOUSE_TITLE, Some(employer)).await
 }
 
 pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: bool) {
@@ -367,6 +375,27 @@ async fn verify_campaign_posting(
     current: bool,
     observed_at: i64,
 ) -> Value {
+    verify_campaign_posting_with_employer(
+        root,
+        discovery,
+        posting_id,
+        url,
+        current,
+        observed_at,
+        None,
+    )
+    .await
+}
+
+async fn verify_campaign_posting_with_employer(
+    root: &Path,
+    discovery: &CampaignDiscovery,
+    posting_id: &str,
+    url: &str,
+    current: bool,
+    observed_at: i64,
+    employer: Option<&str>,
+) -> Value {
     use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
     let host = GREENHOUSE_HOST;
     let verified = verify::execute(
@@ -387,7 +416,7 @@ async fn verify_campaign_posting(
                     tenant: "synthetic".into(),
                     posting_id: posting_id.into(),
                     title: discovery.title.clone(),
-                    company_name: None,
+                    company_name: employer.map(str::to_owned),
                     location: None,
                     content: if current {
                         "<h2>Requirements</h2><p>No requirements.</p><h2>How to apply</h2><p>To apply, send your CV to hiring@example.invalid.</p>".into()
@@ -464,15 +493,17 @@ async fn campaign_adoption(
     posting_id: &str,
     current: bool,
     title: &str,
+    employer: Option<&str>,
 ) -> Adoption {
     let discovery = discover_campaign(root, goal, posting_id, current, None, title).await;
-    let verified = verify_campaign_posting(
+    let verified = verify_campaign_posting_with_employer(
         root,
         &discovery,
         posting_id,
         &discovery.url,
         current,
         discovery.at - 59,
+        employer,
     )
     .await;
     let CampaignDiscovery {
@@ -618,14 +649,32 @@ pub(crate) async fn retained_panta_with_content(
     goal: Uuid,
     content: &str,
 ) -> Adoption {
+    retained_panta_with_employer(root, goal, content, None).await
+}
+
+pub(crate) async fn panta_with_letter_employer(
+    root: &Path,
+    goal: Uuid,
+    employer: &str,
+) -> Adoption {
+    retained_panta_with_employer(root, goal, PANTA_CONTENT, Some(employer)).await
+}
+
+async fn retained_panta_with_employer(
+    root: &Path,
+    goal: Uuid,
+    content: &str,
+    employer: Option<&str>,
+) -> Adoption {
     let expires = now() + 600;
     let context = new_panta_context(root, goal, expires).await;
     let read = prepare_panta_verification(root, goal, context).await;
     let operation = read["operationId"].clone();
     let verification = read["requestId"].clone();
-    let verified = persist_panta_verification_with_content(root, &read, &"a".repeat(64), content)
-        .await
-        .unwrap();
+    let verified =
+        persist_panta_verification_with_employer(root, &read, &"a".repeat(64), content, employer)
+            .await
+            .unwrap();
     assert_eq!(verified["status"], "verified");
     let review_id = Uuid::new_v4();
     let reviewed = local(
@@ -744,6 +793,16 @@ pub(crate) async fn persist_panta_verification_with_content(
     response_sha256: &str,
     content: &str,
 ) -> Result<Value> {
+    persist_panta_verification_with_employer(root, read, response_sha256, content, None).await
+}
+
+async fn persist_panta_verification_with_employer(
+    root: &Path,
+    read: &Value,
+    response_sha256: &str,
+    content: &str,
+    employer: Option<&str>,
+) -> Result<Value> {
     execute_with_reader(
         root,
         Command::ReadPantaOfficial,
@@ -761,7 +820,7 @@ pub(crate) async fn persist_panta_verification_with_content(
                 Box::new(provider_connections::ats_posting::Posting {
                     target,
                     title: "Synthetic warehouse role".into(),
-                    organization: None,
+                    organization: employer.map(str::to_owned),
                     location: None,
                     content: content.into(),
                     response_sha256: response_sha256.to_string(),

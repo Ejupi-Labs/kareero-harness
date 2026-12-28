@@ -1,5 +1,5 @@
 //! Resolve the local letter's exact source text without granting execution authority.
-mod generation_request;
+pub(super) mod generation_request;
 pub(crate) mod input_budget;
 pub(crate) mod native_counter;
 mod provided_excerpt;

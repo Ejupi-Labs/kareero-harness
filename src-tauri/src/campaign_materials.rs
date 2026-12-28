@@ -26,6 +26,7 @@ mod cv_wording;
 pub(crate) mod draft_order;
 pub(crate) mod historical_inspection;
 pub(crate) mod letter_draft;
+pub(crate) mod letter_input_check;
 pub(crate) mod local_letter;
 pub(crate) mod local_letter_preparation;
 pub(crate) mod prepared_letter;

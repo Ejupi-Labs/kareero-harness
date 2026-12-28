@@ -331,7 +331,7 @@ pub(crate) fn with_verified_draft_source<T>(
         scope,
         assessment_id,
         selection,
-        publication,
+        publication.map_or(DraftPublication::Current, DraftPublication::Full),
         false,
         |snapshot| {
             action(
@@ -369,10 +369,50 @@ pub(crate) fn with_disclosure_source<T>(
         scope,
         assessment_id,
         selection,
-        Some(publication),
+        DraftPublication::Full(publication),
         allow_absent_facts,
         action,
     )
+}
+
+/// A short public publication projection must be matched against the
+/// original observation inside the same existing-only draft read.
+#[cfg(target_os = "linux")]
+pub(crate) fn with_checked_letter_source<T>(
+    root: &Path,
+    scope: Scope,
+    assessment_id: Uuid,
+    selection: &Selection,
+    matches_publication: impl Fn(&ObservationVersion) -> bool,
+    action: impl FnOnce(DraftSourceSnapshot<'_>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    with_guarded_source(
+        root,
+        scope,
+        assessment_id,
+        selection,
+        DraftPublication::Projection(&matches_publication),
+        false,
+        action,
+    )
+}
+
+enum DraftPublication<'a> {
+    Current,
+    Full(&'a ObservationVersion),
+    #[cfg(target_os = "linux")]
+    Projection(&'a dyn Fn(&ObservationVersion) -> bool),
+}
+
+impl DraftPublication<'_> {
+    fn matches(&self, current: &ObservationVersion) -> bool {
+        match self {
+            Self::Current => true,
+            Self::Full(expected) => current == *expected,
+            #[cfg(target_os = "linux")]
+            Self::Projection(matches) => matches(current),
+        }
+    }
 }
 
 fn with_guarded_source<T>(
@@ -380,7 +420,7 @@ fn with_guarded_source<T>(
     scope: Scope,
     assessment_id: Uuid,
     selection: &Selection,
-    publication: Option<&ObservationVersion>,
+    publication: DraftPublication<'_>,
     allow_absent_facts: bool,
     action: impl FnOnce(DraftSourceSnapshot<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
@@ -421,10 +461,9 @@ fn with_guarded_source<T>(
                             return Err(Error::StoreUnavailable);
                         }
                         let current = ObservationVersion::from(&evidence.observation);
-                        if publication.is_some_and(|expected| {
-                            current.verification_id == expected.verification_id
-                                && current != *expected
-                        }) || (actual.verification_id == expected.verification_id
+                        if matches!(publication, DraftPublication::Full(expected)
+                            if current.verification_id == expected.verification_id && current != *expected)
+                            || (actual.verification_id == expected.verification_id
                             && actual != &expected)
                         {
                             return Err(Error::StoreUnavailable);
@@ -438,7 +477,7 @@ fn with_guarded_source<T>(
                                         Error::StoreUnavailable
                                     }
                                 })?;
-                        if publication.is_some_and(|expected| current != *expected)
+                        if !publication.matches(&current)
                             || choice.selection != *selection
                             || evidence
                                 .adopted_selection
@@ -472,7 +511,7 @@ fn with_guarded_source<T>(
                         let store = ProfileFactStore::new(root);
                         if allow_absent_facts {
                             store.with_disclosure_facts(use_facts, |_| Error::StoreUnavailable)
-                        } else if publication.is_some() {
+                        } else if !matches!(publication, DraftPublication::Current) {
                             store.with_existing_facts(use_facts, |_| Error::StoreUnavailable)
                         } else {
                             store.with_stable_facts(use_facts, |_| Error::StoreUnavailable)

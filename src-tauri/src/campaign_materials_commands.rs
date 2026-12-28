@@ -10,7 +10,7 @@ use crate::{
             ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput, saved_binding,
             wording,
         },
-        letter_draft,
+        letter_draft, letter_input_check,
         local_letter_preparation::{Expected, Intent},
         prepared_letter,
         standalone_letter::{self, ActiveAnchor, HistoryAnchor, OriginalLetter},
@@ -134,6 +134,7 @@ pub(crate) async fn read_campaign_material_origin<R: Runtime>(
 #[serde(untagged)]
 pub(crate) enum MaterialInput {
     Source(Box<Request>),
+    LetterInputs(letter_input_check::Input),
     Local(LocalAction),
 }
 
@@ -157,6 +158,7 @@ pub(crate) enum LocalAction {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum MaterialReply {
+    LetterInputs(letter_input_check::Reply),
     Review(Box<Review>),
     Expectation(Box<Expected>),
     Recovery(RecoveredLocalLetter),
@@ -176,15 +178,29 @@ pub(crate) async fn review_campaign_material<R: Runtime>(
     state: State<'_, Arc<Reviews>>,
     input: MaterialInput,
 ) -> Result<MaterialReply, Error> {
-    let path = root(&app)?;
     let config = applicant_config(&window);
+    let path = root(&app);
     let reviews = state.inner().clone();
     local(move || match input {
         MaterialInput::Source(request) => reviews
-            .review(&path, *request)
+            .review(&path?, *request)
             .map(Box::new)
             .map(MaterialReply::Review),
+        MaterialInput::LetterInputs(letter_input_check::Input {
+            request,
+            publication,
+            ..
+        }) => {
+            let reply = match path {
+                Ok(path) => {
+                    letter_input_check::check(config.as_deref(), &path, &request, &publication)
+                }
+                Err(_) => letter_input_check::Reply::ApplicantUnavailable,
+            };
+            Ok(MaterialReply::LetterInputs(reply))
+        }
         MaterialInput::Local(action) => {
+            let path = path?;
             let config = config.as_deref().ok_or(Error::ReviewUnavailable)?;
             match action {
                 LocalAction::CheckLocalLetter { request } => {
