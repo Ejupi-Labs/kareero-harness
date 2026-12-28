@@ -139,37 +139,53 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     status.textContent = 'Writing preferences are unavailable.';
     if (owned) heading.focus({ preventScroll: true });
   }
-  // No visit exists here, so nothing personal is shown. Setup is offered only
-  // for missing storage and again after an attempt that may be repeated.
-  function withoutStorage(kind: 'not_set_up' | 'failed' | 'refused', focus: boolean) {
+  // No visit exists here, so nothing personal is shown. An action is offered
+  // only for storage it can change and again after an attempt that may be repeated.
+  function withoutStorage(kind: 'not_set_up' | 'interrupted' | 'failed' | 'refused', focus: boolean, finishing = false) {
     const refused = kind === 'refused';
-    const setup = button('Set up writing preferences', control => void setUp(control), true);
+    const act = finishing || kind === 'interrupted'
+      ? button('Finish the interrupted save', control => void createOrFinish(control, true), true)
+      : button('Set up writing preferences', control => void createOrFinish(control, false), true);
     const text = refused
       ? 'Kareero found writing storage for this applicant that it cannot use. It was left unchanged.'
-      : kind === 'failed'
-        ? 'Kareero could not confirm that writing preferences were set up. You can try again, or open Career profile to review the applicant.'
-        : 'Kareero found no saved writing directions for this applicant. Setting up creates empty storage on this computer. It does not change your profile or letters.';
+      : kind === 'interrupted'
+        ? 'Kareero stopped while saving a writing direction. Your saved directions and earlier letters are unavailable until that save is finished. Finishing completes the change you confirmed if it had reached storage.'
+        : kind === 'failed'
+          ? finishing
+            ? 'Kareero could not confirm that the save was finished. You can try again, or open Career profile to review the applicant.'
+            : 'Kareero could not confirm that writing preferences were set up. You can try again, or open Career profile to review the applicant.'
+          : 'Kareero found no saved writing directions for this applicant. Setting up creates empty storage on this computer. It does not change your profile or letters.';
     context.textContent = '';
     body.replaceChildren(make('p', text), refused
       ? button('Open Career profile', () => leave(options.onCareerProfile), true)
-      : actions(setup, ...(kind === 'failed' ? [button('Open Career profile', () => leave(options.onCareerProfile))] : [])));
+      : actions(act, ...(kind === 'failed' ? [button('Open Career profile', () => leave(options.onCareerProfile))] : [])));
     status.textContent = refused ? 'Writing preferences cannot be used.'
-      : kind === 'failed' ? 'Setup did not finish.' : 'Writing preferences are not set up.';
-    if (focus) (refused ? heading : setup).focus({ preventScroll: true });
+      : kind === 'interrupted' ? 'A save did not finish.'
+        : kind === 'failed' ? finishing ? 'The save is still unfinished.' : 'Setup did not finish.' : 'Writing preferences are not set up.';
+    if (focus) (refused ? heading : act).focus({ preventScroll: true });
   }
-  async function setUp(control: HTMLButtonElement) {
-    if (busy || visit) return;
+  // Both actions open a new visit. Finishing from a shown pending change first
+  // leaves the visit that showed it.
+  async function createOrFinish(control: HTMLButtonElement, finishing: boolean) {
+    if (busy || (visit && !finishing)) return;
     const ticket = ++serial;
-    const owns = markBusy(control, 'Setting up writing preferences…');
+    const owns = markBusy(control, finishing ? 'Finishing the interrupted save…' : 'Setting up writing preferences…');
+    if (visit) { adapter.retire(visit); visit = null; }
     let value: Awaited<ReturnType<typeof adapter.setUp>> | undefined;
-    try { value = await adapter.setUp(opening.signal); } catch { /* An interrupted setup is not confirmed. */ }
+    try { value = await (finishing ? adapter.finishSave(opening.signal) : adapter.setUp(opening.signal)); }
+    catch { /* An interrupted attempt is not confirmed. */ }
     if (!alive || serial !== ticket || opening.signal.aborted) { if (value?.kind === 'available') adapter.retire(value.visit); return; }
     busy = false;
     const owned = owns();
-    if (value?.kind !== 'available') { withoutStorage(value?.kind === 'refused' ? 'refused' : 'failed', owned); return; }
-    visit = value.visit; state = value.snapshot; pending = state.pending;
+    if (value?.kind !== 'available') {
+      state = null; proposal = null; pending = null; confirmed = null;
+      withoutStorage(value?.kind === 'refused' ? 'refused' : 'failed', owned, finishing); return;
+    }
+    visit = value.visit; state = value.snapshot; pending = state.pending; confirmed = null;
     context.textContent = 'Applicant · ' + value.applicantLabel;
-    status.textContent = 'Writing preferences are set up.';
+    status.textContent = finishing
+      ? 'The interrupted save is finished. Check the direction shown here. A change that had not reached storage needs to be entered again.'
+      : 'Writing preferences are set up.';
     home(owned);
   }
   function actions(...controls: HTMLElement[]) {
@@ -379,7 +395,14 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     const name = title('Change unconfirmed');
     const check = button('Check this change', control => void settle(control, true), true);
     check.setAttribute('aria-describedby', context.id + ' ' + description.id);
-    show([name, description, make('p', 'Check the original request to learn whether it was saved.'), actions(check)], focus ? check : undefined, preserve);
+    // Only a change the store itself holds as pending can be finished.
+    const finishable = state?.pending?.operation === pending.operation;
+    const finishIt = button('Finish this change', control => void createOrFinish(control, true));
+    finishIt.setAttribute('aria-describedby', context.id + ' ' + description.id);
+    show([name, description, make('p', finishable
+      ? 'Check the original request to learn whether it was saved. If its save stopped, you can finish it.'
+      : 'Check the original request to learn whether it was saved.'),
+      actions(check, ...(finishable ? [finishIt] : []))], focus ? check : undefined, preserve);
   }
   function showConflict(focus: boolean, preserve = false) {
     if (!pending) return;
@@ -506,7 +529,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     try { value = await adapter.open(opening.signal); } catch { /* A missing read is unavailable, never empty. */ }
     if (!alive || opening.signal.aborted) { if (value?.kind === 'available') adapter.retire(value.visit); return; }
     if (value?.kind !== 'available') {
-      if (value?.kind === 'not_set_up' || value?.kind === 'refused') withoutStorage(value.kind, false); else unavailable();
+      if (value && value.kind !== 'unavailable') withoutStorage(value.kind, false); else unavailable();
       return;
     }
     visit = value.visit; state = value.snapshot; pending = state.pending;

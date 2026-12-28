@@ -33,8 +33,9 @@ export function writingPreferenceFixture() {
   });
   const retire = vi.fn<WritingPreferenceAdapter['retire']>();
   const setUp = vi.fn<WritingPreferenceAdapter['setUp']>(async () => ({ kind: 'unavailable' }));
-  const adapter: WritingPreferenceAdapter = { open, setUp, current, commit, check, source, retire };
-  return { adapter, open, setUp, current, commit, check, source, retire };
+  const finishSave = vi.fn<WritingPreferenceAdapter['finishSave']>(async () => ({ kind: 'unavailable' }));
+  const adapter: WritingPreferenceAdapter = { open, setUp, finishSave, current, commit, check, source, retire };
+  return { adapter, open, setUp, finishSave, current, commit, check, source, retire };
 }
 
 /** Synthetic admission and release barriers, with no native or storage effect. */

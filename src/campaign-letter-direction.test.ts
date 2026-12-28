@@ -308,6 +308,7 @@ describe('consult a personal direction from an editable Campaign letter', () => 
     } },
     { name: 'unavailable applicant', status: /unavailable|could not|cannot/i, configure(api) { api.open.mockResolvedValueOnce({ kind: 'unavailable' }); } },
     { name: 'storage not set up', status: /not set up\. Open Writing preferences/, configure(api) { api.open.mockResolvedValueOnce({ kind: 'not_set_up' }); } },
+    { name: 'interrupted save', status: /did not finish\. Open Writing preferences/, configure(api) { api.open.mockResolvedValueOnce({ kind: 'interrupted' }); } },
     { name: 'refused storage', status: /cannot use the saved writing storage/, configure(api) { api.open.mockResolvedValueOnce({ kind: 'refused' }); } },
     { name: 'failed open', status: /unavailable|could not|cannot/i, configure(api) { api.open.mockRejectedValueOnce(new Error('Lookup failed')); } },
     { name: 'denied source', status: /unavailable|could not|cannot|verify|confirm/i, configure(api) {

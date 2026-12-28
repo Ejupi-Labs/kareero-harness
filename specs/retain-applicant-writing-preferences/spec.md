@@ -118,6 +118,7 @@ Opening preferences or reading them from a letter creates and changes nothing. I
 | A verified completed store | The saved direction or the verified empty view | Not offered. A repeated request opens the same store unchanged. |
 | Nothing | Not set up. Kareero found no saved directions here. | Creates an empty store. |
 | Only what an interrupted creation leaves for this applicant, before any direction could be saved | Not set up | Removes those leftovers and creates an empty store. |
+| A completed store whose last save stopped | A save did not finish. | Not offered. [Finishing](#finish-a-save-that-stopped) is. |
 | Anything else | Kareero found storage that it cannot use and left it unchanged. | Refused, with no change. |
 | The applicant or the custody cannot be confirmed now | Unavailable | A failed setup offers the same action again. |
 
@@ -133,6 +134,28 @@ The first enrollment keeps its own one-use preparation. Its authority and checks
 - **SU-4** Another applicant's record, a linked file, a newer version, unreadable content and a damaged completed store are refused and stay byte for byte unchanged.
 - **SU-5** The existing first-enrollment tests pass unchanged.
 - **SU-6** The view states each outcome, offers setup only for **not set up** and after a failed attempt, and never on a letter reference view, which points to Writing preferences instead. Verified with renderer tests of the real view and command adapter.
+
+## Finish a save that stopped
+
+Closing the window, a crash, a power loss or a failed write can stop a save, revision or withdrawal between its recorded steps. Until it is finished, the store cannot be read, or holds a change that stays unconfirmed, and no further change or new personal letter can rely on it. The applicant finishes it with one deliberate action in **Writing preferences**, from Settings or from Cover letter preparation: **Finish the interrupted save** when the store does not open, **Finish this change** beside a pending change. Opening, reading a source and **Check this change** still write nothing.
+
+The action runs under the confirmed applicant and file checks of a save, with exclusive custody of the writing directory. It takes no wording from the screen. It compares the database with the last recorded step and does only what that step leaves:
+
+| Where the save stopped | What finishing does |
+| --- | --- |
+| Inside a database transaction | SQLite restores the database from the journal it left, keeping both files. A journal that was never synced precedes every database write, so only its header is cleared. Then the case below applies. |
+| Part of a history entry was written | Removes that partial entry. Then the case below applies. |
+| Started, and the database is unchanged | Removes the start entry. The change was not saved and can be entered again. |
+| The request is in the database, without its history entry | Records it, then applies it. |
+| The request is recorded and pending | Applies it under the same operation, with its comparison against the saved base. |
+| The result is in the database, without its history entry | Records the result. Nothing is applied twice. |
+
+Anything else is refused and left unchanged, including a database older or newer than the recorded step, a journal left outside a started save, and history bytes that no next entry could begin with. Finishing that itself stops can be repeated. Earlier directions and earlier letters are readable again afterwards.
+
+- **FS-1** A stop at every recorded point, inside either transaction or partway through a history entry, can be finished to one consistent store, with at most one successor for the operation and the earlier sources unchanged.
+- **FS-2** Opening, describing the storage and Check leave every byte unchanged. Read custody cannot finish.
+- **FS-3** A database that the history does not describe stays refused and unchanged.
+- **FS-4** The view offers finishing only for a stopped save or a pending change the store holds, states the outcome and never submits new wording. Verified with renderer tests of the real view and command adapter.
 
 ## Enroll from the installed application
 

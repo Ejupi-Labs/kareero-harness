@@ -4,11 +4,11 @@ import { expect, vi } from 'vitest';
 import type { Invoke } from './local-goals';
 import type { DirectionChange } from './writing-preference-view-contract';
 
-export type WireAction = 'document' | 'open' | 'set_up' | 'current' | 'source' | 'commit' | 'check' | 'retire_attempt' | 'retire_visit';
+export type WireAction = 'document' | 'open' | 'set_up' | 'finish_save' | 'current' | 'source' | 'commit' | 'check' | 'retire_attempt' | 'retire_visit';
 type Attempt = { id: string; sequence: string };
 type Target =
   | { action: 'document' }
-  | { action: 'open' | 'set_up'; document: string; attempt: Attempt }
+  | { action: 'open' | 'set_up' | 'finish_save'; document: string; attempt: Attempt }
   | { action: 'retire_attempt'; document: string; attempt: Attempt }
   | { action: 'current'; document: string; visit: string }
   | { action: 'retire_visit'; document: string; visit: string }
@@ -104,7 +104,7 @@ export function writingWire() {
       expect(target.action).toBe(expected.action);
 
       if (target.action === 'document') expect(target).toEqual({ action: 'document' });
-      else if (target.action === 'open' || target.action === 'set_up') {
+      else if (target.action === 'open' || target.action === 'set_up' || target.action === 'finish_save') {
         expect(target.document).toBe(document);
         expect(target.attempt && keys(target.attempt)).toEqual(['id', 'sequence']);
         expect(uuid(target.attempt.id)).toBe(true);
@@ -160,7 +160,7 @@ export function writingWire() {
       if ('document' in reply) reply.document = target.action === 'document' ? document :
         ('document' in target ? target.document : document);
       if ('attempt' in reply && 'attempt' in target) reply.attempt = structuredClone(target.attempt);
-      if ((target.action === 'open' || target.action === 'set_up') && reply.kind === 'available') {
+      if ((target.action === 'open' || target.action === 'set_up' || target.action === 'finish_save') && reply.kind === 'available') {
         const visit = visits.length ? token(100 + visits.length) : literal('open_genesis').reply.visit as string;
         visits.push({ document: target.document, visit });
         reply.visit = visit;

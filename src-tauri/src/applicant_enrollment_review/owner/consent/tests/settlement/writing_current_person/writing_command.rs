@@ -381,6 +381,7 @@ fn strict_versioned_command_joins_the_literal_wire_corpus_without_opening_reject
             "document",
             "open",
             "set_up",
+            "finish_save",
             "current",
             "source",
             "commit",
@@ -552,6 +553,35 @@ fn a_confirmed_applicant_sets_up_missing_storage_and_keeps_what_is_saved() {
         assert_eq!(reply["kind"], "refused");
     }
     assert_eq!(snapshot(&config, &location), before);
+}
+
+#[test]
+fn an_interrupted_save_is_finished_only_by_its_own_command() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let intent = save(Uuid::new_v4(), 0, FIRST_TEXT, &["it"]);
+    assert!(
+        fixture
+            .native(WritingStoreRequest::Commit(intent), |point| match point {
+                WritingStorePoint::SuccessorPairClosed => Err(Unconfirmed),
+                _ => Ok(()),
+            })
+            .is_none()
+    );
+    let candidate = fixture.candidate();
+    let document = candidate.document();
+    let before = fixture.snapshot();
+    let reply = candidate.ask(Attempt::new(1).target("open", document));
+    assert_eq!(reply["kind"], "interrupted");
+    assert!(reply.get("visit").is_none());
+    let reply = candidate.ask(Attempt::new(2).target("set_up", document));
+    assert_eq!(reply["kind"], "unavailable");
+    assert_eq!(fixture.snapshot(), before);
+
+    let reply = candidate.ask(Attempt::new(3).target("finish_save", document));
+    assert_eq!(reply["kind"], "available");
+    assert_eq!(reply["snapshot"]["current"]["text"], FIRST_TEXT);
 }
 
 #[test]

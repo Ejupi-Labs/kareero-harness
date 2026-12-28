@@ -148,12 +148,13 @@ enum DirectionRequest {
     Check(Uuid),
     CheckIntent(Intent),
     Source { direction: Uuid, revision: u64 },
+    Finish,
 }
 
 impl DirectionRequest {
     fn access(&self) -> WritingAccess {
         match self {
-            Self::Commit(_) => WritingAccess::Write,
+            Self::Commit(_) | Self::Finish => WritingAccess::Write,
             _ => WritingAccess::Read,
         }
     }
@@ -316,6 +317,7 @@ impl<'a> DirectionCandidate<'a> {
                 assert!(held.current());
                 let request = match request {
                     DirectionRequest::Open => WritingStoreRequest::Open,
+                    DirectionRequest::Finish => WritingStoreRequest::Finish,
                     DirectionRequest::Check(operation) => WritingStoreRequest::Check(operation),
                     DirectionRequest::CheckIntent(intent) => {
                         WritingStoreRequest::CheckIntent(native_intent(intent))
@@ -1342,4 +1344,5 @@ fn actual_direction_changes_preserve_prior_assessments_and_authority_denials() {
     );
 }
 
+mod finish_interrupted;
 mod reopen_history;

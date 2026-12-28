@@ -233,6 +233,15 @@ pub(super) struct Ledger {
     operations: BTreeMap<Uuid, OperationRecord>,
     revisions: Vec<DirectionRevision>,
     head_digest: [u8; 32],
+    // The head digest before the latest revision.
+    previous_head_digest: [u8; 32],
+}
+
+/// How the ledger is put back to what it was before one recorded operation step.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum OperationStep {
+    Reservation,
+    Settlement,
 }
 
 impl Ledger {
@@ -249,17 +258,59 @@ impl Ledger {
         &self,
         scope: &[u8; 32],
     ) -> Result<[u8; 32], PrivateStoreUnavailable> {
-        let mut hash = Sha256::new();
-        hash.update(LEDGER_DOMAIN);
-        hash.update(scope);
-        hash.update((self.revisions.len() as u64).to_be_bytes());
-        hash.update(self.head_digest);
-        hash.update((self.operations.len() as u64).to_be_bytes());
-        for (operation, record) in &self.operations {
-            hash.update(operation.as_bytes());
-            hash.update(bound_digest(OPERATION_DOMAIN, scope, &encode(record)?));
+        ledger_digest(
+            scope,
+            self.revisions.len(),
+            self.head_digest,
+            &self.operations.iter().collect::<Vec<_>>(),
+        )
+    }
+
+    /// The fingerprint this ledger had before the given step of one operation:
+    /// without its reservation, or with it still pending and no successor.
+    pub(super) fn fingerprint_before(
+        &self,
+        operation: Uuid,
+        step: OperationStep,
+        scope: &[u8; 32],
+    ) -> Result<[u8; 32], PrivateStoreUnavailable> {
+        let record = self
+            .operations
+            .get(&operation)
+            .ok_or(PrivateStoreUnavailable)?;
+        let mut revisions = self.revisions.len();
+        let mut head_digest = self.head_digest;
+        let pending = OperationRecord {
+            intent: record.intent.clone(),
+            outcome: OperationOutcome::Pending,
+        };
+        match (step, record.outcome) {
+            (OperationStep::Reservation, OperationOutcome::Pending)
+            | (OperationStep::Settlement, OperationOutcome::Conflict(_)) => {}
+            (OperationStep::Settlement, OperationOutcome::Settled(revision))
+                if revision == revisions as u64 =>
+            {
+                revisions -= 1;
+                head_digest = self.previous_head_digest;
+            }
+            _ => return Err(PrivateStoreUnavailable),
         }
-        Ok(hash.finalize().into())
+        let operations = self
+            .operations
+            .iter()
+            .filter_map(|(id, record)| {
+                if *id != operation {
+                    Some((id, record))
+                } else {
+                    (step == OperationStep::Settlement).then_some((id, &pending))
+                }
+            })
+            .collect::<Vec<_>>();
+        ledger_digest(scope, revisions, head_digest, &operations)
+    }
+
+    pub(super) fn recorded_intent(&self, operation: Uuid) -> Option<&DirectionIntent> {
+        self.operations.get(&operation).map(|record| &record.intent)
     }
 
     pub(super) fn operation_count(&self) -> usize {
@@ -346,6 +397,25 @@ impl Ledger {
     }
 }
 
+fn ledger_digest(
+    scope: &[u8; 32],
+    revisions: usize,
+    head_digest: [u8; 32],
+    operations: &[(&Uuid, &OperationRecord)],
+) -> Result<[u8; 32], PrivateStoreUnavailable> {
+    let mut hash = Sha256::new();
+    hash.update(LEDGER_DOMAIN);
+    hash.update(scope);
+    hash.update((revisions as u64).to_be_bytes());
+    hash.update(head_digest);
+    hash.update((operations.len() as u64).to_be_bytes());
+    for (operation, record) in operations {
+        hash.update(operation.as_bytes());
+        hash.update(bound_digest(OPERATION_DOMAIN, scope, &encode(*record)?));
+    }
+    Ok(hash.finalize().into())
+}
+
 pub(super) fn load(
     rows: &PreparedRows<'_>,
     scope: &[u8; 32],
@@ -390,6 +460,7 @@ pub(super) fn load(
         operations,
         revisions: Vec::new(),
         head_digest: bound_digest(GENESIS_DOMAIN, scope, &[]),
+        previous_head_digest: bound_digest(GENESIS_DOMAIN, scope, &[]),
     };
     let mut directions = BTreeSet::new();
     for revision in 1..=head {
@@ -438,6 +509,7 @@ pub(super) fn load(
         if !matches_action {
             return Err(PrivateStoreUnavailable);
         }
+        ledger.previous_head_digest = ledger.head_digest;
         ledger.head_digest = digest.try_into().map_err(|_| PrivateStoreUnavailable)?;
         ledger.revisions.push(record.source);
     }

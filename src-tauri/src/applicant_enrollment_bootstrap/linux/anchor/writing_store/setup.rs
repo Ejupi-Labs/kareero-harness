@@ -8,6 +8,8 @@ const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 pub(crate) enum MissingStorage {
     /// Setup can create an empty store without losing anything saved.
     NotSetUp,
+    /// A save stopped before its history was closed. Finishing it loses nothing.
+    Interrupted,
     /// Something else occupies the storage names. It stays as it is.
     Refused,
 }
@@ -76,9 +78,12 @@ pub(crate) fn missing_storage(
     if !owner.current() || read_ready(owner, Query::Open, &mut |_| Ok(())).is_ok() {
         return Err(Unconfirmed);
     }
-    let found = match unfinished(owner) {
-        Ok(_) => MissingStorage::NotSetUp,
-        Err(_) => MissingStorage::Refused,
+    let found = if finish::interrupted(owner).unwrap_or(false) {
+        MissingStorage::Interrupted
+    } else if unfinished(owner).is_ok() {
+        MissingStorage::NotSetUp
+    } else {
+        MissingStorage::Refused
     };
     owner.current().then_some(found).ok_or(Unconfirmed)
 }

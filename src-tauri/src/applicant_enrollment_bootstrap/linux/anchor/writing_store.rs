@@ -11,6 +11,7 @@ use std::os::{
 };
 
 mod direction;
+mod finish;
 mod history;
 mod schema;
 mod setup;
@@ -21,7 +22,8 @@ pub(crate) use direction::{
 #[cfg(test)]
 pub(crate) use direction::{DirectionActor, DirectionReceipt};
 use direction::{Ledger, Query};
-use history::{HistoryWitness, Phase};
+use direction::OperationOutcome;
+use history::{HistoryWitness, LastEntry, Phase};
 pub(crate) use setup::{MissingStorage, missing_storage};
 
 const RECORD: &CStr = c"writing-preferences.owner.json";
@@ -40,6 +42,8 @@ pub(crate) enum WritingStoreRequest<'a> {
     Initialize(&'a mut Option<WritingStoreInitialization>),
     /// The current applicant's explicit request for storage that is missing.
     SetUp,
+    /// The current applicant's explicit request to finish a save that stopped.
+    Finish,
     Open,
     #[cfg(test)]
     Check(Uuid),
@@ -553,6 +557,7 @@ pub(crate) fn prepare(
     let query = match request {
         WritingStoreRequest::Initialize(permit) => return initialize(owner, permit, &mut observe),
         WritingStoreRequest::SetUp => return setup::set_up(owner, &mut observe),
+        WritingStoreRequest::Finish => return finish::finish(owner, &mut observe),
         WritingStoreRequest::Commit(intent) => return commit(owner, intent, &mut observe),
         WritingStoreRequest::Open => Query::Open,
         #[cfg(test)]
@@ -586,6 +591,13 @@ struct ReadyStore<'a> {
 
 impl<'a> ReadyStore<'a> {
     fn open(owner: &'a HeldWritingOwner<'a>) -> Result<Self, Unconfirmed> {
+        Self::open_with(owner, HistoryWitness::open)
+    }
+
+    fn open_with(
+        owner: &'a HeldWritingOwner<'a>,
+        hold_history: impl FnOnce(File, &[u8; 32]) -> Result<HistoryWitness, Unconfirmed>,
+    ) -> Result<Self, Unconfirmed> {
         if !owner.current() {
             return Err(Unconfirmed);
         }
@@ -618,7 +630,7 @@ impl<'a> ReadyStore<'a> {
         if !matches(&history_file, false, pair.history) {
             return Err(Unconfirmed);
         }
-        let history = HistoryWitness::open(history_file, &identity.scope()?)?;
+        let history = hold_history(history_file, &identity.scope()?)?;
         let directory = open_child(owner.workspace, NAMESPACE, DIRECTORY)?;
         if !matches(&directory, true, pair.namespace) || !namespace_name.current() {
             return Err(Unconfirmed);
@@ -790,15 +802,9 @@ fn commit(
     if previous.snapshot.pending.is_some() || !ready.history.room_for_change() {
         return Err(Unconfirmed);
     }
-    let content = PreparedRegistryContent::new()?;
-    content.watch(&ready.main)?;
-    content.watch(&ready.journal)?;
-    let journal = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(descriptor_path(&ready.journal))?;
+    let PairWriter { content, journal } = PairWriter::open(&ready)?;
     let pager = PairContent::Writing(&content);
-    if !ready.current(&ready.pair_contents) || !ready.custody(&journal, pager).current() {
+    if !ready.custody(&journal, pager).current() {
         return Err(Unconfirmed);
     }
     let scope = ready.identity.scope()?;
@@ -840,10 +846,47 @@ fn commit(
 
     ready.record_effect(pager, Phase::SuccessorStarted, None, &intent)?;
     observe(WritingStorePoint::SuccessorStarted)?;
-    let custody = ready.custody(&journal, pager);
+    let witnessed = settle(&mut ready, &journal, pager, &intent, &query, observe)?;
+    finish_writing(ready, content, journal, query, witnessed, observe)
+}
+
+/// The writable journal and content watches of one admitted change.
+struct PairWriter {
+    content: PreparedRegistryContent,
+    journal: File,
+}
+
+impl PairWriter {
+    fn open(ready: &ReadyStore<'_>) -> Result<Self, Unconfirmed> {
+        let content = PreparedRegistryContent::new()?;
+        content.watch(&ready.main)?;
+        content.watch(&ready.journal)?;
+        let journal = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(descriptor_path(&ready.journal))?;
+        ready
+            .current(&ready.pair_contents)
+            .then_some(Self { content, journal })
+            .ok_or(Unconfirmed)
+    }
+}
+
+/// Apply the pending intent after its durable successor start, then witness it.
+fn settle(
+    ready: &mut ReadyStore<'_>,
+    journal: &File,
+    pager: PairContent<'_>,
+    intent: &DirectionIntent,
+    query: &Query,
+    observe: &mut impl FnMut(WritingStorePoint) -> Result<(), Unconfirmed>,
+) -> Result<WritingStoreObservation, Unconfirmed> {
+    let owner = ready.owner;
+    let scope = ready.identity.scope()?;
+    let custody = ready.custody(journal, pager);
     let PreparedPairResult::CommittedCandidate((expected, settled_fingerprint)) =
-        write_prepared_pair(custody.prepared(&journal), &custody, |rows| {
-            direction::settle(rows, &scope, owner.principal, owner.receipt, &intent)
+        write_prepared_pair(custody.prepared(journal), &custody, |rows| {
+            direction::settle(rows, &scope, owner.principal, owner.receipt, intent)
         })
     else {
         return Err(Unconfirmed);
@@ -853,7 +896,7 @@ fn commit(
     }
     let settled = ready.read_ledger(pager)?;
     if settled.fingerprint(&scope).map_err(|_| Unconfirmed)? != settled_fingerprint
-        || settled.project(&query).map_err(|_| Unconfirmed)? != expected
+        || settled.project(query).map_err(|_| Unconfirmed)? != expected
     {
         return Err(Unconfirmed);
     }
@@ -863,14 +906,25 @@ fn commit(
         WritingStoreState::Conflict { .. } => Phase::Conflict,
         _ => return Err(Unconfirmed),
     };
-    ready.record_effect(pager, phase, Some(settled_fingerprint), &intent)?;
-    let witnessed = ready.observation(&settled, &query)?;
+    ready.record_effect(pager, phase, Some(settled_fingerprint), intent)?;
+    let witnessed = ready.observation(&settled, query)?;
     observe(WritingStorePoint::SuccessorClosed)?;
-    if !ready.custody(&journal, pager).current() {
+    if !ready.custody(journal, pager).current() {
         return Err(Unconfirmed);
     }
-    // Close the writable descriptor, keep the monitored original pair, then
-    // repeat the passive observation before permitting a positive release.
+    Ok(witnessed)
+}
+
+// Close the writable descriptor, keep the monitored original pair, then repeat
+// the passive observation before permitting a positive release.
+fn finish_writing(
+    ready: ReadyStore<'_>,
+    content: PreparedRegistryContent,
+    journal: File,
+    query: Query,
+    witnessed: WritingStoreObservation,
+    observe: &mut impl FnMut(WritingStorePoint) -> Result<(), Unconfirmed>,
+) -> Result<PendingWritingStore, Unconfirmed> {
     drop(journal);
     let contents = OriginalContinuity::new()?;
     contents.observe(&ready.main, true)?;

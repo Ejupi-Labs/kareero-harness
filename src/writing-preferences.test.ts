@@ -38,6 +38,7 @@ function service(state = empty(), visit = 'visit-one') {
     source: vi.fn<WritingPreferenceAdapter['source']>(async () => ({ kind: 'available', visit, revision: first })),
     retire: vi.fn<WritingPreferenceAdapter['retire']>(),
     setUp: vi.fn<WritingPreferenceAdapter['setUp']>(async () => ({ kind: 'available', visit, applicantLabel: 'Example applicant', snapshot: state })),
+    finishSave: vi.fn<WritingPreferenceAdapter['finishSave']>(async () => ({ kind: 'available', visit, applicantLabel: 'Example applicant', snapshot: state })),
   };
 }
 const disposers: Array<() => void> = [];
@@ -978,6 +979,62 @@ describe('missing writing storage', () => {
     await flush();
     expect(actions().filter(action => action === 'set_up')).toHaveLength(2);
     expect(view.panel.querySelector('[role=status]')!.textContent).toBe('Writing preferences are set up.');
+    wire.clean();
+  });
+});
+
+describe('a save that stopped', () => {
+  const label = 'Finish the interrupted save';
+  const buttons = (view: ReturnType<typeof parent>) => [...view.panel.querySelectorAll('button')].map(node => node.textContent);
+
+  it.each(['settings', 'letter'] as const)('is finished from %s only when the person asks', async origin => {
+    const api = service();
+    api.open.mockResolvedValue({ kind: 'interrupted' });
+    api.finishSave.mockResolvedValueOnce({ kind: 'unavailable' });
+    const view = parent(origin, api);
+    await flush();
+    expect(view.panel.textContent).toContain('stopped while saving');
+    expect(buttons(view)).not.toContain('Set up writing preferences');
+    expect(api.finishSave).not.toHaveBeenCalled();
+    view.click(label);
+    await flush();
+    expect(view.panel.querySelector('[role=status]')!.textContent).toBe('The save is still unfinished.');
+    view.click(label);
+    await flush();
+    expect(api.finishSave).toHaveBeenCalledTimes(2);
+    expect(api.setUp).not.toHaveBeenCalled();
+    expect(view.panel.querySelector('[role=status]')!.textContent).toContain('The interrupted save is finished.');
+    expect(buttons(view)).toContain('Add a writing preference');
+  });
+
+  it('can finish a change that the store holds as pending, leaving the old visit', async () => {
+    const pending: DirectionChange = { operation: 'operation-one', action: 'create', base: null, text: 'Use short sentences', languages: ['it'] };
+    const api = service({ ...empty(), pending });
+    const view = parent('settings', api);
+    await flush();
+    api.finishSave.mockResolvedValue({ kind: 'available', visit: 'visit-two', applicantLabel: 'Example applicant', snapshot: empty() });
+    view.click('Finish this change');
+    await flush();
+    expect(api.retire).toHaveBeenCalledWith('visit-one');
+    expect(api.finishSave).toHaveBeenCalledOnce();
+    expect(api.commit).not.toHaveBeenCalled();
+    expect(buttons(view)).toContain('Add a writing preference');
+  });
+
+  it('asks native to finish through the command adapter after an explicit press', async () => {
+    const wire = writingWire();
+    wire.queue('document', 'open_interrupted', 'document', 'finish_save_unavailable', 'document', 'finish_save');
+    let nextId = 0;
+    const view = parent('settings', createWritingPreferenceAdapter(wire.invoke, () => `91000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}`));
+    await flush();
+    const actions = () => wire.requests.map(request => request.target.action);
+    expect(actions()).not.toContain('finish_save');
+    view.click(label);
+    await flush();
+    view.click(label);
+    await flush();
+    expect(actions().filter(action => action === 'finish_save')).toHaveLength(2);
+    expect(view.panel.querySelector('[role=status]')!.textContent).toContain('The interrupted save is finished.');
     wire.clean();
   });
 });

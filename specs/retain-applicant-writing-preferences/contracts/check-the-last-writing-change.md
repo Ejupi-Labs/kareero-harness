@@ -58,4 +58,8 @@ The preceding synthetic command checks remain prerequisites for promotion. In a 
 
 `set_up` carries `document` and `attempt`, the same correlation as `open`, and takes write custody. It is the only command that can create storage, under the rules of the [setup section](../spec.md#set-up-writing-storage-for-a-confirmed-applicant). Success returns the `available` fields of `open`. `refused` means existing storage was found and left unchanged. `unavailable` means setup was not confirmed and the same action may be repeated.
 
-`open` adds two answers that release no visit and change nothing: `not_set_up` when setup can create the store, and `refused` when the storage cannot be used. Neither carries applicant data.
+`open` adds three answers that release no visit and change nothing: `not_set_up` when setup can create the store, `interrupted` when a stopped save can be finished, and `refused` when the storage cannot be used. None carries applicant data.
+
+## Finish a stopped save
+
+`finish_save` carries `document` and `attempt`, the same correlation as `open`, and takes write custody. It follows the rules of the [finishing section](../spec.md#finish-a-save-that-stopped) and accepts no change or wording. Success returns the `available` fields of `open`. `refused` means the storage cannot be used and was left unchanged. `unavailable` means finishing was not confirmed and the same action may be repeated. A save that never stopped opens unchanged.

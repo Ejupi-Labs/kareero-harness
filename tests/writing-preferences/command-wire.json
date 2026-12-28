@@ -1449,6 +1449,118 @@
           "sequence": "1"
         }
       }
+    },
+    {
+      "name": "open_interrupted",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000106",
+        "target": {
+          "action": "open",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000106",
+        "action": "open",
+        "kind": "interrupted",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        }
+      }
+    },
+    {
+      "name": "finish_save",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000107",
+        "target": {
+          "action": "finish_save",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000107",
+        "action": "finish_save",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        },
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "applicantLabel": "Synthetic applicant",
+        "snapshot": {
+          "current": null,
+          "previous": [],
+          "pending": null,
+          "recentChange": null
+        }
+      }
+    },
+    {
+      "name": "finish_save_refused",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000108",
+        "target": {
+          "action": "finish_save",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000108",
+        "action": "finish_save",
+        "kind": "refused",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        }
+      }
+    },
+    {
+      "name": "finish_save_unavailable",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000109",
+        "target": {
+          "action": "finish_save",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000109",
+        "action": "finish_save",
+        "kind": "unavailable",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        }
+      }
     }
   ]
 }

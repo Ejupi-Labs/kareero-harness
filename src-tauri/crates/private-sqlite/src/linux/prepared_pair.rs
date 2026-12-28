@@ -263,6 +263,46 @@ pub fn write_prepared_pair<T>(
         .unwrap_or(PreparedPairResult::CheckOriginal)
 }
 
+/// Restore the held pair after a writer stopped inside a transaction, using
+/// SQLite's own rollback of the active journal. The exclusive connection clears
+/// the same journal object instead of deleting it. The owner must already hold
+/// exclusive custody of the pair and verify both original objects afterwards.
+pub fn restore_prepared_pair(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+) -> Result<(), PrivateStoreUnavailable> {
+    if !guard.originals_current(PreparedPairUse::OriginalObjects) {
+        return Err(PrivateStoreUnavailable);
+    }
+    // Resolved through the held directory. The ordinary VFS is needed because
+    // the pinned pair VFS never replays a journal.
+    let path = format!(
+        "/proc/self/fd/{}/{}",
+        pair.main.directory.as_raw_fd(),
+        pair.main.leaf_name
+    );
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(std::time::Duration::ZERO)?;
+    let locking: String =
+        db.query_row("PRAGMA main.locking_mode=EXCLUSIVE", [], |row| row.get(0))?;
+    if locking != "exclusive" {
+        return Err(PrivateStoreUnavailable);
+    }
+    // This first read replays the journal.
+    let _: i64 = db.query_row("PRAGMA main.schema_version", [], |row| row.get(0))?;
+    // Closing leaves exclusive mode, and the default journal mode would then
+    // delete the journal.
+    let mode: String = db.query_row("PRAGMA main.journal_mode=PERSIST", [], |row| row.get(0))?;
+    if mode != "persist" {
+        return Err(PrivateStoreUnavailable);
+    }
+    db.close().map_err(|_| PrivateStoreUnavailable)?;
+    guard
+        .originals_current(PreparedPairUse::AfterClose)
+        .then_some(())
+        .ok_or(PrivateStoreUnavailable)
+}
+
 /// Open an initialized original for a passive, existing-only historical read.
 /// The reader never registers a writer, replays a journal or initializes schema.
 pub fn read_prepared_pair<T>(

@@ -183,7 +183,7 @@ export function createWritingPreferenceAdapter(invoke: Invoke, makeId: () => str
     return pane && pane.visit === visit && !pane.opening.cancelled && !pane.opening.signal.aborted ? pane : null;
   }
 
-  async function begin(action: 'open' | 'set_up', signal: AbortSignal): ReturnType<WritingPreferenceAdapter['open']> {
+  async function begin(action: 'open' | 'set_up' | 'finish_save', signal: AbortSignal): ReturnType<WritingPreferenceAdapter['open']> {
     if (signal.aborted) return noOpening;
     if (opening) cancelOpening(opening);
     if (active) retirePane(active);
@@ -206,11 +206,11 @@ export function createWritingPreferenceAdapter(invoke: Invoke, makeId: () => str
     attempt.document = document.document;
     if (!currentOpening(attempt)) { cancelOpening(attempt); return noOpening; }
     const reply = await exchange({ action, document: document.document, attempt: attempt.attempt });
-    if (reply && reply.action === action && (reply.kind === 'not_set_up' || reply.kind === 'refused')) {
+    if (reply && reply.action === action && (reply.kind === 'not_set_up' || reply.kind === 'interrupted' || reply.kind === 'refused')) {
       const answered = currentOpening(attempt);
       cancelOpening(attempt);
       if (!answered) return noOpening;
-      return reply.kind === 'refused' ? { kind: 'refused' as const } : { kind: 'not_set_up' as const };
+      return { kind: reply.kind };
     }
     if (!reply || reply.action !== action || reply.kind !== 'available' || !('visit' in reply)) {
       cancelOpening(attempt); return noOpening;
@@ -312,13 +312,16 @@ export function createWritingPreferenceAdapter(invoke: Invoke, makeId: () => str
   }
 
   async function open(signal: AbortSignal) { return begin('open', signal); }
-  async function setUp(signal: AbortSignal) {
-    const answer = await begin('set_up', signal);
-    return answer.kind === 'not_set_up' ? noOpening : answer;
+  // Only opening reports what an explicit action could do.
+  async function act(action: 'set_up' | 'finish_save', signal: AbortSignal): ReturnType<WritingPreferenceAdapter['setUp']> {
+    const answer = await begin(action, signal);
+    return answer.kind === 'not_set_up' || answer.kind === 'interrupted' ? noOpening : answer;
   }
+  const setUp = (signal: AbortSignal) => act('set_up', signal);
+  const finishSave = (signal: AbortSignal) => act('finish_save', signal);
 
   return {
-    open, setUp, current, source,
+    open, setUp, finishSave, current, source,
     commit: (visit, change) => changeDirection('commit', visit, change),
     check: (visit, change) => changeDirection('check', visit, change),
     retire(visit) { const pane = paneFor(visit); if (pane) retirePane(pane); },

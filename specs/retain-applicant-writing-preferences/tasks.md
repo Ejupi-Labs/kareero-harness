@@ -107,3 +107,7 @@
 - [ ] T006A Add failing native checks for [setup](spec.md#set-up-writing-storage-for-a-confirmed-applicant) with an applicant confirmed without storage, each interruption point, two attempts, foreign, linked, newer and unreadable storage, and the unchanged first enrollment.
 - [ ] T006B Add the explicit command and the view action, then verify both entrances with the real adapter and renderer.
 
+## Finish a save that stopped
+
+- [ ] T007A Add failing native checks for [finishing](spec.md#finish-a-save-that-stopped) a stop at each recorded point, inside a transaction and inside a history entry, a repeated stop, read custody and a database the history does not describe.
+- [ ] T007B Add the explicit command and the view actions, then verify both entrances with the real adapter and renderer.

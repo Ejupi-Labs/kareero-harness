@@ -256,6 +256,7 @@ enum CommandAction {
     Document,
     Open,
     SetUp,
+    FinishSave,
     Current,
     Source,
     Commit,
@@ -273,6 +274,10 @@ enum CommandTarget {
         attempt: WritingAttempt,
     },
     SetUp {
+        document: WritingId,
+        attempt: WritingAttempt,
+    },
+    FinishSave {
         document: WritingId,
         attempt: WritingAttempt,
     },
@@ -322,6 +327,10 @@ impl CommandTarget {
             ),
             Self::SetUp { document, attempt } => (
                 CommandAction::SetUp,
+                ReplyCorrelation::Attempt { document, attempt },
+            ),
+            Self::FinishSave { document, attempt } => (
+                CommandAction::FinishSave,
                 ReplyCorrelation::Attempt { document, attempt },
             ),
             Self::Current { document, visit } => (
@@ -400,18 +409,21 @@ impl CommandTarget {
     }
 
     fn access(&self) -> WritingAccess {
-        if matches!(self, Self::Commit { .. } | Self::SetUp { .. }) {
+        if matches!(
+            self,
+            Self::Commit { .. } | Self::SetUp { .. } | Self::FinishSave { .. }
+        ) {
             WritingAccess::Write
         } else {
             WritingAccess::Read
         }
     }
 
-    /// Only opening and setup explain a store that did not open. Setup never
-    /// answers that it is still needed: that attempt is simply unconfirmed.
+    /// Only opening, setup and finishing explain a store that did not open. The
+    /// two actions answer only a refusal: anything else is an unconfirmed attempt.
     fn missing_storage(&self, held: &HeldWritingOwner<'_>) -> Option<MissingStorage> {
         let opening = matches!(self, Self::Open { .. });
-        if !opening && !matches!(self, Self::SetUp { .. }) {
+        if !opening && !matches!(self, Self::SetUp { .. } | Self::FinishSave { .. }) {
             return None;
         }
         writing_store::missing_storage(held)
@@ -427,6 +439,7 @@ impl CommandTarget {
         let request = match self {
             Self::Open { .. } | Self::Current { .. } => WritingStoreRequest::Open,
             Self::SetUp { .. } => WritingStoreRequest::SetUp,
+            Self::FinishSave { .. } => WritingStoreRequest::Finish,
             Self::Source { revision, .. } => WritingStoreRequest::Source {
                 direction: revision.direction.0,
                 revision: revision.ordinal.0,
@@ -570,6 +583,8 @@ enum ReplyOutcome {
     Retired,
     /// Explicit setup can create the missing store.
     NotSetUp,
+    /// Explicit finishing can complete a save that stopped.
+    Interrupted,
     /// Existing storage cannot be used and was left unchanged.
     Refused,
     Settled {
@@ -953,7 +968,9 @@ pub(crate) fn admit(
                     data: AvailableReply::Document { document },
                 })
         }
-        CommandTarget::Open { document, attempt } | CommandTarget::SetUp { document, attempt }
+        CommandTarget::Open { document, attempt }
+        | CommandTarget::SetUp { document, attempt }
+        | CommandTarget::FinishSave { document, attempt }
             if document != attempt.id =>
         {
             if let Some(visit) = owner.begin_writing_pane(document.0, attempt) {
@@ -1105,6 +1122,7 @@ impl WritingWork {
                 owner.leave_writing_visit(self.visit);
                 return Ok(match found {
                     MissingStorage::NotSetUp => ReplyOutcome::NotSetUp,
+                    MissingStorage::Interrupted => ReplyOutcome::Interrupted,
                     MissingStorage::Refused => ReplyOutcome::Refused,
                 });
             }
@@ -1121,7 +1139,12 @@ impl WritingWork {
         let history = History(&observation.snapshot);
         let snapshot = history.snapshot()?;
         let response = match (&self.input.target, &observation.outcome) {
-            (CommandTarget::Open { .. } | CommandTarget::SetUp { .. }, WritingStoreState::Open) => {
+            (
+                CommandTarget::Open { .. }
+                | CommandTarget::SetUp { .. }
+                | CommandTarget::FinishSave { .. },
+                WritingStoreState::Open,
+            ) => {
                 if authority.continuity_lost() {
                     return Err(Unconfirmed);
                 }

@@ -1,10 +1,10 @@
 //! Independent, bounded witness of every closed writing-store effect. It lives
 //! under the original account control, outside the two SQLite objects.
-use super::{direction::OperationOutcome, *};
+use super::*;
 use std::collections::BTreeMap;
 
 const FRAME_VERSION: u8 = 1;
-const FRAME_BYTES: usize = 2 + 32 * 4 + 16;
+pub(super) const FRAME_BYTES: usize = 2 + 32 * 4 + 16;
 const EMPTY_DIGEST: [u8; 32] = [0; 32];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -36,6 +36,45 @@ impl Phase {
             Self::Genesis | Self::IntentClosed | Self::Settled | Self::Conflict
         )
     }
+}
+
+/// The last complete entry of a history and the length of the complete entries.
+/// A save that stopped can leave a start entry last, or part of a next entry.
+#[derive(Clone, Copy)]
+pub(super) struct LastEntry {
+    pub(super) phase: Phase,
+    pub(super) ledger: [u8; 32],
+    pub(super) operation: Uuid,
+    pub(super) intent: [u8; 32],
+    pub(super) complete: usize,
+}
+
+/// Read the complete entries. Trailing bytes are accepted only as the beginning
+/// of an entry that could follow them, as far as its fixed fields reach.
+fn last_entry(bytes: &[u8], scope: &[u8; 32]) -> Result<LastEntry, Unconfirmed> {
+    let complete = bytes.len() - bytes.len() % FRAME_BYTES;
+    let (entries, part) = bytes.split_at(complete);
+    let last = Chain::read(entries, scope)?.last;
+    if !part.is_empty() {
+        let mut fixed = vec![FRAME_VERSION];
+        fixed.extend(scope);
+        fixed.extend(digest(&last.encode()));
+        // The phase is the second byte and varies between possible entries.
+        let version = part[..1] == fixed[..1];
+        let phase = part.get(1).is_none_or(|value| Phase::decode(*value).is_ok());
+        let rest = part.get(2..).unwrap_or_default();
+        let shared = rest.len().min(fixed.len() - 1);
+        if !version || !phase || rest[..shared] != fixed[1..1 + shared] {
+            return Err(Unconfirmed);
+        }
+    }
+    Ok(LastEntry {
+        phase: last.phase,
+        ledger: last.ledger,
+        operation: last.operation,
+        intent: last.intent,
+        complete,
+    })
 }
 
 // Fixed-width canonical frames have a predictable capacity cost before either
@@ -220,6 +259,49 @@ impl HistoryWitness {
             chain: None,
         };
         witness.current().then_some(witness).ok_or(Unconfirmed)
+    }
+
+    pub(super) fn last_entry(&self, scope: &[u8; 32]) -> Result<LastEntry, Unconfirmed> {
+        last_entry(&self.bytes, scope)
+    }
+
+    pub(super) fn length(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Remove an unfinished end: part of an entry, or a start entry whose
+    /// database change never happened. The caller has established which.
+    pub(super) fn cut(
+        &mut self,
+        parent: &File,
+        length: usize,
+        scope: &[u8; 32],
+    ) -> Result<(), Unconfirmed> {
+        if length >= self.bytes.len() || !self.current() || read_bytes(&self.file)? != self.bytes {
+            return Err(Unconfirmed);
+        }
+        let chain = Chain::read(&self.bytes[..length], scope)?;
+        let identity = ObjectWitness::original(&self.file, false)?;
+        let writable = OpenOptions::new()
+            .write(true)
+            .open(descriptor_path(&self.file))?;
+        if !matches(&writable, false, &identity) || !self.current() {
+            return Err(Unconfirmed);
+        }
+        writable.set_len(length as u64)?;
+        let contents = OriginalContinuity::new()?;
+        contents.observe_database(&self.file)?;
+        writable.sync_all()?;
+        parent.sync_all()?;
+        drop(writable);
+        let expected = self.bytes[..length].to_vec();
+        if read_bytes(&self.file)? != expected || !contents.current() {
+            return Err(Unconfirmed);
+        }
+        self.bytes = expected;
+        self.contents = contents;
+        self.chain = Some(chain);
+        Ok(())
     }
 
     pub(super) fn current(&self) -> bool {
