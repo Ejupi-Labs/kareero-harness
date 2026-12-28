@@ -6338,3 +6338,45 @@ it('reaches a two-column file saved from the History draft route through its His
   expect(detail.textContent).toContain(fixtureId(990));
   expect(detail.closest('[hidden]')).toBeNull();
 });
+
+async function writeFromHistory() {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const view = historyDraftJourney('Campaign', true);
+  await view.inspectEarlier();
+  await click(button(view.host, openCurrentDraft)); await flush();
+  await click([...view.host.querySelectorAll('button')].find(node => node.textContent!.startsWith('Edit paragraph')));
+  const field = view.host.querySelector<HTMLTextAreaElement>('#campaign-cv-wording-proposal')!;
+  field.value = 'Kept until I decide.'; field.dispatchEvent(new Event('input', { bubbles: true }));
+  const named = (label: string) => [...view.host.querySelectorAll<HTMLButtonElement>('button')]
+    .filter(node => node.textContent === label && !node.closest('[hidden]'));
+  return { ...view, field, named };
+}
+
+it.each(['Today', 'Settings', 'Back to document review history'])(
+  'asks before "%s" leaves CV wording opened from History, and keeps, withdraws or discards as chosen', async exit => {
+    const { field, named } = await writeFromHistory();
+    await click(named(exit)[0]); await flush();
+    expect(named('Keep editing')).toHaveLength(1);
+    await click(named('Keep editing')[0]); await flush();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe('Kept until I decide.');
+
+    await click(named(exit)[0]); await flush();
+    field.value = 'Kept until I decide. More.'; field.dispatchEvent(new Event('input', { bubbles: true })); await flush();
+    expect(named('Keep editing')).toHaveLength(0);
+    expect(field.isConnected).toBe(true);
+
+    await click(named(exit)[0]); await flush();
+    await click(named('Discard unsaved wording')[0]); await flush();
+    expect(field.isConnected).toBe(false);
+  });
+
+it.each(['Today', 'Settings'])('says why "%s" waits while Career profile corrects the source from History', async exit => {
+  const { field, named, host } = await writeFromHistory();
+  await click(named('Correct source in Career profile')[0]); await flush();
+  await click(named(exit)[0]); await flush();
+  expect(named('Keep editing')).toHaveLength(0);
+  expect(field.isConnected).toBe(true);
+  expect([...host.querySelectorAll('[role="status"]')].map(node => node.textContent))
+    .toContain('Return to your CV wording from Career profile before leaving.');
+});
