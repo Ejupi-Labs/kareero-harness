@@ -13,7 +13,7 @@ FONTS = {'light': 16, 'doubled-dark': 32}
 MAX_INPUT = 110
 KEYBOARD_EDGES = {
     'Tab': ('tab', 'Tab', 9), 'Return': ('return', 'Enter', 13),
-    'space': ('space', 'Space', 32), 'Home': ('home', 'Home', 36),
+    'space': ('space', 'Space', 32), 'Home': ('home', 'Home', 36), 'End': ('end', 'End', 35),
     'BackSpace': ('backspace', 'Backspace', 8), 'i': ('i', 'KeyI', 73), 't': ('t', 'KeyT', 84),
     'f': ('f', 'KeyF', 70), 'r': ('r', 'KeyR', 82), 'minus': ('minus', 'Minus', 189),
     'shift+c': ('c', 'KeyC', 67), 'shift+h': ('h', 'KeyH', 72),
@@ -314,7 +314,7 @@ def expected_actions(product, source, appearance):
         actions += [(check, 'check')]
         if source == 'panta':
             actions += [('space', 'first'), ('space', 'second'), (check, 'check')]
-        actions += [('BackSpace', 'language')]
+        actions += [('End', 'language'), ('BackSpace', 'language')]
     return actions + [('Return', 'back')]
 
 
@@ -323,18 +323,37 @@ def valid_bounds(box):
             and box[0] < box[2] and box[1] < box[3])
 
 
+def valid_caret(value, language, *, at_end):
+    return (type(value) is list and len(value) == 2 and value[0] == language
+            and type(value[1]) is list and len(value[1]) == 2
+            and all(integer(index, 0, len(language)) for index in value[1])
+            and value[1][0] <= value[1][1]
+            and (not at_end or value[1] == [len(language)] * 2))
+
+
 def valid_gestures(rows, product, source, appearance, *, complete=True):
     if type(rows) is not list or not int(complete) <= len(rows) <= MAX_INPUT:
         return False
     actions, previous, previous_key, observed_end = [], None, None, 0
     for row in rows:
-        if (type(row) is not dict or row.keys() != {'key', 'before', 'after', 'start', 'end', 'point', 'native', 'events', 'fromBox', 'toBox'}
+        if (type(row) is not dict or row.keys() != {'key', 'before', 'after', 'start', 'end', 'point', 'native', 'events', 'fromBox', 'toBox', 'edit'}
                 or not valid_bounds(row['fromBox']) or not valid_bounds(row['toBox'])
                 or type(row['key']) is not str or type(row['native']) is not bool
                 or not integer(row['start'], observed_end, 120_000_000)
                 or previous is not None and row['before'] != previous
                 or not valid_edges(row['events'], row['key'], row['before'], row['after'],
                                    start=row['start'], end=row['end'], point=row['point'], native=row['native'])):
+            return False
+        erase = row['key'] == 'BackSpace'
+        if erase != (previous_key == 'End'):
+            return False
+        edit = row['edit']
+        if row['key'] in ('End', 'BackSpace'):
+            language = 'fr-CH' if source == 'panta' else 'it'
+            if (type(edit) is not list or len(edit) != 2 or not valid_caret(edit[0], language, at_end=erase)
+                    or not valid_caret(edit[1], language[:-1] if erase else language, at_end=True)):
+                return False
+        elif edit is not None:
             return False
         observed_end, previous, previous_key = row['end'], row['after'], row['key']
         if row['key'] in ('Tab', 'shift+Tab'):
@@ -422,6 +441,13 @@ class Journey:
     def send(self, key, before, allow=None):
         self.ui.require(len(self.gestures) < MAX_INPUT and valid_owner(self.owner(before)), 'input')
         initial = self.owner(before)
+        edit = None
+        if key in ('End', 'BackSpace'):
+            language = 'fr-CH' if self.source == 'panta' else 'it'
+            edit = [[before['language'], before['caret']]]
+            self.ui.require(valid_caret(edit[0], language, at_end=key == 'BackSpace')
+                            and (key == 'End' or self.gestures and self.gestures[-1]['key'] == 'End'),
+                            'target')
         if key not in ('Tab', 'shift+Tab'):
             index = sum(row['key'] not in ('Tab', 'shift+Tab') for row in self.gestures)
             actions = expected_actions(self.product, self.source, self.appearance)
@@ -486,10 +512,16 @@ class Journey:
         if key not in ('Return', 'primary'):
             self.ui.require(after['calls'] == before['calls'] and after['checks'] == before['checks'],
                             'ledger')
+        if edit is not None:
+            edit.append([after['language'], after['caret']])
+            self.ui.require(valid_caret(edit[1], language if key == 'End' else language[:-1], at_end=True),
+                            'target')
+            if key == 'End':
+                self.ui.require(after == {**before, 'caret': after['caret']}, 'target')
         self.offset = trace['count']
         self.gestures.append({'key': key, 'before': initial, 'after': self.owner(after), 'start': start,
                               'end': trace['observedAt'], 'point': point, 'native': release_proved,
-                              'events': trace['events'], 'fromBox': before['bounds'], 'toBox': after['bounds']})
+                              'events': trace['events'], 'fromBox': before['bounds'], 'toBox': after['bounds'], 'edit': edit})
         self.ui.require(valid_gestures(self.gestures, self.product, self.source, self.appearance, complete=False),
                         'ledger')
         return after
@@ -688,8 +720,11 @@ def visit(ui, product, source):
             check(2, 'second', 'checked-87')
         ui.phase('language')
         field = journey.focus('language', reverse=True)
-        changed = journey.send('BackSpace', field, allow=('language',))
-        require(changed['language'] != language and changed['statusId'] != field['statusId'], 'content')
+        # Reverse traversal may select all text. Collapse it with a native key
+        # and recheck the same field and selection in the deletion preflight.
+        end = journey.send('End', field, allow=('language',))
+        changed = journey.send('BackSpace', end, allow=('language',))
+        require(changed['language'] == language[:-1] and changed['statusId'] != field['statusId'], 'content')
         journey.frame('changed', changed)
     ui.phase('back')
     journey.activate(journey.focus('back', reverse=True))

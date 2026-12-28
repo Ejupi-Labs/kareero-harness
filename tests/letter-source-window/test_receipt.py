@@ -73,7 +73,7 @@ def observation(product='before', source='campaign', appearance='light'):
             snapshot('retry-action' if check_count else 'action')
         move(label)
         successor = ['prepare', ids['prepare']] if label == 'back' else active
-        inputs.append(gesture(key, active, successor))
+        inputs.append(gesture(key, active, successor, source))
         active = successor
         if key == 'Home':
             snapshot('choices')
@@ -213,6 +213,26 @@ class ReceiptTests(unittest.TestCase):
             if change == 'extra-frame': alternative['frames'].append(rows['returned'])
             with self.subTest(change=change), self.assertRaises(receipt.ReceiptError):
                 receipt.checked_report(alternative, 'current', 'light', 'campaign')
+
+    def test_deletion_requires_native_end_and_the_exact_unchanged_collapsed_language(self):
+        for source in visit.SOURCES:
+            report, _ = observation('current', source)
+            for fault in ('missing', 'wrong-key', 'selected', 'moved', 'changed', 'reselected', 'removed-all'):
+                alternative = deepcopy(report)
+                keys = alternative['ledger']['keys']
+                index = next(i for i, row in enumerate(keys) if row['key'] == 'End')
+                end, erase = keys[index:index + 2]
+                if fault == 'missing':
+                    keys.pop(index)
+                    alternative['keyCount'] -= 1
+                if fault == 'wrong-key': end['events'][1]['code'] = 'Home'
+                if fault == 'selected': end['edit'][1][1][0] = 0
+                if fault == 'moved': end['edit'][1][1] = [1, 1]
+                if fault == 'changed': end['edit'][1][0] = 'fr'
+                if fault == 'reselected': erase['edit'][0][1][0] = 0
+                if fault == 'removed-all': erase['edit'][1] = ['', [0, 0]]
+                with self.subTest(source=source, fault=fault), self.assertRaises(receipt.ReceiptError):
+                    receipt.checked_report(alternative, 'current', 'light', source)
 
     def test_closed_refusal_requires_the_correct_phase(self):
         with tempfile.TemporaryDirectory() as path:

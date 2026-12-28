@@ -140,7 +140,7 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
                   'choices': after_kind, 'unavailable': after_kind, 'fact-required': first_selection - 1,
                   'selected': first_selection, 'action': first_selection, 'checking': first_selection + 1,
                   'adjust': first_selection + 1, 'corrected': first_selection + 3, 'retry-action': first_selection + 3,
-                  'retry-checking': first_selection + 4, 'checked': len(actions) - 2,
+                  'retry-checking': first_selection + 4, 'checked': len(actions) - 3,
                   'changed': len(actions) - 1, 'returned': len(actions)}
     for row, name in zip(rows, names, strict=True):
         focus = visit.FRAME_FOCUS[name]
@@ -163,6 +163,11 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
                and (measurements['status'] is not None) is (facts['status'] not in (None, 'ready')))
         if facts['letter']:
             insist(all(measurements[key] is not None for key in ('language', 'kind', 'first', 'second', 'review', 'back')))
+        if name == 'changed':
+            insist(index >= 2 and keys[index - 2]['key'] == 'End' and keys[index - 1]['key'] == 'BackSpace'
+                   and keys[index - 2]['edit'][1] == keys[index - 1]['edit'][0]
+                   and keys[index - 2]['edit'][1][0] == by_name['checked']['facts']['language']
+                   and keys[index - 1]['edit'][1][0] == facts['language'])
         if index:
             insist(keys[index - 1]['after'] == [focus, facts['focused']])
         if index < len(keys):

@@ -231,9 +231,9 @@
   const owner = (node,controls) => Object.keys(controls).find(key => node && controls[key] === node) ?? 'other';
   const focused = () => document.hasFocus() && document.visibilityState === 'visible' && window === top;
   const names = new Map([['Enter','return'],['Tab','tab'],['Shift','shift'],[' ','space'],
-    ['Backspace','backspace'],['Home','home'],['i','i'],['t','t'],['f','f'],['r','r'],['-','minus'],
+    ['Backspace','backspace'],['Home','home'],['End','end'],['i','i'],['t','t'],['f','f'],['r','r'],['-','minus'],
     ['C','c'],['H','h']]);
-  const codes = ['Enter','Tab','ShiftLeft','Space','Backspace','Home','KeyI','KeyT','KeyF','KeyR','Minus','KeyC','KeyH'];
+  const codes = ['Enter','Tab','ShiftLeft','Space','Backspace','Home','End','KeyI','KeyT','KeyF','KeyR','Minus','KeyC','KeyH'];
   function logical(event) {
     if (event.shiftKey && event.code === 'Tab' && event.keyCode === 9) {
       return ({'Tab':'shift-tab','Unidentified':'unidentified','':'empty','ISO_Left_Tab':'x11-reverse-tab'})[event.key] ?? 'other';
@@ -278,6 +278,8 @@
       letter:v.letter === true, languageLabel:v.languageLabel, facts:v.factLabels,
       language:!controls.language ? null : ['', 'i', 'it', 'f', 'fr', 'fr-', 'fr-C', 'fr-CH'].includes(controls.language.value)
         ? controls.language.value : 'other',
+      caret:controls.language && controls.language === active
+        ? [active.selectionStart, active.selectionEnd] : null,
       selected:[controls.first?.checked === true,controls.second?.checked === true],
       status:statusNode ? messages.get(statusNode.textContent) ?? 'other' : null,
       statusId:id(statusNode), atomic:statusNode?.getAttribute('aria-atomic') === 'true', description:v.related };

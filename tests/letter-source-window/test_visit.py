@@ -28,7 +28,7 @@ def edge(kind, key, code, number, owner, shift=False):
     return item
 
 
-def gesture(key, before, after):
+def gesture(key, before, after, source=None):
     point = None
     if key == 'primary':
         events = [edge(kind, None, '', None, before) for kind in ('mousedown', 'mouseup', 'click')]
@@ -50,7 +50,14 @@ def gesture(key, before, after):
                       edge('keyup', 'shift', 'ShiftLeft', 16, after)]
         if key in ('Return', 'space'):
             events.insert(1 if key == 'Return' else 2, edge('click', None, '', None, before))
-    return {'key': key, 'before': before, 'after': after, 'start': 10, 'end': 10,
+    edit = None
+    if key in ('End', 'BackSpace'):
+        language = 'fr-CH' if source == 'panta' else 'it'
+        length = len(language)
+        end = [language, [length, length]]
+        edit = ([[language, [0, length]], end] if key == 'End'
+                else [end, [language[:-1], [length - 1, length - 1]]])
+    return {'key': key, 'edit': edit, 'before': before, 'after': after, 'start': 10, 'end': 10,
             'fromBox': [1800, 5000, 13000, 7000], 'toBox': [1800, 5000, 13000, 7000],
             'point': point, 'native': key.startswith('shift+'), 'events': events}
 
@@ -64,13 +71,13 @@ def ledger(product, source, appearance):
         if target != active:
             result.append(gesture('Tab', active, target))
         successor = target if label != 'back' else ['prepare', identity['prepare']]
-        result.append(gesture(key, target, successor))
+        result.append(gesture(key, target, successor, source))
         active = successor
     return {'calls': calls(product, source), 'keys': result}
 
 
 def edges_for(row):
-    return visit.valid_edges(**{key: value for key, value in row.items() if key not in ('fromBox', 'toBox')})
+    return visit.valid_edges(**{key: value for key, value in row.items() if key not in ('fromBox', 'toBox', 'edit')})
 
 
 class VisitTests(unittest.TestCase):
@@ -83,6 +90,17 @@ class VisitTests(unittest.TestCase):
                 for extra in ('save_campaign_material', visit.REVIEW, visit.PORT, 'get_today'):
                     self.assertFalse(visit.valid_calls([*proof['calls'], extra], product, source, complete=True))
                 self.assertFalse(visit.valid_gestures(proof['keys'][:-1], product, source, appearance))
+
+    def test_language_selection_must_collapse_before_any_delete_is_sent(self):
+        from unittest.mock import Mock
+        import window
+        ui = Mock(appearance='light', require=window.require)
+        journey = visit.Journey(ui, 'current', 'campaign')
+        journey.gestures = [{'key': 'End'}]
+        for caret in ([0, 2], [1, 1], None, [True, 2]):
+            with self.subTest(caret=caret), self.assertRaises(window.Refused):
+                journey.send('BackSpace', {'focus': 'language', 'focused': 4, 'language': 'it', 'caret': caret})
+        ui.key.assert_not_called()
 
     def test_reverse_chord_needs_real_physical_release_and_exact_owner(self):
         row = gesture('shift+Tab', ['check', 1], ['language', 2])
