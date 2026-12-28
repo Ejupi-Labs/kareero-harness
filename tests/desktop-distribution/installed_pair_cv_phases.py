@@ -22,7 +22,10 @@ FAILURES |= {'pair-cv-preview-view-' + group for group in (
     'heading', 'note', 'choice', 'photo', 'plain', 'ready', 'markers', 'words',
 )}
 COMPARISON = {'heading', 'status', 'shared', 'layout', 'photo', 'lists', 'order', 'label'} | {
-    f'{owner}-{part}' for owner in ('file', 'word') for part in ('owner', 'count', 'order', 'text', 'marker')
+    f'{owner}-{part}' for owner in ('file', 'word') for part in ('owner', 'count', 'order', 'marker')
+} | {
+    'file-text', 'word-missing', 'word-first-role', 'word-ancestry', 'word-extra', 'word-child-role',
+    'word-parent-name', 'word-parent-text', 'word-name-ordinal', 'word-text-ordinal', 'word-terminal'
 }
 WORD_FAILURES = {'pair-cv-words-' + part for part in COMPARISON}
 FAILURES |= WORD_FAILURES | {'pair-cv-words-wait-' + part for part in COMPARISON}

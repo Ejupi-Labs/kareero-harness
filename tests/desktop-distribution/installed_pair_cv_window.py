@@ -396,7 +396,7 @@ def receipt(tree, seed, saved, amount):
 
 
 def numbered_paragraph(item, content, index, text):
-    reason = 'pair-cv-words-word-text'
+    prefix = 'pair-cv-words-word-'
     marker_reason = 'pair-cv-words-word-marker'
     cv.require(all(not row['states'].intersection({'FOCUSABLE', 'FOCUSED'})
                    for row in [item, *content]), 'pair-cv-words-word-owner')
@@ -412,14 +412,22 @@ def numbered_paragraph(item, content, index, text):
 
     # A child object in the parent's text is structural only. Every step
     # must own the next directly and the final text must stand on its own.
-    cv.require(bool(content) and content[0]['role'] == 'paragraph', reason)
+    cv.require(bool(content), prefix + 'missing')
+    cv.require(content[0]['role'] == 'paragraph', prefix + 'first-role')
+    ordinal = (f'{index}.\ufffc', f'{index}. \ufffc')
+    ancestors = set()
     parent = item
     for child in content:
-        cv.require(child['address'][:-1] == parent['address']
-                   and (parent is item or child['role'] in ('text', 'static'))
-                   and parent['name'] in ('', text) and parent['text'] in ('', text, '\ufffc'), reason)
+        owner = child['address'][:-1]
+        cv.require(owner == parent['address'], prefix + ('extra' if owner in ancestors else 'ancestry'))
+        cv.require(parent is item or child['role'] in ('text', 'static'), prefix + 'child-role')
+        cv.require(parent['name'] in ('', text),
+                   prefix + ('name-ordinal' if parent['name'] in ordinal else 'parent-name'))
+        cv.require(parent['text'] in ('', text, '\ufffc'),
+                   prefix + ('text-ordinal' if parent['text'] in ordinal else 'parent-text'))
+        ancestors.add(parent['address'])
         parent = child
-    cv.require(cv.text_values(parent) == {text}, reason)
+    cv.require(cv.text_values(parent) == {text}, prefix + 'terminal')
     return parent
 
 

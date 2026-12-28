@@ -503,6 +503,30 @@ class PairWindow(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(CheckFailure):
                 pair.comparison(tree, SEED, SAVED, OPENER, 'Plain', '2,345')
 
+    def test_numbered_paragraph_reports_only_the_first_closed_conflict(self):
+        item, marker, paragraph = rows('Plain')[-3:]
+        child = node((*paragraph['address'], 0), base.REVISED, 'text')
+        sibling = node((*item['address'], 2), '', 'static')
+        ordinal = dict(item, text='5. \ufffc')
+        for owner, content, part in (
+                (item, [], 'missing'),
+                (item, [dict(paragraph, role='text')], 'first-role'),
+                (item, [dict(paragraph, address=child['address'])], 'ancestry'),
+                (item, [paragraph, sibling], 'extra'),
+                (item, [paragraph, dict(child, role='paragraph')], 'child-role'),
+                (dict(item, name=base.ORIGINAL), [paragraph], 'parent-name'),
+                (dict(item, text='4. \ufffc'), [paragraph], 'parent-text'),
+                (dict(item, name='5.\ufffc'), [paragraph], 'name-ordinal'),
+                (ordinal, [paragraph], 'text-ordinal'),
+                (item, [paragraph, dict(child, text=base.ORIGINAL)], 'terminal'),
+                (ordinal, [marker], 'marker'),
+                (ordinal, [dict(marker, states={'FOCUSED'})], 'owner')):
+            reason = 'pair-cv-words-word-' + part
+            self.assertIn(reason, FAILURES)
+            self.assertIn('pair-cv-words-wait-word-' + part, FAILURES)
+            with self.subTest(part=part), self.assertRaisesRegex(CheckFailure, '^'+reason+'$'):
+                pair.numbered_paragraph(owner, content, 5, base.REVISED)
+
     def test_both_lists_have_separate_closed_refusals(self):
         for layout in ('Plain', 'Graphical'):
             for owner, group in ((13, 'file'), (17, 'word')):
@@ -522,7 +546,8 @@ class PairWindow(unittest.TestCase):
                         tree.insert(tree.index(item)+1, node((1, owner, 0, 3), '9.', 'static'))
                     else:
                         by_address[(1, owner, 0, 1)]['text'] = 'conflicting projection'
-                    reason = f'pair-cv-words-{group}-{fault}'
+                    part = 'terminal' if group == 'word' and fault == 'text' else fault
+                    reason = f'pair-cv-words-{group}-{part}'
                     self.assertIn(reason, FAILURES)
                     with self.subTest(layout=layout, reason=reason), self.assertRaisesRegex(CheckFailure, '^'+reason+'$'):
                         pair.comparison(tree, SEED, SAVED, OPENER, layout, '2,345')
@@ -534,6 +559,8 @@ class PairWindow(unittest.TestCase):
         next(row for row in label if row['address'] == (1, 17))['name'] = 'another file'
         switched = deepcopy(ready)
         next(row for row in switched if row['address'] == OPENER)['address'] = (1, 25)
+        ordinal = deepcopy(ready)
+        ordinal[-3]['text'] = '5. \ufffc'
         partial = deepcopy(ready)
         partial[-1]['states'].discard('SHOWING')
 
@@ -544,6 +571,9 @@ class PairWindow(unittest.TestCase):
                 ([], [], 'pair-cv-words-wait-empty'),
                 ([missing], [], 'pair-cv-words-wait-lists'),
                 ([missing, label], [], 'pair-cv-words-wait-label'),
+                ([label, ordinal], [], 'pair-cv-words-wait-word-text-ordinal'),
+                ([ordinal, ready], [ready], None),
+                ([ready], [ordinal, label], 'pair-cv-words-word-text-ordinal'),
                 ([missing, switched, ready], [], 'pair-cv-identity'),
                 ([missing, ready], [ready], None),
                 ([ready], [partial], 'pair-cv-words-viewport'),
