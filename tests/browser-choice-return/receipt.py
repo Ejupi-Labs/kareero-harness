@@ -15,7 +15,11 @@ import visit
 import window
 
 
-FILES = frozenset({'status', 'result.json', *(name + '.png' for name in visit.FRAMES)})
+def files_for(product):
+    return frozenset({'status', 'result.json', *(name + '.png' for name in visit.frames_for(product))})
+
+
+FILES = files_for('changed')
 CASE_FIELDS = frozenset({'schema', 'product', 'size', 'method', 'reply', 'outcome', 'viewport', 'dark',
                          'zoomPercent', 'versions', 'frames', 'keyCount', 'pointerCount', 'pointerPaths'})
 FRAME_FIELDS = frozenset({'name', 'focus', 'focusWithin', 'focusUnobscured', 'scrollX', 'scrollY'})
@@ -150,10 +154,11 @@ def checked_report(value, product, size, method, reply):
            and all(type(path) is str and path in ('no-focus', 'opener-transfer') for path in paths))
     rows = value['frames']
     return_focus = 'open-connections' if product == 'original' else 'workspace-settings'
-    focus = ('resume-packet', 'saved-version-one', 'cover-letter-heading', 'saved-version-two', 'cover-letter-heading', return_focus,
+    documents = ('cover-letter-heading',) if product == 'original' else ('cv-heading', 'cover-letter-heading')
+    focus = ('resume-packet', 'saved-version-one', *documents, 'saved-version-two', *documents, return_focus,
              'check-session' if outcome == 'changed-refused' else 'resume-packet', return_focus)
-    insist(type(rows) is list and len(rows) == len(visit.FRAMES))
-    for row, name, focused in zip(rows, visit.FRAMES, focus, strict=True):
+    insist(type(rows) is list and len(rows) == len(visit.frames_for(product)))
+    for row, name, focused in zip(rows, visit.frames_for(product), focus, strict=True):
         insist(type(row) is dict and row.keys() == FRAME_FIELDS and row['name'] == name and row['focus'] == focused
                and row['focusWithin'] is True and row['focusUnobscured'] is True
                and all(type(row[key]) is int and 0 <= row[key] <= 100_000 for key in ('scrollX', 'scrollY')))
@@ -168,17 +173,17 @@ def read_case(directory, product, size, method, reply):
         root = open_directory(directory)
         try:
             original = os.fstat(root)
-            insist(frozenset(os.listdir(root)) == FILES and status(root) == ('finished', 'success'))
+            insist(frozenset(os.listdir(root)) == files_for(product) and status(root) == ('finished', 'success'))
             value = report(read_file(root, 'result.json', 8192))
             width, height = checked_report(value, product, size, method, reply)
             images = {}
-            for name in visit.FRAMES:
+            for name in visit.frames_for(product):
                 filename = name + '.png'
                 data = read_file(root, filename, frames.MAX_FILE)
                 clean = frames.clean(data, width, height)
                 insist(clean == data)
                 images[filename] = clean
-            insist(frozenset(os.listdir(root)) == FILES and status(root) == ('finished', 'success')
+            insist(frozenset(os.listdir(root)) == files_for(product) and status(root) == ('finished', 'success')
                    and same_file(original, os.fstat(root))
                    and same_file(original, directory.stat(follow_symlinks=False)))
             return value, images

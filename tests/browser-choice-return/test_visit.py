@@ -3,7 +3,7 @@ import unittest
 import json
 import subprocess
 
-from visit import (FRAMES, VERSION_STEPS, OUTCOMES, MOTIVATIONS, WARNING, WARNING_SELECTOR,
+from visit import (frames_for, VERSION_STEPS, OUTCOMES, MOTIVATIONS, WARNING, WARNING_SELECTOR,
                    absent, activate, control_probe, described_copy, enter_settings, exact, expression, result_context, result_probe, reveal_result,
                    saved_version_context, visit)
 
@@ -36,6 +36,8 @@ class RecordingWindow:
                     'savedRow': {'identities': [23, 24, 25, 26], 'labels': [], 'readingBoxes': [], 'outline': 6}, 'viewport': [600, 480, 0, 0]}
         if 'resultId:originalResult' in expression:
             return {'state': 'ready', 'resultId': 31}
+        if ' ? [identify(active)' in expression:
+            return [19, 20, 21] if 'identify(active.previousElementSibling)' in expression else [19]
         if ' ? identify(' in expression:
             return 19
         return True
@@ -97,12 +99,16 @@ const getComputedStyle = () => ({visibility:'visible',display:'block'});
 const base = {isConnected:true, closest:() => null, getClientRects:() => [1],
   contains(e) { return e === this; },
   getBoundingClientRect:() => ({left:0,top:0,right:12,bottom:12,width:12,height:12})};
-const tag = {...base, id:'current-copy', textContent:'Version 2 · Latest saved'};
+const tag = {...base, id:'application-packet-document-version-2', textContent:'Version 2 · Latest saved',
+  matches:s=>s==='p.packet-document-version', get firstChild(){return this.childNodes[0];}};
+tag.childNodes=[{nodeType:3,nodeValue:tag.textContent}];
 let entries = [tag];
 const title = {...base, previousElementSibling:tag,
-  parentElement:{querySelectorAll:() => entries},
+  matches:s=>s==='h3.packet-document-heading',
+  parentElement:{matches:s=>s==='section', querySelectorAll:() => entries},
   getAttribute:k => k === 'aria-describedby' ? tag.id : null,
   getBoundingClientRect:() => ({left:0,top:14,right:12,bottom:26,width:12,height:12})};
+tag.parentElement = title.parentElement;
 const root = {contains:() => true};
 const document = {querySelector:() => root, hasFocus:() => true, activeElement:title, body:{},
   elementFromPoint:(x,y) => y < 14 ? tag : title, getElementById:() => tag,
@@ -134,11 +140,20 @@ title.previousElementSibling = tag;
 document.activeElement = tag;
 rows.push(check());
 document.activeElement = title;
+const paragraph = tag.matches;
+tag.matches = s => s === 'strong.packet-document-version'; rows.push(check()); tag.matches = paragraph;
+tag.parentElement = {}; rows.push(check()); tag.parentElement = title.parentElement;
+tag.childNodes[0].nodeType = 1; rows.push(check()); tag.childNodes[0].nodeType = 3;
+tag.childNodes.push({nodeType:3,nodeValue:''}); rows.push(check()); tag.childNodes.pop();
+tag.closest = () => tag; rows.push(check()); tag.closest = () => null;
+const ids = document.querySelectorAll;
+document.querySelectorAll = () => [tag,{...tag}]; rows.push(check()); document.querySelectorAll = ids;
+entries = []; rows.push(check()); entries = [tag];
 rows.push(check());
 process.stdout.write(JSON.stringify(rows));
 """
         result = subprocess.run(['node'], input=source, capture_output=True, text=True, timeout=5, check=True)
-        self.assertEqual(json.loads(result.stdout), [True, False, False, False, False, False, False, True])
+        self.assertEqual(json.loads(result.stdout), [True, *([False] * 13), True])
 
     def test_only_the_revised_renderer_requires_described_copies(self):
         for original in (False, True):
@@ -171,7 +186,7 @@ process.stdout.write(JSON.stringify(rows));
             with self.subTest(changed=changed, original=original):
                 ui = RecordingWindow()
                 self.assertEqual(visit(ui, changed, False, original), expected)
-                self.assertEqual(tuple(ui.frames), FRAMES)
+                self.assertEqual(tuple(ui.frames), frames_for('original' if original else 'changed'))
                 self.assertEqual(tuple(ui.phases), (
                     'today', 'agent-original',
                     *(f'version-{number}-{step}' for number in ('one', 'two') for step in VERSION_STEPS),
@@ -348,8 +363,11 @@ process.stdout.write(JSON.stringify(results));
             with self.subTest(original=original):
                 ui = RecordingWindow()
                 visit(ui, False, False, original)
-                self.assertEqual(ui.frames[1:5], ['focused-version-one', 'version-one',
-                                                 'focused-version-two', 'version-two'])
+                self.assertEqual(ui.frames[1:-3], (
+                    ['focused-version-one', 'version-one', 'focused-version-two', 'version-two'] if original else
+                    ['focused-version-one', 'cv-version-one', 'version-one',
+                     'focused-version-two', 'cv-version-two', 'version-two']
+                ))
                 for version in (1, 2):
                     guards = [item for item in ui.calls if 'readingBoxes' in item and
                               f'if (number === {version})' in item]
@@ -380,6 +398,7 @@ const make = (tag, text, left, top, right, bottom) => ({
 });
 const history=make('section','',24,20,590,340), list=make('ol','',24,20,590,340);
 history.children=[list];
+if (!ORIGINAL) list.attrs.role='list';
 const markerText='Selected in Agent · Version 1';
 const marker=make(ORIGINAL ? 'strong' : 'p',markerText,240,190,420,210);
 marker.className=ORIGINAL ? '' : 'packet-version-selection';
@@ -398,6 +417,7 @@ const build=(number, y, original)=>{
   caption.children=[original ? date : label,...(number === 1 ? [marker] : [])];
   row.children=[open,caption];
   if (!original) {
+    row.attrs.role='listitem';
     label.id='application-packet-saved-date-'+number;
     marker.id='application-packet-selected-version-3';
     open.attrs={'data-packet-saved-version':'','aria-describedby':label.id+(number===1?' '+marker.id:'')};
@@ -427,6 +447,9 @@ const saved=earlier.open.attrs['aria-describedby'];
 earlier.open.attrs['aria-describedby']=latest.label.id; results.push(!!readOne());
 if (ORIGINAL) delete earlier.open.attrs['aria-describedby']; else earlier.open.attrs['aria-describedby']=saved;
 if (!ORIGINAL) {
+  delete list.attrs.role; results.push(!!readOne()); list.attrs.role='list';
+  earlier.row.attrs.role='option'; results.push(!!readOne()); earlier.row.attrs.role='listitem';
+  delete latest.row.attrs.role; results.push(!!readOne()); latest.row.attrs.role='listitem';
   replacement={...earlier.label}; results.push(!!readOne()); replacement=null;
   earlier.open.attrs['aria-describedby'] += ' '+marker.id; results.push(!!readOne());
   earlier.open.attrs['aria-describedby']=saved;
@@ -451,7 +474,7 @@ process.stdout.write(JSON.stringify(results));
                 source = source.replace('SECOND', expression(saved_version_context('latest.open', 2, original)))
                 result = subprocess.run(['node'], input=source, capture_output=True, text=True, timeout=5, check=True)
                 self.assertEqual(json.loads(result.stdout), [
-                    True, True, False, False, False, *([] if original else [False, False, False, False, False, False]), True, False, False, False,
+                    True, True, False, False, False, *([] if original else [False] * 9), True, False, False, False,
                 ])
 
     def test_failed_focused_choice_capture_never_sends_either_open(self):
@@ -467,6 +490,36 @@ process.stdout.write(JSON.stringify(results));
                     visit(ui, False, False, False)
                 self.assertEqual(ui.keys, ['Return'] * returns)
                 self.assertNotIn(label, ui.frames)
+
+        for label, returns in (('version-one', 5), ('version-two', 8)):
+            with self.subTest(cv=label):
+                ui = BadFrame(stop=f'cv-{label}')
+                with self.assertRaisesRegex(Refused, '^snapshot-viewport-changed$'):
+                    visit(ui, False, False, False)
+                self.assertEqual(ui.keys, ['Return'] * returns)
+                self.assertNotIn(label, ui.frames)
+
+    def test_document_owners_must_be_distinct_and_pinned_through_capture(self):
+        class Captures(RecordingWindow):
+            def frame(self, name, expression, *, layout=None):
+                if name.startswith(('cv-', 'version-')):
+                    if ('JSON.stringify([identify(active), identify(active.previousElementSibling), '
+                            'identify(active.parentElement)]) === "[19,20,21]"' not in expression
+                            or not layout or 'geometry(active.previousElementSibling)' not in layout[0]):
+                        raise AssertionError('missing document pin')
+                super().frame(name, expression, layout=layout)
+
+        class MissingOwner(Captures):
+            def read(self, expression):
+                if ' ? [identify(active)' in expression:
+                    return [19, 20, 19]
+                return super().read(expression)
+
+        visit(Captures(), False, False, False)
+        ui = MissingOwner()
+        with self.assertRaisesRegex(Refused, '^settle-target-changed$'):
+            visit(ui, False, False, False)
+        self.assertEqual(ui.keys, ['Return'] * 5)
 
     def test_changed_rows_at_the_input_boundary_do_not_open_a_version(self):
         class ChangedRows(RecordingWindow):

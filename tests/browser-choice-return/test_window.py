@@ -150,7 +150,8 @@ for (const [fault, expected] of [
         stub = r"""
 const assert = require('node:assert/strict');
 let title = 'Open saved version 1', attached = true, focused = true;
-const active = { matches: selector => selector === '.packet-history button',
+let selector = '.packet-history button';
+const active = { matches: value => value === selector,
   get textContent() { return title; }, closest: () => attached ? null : {},
   getBoundingClientRect: () => ({left:10, top:10, right:110, bottom:50, width:100, height:40}),
   contains: value => value === active };
@@ -162,6 +163,11 @@ const observe = () => { FACTS };
 assert.equal(observe().focus, 'saved-version-one');
 title = 'Open saved version 2'; assert.equal(observe().focus, 'saved-version-two');
 title = 'Open saved version 3'; assert.equal(observe(), null);
+title = 'CV'; assert.equal(observe(), null);
+selector = '.packet-document-heading';
+assert.equal(observe().focus, 'cv-heading');
+title = 'Cover letter'; assert.equal(observe().focus, 'cover-letter-heading');
+selector = '.packet-history button';
 title = 'Open saved version 1'; focused = false; assert.equal(observe(), null);
 focused = true; attached = false; assert.equal(observe(), null);
 """.replace('FACTS', FOCUS_FACTS)
@@ -424,6 +430,8 @@ class ScrollSettlementTests(unittest.TestCase):
         from window import Window
         viewer = Window.__new__(Window)
         viewer.deadline, viewer.pump, viewer.owner = 8, Mock(), Mock()
+        from visit import FRAMES
+        viewer.expected_frames = FRAMES
         viewer.frames, viewer.width, viewer.height = [], 600, 480
         viewer.output = Mock()
         viewer.webkit = SimpleNamespace(SnapshotRegion=SimpleNamespace(VISIBLE=0),
@@ -433,16 +441,26 @@ class ScrollSettlementTests(unittest.TestCase):
         viewer.async_result = Mock(return_value=surface)
         ready = {'state': 'ready', 'identity': 19, 'facts': {}, 'edges': [0, 0, 0, 0, 0, 40],
                  'details': None}
-        viewer.frame_facts = Mock(side_effect=[
-            dict(ready, displayFrame=1), dict(ready, displayFrame=2),
-            dict(ready, displayFrame=3, edges=[0, 0, 0, 0, 0, 45]),
-        ])
-        with patch('window.time.monotonic', return_value=0), patch('window.time.sleep'):
-            with self.assertRaisesRegex(Refused, '^snapshot-viewport-changed$'):
-                viewer.frame('agent-original', 'true')
-        viewer.async_result.assert_called_once()
-        viewer.output.put.assert_not_called()
-        surface.write_to_png.assert_not_called()
+        for name, drift in (
+            ('agent-original', {'edges': [0, 0, 0, 0, 0, 45]}),
+            ('cv-version-one', {'details': {'state': 'ready', 'box': [40, 20, 540, 61]}}),
+            ('version-two', {'details': {'state': 'ready', 'box': [40, 20, 540, 61]}}),
+        ):
+            with self.subTest(name=name), patch('window.time.monotonic', return_value=0), patch('window.time.sleep'):
+                viewer.frames = [{} for _ in range(FRAMES.index(name))]
+                viewer.async_result.reset_mock()
+                if name != 'agent-original':
+                    ready['details'] = {'state': 'ready', 'box': [40, 20, 540, 60]}
+                viewer.frame_facts = Mock(side_effect=[
+                    dict(ready, displayFrame=1), dict(ready, displayFrame=2),
+                    dict(ready, displayFrame=3, **drift),
+                ])
+                with self.assertRaisesRegex(Refused, '^snapshot-viewport-changed$'):
+                    viewer.frame(name, 'true')
+                self.assertEqual(viewer.frame_facts.call_args.kwargs['version_frame'], name != 'agent-original')
+                viewer.async_result.assert_called_once()
+                viewer.output.put.assert_not_called()
+                surface.write_to_png.assert_not_called()
 
     def test_reversed_arrow_stops_even_before_crossing_its_original_position(self):
         from unittest.mock import Mock, patch

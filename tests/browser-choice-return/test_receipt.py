@@ -39,7 +39,8 @@ class ReceiptTests(unittest.TestCase):
             'keyCount': 64, 'pointerCount': 0, 'pointerPaths': [],
             'frames': [{'name': name, 'focus': focus, 'focusWithin': True, 'focusUnobscured': True,
                         'scrollX': 0, 'scrollY': index * 36} for index, (name, focus) in enumerate(zip(
-                            visit.FRAMES, ('resume-packet', 'saved-version-one', 'cover-letter-heading', 'saved-version-two', 'cover-letter-heading',
+                            visit.FRAMES, ('resume-packet', 'saved-version-one', 'cv-heading', 'cover-letter-heading',
+                                           'saved-version-two', 'cv-heading', 'cover-letter-heading',
                                            'workspace-settings', 'check-session', 'workspace-settings'), strict=True))],
         }
         self.image = image(600, 480)
@@ -141,6 +142,8 @@ class ReceiptTests(unittest.TestCase):
         for phase, reason in (
             ('version-one-choose', 'settle-bottom-edge'),
             ('version-one-choose', 'snapshot-viewport-changed'),
+            ('version-one-read-cv', 'snapshot-viewport-changed'),
+            ('version-two-read-cv', 'snapshot-viewport-changed'),
             ('version-two-choose', 'settle-bottom-edge'),
             ('version-two-choose', 'snapshot-viewport-changed'),
             ('version-one-read-letter', 'settle-page-overflow'),
@@ -174,9 +177,42 @@ class ReceiptTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ReceiptError):
                 read_case(self.directory, *self.arguments)
 
+    def test_both_cv_captures_are_required_before_their_own_letters(self):
+        rows = self.result['frames']
+        for index, name in ((2, 'cv-version-one'), (5, 'cv-version-two')):
+            self.assertEqual(rows[index]['name'], name)
+            for substitute in ('omit', 'letter', 'swap', 'hidden'):
+                with self.subTest(name=name, substitute=substitute):
+                    changed = json.loads(json.dumps(rows))
+                    if substitute == 'omit':
+                        del changed[index]
+                    elif substitute == 'letter':
+                        changed[index]['focus'] = 'cover-letter-heading'
+                    elif substitute == 'swap':
+                        changed[2], changed[5] = changed[5], changed[2]
+                    else:
+                        changed[index]['focusUnobscured'] = False
+                    self.result['frames'] = changed
+                    self.record()
+                    self.refuse()
+
+    def test_original_keeps_eight_frames_and_cannot_take_extra_cv_images(self):
+        self.arguments = ('original', 'compact', 'keyboard', 'changed')
+        self.result.update(product='original', outcome='original-changed-selected')
+        rows = [row for row in self.result['frames'] if not row['name'].startswith('cv-')]
+        self.result['frames'] = rows
+        rows[-3]['focus'] = rows[-1]['focus'] = 'open-connections'
+        rows[-2]['focus'] = 'resume-packet'
+        self.record()
+        self.refuse()
+        for name in ('cv-version-one.png', 'cv-version-two.png'):
+            (self.directory / name).unlink()
+        _, images = read_case(self.directory, *self.arguments)
+        self.assertEqual(len(images), 8)
+
     def test_focused_second_version_is_required_in_its_exact_frame_position(self):
-        self.assertEqual(self.result['frames'][3]['name'], 'focused-version-two')
-        self.result['frames'][3]['focus'] = 'cover-letter-heading'
+        self.assertEqual(self.result['frames'][4]['name'], 'focused-version-two')
+        self.result['frames'][4]['focus'] = 'cover-letter-heading'
         self.record()
         with self.assertRaises(ReceiptError):
             read_case(self.directory, *self.arguments)

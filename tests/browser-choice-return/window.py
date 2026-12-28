@@ -18,7 +18,7 @@ RESULT = Path('/visit/result')
 ORIGIN = 'kareero-review://application'
 START = ORIGIN + '/index.html'
 VIEWPORTS = {'regular': (960, 700), 'compact': (600, 480)}
-FOCUS = ('resume-packet', 'cover-letter-heading', 'saved-version-one', 'saved-version-two', 'workspace-settings', 'open-connections', 'check-session')
+FOCUS = ('resume-packet', 'cv-heading', 'cover-letter-heading', 'saved-version-one', 'saved-version-two', 'workspace-settings', 'open-connections', 'check-session')
 LOAD_PHASES = ('load-entered', 'load-returned', 'load-first-asset',
                'load-returned-then-asset', 'load-asset-then-return')
 PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'capture', 'finished')
@@ -55,6 +55,7 @@ REASON_PHASES = {
     )},
     'snapshot-viewport-changed': (
         'agent-original', 'returned-pending', 'earlier-reply', 'second-return',
+        'version-one-read-cv', 'version-two-read-cv',
         'version-one-choose', 'version-one-frame', 'version-two-choose', 'version-two-frame',
     ),
     **{reason: ('settings-first', 'settings-second') for reason in (
@@ -293,6 +294,7 @@ class Output:
 FOCUS_FACTS = """
 const focusNodes = [
   ['resume-packet', 'button[data-agent-focus="open-packet"]', 'Prepare or reopen CV and letter'],
+  ['cv-heading', '.packet-document-heading', 'CV'],
   ['cover-letter-heading', '.packet-document-heading', 'Cover letter'],
   ['saved-version-one', '.packet-history button', 'Open saved version 1'],
   ['saved-version-two', '.packet-history button', 'Open saved version 2'],
@@ -437,7 +439,8 @@ class RendererLoad:
 
 
 class Window:
-    def __init__(self, modules, output, size, peer):
+    def __init__(self, modules, output, size, peer, product):
+        self.expected_frames = journey.frames_for(product)
         self.gdk, self.x11, self.gio, self.glib, self.gtk, self.webkit = modules
         self.output = output
         self.width, self.height = VIEWPORTS[size]
@@ -859,7 +862,7 @@ class Window:
 
     def frame(self, name, predicate, *, layout=None):
         from frames import clean, MAX_FILE
-        require(len(self.frames) < len(journey.FRAMES) and name == journey.FRAMES[len(self.frames)], 'snapshot')
+        require(len(self.frames) < len(self.expected_frames) and name == self.expected_frames[len(self.frames)], 'snapshot')
         identity = None
         probe, movement, reached = layout if layout is not None else (None, None, None)
         after, direction = movement if movement is not None else (None, None)
@@ -867,7 +870,7 @@ class Window:
 
         def observe():
             nonlocal identity
-            value = self.frame_facts(predicate, probe, version_frame=name in ('focused-version-one', 'version-one', 'focused-version-two', 'version-two'))
+            value = self.frame_facts(predicate, probe, version_frame=name.startswith(('focused-version-', 'cv-version-', 'version-')))
             require(identity in (None, value['identity']), 'settle-target-changed')
             identity = value['identity']
             return value
@@ -959,9 +962,9 @@ def main(args):
             modules = gtk_modules()
         except (ImportError, ValueError, RuntimeError):
             raise Refused('gtk') from None
-        window = Window(modules, output, size, peer)
+        window = Window(modules, output, size, peer, product)
         outcome = journey.visit(window, reply == 'changed', method == 'pointer', product == 'original')
-        require(outcome in journey.OUTCOMES and len(window.frames) == len(journey.FRAMES)
+        require(outcome in journey.OUTCOMES and len(window.frames) == len(journey.frames_for(product))
                 and window.pointers == (2 if method == 'pointer' else 0)
                 and len(window.pointer_paths) == window.pointers, 'export')
         gtk, wk = window.gtk, window.webkit

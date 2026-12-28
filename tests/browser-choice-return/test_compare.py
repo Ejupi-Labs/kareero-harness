@@ -130,7 +130,7 @@ class ComparisonTests(unittest.TestCase):
             product, size, method, reply = args
             return ({'versions': versions, 'product': product, 'size': size, 'method': method, 'reply': reply},
                     {name: (method + reply + name).encode()
-                     for name in compare.receipt.FILES if name.endswith('.png')})
+                     for name in compare.receipt.files_for(product) if name.endswith('.png')})
 
         for method in ('keyboard', 'pointer'):
             with (self.subTest(method=method), tempfile.TemporaryDirectory() as temporary,
@@ -142,8 +142,11 @@ class ComparisonTests(unittest.TestCase):
                                  [('changed', 'compact', method, reply) for reply in ('changed', 'same')])
                 self.assertNotEqual(private.call_args_list[0].args[0], private.call_args_list[1].args[0])
                 self.assertEqual(check.call_count, 3)
-                self.assertEqual(len(files), 17)
+                self.assertEqual(len(files), 21)
                 for reply in ('changed', 'same'):
+                    for version in ('one', 'two'):
+                        self.assertIn(f'{method}-{reply}-cv-version-{version}.png', files)
+                        self.assertIn(f'{method}-{reply}-version-{version}.png', files)
                     self.assertIn(f'{method}-{reply}-focused-version-one.png', files)
                     self.assertIn(f'{method}-{reply}-focused-version-two.png', files)
                 report = json.loads(files['report.json'])
@@ -153,6 +156,12 @@ class ComparisonTests(unittest.TestCase):
                 self.assertEqual(set(report['visits']), {method + '-changed', method + '-same'})
                 self.assertEqual(report['frames'],
                                  {name: digest(raw) for name, raw in files.items() if name != 'report.json'})
+
+        with (tempfile.TemporaryDirectory() as temporary, patch.object(compare, 'check_app'),
+              patch.object(compare, 'run_private', side_effect=run)):
+            baseline = compare.verify_run('original', 'regular', 'keyboard', Path(temporary), 'a' * 40)
+            self.assertEqual(len(baseline), 17)
+            self.assertFalse(any('-cv-version-' in key for key in baseline))
 
         def crossed(*args):
             report, files = run(*args)

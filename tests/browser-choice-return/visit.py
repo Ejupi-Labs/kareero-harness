@@ -11,7 +11,16 @@ MOTIVATIONS = {
     2: 'I want to understand how careful field notes help teams notice changes in water levels.',
 }
 WARNING = 'The previously selected Browser listing is no longer the current choice for this session.'
-FRAMES = ('agent-original', 'focused-version-one', 'version-one', 'focused-version-two', 'version-two', 'where-settings-returned', 'current-result', 'second-return')
+FRAMES = ('agent-original', 'focused-version-one', 'cv-version-one', 'version-one',
+          'focused-version-two', 'cv-version-two', 'version-two',
+          'where-settings-returned', 'current-result', 'second-return')
+ORIGINAL_FRAMES = tuple(name for name in FRAMES if not name.startswith('cv-'))
+
+
+def frames_for(product):
+    return {'changed': FRAMES, 'original': ORIGINAL_FRAMES}[product]
+
+
 VERSION_STEPS = ('navigate', 'choose', 'read-cv', 'read-letter', 'frame')
 VERSION_PHASES = tuple(f'version-{number}-{step}' for number in ('one', 'two') for step in VERSION_STEPS)
 PHASES = ('today', 'agent-original', 'version-one', 'version-two', 'pending-handback', 'settings-first',
@@ -222,10 +231,14 @@ def described_copy(heading, version):
     return """((title, expected) => {
         if (!focused(title) || !unobscured(title)) return false;
         const section = title.parentElement;
-        const tags = section.querySelectorAll(':scope > .packet-document-version');
+        const tags = section.querySelectorAll('.packet-document-version');
         const tag = title.previousElementSibling;
-        return tags.length === 1 && tags[0] === tag && unobscured(tag)
-          && tag.textContent.trim() === expected && !!tag.id
+        return section.matches('section') && title.matches('h3.packet-document-heading')
+          && tags.length === 1 && tags[0] === tag && tag.parentElement === section
+          && tag.matches('p.packet-document-version') && unobscured(tag)
+          && tag.childNodes.length === 1 && tag.firstChild.nodeType === 3
+          && tag.firstChild.nodeValue === expected && tag.textContent === expected
+          && /^application-packet-document-version-[1-9][0-9]*$/.test(tag.id)
           && title.getAttribute('aria-describedby') === tag.id
           && document.getElementById(tag.id) === tag
           && [...document.querySelectorAll('[id]')].filter(e => e.id === tag.id).length === 1;
@@ -250,9 +263,23 @@ def read_documents(ui, version, phase, *, original):
             proof = both(proof, described_copy(heading, version))
         activate(ui, read, 'read-saved-document', reverse=name != 'CV', limit=28, guard=receipt, exact_edges=True)
         wait(ui, proof, 'saved-document-identity')
-    identity = ui.read(expression(f'({both("!peer.failed", proof)}) ? identify({heading}) : null'))
-    ui.require(type(identity) is int and identity > 0, 'settle-target-changed')
-    return both(proof, f'identify({heading}) === {identity}')
+        if original and name == 'CV':
+            continue
+        owners = '[identify(active)]' if original else '[identify(active), identify(active.previousElementSibling), identify(active.parentElement)]'
+        identities = ui.read(expression(f'({both("!peer.failed", proof)}) ? {owners} : null'))
+        ui.require(type(identities) is list and len(identities) == (1 if original else 3)
+                   and all(type(value) is int and value > 0 for value in identities)
+                   and len(set(identities)) == len(identities), 'settle-target-changed')
+        pinned = f'JSON.stringify({owners}) === {json.dumps(json.dumps(identities, separators=(",", ":")))}'
+        layout = None
+        if not original:
+            # Keep the version paragraph's own geometry and description stable across the snapshot.
+            layout = (expression('({state:"ready", id:active.previousElementSibling?.id, '
+                                 'box:active.previousElementSibling && geometry(active.previousElementSibling)})'), None, None)
+        if name != 'CV':
+            ui.phase(f'{phase}-frame')
+        frame(ui, 'cv-' + phase if name == 'CV' else phase, proof, pinned,
+              f'peer.openedVersions.join(",") === {json.dumps("1" if version == 1 else "1,2")}', layout=layout)
 
 
 def enter_settings(ui, *, pointer, waiting, settled=None, updates=0):
@@ -354,7 +381,7 @@ def saved_version_context(select, version, original, *, layout=True):
       if (lists?.length !== 1 || !shown(history)) return null;
       const list = lists[0], rows = [...list.children], nodes = [history, list], labels = [];
       const descriptions = {str(not original).lower()};
-      if (rows.length !== 2 || history.querySelectorAll('time').length !== 2 ||
+      if ((descriptions && list.getAttribute('role') !== 'list') || rows.length !== 2 || history.querySelectorAll('time').length !== 2 ||
           history.querySelectorAll('strong').length !== (descriptions ? 0 : 1)) return null;
       const visibleId = (node, kind) => {{
         if (!shown(node) || !new RegExp('^application-packet-' + kind + '-[1-9][0-9]*$').test(node.id)) return false;
@@ -365,7 +392,7 @@ def saved_version_context(select, version, original, *, layout=True):
       for (let index = 0; index < rows.length; index++) {{
         const row = rows[index], number = 2 - index, selected = number === 1;
         const [open, caption] = row.children;
-        if (!shown(row) || !row.matches('li') || row.children.length !== 2 ||
+        if ((descriptions && row.getAttribute('role') !== 'listitem') || !shown(row) || !row.matches('li') || row.children.length !== 2 ||
             !shown(open) || !open.matches('button') || open.textContent !== 'Open saved version ' + number ||
             !shown(caption) || !(descriptions ? caption.matches('div.packet-version-caption') : caption.matches('span')) ||
             row.querySelectorAll('button').length !== 1 || row.querySelectorAll('time').length !== 1 ||
@@ -496,9 +523,7 @@ def visit(ui, changed, pointer, original):
         ui.key('Return', pinned=pinned)
         redrawn_rows = saved_version_context(select, version, original, layout=False)
         wait(ui, both(packet_version(version), f'!!({redrawn_rows})'), 'matching-saved-version')
-        proof = read_documents(ui, version, label, original=original)
-        ui.phase(f'{label}-frame')
-        frame(ui, label, proof, f'peer.openedVersions.join(",") === {json.dumps("1" if version == 1 else "1,2")}')
+        read_documents(ui, version, label, original=original)
 
     ui.phase('pending-handback')
     activate(ui, USE, 'choose-second-version', guard=both(packet_version(2), 'peer.sessionReads === 1', 'peer.updateCount === 0'))

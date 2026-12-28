@@ -23,13 +23,13 @@ SUBJECTS = {
         'assets/vortex-static-CXf2UleK.png': 'ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20',
         'index.html': '2168824c2aad19225b30fce6286fbeba7500bcc8f8d74e17aa4e3fdd3d7a662e',
     }),
-    'changed': ('183706980c2b79bad66164c5aa89b375abf1a62d', 'da74db8dea8a9e41ac75e1ef9af925905d960010', {
-        'assets/index-CJB3QYEq.js': '960b7a38c92848e459a2f11dd3e7dff96d6cde69c698ce794e5a35373d02dacc',
+    'changed': ('16b0799b8f3df094d38d64bc4377297421a1d770', 'f17882639d37baf1ff246930edad780f8cb619be', {
+        'assets/index-BWu8hfDt.js': 'c817503fb994517cf3be1b9fef2abfe12c750f3e3c671f3b56b2011d52387fac',
         'assets/index-DoDaC9Qc.css': 'bc8059892b53c3a9733d2a6dc350afecbb0d8757daa7afbc9f2638c9c49292f7',
         'assets/kareero-mark-B3JJ36A4.png': '7993ea922d81d30207e4cabc1f02d8937a5308b2165f12fc4fbed5b737f56633',
         'assets/vortex-TZ2F-ThR.png': 'ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d',
         'assets/vortex-static-CXf2UleK.png': 'ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20',
-        'index.html': 'dd16e1ff16ca1bb860df6ec9a6db5bafa236ab292e3088c9be21a1a8b34d64e3',
+        'index.html': '3288506bbef66b25486955f51035ca775217178b95de5ea594a627dde5644278',
     }),
 }
 LOCK = '32228a5f0997d72b23543b94922e51f639bc07ab99fa3fa5d302a0d4f2447c3c'
@@ -164,7 +164,7 @@ def verify_run(product, size, method, folder, revision):
             except Stopped as error:
                 raise Stopped(method + '-' + reply + '-' + str(error)) from None
             require(tuple(report.get(key) for key in ('product', 'size', 'method', 'reply')) == args)
-            require(clean.keys() == receipt.FILES - {'status', 'result.json'})
+            require(clean.keys() == receipt.files_for(product) - {'status', 'result.json'})
             if versions is None:
                 versions = report['versions']
             require(report['versions'] == versions)
@@ -181,7 +181,8 @@ def verify_run(product, size, method, folder, revision):
         'size': size, 'renderer': inventory, 'lock': LOCK, 'visits': outcome,
         'frames': {name: sha256(data).hexdigest() for name, data in files.items()},
     }
-    require(len(files) == 16 and tuple(outcome) == tuple(method + '-' + reply for reply in REPLIES))
+    expected_frames = 20 if product == 'changed' else 16
+    require(len(files) == expected_frames and tuple(outcome) == tuple(method + '-' + reply for reply in REPLIES))
     files['report.json'] = (json.dumps(proof, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
     return files
 
