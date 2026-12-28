@@ -1,5 +1,6 @@
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod campaign_history;
+pub(crate) mod captured_export;
 pub(crate) mod companion_application;
 pub mod companion_delivery;
 mod delivery;
@@ -25,6 +26,7 @@ mod types;
 use crate::{
     model_proposals::{self, LocalModel},
     model_transport::ModelServer,
+    packet_export::VersionDocuments,
 };
 use delivery::Mail;
 use providers::Connections;
@@ -477,6 +479,91 @@ async fn local<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'sta
     tauri::async_runtime::spawn_blocking(work)
         .await
         .map_err(|_| unavailable())?
+}
+
+fn captured_packet_attachments(
+    root: &Path,
+    input: CapturedPacketAttachmentsInput,
+) -> Result<CapturedPacketAttachments> {
+    captured_packet_attachments_checked(root, input, || {})
+}
+
+fn captured_packet_attachments_checked(
+    root: &Path,
+    input: CapturedPacketAttachmentsInput,
+    after_read: impl FnOnce(),
+) -> Result<CapturedPacketAttachments> {
+    let (documents, attachments) = checked_captured_documents(root, &input, after_read)?;
+    Ok(CapturedPacketAttachments {
+        packet: documents.version,
+        attachments: attachments.into(),
+    })
+}
+
+fn checked_captured_documents(
+    root: &Path,
+    input: &CapturedPacketAttachmentsInput,
+    after_read: impl FnOnce(),
+) -> Result<(VersionDocuments, [Attachment; 2])> {
+    let operation = &input.operation;
+    if input.version == 0
+        || operation.digest.len() != 64
+        || !operation
+            .digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(AgentError::new("validation"));
+    }
+    tools::goal(root, &operation.goal_id)?;
+    if !operation.vacancy_id.starts_with("browser:") {
+        return Err(AgentError::new("invalid_selection"));
+    }
+    let docs = tools::documents(
+        root,
+        &operation.goal_id,
+        &operation.vacancy_id,
+        &operation.operation_id,
+    )?;
+    if docs.version.operation != *operation || docs.version.version != input.version {
+        return Err(AgentError::new("stale_packet"));
+    }
+    let reviewed = &docs.version.reviewed;
+    if reviewed.source.provider != "Browser"
+        || reviewed.source.browser_observation.is_none()
+        || reviewed.source.reference_state != "attached"
+    {
+        return Err(AgentError::new("invalid_selection"));
+    }
+    if reviewed.draft.facts.len() != reviewed.facts.len()
+        || reviewed
+            .draft
+            .facts
+            .iter()
+            .zip(&reviewed.facts)
+            .any(|(wording, fact)| wording.id != fact.id || wording.revision != fact.revision)
+    {
+        return Err(AgentError::new("stale_fact"));
+    }
+    let attachments = delivery::captured_attachment_receipts(&docs);
+    if attachments
+        .iter()
+        .any(|file| file.bytes == 0 || file.bytes as u64 > 9_007_199_254_740_991)
+    {
+        return Err(unavailable());
+    }
+    after_read();
+    tools::recheck_documents(root, &docs.version)?;
+    Ok((docs, attachments))
+}
+
+#[tauri::command]
+pub(crate) async fn get_captured_packet_attachments(
+    app: AppHandle,
+    input: CapturedPacketAttachmentsInput,
+) -> Result<CapturedPacketAttachments> {
+    let root = directory(&app)?;
+    local(move || captured_packet_attachments(&root, input)).await
 }
 
 #[tauri::command]

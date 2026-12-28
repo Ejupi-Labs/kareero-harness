@@ -6,6 +6,9 @@ use uuid::{Uuid, Variant, Version};
 const ORIGIN: &str = "http://127.0.0.1:18669";
 const LISTING_URL: &str =
     "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1";
+const LEVER_ORIGIN: &str = "https://jobs.lever.co";
+const LEVER_KIND: &str = "lever-posting";
+const LEVER_SCHEMA_VERSION: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -16,7 +19,7 @@ pub struct Source {
     pub original_url: String,
 }
 
-// The closed v1 schema has ASCII property names, strings, null, and one integer.
+// Both closed observation schemas have ASCII property names, strings, null, and one integer.
 // Both structs declare fields in JCS key order. The selected JSON writer's compact
 // string escaping and the fixture vectors also cover non-ASCII scalar values.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -49,19 +52,78 @@ fn valid_text(value: &str, max: usize) -> bool {
             .any(|c| c.is_control() || (c != ' ' && c.is_whitespace()) || c == '\u{feff}')
 }
 
+fn valid_lever_source(source: &Source) -> bool {
+    if source.kind != LEVER_KIND
+        || source.origin != LEVER_ORIGIN
+        || !Uuid::parse_str(&source.listing_id)
+            .is_ok_and(|id| !id.is_nil() && id.to_string() == source.listing_id)
+    {
+        return false;
+    }
+    let Some((site, posting)) = source
+        .original_url
+        .strip_prefix(LEVER_ORIGIN)
+        .and_then(|path| path.strip_prefix('/'))
+        .and_then(|path| path.split_once('/'))
+    else {
+        return false;
+    };
+    posting == source.listing_id
+        && (1..=80).contains(&site.len())
+        && site.as_bytes()[0].is_ascii_alphanumeric()
+        && site
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn valid_lever_instant(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 24
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(position, byte)| match position {
+                4 | 7 => *byte == b'-',
+                10 => *byte == b'T',
+                13 | 16 => *byte == b':',
+                19 => *byte == b'.',
+                23 => *byte == b'Z',
+                _ => byte.is_ascii_digit(),
+            })
+        && &bytes[..4] != b"0000"
+        && &bytes[17..19] != b"60"
+        && OffsetDateTime::parse(value, &Rfc3339).is_ok()
+}
+
 impl Listing {
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, ProtocolError> {
-        if self.schema_version != 1
-            || self.source.kind != "odoo-recruitment"
-            || self.source.origin != ORIGIN
-            || self.source.listing_id != "1"
-            || self.source.original_url != LISTING_URL
-            || !valid_text(&self.title, 200)
-            || self.employer.as_ref().is_some_and(|s| !valid_text(s, 200))
-            || self.excerpt.as_ref().is_some_and(|s| !valid_text(s, 1000))
-            || !self.observed_at.ends_with('Z')
-            || OffsetDateTime::parse(&self.observed_at, &Rfc3339).is_err()
-        {
+        let valid_observation = match self.schema_version {
+            1 => {
+                self.source.kind == "odoo-recruitment"
+                    && self.source.origin == ORIGIN
+                    && self.source.listing_id == "1"
+                    && self.source.original_url == LISTING_URL
+                    && self.employer.as_ref().is_none_or(|s| valid_text(s, 200))
+                    && self.excerpt.as_ref().is_none_or(|s| valid_text(s, 1000))
+                    && self.observed_at.ends_with('Z')
+                    && OffsetDateTime::parse(&self.observed_at, &Rfc3339).is_ok()
+            }
+            LEVER_SCHEMA_VERSION => {
+                valid_lever_source(&self.source)
+                    && self.employer.is_none()
+                    && self.excerpt.is_none()
+                    && valid_lever_instant(&self.observed_at)
+                    && !self.title.chars().any(|c| {
+                        matches!(
+                            c,
+                            '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                                | '\u{2066}'..='\u{2069}'
+                        )
+                    })
+            }
+            _ => false,
+        };
+        if !valid_observation || !valid_text(&self.title, 200) {
             return Err(ProtocolError);
         }
         let bytes = serde_json::to_vec(self).map_err(|_| ProtocolError)?;
@@ -91,7 +153,7 @@ pub(crate) fn valid_id(s: &str) -> bool {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-enum Envelope {
+pub(crate) enum Envelope {
     Submit {
         version: u8,
         exchange_id: String,
@@ -105,6 +167,50 @@ enum Envelope {
         operation_id: String,
         payload_sha256: String,
     },
+    ListingSupport {
+        version: u8,
+        exchange_id: String,
+    },
+}
+
+impl Envelope {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        if bytes.len() > 32 * 1024 {
+            return Err(ProtocolError);
+        }
+        let envelope = serde_json::from_slice(bytes).map_err(|_| ProtocolError)?;
+        if let Self::ListingSupport {
+            version,
+            exchange_id,
+        } = &envelope
+            && (*version != 1 || !valid_id(exchange_id))
+        {
+            return Err(ProtocolError);
+        }
+        Ok(envelope)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SupportResponse {
+    version: u8,
+    kind: &'static str,
+    exchange_id: String,
+    schema_version: u8,
+    source_kind: &'static str,
+}
+
+impl SupportResponse {
+    pub(crate) fn new(exchange_id: String) -> Self {
+        Self {
+            version: 1,
+            kind: "LISTING_SUPPORT_RESULT",
+            exchange_id,
+            schema_version: LEVER_SCHEMA_VERSION,
+            source_kind: LEVER_KIND,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -117,10 +223,10 @@ pub struct Request {
 
 impl Request {
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
-        if bytes.len() > 32 * 1024 {
-            return Err(ProtocolError);
-        }
-        let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| ProtocolError)?;
+        Self::from_envelope(Envelope::decode(bytes)?)
+    }
+
+    pub(crate) fn from_envelope(envelope: Envelope) -> Result<Self, ProtocolError> {
         let (version, exchange, operation, digest, payload) = match envelope {
             Envelope::Submit {
                 version,
@@ -141,6 +247,7 @@ impl Request {
                 operation_id,
                 payload_sha256,
             } => (version, exchange_id, operation_id, payload_sha256, None),
+            Envelope::ListingSupport { .. } => return Err(ProtocolError),
         };
         if version != 1
             || !valid_id(&exchange)

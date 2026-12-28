@@ -15,7 +15,8 @@ import type { SavedDocument } from './career-documents';
 let historyNumber = 0;
 
 export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean };
-export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke, initialLetter?: HistoryLetterEntry) {
+export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void,
+  call: Invoke = invoke, initialLetter?: HistoryLetterEntry, focusOnMount = false) {
   const doc = host.ownerDocument;
   const heading = doc.createElement('h1');
   heading.textContent = 'Document review history';
@@ -163,7 +164,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (letter) void open(letter.original.operationId, checkLetter);
   });
   checkLetter.setAttribute('aria-describedby', letterMessage.id);
-  section.append(heading, exit);
+  const scopeHint = doc.createElement('p');
+  scopeHint.className = 'supporting';
+  scopeHint.textContent = 'Campaign document reviews for this goal. Reopen a Browser or manual listing to see its application versions.';
+  section.append(heading, exit, scopeHint);
   if (letter) section.append(letterMessage, checkLetter);
   section.append(lookup, catalogMessage, list, paging, reviewMessage, detail, letterAnnouncement);
   host.replaceChildren(section);
@@ -192,7 +196,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (target === heading || target === exit || target === checkLetter || target === idField || target === find ||
         list.contains(target) || paging.contains(target) || target === displayed?.title) revealHistoryFocus(target);
   });
-  if (initialLetter?.focusOnMount ?? !!activeElement()) heading.focus();
+  if (focusOnMount || (initialLetter?.focusOnMount ?? !!activeElement())) heading.focus();
 
   function rememberLetterFile(row: MaterialReview) {
     const id = row.operation.operationId;
