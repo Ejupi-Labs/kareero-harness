@@ -283,8 +283,19 @@ it.each(pendingLetterRoutes)('keeps the original pending Save checkable through 
   expect(host.querySelector('#retained-letter-save-status')?.textContent).toContain('You can check it again.');
   expect(check().parentElement?.textContent).not.toContain(equalBytes.document!.fileVersionId);
   openingReads.mockResolvedValueOnce({ status: 'editable', original: withLetterCustody(savedLetter, 'verified') });
-  await activate(check());
-  expect(document.activeElement?.textContent).toBe('Saved document');
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const measure = HTMLElement.prototype.getBoundingClientRect;
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return this.dataset.materialFocus === 'review-heading' ? new DOMRect(30, -12, 480, 28) : measure.call(this);
+  });
+  try {
+    await activate(check());
+    expect(document.activeElement?.textContent).toBe('Saved document');
+    expect(scroll).not.toHaveBeenCalled();
+  } finally {
+    bounds.mockRestore();
+    scroll.mockRestore();
+  }
   expect(host.querySelector('[data-material-original-file]')?.textContent).toContain(savedLetter.document!.fileVersionId);
   expect(host.querySelector('[data-material-focus="check-retained-letter-save"]')).toBeNull();
   expect(host.querySelector('[data-material-focus="save"]')).toBeNull();

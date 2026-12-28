@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketMember, type PacketReceipt } from './campaign-document-packet';
+import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketMember, type PacketReceipt, type SavedMaterialLocation } from './campaign-document-packet';
 import type { SavedDocument } from './career-documents';
 
 const id = (n: number) => `123e4567-e89b-42d3-a456-${n.toString(16).padStart(12, '0')}`;
@@ -250,6 +250,279 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     controller.mount(root); await flush();
     return { service, announce };
   }
+
+  function location(document = second): SavedMaterialLocation {
+    return structuredClone({ context: scope, kind: 'cv', document,
+      operation: { operationId: id(900), reviewDigest: 'a'.repeat(64) } } as const);
+  }
+  const notice = () => root.querySelector<HTMLElement>('.packet-file-location');
+
+  it('finds the exact copy after both reads and keeps a different review and role', async () => {
+    const { service } = await open();
+    chooseVersion(first);
+    await press('start');
+    const prior = button('review').parentElement!.textContent;
+    vi.mocked(service.documents).mockClear();
+    const gate = deferred<ReturnType<typeof rows>>();
+    vi.mocked(service.list).mockReturnValueOnce(gate.waiting);
+    const target = location();
+    controller.unmount();
+    controller.mount(root, 'heading', undefined, target);
+    target.document.fileVersionId = first.fileVersionId;
+    await flush();
+    expect(document.activeElement).toBe(button('library'));
+    expect(notice()?.textContent).toContain('Looking for this version');
+    expect(root.querySelector('.packet-located-file')).toBeNull();
+    gate.complete(rows([])); await flush();
+    expect(document.activeElement).toBe(checkbox(second));
+    expect(nameOf(checkbox(second))).toContain(second.fileVersionId);
+    expect(checkbox(second).checked).toBe(false);
+    expect(checkbox(first).checked).toBe(true);
+    expect(selectedRole(first)).toBe('cv');
+    expect(button('review').parentElement!.textContent).toBe(prior);
+    expect(service.review).toHaveBeenCalledTimes(1);
+    expect(service.save).not.toHaveBeenCalled();
+    expect(service.present).not.toHaveBeenCalled();
+    expect(service.documents).toHaveBeenCalledExactlyOnceWith(null);
+    expect(service.list).toHaveBeenLastCalledWith(scope.selection.goalId, null);
+    const stale = button('go-to-file');
+    await press('stop-looking');
+    expect(notice()).toBeNull();
+    stale.click();
+    expect(document.activeElement).toBe(button('library'));
+    expect(selectedRole(first)).toBe('cv');
+    expect(button('review').parentElement!.textContent).toBe(prior);
+  });
+
+  it.each([124, 620])('reveals the exact checkbox once with a %i pixel label in the compact view', async height => {
+    await open();
+    const viewport = window.innerHeight;
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.packetFocus === 'doc-' + second.fileVersionId) return new DOMRect(10, 500, 48, 48);
+      if (this instanceof HTMLLabelElement && this.control === checkbox(second)) return new DOMRect(80, 500, 470, height);
+      return new DOMRect();
+    });
+    try {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 480 });
+      controller.mount(root, 'library', undefined, location()); await flush();
+      expect(document.activeElement).toBe(checkbox(second));
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: height === 124 ? 154 : 78, behavior: 'instant' });
+      document.dispatchEvent(new WheelEvent('wheel'));
+      button('back').focus(); await flush();
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(button('back'));
+    } finally {
+      measure.mockRestore(); scroll.mockRestore();
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: viewport });
+    }
+  });
+
+  it('uses the raw filtered cursor once per deliberate request and retains a held role', async () => {
+    const { service } = await open();
+    chooseVersion(first, 'cover_letter');
+    const docs = vi.mocked(service.documents);
+    docs.mockResolvedValueOnce(page(rawFirstPage, cursor)).mockResolvedValueOnce(page(versions));
+    controller.unmount();
+    controller.mount(root, 'library', undefined, { ...location(), kind: 'letter' });
+    await flush();
+    expect(document.activeElement).toBe(button('more-documents'));
+    expect(notice()?.textContent).toContain(second.fileVersionId);
+    expect(root.querySelector('.packet-held')?.textContent).toContain('Cover letter');
+    const next = button('more-documents');
+    const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true, bubbles: true });
+    next.dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    expect(docs).toHaveBeenCalledTimes(2);
+    next.click(); next.click(); await flush();
+    expect(docs.mock.calls).toEqual([[null], [null], [cursor]]);
+    expect(document.activeElement).toBe(checkbox(second));
+    expect(selectedRole(first)).toBe('cover_letter');
+    expect(checkbox(second).checked).toBe(false);
+    expect(service.review).not.toHaveBeenCalled();
+  });
+
+  it.each(['unavailable', 'timeout', 'malformed', 'moved', 'remounted'])(
+    'keeps the same lookup and cursor after a failed page until retry or departure (%s)', async failure => {
+      vi.useFakeTimers();
+      const { service, announce } = await open();
+      chooseVersion(first, 'cover_letter');
+      const docs = vi.mocked(service.documents);
+      const late = deferred<ReturnType<typeof page>>(), retry = deferred<ReturnType<typeof page>>();
+      docs.mockResolvedValueOnce(page(rawFirstPage, cursor));
+      if (failure === 'timeout') docs.mockReturnValueOnce(late.waiting);
+      else if (failure === 'malformed') docs.mockResolvedValueOnce(page(versions, cursor));
+      else docs.mockResolvedValueOnce({ outcome: 'unavailable' });
+      docs.mockReturnValueOnce(retry.waiting);
+      controller.mount(root, 'library', undefined, location()); await flush();
+      await press('more-documents');
+      if (failure === 'timeout') await vi.advanceTimersByTimeAsync(10_001);
+      expect(document.activeElement).toBe(button('more-documents'));
+      expect(notice()?.textContent).toContain('The next page could not be checked');
+      expect(notice()?.textContent).toContain(second.fileVersionId);
+      expect(root.querySelector('.packet-held')?.textContent).toContain('Cover letter');
+      expect(checkbox(second)).toBeNull();
+      await press('more-documents');
+      expect(docs.mock.calls).toEqual([[null], [null], [cursor], [cursor]]);
+      if (failure === 'timeout') {
+        late.complete(page([{ ...second, filename: 'Stale.docx' }])); await flush();
+        expect(checkbox(second)).toBeNull();
+      }
+      if (failure === 'moved') button('back').focus();
+      if (failure === 'remounted') {
+        docs.mockResolvedValueOnce(page([first]));
+        controller.mount(root); await flush();
+      }
+      announce.mockClear();
+      retry.complete(page(versions)); await flush();
+      expect(announce).not.toHaveBeenCalled();
+      expect(selectedRole(first)).toBe('cover_letter');
+      expect(service.review).not.toHaveBeenCalled();
+      if (failure === 'remounted') {
+        expect(notice()).toBeNull();
+        expect(checkbox(second)).toBeNull();
+        expect(document.activeElement).toBe(button('heading'));
+        return;
+      }
+      expect(notice()?.textContent).toContain('This is the saved version');
+      if (failure === 'moved') {
+        expect(document.activeElement).toBe(button('back'));
+        await press('go-to-file');
+      }
+      expect(document.activeElement).toBe(checkbox(second));
+      expect(checkbox(second).checked).toBe(false);
+    });
+
+  it('requires a fresh list after contradictory target evidence, even if a retry looks exact', async () => {
+    const { service } = await open();
+    const docs = vi.mocked(service.documents);
+    docs.mockResolvedValueOnce(page(rawFirstPage, cursor))
+      .mockResolvedValueOnce(page([second, { ...second, byteLength: second.byteLength + 1 }]))
+      .mockRejectedValueOnce(new Error()).mockResolvedValueOnce(page(versions));
+    controller.mount(root, 'library', undefined, location()); await flush();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await press('more-documents');
+      expect(notice()?.textContent).toContain('details conflict');
+      expect(root.querySelector('.packet-located-file, [data-packet-focus="go-to-file"]')).toBeNull();
+    }
+    expect(docs.mock.calls).toEqual([[null], [null], [cursor], [cursor], [cursor]]);
+    await press('refresh-all');
+    expect(document.activeElement).toBe(checkbox(second));
+  });
+
+  it('leaves a pending review locked even when the file is here', async () => {
+    const { service } = await open();
+    vi.mocked(service.review).mockResolvedValueOnce({ outcome: 'unavailable' });
+    chooseVersion(second);
+    await press('start');
+    controller.mount(root, 'library', undefined, location()); await flush();
+    expect(notice()?.textContent).toContain('Finish the pending packet action');
+    expect(notice()?.textContent).not.toContain('Go to this file');
+    expect(checkbox(second).disabled).toBe(true);
+    expect(checkbox(second).checked).toBe(true);
+    expect(selectedRole(second)).toBe('cv');
+    expect(service.review).toHaveBeenCalledTimes(1);
+    expect(service.save).not.toHaveBeenCalled();
+  });
+
+  it('withdraws a prior match if a later page repeats the same version', async () => {
+    const { service } = await open();
+    const docs = vi.mocked(service.documents);
+    docs.mockResolvedValueOnce(page([second, ...rawFirstPage.slice(1)], cursor))
+      .mockResolvedValueOnce(page([second]));
+    controller.mount(root, 'library', undefined, location()); await flush();
+    const go = button('go-to-file');
+    expect(document.activeElement).toBe(checkbox(second));
+    await press('more-documents');
+    expect(notice()?.textContent).toContain('details conflict');
+    expect(root.querySelector('.packet-located-file, [data-packet-focus="go-to-file"]')).toBeNull();
+    go.click();
+    expect(document.activeElement).not.toBe(checkbox(second));
+  });
+
+  it.each(['name', 'digest', 'length', 'parent', 'duplicate', 'format', 'filtered', 'twice'])(
+    'does not find the requested version with conflicting %s evidence', async field => {
+      const { service } = await open([], undefined, [first]);
+      const changed = { ...second };
+      if (field === 'name') changed.filename = 'Other.docx';
+      if (field === 'digest') changed.contentDigest = '0'.repeat(64);
+      if (field === 'length') changed.byteLength++;
+      if (field === 'parent') changed.parentVersionId = first.fileVersionId;
+      if (field === 'duplicate') changed.duplicateOf = null;
+      if (field === 'format') changed.format = 'pdf';
+      if (field === 'filtered') Object.assign(changed, { format: 'text', interpretation: 'narrative' });
+      vi.mocked(service.documents).mockResolvedValueOnce(page(field === 'twice' ? [second, changed] : [changed]));
+      controller.mount(root, 'library', undefined, location());
+      await flush();
+      expect(notice()?.textContent).toContain('details conflict');
+      expect(root.querySelector('.packet-located-file, [data-packet-focus="go-to-file"]')).toBeNull();
+      expect(service.review).not.toHaveBeenCalled();
+    });
+
+  it('separates unavailable from exhausted and retries only the ordinary refresh', async () => {
+    const { service } = await open([], undefined, [first]);
+    vi.mocked(service.documents).mockRejectedValueOnce(new Error()).mockResolvedValueOnce(page([first]))
+      .mockResolvedValueOnce(page([{ ...second, duplicateOf: undefined }]));
+    const target = location(); target.document.duplicateOf = null;
+    controller.mount(root, 'library', undefined, target); await flush();
+    expect(notice()?.textContent).toContain('could not be checked');
+    await press('refresh-all');
+    expect(notice()?.textContent).toContain('was not found');
+    await press('refresh-all');
+    expect(document.activeElement).toBe(checkbox(second));
+    expect(service.documents).toHaveBeenCalledTimes(4);
+    expect(service.review).not.toHaveBeenCalled();
+  });
+
+  it('rejects stale opportunity and operation and retires a delayed lookup on ordinary return', async () => {
+    const { service } = await open();
+    const stale = location();
+    stale.context.selection.revision = 'd'.repeat(64);
+    controller.mount(root, 'heading', undefined, stale); await flush();
+    expect(notice()).toBeNull();
+    controller.mount(root, 'heading', undefined, { ...location(), operation: { operationId: id(2), reviewDigest: '' } });
+    await flush();
+    expect(notice()).toBeNull();
+    const gate = deferred<ReturnType<typeof page>>();
+    vi.mocked(service.documents).mockReturnValueOnce(gate.waiting);
+    controller.mount(root, 'library', undefined, location());
+    controller.mount(root); await flush();
+    gate.complete(page(versions)); await flush();
+    expect(notice()).toBeNull();
+    expect(document.activeElement).toBe(button('heading'));
+  });
+
+  it.each(['focus', 'wheel', 'selection', 'pointer', 'dismiss'])(
+    'leaves later %s alone and offers a deliberate jump only while still looking', async action => {
+      const { service, announce } = await open();
+      const gate = deferred<ReturnType<typeof page>>();
+      vi.mocked(service.documents).mockReturnValueOnce(gate.waiting);
+      controller.mount(root, 'library', undefined, location());
+      const text = notice()!.querySelector('p')!.firstChild!;
+      if (action === 'focus') button('back').focus();
+      if (action === 'wheel') document.dispatchEvent(new WheelEvent('wheel'));
+      if (action === 'selection') document.getSelection()!.setBaseAndExtent(text, 7, text, 1);
+      if (action === 'pointer') text.parentElement!.dispatchEvent(new PointerEvent('pointerdown',
+        { bubbles: true, button: 0, pointerId: 7, isPrimary: true }));
+      if (action === 'dismiss') await press('stop-looking');
+      announce.mockClear();
+      gate.complete(page(versions)); await flush();
+      if (action === 'selection' || action === 'pointer') {
+        expect(text.isConnected).toBe(true);
+        if (action === 'selection') {
+          expect(document.getSelection()?.anchorOffset).toBe(7);
+          document.getSelection()?.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+        } else document.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7 }));
+        await flush();
+      }
+      expect(announce).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(button(action === 'focus' ? 'back' : 'library'));
+      if (action === 'dismiss') { expect(notice()).toBeNull(); return; }
+      await press('go-to-file');
+      expect(document.activeElement).toBe(checkbox(second));
+      expect(checkbox(second).checked).toBe(false);
+      expect(service.documents).toHaveBeenCalledTimes(2);
+    });
 
   function exactReview(packet: PacketReceipt) {
     const heading = button('review');

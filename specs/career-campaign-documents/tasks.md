@@ -90,3 +90,9 @@
 - [ ] Verify and implement complete page validation, immutable receipt checks and a read-only Campaign CV service.
 - [ ] Exercise the goal history entry, packet list, details, original reader, explicit retry and exact keyboard return. Guard busy and departed visits and preserve unfinished work.
 - [ ] Check the actual running comparison, then confirm saved versions after an installed cold reopen in Direct and Agent. Obtain independent functional and visual review on the exact candidate.
+
+## Locate a file after preparing it
+
+- [ ] Bind confirmed original CV and letter receipts to the current opportunity and prove refusal for stale or held work.
+- [ ] Return to the same packet and find only the exact current row. Verify continuation across pages without changing earlier choices or roles.
+- [ ] Exercise the combined native entry, user movement, failure recovery and keyboard return. Verify the [running and installed journeys](contracts/find-a-saved-file-in-the-packet.md#acceptance) separately.

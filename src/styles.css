@@ -546,6 +546,29 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   overflow-wrap: anywhere;
 }
 .campaign-document-packet .packet-entry-reason { margin: 0; padding: .5rem; }
+.material-preparation [data-material-focus="locate-file"] {
+  margin-block: .65rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.campaign-document-packet .packet-file-location {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem;
+  margin-block: .8rem 1rem;
+  padding: 1rem;
+  background: var(--soft);
+  border-inline-start: .25rem solid var(--action);
+}
+.campaign-document-packet .packet-file-location > p {
+  flex: 1 1 100%;
+  min-inline-size: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.campaign-document-packet .packet-file-location > p:first-child { font-weight: 600; }
+.campaign-document-packet .packet-file-location .button { margin: 0; white-space: normal; }
+.campaign-document-packet .packet-located-file .packet-file-choice label { font-weight: 600; }
 .campaign-document-packet .packet-file, .campaign-document-packet .packet-record {
   margin-block: 1rem; padding-block-start: 1rem; border-top: 1px solid var(--border);
 }

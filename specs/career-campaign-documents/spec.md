@@ -110,3 +110,7 @@ The new comparison extends the [goal navigation and saved listing requirements](
 ## Find the original set when the search has ended
 
 As an applicant returning to a goal, I can [reopen a saved application packet](contracts/reopen-a-saved-application-packet-from-a-goal.md) without finding or reactivating its vacancy. I can distinguish two sets for the same posting, check the exact files I chose and return to my previous work. This applies to saved Campaign and Panta sets. The original Campaign CV reader remains a separate deliberate action. Historical access grants no authority to prepare, contact or submit.
+
+## Find a saved version without choosing it
+
+After saving a Word file for a vacancy, return from the confirmed original receipt to the exact row in the same packet. The person chooses whether to include it and how to use it. See [Find the file from my review](contracts/find-a-saved-file-in-the-packet.md) for proof, paging and recovery requirements.

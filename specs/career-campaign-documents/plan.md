@@ -92,3 +92,7 @@ This delivery uses the native `application_packet`, `packet_store`, `assessment_
 ## Saved packets from document history
 
 Use a separate read-only view under the existing goal history in both modes. Keep the existing review owner mounted during the visit. A narrow local adapter owns validation, pagination boundaries and the exact operation check in the [saved packet contract](contracts/reopen-a-saved-application-packet-from-a-goal.md). Supply just the existing original CV read and compare methods. The native store, command registration, current picker, eligibility and profile are unchanged. Test the adapter independently, then mounted ownership, focus and failure recovery. Compare the earlier and current running windows before installed cold-reopen checks. Removing the entry leaves all original records and native reads intact.
+
+## Return from a material receipt to its packet
+
+Extend the existing material entry with an optional, in-memory return of a confirmed file. The material controller validates the active receipt. The native coordinator binds the same packet and context. The packet controller independently checks the returned identity against its fresh library and existing choices. Use the existing cursor and reading guards. Keep ordinary Back, file inspection and history independent. No new native command, storage, permissions, background search or transport. Integrate with the original packet reader before combining later history and editing routes.

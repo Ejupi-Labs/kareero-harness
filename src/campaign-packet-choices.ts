@@ -11,6 +11,12 @@ function sameFile(original: FileIdentity, current: FileIdentity) {
     original.contentDigest === current.contentDigest;
 }
 
+export function samePacketDocument(earlier: SavedDocument, doc: SavedDocument) {
+  return sameFile(earlier, doc) && earlier.byteLength === doc.byteLength &&
+    earlier.format === doc.format && earlier.interpretation === doc.interpretation &&
+    earlier.parentVersionId === doc.parentVersionId && (earlier.duplicateOf ?? null) === (doc.duplicateOf ?? null);
+}
+
 /** One mounted selection. The original and its role survive a refresh or an unloaded page. */
 export class PacketChoices {
   private readonly original = new Map<string, SavedDocument>();
@@ -23,9 +29,7 @@ export class PacketChoices {
     const member = this.retained.get(doc.fileVersionId);
     if (member && (doc.interpretation !== 'document' || !sameFile(member, doc))) return false;
     const earlier = this.original.get(doc.fileVersionId);
-    return !earlier || (sameFile(earlier, doc) && earlier.byteLength === doc.byteLength &&
-      earlier.format === doc.format && earlier.interpretation === doc.interpretation &&
-      earlier.parentVersionId === doc.parentVersionId && (earlier.duplicateOf ?? null) === (doc.duplicateOf ?? null));
+    return !earlier || samePacketDocument(earlier, doc);
   }
 
   // A receipt may identify a file long before its library page is loaded.
