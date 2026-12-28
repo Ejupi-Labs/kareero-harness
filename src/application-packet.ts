@@ -1573,7 +1573,10 @@ export function mountApplicationPacket(
       const panel = owned.visit.departurePanel();
       const current = () => currentVisit() && application === owned && saved === owned.saved && !changed &&
         !pending && !!panel && owned.visit.departurePanel() === panel;
-      return current() ? { current } : false;
+      if (current()) return { current };
+      goalOwner?.reveal?.();
+      owned.visit.explainHeldDeparture();
+      return false;
     }
 
     const panel = host.querySelector<HTMLElement>('.packet-editor');

@@ -391,6 +391,11 @@ export function mountApplicationSend(
       void native('dismiss_application_review', identity(review)).catch(() => {});
   }
   return Object.assign(dispose, {
+    /** Says beside the delivery why a goal exit was held. */
+    explainHeldDeparture() {
+      const status = panel?.querySelector(':scope > [role=status]');
+      if (status) status.textContent = 'Stay on this application while its delivery is open. Use Back to saved packet before leaving.';
+    },
     departurePanel() {
       if (!alive || busy || awaiting || panel?.parentElement !== host || pane === 'loading' || pane === 'review') return null;
       if (pane === 'attempt' && attempt?.state !== 'sent' && attempt?.state !== 'stopped') return null;

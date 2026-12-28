@@ -2852,6 +2852,38 @@ describe('leaving a goal with application edits', () => {
     expect(peer.unexpected).toEqual([]);
   });
 
+  it.each(['typed message', 'open preview'] as const)('reveals a folded Browser application and says why it stays with a %s', async held => {
+    const { peer } = deliveryPeer();
+    const native = peer.native.getMockImplementation()!;
+    peer.native.mockImplementation(async (name, args) => {
+      if (name === 'prepare_application_review') {
+        const { version, form } = args!.input as { version: { operationId: string }; form: Record<string, string> };
+        return { ...scope, attemptId: requestId, previewId: requestId, packetVersion: version.operationId,
+          payloadSha256: 'f'.repeat(64), destinationId: requestId, form, role: listing.payload.title,
+          source: listing.payload.source.originalUrl, observedAt, destination: 'https://127.0.0.1:18761/applications',
+          requiresCheckpoint: false, versionNumber: version2.version, documents: [] };
+      }
+      if (name === 'dismiss_application_review') return null;
+      return native(name, args);
+    });
+    const f = await goalVisit(peer);
+    const child = await openDelivery(f);
+    setText(child, 'Message', 'Please read my field notes.');
+    if (held === 'open preview') await press(button(child, 'Preview documents and destination'));
+    const delivery = f.view.root.querySelector<HTMLElement>('.application-send')!;
+    for (const exit of ['Back to Today', 'Settings', 'Open agent session'] as const) {
+      const shelf = f.view.browserShelf();
+      await press(shelf.toggle);
+      expect(shelf.body.hidden).toBe(true);
+      await press(button(f.view.root, exit));
+      f.stayed();
+      expect(shelf.body.hidden).toBe(false);
+      expect(f.view.root.querySelector('.application-send')).toBe(delivery);
+      expect(delivery.querySelector('[role=status]')?.textContent)
+        .toBe('Stay on this application while its delivery is open. Use Back to saved packet before leaving.');
+    }
+  });
+
   it.each([
     ['received answer', 'Open agent session'],
     ['checked original approval', 'Search saved vacancies'],
