@@ -315,6 +315,12 @@ pub(crate) fn request(root: PathBuf, body: &tauri::ipc::InvokeBody) -> Result<Va
             .lock()
             .map_err(|_| LOST)?
             .transition(visit, action, Instant::now())?;
+    // A dispatch regression must fail the inert test before starting a real worker.
+    #[cfg(test)]
+    assert!(
+        start.is_none(),
+        "unexpected model launch from a command test"
+    );
     if let Some(test) = start {
         let id = test.operation;
         let worker = std::thread::Builder::new()

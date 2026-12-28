@@ -130,6 +130,66 @@ pub(crate) async fn check_saved_local_model<R: tauri::Runtime>(
     Ok(Reply::new(input, Status::Unavailable))
 }
 
+#[cfg(all(test, kareero_letter_model))]
+#[test]
+fn only_the_local_main_window_can_cancel_a_visit_before_start() {
+    use serde_json::json;
+    use tauri::{
+        WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+        ipc::{CallbackFn, InvokeBody},
+        test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
+        webview::InvokeRequest,
+    };
+
+    let app = mock_builder()
+        .invoke_handler(tauri::generate_handler![test_local_letter_model])
+        .build(tauri::generate_context!())
+        .unwrap();
+    let local = "tauri://localhost/index.html";
+    let build = |label| {
+        WebviewWindowBuilder::new(
+            &app,
+            label,
+            WebviewUrl::CustomProtocol(local.parse().unwrap()),
+        )
+        .build()
+        .unwrap()
+    };
+    let main = build("main");
+    let other = build("other");
+    assert_eq!(main.url().unwrap().as_str(), local);
+    let call = |owner: &WebviewWindow<MockRuntime>, url: &str, body| {
+        get_ipc_response(
+            owner,
+            InvokeRequest {
+                cmd: "test_local_letter_model".into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
+    };
+    let visit = uuid::Uuid::new_v4().to_string();
+    let request = |action: &str| json!({"input":{"version":1,"action":action,"visitId":visit}});
+    let stop = request("stop");
+    assert!(call(&other, local, stop.clone()).is_err());
+    assert!(call(&main, "https://example.invalid", stop.clone()).is_err());
+    for bad in [
+        json!([stop["input"]]),
+        json!({"input":stop["input"],"extra":null}),
+    ] {
+        assert_eq!(call(&main, local, bad).unwrap_err(), "invalid_input");
+    }
+    let reply =
+        |status: &str| json!({"version":1,"visitId":visit,"operationId":null,"status":status});
+    assert_eq!(call(&main, local, stop).unwrap(), reply("cancelled"));
+    assert_eq!(call(&main, local, request("start")).unwrap(), reply("busy"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
