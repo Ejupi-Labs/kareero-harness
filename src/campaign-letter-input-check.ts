@@ -2,6 +2,7 @@ import './campaign-letter-input-check.css';
 import type { MaterialRequest } from './campaign-reviewed-material';
 import type { PacketPublication } from './campaign-packet-row';
 import { localLetterLanguage } from './campaign-local-letter';
+import { trackCheckReturn } from './return-from-focused-check';
 import { revealWorkspaceControl } from './workspace-focus';
 
 export type CheckLetterInputs = (request: MaterialRequest, publication: PacketPublication) => Promise<unknown>;
@@ -96,6 +97,13 @@ export function createLetterInputCheck(doc: Document, options: CheckOptions) {
   let checking = false;
   const owns = () => !signal.aborted && panel.isConnected && panel.contains(check) && panel.contains(status)
     && !panel.closest('[hidden], [inert], [aria-hidden="true"]');
+  let returnChoice: MaterialRequest | undefined;
+  const keyboard = trackCheckReturn(check, () => {
+    const review = panel.previousElementSibling;
+    return panel.parentElement?.matches('.material-choices') && panel.firstElementChild === description &&
+      check.previousElementSibling === description && review instanceof HTMLButtonElement &&
+      review.type === 'button' && review.dataset.materialFocus === 'review' ? review : null;
+  }, () => owns() && !checking && !!returnChoice && options.eligible() && options.current(returnChoice), signal);
   let deferred: { choice: MaterialRequest; message: string } | undefined;
 
   function publish() {
@@ -116,12 +124,14 @@ export function createLetterInputCheck(doc: Document, options: CheckOptions) {
   doc.addEventListener('pointercancel', publish, { signal });
 
   function refresh(composing = false) {
+    keyboard.reset();
     version++;
     checking = false;
     deferred = undefined;
     status.style.removeProperty('min-block-size');
     const input = options.request();
     const available = !composing && options.eligible() && input.facts.length > 0 && localLetterLanguage(input.language);
+    returnChoice = available ? input : undefined;
     if (available) check.removeAttribute('aria-disabled');
     else check.setAttribute('aria-disabled', 'true');
     status.textContent = composing ? '' : !localLetterLanguage(input.language)
@@ -161,19 +171,23 @@ export function createLetterInputCheck(doc: Document, options: CheckOptions) {
   }
 
   // Preserve the keyboard position when a primary press lands on the
-  // already focused button. Leave pointer events, click and Tab native.
+  // already focused button. Leave pointer events and click native.
   check.onmousedown = event => {
     if (event.button !== 0 || event.buttons !== 1 || event.detail !== 1 ||
         event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.getModifierState('AltGraph') ||
         doc.activeElement !== check || !doc.hasFocus() || doc.hidden || !doc.getSelection()?.isCollapsed ||
         check.closest(':disabled, [aria-disabled="true"], [hidden], [inert], [aria-hidden="true"]')) return;
-    if (!checking && owns() && options.eligible() && options.current(options.request())) event.preventDefault();
+    if (!checking && owns() && options.eligible() && options.current(options.request())) {
+      event.preventDefault();
+      keyboard.pressed(event);
+    }
   };
   check.onclick = async event => {
     if (!owns() || checking || event.detail > 1 || check.hasAttribute('aria-disabled') || !options.eligible()) return;
     const chosen = options.request();
     if (chosen.kind !== 'letter' || !chosen.facts.length || !localLetterLanguage(chosen.language) ||
         'operationId' in chosen || !options.current(chosen)) return;
+    const settle = keyboard.started(event);
     const ticket = ++version;
     checking = true;
     check.setAttribute('aria-disabled', 'true');
@@ -189,9 +203,18 @@ export function createLetterInputCheck(doc: Document, options: CheckOptions) {
     if (!options.current(chosen) || !options.eligible()) { refresh(); return; }
     checking = false;
     check.removeAttribute('aria-disabled');
-    deferred = { choice: chosen, message: explain(answer, chosen) };
+    const message = explain(answer, chosen);
+    deferred = { choice: chosen, message };
     publish();
+    if (message === guidance.source_unavailable) keyboard.reset();
+    else if (ticket === version && !deferred) settle();
   };
   refresh();
-  return { panel, refresh, dispose() { lifetime.abort(); version++; deferred = undefined; status.textContent = ''; } };
+  return { panel, refresh, dispose() {
+    lifetime.abort();
+    version++;
+    returnChoice = undefined;
+    deferred = undefined;
+    status.textContent = '';
+  } };
 }
