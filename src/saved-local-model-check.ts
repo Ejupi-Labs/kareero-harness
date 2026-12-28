@@ -166,6 +166,16 @@ export function createSavedModelChecks(read: ReadModel) {
           if (event.repeat || held.has(key)) event.preventDefault();
           held.add(key);
         };
+        // Preserve the keyboard position when a primary press lands on the
+        // already focused button. Leave pointer events, click and Tab native.
+        button.onmousedown = event => {
+          const doc = button.ownerDocument;
+          if (event.button !== 0 || event.buttons !== 1 || event.detail !== 1 ||
+              event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.getModifierState('AltGraph') ||
+              doc.activeElement !== button || !doc.hasFocus() || doc.hidden || !doc.getSelection()?.isCollapsed ||
+              button.closest(':disabled, [aria-disabled="true"], [hidden], [inert], [aria-hidden="true"]')) return;
+          if (!active && root.contains(group) && current(choice)) event.preventDefault();
+        };
         button.onclick = event => {
           if (event.detail <= 1 && root.contains(group)) void check(choice);
         };
