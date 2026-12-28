@@ -435,7 +435,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   let draftReadUnavailable = false, draftSourceUnverified = false, draftBusy = false, draftTicket = 0, viewIntent = 0;
   const expectedPublication = structuredClone(options.publication);
   const letterPublication = structuredClone(options.letterPublication);
-  let inputCheck: ReturnType<typeof createLetterInputCheck> | undefined;
+  let inputCheck: (ReturnType<typeof createLetterInputCheck> & { renew(): void }) | undefined;
   function retireInputCheck() {
     inputCheck?.dispose();
     inputCheck = undefined;
@@ -835,12 +835,10 @@ export function createCampaignReviewedMaterial(options: Options) {
   function openWritingPreferences(preparation: HTMLElement, opener: HTMLButtonElement) {
     const root = host, adapter = options.writingPreferences, navigate = options.onWritingCareerProfile;
     if (!root || !adapter || !navigate || !context.campaignId || context.pantaContextId || writingVisit || kind !== 'letter' || !ownsPreparationControl(opener) || preparation.parentElement !== root) return;
-    const hadInputCheck = !!inputCheck;
-    retireInputCheck();
     const hadLocalChoice = !!localAttempt;
     invalidateLocalChoice();
     const visit = holdWritingPreparation(root, preparation, opener);
-    if (hadLocalChoice || hadInputCheck) visit.redraw = true;
+    if (hadLocalChoice) visit.redraw = true;
     const generation = ++writingVisitGeneration;
     root.append(visit.panel);
     visit.view = mountWritingPreferences(visit.panel, {
@@ -873,6 +871,8 @@ export function createCampaignReviewedMaterial(options: Options) {
       ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : undefined;
     const visit: WritingVisit = { root, preparation, opener, panel: doc.createElement('div'), fields: writingFields(preparation), selection: range,
       position: captureDocumentScroll(doc), redraw: false };
+    // Retire pending source reads without replacing the live preparation or its selection.
+    inputCheck?.renew();
     writingVisit = visit;
     withdrawLocalRetry();
     if (presentingLocal) {
@@ -1087,7 +1087,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       if (kind !== 'letter' || !readInputs || !letterPublication || loading || pending || awaitingReview ||
           (context.pantaContextId ? !expectedPublication || !samePublication(letterPublication, expectedPublication)
             : !context.campaignId)) return;
-      return createLetterInputCheck(doc, {
+      const control = createLetterInputCheck(doc, {
         publication: letterPublication,
         request,
         describeId: choicesId + '-model-inputs',
@@ -1096,6 +1096,13 @@ export function createCampaignReviewedMaterial(options: Options) {
           !letterEditor && host === root && root.contains(form) && sameLocalChoice(choice),
         read: (choice, publication) => bounded(readInputs(choice, publication), options.deadlineMs ?? 10_000),
       });
+      return { ...control, renew() {
+        if (inputCheck?.panel !== control.panel) return;
+        retireInputCheck();
+        inputCheck = makeInputCheck();
+        if (inputCheck) control.panel.replaceWith(inputCheck.panel);
+        else control.panel.remove();
+      } };
     }
     inputCheck = makeInputCheck();
     if (inputCheck) form.append(inputCheck.panel);
@@ -1158,13 +1165,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       const previousLanguage = language;
       language = lang.value.trim();
       if (previousLanguage !== language) {
-        const previousPanel = inputCheck?.panel;
-        if (previousPanel) {
-          retireInputCheck();
-          inputCheck = makeInputCheck();
-          if (inputCheck) previousPanel.replaceWith(inputCheck.panel);
-          else previousPanel.remove();
-        }
+        inputCheck?.renew();
         invalidateLocalChoice();
         refreshLocalControls();
       }

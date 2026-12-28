@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
-import { writingPreferenceFixture, visibleButton } from './writing-preference-parent.test-fixture';
+import { activateWritingControl, writingPreferenceFixture, visibleButton } from './writing-preference-parent.test-fixture';
 import type { PacketContext } from './campaign-document-packet';
 import type { Invoke } from './local-goals';
 
@@ -33,7 +33,7 @@ function setup(scope: 'Campaign' | 'Panta', check: () => Promise<unknown>, suppl
   const back = vi.fn();
   const host = document.body.appendChild(document.createElement('main'));
   const view = createNativeCampaignReviewedMaterial({ context, call, onBack: back, writingPreferences: writing.adapter,
-    letterPublication: supplied, publication: scope === 'Panta' ? publication : undefined, makeId: () => id(20) });
+    onWritingCareerProfile: vi.fn(), letterPublication: supplied, publication: scope === 'Panta' ? publication : undefined, makeId: () => id(20) });
   view.mount(host); close.push(() => { view.dispose(); host.remove(); });
   const control = <T extends HTMLElement>(name: string) => host.querySelector<T>(`[data-material-focus="${name}"]`)!;
   const checkButton = () => visibleButton(host, 'Check model draft inputs')!;
@@ -95,6 +95,28 @@ it('retires old checks after input ABA and does not reclaim later focus', async 
   old.click(); await flush(); expect(app.checks()).toHaveLength(1);
   app.checkButton().click(); await flush(); expect(app.checks()).toHaveLength(2);
   expect(app.control('review')).toBeTruthy();
+});
+
+it('retains the letter fields and withdraws a source read when visiting writing preferences', async () => {
+  const first = pending();
+  const app = setup('Campaign', () => first.promise); await flush();
+  app.language('it'); app.choose(); await flush();
+  const original = app.checkButton();
+  const field = app.control<HTMLInputElement>('language');
+  original.click(); await flush();
+  const opener = activateWritingControl(app.host, 'Writing preferences'); await flush();
+  activateWritingControl(app.host, 'Back to Cover letter preparation'); await flush();
+  first.resolve({ status: 'checked', factCount: 1, selectedBytes: 909 }); await flush();
+  expect(document.activeElement).toBe(opener);
+  expect(app.control('language')).toBe(field);
+  expect(field.value).toBe('it');
+  expect(original.isConnected).toBe(false);
+  original.click(); await flush();
+  expect(app.checks()).toHaveLength(1);
+  expect(app.host.textContent).not.toContain('909');
+  app.checkButton().click(); await flush();
+  expect(app.checks()).toHaveLength(2);
+  expect(app.host.textContent).toContain('909');
 });
 
 it('does not deliver a late check after Back or allow its detached action to repeat', async () => {
