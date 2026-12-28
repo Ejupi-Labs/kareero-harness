@@ -70,3 +70,7 @@ For the assembled candidate, both implementation leads review the combined rende
 Reuse the campaign store, its control and evidence semantics, existing-goal custody and Run settings. Keep the [bounded local projection](contracts/campaign-activity.md) separate from the existing read-write CLI status path. One main-window command serves stable campaign pages and an exact selection check. No schema or permission expansion for external activity. Isolate the typed adapter and mounted page from Today and attach them only to the deliberate Saved work route.
 
 Develop native and UI tests from the same contract. Integrate their command, caller and grants on the current Today candidate, then recheck the combined desktop. Compare native, mounted and installed evidence separately. A rollback removes the route, reader and its dedicated grant without changing the saved format or worker.
+
+## Review a saved run and prepare an application
+
+Use the existing saved-results projection and candidate processor for [review from recorded results](contracts/review-candidates-from-recorded-results.md). Revalidate the original evidence key in the candidate transaction. Preserve the existing grant and digest. Keep preparation local to the selected activity route. No additional discovery or delivery authority.

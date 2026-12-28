@@ -532,6 +532,15 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (route.kind === 'campaign-activity') {
       campaignActivity ??= mountCampaignActivity(content, {
         activity, settings: activitySettings, discovery: onlineDiscovery, makeId, back: () => showToday('campaign-activity'),
+        profile: options.profileAdapter,
+        prepare: (goal, host, target, onBack) => {
+          if (route.kind !== 'campaign-activity' || !content.contains(host) ||
+              !('campaignId' in target) || target.goalId !== goal.id) throw new Error('Review unavailable');
+          return mountCampaignPacketPicker(host, {
+            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, appStatus: live,
+            call: options.careerDocumentsInvoke, cvDraftWorkspace,
+          });
+        },
       });
       return;
     }

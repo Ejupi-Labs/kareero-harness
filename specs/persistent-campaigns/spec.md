@@ -70,3 +70,7 @@ Bootstrap starts on a platform with an existing installed native pairing path, u
 A person with several goals needs to spot a missed or uncertain online search and reach the right plan without changing which goal is active. From Today, open [Campaign activity](contracts/campaign-activity.md), compare two same-title goals, check a later page and open just that plan’s Run settings. Return to the same entry and check its saved state after restart.
 
 Acceptance requires an accurate distinction between eligible schedules, overlapping blockers and unconfirmed attempts across revisions. Preserve empty, stale and unavailable states, exact plan ownership, focus and all current grant boundaries. Verify the read-only and installed journeys in the contract before claiming the outcome.
+
+## Review a saved run and prepare an application
+
+From the results of one confirmed scheduled search, [review that run’s candidates](contracts/review-candidates-from-recorded-results.md), choose whether to process them and prepare an application for an eligible result. A person can return to the original run after leaving and reopening Campaign activity. Opening a saved result remains passive.

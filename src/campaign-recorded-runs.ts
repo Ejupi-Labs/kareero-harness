@@ -1,5 +1,6 @@
 import { attemptStates } from './local-online-discovery';
-import type { ActivityRow, ActivityRun, RunCursor, RunGroup, RunPage, createLocalCampaignActivity } from './local-campaign-activity';
+import { sameActivityPlan, sameRun, type ActivityRow, type ActivityRun, type RunCursor, type RunGroup, type RunPage, type createLocalCampaignActivity } from './local-campaign-activity';
+import type { OfferRunReview } from './saved-run-candidates';
 import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
 type RunReader = Pick<ReturnType<typeof createLocalCampaignActivity>, 'runs' | 'runResults'>;
@@ -12,7 +13,7 @@ const shortId = (id: string) => id.slice(0, 8) + '…' + id.slice(-8);
 
 export function mountRecordedRuns(
   host: HTMLElement, original: ActivityRow, reader: RunReader,
-  back: (trigger: HTMLButtonElement) => void, options: { fromUnconfirmedSettings?: true } = {},
+  back: (trigger: HTMLButtonElement) => void, options: { fromUnconfirmedSettings?: true; offerReview?: OfferRunReview } = {},
 ) {
   const doc = host.ownerDocument;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) => {
@@ -28,7 +29,7 @@ export function mountRecordedRuns(
   root.setAttribute('aria-labelledby', heading.id);
   const position = watchReadingPosition(doc);
   const lifetime = new AbortController();
-  const live = () => !lifetime.signal.aborted && root.isConnected && !root.hidden;
+  const live = () => !lifetime.signal.aborted && root.isConnected && host.contains(root) && !root.closest('[hidden], [inert]');
   let read = 0, focusVersion = 0, busy = false, usable = false;
   const fromSettings = options.fromUnconfirmedSettings === true;
   const hasUnconfirmed = fromSettings || original.unresolvedEarlier || original.unresolvedCurrent;
@@ -98,6 +99,20 @@ export function mountRecordedRuns(
   navigation.append(unconfirmed, all, refresh, previous, next);
   const list = el('div');
   list.className = 'campaign-run-list';
+  const reviews = new Map<HTMLElement, { dispose?: () => void }>();
+  const reviewing = () => list.querySelector('.recorded-candidate-choice[aria-busy="true"]');
+  function retireReview(owner: HTMLElement) {
+    const review = reviews.get(owner);
+    reviews.delete(owner);
+    review?.dispose?.();
+  }
+  function retireReviews() {
+    for (const owner of reviews.keys()) retireReview(owner);
+  }
+  // Keep the other expanded rows readable during a local review check.
+  const held = new Set<HTMLButtonElement>();
+  const reviewChanges = new MutationObserver(updateListControls);
+  if (options.offerReview && !fromSettings) reviewChanges.observe(list, { subtree: true, attributes: true, attributeFilter: ['aria-busy'] });
   const pageHeading = el('h2');
   pageHeading.tabIndex = -1;
   root.append(heading, intro, exit, reason, checks, navigation, list);
@@ -121,14 +136,35 @@ export function mountRecordedRuns(
       control.hidden = !available && doc.activeElement !== control;
       control.setAttribute('aria-disabled', String(busy || !usable || !available));
     }
-    for (const control of list.querySelectorAll('button')) {
+    updateListControls();
+  }
+
+  function updateListControls() {
+    const checking = reviewing();
+    for (const control of list.querySelectorAll('article > button')) {
       const open = control.getAttribute('aria-expanded') === 'true';
-      control.setAttribute('aria-disabled', String(!open && (busy || !usable)));
+      control.setAttribute('aria-disabled', String(!open && (busy || !usable || !!checking)));
+    }
+    // A review can also disable its own control. Only release our temporary holds.
+    for (const control of held) {
+      if (!list.contains(control)) held.delete(control);
+      else if (!busy && usable && !checking) {
+        control.removeAttribute('aria-disabled');
+        held.delete(control);
+      }
+    }
+    if (busy || !usable || checking) {
+      for (const control of list.querySelectorAll<HTMLButtonElement>('.recorded-candidate-choice button')) {
+        if (checking?.contains(control) || control.getAttribute('aria-disabled') === 'true') continue;
+        held.add(control);
+        control.setAttribute('aria-disabled', 'true');
+      }
     }
   }
 
   function failed(stale: boolean) {
     usable = false;
+    retireReviews();
     status.textContent = stale
       ? 'This plan or run changed. Refresh the history or go back to ' + (fromSettings ? 'run settings.' : 'activity.')
       : 'Kareero could not check this history. Choose Refresh to try again.';
@@ -161,6 +197,7 @@ export function mountRecordedRuns(
     const toggle = button('Show saved results', trigger => {
       if (results.hidden) void reveal(run, trigger, results);
       else {
+        retireReview(results);
         results.hidden = true;
         results.replaceChildren();
         caption(false);
@@ -179,7 +216,7 @@ export function mountRecordedRuns(
     item.append(toggle, results);
 
     async function reveal(selected: ActivityRun, trigger: HTMLButtonElement, destination: HTMLElement) {
-      if (busy || !usable) return;
+      if (busy || !usable || reviewing()) return;
       const serial = ++read, stillHere = owns(trigger);
       busy = true;
       status.textContent = 'Checking this run’s saved results…';
@@ -187,7 +224,8 @@ export function mountRecordedRuns(
       const answer = await reader.runResults(original, selected);
       if (!live() || serial !== read || !list.contains(trigger)) return;
       busy = false;
-      if (answer.status !== 'run_results') {
+      if (answer.status !== 'run_results' || !sameActivityPlan(answer.row, original) ||
+          !sameRun(answer.run, selected) || answer.candidates.length !== selected.candidateCount) {
         failed(answer.status === 'stale');
         return;
       }
@@ -207,6 +245,18 @@ export function mountRecordedRuns(
       destination.hidden = false;
       caption(true);
       status.textContent = answer.candidates.length === 1 ? 'One saved result shown.' : answer.candidates.length + ' saved results shown.';
+      if (options.offerReview && !fromSettings && group === 'all' && answer.candidates.length &&
+          answer.row.goal.title === original.goal.title && answer.row.goal.createdAt === original.goal.createdAt) {
+        const review: { dispose?: () => void } = {};
+        reviews.set(destination, review);
+        const available = () => {
+          const checking = reviewing();
+          return live() && usable && !busy && reviews.get(destination) === review && list.contains(item) && item.contains(trigger) &&
+            item.contains(destination) && !destination.closest('[hidden], [inert]') && destination.contains(candidates) &&
+            trigger.getAttribute('aria-expanded') === 'true' && (!checking || destination.contains(checking));
+        };
+        review.dispose = options.offerReview(destination, answer, available);
+      }
     }
     return item;
   }
@@ -219,6 +269,7 @@ export function mountRecordedRuns(
     busy = true;
     usable = false;
     // Keep a focused navigation control in place until the reply arrives.
+    retireReviews();
     list.replaceChildren();
     checked.textContent = '';
     status.textContent = 'Checking recorded runs…';
@@ -256,6 +307,8 @@ export function mountRecordedRuns(
   return () => {
     read++;
     lifetime.abort();
+    reviewChanges.disconnect();
+    retireReviews();
     position.dispose();
     root.remove();
   };

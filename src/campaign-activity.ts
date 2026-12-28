@@ -1,4 +1,5 @@
 import { attemptStates, type OnlineDiscovery } from './local-online-discovery';
+import { offerRecordedCandidates, type RecordedRunServices } from './saved-run-candidates';
 import { dueSearchAvailable } from './due-campaign-search';
 import { mountDueSearchReview } from './review-due-search';
 import { mountCampaignRunSettings } from './campaign-run-settings';
@@ -7,10 +8,10 @@ import { sameActivityPlan, type ActivityCursor, type ActivityPage, type Activity
 import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { mountRecordedRuns } from './campaign-recorded-runs';
 
-type Options = {
+type Options = RecordedRunServices & {
   activity: ReturnType<typeof createLocalCampaignActivity>;
   settings: CampaignSettingsService;
-  discovery: Pick<OnlineDiscovery, 'status' | 'run'>;
+  discovery: Pick<OnlineDiscovery, 'run'> & RecordedRunServices['discovery'];
   makeId: () => string;
   back: () => void;
 };
@@ -290,6 +291,7 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
     host.append(panel);
     const close = mountDueSearchReview(panel, row, {
       activity: options.activity, service: options.discovery, makeId: options.makeId,
+      offerReview: offerRecordedCandidates(panel, row, options),
       back: () => {
         closeDetail?.();
         closeDetail = undefined;
@@ -314,7 +316,7 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
       focusWorkspaceControl(heading);
       reading.revealed();
       void load(cursor, heading, row, 'runs');
-    });
+    }, { offerReview: offerRecordedCandidates(panel, row, options) });
     closeDetail = () => { close(); panel.remove(); };
   }
 

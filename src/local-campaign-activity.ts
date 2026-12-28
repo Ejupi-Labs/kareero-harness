@@ -104,7 +104,7 @@ function candidate(value: unknown): value is RunResults['candidates'][number] {
     !!trimUnicodeWhitespace(value.title) && new TextEncoder().encode(value.title).length <= 512 &&
     !/[\p{Cc}\p{Cs}]/u.test(value.title) && publicDomain(value.domain);
 }
-function sameRun(a: ActivityRun, b: ActivityRun): boolean {
+export function sameRun(a: ActivityRun, b: ActivityRun): boolean {
   return a.operationId === b.operationId && a.revision === b.revision && a.due === b.due &&
     a.startedAt === b.startedAt && a.outcome === b.outcome && a.candidateCount === b.candidateCount && a.recordKey === b.recordKey;
 }

@@ -239,7 +239,8 @@ it('reads the original lost reply on demand despite a newer run and advanced sch
   expect(review.canCheck()).toBe(true);
   expect(test.call).toHaveBeenCalledTimes(3);
   expect(await review.check()).toEqual({
-    state: 'results', run: { startedAt: now, outcome: 'completed' }, candidates,
+    state: 'results', results: { status: 'run_results', checkedAt: now + 3,
+      row: { ...advanced, used: 3, nextDue: now + 7_200 }, run: recorded, candidates },
   });
   const owner = { version: 1, goalId: row.goal.id, campaignId: row.campaignId, revision: row.revision };
   expect(test.call.mock.calls.slice(3)).toEqual([
@@ -262,7 +263,8 @@ it.each([
     .mockResolvedValueOnce(retained(partial, []));
   const review = (await test.review())!;
   await review.run();
-  expect(await review.check()).toEqual({ state: 'results', run: { startedAt: now, outcome: 'partial' }, candidates: [] });
+  expect(await review.check()).toEqual({ state: 'results', results: { status: 'run_results', checkedAt: now + 3,
+    row: advanced, run: partial, candidates: [] } });
 });
 
 it.each([

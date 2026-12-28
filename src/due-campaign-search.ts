@@ -1,4 +1,4 @@
-import { sameActivityPlan, type ActivityRow, type ActivityRun, type createLocalCampaignActivity } from './local-campaign-activity';
+import { sameActivityPlan, sameRun, type ActivityRow, type ActivityRun, type RunResults, type createLocalCampaignActivity } from './local-campaign-activity';
 import { isGoalId } from './local-goals';
 import type { Campaign, OnlineDiscovery, attemptStates } from './local-online-discovery';
 
@@ -10,7 +10,7 @@ type RecordedRun = Pick<ActivityRun, 'startedAt' | 'outcome'>;
 export type DueSearchCheck =
   | { state: 'ignored' | 'absent' | 'unavailable' }
   | { state: 'uncertain' | 'unsuccessful' | 'no-results'; run: RecordedRun }
-  | { state: 'results'; run: RecordedRun; candidates: readonly { title: string; domain: string }[] };
+  | { state: 'results'; results: RunResults };
 
 export type DueSearchReview = {
   model: string;
@@ -94,8 +94,9 @@ export async function reviewDueSearch(
 
           const results = await activity.runResults(selected, match);
           if (!active()) return { state: 'ignored' };
-          if (results.status !== 'run_results' || !sameOwner(results.row, selected)) return { state: 'unavailable' };
-          return { state: 'results', run, candidates: results.candidates };
+          if (results.status !== 'run_results' || !sameOwner(results.row, selected) ||
+              !sameRun(results.run, match) || results.candidates.length !== match.candidateCount) return { state: 'unavailable' };
+          return { state: 'results', results };
         } catch {
           return { state: active() ? 'unavailable' : 'ignored' };
         } finally {

@@ -294,6 +294,34 @@ fn distinguishes_saved_partial_and_empty_results_from_missing_or_oversized_evide
         read_activity(root, select(&run["recordKey"]))["status"],
         "run_results"
     );
+    // Older unresolved attempts block processing but never hide the partial result.
+    let process = || {
+        let mut db = open(root, false).unwrap().unwrap();
+        let tx = db.transaction().unwrap();
+        let scope = advance::Occurrence {
+            version: 1,
+            campaign_id: campaign,
+            expected_revision: 2,
+            operation_id: operation,
+        };
+        activity::check_recorded(
+            &tx,
+            goal,
+            scope,
+            CHECKED - 1,
+            run["recordKey"].as_str().unwrap(),
+        )
+    };
+    assert_eq!(process(), Err(Error::UncertainAttempt));
+    open(root, false)
+        .unwrap()
+        .unwrap()
+        .execute(
+            "DELETE FROM attempts WHERE revision=1 AND status IN ('claimed','uncertain')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(process(), Ok(()));
     partial.discovery_diagnostic = None;
     replace(wire(&partial).unwrap());
     let unverified = read_activity(root, list.clone());

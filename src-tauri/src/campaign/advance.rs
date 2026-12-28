@@ -5,6 +5,8 @@ use crate::vacancy_assessment::matching::{AssessmentBinding, Status as DecisionS
 use provider_connections::{ats_posting, greenhouse};
 use serde::de::DeserializeOwned;
 
+pub(super) mod recorded;
+
 const KIND: &str = "candidate_continuation";
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -44,12 +46,30 @@ pub(super) struct Envelope<T> {
     pub request: T,
 }
 
+// A recorded selection fences this visit only. Never persist it in the
+// occurrence, grant digest or child identities shared with other callers.
+#[derive(Clone)]
+enum Origin {
+    Foreground,
+    Background,
+    Recorded(String),
+}
+
+impl Origin {
+    fn check(&self, tx: &Transaction<'_>, goal: Uuid, scope: Occurrence, at: i64) -> Result<()> {
+        if let Self::Recorded(key) = self {
+            activity::check_recorded(tx, goal, scope, at, key)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Permit {
     goal: Uuid,
     scope: Occurrence,
     hash: String,
-    background: bool,
+    origin: Origin,
     children: Vec<(Uuid, Uuid)>,
 }
 
@@ -104,11 +124,19 @@ impl Permit {
         Ok(Some(children))
     }
     pub(super) fn check(&self, tx: &Transaction<'_>, at: i64) -> Result<()> {
+        self.origin.check(tx, self.goal, self.scope, at)?;
         let (plan, evidence) = load(tx, self.goal, self.scope)?;
         let hash = review_digest(self.goal, self.scope, &plan, &evidence)?;
         if hash != self.hash
             || self.recorded_children(tx)?.as_ref() != Some(&self.children)
-            || blocked(tx, self.scope, &plan, at, self.background)?.is_some()
+            || blocked(
+                tx,
+                self.scope,
+                &plan,
+                at,
+                matches!(self.origin, Origin::Background),
+            )?
+            .is_some()
         {
             return Err(Error::ReviewUnavailable);
         }
@@ -332,7 +360,7 @@ pub(super) fn admit_from_search_plan(
         goal,
         scope,
         hash,
-        background: false,
+        origin: Origin::Foreground,
         children: Vec::new(),
     };
     permit.record(tx, evidence.leads.len(), Some(policy))
@@ -612,7 +640,7 @@ fn snapshot(
     at: i64,
     approval: Option<&str>,
     review: bool,
-    background: bool,
+    origin: Origin,
 ) -> Result<Snapshot> {
     GoalStore::new(root)
         .get_existing_goal(&goal.to_string())
@@ -625,13 +653,15 @@ fn snapshot(
             TransactionBehavior::Deferred
         })
         .map_err(database_error)?;
+    origin.check(&tx, goal, scope, at)?;
+    let background = matches!(origin, Origin::Background);
     let (plan, evidence) = load(&tx, goal, scope)?;
     let hash = review_digest(goal, scope, &plan, &evidence)?;
     let mut permit = Permit {
         goal,
         scope,
         hash,
-        background,
+        origin,
         children: Vec::new(),
     };
     let prior = permit.recorded_children(&tx)?;
@@ -692,9 +722,12 @@ fn snapshot(
     } else {
         "exhausted"
     };
-    let reply = json!({"version":1,"goalId":goal,"campaignId":scope.campaign_id,"expectedRevision":scope.expected_revision,"operationId":scope.operation_id,
+    let mut reply = json!({"version":1,"goalId":goal,"campaignId":scope.campaign_id,"expectedRevision":scope.expected_revision,"operationId":scope.operation_id,
         "reviewDigest":permit.hash,"authorized":authorized,"expiresAt":plan.expires_at,"hasMatching":plan.matching.is_some(),"matching":plan.matching,"status":status,
         "candidates":rows,"shortlist":shortlist});
+    if let Origin::Recorded(key) = &permit.origin {
+        reply["recordKey"] = json!(key);
+    }
     tx.commit().map_err(database_error)?;
     Ok(Snapshot {
         reply,
@@ -786,7 +819,7 @@ pub(super) fn background_step(root: &Path, at: i64) -> Result<Option<Snapshot>> 
             let Some(state) = current_work(
                 root,
                 g.goal,
-                snapshot(root, g.goal, g.scope, at, None, false, true),
+                snapshot(root, g.goal, g.scope, at, None, false, Origin::Background),
             )?
             else {
                 continue;
@@ -838,7 +871,7 @@ pub(super) fn inspect(
     at: i64,
     review: bool,
 ) -> Result<Value> {
-    Ok(snapshot(root, goal, scope, at, None, review, false)?.reply)
+    Ok(snapshot(root, goal, scope, at, None, review, Origin::Foreground)?.reply)
 }
 pub(super) async fn execute<F>(
     root: &Path,
@@ -858,7 +891,7 @@ where
         clock(),
         Some(&auth.review_digest),
         false,
-        false,
+        Origin::Foreground,
     )?;
     act(root, first, clock, reader).await
 }
@@ -907,10 +940,12 @@ where
         clock(),
         None,
         false,
-        permit.background,
+        permit.origin,
     )?;
     Ok(after.reply)
 }
 
+#[cfg(test)]
+mod recorded_tests;
 #[cfg(test)]
 mod worker_tests;

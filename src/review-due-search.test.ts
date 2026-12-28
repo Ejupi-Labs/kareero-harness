@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
+import { newCriterion, newMatching, prepareMatching } from './campaign-matching';
+import { mountDueSearchReview } from './review-due-search';
+import { createLocalCampaignActivity, type RunResults } from './local-campaign-activity';
 import { createOnlineDiscovery } from './local-online-discovery';
 import type { Goal, Invoke } from './local-goals';
 
@@ -31,12 +34,12 @@ const flush = async () => { for (let n = 0; n < 64; n++) await Promise.resolve()
 const disposals: Array<() => void> = [];
 afterEach(() => { disposals.splice(0).forEach(dispose => dispose()); document.body.replaceChildren(); vi.restoreAllMocks(); });
 
-function mount(activity: Invoke, discovery: Invoke) {
+function mount(activity: Invoke, discovery: Invoke, careerDocumentsInvoke?: Invoke) {
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   vi.spyOn(Date, 'now').mockReturnValue(checkedAt * 1000);
   const host = document.body.appendChild(document.createElement('main'));
   const native = vi.fn(activity), online = vi.fn(discovery);
-  const app = mountApp(host, { entrance: false, campaignActivityInvoke: native,
+  const app = mountApp(host, { entrance: false, campaignActivityInvoke: native, careerDocumentsInvoke,
     onlineDiscovery: createOnlineDiscovery(online), makeId: () => id(90), adapter: {
       today: async () => ({ ok: true as const, value: goal }), get: async () => ({ ok: true as const, value: goal }),
       listSavedGoals: async () => ({ ok: true as const, value: { goals: [other], nextGoalId: null } }),
@@ -248,8 +251,8 @@ const savedPage = (run: ReturnType<typeof checkedRun>) => ({ version: 1, status:
 const savedResults = (run: ReturnType<typeof checkedRun>, candidates: Array<{ title: string; domain: string }>) =>
   ({ version: 1, status: 'run_results', checkedAt, row: advanced, run, candidates });
 
-async function openSubmittedReview(activity: Invoke, discovery: Invoke) {
-  const view = mount(activity, discovery); await flush();
+async function openSubmittedReview(activity: Invoke, discovery: Invoke, careerDocumentsInvoke?: Invoke) {
+  const view = mount(activity, discovery, careerDocumentsInvoke); await flush();
   await view.press(view.button('Campaign activity')); await view.press(view.button('Next'));
   await view.press(view.button('Review due search'));
   return view;
@@ -291,7 +294,8 @@ it.each([
   expect(result?.getAttribute('aria-atomic')).toBe('true');
   expect(result?.textContent).toBe(outcome === 'partial' ? 'Partial · 1 saved listing' : 'No saved listings');
   expect(result?.closest('.due-search-check')?.contains(check)).toBe(true);
-  expect(results.querySelector('[role="status"]')).toBeNull();
+  expect(results.querySelectorAll('[role="status"]')).toHaveLength(candidates.length ? 1 : 0);
+  if (candidates.length) expect(results.querySelector('.recorded-candidate-choice [role="status"]')?.textContent).toBe('');
   if (outcome === 'partial') {
     expect(results.textContent?.toLowerCase()).toContain('partial');
     expect(results.textContent).toContain('Loading assistant');
@@ -349,7 +353,9 @@ it.each(['lost', 'malformed', 'read unavailable'] as const)(
     const initial = feedback.textContent;
     if (scenario !== 'read unavailable') expect(initial).toContain('could not confirm this run at first');
     await view.press(check);
-    expect([...review.querySelectorAll('[role="status"]')]).toEqual([feedback]);
+    const choice = review.querySelector('.recorded-candidate-choice [role="status"]');
+    expect([...review.querySelectorAll('[role="status"]')]).toEqual(scenario === 'read unavailable' ? [feedback] : [feedback, choice]);
+    if (scenario !== 'read unavailable') expect(choice?.textContent).toBe('');
     expect(review.querySelector('.due-search-run-reply')?.textContent).toBe(initial);
     expect(feedback.closest('.due-search-check')?.contains(check)).toBe(true);
     expect(feedback.textContent).toBe(scenario === 'read unavailable' ? 'History unavailable' : 'Partial · 1 saved listing');
@@ -454,4 +460,124 @@ it('does not paint an already requested result after returning to activity', asy
   expect(view.host.textContent).not.toContain('Loading assistant');
   expect(document.activeElement).toBe(focus);
   expect(view.online).toHaveBeenCalledTimes(2);
+});
+
+it('retires the exact checked run before reading it again and keeps an empty answer passive', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  vi.spyOn(Date, 'now').mockReturnValue(checkedAt * 1000);
+  const host = document.body.appendChild(document.createElement('main'));
+  const run = checkedRun('partial', 1), empty = checkedRun('partial', 0);
+  const listings = [{ title: 'Loading assistant', domain: 'jobs.example.org' }];
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(selection())
+    .mockResolvedValueOnce(savedPage(run)).mockResolvedValueOnce(savedResults(run, listings))
+    .mockResolvedValueOnce(savedPage(empty)).mockResolvedValueOnce(savedResults(empty, []))
+    .mockResolvedValueOnce(savedPage(run)).mockResolvedValueOnce(savedResults(run, listings));
+  const online = vi.fn<Invoke>().mockResolvedValueOnce(status).mockRejectedValueOnce(new Error('Lost reply'));
+  const entries: { results: RunResults; available: () => boolean; dispose: () => void }[] = [];
+  const close = mountDueSearchReview(host, { ...row, last: { ...row.last, kind: 'attempt', outcome: 'completed' } }, {
+    activity: createLocalCampaignActivity(activity), service: createOnlineDiscovery(online), makeId: () => id(90),
+    back: () => { close(); },
+    offerReview(parent, results, available) {
+      expect(parent.querySelector('li')?.textContent).toContain('Loading assistant');
+      expect(parent.textContent).toContain('partial coverage');
+      expect(available()).toBe(true);
+      const action = parent.appendChild(document.createElement('button'));
+      const dispose = vi.fn(() => {
+        expect(available()).toBe(false);
+        expect(action.isConnected).toBe(true);
+        action.remove();
+      });
+      entries.push({ results, available, dispose });
+      return dispose;
+    },
+  });
+  disposals.push(close);
+  await flush();
+  const button = (label: string) => [...host.querySelectorAll('button')].find(node => node.textContent === label)!;
+  button('Run due search').click();
+  await flush();
+  expect(entries).toHaveLength(0);
+  const check = button('Check this run');
+  check.focus();
+  check.click();
+  await flush();
+  expect(entries[0].results).toEqual({ status: 'run_results', checkedAt, row: advanced, run, candidates: listings });
+  expect(document.activeElement).toBe(check);
+  check.click();
+  expect(entries[0].dispose).toHaveBeenCalledOnce();
+  await flush();
+  expect(host.textContent).toContain('No listings were saved');
+  expect(entries).toHaveLength(1);
+  check.click();
+  await flush();
+  expect(entries[0].available()).toBe(false);
+  expect(entries[1].available()).toBe(true);
+  button('Back to campaign activity').click();
+  expect(entries[1].dispose).toHaveBeenCalledOnce();
+  expect(online).toHaveBeenCalledTimes(2);
+  expect(activity).toHaveBeenCalledTimes(7);
+});
+
+it('opens the exact shortlisted assessment from a submitted partial run and returns to the same saved result', async () => {
+  const run = checkedRun('partial', 1);
+  const title = 'Loading assistant', domain = 'boards.greenhouse.io';
+  const saved = savedResults(run, [{ title, domain }]);
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(laterPage)
+    .mockResolvedValueOnce(selection()).mockResolvedValueOnce(savedPage(run))
+    .mockResolvedValueOnce(saved).mockResolvedValueOnce(saved);
+  const matching = prepareMatching({ ...newMatching(), enabled: true,
+    criteria: [{ ...newCriterion(), accepted: 'Day shift' }] })!;
+  const selected = { ...campaign, plan: { ...plan, allowedDomains: [domain], matching } };
+  const binding = { campaignId: row.campaignId, expectedRevision: row.revision, operationId: run.operationId,
+    recordKey: run.recordKey };
+  const target = { goalId: other.id, campaignId: row.campaignId, assessmentId: id(93) };
+  const sourceUrl = 'https://boards.greenhouse.io/example/jobs/42';
+  const discovery = vi.fn<Invoke>().mockResolvedValueOnce({ ...status, campaigns: [selected] })
+    .mockResolvedValueOnce({ version: 1, status: run.outcome, operationId: run.operationId,
+      campaignId: row.campaignId, revision: row.revision })
+    .mockResolvedValueOnce({ ...status, campaigns: [{ ...selected, used: advanced.used, nextDue: advanced.nextDue }] })
+    .mockResolvedValueOnce({ version: 1, goalId: other.id, ...binding, status: 'shortlisted', authorized: true,
+      reviewDigest: 'c'.repeat(64), hasMatching: true, matching, expiresAt: row.expiresAt, shortlist: [target.assessmentId],
+      candidates: [{ title, sourceUrl, apiUrl: 'https://boards-api.greenhouse.io/v1/boards/example/jobs/42',
+        stage: 'eligible', reason: 'eligible', verificationId: id(92), assessmentId: target.assessmentId, rank: 7 }] });
+  const documents = vi.fn<Invoke>().mockResolvedValueOnce({ version: 1, ...target, status: 'candidate',
+    candidateDigest: 'd'.repeat(64), title, organization: 'Example warehouse',
+    officialIdentity: { authority: 'greenhouse', tenant: 'example', postingId: '42' } });
+  const view = await openSubmittedReview(activity, discovery, documents);
+  await view.press(view.button('Run due search'));
+  await view.press(view.button('Check this run'));
+  const result = view.host.querySelector('[aria-label="Saved results for this run"] li')!;
+  expect(result.textContent).toContain(title);
+  const review = view.button('Review candidates');
+  await view.press(review);
+  expect(view.host.querySelector('.recorded-candidate-review')?.textContent).toContain('Partial search');
+  const prepare = view.button('Prepare application');
+  expect(prepare.closest('li')?.textContent).toContain(sourceUrl);
+  expect(documents).not.toHaveBeenCalled();
+  await view.press(prepare);
+  expect(document.activeElement?.textContent).toBe('Campaign document packet');
+  expect(view.button('Review documents for this vacancy').closest('li')?.textContent)
+    .toContain('Example warehouse · greenhouse / example / 42');
+  await view.press(view.button('Back to candidates'));
+  expect(document.activeElement).toBe(prepare);
+  await view.press(view.button('Back to saved results'));
+  expect(document.activeElement).toBe(review);
+  expect(view.button('Review candidates')).toBe(review);
+  expect(view.host.querySelector('[aria-label="Saved results for this run"] li')).toBe(result);
+  expect(view.host.querySelector('.due-search-check [role="status"]')?.textContent).toBe('Partial · 1 saved listing');
+  const read = ['read_campaign_activity', envelope('run_results', { goalId: other.id, campaignId: row.campaignId,
+    revision: row.revision, operationId: run.operationId, recordKey: run.recordKey })];
+  expect(view.native.mock.calls.slice(3)).toEqual([
+    ['read_campaign_activity', envelope('runs', { goalId: other.id, campaignId: row.campaignId,
+      revision: row.revision, group: 'all', cursor: null })], read, read,
+  ]);
+  expect(view.online.mock.calls).toEqual([
+    ['goal_campaign_search', statusInput],
+    ['goal_campaign_search', { input: { goalId: other.id, action: 'run_due', request: { version: 1,
+      requestId: run.operationId, campaignId: row.campaignId, expectedRevision: row.revision, expectedDue: row.nextDue } } }],
+    ['goal_campaign_search', statusInput],
+    ['goal_campaign_search', { input: { goalId: other.id, action: 'recorded_candidates',
+      request: { version: 1, ...binding, step: 'candidate_status' } } }],
+  ]);
+  expect(documents.mock.calls).toEqual([['manage_goal_packet_candidate', { input: { version: 1, action: 'get', ...target } }]]);
 });
