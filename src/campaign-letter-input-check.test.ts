@@ -299,3 +299,77 @@ it.each(['current', 'language', 'source', 'back'])('preserves selected progress 
   }
   expect(app.checks()).toHaveLength(1);
 });
+
+it.each(['Campaign', 'Panta'] as const)('protects the focused %s check on a plain press without replacing click or Tab', async scope => {
+  const reply = pending();
+  const app = setup(scope, () => reply.promise);
+  await flush();
+  app.language('it');
+  app.choose();
+  const button = app.checkButton();
+  const group = button.parentElement!;
+  const previous = app.control('review');
+  expect(group.previousElementSibling).toBe(previous);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const mouse = (type: string, change: MouseEventInit = {}) => button.dispatchEvent(new MouseEvent(type, {
+    bubbles: true, cancelable: true, detail: 1, button: 0, buttons: 1, ...change,
+  }));
+  previous.focus();
+  expect(mouse('mousedown')).toBe(true);
+  expect(document.activeElement).toBe(previous);
+  button.focus();
+  for (const change of [
+    {detail: 0}, {detail: 2}, {button: 2, buttons: 2}, {buttons: 3},
+    {shiftKey: true}, {ctrlKey: true}, {altKey: true}, {metaKey: true},
+  ]) expect(mouse('mousedown', change)).toBe(true);
+  hidden.mockReturnValueOnce(true);
+  expect(mouse('mousedown')).toBe(true);
+  vi.mocked(document.hasFocus).mockReturnValueOnce(false);
+  expect(mouse('mousedown')).toBe(true);
+  button.disabled = true;
+  expect(mouse('mousedown')).toBe(true);
+  button.disabled = false;
+  button.focus();
+  button.setAttribute('aria-disabled', 'true');
+  expect(mouse('mousedown')).toBe(true);
+  button.removeAttribute('aria-disabled');
+  const selection = document.getSelection()!;
+  selection.selectAllChildren(group.querySelector('p')!);
+  expect(selection.isCollapsed).toBe(false);
+  expect(mouse('mousedown')).toBe(true);
+  expect(selection.isCollapsed).toBe(false);
+  selection.removeAllRanges();
+
+  expect(mouse('pointerdown')).toBe(true);
+  expect(mouse('mousedown')).toBe(false);
+  expect(mouse('pointerup', {buttons: 0})).toBe(true);
+  expect(mouse('mouseup', {buttons: 0})).toBe(true);
+  expect(app.checks()).toHaveLength(0);
+  expect(mouse('click', {buttons: 0})).toBe(true);
+  await flush();
+  expect(app.checks()).toHaveLength(1);
+  expect(document.activeElement).toBe(button);
+  expect(mouse('mousedown')).toBe(true);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  reply.resolve({status: 'checked', factCount: 1, selectedBytes: 27});
+  await flush();
+  expect(document.activeElement).toBe(button);
+  expect(group.querySelector('[role="status"]')?.textContent).toContain('27 of 12,288');
+  expect(scroll).not.toHaveBeenCalled();
+  // jsdom checks cancellation only. The physical visit verifies the destination.
+  for (const [key, shiftKey] of [['Tab', false], ['Tab', true], ['Unidentified', true]] as const) {
+    expect(button.dispatchEvent(new KeyboardEvent('keydown', {
+      key, code: 'Tab', shiftKey, bubbles: true, cancelable: true,
+    }))).toBe(true);
+  }
+  expect(app.checks()).toHaveLength(1);
+
+  // Reconnecting the original markup cannot restore a retired binding.
+  app.language('fr-CH');
+  expect(group.isConnected).toBe(false);
+  app.host.append(group);
+  button.focus();
+  expect(document.activeElement).toBe(button);
+  expect(mouse('mousedown')).toBe(true);
+  expect(app.checks()).toHaveLength(1);
+});

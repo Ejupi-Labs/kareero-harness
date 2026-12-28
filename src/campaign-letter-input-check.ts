@@ -160,6 +160,15 @@ export function createLetterInputCheck(doc: Document, options: CheckOptions) {
     } finally { for (const sample of samples) sample.remove(); }
   }
 
+  // Preserve the keyboard position when a primary press lands on the
+  // already focused button. Leave pointer events, click and Tab native.
+  check.onmousedown = event => {
+    if (event.button !== 0 || event.buttons !== 1 || event.detail !== 1 ||
+        event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.getModifierState('AltGraph') ||
+        doc.activeElement !== check || !doc.hasFocus() || doc.hidden || !doc.getSelection()?.isCollapsed ||
+        check.closest(':disabled, [aria-disabled="true"], [hidden], [inert], [aria-hidden="true"]')) return;
+    if (!checking && owns() && options.eligible() && options.current(options.request())) event.preventDefault();
+  };
   check.onclick = async event => {
     if (!owns() || checking || event.detail > 1 || check.hasAttribute('aria-disabled') || !options.eligible()) return;
     const chosen = options.request();
