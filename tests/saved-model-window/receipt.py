@@ -137,6 +137,12 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
                   'discovery':3, 'cancel':3, 'restored':4, 'second-header':4, 'first-header':4, 'action':4, 'pending':5, 'answer':5,
                   'back':5 if scope in visit.ACTIVE else 4, 'returned':6 if scope in visit.ACTIVE else 5,
                   'reopened':7, 'final-back':7, 'finished-back':8}
+    if scope == 'matched':
+        milestones.update(instructions=5,start=5,checking=6,stop=6,stopping=7,cancelled=7,
+                          back=7,returned=8,reopened=9,**{'final-back':9,'finished-back':10})
+    elif scope == 'departure':
+        milestones.update(instructions=2,start=2,checking=3,back=3,returned=4,reopened=5,
+                          retiring=5,polling=5,retired=5,**{'final-back':5,'finished-back':6})
     for row, name in zip(rows, names, strict=True):
         focus = visit.FRAME_FOCUS[name]
         insist(type(row) is dict and row.keys() == FRAME_FIELDS and row['name'] == name and row['focus'] == focus
@@ -155,24 +161,49 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
                and sum(k['key'] not in visit.NAVIGATION for k in keys[:index]) == milestones[name]
                and (measurements['check'] is not None) is facts['proof']
                and all((measurements[field] is not None) is facts['proof'] for field in window.ROW_TEXT)
-               and (measurements['status'] is not None) is (name in ('pending','answer','back') and facts['proof']))
+               and (measurements['status'] is not None) is (facts['proof'] and facts['messages'][1] != 'empty')
+               and window.trial_evidence(name,measurements,facts,row['layout']))
         for control in visit.CONTROLS:
             insist((measurements[control] is None) is (facts['controls'][control] is None))
-        if name in visit.HEADERS:
-            insist(window.visible_context(measurements,focus,appearance,
-                                          reading=any(k['key']=='Up' for k in keys[last:index])))
+        if name in visit.HEADERS or name == 'instructions':
+            notice = name == 'instructions'
+            if not notice:
+                insist(window.visible_context(measurements,focus,appearance,
+                                              reading=any(k['key']=='Up' for k in keys[last:index])))
             insist(index > last and keys[index-1]['toBox'] == measurements[focus]['box'])
             reading = False
-            header_top = measurements[visit.HEADERS[name]]['box'][1]
-            for pos in range(last,index):
+            header_top = measurements['trialNotice' if notice else visit.HEADERS[name]]['box'][1]
+            begin = last
+            if notice and scope == 'departure':
+                insist(keys[last]['key'] == 'Return')
+                begin += 1
+            if notice and visit.pointer_count(product,scope,appearance):
+                insist(keys[last]['key'] == 'shift+Tab')
+                begin += 1
+            insist(index > begin)
+            for pos in range(begin,index):
                 step = keys[pos]
                 if step['key'] == 'Up':
                     reading = True
-                    insist(pos > last and step['before'] == [focus,facts['focused']]
+                    insist(pos > begin and step['before'] == [focus,facts['focused']]
                            and step['fromBox'] == keys[pos-1]['toBox']
                            and header_top < measurements[focus]['box'][1] - step['fromBox'][1])
                 else:
-                    insist(not reading and step['key'] == 'shift+Tab')
+                    insist(not reading and step['key'] == ('Tab' if notice else 'shift+Tab'))
+        if name in ('start','checking','stop','stopping'):
+            insist(index == last+1 and keys[last]['key'] == ('Tab' if name in ('start','stop') else 'Return'))
+        if name in ('cancelled','polling','retired'):
+            prior = by_name[{'cancelled':'stopping','polling':'retiring','retired':'polling'}[name]]
+            insist(index == last and measurements[focus]['box'] == prior['measurements'][focus]['box']
+                   and measurements['scroll'][4:] == prior['measurements']['scroll'][4:]
+                   and [x[4:] for x in measurements[focus]['scroll']] ==
+                       [x[4:] for x in prior['measurements'][focus]['scroll']])
+        if name == 'retiring':
+            insist(index > last and all(step['key']=='Tab' for step in keys[last:index]))
+        if (name == 'back' and scope in visit.TRIAL) or (name == 'final-back' and scope == 'departure'):
+            insist(index > last and all(step['key']=='shift+Tab' for step in keys[last:index]))
+            if scope == 'matched':
+                insist(keys[last]['after'] == ['start',facts['controls']['start']['id']])
         if name == 'action':
             insist(index > last and all(step['key'] == 'Tab' for step in keys[last:index]))
             if visit.pointer_count(product, scope, appearance):
@@ -188,18 +219,22 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
         if index < len(keys):
             insist(keys[index]['before'] == [focus, facts['focused']]
                    and keys[index]['fromBox'] == measurements[focus]['box'])
-        if name in ('today','settings','setup','cancel','action','back','final-back') and (complete or index < len(keys)):
+        trigger = (name in ('today','settings','setup','cancel','action','start','stop','back','final-back')
+                   or name == 'returned' and scope in (*visit.ACTIVE,'departure'))
+        if trigger and (complete or index < len(keys)):
             insist(index < len(keys) and keys[index]['key'] not in visit.NAVIGATION)
         last = index
         by_name[name] = row
     insist(len({row['facts']['main'] for row in by_name.values()}) <= 1)
     seen = set()
     for group in (('first-row','second-row','setup'), ('editor','discovery','cancel'),
-                  ('restored',*visit.HEADERS,'action','pending','answer','back'), ('reopened','final-back')):
+                  ('restored',*visit.HEADERS,'action','pending','answer',*visit.START,*visit.STOP,'back'),
+                  ('reopened',*visit.RETIRE,'final-back')):
         observed = [by_name[k]['facts'] for k in group if k in by_name]
         if observed:
             first = observed[0]
-            current = set(first['owners'] + [v['id'] for k,v in first['controls'].items() if v and k != 'settings'])
+            current = set(first['owners'] + [v['id'] for k,v in first['controls'].items()
+                                             if v and k not in ('settings','instructions','start','stop')])
             if first['proof']:
                 current.add(first['statusId'])
                 current.update(first['contextIds'])
@@ -209,7 +244,37 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
                 insist(item['owners'] == first['owners'] and item['statusId'] == first['statusId']
                        and item['contextIds'] == first['contextIds']
                        and all((v and v['id']) == (item['controls'][k] and item['controls'][k]['id'])
-                               for k,v in first['controls'].items()))
+                               for k,v in first['controls'].items() if k != 'stop'))
+    if scope in visit.TRIAL:
+        panels = {}
+        stop = None
+        for name,row in by_name.items():
+            facts = row['facts']
+            if not facts['trialIds']:
+                continue
+            remounted = name in ('reopened',*visit.RETIRE,'final-back')
+            panel = facts['trialIds']+[facts['controls'][k]['id'] for k in ('instructions','start')]
+            if remounted not in panels:
+                insist(not seen.intersection(panel))
+                seen.update(panel)
+                panels[remounted] = panel
+            insist(panel == panels[remounted])
+            if facts['controls']['stop']:
+                if stop is None:
+                    stop = facts['controls']['stop']['id']
+                    insist(stop not in seen)
+                    seen.add(stop)
+                insist(facts['controls']['stop']['id'] == stop)
+        for index,event in enumerate(keys):
+            owner = event['before'][0]
+            if event['key'] != 'Return' or owner not in ('start','stop'):
+                continue
+            insist(owner in by_name and by_name[owner]['facts']['inputCount'] == index)
+            if index+1 < len(keys):
+                insist(('checking' if owner=='start' else 'cancelled') in by_name)
+        if scope == 'departure' and 'status' in ledger['calls']:
+            insist('retiring' in by_name and ('retired' in by_name or
+                   len(keys) == by_name['retiring']['facts']['inputCount']))
     if all_names[-1] in by_name:
         insist(by_name[all_names[-1]]['facts']['inputCount'] == len(keys))
     # A primary activation can end a stopped prefix. No subsequent gesture
@@ -271,6 +336,7 @@ def checked_report(value, product, appearance, scope):
     insist(type(ledger) is dict and ledger.keys() == {'calls', 'keys'}
            and visit.valid_calls(ledger['calls'], product, scope, complete=True)
            and visit.valid_gestures(ledger['keys'], product, scope, appearance)
+           and visit.calls_match_inputs(ledger['calls'],ledger['keys'])
            and type(value['keyCount']) is int and value['keyCount'] == len(ledger['keys'])
            - visit.pointer_count(product, scope, appearance))
     by_name = checked_frames(value['frames'], ledger, product, appearance, scope, complete=True)

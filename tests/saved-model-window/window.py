@@ -299,10 +299,44 @@ def valid_measure(value, max_lines=24):
 
 
 ROW_TEXT = (*journey.CONTEXT['first'], *journey.CONTEXT['check'])
-MEASUREMENTS = (*journey.CONTROLS, 'status', *ROW_TEXT)
-CONTEXT = ('heading', 'status', *ROW_TEXT)
-BUTTONS = set(journey.CONTROLS) - {'heading', 'port'}
+TRIAL_TEXT = ('trialHeading','trialNotice','trialStatus')
+MEASUREMENTS = (*journey.CONTROLS, 'status', *ROW_TEXT, *TRIAL_TEXT)
+CONTEXT = ('heading', 'status', *ROW_TEXT, *TRIAL_TEXT)
+BUTTONS = set(journey.CONTROLS) - {'heading', 'port','instructions'}
 FOCUS = set(journey.FRAME_FOCUS.values())
+MEASURE_FIELDS = ('box','lines','lineHits','clip','scroll','outline','focusVisible',
+                  'unobscured','rectangleHits','paintedHits')
+
+
+def geometry_script(expression):
+    # Keep the original transport limit. Strip only repeated property names
+    # after checking each complete measurement, then restore before validation.
+    return """(sample => {
+      const value = Array.isArray(sample) ? sample[1] : sample;
+      const fields = %s;
+      for (const key of %s) {
+        const row = value[key];
+        if (row === null) continue;
+        if (!row || Reflect.ownKeys(row).length !== fields.length ||
+            fields.some(k => !Object.hasOwn(row,k) || row[k] === undefined)) throw Error();
+        value[key] = fields.map(k => row[k]);
+      }
+      return sample;
+    })(%s)""" % (json.dumps(MEASURE_FIELDS),json.dumps(MEASUREMENTS),expression)
+
+
+def expand_geometry(sample, paired):
+    if paired:
+        require(type(sample) is list and len(sample)==2,'geometry')
+    value = sample[1] if paired else sample
+    require(type(value) is dict,'geometry')
+    for key in MEASUREMENTS:
+        require(key in value,'geometry')
+        row = value[key]
+        if row is not None:
+            require(type(row) is list and len(row)==len(MEASURE_FIELDS),'geometry')
+            value[key] = dict(zip(MEASURE_FIELDS,row,strict=True))
+    return sample
 
 
 def valid_appearance(value, appearance):
@@ -344,6 +378,8 @@ def layout(value, focus):
     edge = max(0, width + offset)
     ring = [x - edge, y - edge, right + edge, bottom + edge]
     nearby = ('description', 'status') if focus == 'check' else ()
+    if focus in ('start','stop'):
+        nearby = ('trialStatus','stop' if focus == 'start' else 'start')
     def separated(item):
         x1, y1, x2, y2 = item['box']
         return ring[2] <= x1 or x2 <= ring[0] or ring[3] <= y1 or y2 <= ring[1]
@@ -369,6 +405,32 @@ def readable(value, field):
             and len(item['lineHits']) == len(item['lines']) and all(item['lineHits'])
             and inside(item['box'],viewport) and inside(item['box'],item['clip'])
             and all(inside(line,item['box']) for line in item['lines']))
+
+
+def trial_evidence(name, value, facts, flags):
+    present = facts['trial'] != 'none'
+    if (any((value[key] is not None) != present for key in ('trialHeading','trialNotice'))
+            or (value['trialStatus'] is not None) != (facts['trial'] not in ('none','ready'))):
+        return False
+    if name not in (*journey.START,*journey.STOP,*journey.RETIRE):
+        return True
+    if not flags['noHorizontalOverflow']:
+        return False
+    if name == 'instructions':
+        return (readable(value,'trialNotice') and value['trialHeading']['box'][3] <= value['trialNotice']['box'][1]
+                and value['trialNotice']['box'][3] <= value['instructions']['box'][1])
+    if not (flags['actionWhole'] and flags['focusOutline'] and flags['clearSeparation']):
+        return False
+    status = value['trialStatus']
+    if status and not readable(value,'trialStatus'):
+        return False
+    for key in ('start','stop'):
+        button = value[key]
+        if button and (not button['unobscured'] or not inside(button['box'],button['clip'])
+                       or any(not inside(line,button['clip']) for line in button['lines'])
+                       or status and button['box'][3] > status['box'][1]):
+            return False
+    return True
 
 
 def fits_context(value, focus):
@@ -682,13 +744,18 @@ class Window:
 
     def read(self, expression, world=None):
         self.owner()
+        paired = expression == '[window.modelVisit.paint(), window.modelVisit.geometry()]'
+        packed = paired or expression == 'window.modelVisit?.geometry()'
+        if packed:
+            expression = geometry_script(expression)
         script = 'JSON.stringify((' + expression + ') ?? null)'
         value = self.async_result(
             lambda cancel, done: self.view.evaluate_javascript(script, -1, world, None, cancel, done, None),
             lambda obj, operation: obj.evaluate_javascript_finish(operation).to_string(), 'javascript')
         require(type(value) is str and len(value) <= 8192, 'javascript')
         try:
-            return json.loads(value)
+            sample = json.loads(value)
+            return expand_geometry(sample,paired) if packed else sample
         except ValueError:
             raise Refused('javascript') from None
 
@@ -704,7 +771,8 @@ class Window:
     def key(self, key, checkpoint, reverse_edge):
         require(key in journey.KEYS and self.keys < MAX_INPUT, 'input')
         if key == 'Up':
-            require(self.step == 'choose' and journey.pointer_count(self.product,self.source,self.appearance),'input')
+            require(self.step == 'choose' and journey.pointer_count(self.product,self.source,self.appearance)
+                    or self.step == 'notice' and self.source in journey.TRIAL and self.dark,'input')
         shifted = key.startswith('shift+')
         if shifted:
             permitted = ('choose', 'back')
@@ -749,7 +817,7 @@ class Window:
                 and value[field]['clip'][1] == 0
                 and layout(value,focus)['noHorizontalOverflow'], 'geometry')
         if value[field]['box'][1] < 0:
-            require(self.dark and not fits_context(value,focus),'geometry')
+            require(self.dark and (field == 'trialNotice' and focus == 'instructions' or not fits_context(value,focus)),'geometry')
         return value[field]['box']
 
     def measure_now(self, focus):
@@ -800,6 +868,7 @@ class Window:
         self.settings()
         require(journey.valid_frame_facts(facts, name, self.product, self.source), 'content')
         serial, before = stable_paint(observe,self.until,self.appearance,focus,name == 'today',self.last_serial)
+        require(trial_evidence(name,before,facts,layout(before,focus)),'geometry')
         if name in journey.HEADERS:
             require(visible_context(before,focus,self.appearance),'geometry')
         if name in ('action', 'pending', 'answer'):

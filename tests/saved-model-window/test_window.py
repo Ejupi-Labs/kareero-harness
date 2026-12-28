@@ -32,6 +32,22 @@ def geometry(appearance='light', focus='heading'):
 
 
 class ModelWindowTests(unittest.TestCase):
+    def test_lossless_geometry_transport_requires_every_field_and_row(self):
+        sample = geometry(focus='start')
+        sample['trialNotice'] = measurement([1800,100,13000,4000],sample['start']['clip'])
+        def compact():
+            return {**sample,**{key: [sample[key][field] for field in window.MEASURE_FIELDS]
+                                if sample[key] else None for key in window.MEASUREMENTS}}
+        self.assertEqual(window.expand_geometry(compact(),False),sample)
+        self.assertEqual(window.expand_geometry([2,compact()],True),[2,sample])
+        for fault in ('missing','short','long'):
+            data = compact()
+            if fault=='missing': del data['stop']
+            if fault=='short': data['trialNotice'].pop()
+            if fault=='long': data['start'].append(True)
+            with self.assertRaises(window.Refused):
+                window.expand_geometry(data,False)
+
     def test_owned_reverse_uses_physical_shift_and_tab_release_order(self):
         viewer = object.__new__(window.Window)
         viewer.product, viewer.step = 'current', 'choose'

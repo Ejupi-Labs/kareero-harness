@@ -24,7 +24,7 @@ class ComparisonTests(unittest.TestCase):
                 def command(args, folder, timeout):
                     self.assertEqual(folder, root)
                     self.assertEqual(timeout, 160)
-                    self.assertEqual(args[-3:], ('current', 'doubled-dark', 'stale'))
+                    self.assertEqual(args[-3:], ('current', 'doubled-dark', 'departure'))
                     (root / 'result' / 'status').write_bytes(
                         b'{"phase":"load-first-asset","reason":"pending"}\n')
                     raise subprocess.CalledProcessError(52, args)
@@ -32,7 +32,7 @@ class ComparisonTests(unittest.TestCase):
                 with (patch.object(compare, 'command', side_effect=command),
                       patch.object(Path, 'is_mount', return_value=mounted),
                       self.assertRaises(compare.Stopped) as stopped):
-                    compare.run_private(root, root / 'renderer', ('current', 'doubled-dark', 'stale'))
+                    compare.run_private(root, root / 'renderer', ('current', 'doubled-dark', 'departure'))
                 self.assertEqual(str(stopped.exception), expected)
 
     def test_exact_renderer_inventory_rejects_swapped_extra_and_links(self):
@@ -68,8 +68,8 @@ class ComparisonTests(unittest.TestCase):
             if args == ('rev-parse', orig[0] + '^{tree}'): return orig[1]
             if args == ('rev-parse', changed[0] + '^{tree}'): return changed[1]
             if args == ('rev-parse', 'refs/remotes/origin/main'): return '1e1c0283c384a00a813aca289fb4168a376cd324'
-            if args == ('rev-parse', 'refs/remotes/origin/feature/inspect-the-saved-model-before-reviewing-a-letter'): return changed[0]
-            if args == ('rev-parse', 'refs/remotes/origin/feature/recover-one-reviewed-letter-attempt-after-restart'): return orig[0]
+            if args == ('rev-parse', 'refs/remotes/origin/feature/try-the-local-letter-model-on-this-computer'): return changed[0]
+            if args == ('rev-parse', 'refs/remotes/origin/feature/inspect-the-saved-model-before-reviewing-a-letter'): return orig[0]
             if args == ('rev-parse', 'refs/remotes/origin/' + compare.BRANCH): return head
             if args[:2] == ('merge-base', '--is-ancestor'): return ''
             raise AssertionError(args)
@@ -128,6 +128,26 @@ class ComparisonTests(unittest.TestCase):
                 run.assert_called_once()
                 self.assertFalse((root / 'checked-frames').exists())
 
+    def test_only_the_nine_reviewed_desktop_visits_match_the_privileged_selector(self):
+        lines = (compare.HERE / 'scope.sh').read_text().splitlines()
+        first = lines.index('[[ $files == /* && $app == /* && $case_root == /* ]]') + 1
+        conditions = lines[first:first + 3]
+        self.assertEqual(conditions, ['[[ $1 == before || $1 == current ]]',
+                                      '[[ $2 == light || $2 == doubled-dark ]]',
+                                      '[[ $1 == before && $3 == original || $1 == current && ( $3 =~ ^(matched|departure)$ || $2 == light && $3 =~ ^(absent|foreign|unsupported)$ ) ]]'])
+        allowed = {('before', style, 'original') for style in compare.APPEARANCES}
+        allowed.update(('current', style, task) for style, task in
+                       combinations(compare.APPEARANCES, ('matched', 'departure')))
+        allowed.update(('current', 'light', task) for task in ('foreign', 'absent', 'unsupported'))
+        self.assertEqual(len(allowed), 9)
+        for args in combinations(('before', 'current', 'unrelated'), ('light', 'doubled-dark', 'other'),
+                                 ('original', 'matched', 'stale', 'departure', 'absent', 'foreign', 'unsupported', '')):
+            # Run only these three unprivileged shell comparisons.
+            with self.subTest(case=args):
+                result = subprocess.run(['/bin/bash', '-euc', '\n'.join(conditions), '--', *args], env={})
+                self.assertEqual(result.returncode, 0 if args in allowed else 1)
+                self.assertEqual(compare.visit.allowed(args[0], args[2], args[1]), args in allowed)
+
     def test_all_visits_bind_distinct_subject_source_and_appearance(self):
         for product, appearance, source in combinations(compare.SUBJECTS, compare.APPEARANCES, compare.SCOPES):
             if not compare.visit.allowed(product, source, appearance): continue
@@ -154,7 +174,7 @@ class ComparisonTests(unittest.TestCase):
         visit = {'schema': 'saved-model-window-v1', 'scope': 'matched', 'product': 'current',
                  'appearance': 'light', 'inventory': inventory, 'outcome': 'observed'}
         frames = {name: name.encode() for name in compare.receipt.files_for('current', 'matched') if name.endswith('.png')}
-        for changes, files in (({'product': 'before'},frames), ({'scope': 'stale'},frames),
+        for changes, files in (({'product': 'before'},frames), ({'scope': 'departure'},frames),
                                ({'appearance': 'doubled-dark'},frames), ({},dict(list(frames.items())[1:]))):
             with tempfile.TemporaryDirectory() as work, patch.object(compare,'check_app'), \
                  patch.object(compare,'run_private',return_value=({**visit,**changes},files)), self.assertRaises(compare.Stopped):

@@ -14,7 +14,7 @@ shift 3
 [[ $files == /* && $app == /* && $case_root == /* ]]
 [[ $1 == before || $1 == current ]]
 [[ $2 == light || $2 == doubled-dark ]]
-[[ $1 == before && $3 == original || $1 == current && $3 =~ ^(matched|stale|absent|foreign|unsupported)$ ]]
+[[ $1 == before && $3 == original || $1 == current && ( $3 =~ ^(matched|departure)$ || $2 == light && $3 =~ ^(absent|foreign|unsupported)$ ) ]]
 [[ -d $case_root/root && ! -L $case_root/root && -z $(ls -A "$case_root/root") ]]
 [[ -d $case_root/result && ! -L $case_root/result && -z $(ls -A "$case_root/result") ]]
 [[ $(awk 'NR>2{print $1}' /proc/net/dev) == lo: ]]

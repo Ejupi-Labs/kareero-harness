@@ -197,8 +197,8 @@ jobs:
           - {product: before, source: original, appearance: doubled-dark}
           - {product: current, source: matched, appearance: light}
           - {product: current, source: matched, appearance: doubled-dark}
-          - {product: current, source: stale, appearance: light}
-          - {product: current, source: stale, appearance: doubled-dark}
+          - {product: current, source: departure, appearance: light}
+          - {product: current, source: departure, appearance: doubled-dark}
           - {product: current, source: absent, appearance: light}
           - {product: current, source: foreign, appearance: light}
           - {product: current, source: unsupported, appearance: light}

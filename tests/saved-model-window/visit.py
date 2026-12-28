@@ -6,9 +6,10 @@ import sys
 import time
 
 CONTROLS = ('settings', 'heading', 'connections', 'back', 'setup', 'port', 'find', 'cancel',
-            'first', 'check', 'firstDisconnect', 'secondDisconnect')
-ACTIVE = ('matched', 'stale')
-SOURCES = ('original', *ACTIVE, 'absent', 'foreign', 'unsupported')
+            'first', 'check', 'firstDisconnect', 'secondDisconnect', 'instructions', 'start', 'stop')
+ACTIVE = ('original', 'matched')
+TRIAL = ('matched', 'departure')
+SOURCES = (*ACTIVE, 'departure', 'absent', 'foreign', 'unsupported')
 PRODUCTS = ('before', 'current')
 FONTS = {'light': 16, 'doubled-dark': 32}
 MAX_INPUT = 78
@@ -24,9 +25,13 @@ CONTEXT = {'first': ('firstHeader','firstEndpoint','firstNotice'),
            'check': ('secondHeader','secondEndpoint','description')}
 CHECK = {'second-header':'check', 'first-header':'first', 'action':'check', 'pending':'check', 'answer':'check'}
 REOPEN = {'reopened':'heading', 'final-back':'back', 'finished-back':'connections'}
-FRAME_FOCUS = {**COMMON, **CHECK, 'back':'back', 'returned':'connections', **REOPEN}
+START = {'instructions':'instructions', 'start':'start', 'checking':'start'}
+STOP = {'stop':'stop', 'stopping':'stop', 'cancelled':'stop'}
+RETIRE = {'retiring':'start', 'polling':'start', 'retired':'start'}
+FRAME_FOCUS = {**COMMON, **CHECK, **START, **STOP, 'back':'back', 'returned':'connections',
+               'reopened':'heading', **RETIRE, **REOPEN}
 FRAMES = tuple(FRAME_FOCUS)
-PHASES = ('opening', 'choose', 'release', *FRAMES)
+PHASES = ('opening', 'choose', 'release', 'notice', 'release-stop', 'release-status', 'release-start', *FRAMES)
 READS = ['read_provider_connection_action', 'get_provider_catalog_state', 'list_provider_connections']
 COMMAND = 'check_saved_local_model'
 REVERSE_KEYS = ('shift-tab', 'unidentified', 'empty', 'x11-reverse-tab')
@@ -172,19 +177,33 @@ MOUSE_FIELDS = {'controlFocus', 'button', 'buttons', 'clientX', 'clientY'}
 def allowed(product, source, appearance):
     return (appearance in FONTS and source in SOURCES and product in PRODUCTS
             and (product == 'before') == (source == 'original')
-            and (source in ('original', *ACTIVE) or appearance == 'light'))
+            and (source in (*ACTIVE, 'departure') or appearance == 'light'))
 
 
 def frame_names(product, source):
-    return FRAMES if source in ACTIVE else (*COMMON, 'back', 'returned')
+    if source == 'departure':
+        return ('today', 'settings', *START, 'back', 'returned', 'reopened', *RETIRE, 'final-back', 'finished-back')
+    checks = tuple(CHECK) if source in ACTIVE else ()
+    trial = (*START, *STOP) if source == 'matched' else ()
+    reopen = tuple(REOPEN) if source in ACTIVE else ()
+    return (*COMMON, *checks, *trial, 'back', 'returned', *reopen)
 
 
 def pointer_count(product, source, appearance):
-    return int(product == 'current' and source in ACTIVE and appearance == 'doubled-dark')
+    return int(allowed(product, source, appearance) and source in ACTIVE and appearance == 'doubled-dark')
 
 
 def commands(source):
-    return ['get_today', *READS] + ([COMMAND, *READS] if source in ACTIVE else [])
+    plan = ['get_today', *READS]
+    if source in ACTIVE:
+        plan.append(COMMAND)
+    if source in TRIAL:
+        plan.extend(['start', 'stop'])
+    if source in (*ACTIVE, 'departure'):
+        plan.extend(READS)
+    if source == 'departure':
+        plan.append('status')
+    return plan
 
 
 def valid_calls(calls, product, source, *, complete):
@@ -246,7 +265,7 @@ def valid_edges(events, key, before, after, *, start, end, point=None, native=Fa
             return False
         return reverse_issue(events, tuple(before), tuple(after), start=start, end=end,
                              through=through if through is not None else 4) is None
-    if key == 'Up' and (before != after or before[0] not in ('first','check')):
+    if key == 'Up' and (before != after or before[0] not in ('first','check','instructions')):
         return False
     if key not in KEYBOARD_EDGES or native:
         return False
@@ -274,10 +293,14 @@ def valid_edges(events, key, before, after, *, start, end, point=None, native=Fa
 
 
 def expected_actions(product, source, appearance):
+    if source == 'departure':
+        return [('Return', key) for key in ('settings','connections','start','back','connections','back')]
     actions = [('Return', key) for key in ('settings', 'connections', 'setup', 'cancel')]
     if source in ACTIVE:
-        actions += [('primary' if pointer_count(product, source, appearance) else 'Return', 'check'),
-                    ('Return','back'), ('Return','connections')]
+        actions.append(('primary' if pointer_count(product, source, appearance) else 'Return', 'check'))
+        if source == 'matched':
+            actions.extend([('Return','start'), ('Return','stop')])
+        actions.extend([('Return','back'), ('Return','connections')])
     return actions + [('Return','back')]
 
 
@@ -308,7 +331,7 @@ def valid_gestures(rows, product, source, appearance, *, complete=True):
     if type(rows) is not list or not int(complete) <= len(rows) <= MAX_INPUT:
         return False
     actions, previous, previous_key, observed_end = [], None, None, 0
-    reading = {'first':0,'check':0}
+    reading = {'first':0,'check':0,'instructions':0}
     for row in rows:
         fields = {'key', 'before', 'after', 'start', 'end', 'point', 'native', 'events', 'fromBox', 'toBox'}
         if previous_key == 'primary':
@@ -332,7 +355,10 @@ def valid_gestures(rows, product, source, appearance, *, complete=True):
         if row['key'] == 'Up':
             owner = row['before'][0]
             reading[owner] += 1
-            if (not pointer_count(product,source,appearance) or len(actions) != 4
+            permitted = (source in TRIAL and appearance == 'doubled-dark' and
+                         len(actions) == (2 if source == 'departure' else 5)) if owner == 'instructions' else (
+                         pointer_count(product,source,appearance) and len(actions) == 4)
+            if (not permitted
                     or reading[owner] > MAX_READING_KEYS or owner == 'check' and reading['first']
                     or not reading_motion(row['fromBox'],row['toBox'])):
                 return False
@@ -343,7 +369,7 @@ def valid_gestures(rows, product, source, appearance, *, complete=True):
             if row['key'] != 'Return' and (row['after'][0] != row['before'][0] or
                     row['after'] != row['before']):
                 return False
-            if row['before'][0] == 'check' and row['after'] != row['before']:
+            if row['before'][0] in ('check','start','stop') and row['after'] != row['before']:
                 return False
             actions.append((row['key'], row['before'][0]))
     expected = expected_actions(product, source, appearance)
@@ -355,17 +381,27 @@ def calls_match_inputs(calls, gestures):
     # A connection read can still be settling when Return is released.
     limit = 1
     for step in gestures:
+        if (limit == 9 and calls[4:6] == ['start','stop'] and step['key'] == 'Tab'
+                and step['after'][0] == 'start'):
+            limit += 1
         if step['key'] in NAVIGATION:
             continue
         control = step['before'][0]
         if control == 'connections':
             limit += len(READS)
-        elif control == 'check':
+        elif control in ('check','start','stop'):
+            limit += 1
+        elif control == 'back' and calls[4:5] == ['start'] and limit == 5:
             limit += 1
     return len(calls) <= limit
 
 
 def shifted_state(before, fresh, key, position):
+    if key == 'shift+Tab' and position >= 2 and before.get('trial') == 'cancelled' and before['focus'] == 'stop':
+        controls = before['controls']
+        if not (controls['stop']['held'] and fresh['focus'] == 'start' and fresh['focused'] == controls['start']['id']):
+            return False
+        before = {**before, 'controls':{**controls, 'stop':None}}
     return key == 'shift+Tab' and all(before[k] == fresh[k] for k in before if k not in ('focus','focused','bounds'))
 
 
@@ -448,7 +484,10 @@ class Journey:
         later = not first and self.ui.step == 'back' and key == 'shift+Tab'
         self.ui.require(not self.gestures or initial == self.gestures[-1]['after'],'continuity')
         if key == 'Up':
-            self.ui.require(pointer_count(self.product,self.source,self.appearance) and self.ui.step == 'choose'
+            notice = (self.source in TRIAL and self.ui.step == 'notice' and self.appearance == 'doubled-dark'
+                      and self.focuses(before,'instructions') and before['trial'] == 'ready'
+                      and before['calls'] == self.plan_before_trial())
+            self.ui.require(notice or pointer_count(self.product,self.source,self.appearance) and self.ui.step == 'choose'
                             and initial[0] in ('first','check') and self.focuses(before,initial[0]) and before['proof']
                             and before['calls'] == ['get_today',*READS] and not before['pending'], 'target')
         if key not in NAVIGATION:
@@ -532,7 +571,11 @@ class Journey:
         self.ui.require(trace['events'][:len(last_prefix)] == last_prefix, 'trace')
         self.ui.require(valid_edges(trace['events'], key, initial, self.owner(after), start=start,
                                         end=trace['observedAt'], point=point, native=release_proved), 'edge')
-        if initial[0] not in ('connections', 'check') or key not in ('Return', 'primary'):
+        if key == 'Return' and (initial[0] in ('start','stop') or
+                initial[0] == 'back' and self.source == 'departure' and before['trial'] == 'checking'):
+            expected = 'start' if initial[0] == 'start' else 'stop'
+            self.ui.require(after['calls'] == [*before['calls'],expected] and not after['pending'], 'call')
+        elif initial[0] not in ('connections', 'check') or key not in ('Return', 'primary'):
             self.ui.require(after['calls'] == before['calls'] and after['pending'] == before['pending'],
                             'call')
         if first:
@@ -544,6 +587,9 @@ class Journey:
                               **({'returnProof': proof} if first else {})},
                     trace['count'], after['calls'])
         return after
+
+    def plan_before_trial(self):
+        return ['get_today', *READS] + ([COMMAND] if self.source == 'matched' else [])
 
     def focus(self, name, *, reverse=False, held=False):
         first = self.ready(lambda s: s['controls'].get(name))
@@ -587,7 +633,8 @@ class Journey:
         return state
 
 
-FIELDS = ('main', 'route', 'focused', 'rows', 'owners', 'setup', 'proof', 'clean', 'pending', 'messages', 'statusId', 'contextIds')
+FIELDS = ('main', 'route', 'focused', 'rows', 'owners', 'setup', 'proof', 'clean', 'pending', 'messages',
+          'statusId', 'contextIds', 'trial', 'trialIds')
 
 
 def facts_for_frame(state, inputs):
@@ -599,15 +646,28 @@ def expected_facts(name, source):
     active = source in ACTIVE
     route = ('today' if name == 'today' else 'settings' if name in ('settings','returned','finished-back')
              else 'connections')
-    rows = route == 'connections'
+    rows = route == 'connections' and source != 'departure'
     setup = name in ('editor','discovery','cancel')
-    proof = active and rows and not setup
-    answer = 'pending' if name == 'pending' else source if name == 'answer' else 'empty'
-    count = (1 if name in ('today','settings') else 8 if name in REOPEN else
-             5 if active and name in ('pending','answer','back','returned') else 4)
-    if name == 'back' and active:
-        answer = source
-    return {'route':route, 'rows':rows, 'setup':setup, 'proof':proof, 'clean':not proof,
+    proof = rows and not setup and source != 'foreign'
+    answer = 'pending' if name == 'pending' else 'matched' if active and name in (
+        'answer', *START, *STOP, 'back') else 'empty'
+    trial = 'none'
+    if route == 'connections' and source in TRIAL:
+        trial = {'checking':'checking', 'stop':'checking', 'stopping':'stopping', 'cancelled':'cancelled',
+                 'back':'checking' if source == 'departure' else 'cancelled',
+                 'reopened':'retiring' if source == 'departure' else 'ready',
+                 'retiring':'retiring','polling':'polling'}.get(name,'ready')
+    if name in ('today','settings'):
+        count = 1
+    elif name in REOPEN or name in RETIRE:
+        count = len(commands(source)) - int(source == 'departure' and name in ('reopened','retiring'))
+    elif source == 'departure':
+        count = 6 if name == 'returned' else 5 if name in ('checking','back') else 4
+    elif source == 'matched' and name in ('checking', *STOP, 'back','returned'):
+        count = 6 if name in ('checking','stop') else 7
+    else:
+        count = 5 if active and name in ('pending','answer','back','returned', *START) else 4
+    return {'route':route, 'rows':rows, 'setup':setup, 'proof':proof, 'clean':not proof, 'trial':trial,
             'pending':name == 'pending', 'messages':['empty',answer] if proof else [None,None] if rows else [],
             'callCount':count}
 
@@ -622,6 +682,12 @@ def valid_frame_facts(value, name, product, source):
     if any(type(value[k]) is not type(v) or value[k] != v for k,v in expected.items()):
         return False
     required = {'settings','heading'}
+    if value['route'] == 'connections':
+        required.update(('back','setup'))
+    if value['trial'] != 'none':
+        required.update(('instructions','start'))
+        if name in ('checking',*STOP) or name == 'back' and source == 'departure':
+            required.add('stop')
     if value['rows']:
         required.update(('back','setup','firstDisconnect','secondDisconnect'))
     if value['setup']:
@@ -632,6 +698,9 @@ def valid_frame_facts(value, name, product, source):
         required.add('connections')
     controls = value['controls']
     ids = [value['main'], *value['owners']]
+    if type(value['trialIds']) is not list or len(value['trialIds']) != (4 if value['trial'] != 'none' else 0):
+        return False
+    ids.extend(value['trialIds'])
     if len(value['owners']) != (2 if value['rows'] else 0):
         return False
     if type(value['contextIds']) is not list or len(value['contextIds']) != (6 if value['proof'] else 0):
@@ -646,8 +715,10 @@ def valid_frame_facts(value, name, product, source):
             if control is not None:
                 return False
             continue
+        held = (value['pending'] and key in ('first','check') or key == 'start' and value['trial'] in (
+            'checking','stopping','retiring','polling') or key == 'stop' and value['trial'] in ('stopping','cancelled'))
         if (type(control) is not dict or control.keys() != {'id','disabled','held'} or control['disabled'] is not False
-                or control['held'] is not (value['pending'] and key in ('first','check'))):
+                or control['held'] is not held):
             return False
         ids.append(control['id'])
     return (all(integer(i) for i in ids) and len(ids) == len(set(ids))
@@ -681,15 +752,50 @@ def answer_fits(held, settled):
     return True
 
 
-def visit(ui, product, source):
-    journey = Journey(ui, product, source)
-    ui.progress = journey
+def trial_start(journey):
+    ui = journey.ui
+    ui.phase('notice')
+    state = journey.focus('instructions')
+    previous = None
+    for count in range(MAX_READING_KEYS+1):
+        notice = ui.header_position('trialNotice',state)
+        if previous:
+            ui.require(reading_motion(previous,notice) and notice[1]-previous[1] == state['bounds'][1]-anchor,'geometry')
+        if notice[1] >= 0:
+            break
+        ui.require(count < MAX_READING_KEYS and ui.appearance == 'doubled-dark','geometry')
+        previous,anchor = notice,state['bounds'][1]
+        state = journey.send('Up',state)
+    journey.frame('instructions',state)
+    start = journey.frame('start',journey.send('Tab',state,allow=('start',)))
+    checking = journey.frame('checking',journey.activate(start,allow=('start',)))
+    if journey.source == 'matched':
+        stop = journey.frame('stop',journey.send('Tab',checking,allow=('stop',)))
+        stopping = journey.frame('stopping',journey.activate(stop,allow=('stop',)))
+        finish_trial(journey,stopping,False)
+
+
+def finish_trial(journey, state, departure):
+    ui = journey.ui
+    def release(method, before, expected):
+        ui.phase('release-'+method.lower())
+        ui.require(journey.state() == before and not journey.trace()['events'],'event-owner')
+        ui.require(ui.read(f'window.modelVisit.release{method}()') is True,'release')
+        after = journey.ready(lambda s: s['trial'] == expected)
+        ui.require(after['trialIds'] == state['trialIds'] and journey.owner(after) == journey.owner(state)
+                   and not journey.trace()['events'],'target')
+        return after
+    result = release('Stop',state,'polling' if departure else 'cancelled')
+    if departure:
+        journey.frame('polling',result)
+        result = release('Status',result,'ready')
+    ui.require(release('Start',result,result['trial']) == result,'target')
+    journey.frame('retired' if departure else 'cancelled',result)
+
+
+def saved_rows(journey):
+    ui,product,source = journey.ui,journey.product,journey.source
     require, ready = ui.require, journey.ready
-    ui.phase('opening')
-    ready(lambda state: state['route'] == 'today' and state['calls'] == ['get_today'])
-    require(ui.appearance_ready(), 'geometry')
-    journey.fire('settings', frame='today')
-    journey.fire('connections', frame='settings')
     ready(lambda s: s['rows'] and s['calls'] == ['get_today', *READS])
     journey.frame('first-row', journey.focus('firstDisconnect'))
     journey.frame('second-row', journey.focus('secondDisconnect'))
@@ -734,19 +840,45 @@ def visit(ui, product, source):
         require(journey.state() == held,'event-owner')
         require(not journey.trace()['events'],'trace')
         require(ui.read('window.modelVisit.release()') is True,'release')
-        settled = ready(lambda s: not s['pending'] and s['messages'] == ['empty',source])
+        settled = ready(lambda s: not s['pending'] and s['messages'] == ['empty','matched'])
         require(same_row(held,settled) and settled['calls'] == held['calls'],'target')
         journey.frame('answer',settled)
         require(answer_fits(ui.frames[-2],ui.frames[-1]),'geometry')
     ui.phase('back')
     if pointer_count(product, source, ui.appearance):
         journey.return_from_check(action, held, settled)
+
+
+def visit(ui, product, source):
+    journey = Journey(ui, product, source)
+    ui.progress = journey
+    require, ready = ui.require, journey.ready
+    ui.phase('opening')
+    ready(lambda state: state['route'] == 'today' and state['calls'] == ['get_today'])
+    require(ui.appearance_ready(), 'geometry')
+    journey.fire('settings', frame='today')
+    journey.fire('connections', frame='settings')
+    if source == 'departure':
+        ready(lambda s: s['trial'] == 'ready' and s['calls'] == ['get_today',*READS] and s['controls']['setup'])
+    else:
+        saved_rows(journey)
+    if source in TRIAL:
+        trial_start(journey)
+    ui.phase('back')
     journey.activate(journey.frame('back',journey.focus('back',reverse=True)))
     returned = journey.frame('returned',ready(lambda s: s['route'] == 'settings' and journey.focuses(s,'connections')))
-    if source in ACTIVE:
+    if source in (*ACTIVE,'departure'):
         journey.activate(returned)
-        journey.frame('reopened',ready(lambda s: s['rows'] and journey.focuses(s,'heading')))
-        journey.fire('back',frame='final-back')
+        journey.frame('reopened',ready(lambda s: s['calls'] == commands(source)[:expected_facts('reopened',source)['callCount']]
+                                       and (s['rows'] or source == 'departure' and s['controls']['setup'])
+                                       and journey.focuses(s,'heading')))
+        if source == 'departure':
+            retiring = journey.frame('retiring',journey.focus('start',held=True))
+            finish_trial(journey,retiring,True)
+            ui.phase('back')
+            journey.activate(journey.frame('final-back',journey.focus('back',reverse=True)))
+        else:
+            journey.fire('back',frame='final-back')
         returned = journey.frame('finished-back',ready(lambda s: s['route'] == 'settings' and journey.focuses(s,'connections')))
     require(not journey.trace()['events'],'trace')
     require(valid_gestures(journey.gestures,product,source,ui.appearance),'continuity')

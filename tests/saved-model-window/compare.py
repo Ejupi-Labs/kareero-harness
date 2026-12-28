@@ -20,8 +20,8 @@ LOCK = '32228a5f0997d72b23543b94922e51f639bc07ab99fa3fa5d302a0d4f2447c3c'
 BRANCH = 'check-the-saved-model-and-port-in-the-running-window'
 APPEARANCES = ('light', 'doubled-dark')
 SCOPES = visit.SOURCES
-REVISIONS = {'before': '0a12d4678ff8b0efa09175a5b1f98e9524f7d749',
-             'current': '73bdee64f1832593cfbedfd61334b79f94c1a0ec'}
+REVISIONS = {'before': '73bdee64f1832593cfbedfd61334b79f94c1a0ec',
+             'current': '5f40e0c49550bf2f8a2b840bbf0c71382b3ca61e'}
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
@@ -69,9 +69,9 @@ def identity():
         git(REPO, 'merge-base', '--is-ancestor', revision, head)
     require(git(REPO, 'rev-parse', 'refs/remotes/origin/main') == '1e1c0283c384a00a813aca289fb4168a376cd324')
     git(REPO, 'merge-base', '--is-ancestor', SUBJECTS['before'][0], SUBJECTS['current'][0])
-    require(git(REPO, 'rev-parse', 'refs/remotes/origin/feature/inspect-the-saved-model-before-reviewing-a-letter')
+    require(git(REPO, 'rev-parse', 'refs/remotes/origin/feature/try-the-local-letter-model-on-this-computer')
             == SUBJECTS['current'][0])
-    require(git(REPO, 'rev-parse', 'refs/remotes/origin/feature/recover-one-reviewed-letter-attempt-after-restart')
+    require(git(REPO, 'rev-parse', 'refs/remotes/origin/feature/inspect-the-saved-model-before-reviewing-a-letter')
             == SUBJECTS['before'][0])
     require(git(REPO, 'rev-parse', 'refs/remotes/origin/' + BRANCH) == head)
     return head

@@ -1,10 +1,12 @@
 (() => {
   'use strict';
   const {revision,source} = window.modelCase;
-  const enabled = revision === 'current' && ['matched','stale'].includes(source);
+  const enabled = source === 'original' || source === 'matched';
+  const departure = source === 'departure';
+  const trialEnabled = source === 'matched' || departure;
   if (!(revision === 'before' ? source === 'original' : revision === 'current' &&
-      ['matched','stale','absent','unsupported','foreign'].includes(source)) ||
-      ['__TAURI_INTERNALS__','__KAREERO_SAVED_MODEL_CHECK__','isTauri','modelVisit'].some(key => key in window))
+      ['matched','departure','absent','unsupported','foreign'].includes(source)) ||
+      ['__TAURI_INTERNALS__','__KAREERO_SAVED_MODEL_CHECK__','__KAREERO_LETTER_MODEL_TEST__','isTauri','modelVisit'].some(key => key in window))
     throw Error('fixture-refused');
   const label = 'sample-model';
   const uuid = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
@@ -13,9 +15,14 @@
     endpoint:'http://127.0.0.1:'+port, credentialPresent:null, accountLabel:null,
   }));
   const entry = ['read_provider_connection_action','get_provider_catalog_state','list_provider_connections'];
-  const expected = ['get_today', ...entry, ...(enabled ? ['check_saved_local_model',...entry] : [])];
+  const expected = ['get_today', ...entry, ...(enabled ? ['check_saved_local_model'] : []),
+    ...(trialEnabled ? ['start','stop'] : []), ...(enabled || departure ? entry : []), ...(departure ? ['status'] : [])];
   const calls = [];
   let failed = false, pending = null, activation = null, started = null;
+  const trialCommand = 'test_local_letter_model', operationId = uuid(40);
+  const canonical = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  let visit = null, beginning = null, stopping = null, polling = null, acknowledged = null;
+  let originalPanel = null, returnedPanel = null;
   const ensure = value => { if (!value) { failed = true; throw Error('fixture-refused'); } };
   const same = (value,want) => value === want || !!want && typeof want === 'object' &&
     !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -27,36 +34,109 @@
     pending = null;
     resolve();
   }
+  function timely(request) {
+    const elapsed = performance.now() - request.at;
+    return elapsed >= 0 && elapsed < 5000;
+  }
+  function heldReply(action) {
+    return new Promise(resolve => {
+      const request = {at:performance.now(),resolve};
+      if (action === 'start') beginning = request;
+      else if (action === 'stop') stopping = request;
+      else polling = request;
+    });
+  }
+  function trialOwner(first, phase, control) {
+    if (typeof document === 'undefined') return;
+    const view = targets(), owner = first ? originalPanel : returnedPanel;
+    ensure(focused() && !spill && view.kind === 'connections' && view.trial === phase &&
+      view.panel === owner && document.activeElement === view.controls[control]);
+  }
+  function releaseStop() {
+    ensure(!failed && beginning && stopping && timely(stopping) && !polling && acknowledged === null);
+    if (departure) {
+      ensure(calls.at(-1) === 'list_provider_connections');
+      trialOwner(false,'retiring','start');
+    } else trialOwner(true,'stopping','stop');
+    const request = stopping;
+    stopping = null;
+    acknowledged = performance.now();
+    request.resolve({version:1,visitId:visit,operationId:departure ? operationId : null,
+      status:departure ? 'stopping' : 'cancelled'});
+    return true;
+  }
+  function releaseStatus() {
+    ensure(!failed && departure && beginning && !stopping && acknowledged !== null && polling && timely(polling));
+    trialOwner(false,'polling','start');
+    const request = polling;
+    polling = null;
+    request.resolve({version:1,visitId:visit,operationId,status:'cancelled'});
+    return true;
+  }
+  function releaseStart() {
+    ensure(!failed && beginning && !stopping && !polling && acknowledged !== null &&
+      calls.at(-1) === (departure ? 'status' : 'stop'));
+    if (departure) trialOwner(false,'ready','start');
+    else trialOwner(true,'cancelled','stop');
+    const request = beginning;
+    beginning = null;
+    request.resolve({version:1,visitId:visit,operationId:departure ? operationId : null,
+      status:departure ? 'checking' : 'busy'});
+    return true;
+  }
   async function invoke(command, args) {
-    ensure(!failed && !pending && calls.length < expected.length && command === expected[calls.length]);
+    const action = expected[calls.length];
+    const trial = ['start','stop','status'].includes(action);
+    ensure(!failed && !pending && calls.length < expected.length && command === (trial ? trialCommand : action));
     const noArgs = args === undefined || same(args,{});
     const from = control => typeof document === 'undefined' || activation === control;
+    if (trial) {
+      const visitId = args?.input?.visitId;
+      ensure(trialEnabled && same(args,{input:{version:1,action,visitId,...(action === 'status' ? {operationId} : {})}}));
+      if (action === 'start') {
+        ensure(!beginning && visit === null && from('start') && typeof visitId === 'string' && canonical.test(visitId) &&
+          visitId !== operationId && rows.every(row=>row.id !== visitId && row.generation !== visitId));
+        visit = visitId;
+      } else {
+        ensure(beginning && visitId === visit && !stopping && !polling);
+        if (action === 'stop') {
+          ensure(acknowledged === null && timely(beginning) && from(departure ? 'back' : 'stop'));
+        } else {
+          ensure(departure && acknowledged !== null && performance.now()-acknowledged >= 500);
+          trialOwner(false,'retiring','start');
+        }
+      }
+      activation = null;
+      calls.push(action);
+      return heldReply(action);
+    }
     calls.push(command);
     switch (command) {
       case 'get_today': ensure(noArgs); return {recentGoal:null};
       case 'read_provider_connection_action':
-        ensure(from('connections') && same(args,{input:{requestId:null}}));
+        ensure(from('connections') && same(args,{input:{requestId:null}}) && (!beginning || (departure && stopping)));
         return {state:'none',requestId:null,result:null};
       case 'get_provider_catalog_state': ensure(from('connections') && noArgs); return 'currentOrAbsent';
       case 'list_provider_connections':
         ensure(from('connections') && noArgs);
         activation = null;
-        return structuredClone(rows);
+        return structuredClone(departure ? [] : rows);
       case 'check_saved_local_model': {
         const input = {version:1,connectionId:rows[1].id,generation:rows[1].generation};
         ensure(enabled && from('check') && same(args,{input}));
         activation = null;
         started = performance.now();
         await new Promise(resolve => { pending = resolve; });
-        return source === 'matched' ? {...input,status:'evidence_missing',reason:'owner_unverified'} :
-          {...input,status:'stale'};
+        return {...input,status:'evidence_missing',reason:'owner_unverified'};
       }
       default: ensure(false);
     }
   }
   Object.defineProperty(window,'__TAURI_INTERNALS__',{value:Object.freeze({invoke})});
   if (source !== 'foreign') Object.defineProperty(window,'isTauri',{value:true});
-  if (source !== 'absent') Object.defineProperty(window,'__KAREERO_SAVED_MODEL_CHECK__',{value:source === 'unsupported' ? 2 : 1});
+  Object.defineProperty(window,'__KAREERO_SAVED_MODEL_CHECK__',{value:1});
+  if (revision === 'current' && source !== 'absent')
+    Object.defineProperty(window,'__KAREERO_LETTER_MODEL_TEST__',{value:source === 'unsupported' ? 2 : 1});
   function indexedHeader(row,header,note,button,index) {
     if (!header || !note || !button || header.parentElement !== row || header.children.length !== 2 ||
         header.id !== 'saved-model-label-'+index || note.id !== 'saved-model-use-'+index ||
@@ -85,8 +165,49 @@
       },
     };
   }
+  function trialPanel(panel, card, active, shown = visible) {
+    const text = (node, value) => node.textContent.trim().replace(/\s+/g,' ') === value;
+    if (!shown(panel) || panel.tagName !== 'SECTION' || panel.parentElement !== card ||
+        card.lastElementChild !== panel || panel.children.length !== 4 ||
+        panel.getAttribute('aria-labelledby') !== 'letter-model-heading') return null;
+    const [trialHeading,trialNotice,details,group] = panel.children;
+    if (trialHeading.tagName !== 'H3' || trialHeading.id !== 'letter-model-heading' ||
+        !text(trialHeading,'Try Qwen3 4B for cover letters') || trialHeading.children.length ||
+        trialNotice.tagName !== 'P' || trialNotice.id !== 'letter-model-notice' || trialNotice.children.length ||
+        !text(trialNotice,'Loads local files in isolation, uses up to 5 GiB of memory and stops automatically. No applicant text or saved server is used.') ||
+        details.tagName !== 'DETAILS' || details.open !== false || details.children.length !== 3 ||
+        group.tagName !== 'DIV' || group.className !== 'letter-model-controls' || group.children.length !== 3) return null;
+    const [instructions,setup,files] = details.children;
+    const [start,stop,wrapper] = group.children;
+    if (instructions.tagName !== 'SUMMARY' || !text(instructions,'Installation instructions') ||
+        setup.tagName !== 'P' || !text(setup,'On Linux ARM64, allow 7 GiB of free memory. Create letter-models/qwen3-4b inside Kareero’s local data folder, usually ~/.local/share/com.ejupilabs.kareero.') ||
+        files.tagName !== 'P' || !text(files,'Place Qwen3-4B-Q4_K_M.gguf and the extracted llama-b12648 folder from the llama.cpp Ubuntu ARM64 build there. Kareero won’t download these files.') ||
+        ![trialHeading,trialNotice,instructions,start].every(shown) ||
+        ![start,stop].every(button=>button.tagName === 'BUTTON' && button.type === 'button' && !button.disabled &&
+          button.tabIndex === 0 && !button.children.length && !button.hasAttribute('aria-label') && !button.hasAttribute('aria-labelledby')) ||
+        !text(start,'Test Qwen3 on this computer') || start.getAttribute('aria-describedby') !== trialNotice.id ||
+        !text(stop,'Stop test') || wrapper.tagName !== 'DIV' || wrapper.className !== 'letter-model-answer' ||
+        wrapper.children.length !== 1) return null;
+    const trialStatus = wrapper.firstElementChild;
+    if (trialStatus.tagName !== 'P' || trialStatus.getAttribute('role') !== 'status' ||
+        trialStatus.getAttribute('aria-live') !== 'polite' || trialStatus.getAttribute('aria-atomic') !== 'true' ||
+        trialStatus.children.length || trialStatus.hasAttribute('aria-hidden') ||
+        (trialStatus.textContent && !shown(trialStatus))) return null;
+    const trial = new Map([
+      ['','ready'], ['Checking the installation…','checking'],
+      ['Stopping the test…',departure ? (polling ? 'polling' : 'retiring') : 'stopping'],
+      ['Test cancelled. You can keep writing manually.','cancelled'],
+    ]).get(trialStatus.textContent);
+    const showStop = trial === 'checking' || trial === 'stopping' || (trial === 'cancelled' && active === stop);
+    if (!trial || start.getAttribute('aria-disabled') !== String(!['ready','cancelled'].includes(trial)) ||
+        stop.getAttribute('aria-disabled') !== String(trial !== 'checking') ||
+        stop.hidden !== !showStop || shown(stop) !== showStop) return null;
+    return {panel,trial,trialHeading,trialNotice,trialStatus,instructions,start,stop:showStop ? stop : null};
+  }
   if (typeof document === 'undefined') {
-    Object.defineProperty(window,'modelVisit',{value:Object.freeze({release,indexedHeader,watchReturn})});
+    Object.defineProperty(window,'modelVisit',{value:Object.freeze({
+      release,releaseStart,releaseStop,releaseStatus,indexedHeader,watchReturn,trialPanel,
+    })});
     return;
   }
   const ids = new WeakMap(), events = [];
@@ -168,7 +289,26 @@
       named(heading,'AI and Gmail connections') ? 'connections' : 'other';
     const clean = total === 0 && !main?.querySelector('.saved-model-check') &&
       !main?.textContent.includes('Check local model') && ![...messages.keys()].some(msg=>msg && main?.textContent.includes(msg));
-    return {main,kind,controls,entries,rows:validRows,setup,proof,clean,
+    const panels = document.querySelectorAll('.letter-model-test');
+    let trial = null;
+    if (trialEnabled && kind === 'connections') {
+      const panel = panels[0];
+      trial = panels.length === 1 && card ? trialPanel(panel,card,document.activeElement) : null;
+      if (!trial || [trial.trialHeading,trial.trialNotice].some(node=>
+          document.querySelectorAll('[id="'+node.id+'"]').length !== 1) ||
+          panel.querySelectorAll('[role=status]').length !== 1 ||
+          panel.querySelectorAll('button,summary,input,a,textarea,select,[tabindex]').length !== 3 ||
+          (departure && (entries.length || card.querySelector('.connection-entries')))) spill = true;
+      if (trial && originalPanel && panel !== originalPanel) {
+        if (originalPanel.isConnected || (returnedPanel && panel !== returnedPanel)) spill = true;
+        returnedPanel = panel;
+      }
+    } else if (panels.length || document.querySelector('#letter-model-heading,#letter-model-notice,.letter-model-controls') ||
+        main?.textContent.includes('Test Qwen3 on this computer') || main?.textContent.includes('Stop test')) spill = true;
+    controls.instructions = trial?.instructions ?? null;
+    controls.start = trial?.start ?? null;
+    controls.stop = trial?.stop ?? null;
+    return {main,kind,controls,entries,rows:validRows,setup,proof,clean,...trial,trial:trial?.trial ?? 'none',
       headers,endpoints,notes,description:notes[1],statusNode:statuses[1],statuses};
   }
   const clock = () => Math.round(performance.now() * 1000);
@@ -202,8 +342,20 @@
       if (kind === 'click') {
         activation = owner(node, view.controls);
         if (activation === 'check' && (!view.rows || !view.proof || !enabled)) failed = true;
+        if (['start','stop'].includes(activation) || (departure && beginning && activation === 'back')) {
+          const down = events.at(-1);
+          if (!trialEnabled || spill || !view.panel || down?.kind !== 'keydown' || !down.trusted || !down.focused ||
+              down.owner !== activation || down.identity !== id(node) || down.key !== 'return' || down.code !== 'Enter' ||
+              down.keyCode !== 13 || down.shift || down.control || down.alt || down.meta || down.altGraph ||
+              down.repeat || down.composing || event.getModifierState?.('AltGraph')) failed = true;
+          if (activation === 'start') {
+            if (originalPanel || view.trial !== 'ready' || (departure ? !view.clean : !view.proof)) failed = true;
+            originalPanel = view.panel;
+          } else if (view.panel !== originalPanel || view.trial !== 'checking' ||
+              (activation === 'stop') === departure) failed = true;
+        }
         if (!event.isTrusted || !focused() || node !== document.activeElement ||
-            !['settings','connections','setup','cancel','check','back'].includes(activation) ||
+            !['settings','connections','setup','cancel','check','back','start','stop'].includes(activation) ||
             event.detail !== 0 && !(activation === 'check' && event.detail === 1) ||
             event.button !== 0 || event.buttons !== 0 || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey ||
             node.matches(':disabled,[aria-disabled=true]')) failed = true;
@@ -229,6 +381,7 @@
         id:id(node), disabled:node.matches(':disabled'), held:node.getAttribute('aria-disabled') === 'true',
       }])),
       route:v.kind, rows:v.rows, owners:v.entries.map(id), setup:v.setup, proof:v.proof, clean:v.clean,
+      trial:v.trial, trialIds:v.panel ? [v.panel,v.trialHeading,v.trialNotice,v.trialStatus].map(id) : [],
       messages:v.statuses.map(node=>node ? messages.get(node.textContent) ?? 'other' : null),
       contextIds:v.proof ? [...v.headers.map(id),...v.endpoints.map(id),...v.notes.map(id)] : [], statusId:id(v.statusNode)};
   }
@@ -351,10 +504,12 @@
       secondEndpoint:view.proof ? measure(view.endpoints[1],false,true) : null,
       firstNotice:measure(view.notes[0],false,true),
       description:measure(view.description,false,true), status:measure(view.statusNode),
+      trialHeading:measure(view.trialHeading,false,true), trialNotice:measure(view.trialNotice,false,true),
+      trialStatus:measure(view.trialStatus,false,true),
     };
   }
   Object.defineProperty(window,'modelVisit',{ value:Object.freeze({
-    inspect,geometry,paint:() => paint,
+    inspect,geometry,releaseStart,releaseStop,releaseStatus,paint:() => paint,
     release() { if (!pending) return false; release(); return true; },
     trace:offset => Number.isInteger(offset) && offset >= 0 && offset <= events.length
       ? { events:events.slice(offset),count:events.length,observedAt:clock(),failed:spill } : null,

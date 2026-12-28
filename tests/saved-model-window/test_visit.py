@@ -51,7 +51,8 @@ def gesture(key, before, after):
         if key == 'Return':
             events.insert(1, edge('click', None, '', None, before))
     return {'key': key, 'before': before, 'after': after, 'start': 10, 'end': 10,
-            'fromBox': [1800, 5000, 13000, 7000], 'toBox': [1800, 5000, 13000, 7000],
+            'fromBox': [16000,5000,23000,7000] if before[0]=='stop' else [1800,5000,13000,7000],
+            'toBox': [16000,5000,23000,7000] if after[0]=='stop' else [1800,5000,13000,7000],
             'point': point, 'native': key.startswith('shift+'), 'events': events}
 
 
@@ -73,12 +74,13 @@ def observation(subject='current', scope='matched', appearance='light'):
         expect = visit.expected_facts(name,scope)
         stage = (0 if name == 'today' else 1 if name == 'settings' else
                  2 if name in ('first-row','second-row','setup') else 3 if expect['setup'] else
-                 5 if name == 'returned' else 6 if name in ('reopened','final-back') else
+                 5 if name == 'returned' else 6 if name in ('reopened',*visit.RETIRE,'final-back') else
                  7 if name == 'finished-back' else 4)
         offset = 100 * (stage + 1)
         controls = dict.fromkeys(visit.CONTROLS)
         required = ['settings','heading']
-        if expect['rows']: required += ['back','setup','firstDisconnect','secondDisconnect']
+        if expect['route']=='connections': required += ['back','setup']
+        if expect['rows']: required += ['firstDisconnect','secondDisconnect']
         if expect['setup']: required += ['port','find','cancel']
         if expect['proof']: required += ['first','check']
         if expect['route']=='settings': required += ['connections']
@@ -86,6 +88,24 @@ def observation(subject='current', scope='matched', appearance='light'):
         for i,k in enumerate(required):
             controls[k] = {'id': offset+i, 'disabled':False,'held':expect['pending'] and k in ('check','first')}
             data[k] = data[k] or measurement([1800,5000,13000,7000],data[focus]['clip'],edge=False)
+        trial = expect['trial']
+        trial_ids = []
+        if trial != 'none':
+            base = 920 if stage == 6 else 900
+            trial_ids = list(range(base,base+4))
+            clip = data[focus]['clip']
+            data['trialHeading'] = measurement([1800,100,23000,1500],clip,edge=False)
+            data['trialNotice'] = measurement([1800,1800,23000,4000],clip,edge=False)
+            if trial != 'ready':
+                data['trialStatus'] = measurement([1800,8000,23000,9900],clip,edge=False)
+            for i,key in enumerate(('instructions','start','stop')):
+                if key=='stop' and not (name in ('checking',*visit.STOP) or name=='back' and scope=='departure'):
+                    continue
+                held = (key=='start' and trial not in ('ready','cancelled')
+                        or key=='stop' and trial != 'checking')
+                controls[key] = {'id':base+4+i,'disabled':False,'held':held}
+                box = [16000,5000,23000,7000] if key=='stop' else [1800,5000,13000,7000]
+                data[key] = measurement(box,clip,edge=focus==key)
         if expect['proof']:
             for field,endpoint,notice in visit.CONTEXT.values():
                 header = data[field] = measurement([1800,500,23000,1500],data[focus]['clip'],edge=False)
@@ -96,19 +116,23 @@ def observation(subject='current', scope='matched', appearance='light'):
                 data['status'] = measurement([1800,10000,13000,13000],data[focus]['clip'],edge=False)
         if name == 'action' and visit.pointer_count(subject, scope, appearance):
             send('Tab', ['firstDisconnect', controls['firstDisconnect']['id']])
-        if name == 'back' and visit.pointer_count(subject, scope, appearance):
+        if name == ('instructions' if scope=='matched' else 'back') and visit.pointer_count(subject, scope, appearance):
             send('shift+Tab', ['firstDisconnect', controls['firstDisconnect']['id']])
             ledger['keys'][-1]['returnProof'] = dict(mouse=True, tab=False, path='direct', moved=True)
         target = [focus,controls[focus]['id']]
+        if name == 'back' and scope=='matched':
+            send('shift+Tab',['start',controls['start']['id']])
         if active != target:
-            send('shift+Tab' if name in (*visit.HEADERS,'back') else 'Tab',target)
+            reverse = name in (*visit.HEADERS,'back') or name=='final-back' and scope=='departure'
+            send('shift+Tab' if reverse else 'Tab',target)
         facts = {**expect,'main':55,'focused':target[1],'owners':[offset+20,offset+21] if expect['rows'] else [],
+                 'trialIds':trial_ids,
                  'contextIds':list(range(offset+23,offset+29)) if expect['proof'] else [],
                  'statusId':offset+22 if expect['proof'] else 0,'inputCount':len(ledger['keys']),'controls':controls}
         rows.append({'name':name,'measurements':data,'facts':facts,'layout':window.layout(data,focus),
                      'focus':focus,'sha256':'a'*64})
-        if name in ('today','settings','setup','cancel','action','back','final-back') or (
-                name=='returned' and scope in visit.ACTIVE):
+        if name in ('today','settings','setup','cancel','action','start','stop','back','final-back') or (
+                name=='returned' and scope in (*visit.ACTIVE,'departure')):
             key,role = actions[index]
             assert role == focus
             index += 1
@@ -140,6 +164,52 @@ class VisitTests(unittest.TestCase):
                 self.assertEqual(receipt.checked_report(value,subject,appearance,scope),window.SIZES[appearance])
                 n += 1
         self.assertEqual(n,9)
+
+    def test_trial_and_retirement_require_the_same_visible_owner_and_one_bounded_reply(self):
+        for scope in visit.TRIAL:
+            case = observation('current',scope,'doubled-dark')
+            for change in ('panel','focus','notice','clipped','early','reply','repeat','remount','revived','unheld'):
+                with self.subTest(scope=scope,change=change):
+                    attempt = deepcopy(case)
+                    rows = {r['name']:r for r in attempt['frames']}
+                    reply = rows['cancelled' if scope=='matched' else 'retired']
+                    pending = rows['stopping' if scope=='matched' else 'polling']
+                    if change=='panel': rows['checking']['facts']['trialIds'][0] += 100
+                    if change=='focus': reply['facts']['focused'] += 1
+                    if change=='notice': rows['instructions']['measurements']['trialNotice']['lineHits'][0] = False
+                    if change=='clipped':
+                        pending['measurements']['trialStatus']['clip'] = [0,0,32000,9000]
+                        pending['layout'] = window.layout(pending['measurements'],pending['focus'])
+                    if change=='early': pending['facts']['callCount'] -= 1
+                    if change=='reply': reply['facts']['inputCount'] += 1
+                    if change=='repeat': attempt['ledger']['calls'].append('stop')
+                    if change=='remount': rows['reopened']['facts']['trialIds'] = rows['start']['facts']['trialIds']
+                    if change=='revived': reply['facts']['trial'] = 'checking'
+                    if change=='unheld': pending['facts']['controls'][pending['focus']]['held'] = False
+                    with self.assertRaises(receipt.ReceiptError):
+                        receipt.checked_report(attempt,'current','doubled-dark',scope)
+
+    def test_cancelled_stop_disappears_only_after_reverse_focus_on_the_same_start(self):
+        before = next(row['facts'] for row in observation()['frames'] if row['name']=='cancelled')
+        before['focus'] = 'stop'
+        after = deepcopy(before)
+        after.update(focus='start',focused=before['controls']['start']['id'])
+        self.assertFalse(visit.shifted_state(before,after,'shift+Tab',2))
+        after['controls']['stop'] = None
+        self.assertFalse(visit.shifted_state(before,after,'shift+Tab',1))
+        self.assertTrue(visit.shifted_state(before,after,'shift+Tab',2))
+        after['focused'] += 1
+        self.assertFalse(visit.shifted_state(before,after,'shift+Tab',2))
+
+    def test_visit_only_stop_and_one_status_have_separate_input_bounds(self):
+        case = observation(scope='departure')
+        calls,keys = (case['ledger'][k] for k in ('calls','keys'))
+        rows = {r['name']:r['facts']['inputCount'] for r in case['frames']}
+        self.assertFalse(visit.calls_match_inputs(calls[:6],keys[:rows['back']]))
+        self.assertTrue(visit.calls_match_inputs(calls[:6],keys[:rows['returned']]))
+        self.assertFalse(visit.calls_match_inputs(calls,keys[:rows['reopened']]))
+        self.assertTrue(visit.calls_match_inputs(calls,keys[:rows['polling']]))
+        self.assertFalse(visit.calls_match_inputs([*calls,'status'],keys))
 
     def test_reject_crossed_incomplete_moved_or_hidden(self):
         value = observation()
@@ -287,13 +357,13 @@ class VisitTests(unittest.TestCase):
                 receipt.read_partial(folder,'before','light','original')
 
     def test_one_primary_click_requires_the_same_measured_center(self):
-        value = observation('current','stale','doubled-dark')
+        value = observation('current','matched','doubled-dark')
         key = next(item for item in value['ledger']['keys'] if item['key']=='primary')
         key['point'][0] += 1
         for item in key['events']:
             item['clientX'] += 1
         with self.assertRaises(receipt.ReceiptError):
-            receipt.checked_report(value,'current','doubled-dark','stale')
+            receipt.checked_report(value,'current','doubled-dark','matched')
 
     def test_inventory_stage_never_enters_a_visit_or_emits_application_bytes(self):
         revision = 'a'*40
@@ -336,7 +406,8 @@ class VisitTests(unittest.TestCase):
     def test_answer_must_already_fit_the_pending_view(self):
         for appearance in visit.FONTS:
             for source in visit.ACTIVE:
-                data = observation('current',source,appearance)
+                subject = 'before' if source == 'original' else 'current'
+                data = observation(subject,source,appearance)
                 by_name = {r['name']:r for r in data['frames']}
                 held = by_name['pending']
                 held['measurements']['status']['box'][3] = 11000
@@ -346,7 +417,7 @@ class VisitTests(unittest.TestCase):
                 self.assertTrue(held['layout']['statusWhole'])
                 self.assertTrue(by_name['answer']['layout']['statusWhole'])
                 with self.assertRaises(receipt.ReceiptError):
-                    receipt.checked_report(data,'current',appearance,source)
+                    receipt.checked_report(data,subject,appearance,source)
 
     def test_require_the_whole_focused_row_when_it_fits(self):
         for appearance, name, change in product(window.SIZES, visit.HEADERS,
@@ -381,8 +452,9 @@ class VisitTests(unittest.TestCase):
 
     def test_compact_predecessor_and_return_path_are_bound_to_the_restored_controls(self):
         for source in visit.ACTIVE:
-            case = observation('current', source, 'doubled-dark')
-            receipt.checked_report(case, 'current', 'doubled-dark', source)
+            subject = 'before' if source == 'original' else 'current'
+            case = observation(subject, source, 'doubled-dark')
+            receipt.checked_report(case, subject, 'doubled-dark', source)
             for fault in ('replaced', 'other', 'transient', 'missing', 'invalid'):
                 changed = deepcopy(case)
                 keys = changed['ledger']['keys']
@@ -401,14 +473,15 @@ class VisitTests(unittest.TestCase):
                 else:
                     step['returnProof']['path'] = 'transient'
                 with self.subTest(source=source, fault=fault), self.assertRaises(receipt.ReceiptError):
-                    receipt.checked_report(changed, 'current', 'doubled-dark', source)
+                    receipt.checked_report(changed, subject, 'doubled-dark', source)
 
     def test_first_reverse_step_requires_the_original_first_disconnect(self):
         for source in visit.ACTIVE:
-            case = observation('current', source, 'doubled-dark')
+            subject = 'before' if source == 'original' else 'current'
+            case = observation(subject, source, 'doubled-dark')
             keys = case['ledger']['keys']
             positions = [n + 1 for n, step in enumerate(keys) if step['key'] == 'primary']
-            self.assertEqual(len(positions), visit.pointer_count('current', source, 'doubled-dark'))
+            self.assertEqual(len(positions), visit.pointer_count(subject, source, 'doubled-dark'))
             for index in positions:
                 before, after = keys[index]['before'], keys[index]['after']
                 self.assertEqual((keys[index]['key'], after[0]), ('shift+Tab', 'firstDisconnect'))
@@ -428,14 +501,14 @@ class VisitTests(unittest.TestCase):
                         rows[index]['events'] += deepcopy(rows[index]['events'])
                     if fault == 'replacement':
                         # A consistent trace with the right label must still match the original frame.
-                        self.assertTrue(visit.valid_gestures(rows, 'current', source, 'doubled-dark'))
+                        self.assertTrue(visit.valid_gestures(rows, subject, source, 'doubled-dark'))
                     with self.subTest(source=source, index=index, fault=fault), self.assertRaises(receipt.ReceiptError):
-                        receipt.checked_report(changed, 'current', 'doubled-dark', source)
+                        receipt.checked_report(changed, subject, 'doubled-dark', source)
 
     def test_replaced_disconnect_stops_before_a_return_gesture(self):
         from unittest.mock import Mock
         ui = Mock(appearance='doubled-dark', require=window.require)
-        journey = visit.Journey(ui, 'current', 'stale')
+        journey = visit.Journey(ui, 'current', 'matched')
         owner = ['check', 7]
         journey.gestures = [gesture('Tab', ['firstDisconnect', 8], owner), gesture('primary', owner, owner)]
         state = {'focus': 'check', 'focused': 7, 'controls': {
