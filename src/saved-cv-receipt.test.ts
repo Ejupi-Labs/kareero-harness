@@ -6324,8 +6324,9 @@ it('reaches a two-column file saved from the History draft route through its His
   await click(button(view.host, openCurrentDraft)); await flush();
   await click(button(view.host, 'Compare CV layouts'));
   const comparison = view.host.querySelector<HTMLElement>('.campaign-cv-comparison')!;
-  await click([...comparison.querySelectorAll<HTMLInputElement>('input[type=radio]')]
-    .find(node => node.labels?.[0]?.textContent?.trim() === 'Graphical')!);
+  [...comparison.querySelectorAll<HTMLInputElement>('input[type=radio]')]
+    .find(node => node.labels?.[0]?.textContent?.trim() === 'Graphical')!.click();
+  await flush();
   await click(button(comparison, 'Preview layout')); await flush();
   await click(button(comparison, 'Review graphical CV')); await flush();
   await click(button(comparison, 'Save this document')); await flush();

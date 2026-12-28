@@ -51,7 +51,7 @@ it.each(['letter', 'graphical'] as const)('carries the saved goal through Histor
   await click('open-agent');
   await click('open-campaign-packet');
   const options = vi.mocked(mountCampaignPacketPicker).mock.calls[0][1];
-  if (kind === 'letter') options.onLetterHistory!({ original: { operationId: fixtureId(241), reviewDigest: 'a'.repeat(64) } });
+  if (kind === 'letter') options.onLetterHistory!({ original: { operationId: fixtureId(241), reviewDigest: 'a'.repeat(64) }, file: null });
   else options.onGraphicalHistory!({ goalId: goal.id, requestId: fixtureId(242), reviewDigest: null });
   await settle();
   const back = [...root.querySelectorAll('button')].find(node => node.textContent === 'Back to goal')!;
