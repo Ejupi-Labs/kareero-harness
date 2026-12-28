@@ -56,12 +56,53 @@ jobs:
           package-manager-cache: false
       - name: Prepare the bounded frame reader
         run: |
+          set -euo pipefail
+          echo 'Preparing the Ubuntu frame reader'
           test "$(uname -m)" = x86_64
           test "$(grep -x 'ID=.*' /etc/os-release)" = 'ID=ubuntu'
           test "$(grep -x 'VERSION_ID=.*' /etc/os-release)" = 'VERSION_ID="22.04"'
-          echo 'Verified stock Ubuntu 22.04 x86-64'
-          sudo apt-get -qq update
-          sudo apt-get -qq install --no-install-recommends python3-pil
+          verify_frame_reader() {
+            /usr/bin/timeout -k 2s 15s /usr/bin/python3 -IB - <<'PYTHON'
+          from io import BytesIO
+          from pathlib import Path
+          from subprocess import check_output
+
+          def package(*args):
+              return check_output(['/usr/bin/dpkg-query', *args, 'python3-pil'], text=True, timeout=5)
+
+          if package('-W', '-f=${Status}') != 'install ok installed':
+              raise SystemExit(1)
+          files = set(package('-L').splitlines())
+          import PIL
+          from PIL import Image, PngImagePlugin
+          for module in (PIL, Image, Image.core, PngImagePlugin):
+              path = Path(module.__file__).resolve(strict=True)
+              if path.parent != Path('/usr/lib/python3/dist-packages/PIL') or str(path) not in files:
+                  raise SystemExit(1)
+
+          pixels = [(12, 34, 56), (210, 220, 230)]
+          for mode in ('RGB', 'RGBA'):
+              image = Image.new(mode, (2, 1))
+              expected = pixels if mode == 'RGB' else [(*pixel, 255) for pixel in pixels]
+              image.putdata(expected)
+              source = BytesIO()
+              image.save(source, format='PNG')
+              with Image.open(source, formats=['PNG']) as decoded:
+                  decoded.load()
+                  if decoded.mode != mode or decoded.size != (2, 1) or list(decoded.getdata()) != expected:
+                      raise SystemExit(1)
+                  output = BytesIO()
+                  decoded.convert('RGB').save(output, format='PNG', optimize=False, compress_level=9)
+              with Image.open(output, formats=['PNG']) as result:
+                  if result.mode != 'RGB' or result.size != (2, 1) or list(result.getdata()) != pixels:
+                      raise SystemExit(1)
+          PYTHON
+          }
+          if ! verify_frame_reader >/dev/null 2>&1; then
+            sudo -n /usr/bin/timeout -k 5s 120s /usr/bin/apt-get -qq -o Acquire::Retries=0 update >/dev/null 2>&1
+            sudo -n /usr/bin/timeout -k 5s 90s /usr/bin/apt-get -qq -y -o Acquire::Retries=0 install --no-install-recommends python3-pil >/dev/null 2>&1
+            verify_frame_reader >/dev/null 2>&1
+          fi
       - name: Check both revisions and synthetic controls
         run: |
           cd tests/browser-application-window
@@ -159,13 +200,57 @@ jobs:
         with:
           node-version: 24.18.1
           package-manager-cache: false
-      - name: Verify the stock builder and inventory without opening a display
+      - name: Prepare the bounded frame reader
         run: |
+          set -euo pipefail
+          echo 'Preparing the Ubuntu frame reader'
           test "$(uname -m)" = x86_64
           test "$(grep -x 'ID=.*' /etc/os-release)" = 'ID=ubuntu'
           test "$(grep -x 'VERSION_ID=.*' /etc/os-release)" = 'VERSION_ID="22.04"'
-          sudo apt-get -qq update
-          sudo apt-get -qq install --no-install-recommends python3-pil
+          verify_frame_reader() {
+            /usr/bin/timeout -k 2s 15s /usr/bin/python3 -IB - <<'PYTHON'
+          from io import BytesIO
+          from pathlib import Path
+          from subprocess import check_output
+
+          def package(*args):
+              return check_output(['/usr/bin/dpkg-query', *args, 'python3-pil'], text=True, timeout=5)
+
+          if package('-W', '-f=${Status}') != 'install ok installed':
+              raise SystemExit(1)
+          files = set(package('-L').splitlines())
+          import PIL
+          from PIL import Image, PngImagePlugin
+          for module in (PIL, Image, Image.core, PngImagePlugin):
+              path = Path(module.__file__).resolve(strict=True)
+              if path.parent != Path('/usr/lib/python3/dist-packages/PIL') or str(path) not in files:
+                  raise SystemExit(1)
+
+          pixels = [(12, 34, 56), (210, 220, 230)]
+          for mode in ('RGB', 'RGBA'):
+              image = Image.new(mode, (2, 1))
+              expected = pixels if mode == 'RGB' else [(*pixel, 255) for pixel in pixels]
+              image.putdata(expected)
+              source = BytesIO()
+              image.save(source, format='PNG')
+              with Image.open(source, formats=['PNG']) as decoded:
+                  decoded.load()
+                  if decoded.mode != mode or decoded.size != (2, 1) or list(decoded.getdata()) != expected:
+                      raise SystemExit(1)
+                  output = BytesIO()
+                  decoded.convert('RGB').save(output, format='PNG', optimize=False, compress_level=9)
+              with Image.open(output, formats=['PNG']) as result:
+                  if result.mode != 'RGB' or result.size != (2, 1) or list(result.getdata()) != pixels:
+                      raise SystemExit(1)
+          PYTHON
+          }
+          if ! verify_frame_reader >/dev/null 2>&1; then
+            sudo -n /usr/bin/timeout -k 5s 120s /usr/bin/apt-get -qq -o Acquire::Retries=0 update >/dev/null 2>&1
+            sudo -n /usr/bin/timeout -k 5s 90s /usr/bin/apt-get -qq -y -o Acquire::Retries=0 install --no-install-recommends python3-pil >/dev/null 2>&1
+            verify_frame_reader >/dev/null 2>&1
+          fi
+      - name: Verify the stock builder and inventory without opening a display
+        run: |
           /usr/bin/python3 -Bs tests/browser-application-window/compare.py inventory ${{ matrix.product }} ${{ matrix.replica }}
       - name: Retain only the identity report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
