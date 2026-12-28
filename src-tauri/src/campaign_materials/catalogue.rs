@@ -32,6 +32,12 @@ pub(crate) enum CatalogueItem {
         operation_id: Uuid,
         reason: GraphicalUnavailableReason,
     },
+    LocalLetterUnavailable {
+        state: &'static str,
+        goal_id: Uuid,
+        operation: Operation,
+        content_digest: String,
+    },
 }
 
 pub(crate) type CataloguePage = ReviewPage<CatalogueItem>;
@@ -82,31 +88,49 @@ enum Position {
         stored: Box<Stored>,
         gap: Option<Operation>,
     },
+    /// A personal letter is only named here. It is read again under its applicant.
+    Personal {
+        operation: Operation,
+        content_digest: String,
+    },
     Graphical(Operation),
     Held(Uuid, GraphicalUnavailableReason),
 }
 
 impl Reviews {
+    #[cfg(test)]
     pub(crate) fn catalogue(
         &self,
         root: &Path,
         goal: Uuid,
         before: Option<Uuid>,
     ) -> Result<CataloguePage, Error> {
-        read_catalogue(root, goal, before, false)
+        self.catalogue_with_applicant(None, root, goal, before)
     }
 
-    pub(crate) fn mixed_catalogue(
+    pub(crate) fn catalogue_with_applicant(
         &self,
+        config: Option<&Path>,
         root: &Path,
         goal: Uuid,
         before: Option<Uuid>,
     ) -> Result<CataloguePage, Error> {
-        read_catalogue(root, goal, before, true)
+        read_catalogue(config, root, goal, before, false)
+    }
+
+    pub(crate) fn mixed_catalogue(
+        &self,
+        config: Option<&Path>,
+        root: &Path,
+        goal: Uuid,
+        before: Option<Uuid>,
+    ) -> Result<CataloguePage, Error> {
+        read_catalogue(config, root, goal, before, true)
     }
 }
 
 fn read_catalogue(
+    config: Option<&Path>,
     root: &Path,
     goal: Uuid,
     before: Option<Uuid>,
@@ -125,7 +149,7 @@ fn read_catalogue(
             Err(Error::ReviewUnavailable)
         };
     };
-    Snapshot::read(bound, goal, before, mixed)?.project(root)
+    Snapshot::read(bound, goal, before, mixed)?.project(config, root)
 }
 
 impl Snapshot {
@@ -160,7 +184,7 @@ impl Snapshot {
     }
 
     // Release the Materials connection and guard before reading any confirmed file.
-    fn project(self, root: &Path) -> Result<CataloguePage, Error> {
+    fn project(self, config: Option<&Path>, root: &Path) -> Result<CataloguePage, Error> {
         let reviews = self
             .selected
             .into_iter()
@@ -181,6 +205,10 @@ impl Snapshot {
                 },
                 Position::Graphical(operation) => mixed::project(root, self.goal, operation),
                 Position::Held(id, reason) => mixed::unavailable(self.goal, id, reason),
+                Position::Personal {
+                    operation,
+                    content_digest,
+                } => project_personal(config, root, self.goal, operation, content_digest),
             })
             .collect();
         career_document_db::check_binding(&self.witness, root, FILE)
@@ -269,6 +297,29 @@ fn legacy_position(
     goal: Uuid,
     operation: Operation,
 ) -> Result<Position, Error> {
+    validate_operation(&operation)?;
+    if prepared_letter::is_local(db, &operation)? {
+        storage_schema::require_no_graphical_review(db, operation.operation_id)?;
+        let content_digest: Option<String> = db
+            .query_row(
+                "SELECT CASE WHEN length(CAST(content_digest AS BLOB))=64 THEN content_digest END
+                 FROM material_reviews WHERE goal=?1 AND operation=?2",
+                params![goal.to_string(), operation.operation_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|_| Error::StoreUnavailable)?;
+        let content_digest = content_digest
+            .filter(|digest| {
+                digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            .ok_or(Error::StoreUnavailable)?;
+        return Ok(Position::Personal {
+            operation,
+            content_digest,
+        });
+    }
     let stored = lookup_review_row(db, &operation)?.ok_or(Error::StoreUnavailable)?;
     if stored.draft.request.selection.goal_id != goal.to_string() {
         return Err(Error::StoreUnavailable);
@@ -285,6 +336,42 @@ fn legacy_position(
         stored: Box::new(stored),
         gap,
     })
+}
+
+fn project_personal(
+    config: Option<&Path>,
+    root: &Path,
+    goal: Uuid,
+    operation: Operation,
+    content_digest: String,
+) -> CatalogueItem {
+    let qualified = config.and_then(|config| {
+        prepared_letter::with_original(Some(config), root, &operation, |access| {
+            let stored = access
+                .lookup(root, &operation)?
+                .ok_or(Error::ReviewUnavailable)?;
+            if stored.draft.request.kind != Kind::Letter
+                || stored.draft.request.selection.goal_id != goal.to_string()
+                || stored.digest != content_digest
+                || stored.local_letter.is_none()
+            {
+                return Err(Error::ReviewUnavailable);
+            }
+            let review = history_view(root, operation.clone(), stored);
+            access.recheck()?;
+            Ok(review)
+        })
+        .ok()
+    });
+    match qualified {
+        Some(review) => CatalogueItem::Review(Box::new(review)),
+        None => CatalogueItem::LocalLetterUnavailable {
+            state: "local_letter_unavailable",
+            goal_id: goal,
+            operation,
+            content_digest,
+        },
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -304,10 +391,13 @@ fn catalogue_refuses_replacement_even_with_the_same_bytes_before_publication() {
     std::fs::copy(&current, &copy).unwrap();
     std::fs::rename(copy, &current).unwrap();
     assert!(matches!(
-        snapshot.project(root),
+        snapshot.project(None, root),
         Err(Error::StoreUnavailable)
     ));
 }
 
 #[cfg(test)]
 mod mixed_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "catalogue/local_letter_access.rs"]
+mod local_letter_access;

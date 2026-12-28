@@ -1,0 +1,1316 @@
+{
+  "exchanges": [
+    {
+      "name": "document",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000001",
+        "target": {
+          "action": "document"
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000001",
+        "action": "document",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "name": "document_unavailable",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000002",
+        "target": {
+          "action": "document"
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000002",
+        "action": "document",
+        "kind": "unavailable"
+      }
+    },
+    {
+      "name": "open_genesis",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000003",
+        "target": {
+          "action": "open",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000003",
+        "action": "open",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        },
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "applicantLabel": "Synthetic applicant",
+        "snapshot": {
+          "current": null,
+          "previous": [],
+          "pending": null,
+          "recentChange": null
+        }
+      }
+    },
+    {
+      "name": "open_pending_first_save",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000004",
+        "target": {
+          "action": "open",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000004",
+        "action": "open",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        },
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "applicantLabel": "Synthetic applicant",
+        "snapshot": {
+          "current": null,
+          "previous": [],
+          "pending": {
+            "operation": "20000000-0000-4000-8000-000000000001",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          },
+          "recentChange": null
+        }
+      }
+    },
+    {
+      "name": "open_confirmed",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000005",
+        "target": {
+          "action": "open",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000005",
+        "action": "open",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        },
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "applicantLabel": "Synthetic applicant",
+        "snapshot": {
+          "current": {
+            "id": "30000000-0000-4000-8000-000000000001:1",
+            "state": "current",
+            "languages": [
+              "it",
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:05Z",
+            "text": "Keep the wording direct.\nRetain the evidence."
+          },
+          "previous": [],
+          "pending": null,
+          "recentChange": {
+            "operation": "20000000-0000-4000-8000-000000000001",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "open_withdrawn",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000006",
+        "target": {
+          "action": "open",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000006",
+        "action": "open",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        },
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "applicantLabel": "Synthetic applicant",
+        "snapshot": {
+          "current": {
+            "id": "30000000-0000-4000-8000-000000000001:2",
+            "state": "withdrawn",
+            "languages": [
+              "it",
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:06Z",
+            "text": "Keep the wording direct.\nRetain the evidence."
+          },
+          "previous": [
+            {
+              "id": "30000000-0000-4000-8000-000000000001:1",
+              "state": "current",
+              "languages": [
+                "it",
+                "fr-CH"
+              ],
+              "confirmedAt": "2026-01-02T03:04:05Z"
+            }
+          ],
+          "pending": null,
+          "recentChange": {
+            "operation": "20000000-0000-4000-8000-000000000002",
+            "action": "withdraw",
+            "base": "30000000-0000-4000-8000-000000000001:1",
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "open_conflict",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000007",
+        "target": {
+          "action": "open",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000007",
+        "action": "open",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        },
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "applicantLabel": "Synthetic applicant",
+        "snapshot": {
+          "current": {
+            "id": "30000000-0000-4000-8000-000000000002:3",
+            "state": "current",
+            "languages": [
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:07Z",
+            "text": "Use a concise, careful tone."
+          },
+          "previous": [
+            {
+              "id": "30000000-0000-4000-8000-000000000001:2",
+              "state": "withdrawn",
+              "languages": [
+                "it",
+                "fr-CH"
+              ],
+              "confirmedAt": "2026-01-02T03:04:06Z"
+            },
+            {
+              "id": "30000000-0000-4000-8000-000000000001:1",
+              "state": "current",
+              "languages": [
+                "it",
+                "fr-CH"
+              ],
+              "confirmedAt": "2026-01-02T03:04:05Z"
+            }
+          ],
+          "pending": null,
+          "recentChange": {
+            "operation": "20000000-0000-4000-8000-000000000004",
+            "action": "revise",
+            "base": "30000000-0000-4000-8000-000000000001:1",
+            "text": "Use a concise, careful tone.",
+            "languages": [
+              "fr-CH"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "open_unavailable",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000008",
+        "target": {
+          "action": "open",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000008",
+        "action": "open",
+        "kind": "unavailable",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        }
+      }
+    },
+    {
+      "name": "current",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000009",
+        "target": {
+          "action": "current",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002"
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000009",
+        "action": "current",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "snapshot": {
+          "current": {
+            "id": "30000000-0000-4000-8000-000000000002:3",
+            "state": "current",
+            "languages": [
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:07Z",
+            "text": "Use a concise, careful tone."
+          },
+          "previous": [
+            {
+              "id": "30000000-0000-4000-8000-000000000001:2",
+              "state": "withdrawn",
+              "languages": [
+                "it",
+                "fr-CH"
+              ],
+              "confirmedAt": "2026-01-02T03:04:06Z"
+            },
+            {
+              "id": "30000000-0000-4000-8000-000000000001:1",
+              "state": "current",
+              "languages": [
+                "it",
+                "fr-CH"
+              ],
+              "confirmedAt": "2026-01-02T03:04:05Z"
+            }
+          ],
+          "pending": null,
+          "recentChange": {
+            "operation": "20000000-0000-4000-8000-000000000003",
+            "action": "revise",
+            "base": "30000000-0000-4000-8000-000000000001:2",
+            "text": "Use a concise, careful tone.",
+            "languages": [
+              "fr-CH"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "current_unavailable",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000a",
+        "target": {
+          "action": "current",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002"
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000a",
+        "action": "current",
+        "kind": "unavailable",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "name": "source_confirmed",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000b",
+        "target": {
+          "action": "source",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "revision": "30000000-0000-4000-8000-000000000001:1"
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000b",
+        "action": "source",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "revision": {
+          "id": "30000000-0000-4000-8000-000000000001:1",
+          "state": "current",
+          "languages": [
+            "it",
+            "fr-CH"
+          ],
+          "confirmedAt": "2026-01-02T03:04:05Z",
+          "text": "Keep the wording direct.\nRetain the evidence."
+        }
+      }
+    },
+    {
+      "name": "source_withdrawn",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000c",
+        "target": {
+          "action": "source",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "revision": "30000000-0000-4000-8000-000000000001:2"
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000c",
+        "action": "source",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "revision": {
+          "id": "30000000-0000-4000-8000-000000000001:2",
+          "state": "withdrawn",
+          "languages": [
+            "it",
+            "fr-CH"
+          ],
+          "confirmedAt": "2026-01-02T03:04:06Z",
+          "text": "Keep the wording direct.\nRetain the evidence."
+        }
+      }
+    },
+    {
+      "name": "source_lossless_revision",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000d",
+        "target": {
+          "action": "source",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "revision": "30000000-0000-4000-8000-000000000002:9007199254740993"
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000d",
+        "action": "source",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "revision": {
+          "id": "30000000-0000-4000-8000-000000000002:9007199254740993",
+          "state": "current",
+          "languages": [
+            "fr-CH"
+          ],
+          "confirmedAt": "2026-01-02T03:04:07Z",
+          "text": "Use a concise, careful tone."
+        }
+      }
+    },
+    {
+      "name": "source_unavailable",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000e",
+        "target": {
+          "action": "source",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "revision": "30000000-0000-4000-8000-000000000001:1"
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000e",
+        "action": "source",
+        "kind": "unavailable",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "name": "commit_create",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000f",
+        "target": {
+          "action": "commit",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000001",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000000f",
+        "action": "commit",
+        "kind": "settled",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "receipt": {
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000001",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          },
+          "revision": {
+            "id": "30000000-0000-4000-8000-000000000001:1",
+            "state": "current",
+            "languages": [
+              "it",
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:05Z",
+            "text": "Keep the wording direct.\nRetain the evidence."
+          }
+        },
+        "snapshot": {
+          "current": {
+            "id": "30000000-0000-4000-8000-000000000001:1",
+            "state": "current",
+            "languages": [
+              "it",
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:05Z",
+            "text": "Keep the wording direct.\nRetain the evidence."
+          },
+          "previous": [],
+          "pending": null,
+          "recentChange": {
+            "operation": "20000000-0000-4000-8000-000000000001",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "commit_withdraw",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000010",
+        "target": {
+          "action": "commit",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000002",
+            "action": "withdraw",
+            "base": "30000000-0000-4000-8000-000000000001:1",
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000010",
+        "action": "commit",
+        "kind": "settled",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "receipt": {
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000002",
+            "action": "withdraw",
+            "base": "30000000-0000-4000-8000-000000000001:1",
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          },
+          "revision": {
+            "id": "30000000-0000-4000-8000-000000000001:2",
+            "state": "withdrawn",
+            "languages": [
+              "it",
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:06Z",
+            "text": "Keep the wording direct.\nRetain the evidence."
+          }
+        },
+        "snapshot": {
+          "current": {
+            "id": "30000000-0000-4000-8000-000000000001:2",
+            "state": "withdrawn",
+            "languages": [
+              "it",
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:06Z",
+            "text": "Keep the wording direct.\nRetain the evidence."
+          },
+          "previous": [
+            {
+              "id": "30000000-0000-4000-8000-000000000001:1",
+              "state": "current",
+              "languages": [
+                "it",
+                "fr-CH"
+              ],
+              "confirmedAt": "2026-01-02T03:04:05Z"
+            }
+          ],
+          "pending": null,
+          "recentChange": {
+            "operation": "20000000-0000-4000-8000-000000000002",
+            "action": "withdraw",
+            "base": "30000000-0000-4000-8000-000000000001:1",
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "commit_add_after_withdrawal",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000011",
+        "target": {
+          "action": "commit",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000003",
+            "action": "revise",
+            "base": "30000000-0000-4000-8000-000000000001:2",
+            "text": "Use a concise, careful tone.",
+            "languages": [
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000011",
+        "action": "commit",
+        "kind": "settled",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "receipt": {
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000003",
+            "action": "revise",
+            "base": "30000000-0000-4000-8000-000000000001:2",
+            "text": "Use a concise, careful tone.",
+            "languages": [
+              "fr-CH"
+            ]
+          },
+          "revision": {
+            "id": "30000000-0000-4000-8000-000000000002:3",
+            "state": "current",
+            "languages": [
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:07Z",
+            "text": "Use a concise, careful tone."
+          }
+        },
+        "snapshot": {
+          "current": {
+            "id": "30000000-0000-4000-8000-000000000002:3",
+            "state": "current",
+            "languages": [
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:07Z",
+            "text": "Use a concise, careful tone."
+          },
+          "previous": [
+            {
+              "id": "30000000-0000-4000-8000-000000000001:2",
+              "state": "withdrawn",
+              "languages": [
+                "it",
+                "fr-CH"
+              ],
+              "confirmedAt": "2026-01-02T03:04:06Z"
+            },
+            {
+              "id": "30000000-0000-4000-8000-000000000001:1",
+              "state": "current",
+              "languages": [
+                "it",
+                "fr-CH"
+              ],
+              "confirmedAt": "2026-01-02T03:04:05Z"
+            }
+          ],
+          "pending": null,
+          "recentChange": {
+            "operation": "20000000-0000-4000-8000-000000000003",
+            "action": "revise",
+            "base": "30000000-0000-4000-8000-000000000001:2",
+            "text": "Use a concise, careful tone.",
+            "languages": [
+              "fr-CH"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "commit_unconfirmed",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000012",
+        "target": {
+          "action": "commit",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000001",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000012",
+        "action": "commit",
+        "kind": "unconfirmed",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "change": {
+          "operation": "20000000-0000-4000-8000-000000000001",
+          "action": "create",
+          "base": null,
+          "text": "Keep the wording direct.\nRetain the evidence.",
+          "languages": [
+            "it",
+            "fr-CH"
+          ]
+        }
+      }
+    },
+    {
+      "name": "commit_conflict",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000013",
+        "target": {
+          "action": "commit",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000004",
+            "action": "revise",
+            "base": "30000000-0000-4000-8000-000000000001:1",
+            "text": "Use a concise, careful tone.",
+            "languages": [
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000013",
+        "action": "commit",
+        "kind": "conflict",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "change": {
+          "operation": "20000000-0000-4000-8000-000000000004",
+          "action": "revise",
+          "base": "30000000-0000-4000-8000-000000000001:1",
+          "text": "Use a concise, careful tone.",
+          "languages": [
+            "fr-CH"
+          ]
+        }
+      }
+    },
+    {
+      "name": "commit_unavailable",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000014",
+        "target": {
+          "action": "commit",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000001",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000014",
+        "action": "commit",
+        "kind": "unavailable",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "change": {
+          "operation": "20000000-0000-4000-8000-000000000001",
+          "action": "create",
+          "base": null,
+          "text": "Keep the wording direct.\nRetain the evidence.",
+          "languages": [
+            "it",
+            "fr-CH"
+          ]
+        }
+      }
+    },
+    {
+      "name": "check_unconfirmed",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000015",
+        "target": {
+          "action": "check",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000001",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000015",
+        "action": "check",
+        "kind": "unconfirmed",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "change": {
+          "operation": "20000000-0000-4000-8000-000000000001",
+          "action": "create",
+          "base": null,
+          "text": "Keep the wording direct.\nRetain the evidence.",
+          "languages": [
+            "it",
+            "fr-CH"
+          ]
+        }
+      }
+    },
+    {
+      "name": "check_conflict",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000016",
+        "target": {
+          "action": "check",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000004",
+            "action": "revise",
+            "base": "30000000-0000-4000-8000-000000000001:1",
+            "text": "Use a concise, careful tone.",
+            "languages": [
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000016",
+        "action": "check",
+        "kind": "conflict",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "change": {
+          "operation": "20000000-0000-4000-8000-000000000004",
+          "action": "revise",
+          "base": "30000000-0000-4000-8000-000000000001:1",
+          "text": "Use a concise, careful tone.",
+          "languages": [
+            "fr-CH"
+          ]
+        }
+      }
+    },
+    {
+      "name": "check_unavailable",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000017",
+        "target": {
+          "action": "check",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000001",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000017",
+        "action": "check",
+        "kind": "unavailable",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "change": {
+          "operation": "20000000-0000-4000-8000-000000000001",
+          "action": "create",
+          "base": null,
+          "text": "Keep the wording direct.\nRetain the evidence.",
+          "languages": [
+            "it",
+            "fr-CH"
+          ]
+        }
+      }
+    },
+    {
+      "name": "check_original_after_withdrawal",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000018",
+        "target": {
+          "action": "check",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000001",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000018",
+        "action": "check",
+        "kind": "settled",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "receipt": {
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000001",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          },
+          "revision": {
+            "id": "30000000-0000-4000-8000-000000000001:1",
+            "state": "current",
+            "languages": [
+              "it",
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:05Z",
+            "text": "Keep the wording direct.\nRetain the evidence."
+          }
+        },
+        "snapshot": {
+          "current": {
+            "id": "30000000-0000-4000-8000-000000000001:2",
+            "state": "withdrawn",
+            "languages": [
+              "it",
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:06Z",
+            "text": "Keep the wording direct.\nRetain the evidence."
+          },
+          "previous": [
+            {
+              "id": "30000000-0000-4000-8000-000000000001:1",
+              "state": "current",
+              "languages": [
+                "it",
+                "fr-CH"
+              ],
+              "confirmedAt": "2026-01-02T03:04:05Z"
+            }
+          ],
+          "pending": null,
+          "recentChange": {
+            "operation": "20000000-0000-4000-8000-000000000002",
+            "action": "withdraw",
+            "base": "30000000-0000-4000-8000-000000000001:1",
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "check_original_after_add",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000019",
+        "target": {
+          "action": "check",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000002",
+            "action": "withdraw",
+            "base": "30000000-0000-4000-8000-000000000001:1",
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000019",
+        "action": "check",
+        "kind": "settled",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "receipt": {
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000002",
+            "action": "withdraw",
+            "base": "30000000-0000-4000-8000-000000000001:1",
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          },
+          "revision": {
+            "id": "30000000-0000-4000-8000-000000000001:2",
+            "state": "withdrawn",
+            "languages": [
+              "it",
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:06Z",
+            "text": "Keep the wording direct.\nRetain the evidence."
+          }
+        },
+        "snapshot": {
+          "current": {
+            "id": "30000000-0000-4000-8000-000000000002:3",
+            "state": "current",
+            "languages": [
+              "fr-CH"
+            ],
+            "confirmedAt": "2026-01-02T03:04:07Z",
+            "text": "Use a concise, careful tone."
+          },
+          "previous": [
+            {
+              "id": "30000000-0000-4000-8000-000000000001:2",
+              "state": "withdrawn",
+              "languages": [
+                "it",
+                "fr-CH"
+              ],
+              "confirmedAt": "2026-01-02T03:04:06Z"
+            },
+            {
+              "id": "30000000-0000-4000-8000-000000000001:1",
+              "state": "current",
+              "languages": [
+                "it",
+                "fr-CH"
+              ],
+              "confirmedAt": "2026-01-02T03:04:05Z"
+            }
+          ],
+          "pending": null,
+          "recentChange": {
+            "operation": "20000000-0000-4000-8000-000000000003",
+            "action": "revise",
+            "base": "30000000-0000-4000-8000-000000000001:2",
+            "text": "Use a concise, careful tone.",
+            "languages": [
+              "fr-CH"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "check_not_found",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000001a",
+        "target": {
+          "action": "check",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002",
+          "change": {
+            "operation": "20000000-0000-4000-8000-000000000005",
+            "action": "create",
+            "base": null,
+            "text": "Keep the wording direct.\nRetain the evidence.",
+            "languages": [
+              "it",
+              "fr-CH"
+            ]
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000001a",
+        "action": "check",
+        "kind": "not_found",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "change": {
+          "operation": "20000000-0000-4000-8000-000000000005",
+          "action": "create",
+          "base": null,
+          "text": "Keep the wording direct.\nRetain the evidence.",
+          "languages": [
+            "it",
+            "fr-CH"
+          ]
+        }
+      }
+    },
+    {
+      "name": "retire_attempt",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000001b",
+        "target": {
+          "action": "retire_attempt",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000001b",
+        "action": "retire_attempt",
+        "kind": "retired",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        }
+      }
+    },
+    {
+      "name": "retire_attempt_unavailable",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000001c",
+        "target": {
+          "action": "retire_attempt",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000001c",
+        "action": "retire_attempt",
+        "kind": "unavailable",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        }
+      }
+    },
+    {
+      "name": "retire_visit",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000001d",
+        "target": {
+          "action": "retire_visit",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002"
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000001d",
+        "action": "retire_visit",
+        "kind": "retired",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "name": "retire_visit_unavailable",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000001e",
+        "target": {
+          "action": "retire_visit",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "visit": "10000000-0000-4000-8000-000000000002"
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-00000000001e",
+        "action": "retire_visit",
+        "kind": "unavailable",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "visit": "10000000-0000-4000-8000-000000000002"
+      }
+    }
+  ]
+}

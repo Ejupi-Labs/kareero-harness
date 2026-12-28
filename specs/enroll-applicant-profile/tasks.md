@@ -58,3 +58,9 @@ T001 gates executable work. T002 establishes the native proof contract for T003.
 ## Personal assessment authority
 
 - [ ] Verify the [new purposes](contracts/applicant-enrollment.md#personal-assessment-access-for-a-current-saved-goal) under the original first selection. Test withdrawn and replaced roots, missing evidence, late release, wrong child, old public/controlled permission, separate personal History and no unrelated grants. Pair the ordinary desktop proof with the [destination walkthrough](../reuse-verified-vacancy-across-goals/quickstart.md#decide-twice-on-one-public-posting).
+
+## Writing after a fresh named confirmation
+
+- [ ] Verify that the person sees what empty storage means before confirmation. Cancel and prove no effect. Exercise an interrupted or repeated confirmation with separate outcomes for enrollment and writing.
+- [ ] Require a single internal proof of fresh completion and the same confirmed person at exclusive use. Confirm an earlier receipt without provisioning. Withhold the effect for an existing profile without evidence and preserve a proven existing store.
+- [ ] Re-run the exact original selection, delayed conflict, capacity, two-goal recovery and first applicant controls before accepting the independent writing consumer.

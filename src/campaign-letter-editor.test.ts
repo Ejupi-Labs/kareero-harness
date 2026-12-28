@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LetterDraftInput, LetterRevision, LetterWording } from './campaign-letter-draft';
-import type { MaterialReview } from './campaign-reviewed-material';
+import type { MaterialRequest, MaterialReview } from './campaign-reviewed-material';
 import { draftFixture, fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { occurrence, type WordingRequest } from './campaign-cv-wording';
 import type { CampaignShortlist } from './campaign-shortlist';
@@ -10,6 +10,9 @@ import type { Goal, Invoke } from './local-goals';
 import { createProfileAdapter } from './local-profile-facts';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { mountApp } from './main';
+import type { SearchAdapter } from './local-search';
+import type { DirectionOutcome, WritingPreferenceAdapter } from './writing-preference-view-contract';
+import { activateWritingControl, availableVisit, holdWritingOpen, initialDirection, revisedDirection, visibleButton, writingPreferenceFixture } from './writing-preference-parent.test-fixture';
 
 const goal: Goal = { id: id(1), title: 'Find a warehouse position', aim: null, createdAt: '2026-12-01T10:20:30Z' };
 const selection = { goalId: goal.id, vacancyId: '4'.repeat(64), revision: '5'.repeat(64), postingIndex: 2 };
@@ -19,6 +22,8 @@ const identity = { authority: 'greenhouse', tenant: 'sample', postingId: '42' };
 const candidateDigest = '9'.repeat(64);
 const literalExcerpt = 'Recounted the inventory.\n\n  Signed the shift log.';
 const narrative = { excerpt: literalExcerpt, fileVersionId: id(7), contentDigest: 'f'.repeat(64) };
+const narrativeFile = { fileVersionId: narrative.fileVersionId, filename: 'statement.txt', format: 'text' as const, interpretation: 'narrative' as const,
+  contentDigest: narrative.contentDigest, byteLength: literalExcerpt.length, parentVersionId: null };
 const mounted: Array<() => void> = [];
 afterEach(() => {
   for (const dispose of mounted.splice(0)) dispose();
@@ -54,8 +59,11 @@ function deferred<T = unknown>() {
   return { promise, resolve };
 }
 
+type WritingPreparation = { writingPreferences?: WritingPreferenceAdapter; material?: boolean;
+  initialFacts?: Promise<{ facts: MaterialReview['draft']['facts'] }>; searchAdapter?: SearchAdapter; beforePacket?: (host: HTMLElement) => Promise<void> };
+
 async function setup(entry: 'shortlist' | 'Agent', vacancy: 'Campaign' | 'Panta', saved: boolean | 'pending' = true,
-  withCvDraft = false, initialDraft?: Promise<null>) {
+  withCvDraft = false, initialDraft?: Promise<null>, writing?: WritingPreparation) {
   const panta = vacancy === 'Panta';
   const context = { ...(panta ? { pantaContextId: contextId } : { campaignId }), assessmentId, selection };
   const draft = draftFixture(context, identity), cv = draft.review;
@@ -120,9 +128,25 @@ async function setup(entry: 'shortlist' | 'Agent', vacancy: 'Campaign' | 'Panta'
       case 'read_campaign_letter_draft_saves':
       case 'check_campaign_letter_draft_save':
       case 'continue_campaign_letter_draft_save': return recoverDraft(command, args);
-      case 'list_career_documents': return { documents: [], nextBefore: null };
+      case 'list_career_documents': return { documents: writing?.material ? [narrativeFile] : [], nextBefore: null };
       case 'list_campaign_document_packets': return { packets: [], nextBefore: null };
-      case 'list_profile_facts': return { facts: cv.draft.facts };
+      case 'list_profile_facts': return writing?.initialFacts ?? { facts: cv.draft.facts };
+      case 'read_campaign_narrative':
+        if (writing?.material && input?.fileVersionId === narrative.fileVersionId && input.contentDigest === narrative.contentDigest && input.offset === 0) {
+          return { fileVersionId: narrative.fileVersionId, contentDigest: narrative.contentDigest, offset: 0, text: literalExcerpt, nextOffset: null };
+        }
+        break;
+      case 'review_campaign_material': {
+        if (!writing?.material) break;
+        const request = input as MaterialRequest;
+        const facts = request.facts.map(ref => cv.draft.facts.find(fact => fact.id === ref.id && fact.revision === ref.revision)!);
+        const paragraphs: MaterialReview['draft']['paragraphs'] = [{ text: selected.draft.source.listingTitle, provenance: { kind: 'opportunity' } },
+          ...(request.narrative?.excerpt.split('\n').filter(line => line.trim()).map(text => ({ text, provenance: { kind: 'narrative' as const,
+            fileVersionId: request.narrative!.fileVersionId, contentDigest: request.narrative!.contentDigest } })) ?? []),
+          ...request.facts.flatMap(ref => ref.wording.split('\n').filter(line => line.trim()).map(text => ({ text, provenance: { kind: 'fact' as const, id: ref.id, revision: ref.revision } })))];
+        return { operation: { operationId: request.operationId!, reviewDigest: 'e'.repeat(64) }, contentDigest: 'f'.repeat(64),
+          state: 'reviewed', document: null, draft: { request, facts, paragraphs, eligibility: selected.draft.eligibility, source: selected.draft.source } };
+      }
       case 'get_profile_fact':
         if (withCvDraft) return { fact: cv.draft.facts.find(fact => fact.id === input?.factId) ?? null };
         break;
@@ -151,9 +175,11 @@ async function setup(entry: 'shortlist' | 'Agent', vacancy: 'Campaign' | 'Panta'
     throw new Error(`Unexpected native action ${command} ${input?.action ?? ''}`);
   });
   const host = document.body.appendChild(document.createElement('main'));
+  const writingAccess: { writingPreferences?: WritingPreferenceAdapter } = { writingPreferences: writing?.writingPreferences };
   const app = mountApp(host, {
+    ...writingAccess,
     entrance: false, readCampaignShortlist: async () => shortlist, careerDocumentsInvoke: native,
-    profileAdapter: withCvDraft ? createProfileAdapter(native) : undefined,
+    profileAdapter: withCvDraft || writing ? createProfileAdapter(native) : undefined, searchAdapter: writing?.searchAdapter,
     adapter: {
       today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
       listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
@@ -183,6 +209,7 @@ async function setup(entry: 'shortlist' | 'Agent', vacancy: 'Campaign' | 'Panta'
   }
   await flush();
   await activate(button('Open goal'));
+  await writing?.beforePacket?.(host);
   if (entry === 'Agent') {
     await activate(button('Open agent session'));
     await activate(button('Review campaign documents'));
@@ -193,8 +220,257 @@ async function setup(entry: 'shortlist' | 'Agent', vacancy: 'Campaign' | 'Panta'
   }
   await activate(byFocus('prepare-material'));
   async function openReview(review = selected) { await activate(byFocus(`open-${review.operation.operationId}`)); }
-  return { host, native, button, byFocus, activate, openReview, selected, savedLetter, equalBytes, cv, draft, openingReads, lookup, checkSave, readHistory, readCatalog, saveDraft, recoverDraft, letterFile };
+  return { host, native, button, byFocus, activate, openReview, selected, savedLetter, equalBytes, cv, draft, openingReads, lookup, checkSave, readHistory, readCatalog, saveDraft, recoverDraft, letterFile, dispose: app.dispose };
 }
+
+describe('writing preferences from the actual cover letter preparation', () => {
+  const field = <T extends HTMLElement>(host: HTMLElement, key: string) => host.querySelector<T>(`[data-material-focus="${key}"]`)!;
+  const enterLanguage = (input: HTMLInputElement, value: string) => { input.focus(); input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); };
+  const preferencePage = (host: HTMLElement) => host.querySelector<HTMLElement>('section.writing-preferences')!;
+
+  it('keeps ordinary letter preparation available with no personal capability', async () => {
+    const app = await setup('shortlist', 'Campaign', false, false, undefined, { material: true });
+    expect(visibleButton(app.host, 'Writing preferences')).toBeUndefined();
+    await app.activate(app.byFocus(`fact-${app.cv.draft.facts[0].id}`));
+    enterLanguage(field(app.host, 'language'), 'en');
+    await app.activate(app.byFocus('review'));
+    expect(app.host.querySelector('[data-material-focus="review-heading"]')?.textContent).toBe('Review draft text');
+    expect(app.native.mock.calls.filter(([name]) => name === 'review_campaign_material')).toHaveLength(1);
+  });
+
+  it('leaves the retained Panta preparation available without a writing action', async () => {
+    const api = writingPreferenceFixture();
+    const app = await setup('Agent', 'Panta', false, false, undefined, { writingPreferences: api.adapter });
+    expect(field<HTMLSelectElement>(app.host, 'kind').value).toBe('letter');
+    expect(visibleButton(app.host, 'Writing preferences')).toBeUndefined();
+    expect(api.open).not.toHaveBeenCalled();
+  });
+
+  it('offers no letter preference action for CV even with an injected capability', async () => {
+    const api = writingPreferenceFixture();
+    api.open.mockResolvedValueOnce(availableVisit('withdrawn-visit', { ...initialDirection, state: 'withdrawn' }));
+    const app = await setup('shortlist', 'Campaign', false, false, undefined, { writingPreferences: api.adapter });
+    let kind = field<HTMLSelectElement>(app.host, 'kind'); kind.value = 'cv'; kind.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(visibleButton(app.host, 'Writing preferences')).toBeUndefined();
+    expect(api.open).not.toHaveBeenCalled();
+    kind = field(app.host, 'kind'); kind.value = 'letter'; kind.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(visibleButton(app.host, 'Writing preferences')).toBeDefined();
+    expect(api.open).not.toHaveBeenCalled();
+    activateWritingControl(app.host, 'Writing preferences'); await flush();
+    expect(preferencePage(app.host).textContent).toContain('Withdrawn');
+    expect(preferencePage(app.host).textContent).toContain(initialDirection.text);
+    expect(visibleButton(preferencePage(app.host), 'Edit direction')).toBeUndefined();
+  });
+
+  it.each(['shortlist', 'Agent'] as const)('returns to the same %s letter inputs and exact reviewed text across two preference visits', async entry => {
+    const api = writingPreferenceFixture();
+    const app = await setup(entry, 'Campaign', false, false, undefined, { writingPreferences: api.adapter, material: true });
+    const selected = app.cv.draft.facts[0];
+    await app.activate(app.byFocus(`fact-${selected.id}`));
+    await app.activate(app.byFocus(`narrative-${narrative.fileVersionId}`));
+    const preparation = app.host.querySelector('.material-preparation')!;
+    const language = field<HTMLInputElement>(app.host, 'language'), kind = field<HTMLSelectElement>(app.host, 'kind');
+    const factBox = field<HTMLInputElement>(app.host, `fact-${selected.id}`), excerpt = field<HTMLTextAreaElement>(app.host, 'excerpt');
+    const reviewAction = field(app.host, 'review');
+    expect(factBox.checked).toBe(true); expect(excerpt.value).toBe(literalExcerpt);
+    excerpt.focus(); excerpt.setSelectionRange(2, 8, 'forward');
+    enterLanguage(language, ' fr- '); language.setSelectionRange(1, 4, 'backward');
+    const before = app.native.mock.calls.slice();
+    const opener = activateWritingControl(app.host, 'Writing preferences'); await flush();
+    const page = preferencePage(app.host);
+    expect(page.textContent).toContain(initialDirection.text);
+    expect(page.textContent).toContain('Italian'); expect(page.textContent).toContain('Swiss French');
+    expect(preparation.isConnected).toBe(true);
+    expect(preparation.closest('[hidden], [inert], [aria-hidden="true"]')).not.toBeNull();
+    activateWritingControl(page, 'Back to Cover letter preparation'); await flush();
+    expect(document.activeElement).toBe(opener);
+    expect(app.host.querySelector('.material-preparation')).toBe(preparation);
+    expect(field(app.host, 'language')).toBe(language); expect(language.value).toBe(' fr- ');
+    expect([language.selectionStart, language.selectionEnd, language.selectionDirection]).toEqual([1, 4, 'backward']);
+    expect(field(app.host, 'kind')).toBe(kind); expect(kind.value).toBe('letter');
+    expect(field(app.host, `fact-${selected.id}`)).toBe(factBox); expect(factBox.checked).toBe(true);
+    expect(field(app.host, 'excerpt')).toBe(excerpt); expect(excerpt.value).toBe(literalExcerpt);
+    expect([excerpt.selectionStart, excerpt.selectionEnd, excerpt.selectionDirection]).toEqual([2, 8, 'forward']);
+    expect(field(app.host, 'review')).toBe(reviewAction);
+    expect(app.native.mock.calls).toEqual(before);
+    expect(api.retire).toHaveBeenCalledExactlyOnceWith('visit-1');
+
+    enterLanguage(language, 'de-DE'); await app.activate(app.byFocus('review'));
+    const reviewHeading = field(app.host, 'review-heading');
+    expect(reviewHeading.textContent).toBe('Review draft text');
+    const reviewed = reviewHeading.parentElement!, reviewedText = reviewed.textContent;
+    expect(reviewedText).toContain(app.selected.draft.source.listingTitle);
+    for (const paragraph of selected.contribution.split('\n')) expect(reviewedText).toContain(paragraph);
+    expect(reviewedText).toContain(selected.revision);
+    expect(reviewedText).toContain('Recounted the inventory.');
+    expect(app.native).toHaveBeenCalledWith('review_campaign_material', { input: expect.objectContaining({ selection, kind: 'letter', language: 'de-DE',
+      facts: [{ id: selected.id, revision: selected.revision, wording: selected.contribution }], narrative }) });
+    const reviewedCalls = app.native.mock.calls.slice(), reviewedLanguage = field(app.host, 'language');
+    const secondOpener = activateWritingControl(app.host, 'Writing preferences'); await flush();
+    const next = preferencePage(app.host);
+    activateWritingControl(next, 'Edit direction');
+    expect([...next.querySelectorAll('fieldset label')].map(label => label.textContent?.trim())).toEqual(['Italian', 'Swiss French']);
+    const proposal = next.querySelector('textarea')!; proposal.value = revisedDirection; proposal.dispatchEvent(new Event('input', { bubbles: true }));
+    [...next.querySelectorAll('fieldset label')].find(label => label.textContent?.trim() === 'Italian')!.querySelector('input')!.click();
+    activateWritingControl(next, 'Review direction'); activateWritingControl(next, 'Save direction'); await flush();
+    expect(api.commit).toHaveBeenCalledExactlyOnceWith('visit-2', { operation: expect.any(String), action: 'revise', base: initialDirection.id,
+      text: revisedDirection, languages: ['fr-CH'] });
+    expect(next.textContent).toContain(revisedDirection);
+    activateWritingControl(next, 'Back to Cover letter preparation'); await flush();
+    expect(document.activeElement).toBe(secondOpener);
+    expect(field(app.host, 'language')).toBe(reviewedLanguage);
+    expect(field(app.host, 'review-heading').parentElement).toBe(reviewed);
+    expect(reviewed.textContent).toBe(reviewedText);
+    expect(app.native.mock.calls).toEqual(reviewedCalls);
+    expect(api.open).toHaveBeenCalledTimes(2);
+    expect(api.retire.mock.calls).toEqual([['visit-1'], ['visit-2']]);
+
+    activateWritingControl(app.host, 'Settings'); await flush();
+    activateWritingControl(app.host, 'Writing preferences'); await flush();
+    expect(preferencePage(app.host).textContent).toContain(revisedDirection);
+    expect(api.open).toHaveBeenCalledTimes(3); expect(api.commit).toHaveBeenCalledTimes(1); expect(api.check).not.toHaveBeenCalled();
+  });
+
+  it('keeps external focus and reading position when the letter preferences close', async () => {
+    const api = writingPreferenceFixture();
+    const app = await setup('shortlist', 'Campaign', false, false, undefined, { writingPreferences: api.adapter });
+    const opener = activateWritingControl(app.host, 'Writing preferences'); await flush();
+    const back = visibleButton(preferencePage(app.host), 'Back to Cover letter preparation')!;
+    const outside = document.body.appendChild(document.createElement('button'));
+    const scroll = document.scrollingElement ?? document.documentElement;
+    try {
+      outside.focus();
+      scroll.scrollTop = 241; scroll.scrollLeft = 13;
+      back.click(); await flush();
+      expect(document.activeElement).toBe(outside);
+      expect(visibleButton(app.host, 'Writing preferences')).toBe(opener);
+      expect([scroll.scrollTop, scroll.scrollLeft]).toEqual([241, 13]);
+      expect(api.retire).toHaveBeenCalledExactlyOnceWith('visit-1');
+    } finally { outside.remove(); }
+  });
+
+  it.each(['before admission', 'after admission', 'never answers'] as const)('cancels the letter open %s while returning to the same live preparation', async phase => {
+    const api = writingPreferenceFixture();
+    const held = holdWritingOpen(phase === 'after admission' ? 'after admission' : 'before admission');
+    api.open.mockImplementationOnce(held.open);
+    const app = await setup('Agent', 'Campaign', false, false, undefined, { writingPreferences: api.adapter });
+    const language = field<HTMLInputElement>(app.host, 'language');
+    enterLanguage(language, ' fr- '); language.setSelectionRange(1, 4, 'backward');
+    const before = app.native.mock.calls.slice(), preparation = app.host.querySelector('.material-preparation');
+    const opener = activateWritingControl(app.host, 'Writing preferences'); await flush();
+    const liveBeforeBack = held.signal()?.aborted;
+    activateWritingControl(preferencePage(app.host), 'Back to Cover letter preparation');
+    const retiredBeforeReply = held.signal()?.aborted;
+    await flush();
+    if (phase !== 'never answers') { held.release(); await flush(); }
+    expect(preferencePage(app.host)).toBeNull();
+    expect(app.host.querySelector('.material-preparation')).toBe(preparation);
+    expect(document.activeElement).toBe(opener);
+    expect(field(app.host, 'language')).toBe(language); expect(language.value).toBe(' fr- ');
+    expect([language.selectionStart, language.selectionEnd, language.selectionDirection]).toEqual([1, 4, 'backward']);
+    expect(app.native.mock.calls).toEqual(before);
+    expect(held.trace).toEqual(phase === 'never answers' ? ['open', 'retired'] : phase === 'before admission'
+      ? ['open', 'retired', 'skipped admission', 'withheld'] : ['open', 'admitted', 'retired', 'cleanup', 'withheld']);
+    expect(liveBeforeBack).toBe(false); expect(retiredBeforeReply).toBe(true);
+    expect(api.open).toHaveBeenCalledTimes(1); expect(api.retire).not.toHaveBeenCalled();
+    expect(api.commit).not.toHaveBeenCalled(); expect(api.check).not.toHaveBeenCalled();
+  });
+
+  it.each(['facts', 'draft'] as const)('keeps the active preference child when startup %s settle late', async effect => {
+    const api = writingPreferenceFixture(); const draft = deferred<null>(); const facts = deferred<{ facts: MaterialReview['draft']['facts'] }>();
+    const app = await setup('shortlist', 'Campaign', false, false, effect === 'draft' ? draft.promise : undefined,
+      { writingPreferences: api.adapter, initialFacts: effect === 'facts' ? facts.promise : undefined });
+    try {
+      const preparation = app.host.querySelector('.material-preparation')!;
+      activateWritingControl(app.host, 'Writing preferences'); await flush();
+      const page = preferencePage(app.host), focus = visibleButton(page, 'View source')!; focus.focus();
+      const before = page.textContent, calls = app.native.mock.calls.slice();
+      draft.resolve(null); facts.resolve({ facts: app.cv.draft.facts }); await flush();
+      expect(preferencePage(app.host)).toBe(page); expect(page.textContent).toBe(before);
+      expect(preparation.isConnected).toBe(true); expect(document.activeElement).toBe(focus);
+      activateWritingControl(page, 'Back to Cover letter preparation'); await flush();
+      expect(document.activeElement).toBe(visibleButton(app.host, 'Writing preferences'));
+      expect(field(app.host, `fact-${app.cv.draft.facts[0].id}`)).toBeTruthy();
+      expect(app.native.mock.calls).toEqual(calls);
+      expect(api.retire).toHaveBeenCalledExactlyOnceWith('visit-1');
+    } finally { draft.resolve(null); facts.resolve({ facts: app.cv.draft.facts }); }
+  });
+
+  it('returns to the same letter during a pending change and ignores its outcome in a later visit', async () => {
+    const api = writingPreferenceFixture(); const pending = deferred<DirectionOutcome>(); api.commit.mockReturnValueOnce(pending.promise);
+    const app = await setup('Agent', 'Campaign', false, false, undefined, { writingPreferences: api.adapter });
+    const language = field<HTMLInputElement>(app.host, 'language'); enterLanguage(language, ' fr- ');
+    const before = app.native.mock.calls.slice();
+    const opener = activateWritingControl(app.host, 'Writing preferences'); await flush();
+    const oldSignal = api.open.mock.calls[0][0];
+    const first = preferencePage(app.host);
+    activateWritingControl(first, 'Edit direction');
+    const proposal = first.querySelector('textarea')!; proposal.value = revisedDirection; proposal.dispatchEvent(new Event('input', { bubbles: true }));
+    activateWritingControl(first, 'Review direction'); activateWritingControl(first, 'Save direction');
+    const change = api.commit.mock.calls[0][1];
+    activateWritingControl(first, 'Back to Cover letter preparation'); await flush();
+    const retiredBeforeReply = oldSignal?.aborted;
+    expect(document.activeElement).toBe(opener); expect(field(app.host, 'language')).toBe(language); expect(language.value).toBe(' fr- ');
+    activateWritingControl(app.host, 'Writing preferences'); await flush();
+    const currentSignal = api.open.mock.calls[1][0];
+    const fresh = preferencePage(app.host), focus = document.activeElement, freshText = fresh.textContent;
+    expect(freshText).toContain(initialDirection.text);
+    const revision = { ...initialDirection, id: 'old-result', text: revisedDirection };
+    pending.resolve({ kind: 'settled', visit: 'visit-1', receipt: { change, revision }, snapshot: { current: revision, previous: [initialDirection], pending: null } });
+    await flush();
+    expect(preferencePage(app.host).textContent).toBe(freshText); expect(app.host.textContent).not.toContain(revisedDirection);
+    expect(document.activeElement).toBe(focus); expect(api.retire).toHaveBeenCalledExactlyOnceWith('visit-1');
+    expect(api.commit).toHaveBeenCalledExactlyOnceWith('visit-1', change); expect(api.check).not.toHaveBeenCalled();
+    expect(app.native.mock.calls).toEqual(before);
+    expect(retiredBeforeReply).toBe(true); expect(currentSignal?.aborted).toBe(false); expect(currentSignal).not.toBe(oldSignal);
+  });
+
+  it('restores a usable letter when Career profile departure is declined, then uses the existing guard on retry', async () => {
+    const api = writingPreferenceFixture(); api.open.mockResolvedValue({ kind: 'unavailable' });
+    const search: SearchAdapter = {
+      prepare: vi.fn<SearchAdapter['prepare']>(async () => ({ status: 'review', review: { reviewId: 'held-review', goalId: goal.id,
+        tool: 'local_listing_fixture_v1', fixtureInput: { title: goal.title, aim: goal.aim } } })),
+      withdraw: vi.fn<SearchAdapter['withdraw']>().mockResolvedValueOnce({ status: 'unavailable' }).mockResolvedValueOnce({ status: 'withdrawn' }),
+      start: vi.fn<SearchAdapter['start']>(), get: vi.fn<SearchAdapter['get']>(async () => ({ status: 'absent' })),
+    };
+    const app = await setup('shortlist', 'Campaign', false, false, undefined, { writingPreferences: api.adapter, searchAdapter: search,
+      async beforePacket(host) {
+        host.querySelector<HTMLButtonElement>('[data-search-action="open"]')!.click();
+        host.querySelector<HTMLButtonElement>('[data-search-action="prepare"]')!.click(); await flush();
+        expect(host.querySelector('[data-search-action="run"]')).toBeTruthy();
+      } });
+    const language = field<HTMLInputElement>(app.host, 'language'); enterLanguage(language, ' fr- ');
+    activateWritingControl(app.host, 'Writing preferences'); await flush();
+    activateWritingControl(preferencePage(app.host), 'Open Career profile'); await flush();
+    expect(search.withdraw).toHaveBeenCalledExactlyOnceWith({ reviewId: 'held-review' });
+    expect(app.host.querySelector('section.writing-preferences')).toBeNull();
+    expect(field(app.host, 'language')).toBe(language); expect(language.value).toBe(' fr- ');
+    expect(document.activeElement).toBe(visibleButton(app.host, 'Writing preferences'));
+    activateWritingControl(app.host, 'Writing preferences'); await flush();
+    activateWritingControl(preferencePage(app.host), 'Open Career profile'); await flush();
+    expect(search.withdraw).toHaveBeenCalledTimes(2); expect(search.start).not.toHaveBeenCalled();
+    expect(app.host.querySelector('#profile-heading')?.textContent).toBe('Career profile');
+    expect(api.commit).not.toHaveBeenCalled(); expect(api.check).not.toHaveBeenCalled();
+    expect(api.open.mock.calls.map(([signal]) => signal?.aborted)).toEqual([true, true]);
+    expect(api.retire).not.toHaveBeenCalled();
+  });
+
+  it('retires a late letter visit after its actual parent is disposed', async () => {
+    const api = writingPreferenceFixture(); const pending = deferred<Awaited<ReturnType<WritingPreferenceAdapter['open']>>>();
+    api.open.mockReturnValueOnce(pending.promise);
+    const app = await setup('Agent', 'Campaign', false, false, undefined, { writingPreferences: api.adapter });
+    activateWritingControl(app.host, 'Writing preferences'); await flush();
+    const signal = api.open.mock.calls[0][0], liveBeforeDisposal = signal?.aborted;
+    app.dispose();
+    const retiredBeforeReply = signal?.aborted;
+    const outside = document.body.appendChild(document.createElement('button')); outside.focus();
+    pending.resolve(availableVisit('disposed-visit')); await flush();
+    expect(app.host.textContent).toBe(''); expect(document.activeElement).toBe(outside);
+    expect(api.retire).toHaveBeenCalledExactlyOnceWith('disposed-visit');
+    expect(api.commit).not.toHaveBeenCalled(); expect(api.check).not.toHaveBeenCalled();
+    expect(liveBeforeDisposal).toBe(false); expect(retiredBeforeReply).toBe(true);
+  });
+});
 
 const paths = [
   ['shortlist', 'Campaign'], ['shortlist', 'Panta'], ['Agent', 'Campaign'], ['Agent', 'Panta'],

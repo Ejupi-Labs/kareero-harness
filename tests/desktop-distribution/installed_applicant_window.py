@@ -1,0 +1,443 @@
+"""Physical input and read-only accessibility observation of an installed Linux window."""
+
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import time
+
+import pyatspi
+from gi.repository import GLib
+
+from installed_applicant_check import CheckFailure, VISIBLE_TEXT_ROLES, confirmation_time, require, sha, visible_text
+
+
+BUTTONS = ("push button", "button")
+ENTRIES = ("entry", "text")
+STATES = ("FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED", "CHECKED", "EDITABLE")
+ACCESS_ERRORS = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError)
+
+
+def input_command(*argv, reason="control-unavailable"):
+    try:
+        return subprocess.run(argv, capture_output=True, check=True, timeout=8).stdout.decode(errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        raise CheckFailure(reason) from None
+
+
+def normalize(text):
+    return " ".join(text.split())
+
+
+def process_start(pid):
+    return (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[19]
+
+
+def belongs(pid, owner):
+    for _ in range(32):
+        if pid == owner:
+            return True
+        if pid <= 1:
+            return False
+        try:
+            pid = int((Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
+
+
+def owned_descendants(owner):
+    observed = set()
+    for path in Path("/proc").iterdir():
+        if not path.name.isdigit():
+            continue
+        try:
+            pid = int(path.name)
+            if path.stat().st_uid == os.geteuid() and belongs(pid, owner):
+                observed.add((pid, process_start(pid)))
+        except (OSError, ValueError, IndexError):
+            continue
+    return observed
+
+
+def descendants_gone(observed):
+    for pid, generation in observed:
+        try:
+            if process_start(pid) == generation:
+                return False
+        except FileNotFoundError:
+            pass
+    return True
+
+
+def get_text(node):
+    try:
+        text = node.queryText()
+        return normalize(text.getText(0, min(text.characterCount, 14000)))
+    except ACCESS_ERRORS:
+        return ""
+
+
+def related_text(node, depth=0):
+    if depth > 3:
+        return ""
+    values = [node.name or "", get_text(node)]
+    for index in range(min(node.childCount, 16)):
+        values.append(related_text(node.getChildAtIndex(index), depth + 1))
+    return normalize(" ".join(values))
+
+
+def relations(node, kind):
+    values = []
+    try:
+        for relation in node.getRelationSet():
+            if relation.getRelationType() != kind:
+                continue
+            for index in range(min(relation.getNTargets(), 12)):
+                target = relation.getTarget(index)
+                values.append(related_text(target))
+    except ACCESS_ERRORS:
+        pass
+    return normalize(" ".join(values))
+
+
+def describe(node):
+    state = node.getState()
+    role = node.getRoleName()
+    if role == "section" and node.childCount == 0:
+        role = "section-text"
+    result = {"name": normalize(node.name or ""), "role": role,
+              "text": get_text(node), "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
+    if not result["name"] and result["role"] in BUTTONS + ENTRIES + ("check box",):
+        result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY)
+    if result["role"] in VISIBLE_TEXT_ROLES or "FOCUSED" in result["states"]:
+        try:
+            rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+            result["rect"] = (rect.x, rect.y, rect.width, rect.height)
+        except ACCESS_ERRORS:
+            result["rect"] = None
+        try:
+            result["description"] = normalize((node.description or "") + " " + relations(node, pyatspi.RELATION_DESCRIBED_BY))
+        except ACCESS_ERRORS:
+            result["description"] = ""
+    return result
+
+
+def accessibility(pid):
+    records = []
+    visited = 0
+
+    def walk(node, depth):
+        nonlocal visited
+        visited += 1
+        require(visited <= 1500 and depth <= 50, "accessibility-unavailable")
+        try:
+            records.append(describe(node))
+            for index in range(node.childCount):
+                walk(node.getChildAtIndex(index), depth + 1)
+        except ACCESS_ERRORS:
+            return
+
+    try:
+        desktop = pyatspi.Registry.getDesktop(0)
+        for index in range(desktop.childCount):
+            child = desktop.getChildAtIndex(index)
+            if belongs(child.get_process_id(), pid):
+                walk(child, 0)
+    except ACCESS_ERRORS:
+        return []
+    return records
+
+
+def blob(tree):
+    return normalize(" ".join(part for node in tree for part in (node["name"], node["text"])))
+
+
+def controls(tree, name, roles):
+    return [node for node in tree if node["name"] == name and node["role"] in roles
+            and {"ENABLED", "SENSITIVE"} <= node["states"]]
+
+
+def group_gone(pid):
+    try:
+        os.killpg(pid, 0)
+        return False
+    except ProcessLookupError:
+        return True
+
+
+def force_group(process):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if group_gone(process.pid):
+            break
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+    return group_gone(process.pid)
+
+
+class Desktop:
+    def __init__(self, launcher, digest):
+        self.launcher = launcher
+        self.image = launcher.resolve(strict=True)
+        self.digest = digest
+        self.manager = None
+        self.past_processes = set()
+
+    def __enter__(self):
+        try:
+            require(re.fullmatch(r":[0-9]+", os.environ.get("DISPLAY", "")) and
+                    Path(os.environ["XAUTHORITY"]).is_file() and bool(os.environ["DBUS_SESSION_BUS_ADDRESS"]), "session-start")
+            input_command("dbus-update-activation-environment", "DISPLAY", "XAUTHORITY", reason="session-start")
+            keys = input_command("gsettings", "list-keys", "org.gnome.desktop.interface", reason="session-start")
+            if "toolkit-accessibility" in keys.splitlines():
+                input_command("gsettings", "set", "org.gnome.desktop.interface", "toolkit-accessibility", "true", reason="session-start")
+            input_command("gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
+                          "--method", "org.a11y.Bus.GetAddress", reason="accessibility-unavailable")
+            self.manager = subprocess.Popen(["openbox"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            for _ in range(60):
+                require(self.manager.poll() is None, "session-start")
+                if subprocess.run(["wmctrl", "-m"], capture_output=True, timeout=3).returncode == 0:
+                    return self
+                time.sleep(0.1)
+            raise CheckFailure("session-start")
+        except Exception:
+            if self.manager:
+                force_group(self.manager)
+            raise
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if self.manager and not force_group(self.manager) and exc_type is None:
+            raise CheckFailure("scope-retirement")
+
+    @contextmanager
+    def launch(self):
+        require(self.launcher.resolve(strict=True) == self.image and sha(self.image.read_bytes()) == self.digest, "window-identity")
+        process = subprocess.Popen([self.launcher], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        app = None
+        try:
+            generation = process_start(process.pid)
+            require((process.pid, generation) not in self.past_processes, "window-identity")
+            self.past_processes.add((process.pid, generation))
+            app = Window(process, generation, self.image, self.digest)
+            app.ready()
+            yield app
+            require(app.closed, "window-close")
+        finally:
+            if not app or not app.closed:
+                force_group(process)
+
+
+class Window:
+    def __init__(self, process, generation, image, digest):
+        self.process, self.generation, self.image, self.digest = process, generation, image, digest
+        self.window = None
+        self.viewport = None
+        self.descendants = set()
+        self.closed = False
+
+    def identity(self):
+        pid = self.process.pid
+        proc = Path("/proc") / str(pid)
+        require(self.process.poll() is None and proc.stat().st_uid == os.geteuid()
+                and process_start(pid) == self.generation and (proc / "exe").resolve(strict=True) == self.image, "window-identity")
+
+    def ready(self):
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            require(self.process.poll() is None, "window-start")
+            listing = subprocess.run(["wmctrl", "-lp"], capture_output=True, timeout=3)
+            if listing.returncode == 0:
+                rows = [line.split(None, 4) for line in listing.stdout.decode(errors="replace").splitlines()]
+                matches = [row for row in rows if len(row) == 5 and row[2] == str(self.process.pid) and row[4] == "Kareero"]
+                if matches:
+                    require(len(matches) == 1, "window-identity")
+                    self.window = matches[0][0]
+                    self.identity()
+                    input_command("wmctrl", "-ia", self.window, reason="window-identity")
+                    for _ in range(30):
+                        current = input_command("xdotool", "getactivewindow", reason="window-identity").strip()
+                        if current.isdigit() and int(current) == int(self.window, 16):
+                            break
+                        time.sleep(0.1)
+                    else:
+                        raise CheckFailure("window-identity")
+                    self.wait(lambda tree: bool(controls(tree, "Today", BUTTONS)), "accessibility-unavailable", seconds=25)
+                    self.descendants.update(owned_descendants(self.process.pid))
+                    rect = self.client()
+                    require(rect[2] >= 600 and rect[3] >= 480, "window-identity")
+                    self.viewport = {"width": rect[2], "height": rect[3]}
+                    return
+            time.sleep(0.15)
+        raise CheckFailure("window-start")
+
+    def active(self):
+        self.identity()
+        actual = input_command("xdotool", "getactivewindow", reason="window-identity").strip()
+        require(actual.isdigit() and int(actual) == int(self.window, 16), "window-identity")
+
+    def client(self):
+        info = input_command("xwininfo", "-id", self.window, reason="window-identity")
+        fields = [re.search(pattern, info) for pattern in (r"Absolute upper-left X:\s+(-?\d+)",
+                  r"Absolute upper-left Y:\s+(-?\d+)", r"Width:\s+(\d+)", r"Height:\s+(\d+)")]
+        require(all(fields), "window-identity")
+        return tuple(int(match.group(1)) for match in fields)
+
+    def wait(self, predicate, reason="control-unavailable", seconds=15):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.identity()
+            tree = accessibility(self.process.pid)
+            if tree and predicate(tree):
+                return tree
+            time.sleep(0.12)
+        raise CheckFailure(reason)
+
+    def texts(self, *values, reason="control-unavailable"):
+        return self.wait(lambda tree: all(value in visible_text(tree, self.client()) for value in values), reason)
+
+    def focused_review(self, name, *values):
+        self.focus(name)
+        tree = self.texts(*values, reason="review-association")
+        focused = [node for node in controls(tree, name, BUTTONS) if "FOCUSED" in node["states"]]
+        require(len(focused) == 1, "review-association")
+        self.visible(focused[0])
+        return focused[0], visible_text(tree, self.client())
+
+    def key(self, key):
+        self.active()
+        input_command("xdotool", "key", "--clearmodifiers", key)
+
+    def focus(self, name, roles=BUTTONS):
+        self.wait(lambda tree: bool(controls(tree, name, roles)))
+        for _ in range(55):
+            self.active()
+            tree = accessibility(self.process.pid)
+            focused = [node for node in controls(tree, name, roles) if "FOCUSED" in node["states"]]
+            if focused:
+                require(len(focused) == 1, "control-unavailable")
+                node = focused[0]
+                self.visible(node)
+                return node
+            self.key("Tab")
+            time.sleep(0.07)
+        raise CheckFailure("control-unavailable")
+
+    def visible(self, node):
+        rect = node.get("rect")
+        left, top, width, height = self.client()
+        require(rect and rect[2] > 0 and rect[3] > 0 and "SHOWING" in node["states"] and
+                left - 1 <= rect[0] and top - 1 <= rect[1] and rect[0] + rect[2] <= left + width + 1
+                and rect[1] + rect[3] <= top + height + 1, "control-unavailable")
+
+    def click(self, name):
+        self.focus(name)
+        self.key("Return")
+
+    def type(self, name, value):
+        self.focus(name, ENTRIES)
+        self.active()
+        input_command("xdotool", "type", "--clearmodifiers", "--delay", "12", value)
+
+    def open_profile(self):
+        self.click("Career profile")
+        self.texts("Career profile", "Check applicant for writing")
+
+    def create_fact(self, contribution, source):
+        self.click("Add a fact")
+        self.type("What did you do?", contribution)
+        self.type("Source reference", source)
+        self.click("Review fact")
+        self.texts(contribution, source)
+        self.click("Confirm and save")
+        self.wait(lambda tree: contribution in visible_text(tree, self.client()) and source in visible_text(tree, self.client())
+                  and bool(controls(tree, "Check applicant for writing", BUTTONS)), "native-state", seconds=25)
+
+    def open_setup(self):
+        self.click("Check applicant for writing")
+        unavailable = "Applicant setup is unavailable in this workspace."
+        tree = self.wait(lambda rows: bool(controls(rows, "Display name", ENTRIES)) or unavailable in visible_text(rows, self.client()),
+                         "setup-unavailable", seconds=25)
+        return unavailable not in visible_text(tree, self.client())
+
+    def review_applicant(self, applicant):
+        self.type("Display name", applicant)
+        self.click("Review a separate new applicant")
+        confirm, screen = self.focused_review("Confirm this applicant", "Proposed applicant", applicant,
+                                              "New workspace code", "No direction will be saved.")
+        description = confirm["description"]
+        cue = re.search(r"New workspace code\s+([0-9a-f]{6}-[0-9a-f]{6})", description)
+        require(applicant in description and "No direction will be saved." in description and cue
+                and cue.group(1) in screen, "review-association")
+        return sha(cue.group(1).encode())
+
+    def confirm_applicant(self):
+        self.focus("Confirm this applicant")
+        self.key("Return")
+        self.texts("Applicant confirmed for this workspace.", "You can now set writing preferences in Settings.", reason="enrollment-unavailable")
+
+    def open_preferences(self, applicant, state):
+        self.click("Settings")
+        self.click("Writing preferences")
+        self.texts("Applicant · " + applicant, state, reason="writing-unavailable")
+
+    def review_direction(self, direction):
+        self.click("Add a writing preference")
+        self.type("Direction", direction)
+        check = self.focus("Italian", ("check box",))
+        require("CHECKED" not in check["states"], "review-association")
+        self.key("space")
+        self.wait(lambda tree: any("CHECKED" in node["states"] for node in controls(tree, "Italian", ("check box",))))
+        self.click("Review direction")
+        button, _ = self.focused_review("Save direction", "Review your direction", "Synthetic writing applicant",
+                                        direction, "Italian", "across goals")
+        require(all(value in button["description"] for value in ("Synthetic writing applicant", direction, "Italian", "across goals")), "review-association")
+
+    def save_direction(self, direction):
+        self.focus("Save direction")
+        self.key("Return")
+        self.texts("Save direction: original change confirmed.", reason="writing-unavailable")
+        return self.read_direction(direction)
+
+    def read_direction(self, direction, expected_time=None):
+        observed = self.texts("Current", direction, "Entered by you", "Italian", "Confirmed", reason="writing-unavailable")
+        return confirmation_time(visible_text(observed, self.client()), expected_time)
+
+    def view_source(self, direction, expected_time):
+        self.click("View source")
+        observed = self.texts("Original direction", direction, "Entered by you", "Italian", "Confirmed")
+        confirmation_time(visible_text(observed, self.client()), expected_time)
+
+    def return_source(self):
+        self.click("Back to writing preferences")
+        tree = self.wait(lambda tree: any("FOCUSED" in node["states"] for node in controls(tree, "View source", BUTTONS)))
+        focused = [node for node in controls(tree, "View source", BUTTONS) if "FOCUSED" in node["states"]]
+        require(len(focused) == 1, "control-unavailable")
+        self.visible(focused[0])
+
+    def check_last_change(self, direction, expected_time):
+        self.click("Check last change")
+        self.texts("The original change was saved.", "Current", direction, "Italian")
+        self.read_direction(direction, expected_time)
+
+    def close(self):
+        require(not self.closed, "window-close")
+        self.descendants.update(owned_descendants(self.process.pid))
+        self.key("Alt+F4")
+        try:
+            require(self.process.wait(timeout=18) == 0, "window-close")
+        except subprocess.TimeoutExpired:
+            raise CheckFailure("window-close") from None
+        deadline = time.monotonic() + 8
+        while (not group_gone(self.process.pid) or not descendants_gone(self.descendants)) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        require(group_gone(self.process.pid) and descendants_gone(self.descendants)
+                and sha(self.image.read_bytes()) == self.digest, "window-close")
+        self.closed = True

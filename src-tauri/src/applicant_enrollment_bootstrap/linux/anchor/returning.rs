@@ -165,6 +165,30 @@ fn with_returning_control<T>(
     visit(&original, &settlement, &ancestry, &control_names)
 }
 
+/// Goal-independent use under the original existing-only account custody.
+/// The separate writing-directory lock lives only for this native callback.
+pub(crate) fn with_protected_writing<T>(
+    config: &Path,
+    workspace: &Path,
+    access: allocation::WritingAccess,
+    visit: impl FnOnce(&allocation::HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    with_returning_control(
+        config,
+        workspace,
+        |original, settlement, ancestry, control_names| {
+            allocation::with_protected_writing(
+                original,
+                settlement,
+                ancestry,
+                control_names,
+                access,
+                visit,
+            )
+        },
+    )
+}
+
 /// The stock main-window issuer admits named opening purposes for the first
 /// settled applicant. It accepts no identity or durable grant from the renderer.
 pub(crate) struct FirstApplicantAuthority {

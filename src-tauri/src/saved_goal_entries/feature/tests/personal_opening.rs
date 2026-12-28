@@ -312,6 +312,54 @@ fn assert_history_row(history: &Value, goal: Uuid, original: &Value, observation
     assert_eq!(row["source"]["observedAt"], observation["observedAt"]);
 }
 
+/// The existing assessment history accepts 8,192 directory entries and
+/// declines 8,193. Test the actual native reader on both sides of a separate
+/// domain's initialization, without treating any unrelated name as free.
+pub(crate) fn assert_personal_opening_directory_capacity(
+    profile: &Path,
+    config: &Path,
+    writing: &Path,
+    selected: ApplicantSelection,
+    between: impl FnOnce(),
+) {
+    const CAPACITY: usize = 8192;
+    assert_eq!(fs::read_dir(writing).unwrap().count(), 0);
+    let goal = Uuid::new_v4();
+    GoalStore::new(profile)
+        .create_goal(CreateGoalInput {
+            id: goal.to_string(),
+            title: "Synthetic assessment capacity goal".into(),
+            aim: None,
+        })
+        .unwrap();
+    let issuer = FirstApplicantAuthority::new(config.to_owned());
+    let live = NativeVisit::new(profile, &issuer, selected);
+    let child = live.open(goal, false);
+    for ordinal in 0..CAPACITY {
+        fs::write(
+            writing.join(format!("synthetic-unrelated-capacity-{ordinal}")),
+            b"",
+        )
+        .unwrap();
+    }
+    let assert_boundary = || {
+        assert_eq!(fs::read_dir(writing).unwrap().count(), CAPACITY);
+        assert!(live.history(child)["rows"].as_array().unwrap().is_empty());
+        let extra = writing.join("synthetic-unrelated-over-capacity");
+        fs::write(&extra, b"").unwrap();
+        assert_eq!(
+            live.personal(child, json!({"action":"history","continuation":null})),
+            Err(CampaignError::StoreUnavailable)
+        );
+        fs::remove_file(extra).unwrap();
+        assert!(live.history(child)["rows"].as_array().unwrap().is_empty());
+    };
+    assert_boundary();
+    between();
+    assert_boundary();
+    live.close(child);
+}
+
 pub(crate) fn assert_personal_opening_cycle(
     profile: &Path,
     config: &Path,

@@ -1,12 +1,13 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { CvDraftWorkspace, LocalOrderIntent } from './campaign-cv-draft';
 import './styles.css';
-import { isTauri } from '@tauri-apps/api/core';
 import './saved-application-packets.css';
 import { button, createStatusPublisher, escapeHtml } from './workspace-controls';
 import { watchPendingGoalFields } from './goal-field-position';
 import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { createLocalLetterModelTest } from './local-letter-model-test';
+import { captureDocumentScroll } from './document-recovery-feedback';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
 import { createPortalCredentialSettings } from './portal-credentials';
 import { mountVacancySourceTrial } from './vacancy-source-trial';
@@ -44,6 +45,10 @@ import { mountEntrance } from './entrance';
 import { mountGoalDraftReview } from './goal-draft-review';
 import { createDraftAdapter, type DraftAdapter } from './local-goal-drafts';
 import { createCareerProfile } from './career-profile';
+import { createApplicantEnrollment, createApplicantReturn, createApplicantReview } from './native-applicant-review';
+import { mountWritingPreferences } from './writing-preferences';
+import { createWritingPreferenceAdapter } from './native-writing-preference-command';
+import type { WritingPreferenceAdapter } from './writing-preference-view-contract';
 import { createDirectionComparison } from './compare-directions';
 import type { DirectionAdapter } from './local-directions';
 import { savedTime } from './saved-opportunities';
@@ -85,16 +90,18 @@ type FollowedCompaniesRoute = {
   status: string;
 };
 type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; entry?: RetainedSearchEntry; letter?: HistoryLetterEntry; graphical?: HistoryGraphicalEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | { kind: 'campaign-activity'; todayTop: number } | Detail | AgentRoute | AgentToolRoute;
-type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' } | { kind: 'vacancy-sources' })
+type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' } | { kind: 'vacancy-sources' } | { kind: 'writing-preferences' })
   & { from: WorkRoute; entry?: RetainedSearchEntry; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
 const isSettingsRoute = (route: Route): route is SettingsRoute =>
-  route.kind === 'settings' || route.kind === 'connections' || route.kind === 'portal-passwords' || route.kind === 'career-documents' || route.kind === 'browser-companion' || route.kind === 'vacancy-sources';
+  route.kind === 'settings' || route.kind === 'connections' || route.kind === 'portal-passwords' || route.kind === 'career-documents' || route.kind === 'browser-companion' || route.kind === 'vacancy-sources' || route.kind === 'writing-preferences';
 type Mounted = { dispose(): void; listRetainedCollections?: () => ReturnType<RetainedSearchEntry['list']> };
 type Options = {
   adapter?: GoalAdapter;
   retainedInvoke?: Invoke;
   profileAdapter?: ProfileAdapter;
+  writingPreferences?: WritingPreferenceAdapter;
+  writingPreferenceInvoke?: Invoke;
   directionAdapter?: DirectionAdapter;
   draftAdapter?: DraftAdapter;
   searchAdapter?: SearchAdapter;
@@ -123,14 +130,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const adapter = options.adapter ?? createGoalAdapter();
   const currentPantaForms = createCurrentPantaForms();
   const makeId = options.makeId ?? newGoalId;
+  const doc = root.ownerDocument;
+  const hostWindow = doc.defaultView as (Window & { __KAREERO_WRITING_PREFERENCES__?: unknown }) | null;
+  // The host marker advertises the command. Applicant authority is verified by native reads.
+  const writingInvoke = options.writingPreferenceInvoke ?? (!options.writingPreferences &&
+    hostWindow?.__KAREERO_WRITING_PREFERENCES__ === 1 && isTauri() ? invoke : undefined);
+  const writingPreferences = options.writingPreferences ?? (writingInvoke
+    ? createWritingPreferenceAdapter(writingInvoke, makeId) : undefined);
   const agentAdapter = options.agentAdapter ?? createAgentAdapter();
   const onlineDiscovery = options.onlineDiscovery ?? createOnlineDiscovery();
   const activity = createLocalCampaignActivity(options.campaignActivityInvoke);
   const activitySettings = createCampaignRunSettings(options.campaignActivityInvoke);
   let campaignActivity: Mounted | null = null;
   const readAgentChoices = options.readAgentChoices ?? createAgentChoices();
-  const doc = root.ownerDocument;
   let materialHistory: Mounted | null = null;
+  let writingPreferencesView: Mounted | null = null;
   let verifiedOpenings: Mounted | null = null;
   // A local request identifies what to Check. Each returning shelf must read the same native reference again.
   const unconfirmedAssessments = new Map<string, Map<string, OriginalAssessment>>();
@@ -179,7 +193,18 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   live.setAttribute('aria-atomic', 'true');
   root.append(live);
   const stopEntrance = options.entrance === false ? () => {} : mountEntrance(root.querySelector<HTMLElement>('.entrance')!, doc.defaultView ?? window);
-  const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: () => goToday('profile'), announce });
+  type WritingProfileDestination = 'writing-settings' | 'writing-letter';
+  let writingProfileReturn: { from: Route; destination: WritingProfileDestination; panel: HTMLElement;
+    position: ReturnType<typeof captureDocumentScroll>; opener: HTMLElement | null; returnPreparation?: (restoreFocus: boolean) => void } | undefined;
+  const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: returnFromCareerProfile,
+    returnTo: () => writingProfileReturn?.destination,
+    ...(writingInvoke ? {
+      reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
+      applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),
+      applicantReturn: createApplicantReturn(writingInvoke),
+    } : {}),
+    announce: message => { if (writingProfileReturn) publishStatus(message); else announce(message); },
+  });
   const search = createGoalSearch({ adapter: options.searchAdapter, makeId, announce });
   let profileMounted = false;
   const directions = createDirectionComparison({
@@ -271,6 +296,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let lastAppStatusPublication: Readonly<{ current(): boolean }> | undefined;
   let announcedProblem: Draft['error'] = null;
   function announce(message: string, problem: Draft['error'] = null) {
+    if (writingProfileReturn) return;
     announcedProblem = problem;
     const publication = publishStatus(message);
     lastAppStatusPublication = Object.freeze({ current: publication.current });
@@ -355,10 +381,23 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     </section>`;
   }
 
-  function render(focus: string | null = null, position: { top?: number; preserve?: boolean; fallback?: string } = {}) {
+  function updateNavigation() {
+    shell.dataset.route = route.kind;
+    for (const [control, activePage] of [[todayNav, route.kind === 'today'], [settingsNav, isSettingsRoute(route)]] as const) {
+      control.className = activePage ? 'nav-current' : 'nav-link';
+      if (activePage) control.setAttribute('aria-current', 'page');
+      else control.removeAttribute('aria-current');
+    }
+  }
+
+  function render(focus: string | null = null, position: { top?: number; preserve?: boolean; fallback?: string; preserveFocus?: boolean } = {}) {
     if (route.kind !== 'inbox' || route.from) inboxExitPress = undefined;
     if (route.kind !== 'today') returnedInboxPress = undefined;
     if (disposed) return;
+    if (writingProfileReturn) {
+      if (route.kind === 'profile') return;
+      closeWritingProfile();
+    }
     stopCaretCorrection?.();
     stopCaretCorrection = undefined;
     if (route.kind !== 'editor') releaseOpeningKey();
@@ -405,12 +444,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     let oldKey = active instanceof HTMLElement && content.contains(active) ? active.dataset.focus ?? null : null;
     const selection: Parameters<typeof restoreFocus>[1] = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
       ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : undefined;
-    shell.dataset.route = route.kind;
-    for (const [control, activePage] of [[todayNav, route.kind === 'today'], [settingsNav, isSettingsRoute(route)]] as const) {
-      control.className = activePage ? 'nav-current' : 'nav-link';
-      if (activePage) control.setAttribute('aria-current', 'page');
-      else control.removeAttribute('aria-current');
-    }
+    updateNavigation();
     if (priorHistory && route.kind !== 'prior-application-history') { priorHistory.dispose(); priorHistory = null; }
     if (route.kind === 'prior-application-history') {
       const page = route;
@@ -429,6 +463,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (connectionsMounted && route.kind !== 'connections') { connectionScreen.unmount(); connectionsMounted = false; }
     if (portalMounted && route.kind !== 'portal-passwords') { portalScreen.unmount(); portalMounted = false; }
     if (careerDocumentsMounted && route.kind !== 'career-documents') { careerDocumentsScreen.unmount(); careerDocumentsMounted = false; }
+    if (writingPreferencesView && route.kind !== 'writing-preferences') { writingPreferencesView.dispose(); writingPreferencesView = null; }
     if (directionsMounted && route.kind !== 'directions') { directions.unmount(); directionsMounted = false; }
     if (inbox && route.kind !== 'inbox') { inbox.dispose(); inbox = null; }
     if (manualListings && route.kind !== 'listings') { manualListings.dispose(); manualListings = null; }
@@ -475,7 +510,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         route = { ...from, entry: page.entry?.moveMaterials('return_to_goal') };
         render('open-material-history');
       }, options.careerDocumentsInvoke, page.letter, page.graphical, {
-        workspace: cvDraftWorkspace, makeId, announce,
+        workspace: cvDraftWorkspace, makeId, announce, writingPreferences,
         correctSource(panel, onReturn) {
           const source = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: onReturn, returnTo: 'cv-wording', announce });
           source.mount(panel);
@@ -606,14 +641,38 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       });
       return;
     }
+    if (route.kind === 'writing-preferences') {
+      if (!writingPreferences) return;
+      const page = route;
+      const returnToSettings = (restore: boolean) => {
+        if (route !== page || disposed) return false;
+        const ownsFocus = restore && !doc.hidden && doc.activeElement === doc.body;
+        const position = ownsFocus ? undefined : captureDocumentScroll(doc);
+        route = { ...page, kind: 'settings' };
+        render(ownsFocus ? 'open-writing-preferences' : null, { preserveFocus: !ownsFocus });
+        position?.restore();
+        return true;
+      };
+      writingPreferencesView ??= mountWritingPreferences(content, {
+        origin: 'settings', adapter: writingPreferences, makeOperationId: makeId,
+        onReturn: returnToSettings,
+        onCareerProfile(restoreFocus) {
+          if (!returnToSettings(restoreFocus)) return;
+          const settings = route;
+          openCareerProfile(() => route === settings, 'writing-settings');
+        },
+      });
+      return;
+    }
     if (route.kind === 'settings') {
       content.innerHTML = '<section class="detail"><h1 tabindex="-1" data-focus="settings-heading">Settings</h1><div class="actions form-actions">'
         + button('Connections', 'open-connections') + button('Portal passwords', 'open-portal-passwords')
         + button('Career documents', 'open-career-documents')
+        + (writingPreferences ? button('Writing preferences', 'open-writing-preferences') : '')
         + button('Kareero Companion', 'open-browser-companion')
         + button('Vacancy sources', 'open-vacancy-sources')
         + button('Back', 'back-settings', { secondary: true }) + '</div></section>';
-      restoreFocus(focus ?? 'settings-heading');
+      if (!position.preserveFocus) restoreFocus(focus ?? 'settings-heading');
       return;
     }
     if (route.kind === 'today') {
@@ -873,6 +932,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     return mountCampaignPacketPicker(host, {
       goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,
+      writingPreferences,
+      onWritingCareerProfile(current, holdPreparation) {
+        if (route === origin && host.isConnected && current()) {
+          openCareerProfile(() => route === origin && host.isConnected && current(), 'writing-letter', holdPreparation);
+        }
+      },
       onLetterHistory(anchor) {
         if (route !== origin || from.from.id !== from.goal.id) return;
         const initialFocus = doc.activeElement;
@@ -1069,6 +1134,69 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (route.direct) { leaveSettings(); return; }
     route = { ...route, kind: 'settings' };
     render('open-connections');
+  }
+
+  function openCareerProfile(current: () => boolean, destination: WritingProfileDestination,
+    holdPreparation?: () => ((restoreFocus: boolean) => void) | null) {
+    leaveCurrentGoal(() => {
+      if (disposed || !current()) return;
+      if (writingInvoke) {
+        const from = route;
+        const position = captureDocumentScroll(doc);
+        const opener = doc.activeElement instanceof HTMLElement && content.contains(doc.activeElement) ? doc.activeElement : null;
+        const returnPreparation = holdPreparation?.();
+        if (destination === 'writing-letter' && !returnPreparation) return;
+        const panel = doc.createElement('main'); panel.className = content.className; panel.id = 'main-content';
+        writingProfileReturn = { from, destination, panel, position, opener, returnPreparation: returnPreparation ?? undefined };
+        // Keep the original preparation connected for any request already in
+        // flight, but remove it from navigation and accessibility until Back.
+        content.hidden = true; content.setAttribute('inert', ''); content.removeAttribute('id');
+        content.after(panel);
+        const selection = doc.getSelection();
+        if (selection?.anchorNode && selection.focusNode && content.contains(selection.anchorNode) && content.contains(selection.focusNode)) {
+          selection.removeAllRanges();
+        }
+        epoch++; refreshAfterToday = false;
+        route = { kind: 'profile' };
+        updateNavigation();
+        publishStatus('');
+        profileMounted = true;
+        profile.mount(panel);
+        return;
+      }
+      epoch++; refreshAfterToday = false;
+      route = { kind: 'profile' };
+      render();
+    });
+  }
+
+  function closeWritingProfile() {
+    const held = writingProfileReturn;
+    if (!held) return;
+    writingProfileReturn = undefined;
+    profile.unmount(); profileMounted = false;
+    held.panel.remove();
+    content.id = 'main-content'; content.hidden = false; content.removeAttribute('inert');
+    return held;
+  }
+
+  function returnFromCareerProfile() {
+    if (!writingProfileReturn) { goToday('profile'); return; }
+    const active = doc.activeElement;
+    const ownsFocus = !doc.hidden && doc.hasFocus() && writingProfileReturn.panel.contains(active);
+    const laterPosition = captureDocumentScroll(doc);
+    const held = closeWritingProfile()!;
+    route = held.from;
+    epoch++;
+    updateNavigation();
+    if (held.returnPreparation) {
+      held.returnPreparation(ownsFocus);
+      if (!ownsFocus) laterPosition.restore();
+    } else if (ownsFocus && held.opener?.isConnected) {
+      held.position.restore();
+      focusWithoutMovingReadingPosition(held.opener);
+      revealWorkspaceControl(held.opener);
+    } else laterPosition.restore();
   }
 
   function goToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav') {
@@ -1278,7 +1406,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
   function onClick(event: Event) {
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-action]') : null;
-    if (!target || !root.contains(target)) return;
+    if (!target || !root.contains(target) || target.closest('[hidden], [inert]')) return;
     switch (target.dataset.action) {
       case 'verified-opening-history':
       case 'verified-openings': {
@@ -1316,6 +1444,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         break;
       case 'open-career-documents':
         if (route.kind === 'settings') { route = { ...route, kind: 'career-documents' }; render(); }
+        break;
+      case 'open-writing-preferences':
+        if (route.kind === 'settings' && writingPreferences) { route = { ...route, kind: 'writing-preferences' }; render(); }
         break;
       case 'open-browser-companion':
         if (route.kind === 'settings') { route = { ...route, kind: 'browser-companion' }; render(); }
@@ -1404,6 +1535,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     } else if (event.key !== 'Enter') inboxExitPress = undefined;
   }
   function onOpeningKeyDown(event: KeyboardEvent) {
+    if (event.target instanceof HTMLElement && event.target.closest('[hidden], [inert]')) return;
+    if (event.key === 'Enter' && event.repeat && event.target instanceof HTMLButtonElement &&
+      event.target.matches('[data-action="open-writing-preferences"]')) { event.preventDefault(); return; }
     onInboxExitKeyDown(event);
     onEditorKeyDown(event);
     if (!event.defaultPrevented && !event.repeat && event.target instanceof HTMLButtonElement &&
@@ -1510,6 +1644,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     schedule?.dispose();
     disposed = true;
     releaseInspectionNavigation?.();
+    closeWritingProfile();
     mountedEntry?.close();
     priorHistory?.dispose();
     mountedVerifiedChild?.close();
@@ -1533,6 +1668,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     connectionScreen.dispose();
     portalScreen.dispose();
     careerDocumentsScreen.dispose();
+    writingPreferencesView?.dispose(); writingPreferencesView = null;
     directions.unmount();
     search.dispose();
     profile.dispose();
