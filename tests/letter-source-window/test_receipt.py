@@ -73,7 +73,7 @@ def observation(product='before', source='campaign', appearance='light'):
             snapshot('retry-action' if check_count else 'action')
         move(label)
         successor = ['prepare', ids['prepare']] if label == 'back' else active
-        inputs.append(gesture(key, active, successor, source))
+        inputs.append(gesture(key, active, successor, source, selected))
         active = successor
         if key == 'Home':
             snapshot('choices')
@@ -234,11 +234,34 @@ class ReceiptTests(unittest.TestCase):
                 with self.subTest(source=source, fault=fault), self.assertRaises(receipt.ReceiptError):
                     receipt.checked_report(alternative, 'current', 'light', source)
 
+    def test_space_requires_complete_original_hits_and_matching_correction(self):
+        original, _ = observation('current', 'panta')
+        for position in range(3):
+            for fault in ('prior', 'result', 'missing', 'owner', 'corner', 'edge', 'center', 'moved', 'clip', 'text'):
+                report = deepcopy(original)
+                row = [k for k in report['ledger']['keys'] if k['key'] == 'space'][position]
+                fact = row['fact']
+                sample = fact['sample']
+                if fault in ('prior', 'result'): fact[fault] = [True, True]
+                if fault == 'missing': del sample['rectangleHits']
+                if fault == 'owner': row['events'][-1]['identity'] += 1
+                if fault in ('corner', 'edge', 'center'):
+                    sample['paintedHits'][{'corner': 0, 'edge': 1, 'center': 4}[fault]] = False
+                    sample['unobscured'] = False
+                if fault == 'moved': sample['box'][0] += 1
+                if fault == 'clip': sample['clip'][1] = 5001
+                if fault == 'text': sample['lines'][0][2] = 20001
+                with self.subTest(position=position, fault=fault), self.assertRaises(receipt.ReceiptError):
+                    receipt.checked_report(report, 'current', 'light', 'panta')
+
     def test_closed_refusal_requires_the_correct_phase(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
             for phase, reason, expected in (('load-first-asset', 'pending', 'unconfirmed'),
                                              ('load-first-asset', 'private', 'unconfirmed'),
+                                             ('selection', 'fact-clip', 'selection-fact-clip'),
+                                             ('correction', 'fact-events', 'correction-fact-events'),
+                                             ('language', 'fact-owner', 'unconfirmed'),
                                              ('checked', 'snapshot-image', 'checked-snapshot-image')):
                 (root / 'status').write_bytes(window.json_line({'phase': phase, 'reason': reason}))
                 self.assertEqual(receipt.viewer_stop(root, receipt.VIEWER_REFUSAL), expected)

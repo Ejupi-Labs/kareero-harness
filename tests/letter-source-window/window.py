@@ -32,11 +32,12 @@ PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'finished')
 REASONS = ('pending', 'success', 'environment', 'sandbox', 'settings', 'gtk', 'assets', 'load',
            'web-process-terminated', 'ownership', 'javascript', 'input', 'export', 'document', 'route',
            'content', 'release', 'target', 'ledger', 'focus-order', 'geometry', 'snapshot-image',
-           'snapshot-viewport-changed', 'unexpected', *journey.REVERSE_REASONS)
+           'snapshot-viewport-changed', 'unexpected', *journey.FACT_REASONS, *journey.REVERSE_REASONS)
 REASON_PHASES = {
     'success': ('finished',), 'gtk': ('load-renderer',), 'route': journey.PHASES,
     'focus-order': journey.PHASES, 'snapshot-image': journey.FRAMES,
     'snapshot-viewport-changed': journey.FRAMES,
+    **{reason: ('selection', 'correction') for reason in journey.FACT_REASONS},
     **{reason: ('language', 'selection', 'correction', 'back') for reason in journey.REVERSE_REASONS},
 }
 
@@ -314,6 +315,14 @@ def valid_appearance(value, appearance):
             and value['dark'] is (appearance == 'doubled-dark') and value['timeZone'] is True)
 
 
+def consistent_probes(label, item):
+    if label in BUTTONS:
+        return True
+    # Only corner samples can move inward for the two rounded fact boxes.
+    indexes = (1, 3, 4, 5, 7) if label in journey.FACTS else range(9)
+    return all(item['rectangleHits'][i] == item['paintedHits'][i] for i in indexes)
+
+
 def valid_geometry(value, appearance):
     return (valid_appearance(value, appearance)
             and type(value['scroll']) is list and len(value['scroll']) == 6
@@ -321,8 +330,8 @@ def valid_geometry(value, appearance):
             and all(coordinate(x) for x in value['scroll'][4:])
             and all(value[label] is None or valid_measure(value[label])
                     for label in MEASUREMENTS)
-            and all(value[label] is None or value[label]['rectangleHits'] == value[label]['paintedHits']
-                    for label in MEASUREMENTS if label not in BUTTONS))
+            and all(value[label] is None or consistent_probes(label, value[label])
+                    for label in MEASUREMENTS))
 
 
 def inside(box, clip):
@@ -676,6 +685,19 @@ class Window:
             if remaining > 0:
                 time.sleep(min(.005, remaining))
         require(time.monotonic() < self.deadline, reason)
+
+    def measure_fact(self, state):
+        focus = state['focus']
+        require(focus in journey.FACTS, 'fact-owner')
+        owner, value = self.read("window.letterVisit.geometry('" + focus + "')")
+        require(journey.integer(owner) and owner == state['focused'], 'fact-owner')
+        require(valid_geometry(value, self.appearance) and valid_measure(value[focus]), 'fact-geometry')
+        sample = value[focus]
+        require(sample['box'] == state['bounds'], 'fact-moved')
+        require(inside(sample['box'], sample['clip']) and all(inside(line, sample['clip'])
+                for line in sample['lines']), 'fact-clip')
+        require(sample['unobscured'], 'fact-covered')
+        return sample
 
     def measure_now(self, focus):
         value = self.read('window.letterVisit?.geometry()')

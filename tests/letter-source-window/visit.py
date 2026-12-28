@@ -11,6 +11,13 @@ SOURCES = ('campaign', 'panta')
 PRODUCTS = ('before', 'current')
 FONTS = {'light': 16, 'doubled-dark': 32}
 MAX_INPUT = 110
+FACTS = ('first', 'second')
+FACT_REASONS = ('fact-traversal', 'fact-owner', 'fact-geometry', 'fact-moved', 'fact-clip',
+                'fact-covered', 'fact-preflight', 'fact-events', 'fact-restoration', 'fact-state', 'fact-review')
+# Panta alone removes the first fact and adopts the second after a size refusal.
+FACT_CHANGES = (('first', [False, False], [True, False]),
+                ('first', [True, False], [False, False]),
+                ('second', [False, False], [False, True]))
 KEYBOARD_EDGES = {
     'Tab': ('tab', 'Tab', 9), 'Return': ('return', 'Enter', 13),
     'space': ('space', 'Space', 32), 'Home': ('home', 'Home', 36), 'End': ('end', 'End', 35),
@@ -279,7 +286,7 @@ def valid_edges(events, key, before, after, *, start, end, point=None, native=Fa
     clicks = [edge for edge in events if edge['kind'] == 'click']
     shifted = key.startswith('shift+')
     expected = [('keydown', logical, code, number, shifted, before),
-                ('keyup', logical, code, number, shifted, after)]
+                ('keyup', logical, code, number, shifted, before if key == 'space' else after)]
     if shifted:
         expected = [('keydown', 'shift', 'ShiftLeft', 16, True, before), *expected,
                     ('keyup', 'shift', 'ShiftLeft', 16, False, after)]
@@ -294,7 +301,7 @@ def valid_edges(events, key, before, after, *, start, end, point=None, native=Fa
             return False
         # A keyboard activation can destroy its trigger before release. It may
         # release to the pre-action owner or the exact live successor observed.
-        if not owned(edge, owner) and not (key in ('Return', 'space') and kind == 'keyup' and owned(edge, before)):
+        if not owned(edge, owner) and not (key == 'Return' and kind == 'keyup' and owned(edge, before)):
             return False
     if key not in ('Return', 'space'):
         return not clicks
@@ -331,18 +338,34 @@ def valid_caret(value, language, *, at_end):
             and (not at_end or value[1] == [len(language)] * 2))
 
 
+def exact_pair(value, expected):
+    return type(value) is list and len(value) == 2 and all(a is b for a, b in zip(value, expected))
+
+
 def valid_gestures(rows, product, source, appearance, *, complete=True):
     if type(rows) is not list or not int(complete) <= len(rows) <= MAX_INPUT:
         return False
     actions, previous, previous_key, observed_end = [], None, None, 0
+    toggles = 0
     for row in rows:
-        if (type(row) is not dict or row.keys() != {'key', 'before', 'after', 'start', 'end', 'point', 'native', 'events', 'fromBox', 'toBox', 'edit'}
+        if (type(row) is not dict or row.keys() != {'key', 'before', 'after', 'start', 'end', 'point', 'native', 'events', 'fromBox', 'toBox', 'edit', 'fact'}
                 or not valid_bounds(row['fromBox']) or not valid_bounds(row['toBox'])
                 or type(row['key']) is not str or type(row['native']) is not bool
                 or not integer(row['start'], observed_end, 120_000_000)
                 or previous is not None and row['before'] != previous
                 or not valid_edges(row['events'], row['key'], row['before'], row['after'],
                                    start=row['start'], end=row['end'], point=row['point'], native=row['native'])):
+            return False
+        fact = row['fact']
+        if row['key'] == 'space':
+            if toggles >= len(FACT_CHANGES):
+                return False
+            owner, prior, result = FACT_CHANGES[toggles]
+            if (row['before'][0] != owner or type(fact) is not dict or fact.keys() != {'prior', 'result', 'sample'}
+                    or not exact_pair(fact['prior'], prior) or not exact_pair(fact['result'], result)):
+                return False
+            toggles += 1
+        elif fact is not None:
             return False
         erase = row['key'] == 'BackSpace'
         if erase != (previous_key == 'End'):
@@ -403,10 +426,10 @@ class Journey:
         self.calls = []
         self.main = None
 
-    def state(self):
+    def state(self, failure='document'):
         value = self.ui.read('window.letterVisit?.inspect()')
         self.ui.require(type(value) is dict and value.get('document') is True and value.get('failed') is False,
-                        'document')
+                        failure)
         calls = value['calls']
         self.ui.require(valid_calls(calls, self.product, self.source, complete=False)
                         and calls[:len(self.calls)] == self.calls, 'ledger')
@@ -438,10 +461,27 @@ class Journey:
         target = state['controls'].get(name)
         return bool(target and not target['disabled'] and [name, target['id']] == Journey.owner(state))
 
-    def send(self, key, before, allow=None):
+    def verify_fact(self, state, name, pair, *, restored=False):
+        controls = state['controls']
+        self.ui.require(self.focuses(state, name) and not controls[name]['held']
+                        and state['facts'] and state['letter'] and state['languageLabel']
+                        and state['language'] == ('fr-CH' if self.source == 'panta' else 'it'),
+                        'fact-restoration' if restored else 'fact-owner')
+        self.ui.require(exact_pair(state['selected'], pair) and not state['pending'], 'fact-state')
+        review = controls['review']
+        self.ui.require(review and not review['disabled'] and review['held'] is (not any(pair)), 'fact-review')
+
+    def send(self, key, before, allow=None, *, traversal=None):
         self.ui.require(len(self.gestures) < MAX_INPUT and valid_owner(self.owner(before)), 'input')
         initial = self.owner(before)
-        edit = None
+        edit = fact = None
+        if key == 'space':
+            count = sum(row['key'] == 'space' for row in self.gestures)
+            limit = 3 if self.source == 'panta' and self.product == 'current' else 1
+            self.ui.require(count < limit, 'fact-owner')
+            name, prior, result = FACT_CHANGES[count]
+            self.verify_fact(before, name, prior)
+            fact = {'prior': before['selected'], 'sample': self.ui.measure_fact(before)}
         if key in ('End', 'BackSpace'):
             language = 'fr-CH' if self.source == 'panta' else 'it'
             edit = [[before['language'], before['caret']]]
@@ -453,7 +493,7 @@ class Journey:
             actions = expected_actions(self.product, self.source, self.appearance)
             self.ui.require(index < len(actions) and actions[index] == (key, initial[0])
                             and self.focuses(before, initial[0])
-                            and not before['controls'][initial[0]]['held'], 'target')
+                            and not before['controls'][initial[0]]['held'], 'fact-owner' if fact else 'target')
         start = None
         last_prefix = []
         release_proved = False
@@ -461,7 +501,7 @@ class Journey:
 
         def preflight():
             nonlocal start
-            self.ui.require(self.state() == before, 'target')
+            self.ui.require(self.state() == before, 'fact-preflight' if fact else traversal or 'target')
             trace = self.trace()
             self.ui.require(not trace['events'], 'ledger')
             start = trace['observedAt']
@@ -470,7 +510,7 @@ class Journey:
         def edge(position):
             nonlocal settled, release_proved, last_prefix
             fresh = self.state()
-            self.ui.require(shifted_state(before, fresh, key, position), 'target')
+            self.ui.require(shifted_state(before, fresh, key, position), traversal or 'target')
             trace = self.trace()
             result = trace['events']
             self.ui.require(result[:len(last_prefix)] == last_prefix and len(result) == position,
@@ -481,7 +521,7 @@ class Journey:
             expected = initial if position == 1 else settled
             if key != 'shift+Tab':
                 expected = initial
-            self.ui.require(after == expected, 'target')
+            self.ui.require(after == expected, traversal or 'target')
             if key == 'shift+Tab':
                 reason = reverse_issue(result, tuple(initial), tuple(after), start=start,
                                        end=trace['observedAt'], through=position)
@@ -503,12 +543,16 @@ class Journey:
         point = self.ui.primary_check(preflight) if key == 'primary' else None
         if key != 'primary':
             self.ui.key(key, preflight, edge)
-        after = self.state()
-        self.ui.require(allow is None or after['focus'] in allow, 'target')
+        after = self.state('fact-events' if fact else 'document')
+        self.ui.require(allow is None or after['focus'] in allow, 'fact-restoration' if fact else 'target')
         trace = self.trace()
         self.ui.require(trace['events'][:len(last_prefix)] == last_prefix
                         and valid_edges(trace['events'], key, initial, self.owner(after), start=start,
-                                        end=trace['observedAt'], point=point, native=release_proved), 'ledger')
+                                        end=trace['observedAt'], point=point, native=release_proved),
+                        'fact-events' if fact else 'ledger')
+        if fact:
+            self.verify_fact(after, name, result, restored=True)
+            fact['result'] = after['selected']
         if key not in ('Return', 'primary'):
             self.ui.require(after['calls'] == before['calls'] and after['checks'] == before['checks'],
                             'ledger')
@@ -521,25 +565,27 @@ class Journey:
         self.offset = trace['count']
         self.gestures.append({'key': key, 'before': initial, 'after': self.owner(after), 'start': start,
                               'end': trace['observedAt'], 'point': point, 'native': release_proved,
-                              'events': trace['events'], 'fromBox': before['bounds'], 'toBox': after['bounds'], 'edit': edit})
+                              'events': trace['events'], 'fromBox': before['bounds'], 'toBox': after['bounds'],
+                              'edit': edit, 'fact': fact})
         self.ui.require(valid_gestures(self.gestures, self.product, self.source, self.appearance, complete=False),
                         'ledger')
         return after
 
     def focus(self, name, *, reverse=False, held=False):
-        first = self.ready(lambda s: s['controls'].get(name))
+        failure = 'fact-review' if name == 'review' else 'fact-traversal' if name in FACTS else None
+        first = self.ready(lambda s: s['controls'].get(name), failure or 'content')
         target = first['controls'][name]
-        self.ui.require(not target['disabled'] and target['held'] is held, 'target')
+        self.ui.require(not target['disabled'] and target['held'] is held, failure or 'target')
         seen = set()
         state = first
         for _ in range(30):
-            self.ui.require(state['controls'].get(name) == target, 'target')
+            self.ui.require(state['controls'].get(name) == target, failure or 'target')
             if self.focuses(state, name):
                 return state
-            self.ui.require(state['focused'] not in seen, 'focus-order')
+            self.ui.require(state['focused'] not in seen, failure or 'focus-order')
             seen.add(state['focused'])
-            state = self.send('shift+Tab' if reverse else 'Tab', state)
-        self.ui.require(False, 'focus-order')
+            state = self.send('shift+Tab' if reverse else 'Tab', state, traversal=failure)
+        self.ui.require(False, failure or 'focus-order')
 
     def fire(self, name, *, frame=None, allow=None):
         state = self.focus(name)
@@ -548,8 +594,8 @@ class Journey:
         return self.activate(state, allow=allow)
 
     def activate(self, state, *, allow=None, key='Return'):
-        geometry = self.ui.measure_now(state['focus'])
-        self.ui.require(geometry, 'target')
+        if key != 'space':
+            self.ui.require(self.ui.measure_now(state['focus']), 'target')
         return self.send(key, state, allow=allow)
 
     def frame(self, name, state):
@@ -682,7 +728,7 @@ def visit(ui, product, source):
     ui.phase('selection')
     journey.activate(journey.focus('first', reverse=current), key='space', allow=('first',))
     selected = journey.focus('review')
-    require(selected['selected'] == [True, False] and selected['checks'] == 0 and not selected['pending'], 'content')
+    require(selected['selected'] == [True, False] and selected['checks'] == 0 and not selected['pending'], 'fact-state')
     journey.frame('selected', selected)
 
     def check(index, fact, answer):

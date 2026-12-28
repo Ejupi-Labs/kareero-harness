@@ -127,6 +127,12 @@ FRAME_FIELDS = frozenset({'name', 'focus', 'measurements', 'layout', 'sha256', '
 
 def checked_frames(rows, ledger, product, appearance, scope, *, complete):
     keys = ledger['keys']
+    for key in keys:
+        if key['key'] == 'space':
+            sample = key['fact']['sample']
+            insist(window.valid_measure(sample) and window.consistent_probes(key['before'][0], sample)
+                   and sample['box'] == key['fromBox'] and sample['unobscured']
+                   and all(window.inside(box, sample['clip']) for box in [sample['box'], *sample['lines']]))
     all_names = visit.frame_names(product, scope)
     insist(type(rows) is list)
     names = all_names if complete else all_names[:len(rows)]

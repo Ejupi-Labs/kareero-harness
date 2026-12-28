@@ -219,9 +219,10 @@
       [...document.querySelectorAll('[id]')].filter(node => node.id === described).length === 1 &&
       controls.check?.parentElement === panel && statusNode?.parentElement === panel;
     const label = (field,text) => !!field && !!one(form,'label', node => node.control === field && named(node,text));
-    const factLabels = form?.querySelectorAll('input[data-material-focus^="fact-"]').length === 2 &&
-      [controls.first,controls.second].every((field,index) =>
-      label(field,compact(facts[index].contribution + ' · Source: ' + facts[index].source)));
+    const boxes = form?.querySelectorAll('input[data-material-focus^="fact-"]');
+    const factLabels = boxes?.length === 2 &&
+      [controls.first,controls.second].every((field,index) => field === boxes[index] &&
+        !field.indeterminate && label(field,compact(facts[index].contribution + ' · Source: ' + facts[index].source)));
     return { main, heading, form, controls, statusNode, description, related, factLabels,
       languageLabel: label(controls.language,'Document language (language code, for example en or fr-CH)'),
       letter: controls.kind?.value === 'letter' && controls.kind.selectedOptions.length === 1 &&
@@ -377,16 +378,21 @@
       unobscured: paintedHits.every(Boolean), rectangleHits, paintedHits };
   }
 
-  function geometry() {
+  function geometry(fact) {
     const view = targets(), root = document.scrollingElement;
-    return { viewport:[innerWidth,innerHeight,visualViewport.width,visualViewport.height,visualViewport.scale,
+    const result = { viewport:[innerWidth,innerHeight,visualViewport.width,visualViewport.height,visualViewport.scale,
       visualViewport.offsetLeft,visualViewport.offsetTop].map(unit),
       scroll:[root.clientWidth,root.scrollWidth,root.clientHeight,root.scrollHeight,unit(scrollX),unit(scrollY)],
       font:getComputedStyle(document.documentElement).fontSize, dark:matchMedia('(prefers-color-scheme: dark)').matches,
       timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone === 'UTC',
-      ...Object.fromEntries(Object.entries(view.controls).map(([key,node]) => [key,measure(node,node?.tagName === 'BUTTON')])),
+      ...Object.fromEntries(Object.entries(view.controls).map(([key,node]) => [key,measure(node, node?.tagName === 'BUTTON' ||
+        (view.factLabels && (key === 'first' || key === 'second')))])),
       description:measure(view.description), status:measure(view.statusNode),
     };
+    if (fact === undefined) return result;
+    const target = view.controls[fact];
+    return [view.factLabels && (fact === 'first' || fact === 'second') &&
+      document.activeElement === target ? id(target) : 0, result];
   }
   Object.defineProperty(window,'letterVisit',{ value:Object.freeze({
     inspect,geometry,paint:() => paint,

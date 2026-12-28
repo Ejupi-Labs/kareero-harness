@@ -28,7 +28,7 @@ def edge(kind, key, code, number, owner, shift=False):
     return item
 
 
-def gesture(key, before, after, source=None):
+def gesture(key, before, after, source=None, toggle=0):
     point = None
     if key == 'primary':
         events = [edge(kind, None, '', None, before) for kind in ('mousedown', 'mouseup', 'click')]
@@ -44,7 +44,7 @@ def gesture(key, before, after, source=None):
         logical, code, number = visit.KEYBOARD_EDGES[key]
         shifted = key.startswith('shift+')
         events = [edge('keydown', logical, code, number, before, shifted),
-                  edge('keyup', logical, code, number, after, shifted)]
+                  edge('keyup', logical, code, number, before if key == 'space' else after, shifted)]
         if shifted:
             events = [edge('keydown', 'shift', 'ShiftLeft', 16, before, True), *events,
                       edge('keyup', 'shift', 'ShiftLeft', 16, after)]
@@ -57,7 +57,13 @@ def gesture(key, before, after, source=None):
         end = [language, [length, length]]
         edit = ([[language, [0, length]], end] if key == 'End'
                 else [end, [language[:-1], [length - 1, length - 1]]])
-    return {'key': key, 'edit': edit, 'before': before, 'after': after, 'start': 10, 'end': 10,
+    fact = None
+    if key == 'space':
+        from test_window import measurement
+        pairs = [[False, False], [True, False], [False, False], [False, True]]
+        fact = {'prior': pairs[toggle], 'result': pairs[toggle + 1],
+                'sample': measurement([1800, 5000, 13000, 7000], [0, 0, 20000, 20000])}
+    return {'key': key, 'fact': fact, 'edit': edit, 'before': before, 'after': after, 'start': 10, 'end': 10,
             'fromBox': [1800, 5000, 13000, 7000], 'toBox': [1800, 5000, 13000, 7000],
             'point': point, 'native': key.startswith('shift+'), 'events': events}
 
@@ -71,13 +77,13 @@ def ledger(product, source, appearance):
         if target != active:
             result.append(gesture('Tab', active, target))
         successor = target if label != 'back' else ['prepare', identity['prepare']]
-        result.append(gesture(key, target, successor, source))
+        result.append(gesture(key, target, successor, source, sum(r['key'] == 'space' for r in result)))
         active = successor
     return {'calls': calls(product, source), 'keys': result}
 
 
 def edges_for(row):
-    return visit.valid_edges(**{key: value for key, value in row.items() if key not in ('fromBox', 'toBox', 'edit')})
+    return visit.valid_edges(**{key: value for key, value in row.items() if key not in ('fromBox', 'toBox', 'edit', 'fact')})
 
 
 class VisitTests(unittest.TestCase):
@@ -90,6 +96,34 @@ class VisitTests(unittest.TestCase):
                 for extra in ('save_campaign_material', visit.REVIEW, visit.PORT, 'get_today'):
                     self.assertFalse(visit.valid_calls([*proof['calls'], extra], product, source, complete=True))
                 self.assertFalse(visit.valid_gestures(proof['keys'][:-1], product, source, appearance))
+
+    def test_toggles_require_the_indexed_focus_selection_and_review_state(self):
+        from unittest.mock import Mock
+        import window
+        ui = Mock(appearance='light', require=window.require)
+        journey = visit.Journey(ui, 'current', 'panta')
+        for index, name in enumerate(('first', 'first', 'second')):
+            item = gesture('space', [name, 4], [name, 8], toggle=index)
+            self.assertTrue(edges_for(item))
+            for edge in item['events']:
+                edge['identity'] = 8
+                self.assertFalse(edges_for(item))
+                edge['identity'] = 4
+            for stage in ('prior', 'result'):
+                pair = item['fact'][stage]
+                state = {'focus': name, 'focused': 4, 'facts': True, 'letter': True, 'languageLabel': True,
+                         'language': 'fr-CH', 'selected': pair, 'pending': False,
+                         'controls': {name: {'id': 4, 'disabled': False, 'held': False},
+                                      'review': {'disabled': False, 'held': not any(pair)}}}
+                journey.verify_fact(state, name, pair)
+                for change, reason in (({'facts': False}, 'fact-restoration'), ({'focused': 5}, 'fact-restoration'),
+                                       ({'selected': [True, True]}, 'fact-state'), ({'pending': True}, 'fact-state')):
+                    with self.assertRaisesRegex(window.Refused, reason):
+                        journey.verify_fact({**state, **change}, name, pair, restored=True)
+                state['controls']['review']['held'] = any(pair)
+                with self.assertRaisesRegex(window.Refused, 'fact-review'):
+                    journey.verify_fact(state, name, pair)
+        ui.key.assert_not_called()
 
     def test_language_selection_must_collapse_before_any_delete_is_sent(self):
         from unittest.mock import Mock

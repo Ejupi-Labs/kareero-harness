@@ -135,3 +135,26 @@ test('refuses operation IDs, altered source bindings, sparse facts, extra wordin
     assert.equal(value(p,'window.letterProof.snapshot()').failed,true);
   }
 });
+
+test('rounded fact probes keep original samples and never shift a center or edge', () => {
+  const fixture = { window: { letterCase: { source: 'campaign', revision: 'before' } }, TextEncoder };
+  runInNewContext(source.replace("if (typeof document === 'undefined') return;",
+    'globalThis.probes = probePoints; return;'), fixture);
+  const corners = ['TopLeft','TopRight','BottomLeft','BottomRight'].map(c => 'border'+c+'Radius');
+  for (const scale of [16,32]) {
+    const radius = scale * .4, size = scale * 1.2;
+    const style = {transform:'none',clipPath:'none',...Object.fromEntries(corners.map(c=>[c,radius+'px']))};
+    const bounds = {left:0,top:0,right:size,bottom:size};
+    const {original,adjusted} = fixture.probes(bounds,style,true);
+    assert.equal(original.length,9);
+    for (const i of [1,3,4,5,7]) assert.deepEqual(original[i],adjusted[i]);
+    const distance = ([x,y]) => Math.hypot(radius-Math.min(x,size-x),radius-Math.min(y,size-y));
+    for (const i of [0,2,6,8]) {
+      assert.ok(distance(original[i]) > radius);
+      assert.ok(distance(adjusted[i]) < radius);
+    }
+    for (const key of corners) assert.equal(fixture.probes(bounds,{...style,[key]:undefined},true),null);
+    const plain = fixture.probes(bounds,style,false);
+    assert.deepEqual(plain.adjusted,original);
+  }
+});

@@ -168,7 +168,33 @@ class LetterWindowTests(unittest.TestCase):
         self.assertFalse(window.layout(value, 'check')['actionLinesInside'])
         self.assertTrue(window.layout(value, 'check')['actionBoxInside'])
 
-    def test_non_button_probes_must_not_be_reassigned(self):
+    def test_fact_measurement_keeps_original_probes_and_refuses_substitution_or_clipping(self):
+        viewer = object.__new__(window.Window)
+        viewer.appearance = 'light'
+        for name in ('first', 'second'):
+            for fault, reason in ((None, None), ('owner', 'fact-owner'), ('missing', 'fact-geometry'),
+                                  ('clipped', 'fact-clip'), ('moved', 'fact-moved'), ('line', 'fact-clip'),
+                                  ('edge', 'fact-geometry'), *[(i, 'fact-covered') for i in range(9)]):
+                value = geometry(focus=name)
+                item = value[name]
+                state = {'focus': name, 'focused': 15, 'bounds': item['box'].copy()}
+                item['rectangleHits'][0] = False
+                if fault == 'missing': value[name] = None
+                if fault == 'clipped': item['clip'][1] = 5001
+                if fault == 'line': item['lines'][0][0] = -1
+                if fault == 'moved': state['bounds'][0] += 1
+                if fault == 'edge': item['rectangleHits'][1] = False
+                if isinstance(fault, int):
+                    item['rectangleHits'][fault] = item['paintedHits'][fault] = item['unobscured'] = False
+                viewer.read = Mock(return_value=[16 if fault == 'owner' else 15, value])
+                if reason:
+                    with self.subTest(name=name, fault=fault), self.assertRaisesRegex(window.Refused, reason):
+                        viewer.measure_fact(state)
+                else:
+                    self.assertIs(viewer.measure_fact(state), item)
+                viewer.read.assert_called_once()
+
+    def test_unrelated_probes_must_not_be_reassigned(self):
         value = geometry(focus='heading')
         value['heading']['rectangleHits'][0] = False
         self.assertFalse(window.valid_geometry(value, 'light'))
