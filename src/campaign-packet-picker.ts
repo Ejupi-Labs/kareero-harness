@@ -10,7 +10,7 @@ import type { CvDraftWorkspace } from './campaign-cv-draft';
 import type { WritingPreferenceAccess } from './writing-preference-view-contract';
 
 import { approveAdoption, object, reviewAdoption, sameIdentity, samePublication, sameRow, sameSelection,
-  type PacketEntryTarget, type PacketRow, type PantaPacketRow, type PublicationIdentity } from './campaign-packet-row';
+  type PacketEntryTarget, type PacketRow, type PantaPacketRow, type PacketPublication, type PublicationIdentity } from './campaign-packet-row';
 
 type Candidate = {
   campaignId?: string; contextId?: string; sourceKind?: 'panta_local'; assessmentId: string; candidateDigest: string; title: string; organization: string | null;
@@ -45,6 +45,20 @@ function context(reply: unknown, goalId: string, selected: Candidate): PacketCon
   if (selection.goalId !== goalId || vacancyId !== reply.vacancyId || !text(vacancyId, 200) || !digest(revision)
       || (postingIndex !== null && (typeof postingIndex !== 'number' || !Number.isSafeInteger(postingIndex) || postingIndex < 0))) return null;
   return { ...(selected.campaignId ? {campaignId:selected.campaignId} : {pantaContextId:selected.contextId}), assessmentId: selected.assessmentId, selection: { goalId, vacancyId, postingIndex, revision } };
+}
+
+// Only the adoption response can own the letter source. Missing or invalid
+// evidence leaves the existing packet routes available without a source check.
+function adoptedLetterPublication(view: unknown, selected: PacketContext, identity: PublicationIdentity): PacketPublication | undefined {
+  if (!object(view) || !object(view.eligibility) || view.eligibility.goalId !== selected.selection.goalId ||
+      view.eligibility.assessmentId !== selected.assessmentId ||
+      !sameIdentity(view.eligibility.vacancySourceIdentity, identity)) return;
+  const observation = view.eligibility.observationRevision;
+  if (!object(observation) || !sameIdentity(observation.identity, identity) || !isGoalId(observation.verificationId) ||
+      !digest(observation.responseSha256) || !digest(observation.contentSha256) || !digest(observation.textSha256)) return;
+  return { identity: { authority: identity.authority, tenant: identity.tenant, postingId: identity.postingId },
+    verificationId: observation.verificationId, responseSha256: observation.responseSha256,
+    contentSha256: observation.contentSha256, textSha256: observation.textSha256 };
 }
 
 function sameRetainedPanta(view: unknown, row: PantaPacketRow) {
@@ -263,6 +277,7 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     const scroll = captureDocumentScroll(doc);
     let selected: PacketContext | null = null;
     let activePanta: PantaPacketRow | undefined;
+    let letterPublication: PacketPublication | undefined;
     try {
       const { campaignId, contextId, assessmentId, candidateDigest } = item;
       const reply = await call('manage_goal_packet_candidate', {
@@ -270,6 +285,7 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
           : { version:1, action:'adopt_panta', goalId:options.goalId, contextId, assessmentId, candidateDigest },
       });
       selected = context(reply, options.goalId, item);
+      if (selected) letterPublication = adoptedLetterPublication(reply, selected, item.officialIdentity);
       if (panta && selected) {
         activePanta = retained ?? pantaEntry(reply, selected, item.officialIdentity);
         if (!activePanta || !sameRetainedPanta(reply, activePanta)) selected = null;
@@ -296,7 +312,7 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
       context: selected, goalTitle: options.goalTitle, onLetterHistory: options.onLetterHistory,
       writingPreferences: options.writingPreferences, onWritingCareerProfile: options.onWritingCareerProfile,
       announce: options.announce, appStatus: options.appStatus, onReviewEmail: options.onReviewEmail, cvDraftWorkspace: options.cvDraftWorkspace, correctSource: options.correctSource, call,
-      publication: currentPanta?.observation,
+      publication: currentPanta?.observation, letterPublication,
       checkPrepareMaterial: currentPanta ? async () => (await lookupPanta(currentPanta)).candidateDigest === item.candidateDigest : undefined,
       onReviewDelivery: selected.campaignId && options.mountDelivery ? receipt => {
         if (disposed || !packet || delivery) return;

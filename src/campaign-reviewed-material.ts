@@ -19,6 +19,7 @@ import type { OpenCareerProfile } from './campaign-cv-wording-editor';
 import { authoredParagraphs, type AuthoredWording } from './campaign-cv-wording';
 import { captureDocumentScroll, documentRecoveryFeedback, focusDocumentRecovery, materialFocusFits, visibleMaterialFocus, watchDocumentRecoveryFocus } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
+import { createLetterInputCheck, type CheckLetterInputs } from './campaign-letter-input-check';
 import { samePublication, type PacketPublication } from './campaign-packet-row';
 import { mountWritingPreferences } from './writing-preferences';
 import type { WritingPreferenceAccess } from './writing-preference-view-contract';
@@ -57,6 +58,7 @@ export type MaterialService = {
   list(goalId: string, before: string | null, operationId?: string): Promise<Available<{ reviews: MaterialReview[]; nextBefore: string | null }>>;
   catalogue?(goalId: string, before: string | null): Promise<HistoryPage>;
   review(request: MaterialRequest): Promise<Available<MaterialReview>>;
+  checkLetterInputs?: CheckLetterInputs;
   checkLocalLetter?(request: MaterialRequest): Promise<Available<LocalLetterExpected>>;
   prepareLocalLetter?(request: MaterialRequest, intent: LocalLetterIntent): Promise<Available<MaterialReview> | { outcome: 'stale' }>;
   recoverLocalLetter?(request: MaterialRequest, intent: LocalLetterIntent): Promise<LocalLetterRecovery | { status: 'unavailable' }>;
@@ -68,7 +70,7 @@ export type ActiveLetter = { status: 'editable' | 'held'; original: MaterialRevi
 export type LetterDraftSave = (context: PacketContext, original: MaterialOperation, input: Parameters<SaveLetterWording>[0]) => ReturnType<SaveLetterWording>;
 export type LetterRead = (context: PacketContext, original: MaterialOperation) => Promise<ActiveLetter | null>;
 export type LetterHistoryAnchor = { original: MaterialOperation; file: SavedDocument | null; recordedFile?: SavedDocument };
-type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; deadlineMs?: number; makeId?: () => string };
+type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; letterPublication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; deadlineMs?: number; makeId?: () => string };
 const uuid = (value: string) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -432,6 +434,12 @@ export function createCampaignReviewedMaterial(options: Options) {
   let sourceFeedback: { text: string; history: boolean } | undefined;
   let draftReadUnavailable = false, draftSourceUnverified = false, draftBusy = false, draftTicket = 0, viewIntent = 0;
   const expectedPublication = structuredClone(options.publication);
+  const letterPublication = structuredClone(options.letterPublication);
+  let inputCheck: ReturnType<typeof createLetterInputCheck> | undefined;
+  function retireInputCheck() {
+    inputCheck?.dispose();
+    inputCheck = undefined;
+  }
   const draftEntryFeedbackId = 'campaign-saved-cv-entry-feedback';
   const validCurrentReview = (value: MaterialReview, facts: Fact[] | null, input?: MaterialRequest, exactLetter = false) =>
     validReview(value, context, facts, input, exactLetter) &&
@@ -827,10 +835,12 @@ export function createCampaignReviewedMaterial(options: Options) {
   function openWritingPreferences(preparation: HTMLElement, opener: HTMLButtonElement) {
     const root = host, adapter = options.writingPreferences, navigate = options.onWritingCareerProfile;
     if (!root || !adapter || !navigate || !context.campaignId || context.pantaContextId || writingVisit || kind !== 'letter' || !ownsPreparationControl(opener) || preparation.parentElement !== root) return;
+    const hadInputCheck = !!inputCheck;
+    retireInputCheck();
     const hadLocalChoice = !!localAttempt;
     invalidateLocalChoice();
     const visit = holdWritingPreparation(root, preparation, opener);
-    if (hadLocalChoice) visit.redraw = true;
+    if (hadLocalChoice || hadInputCheck) visit.redraw = true;
     const generation = ++writingVisitGeneration;
     root.append(visit.panel);
     visit.view = mountWritingPreferences(visit.panel, {
@@ -885,6 +895,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   function render(focus?: string, force = false, recoveryFocus?: 'preserve' | 'reveal' | 'page', initial = false) {
     if (writingVisit) { writingVisit.redraw = true; return; }
     if (!host || disposed || draftEditor || letterEditor) return; const root = host, doc = root.ownerDocument;
+    retireInputCheck();
     const renderVersion = ++preparationVersion;
     retainedSaveDisplay?.abort();
     const page = recoveryFocus === 'page';
@@ -1028,6 +1039,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       const currentField = () => !disposed && !writingVisit && host === root && root.contains(area);
       area.addEventListener('compositionstart', () => {
         if (currentField() && sourceRead?.ticket === epoch) sourceRead.composing = area;
+        if (currentField()) inputCheck?.refresh(true);
       });
       const edited = (event: Event) => {
         if (!currentField() || !narrative) return;
@@ -1041,6 +1053,7 @@ export function createCampaignReviewedMaterial(options: Options) {
         if (area.value !== narrative.excerpt) {
           viewIntent++;
           narrative.excerpt = area.value;
+          inputCheck?.refresh(event instanceof InputEvent && event.isComposing);
           review = null;
         }
         // The pending read will redraw once all presses, selections and
@@ -1069,6 +1082,21 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
     const reviewDraft = button('Review draft text', 'review', () => void create(), !ready());
     form.append(reviewDraft);
+    const readInputs = service.checkLetterInputs;
+    if (kind === 'letter' && readInputs && letterPublication && !loading && !pending && !awaitingReview &&
+        (context.pantaContextId ? !!expectedPublication && samePublication(letterPublication, expectedPublication)
+          : !!context.campaignId)) {
+      inputCheck = createLetterInputCheck(doc, {
+        publication: letterPublication,
+        request,
+        describeId: choicesId + '-model-inputs',
+        eligible: () => !awaitingLocal && ready(),
+        current: choice => renderVersion === preparationVersion && !disposed && !writingVisit && !draftEditor &&
+          !letterEditor && host === root && root.contains(form) && sameLocalChoice(choice),
+        read: (choice, publication) => bounded(readInputs(choice, publication), options.deadlineMs ?? 10_000),
+      });
+      form.append(inputCheck.panel);
+    }
     let localSection: HTMLElement | undefined;
     function refreshLocalControls() {
       if (!localSection) return;
@@ -1116,6 +1144,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     lang.addEventListener('compositionstart', () => {
       if (!ownsPreparationControl(lang) || lang.disabled) return;
       composingLanguage = true;
+      inputCheck?.refresh(true);
       reviewDraft.setAttribute('aria-disabled', 'true');
     });
     function changeLanguage(event: Event) {
@@ -1126,6 +1155,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       viewIntent++;
       const previousLanguage = language;
       language = lang.value.trim();
+      inputCheck?.refresh(composingLanguage || event instanceof InputEvent && event.isComposing);
       if (previousLanguage !== language) {
         invalidateLocalChoice();
         refreshLocalControls();
@@ -2657,6 +2687,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     mount(target: HTMLElement) {
       if (disposed) return;
       if (host) retireLocalPreparation();
+      retireInputCheck();
       writingVisitGeneration++;
       invalidateLocalChoice();
       if (writingVisit) closeWritingVisit(writingVisit, false);
@@ -2669,6 +2700,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     },
     unmount() {
       retireLocalPreparation();
+      retireInputCheck();
       writingVisitGeneration++;
       invalidateLocalChoice();
       if (writingVisit) closeWritingVisit(writingVisit, false);
@@ -2680,6 +2712,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null;
     },
     dispose() {
+      retireInputCheck();
       writingVisitGeneration++;
       invalidateLocalChoice();
       if (writingVisit) closeWritingVisit(writingVisit, false);

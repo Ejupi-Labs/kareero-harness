@@ -1,0 +1,31 @@
+.letter-input-check {
+  display: grid;
+  gap: .55rem;
+  margin-block-start: 1.15rem;
+  border-block-start: 1px solid var(--border);
+  padding-block-start: .95rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.letter-input-check p {
+  margin: 0;
+  max-inline-size: 60ch;
+  line-height: 1.5;
+}
+.letter-input-check p:first-child { color: var(--muted); }
+.letter-input-check .button {
+  justify-self: start;
+  max-inline-size: 100%;
+  white-space: normal;
+  scroll-margin-block: .75rem;
+}
+.letter-input-check .button:focus {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.letter-input-check [role="status"]:empty { margin-block-start: -.55rem; }
+.letter-input-check [role="status"] { color: var(--ink); }
+@media (forced-colors: active) {
+  .letter-input-check .button:focus { outline-color: Highlight; }
+}

@@ -16,7 +16,7 @@ import type { WritingPreferenceAccess } from './writing-preference-view-contract
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; call?: Call; makeId?: () => string };
+type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; letterPublication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; call?: Call; makeId?: () => string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvDraftService {
@@ -222,6 +222,9 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     list: (goalId, before, operationId) => readMaterialPage(call, goalId, before, operationId),
     async review(input: MaterialRequest) { try { const r = await call('review_campaign_material', { input }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
     ...(options.writingPreferences ? {
+      async checkLetterInputs(request: MaterialRequest, publication: PacketPublication) {
+        return call('review_campaign_material', { input: { action: 'check_letter_inputs', request, publication } });
+      },
       async checkLocalLetter(request: MaterialRequest) {
         try {
           const response = await call('review_campaign_material', { input: { action: 'check_local_letter', request } });
@@ -250,7 +253,7 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     async save(operation: MaterialOperation) { try { const r = await call('save_campaign_material', { input: { operation } }); return object(r) && object(r.operation) && object(r.document) ? { outcome: 'available', value: { operation: r.operation as MaterialOperation, document: r.document as SavedDocument } } : { outcome: 'unavailable' }; } catch (reason) { return { outcome: reason === 'draft_owns_review' ? 'draft_owned' : 'unavailable' }; } },
     async check(operation: MaterialOperation) { try { const r = await call('check_campaign_material', { input: { operation } }); if (object(r) && object(r.operation) && r.outcome === 'saved' && object(r.document)) return { outcome: 'saved', operation: r.operation as MaterialOperation, document: r.document as SavedDocument }; if (object(r) && object(r.operation) && r.outcome === 'not_observed' && r.document === null) return { outcome: 'not_observed', operation: r.operation as MaterialOperation }; return { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
   };
-  return createCampaignReviewedMaterial({ context: options.context, goalTitle: options.goalTitle, publication: options.publication,
+  return createCampaignReviewedMaterial({ context: options.context, goalTitle: options.goalTitle, publication: options.publication, letterPublication: options.letterPublication,
     writingPreferences: options.writingPreferences, onWritingCareerProfile: options.onWritingCareerProfile,
     cvReceipts: new SavedCvReceipts(options.context.selection.goalId, call),
     checkDraftEntry: options.checkDraftEntry, service, cvDrafts: createNativeCvDraftService(call), readLetter: createNativeLetterRead(call),

@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
+import { writingPreferenceFixture, visibleButton } from './writing-preference-parent.test-fixture';
+import type { PacketContext } from './campaign-document-packet';
+import type { Invoke } from './local-goals';
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const selection = { goalId: id(1), vacancyId: '4'.repeat(64), postingIndex: 0, revision: '5'.repeat(64) };
+const identity = { authority: 'greenhouse', tenant: 'sample', postingId: '42' };
+const publication = { identity, verificationId: id(7), responseSha256: '6'.repeat(64),
+  contentSha256: '7'.repeat(64), textSha256: '8'.repeat(64) };
+const fact = { id: id(8), revision: id(9), kind: 'employment' as const,
+  contribution: 'Préparé le stock.', source: 'Synthetic note', confirmedAt: '2026-12-01T09:00:00.000Z' };
+const flush = async () => { for (let i=0;i<64;i++) await Promise.resolve(); };
+const pending = () => { let resolve!: (value: unknown) => void; const promise = new Promise<unknown>(done => { resolve=done; }); return { promise, resolve }; };
+const close: Array<() => void> = [];
+afterEach(() => { close.splice(0).forEach(dispose => dispose()); document.body.replaceChildren(); vi.restoreAllMocks(); });
+
+function setup(scope: 'Campaign' | 'Panta', check: () => Promise<unknown>, supplied = publication) {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const context: PacketContext = scope === 'Campaign' ? { campaignId: id(2), assessmentId: id(3), selection }
+    : { pantaContextId: id(2), assessmentId: id(3), selection };
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'list_profile_facts') return { facts: [fact] };
+    if (command === 'list_career_documents') return { documents: [], nextBefore: null };
+    if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+    if (command === 'review_campaign_material' && (args?.input as { action?: string }).action === 'check_letter_inputs') return check();
+    if (command === 'review_campaign_material' && !(args?.input as { action?: string }).action) return {};
+    throw Error('Unexpected command ' + command);
+  });
+  const writing = writingPreferenceFixture();
+  const back = vi.fn();
+  const host = document.body.appendChild(document.createElement('main'));
+  const view = createNativeCampaignReviewedMaterial({ context, call, onBack: back, writingPreferences: writing.adapter,
+    letterPublication: supplied, publication: scope === 'Panta' ? publication : undefined, makeId: () => id(20) });
+  view.mount(host); close.push(() => { view.dispose(); host.remove(); });
+  const control = <T extends HTMLElement>(name: string) => host.querySelector<T>(`[data-material-focus="${name}"]`)!;
+  const checkButton = () => visibleButton(host, 'Check model draft inputs')!;
+  const language = (value: string) => { const input = control<HTMLInputElement>('language'); input.value=value; input.dispatchEvent(new Event('input',{bubbles:true})); };
+  const choose = () => control<HTMLInputElement>(`fact-${fact.id}`).click();
+  const checks = () => call.mock.calls.filter(([name, args]) => name === 'review_campaign_material' &&
+    (args?.input as { action?: string }).action === 'check_letter_inputs');
+  return { host, view, call, writing, back, context, control, checkButton, language, choose, checks };
+}
+
+it.each(['Campaign', 'Panta'] as const)('checks exact %s sources only on an explicit action', async scope => {
+  const app = setup(scope, async () => ({ status: 'checked', factCount: 1, selectedBytes: 27 })); await flush();
+  expect(app.checks()).toHaveLength(0);
+  app.language('fr-CH'); app.choose(); await flush();
+  expect(app.checks()).toHaveLength(0);
+  const check = app.checkButton(); expect(check).toBeTruthy(); check.focus(); check.click(); check.click(); await flush();
+  expect(app.checks()).toEqual([['review_campaign_material', { input: { action: 'check_letter_inputs',
+    request: { ...app.context, kind: 'letter', language: 'fr-CH', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null },
+    publication } }]]);
+  const status = app.host.querySelector<HTMLElement>('.letter-input-check [role="status"]')!;
+  expect(status).toBeTruthy(); expect(status.textContent).toContain('1'); expect(status.textContent).toContain('27');
+  expect(app.writing.open).not.toHaveBeenCalled();
+  expect(app.call.mock.calls.some(([name]) => /model|generate|approval/i.test(name))).toBe(false);
+  expect(app.control('review')).toBeTruthy();
+});
+
+it.each(['applicant_unavailable','source_unavailable','source_changed','ambiguous_excerpt','fact_count','fact_size','excerpt_size','vacancy_size','selection_size'] as const)(
+  'shows a closed %s result without personal text or an approval', async result => {
+    const app = setup('Campaign', async () => ({ status: result })); await flush();
+    app.language('it'); app.choose(); app.checkButton().click(); await flush();
+    const status = app.host.querySelector<HTMLElement>('.letter-input-check [role="status"]')!;
+    expect(status?.textContent?.trim()).toBeTruthy();
+    expect(status.textContent).not.toContain(fact.contribution);
+    expect(status.textContent).not.toContain(id(7));
+    expect(app.checks()).toHaveLength(1);
+    expect(app.writing.open).not.toHaveBeenCalled();
+    expect(app.control('review')).toBeTruthy();
+  });
+
+it.each([{ status: 'checked', factCount: 1, selectedBytes: -1 }, { status: 'checked', factCount: 1, selectedBytes: 27, private: 'do not display' },
+  { status: 'unknown', detail: 'do not display' }, null])('withholds malformed source answers %#', async response => {
+    const app = setup('Campaign', async () => response); await flush();
+    app.language('it'); app.choose(); app.checkButton().click(); await flush();
+    const status = app.host.querySelector<HTMLElement>('.letter-input-check [role="status"]')!;
+    expect(status?.textContent).not.toContain('do not display');
+    expect(status?.textContent).not.toMatch(/\b27\b/);
+    expect(app.checks()).toHaveLength(1); expect(app.writing.open).not.toHaveBeenCalled();
+  });
+
+it('retires old checks after input ABA and does not reclaim later focus', async () => {
+  const first = pending(); const app = setup('Campaign', () => first.promise); await flush();
+  app.language('it'); app.choose(); const old = app.checkButton(); old.focus(); old.click(); await flush();
+  app.language('fr-CH'); app.language('it');
+  const target = app.control<HTMLInputElement>('language'); target.focus();
+  first.resolve({ status: 'checked', factCount: 1, selectedBytes: 909 }); await flush();
+  expect(document.activeElement).toBe(target);
+  expect(app.host.textContent).not.toContain('909');
+  old.click(); await flush(); expect(app.checks()).toHaveLength(1);
+  expect(app.control('review')).toBeTruthy();
+});
+
+it('does not deliver a late check after Back or allow its detached action to repeat', async () => {
+  const first = pending(); const app = setup('Campaign', () => first.promise); await flush();
+  app.language('it'); app.choose(); const old = app.checkButton(); old.click(); await flush();
+  app.control('back').click(); app.view.dispose();
+  const elsewhere = document.body.appendChild(document.createElement('button')); elsewhere.textContent='Other'; elsewhere.focus();
+  first.resolve({ status: 'checked', factCount: 1, selectedBytes: 909 }); await flush();
+  old.click(); await flush();
+  expect(document.activeElement).toBe(elsewhere); expect(app.host.textContent).not.toContain('909');
+  expect(app.checks()).toHaveLength(1); expect(app.back).toHaveBeenCalledOnce();
+});
+
+it('never checks without a supported language and an explicitly selected fact', async () => {
+  const app = setup('Campaign', async () => ({ status: 'checked', factCount: 1, selectedBytes: 27 })); await flush();
+  app.language('it');
+  app.checkButton()?.click(); await flush();
+  expect(app.checks()).toHaveLength(0);
+  app.choose(); app.language('en');
+  app.checkButton()?.click(); await flush();
+  expect(app.checks()).toHaveLength(0);
+  expect(app.control('review')).toBeTruthy();
+});
+
+it('does not repeat a held activation or let a stale source answer start a worker', async () => {
+  const reply = pending(); const app = setup('Campaign', () => reply.promise); await flush();
+  app.language('it'); app.choose(); const check = app.checkButton(); check.focus();
+  check.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true }));
+  await flush(); expect(app.checks()).toHaveLength(0);
+  check.click(); check.click(); await flush(); expect(app.checks()).toHaveLength(1);
+  reply.resolve({ status: 'source_changed' }); await flush();
+  expect(app.writing.open).not.toHaveBeenCalled();
+  expect(app.call.mock.calls.some(([name]) => /model|generate|approval/i.test(name))).toBe(false);
+  expect(app.control('review')).toBeTruthy();
+});
+
+ it('keeps the ordinary review action usable without running a source check', async () => {
+  const app = setup('Campaign', async () => ({ status: 'checked', factCount: 1, selectedBytes: 27 })); await flush();
+  app.language('it'); app.choose(); app.control('review').click(); await flush();
+  expect(app.checks()).toHaveLength(0);
+  const ordinary = app.call.mock.calls.filter(([name, args]) => name === 'review_campaign_material' &&
+    !(args?.input as { action?: string }).action);
+  expect(ordinary).toHaveLength(1);
+  expect(app.writing.open).not.toHaveBeenCalled();
+});
