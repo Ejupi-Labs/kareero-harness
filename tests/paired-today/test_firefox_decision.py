@@ -248,6 +248,11 @@ class FirefoxDecision(unittest.TestCase):
                 parent = root if fault == "pair-next" else Node("/transient", "notification", frame)
                 second_node = Node("/another-child", "label", parent)
             queue = [(0.01, movement, empty, 1), (0.20, show, first_node, 1), (0.31, show, second_node, 1)]
+            if fault.startswith("pair-add-"):
+                sender = root if fault == "pair-add-same" else Node("/transient", "notification", frame)
+                parent = {"pair-add-detached": None, "pair-add-reparented": alert}.get(fault, sender)
+                added_child = Node("/another-child", "label", parent)
+                queue[-1] = (0.31, "object:children-changed:add", sender, 1)
         if fault.startswith("popup-"):
             removal = (0.01, "object:children-changed:remove", frame, int(fault == "popup-index"))
             queue = [removal] * (2 if fault == "popup-twice" else 1) + [(0.2, show, root, 1)]
@@ -316,6 +321,8 @@ class FirefoxDecision(unittest.TestCase):
             if queue and queue[0][0] <= clock.now:
                 _, kind, node, value = queue.pop(0)
                 data = outgoing if fault.startswith("popup-") else None if fault == "payload" else child
+                if fault.startswith("pair-add-") and kind == "object:children-changed:add":
+                    data = added_child
                 event = SimpleNamespace(source=node, type=kind, detail1=value, any_data=data)
                 for _ in range(proof.LIMIT + 1 if fault == "limit" else 1):
                     create.call_args.args[0](event, None)
@@ -390,13 +397,14 @@ class FirefoxDecision(unittest.TestCase):
         return None
 
     def test_transfer_still_requires_the_reviewed_permission_choice_once(self):
-        for fault in ("none", "early", "empty-add", "empty-show", "pair-child", "pair-root", "pair-next", "popup-depart"):
+        for fault in ("none", "early", "empty-add", "empty-show", "pair-child", "pair-root", "pair-next",
+                      "pair-add-same", "popup-depart"):
             with self.subTest(fault=fault):
                 self.assertIsNone(self.question(fault))
                 self.assertEqual(self.keys, ["Return"])
                 self.assertEqual(len(self.samples), 2)
                 self.assertGreaterEqual(self.samples[0], 0.70 if fault.startswith(("empty-", "pair-", "popup-")) else 0.51)
-                if fault == "pair-next":
+                if fault in ("pair-next", "pair-add-same"):
                     # The second child is absent from both complete snapshots.
                     # It must neither replace the witness nor restart settling.
                     self.assertLess(self.samples[0], 0.81)
@@ -412,6 +420,8 @@ class FirefoxDecision(unittest.TestCase):
                               ("deactivated", "settle-context"), ("fixture", "context"), ("crossed", "identity"),
                               ("late-between", "settle-movement"), ("pair-changed", "identity"),
                               ("pair-competing", "settle-identity"),
+                              ("pair-add-detached", "settle-parent"), ("pair-add-reparented", "settle-parent"),
+                              ("pair-add-competing", "settle-identity"),
                               ("pair-missing", "identity"), ("popup-index", "await-removal"),
                               ("popup-twice", "await-removal"), ("popup-opaque", "await-removal"),
                               ("popup-owner", "await-removal"), ("popup-edge", "await-removal"),

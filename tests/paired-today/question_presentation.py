@@ -154,7 +154,13 @@ class QuestionPresentation:
         self.cause = "role"
         # A competing branch can appear only through its child and vanish
         # before either snapshot. Only the first witness starts the clock.
-        if positive and node.get_role_name() != "notification":
+        if added and source.get_role_name() == "notification":
+            # A detached or reparented payload cannot erase its event source.
+            self.cause = "parent"
+            require(node.get_parent() == source, PREFIX + "parent")
+            require(node.get_role_name() != "notification", PREFIX + "parent")
+            witness, node = node, source
+        elif positive and node.get_role_name() != "notification":
             self.cause = "parent"
             parent = node.get_parent()
             if parent is not None and parent.get_role_name() == "notification":
