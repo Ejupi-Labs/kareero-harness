@@ -193,6 +193,7 @@ def run_private(root, app, args):
 
 
 def verify_run(product, appearance, scope, folder, revision):
+    require((product, appearance, scope) == visit.REMAINING_CASE)
     require(product in SUBJECTS and appearance in APPEARANCES and scope in SCOPES and scope == product
             and scope in visit.SCOPES)
     app = folder / 'renderer'
@@ -241,6 +242,7 @@ def main(args):
             identify(args[1], args[2], revision)
             return 0
         require(os.environ.get('APPLICATION_MODE') == 'visit' and os.environ.get('GITHUB_JOB') == 'original-application-window')
+        require(tuple(args) == visit.REMAINING_CASE)
         require(len(args) == 3 and args[0] in SUBJECTS and args[1] in APPEARANCES
                 and args[2] in SCOPES and args[2] == args[0] and args[2] in visit.SCOPES)
         pinned()

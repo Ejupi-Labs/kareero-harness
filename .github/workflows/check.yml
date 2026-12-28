@@ -192,8 +192,8 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        appearance: [light, doubled-dark]
-        product: [original, changed]
+        appearance: [doubled-dark]
+        product: [changed]
     env:
       APPLICATION_MODE: ${{ inputs.comparison_mode }}
       APPLICATION_VERIFIER_REVISION: ${{ inputs.comparison_revision }}

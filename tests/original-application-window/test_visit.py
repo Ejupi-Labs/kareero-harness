@@ -93,6 +93,54 @@ def check(edges, key, before, after):
 
 
 class ApplicationVisitTests(unittest.TestCase):
+    def test_only_reading_can_extend_the_changed_doubled_journey(self):
+        def tall(scope, number):
+            proof = ledger(scope, segments=4)
+            at = visit.SCOPES[scope].index('receipt')
+            start = proof['offsets'][at]
+            remaining = number - len(proof['keys'])
+            rows = [['Down','heading',8,'heading',8,[0,i*64],[0,(i+1)*64]] for i in range(remaining)]
+            proof['keys'][start][5] = proof['positions'][at] = rows[-1][-1]
+            proof['keys'][start:start] = rows
+            for index in range(at, len(proof['offsets'])):
+                proof['offsets'][index] += remaining
+            return proof
+
+        for scope in ('original','changed'):
+            for appearance in ('light','doubled-dark'):
+                limit = 111 if (scope,appearance) == ('changed','doubled-dark') else 100
+                self.assertTrue(visit.valid_ledger(tall(scope,limit),scope,appearance))
+                self.assertFalse(visit.valid_ledger(tall(scope,limit+1),scope,appearance))
+        proof = tall('changed',111)
+        keys = [row[0] for row in proof['keys']]
+        self.assertEqual(keys.count('Return'),14)
+        self.assertEqual(keys.count('shift+Tab'),7)
+        self.assertEqual(2*len(keys)+keys.count('Return')+2*keys.count('shift+Tab'),250)
+        for key in ('Tab','Return','shift+Tab','k'):
+            crossed = keys.copy()
+            crossed[crossed.index('Down')] = key
+            self.assertFalse(visit.within_budget(crossed,'changed','doubled-dark'))
+
+    def test_first_refusal_precedes_input_and_no_other_visit_can_start(self):
+        from unittest.mock import Mock
+        import window
+
+        for scope, appearance in (('original','light'),('original','doubled-dark'),('changed','light')):
+            ui = Mock(require=window.require, appearance=appearance)
+            with self.assertRaisesRegex(window.Refused, '^environment$'):
+                visit.visit(ui,scope)
+            ui.phase.assert_not_called()
+        ui = Mock(require=window.require,appearance='doubled-dark')
+        before = {'focus':'heading','focused':8}
+        for state, used, reason in (({'focused':None},0,'missing-focus'),
+                                    (before,111,'gesture-limit'),(before,100,'preflight-changed')):
+            journey = visit.Journey(ui,'changed')
+            journey.gestures = [['Down']]*used
+            journey.state = Mock(return_value={**before,'focused':9})
+            with self.assertRaisesRegex(window.Refused,'^'+reason+'$'):
+                journey.send('Tab',state,'open','sent',9)
+            ui.key.assert_not_called()
+
     def test_exact_journey_rejects_missing_steps_and_foreign_commands(self):
         for scope in ('original', 'changed'):
             for appearance in ('light', 'doubled-dark'):
@@ -348,7 +396,7 @@ class ApplicationVisitTests(unittest.TestCase):
                     'identity': identity, 'controls': controls, 'focus': role, 'focused': identifier}
 
         viewer = object.__new__(window.Window)
-        viewer.scope, viewer.keys, viewer.deadline = 'changed', 0, 43
+        viewer.scope, viewer.keys, viewer.deadline, viewer.appearance = 'changed', [], 43, 'doubled-dark'
         viewer.step = 'opener'
         viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
         ui = Mock(key=viewer.key, require=window.require, owner=viewer.owner, deadline=viewer.deadline)

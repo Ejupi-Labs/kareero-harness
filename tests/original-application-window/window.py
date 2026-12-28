@@ -24,7 +24,6 @@ ASSET_TYPES = {
     '.woff': 'font/woff', '.woff2': 'font/woff2', '.ico': 'image/x-icon',
 }
 MAX_ASSET = 16 * 1024 * 1024
-MAX_INPUT = journey.MAX_KEYS
 SIZES = {'light': (600, 480), 'doubled-dark': (600, 480)}
 LOAD_PHASES = ('load-entered', 'load-returned', 'load-first-asset',
                'load-asset-then-return', 'load-returned-then-asset')
@@ -54,11 +53,14 @@ GEOMETRY_PHASES = {
 REASONS = ('pending', 'success', 'environment', 'sandbox', 'settings', 'gtk', 'assets', 'load',
            'web-process-terminated', 'ownership', 'javascript', 'input', 'export', 'document', 'route',
            'content', 'release', 'target', 'ledger', 'focus-order', 'geometry', 'snapshot-image',
+           'missing-focus', 'gesture-limit', 'preflight-changed',
            'snapshot-viewport-changed', 'unexpected', *journey.REVERSE_REASONS, *GEOMETRY_PHASES)
 REASON_PHASES = {
     'success': ('finished',), 'gtk': ('load-renderer',), 'route': journey.PHASES,
     'focus-order': journey.PHASES, 'snapshot-image': journey.FRAMES,
     'snapshot-viewport-changed': journey.FRAMES,
+    **{reason: tuple(name for name in journey.FRAMES if journey.PLAN[name] or name in journey.READING)
+       for reason in ('missing-focus', 'gesture-limit', 'preflight-changed')},
     **{reason: journey.RETURN_PHASES for reason in journey.REVERSE_REASONS},
     **GEOMETRY_PHASES,
 }
@@ -501,7 +503,7 @@ class Window:
         self.frame_names = journey.SCOPES[scope]
         self.dark = appearance == 'doubled-dark'
         self.font = journey.FONTS[appearance]
-        self.keys = 0
+        self.keys = []
         self.frames = []
         self.failure = None
         self.loaded = False
@@ -760,7 +762,8 @@ class Window:
 
 
     def key(self, key, checkpoint, reverse_edge):
-        require(key in journey.KEYS and self.keys < MAX_INPUT, 'input')
+        require(key in journey.KEYS, 'input')
+        require(journey.within_budget([*self.keys, key], self.scope, self.appearance), 'gesture-limit')
         if key == 'shift+Tab':
             require(self.step in journey.SCOPES[self.scope] and self.step in journey.RETURN_PHASES, 'input')
         if key in ('Up', 'Down'):
@@ -784,7 +787,7 @@ class Window:
                 reverse_edge(position)
         else:
             self.xdo('key', '--clearmodifiers', '--delay', '35', key, reason='input')
-        self.keys += 1
+        self.keys.append(key)
         self.pump_after_input(.35 if key in ('Up', 'Down') else .09)
         self.owner()
 
@@ -885,6 +888,7 @@ def main(args):
     try:
         require(len(args) == 3, 'environment')
         product, appearance, scope = args
+        require((product, appearance, scope) == journey.REMAINING_CASE, 'environment')
         require(product in SUBJECTS and appearance in journey.FONTS and scope in journey.SCOPES and scope == product and os.getuid() != 0
                 and os.environ.get('GDK_BACKEND') in (None, 'x11')
                 and 'WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS' not in os.environ, 'environment')
@@ -903,7 +907,8 @@ def main(args):
         window = Window(modules, output, appearance, scope, SUBJECTS[product][2], peer,
                         time.monotonic() + 75)
         ledger = journey.visit(window, scope)
-        require(len(window.frames) == len(journey.SCOPES[scope]) and window.keys == len(ledger['keys']), 'export')
+        require(len(window.frames) == len(journey.SCOPES[scope])
+                and window.keys == [row[0] for row in ledger['keys']], 'export')
         gtk, wk = window.gtk, window.webkit
 
         def version(library):
@@ -918,7 +923,7 @@ def main(args):
                  'outcome': 'observed', 'viewport': {'width': window.width, 'height': window.height}, 'dark': window.dark,
                  'defaultFont': window.font, 'versions': {'gtk': version(gtk), 'webkit': version(wk)},
                  'inventory': inventory, 'served': window.served, 'frames': window.frames,
-                 'keyCount': window.keys, 'ledger': ledger}
+                 'keyCount': len(window.keys), 'ledger': ledger}
         window.close()
         output.put('result.json', json_line(value))
         output.status('finished', 'success')

@@ -143,7 +143,7 @@ class ApplicationWindowTests(unittest.TestCase):
     def test_owned_reverse_uses_physical_shift_and_tab_release_order(self):
         viewer = object.__new__(window.Window)
         viewer.scope, viewer.step = 'changed', 'opener'
-        viewer.deadline = time.monotonic() + 42; viewer.keys = 0
+        viewer.deadline = time.monotonic() + 42; viewer.appearance, viewer.keys = 'light', []
         viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
         checkpoint, edge = Mock(), Mock()
         viewer.key('shift+Tab', checkpoint, edge)
@@ -151,12 +151,12 @@ class ApplicationWindowTests(unittest.TestCase):
             call('keydown', 'Tab', reason='input'), call('keyup', 'Tab', reason='input'),
             call('keyup', 'Shift_L', reason='input')])
         self.assertEqual(edge.call_args_list, [call(1), call(2), call(3), call(4)])
-        checkpoint.assert_called_once_with(); self.assertEqual(viewer.keys, 1)
+        checkpoint.assert_called_once_with(); self.assertEqual(len(viewer.keys), 1)
 
     def test_original_refuses_review_reverse_and_failed_edge_never_sends_later_key(self):
         viewer = object.__new__(window.Window)
         viewer.scope, viewer.step = 'original', 'opener'
-        viewer.keys = 0; viewer.owner, viewer.xdo = Mock(), Mock()
+        viewer.appearance, viewer.keys = 'light', []; viewer.owner, viewer.xdo = Mock(), Mock()
         with self.assertRaises(window.Refused):
             viewer.key('shift+Tab', Mock(), Mock())
         viewer.owner.assert_not_called(); viewer.xdo.assert_not_called()
@@ -226,16 +226,28 @@ class ApplicationWindowTests(unittest.TestCase):
         data['applications']['outline'] = [192, 192]
         self.assertFalse(accepted())
 
+    def test_native_input_stops_at_the_same_limit_before_the_next_edge(self):
+        for scope, appearance, limit in (('changed','doubled-dark',111), ('changed','light',100),
+                                         ('original','doubled-dark',100), ('original','light',100)):
+            viewer = object.__new__(window.Window)
+            viewer.scope, viewer.appearance, viewer.step = scope, appearance, 'receipt'
+            viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
+            viewer.keys = ['Down'] * (limit-1)
+            viewer.key('Down', Mock(), Mock())
+            with self.assertRaisesRegex(window.Refused, '^gesture-limit$'):
+                viewer.key('Down', Mock(), Mock())
+            viewer.xdo.assert_called_once()
+
     def test_only_reading_frames_allow_a_physical_scroll(self):
         for scope, name in (('original', 'list'), ('changed', 'retry'), ('changed', 'letter-start'),
                             ('original', 'receipt')):
             viewer = object.__new__(window.Window)
-            viewer.scope, viewer.step, viewer.keys = scope, name, 0
+            viewer.scope, viewer.step, viewer.appearance, viewer.keys = scope, name, 'light', []
             viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
             if name in window.journey.READING:
                 viewer.key('Down', Mock(), Mock())
                 viewer.pump_after_input.assert_called_once_with(.35)
-                self.assertEqual(viewer.keys, 1)
+                self.assertEqual(len(viewer.keys), 1)
             else:
                 with self.assertRaises(window.Refused):
                     viewer.key('Up', Mock(), Mock())
@@ -257,12 +269,12 @@ class ApplicationWindowTests(unittest.TestCase):
     def test_typed_input_is_limited_to_the_unsaved_draft(self):
         for scope, name in (('original', 'draft'), ('changed', 'message'), ('changed', 'draft')):
             viewer = object.__new__(window.Window)
-            viewer.scope, viewer.step, viewer.keys = scope, name, 0
+            viewer.scope, viewer.step, viewer.appearance, viewer.keys = scope, name, 'light', []
             viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
             if scope == 'changed' and name == 'draft':
                 for letter in 'ask':
                     viewer.key(letter, Mock(), Mock())
-                self.assertEqual(viewer.keys, 3)
+                self.assertEqual(len(viewer.keys), 3)
             else:
                 with self.assertRaises(window.Refused):
                     viewer.key('a', Mock(), Mock())

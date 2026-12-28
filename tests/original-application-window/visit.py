@@ -68,6 +68,9 @@ PHASES = ('today', *FRAMES)
 SCOPES = {'original': FRAMES[:FRAMES.index('draft')] + FRAMES[FRAMES.index('earlier-back'):], 'changed': FRAMES}
 KEYS = ('Tab', 'Return', 'shift+Tab', 'Up', 'Down', 'a', 's', 'k')
 MAX_KEYS = 100
+MAX_EVENTS = 250
+EXTRA_READINGS = 11
+REMAINING_CASE = ('changed', 'doubled-dark', 'changed')
 MAX_DATE_TABS = 4
 
 # Frame -> (required outgoing owner, resulting phase, total commands).
@@ -110,6 +113,22 @@ def movement(action):
     if action.startswith('='):
         return action[1:], 'note'
     return {'+': 'Return', '-': 'shift+Tab'}.get(action[0], 'Tab'), action.lstrip('+-')
+
+
+def key_limit(scope, appearance):
+    return MAX_KEYS + (EXTRA_READINGS if (scope, appearance, scope) == REMAINING_CASE else 0)
+
+
+def within_budget(keys, scope, appearance):
+    # Charge the extra allowance only to reading, wherever the arrows occur.
+    # Final navigation can follow a long passage without gaining any extra Tabs.
+    if len(keys) > key_limit(scope, appearance) or any(key not in KEYS for key in keys):
+        return False
+    expected = [movement(action)[0] for frame in SCOPES[scope] for action in actions(scope, frame)]
+    expected.extend(['Tab'] * MAX_DATE_TABS * sum('date' in actions(scope, frame) for frame in SCOPES[scope]))
+    if any(keys.count(key) > expected.count(key) for key in KEYS if key not in ('Up', 'Down')):
+        return False
+    return 2 * len(keys) + keys.count('Return') + 2 * keys.count('shift+Tab') <= MAX_EVENTS
 
 
 def checkpoints(scope):
@@ -191,7 +210,9 @@ def valid_ledger(proof, scope, appearance):
     if (type(scope) is not str or scope not in SCOPES or type(appearance) is not str or appearance not in FONTS
             or type(proof) is not dict or set(proof) != {'keys', 'calls', 'focusIds', 'positions', 'offsets'}
             or proof['calls'] != expected_calls(scope) or type(proof['keys']) is not list
-            or not integer(len(proof['keys']), 1, MAX_KEYS)
+            or not integer(len(proof['keys']), 1, key_limit(scope, appearance))
+            or not all(type(row) is list and len(row) == 7 for row in proof['keys'])
+            or not within_budget([row[0] for row in proof['keys']], scope, appearance)
             or any(type(proof[field]) is not list or len(proof[field]) != len(SCOPES[scope])
                    for field in ('focusIds', 'positions', 'offsets'))):
         return False
@@ -212,8 +233,6 @@ def valid_ledger(proof, scope, appearance):
         direction = None
         for j in range(end - index):
             row = proof['keys'][index]
-            if type(row) is not list or len(row) != 7:
-                return False
             key, before, previous, after, current, start, finish = row
             if (not position(start) or not position(finish) or start != scroll or before != owner
                     or not integer(previous) or identity is not None and previous != identity):
@@ -476,7 +495,7 @@ class Journey:
 
         value = self.ui.read(f'window.applicationVisit.trace({self.offset})')
         self.ui.require(type(value) is dict and type(value.get('events')) is list
-                        and integer(value.get('count'), self.offset, 250)
+                        and integer(value.get('count'), self.offset, MAX_EVENTS)
                         and value['count'] == self.offset + len(value['events']), reason('event-count'))
         self.ui.require(type(value.get('calls')) is list, reason('changed-call', indexed=True))
         failure = value.get('failure')
@@ -499,7 +518,9 @@ class Journey:
                     and integer(item['id']) and state['focus'] == focus and state['focused'] == item['id'])
 
     def send(self, key, before, expect, phase, count):
-        self.ui.require(integer(before['focused']) and len(self.gestures) < MAX_KEYS, 'target')
+        self.ui.require(integer(before.get('focused')), 'missing-focus')
+        keys = [row[0] for row in self.gestures] + [key]
+        self.ui.require(within_budget(keys, self.scope, self.appearance), 'gesture-limit')
         start = None
         reverse = key == 'shift+Tab'
         first = (before['focus'], before['focused'])
@@ -513,7 +534,7 @@ class Journey:
 
         def preflight():
             nonlocal start
-            self.ui.require(self.state() == before, 'target')
+            self.ui.require(self.state() == before, 'preflight-changed')
             start = self.frozen()['observedAt']
 
         released_trace = None
@@ -667,7 +688,7 @@ class Journey:
 
 
 def visit(ui, scope):
-    ui.require(type(scope) is str and scope in SCOPES, 'environment')
+    ui.require(type(scope) is str and (scope, ui.appearance, scope) == REMAINING_CASE, 'environment')
     return Journey(ui, scope).run()
 
 

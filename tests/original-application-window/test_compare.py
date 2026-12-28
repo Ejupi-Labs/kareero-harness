@@ -151,10 +151,10 @@ class ComparisonTests(unittest.TestCase):
                   patch.dict(compare.SUBJECTS, changed=(revision, tree, items)),
                   patch.dict(compare.os.environ, APPLICATION_MODE='visit', GITHUB_JOB='original-application-window'),
                   patch.object(compare, 'build') as build, patch('builtins.print')):
-                self.assertEqual(compare.main(['original', 'light', 'original']), 1)
+                self.assertEqual(compare.main(['changed', 'doubled-dark', 'changed']), 1)
                 build.assert_not_called()
         for mode, job, args in (
-            ('inventory', 'original-application-window', ['original', 'light', 'original']),
+            ('inventory', 'original-application-window', ['changed', 'doubled-dark', 'changed']),
             ('visit', 'original-application-inventory', ['changed', 'light', 'changed']),
             ('visit', 'original-application-window', ['inventory', 'original', 'first']),
             ('inventory', 'original-application-inventory', ['inventory', 'original', 'third']),
@@ -166,7 +166,7 @@ class ComparisonTests(unittest.TestCase):
                 self.assertEqual(compare.main(args), 1)
                 build.assert_not_called()
 
-    def test_only_the_four_reviewed_visits_reach_a_pinned_build(self):
+    def test_only_changed_doubled_reaches_a_pinned_visit_build(self):
         revision, tree, _ = compare.SUBJECTS['changed']
         original = {
             'index.html': '0' * 64, 'assets/index-ABCD1234.js': '1' * 64,
@@ -183,7 +183,7 @@ class ComparisonTests(unittest.TestCase):
                   patch.dict(compare.os.environ, APPLICATION_MODE='visit', GITHUB_JOB='original-application-window'),
                   patch('builtins.print')):
                 self.assertEqual(compare.main([product, appearance, scope]), 1)
-                self.assertEqual(build.call_count, int(product == scope))
+                self.assertEqual(build.call_count, int((product, appearance, scope) == ('changed', 'doubled-dark', 'changed')))
 
     def test_failed_or_wrong_case_is_never_exported(self):
         for failure in (compare.Stopped('changed-refused'), compare.receipt.ReceiptError('unconfirmed')):
@@ -194,7 +194,7 @@ class ComparisonTests(unittest.TestCase):
                      patch.object(compare, 'pinned'), \
                      patch.object(compare, 'build'), patch.object(compare, 'verify_run', side_effect=failure), \
                      patch('builtins.print'):
-                    self.assertEqual(compare.main(['changed', 'light', 'changed']), 1)
+                    self.assertEqual(compare.main(['changed', 'doubled-dark', 'changed']), 1)
                 self.assertFalse((root / 'checked-frames').exists())
 
     def test_bind_each_product_to_its_own_scope_and_appearance(self):
@@ -209,6 +209,11 @@ class ComparisonTests(unittest.TestCase):
                     self.assertEqual(len(frames), len(compare.visit.SCOPES[product]))
                     with patch.object(compare, 'check_app') as check, \
                          patch.object(compare, 'run_private', return_value=(visit, frames.copy())) as run:
+                        if (product, appearance) != ('changed', 'doubled-dark'):
+                            with self.assertRaises(compare.Stopped):
+                                compare.verify_run(product, appearance, product, folder, 'b' * 40)
+                            run.assert_not_called()
+                            continue
                         result = compare.verify_run(product, appearance, product, folder, 'b' * 40)
                     self.assertEqual(check.call_count, 2)
                     case = run.call_args.args[0]
@@ -226,16 +231,16 @@ class ComparisonTests(unittest.TestCase):
     def test_never_mix_subject_scope_appearance_or_incomplete_views(self):
         inventory = compare.SUBJECTS['changed'][2]
         visit = {'schema': 'original-application-window-v1', 'scope': 'changed', 'product': 'changed',
-                 'appearance': 'light', 'inventory': inventory, 'outcome': 'observed'}
+                 'appearance': 'doubled-dark', 'inventory': inventory, 'outcome': 'observed'}
         frames = {name: name.encode() for name in compare.receipt.files_for('changed') if name.endswith('.png')}
         for changes, files in (({'product': 'original'}, frames), ({'scope': 'original'}, frames),
-                               ({'schema': 'original-application-window-v0'}, frames), ({'appearance': 'doubled-dark'}, frames),
+                               ({'schema': 'original-application-window-v0'}, frames), ({'appearance': 'light'}, frames),
                                ({'inventory': {'foreign': '1' * 64}}, frames), ({'outcome': 'failed'}, frames),
                                ({}, dict(list(frames.items())[1:])), ({}, {**frames, 'extra.png': b'extra'})):
             with self.subTest(changes=list(changes), length=len(files)), tempfile.TemporaryDirectory() as work, \
                  patch.object(compare, 'check_app'), patch.object(compare, 'run_private', return_value=({**visit, **changes}, files)), \
                  self.assertRaises(compare.Stopped):
-                compare.verify_run('changed', 'light', 'changed', Path(work), 'c' * 40)
+                compare.verify_run('changed', 'doubled-dark', 'changed', Path(work), 'c' * 40)
 
     def test_rejects_crossed_scopes_before_entering_a_private_visit(self):
         for subject, scope in (('original', 'changed'), ('changed', 'original'), ('changed', 'unexpected')):
