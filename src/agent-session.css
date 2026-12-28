@@ -70,6 +70,20 @@
 .agent-local-search .hint { margin-block-start: .6rem; }
 .agent-local-search > .actions { gap: .75rem; }
 .agent-local-search input { font-size: 1rem; }
+.agent-saved-jump:not([hidden]) {
+  display: flex;
+  min-block-size: 2.75em;
+  margin-block-start: .45rem;
+}
+.agent-saved-jump .button {
+  min-block-size: 2.75em;
+  max-inline-size: 100%;
+  padding: .3em .65em;
+  text-align: start;
+}
+.agent-saved-jump .button:focus-visible,
+.agent-vacancy h4[tabindex="-1"]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
+
 .agent-search-response {
   display: flex;
   flex-wrap: wrap;
@@ -118,10 +132,14 @@
 .agent-listing-detail { margin-block-start: 1.35rem; }
 .agent-detail-heading h3 { font-size: 1.35rem; line-height: 1.3; }
 .agent-detail-heading .supporting { margin-block-start: .55rem; }
+.agent-detail-actions { gap: .55rem .75rem; align-items: flex-start; }
+.agent-detail-actions .button { min-width: 0; max-width: 100%; text-align: start; }
+.agent-detail-actions .agent-detail-back { background: transparent; border-color: transparent; color: var(--action); }
+.agent-detail-actions .agent-detail-back:hover { background: var(--soft); }
 .agent-listing-detail .detail-body { margin-block: 1.1rem 0; }
-.agent-listing-detail :is(dd, p) { overflow-wrap: anywhere; white-space: pre-wrap; }
+:is(.agent-listing-detail, .agent-manual-packet) :is(dd, p) { overflow-wrap: anywhere; white-space: pre-wrap; }
 .agent-listing-detail .browser-observation > p { max-width: 70ch; margin-block: .75rem; }
-.agent-saved :is(h2, h3, button, input):focus-visible {
+:is(.agent-saved, .agent-manual-packet) :is(h2, h3, button, input):focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
@@ -143,13 +161,35 @@
   .agent-search-response { margin-block-start: .95rem; }
   .agent-saved-results ol { padding-inline: 1rem; }
   .agent-vacancy { padding-block: 1rem; }
-  .agent-listing-detail .vacancy-facts {
+  :is(.agent-listing-detail, .agent-manual-packet) .vacancy-facts {
     grid-template-columns: minmax(0, 1fr);
     gap: .15rem;
   }
-  .agent-listing-detail dd { margin-block-end: .65rem; margin-inline-start: 0; }
+  :is(.agent-listing-detail, .agent-manual-packet) dd { margin-block-end: .65rem; margin-inline-start: 0; }
 }
 @media (forced-colors: active) {
-  .agent-saved :focus-visible { outline-color: Highlight; }
+  :is(.agent-saved, .agent-manual-packet) :focus-visible { outline-color: Highlight; }
   .agent-vacancy .button { color: ButtonText; }
+}
+
+.agent-captured-mail { border: 1px solid var(--border); border-radius: .75rem; padding: 1.15rem; background: var(--surface); }
+.agent-captured-mail h2 { margin-block-start: 0; }
+.agent-captured-mail h3 { margin-block: 1rem .35rem; }
+.agent-captured-mail :is(summary, dt, p, h4) { overflow-wrap: anywhere; }
+.agent-captured-mail summary { cursor: pointer; padding-block: .7rem; }
+.agent-captured-mail details { border-block-start: 1px solid var(--border); }
+.agent-captured-mail details:last-child { border-block-end: 1px solid var(--border); }
+.agent-attachment summary, .agent-held-email summary { font-weight: 650; }
+.agent-attachment :is(p, h4) { white-space: pre-wrap; line-height: 1.55; max-inline-size: 68ch; margin-block: .65rem; }
+.agent-attachment[open] { padding-block-end: .6rem; }
+.agent-captured-mail .field { margin-block-start: 1rem; }
+.agent-captured-mail :is(h2, summary, button, input, select, textarea):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+
+.agent-personal-references:empty { display: none; }
+.agent-personal-reference { margin-block: 1rem; }
+.agent-personal-reference dd {
+  margin: 0 0 .75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }

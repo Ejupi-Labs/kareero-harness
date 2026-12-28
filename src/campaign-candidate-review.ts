@@ -1,4 +1,5 @@
 import { rowPacketNavigation, type RowPacketMount } from './campaign-packet-row';
+import { leaveOpenWording } from './campaign-cv-wording-editor';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { recordedReply, recordedScope, type CandidateAction, type CandidateScope, type CandidateState,
   type DiscoveryConnection, type OnlineDiscovery } from './local-online-discovery';
@@ -50,7 +51,8 @@ export function mountCandidateReview(host: HTMLElement, scope: CandidateScope, s
   let shortlist: ReturnType<typeof mountCampaignShortlist> | undefined;
   function button(label: string, click: () => void) {
     const b = doc.createElement('button'); b.type = 'button'; b.className = 'button button-secondary'; b.textContent = label;
-    b.addEventListener('click', click); return b;
+    // Each of these redraws or removes the shortlist, where a CV editor can be open.
+    b.addEventListener('click', () => leaveOpenWording(content, click)); return b;
   }
   const check = button('Check candidate status', () => void perform('candidate_status'));
   section.append(heading, notice, check, content, button('Back to campaigns', back)); host.replaceChildren(section); heading.focus();

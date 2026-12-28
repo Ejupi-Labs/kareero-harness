@@ -1,3 +1,7 @@
+import { createAssessmentAdapter } from './local-assessments';
+import { mountVacancyAssessment } from './vacancy-assessment';
+import { mountEnteredApplication, preventRepeatedPacketOpen, type ApplicationProfile, type RegisterGoalPacket } from './application-packet';
+import { focusWorkspaceControl } from './workspace-focus';
 import { savedGroup, displayTime, savedSourceReads } from './saved-opportunities';
 import { newGoalId, type GoalAdapter, type GoalSummary } from './local-goals';
 import { listingDecision, listingGoalChoice, type ListingFocus, type ManualResult } from './listing-decision';
@@ -168,6 +172,7 @@ export function mountManualListings(
       ? 'The original save is confirmed. This listing is already linked to a saved goal.' + reference
       : source === 'check' ? 'Check confirmed. ' + linked : linked;
     finish(source === 'save' ? 'Listing saved' : 'Listing linked', message, {
+      verifiedAssignment: true,
       item: observation(item, item.enteredAt), controls: returns ? heldDraft() : [done, ...heldDraft()],
       exit: returns ? { label: 'Return to this goal', primary: true } : undefined,
     }, done);
@@ -307,6 +312,7 @@ export function mountManualListings(
     if (item.goalId !== null) { showLinked(item, 'save', finish); return; }
     const choose = screen.action('Choose a saved goal', () => goalPicker(item), true);
     finish('Listing saved', 'This listing is saved without a goal.', {
+      verifiedAssignment: true,
       item: observation(item, item.enteredAt), controls: [choose, ...heldDraft()], exit: { label: 'Review later' },
     }, choose);
   }
@@ -524,10 +530,12 @@ export function mountManualListings(
 }
 
 export function mountGoalManualListings(
-  host: HTMLElement, goalId: string, api: ManualListings, open: () => void, entry: HTMLElement = host,
+  host: HTMLElement, goalId: string, api: ManualListings, open: () => void, entry: HTMLElement = host, goalTitle?: string,
+  profile?: ApplicationProfile,
+  registerPacket?: RegisterGoalPacket,
 ) {
   const doc = host.ownerDocument;
-  const { group, summary, body, report } = savedGroup(doc, 'Entered manually');
+  const { group, toggle, body, report, setExpanded } = savedGroup(doc, 'Entered manually');
   const reads = savedSourceReads(group);
   const list = node(doc, 'div');
   const controls = node(doc, 'div');
@@ -540,10 +548,71 @@ export function mountGoalManualListings(
   const seen = new Set<string>();
   let live = true;
   let busy = false;
+  let preparation: { dispose(): void; interruptGoalDeparture(): void } | null = null;
+  toggle.addEventListener('click', () => { if (body.hidden) preparation?.interruptGoalDeparture(); });
+
+  function prepare(item: ManualListing, action: HTMLButtonElement, kind: 'assessment' | 'packet') {
+    if (!live || busy || preparation || !group.isConnected || body.hidden || !list.contains(action) ||
+      item.goalId !== goalId || !seen.has(item.listingId)) return;
+    const editor = node(doc, kind === 'packet' ? 'div' : 'section');
+    editor.className = 'vacancy-search';
+    let mounted: { dispose(): void; interruptGoalDeparture?(): void } | undefined;
+    const visit = { dispose: () => mounted?.dispose(), interruptGoalDeparture: () => mounted?.interruptGoalDeparture?.() };
+    preparation = visit;
+    list.hidden = controls.hidden = true;
+    body.append(editor);
+    const scope = { goalId, vacancyId: 'manual:' + item.listingId };
+    const expected = { listing: item, goalTitle };
+    const back = () => {
+      if (!live || preparation !== visit || !body.contains(editor)) return;
+      visit.dispose();
+      preparation = null;
+      editor.remove();
+      list.hidden = controls.hidden = false;
+      if (body.hidden) focusWorkspaceControl(toggle);
+      else focusWorkspaceControl(action);
+    };
+    const instance = kind === 'assessment'
+      ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
+      : mountEnteredApplication(editor, scope, back, expected, profile,
+        registerPacket && { register: registerPacket, reveal: () => setExpanded(true) });
+    if (live && preparation === visit) mounted = instance;
+    else instance.dispose();
+  }
+
+  function record(item: ManualListing) {
+    const row = node(doc, 'div');
+    const article = evidence(doc, item, item.enteredAt);
+    const details = article.querySelector('dl')!;
+    details.className = 'manual-saved-facts';
+    details.prepend(node(doc, 'dt', 'Listing ID'), node(doc, 'dd', item.listingId));
+    details.append(node(doc, 'dt', 'Source status'), node(doc, 'dd', 'Source unverified'));
+    for (const caption of details.querySelectorAll(':scope > dt')) {
+      caption.setAttribute('aria-label', caption.textContent);
+    }
+    for (const value of details.querySelectorAll(':scope > dd')) {
+      const text = value.textContent;
+      if (!value.childElementCount && text && !/[\t\r\n\p{Zl}\p{Zp}]/u.test(text) && [...text].length <= 200) {
+        value.setAttribute('aria-label', text);
+      }
+    }
+    const actions = node(doc, 'div');
+    actions.className = 'actions saved-actions';
+    for (const [label, kind] of [
+      ['Assess for this goal', 'assessment'], ['Prepare application packet', 'packet'],
+    ] as const) {
+      const action = button(doc, label, () => prepare(item, action, kind));
+      if (kind === 'packet') action.addEventListener('keydown', preventRepeatedPacketOpen);
+      action.setAttribute('aria-label', label + ' for ' + item.title + ', entered manually, listing ' + item.listingId);
+      actions.append(action);
+    }
+    row.append(article, actions);
+    return row;
+  }
 
   function pageAction(label: string, after: string | null) {
     const action = button(doc, label, () => {
-      if (controls.contains(action)) void load(after, action);
+      if (group.isConnected && !body.hidden && controls.contains(action)) void load(after, action);
     });
     controls.replaceChildren(action);
     return action;
@@ -556,14 +625,14 @@ export function mountGoalManualListings(
     owner?.setAttribute('aria-disabled', 'true');
     const loaded = seen.size ? `${seen.size} loaded · ` : '';
     read.update(() => report(loaded + 'Checking linked listings…', 'checking'));
-    let target: HTMLElement = summary;
+    let target: HTMLElement = toggle;
     try {
       const { listings, nextAfterListingId: next } = await api.list(goalId, after);
       if (!live) return;
       if (!listings.every(item => isManualListing(item) && item.goalId === goalId && !seen.has(item.listingId))
           || new Set(listings.map(item => item.listingId)).size !== listings.length
           || (next !== null && next !== listings.at(-1)?.listingId)) throw new Error('Inconsistent manual listing page');
-      const records = listings.map(item => evidence(doc, item, item.enteredAt));
+      const records = listings.map(record);
       for (const item of listings) seen.add(item.listingId);
       read.update(() => {
         list.append(...records);
@@ -586,10 +655,10 @@ export function mountGoalManualListings(
       });
     } finally {
       busy = false;
-      read.finish(live ? (group.open ? target : summary) : undefined);
+      read.finish(live ? (body.hidden ? toggle : target) : undefined);
     }
   }
 
   void load(null);
-  return { dispose() { live = false; reads.dispose(); } };
+  return { setExpanded, dispose() { live = false; preparation?.dispose(); reads.dispose(); } };
 }

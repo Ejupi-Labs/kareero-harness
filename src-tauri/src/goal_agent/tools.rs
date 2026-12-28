@@ -1,6 +1,6 @@
 use super::types::*;
 use crate::{
-    application_packet::{FactWording, PacketDraft, VersionId},
+    application_packet::{self, FactWording, PacketDraft, PacketVersion, VersionId},
     assessment_store,
     goal_store::GoalStore,
     manual_listings::{ImportError, ListingStore},
@@ -49,10 +49,15 @@ fn scope(goal: &str, vacancy: &str) -> Result<GetInput> {
     })
 }
 
-fn vacancy_error(error: crate::vacancies::VacancyError) -> AgentError {
+pub(super) fn vacancy_error(error: crate::vacancies::VacancyError) -> AgentError {
     AgentError::new(match error.code {
-        "vacancy_not_found" | "packet_not_found" | "stale_evidence" | "stale_fact"
-        | "invalid_selection" | "invalid_criteria" => error.code,
+        "vacancy_not_found"
+        | "packet_not_found"
+        | "stale_evidence"
+        | "stale_fact"
+        | "invalid_selection"
+        | "invalid_criteria"
+        | "manual_listing_read_only" => error.code,
         _ => "store_unavailable",
     })
 }
@@ -162,6 +167,7 @@ pub(super) fn record(root: &Path, session: &mut Session, vacancy: &str) -> Resul
 }
 
 fn select(root: &Path, session: &mut Session, source: &EvidenceSource) -> Result<()> {
+    application_packet::require_delivery_evidence(source).map_err(vacancy_error)?;
     let vacancy = source.vacancy_id.as_str();
     let employer = if let Some(item) = &source.browser_observation {
         item.payload.employer.clone()
@@ -196,6 +202,9 @@ pub(super) fn assess(
     let choices =
         assessment_store::choices(root, actionable_scope(root, &session.goal_id, vacancy)?)
             .map_err(vacancy_error)?;
+    for choice in &choices {
+        application_packet::require_delivery_evidence(&choice.source).map_err(vacancy_error)?;
+    }
     let history = assessment_store::history(root, scope(&session.goal_id, vacancy)?)
         .map_err(vacancy_error)?;
     let previous = history.into_iter().find(|saved| {
@@ -240,6 +249,9 @@ pub(super) fn prepare(root: &Path, session: &mut Session, vacancy: &str) -> Resu
     let choices =
         assessment_store::choices(root, actionable_scope(root, &session.goal_id, vacancy)?)
             .map_err(vacancy_error)?;
+    for choice in &choices {
+        application_packet::require_delivery_evidence(&choice.source).map_err(vacancy_error)?;
+    }
     let source = &choices
         .first()
         .ok_or(AgentError::new("vacancy_not_found"))?
@@ -306,24 +318,41 @@ pub(super) fn documents(
     vacancy: &str,
     operation: &str,
 ) -> Result<VersionDocuments> {
-    let input = scope(goal, vacancy)?;
+    let input = actionable_scope(root, goal, vacancy)?;
     uuid(operation)?;
     let id = VersionId {
         goal_id: goal.into(),
         vacancy_id: vacancy.into(),
         operation_id: operation.into(),
     };
+    latest_packet(root, &id)?;
+    let packet = application_packet::require_delivery_packet(root, &id).map_err(vacancy_error)?;
+    let docs = packet_export::version_documents(root, &id).map_err(vacancy_error)?;
+    application_packet::validate_delivery_packet_identity(&id, &docs.version)
+        .map_err(vacancy_error)?;
+    if docs.version != packet {
+        return Err(AgentError::new("stale_packet"));
+    }
+    check_current_source(root, input, &docs.version)?;
+    check_confirmed_facts(&facts(root)?, &docs.version)?;
+    Ok(docs)
+}
+
+fn latest_packet(root: &Path, id: &VersionId) -> Result<()> {
     let latest = PacketStore::new(root)
-        .history(goal, vacancy)
+        .history(&id.goal_id, &id.vacancy_id)
         .map_err(vacancy_error)?;
     if latest
         .first()
-        .is_none_or(|version| version.operation_id != operation)
+        .is_none_or(|version| version.operation_id != id.operation_id)
     {
         return Err(AgentError::new("stale_packet"));
     }
-    let docs = packet_export::version_documents(root, &id).map_err(vacancy_error)?;
-    let reviewed = &docs.version.reviewed;
+    Ok(())
+}
+
+fn check_current_source(root: &Path, input: GetInput, packet: &PacketVersion) -> Result<()> {
+    let reviewed = &packet.reviewed;
     if reviewed.source.official_source.is_some() {
         return Err(AgentError::new("campaign_packet_required"));
     }
@@ -336,11 +365,41 @@ pub(super) fn documents(
     {
         return Err(AgentError::new("stale_evidence"));
     }
-    let confirmed = facts(root)?;
+    Ok(())
+}
+
+fn check_confirmed_facts(confirmed: &[ProfileFact], packet: &PacketVersion) -> Result<()> {
+    let reviewed = &packet.reviewed;
     if reviewed.facts.is_empty() || reviewed.facts.iter().any(|fact| !confirmed.contains(fact)) {
         return Err(AgentError::new("stale_fact"));
     }
-    Ok(docs)
+    Ok(())
+}
+
+pub(super) fn recheck_documents(root: &Path, packet: &PacketVersion) -> Result<()> {
+    let id = VersionId {
+        goal_id: packet.operation.goal_id.clone(),
+        vacancy_id: packet.operation.vacancy_id.clone(),
+        operation_id: packet.operation.operation_id.clone(),
+    };
+    application_packet::validate_delivery_packet_identity(&id, packet).map_err(vacancy_error)?;
+    // Keep confirmed revisions stable through the final current-record and history checks.
+    ProfileFactStore::new(root).with_stable_facts(
+        |confirmed| {
+            let input = actionable_scope(root, &id.goal_id, &id.vacancy_id)?;
+            check_current_source(root, input, packet)?;
+            check_confirmed_facts(confirmed, packet)?;
+            if application_packet::delivery_packet_record(root, &id)
+                .map_err(vacancy_error)?
+                .as_ref()
+                != Some(packet)
+            {
+                return Err(AgentError::new("stale_packet"));
+            }
+            latest_packet(root, &id)
+        },
+        |_| unavailable(),
+    )
 }
 
 pub(super) fn use_packet(
@@ -368,6 +427,7 @@ pub(super) fn use_packet(
 }
 
 pub(super) fn posting_identity(source: &EvidenceSource) -> Result<String> {
+    application_packet::require_delivery_evidence(source).map_err(vacancy_error)?;
     if let Some(official) = &source.official_source {
         let authority = format!("{}:{}", official.authority, official.tenant);
         return super::history::posting_key(&authority, &official.posting_id)

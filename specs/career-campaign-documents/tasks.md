@@ -58,7 +58,7 @@
 
 ## Read the original CV from a saved Campaign packet
 
-- [ ] **T006** Obtain independent review of [FR-005 through FR-008](spec.md#read-the-original-cv-from-a-saved-campaign-packet), the [packet-bound native interface](contracts/packet-document-identity.md#passive-native-interface), [implementation plan](plan.md#read-the-original-cv-from-a-saved-campaign-packet) and [verification matrix](acceptance.md#verify-the-original-cv-from-a-saved-campaign-packet). Confirm the original generic save route, the frozen eligibility evidence, passive command registration and the existing draft-claim refusal (FR-005, FR-006, FR-008).
+- [ ] **T006** Obtain independent review of [FR-010 through FR-013](spec.md#read-the-original-cv-from-a-saved-campaign-packet), the [packet-bound native interface](contracts/packet-document-identity.md#passive-native-interface), [implementation plan](plan.md#read-the-original-cv-from-a-saved-campaign-packet) and [verification matrix](acceptance.md#verify-the-original-cv-from-a-saved-campaign-packet). Confirm the original generic save route, the frozen eligibility evidence, passive command registration and the existing draft-claim refusal (FR-005, FR-006, FR-008).
 - [ ] **T007** Add failing native tests using saved Campaign packets and actual generated-file evidence. Cover distinct same-name and identical-byte versions, native receipt and ordered-member crossing, original generic saves, different current draft or assessment, invalid scope, role, source, malformed file and missing or changed retained evidence. Verify no file, database, claim or authority changes and retain existing receipt and History refusals (FR-005, FR-006, FR-008).
 - [ ] **T008** Implement the two passive packet-bound commands and read-only evidence join. Reuse the original material lookup and verified stored bytes and the bounded plain DOCX comparator. Recheck the packet and original evidence each time. Run the new native tests and established materials, packet, receipt, inspection and permission regressions (FR-005, FR-006, FR-008).
 - [ ] **T009** Add failing renderer tests on the shared packet controller and both real Campaign entry mounts. Verify accessible member identification, exact original and comparison responses, unavailable reasons, focus and Back, duplicate and outdated activations, both read boundaries, navigation and disposal, unchanged choices and pending recovery, and preserved channel controls (FR-005 through FR-008).
@@ -96,3 +96,40 @@
 - [ ] Bind confirmed original CV and letter receipts to the current opportunity and prove refusal for stale or held work.
 - [ ] Return to the same packet and find only the exact current row. Verify continuation across pages without changing earlier choices or roles.
 - [ ] Exercise the combined native entry, user movement, failure recovery and keyboard return. Verify the [running and installed journeys](contracts/find-a-saved-file-in-the-packet.md#acceptance) separately.
+
+## Retrieve documents for a public capture
+
+- [ ] Review the [combined contract](contracts/finish-a-captured-application.md), source boundaries, existing history and installed control isolation.
+- [ ] Start with failed delayed, cold, crossed and unavailable-profile cases. Verify both entry directions and earlier capture formats.
+- [ ] Join the shared editor changes and verify pending-operation continuity and exact saved Browser identity through registered commands.
+- [ ] Reuse installed controls with a separate two-capture, two-goal document check, independent document comparisons and failure controls.
+- [ ] Recheck the original installed visits, current candidate, visual and accessibility behavior and cross-product pairing independently.
+
+## Compare the Browser attachments and continue into the same session
+
+- [ ] Obtain independent specification and product review of the [local read and session decision](contracts/captured-word-attachments.md).
+- [ ] Add failing native checks for exact generated attachments, unchanged stores and stale or unrelated input. Share the file builder with ordinary Gmail and expose only the passive Browser read.
+- [ ] Add failing renderer checks for hostile or mismatched responses, the current-version comparison, Back and delayed replies. Implement the shared saved view and explicit continuation.
+- [ ] Cover both real parent views, exact and conflicting session state, uncertain updates, account changes, draft preservation and the deliberate review boundary before integrating the session changes.
+- [ ] Verify native and renderer tests, build, independent code and visual review, controlled and installed evidence and required repository checks on the combined revision. Keep incomplete coverage explicit.
+
+## Read the reviewed wording without clearing an email
+
+- [ ] Review the [in-place reading contract](contracts/captured-word-attachments.md#reading-while-composing) independently.
+- [ ] Reproduce the missing return to both files with a partially written email. Verify both contents, preserved fields, focus, selection, passive refresh and no new action.
+- [ ] Add the local comparison and protect the distinct return to editing. Confirm ordinary and blocked recovery, independent code and usability review, and installed keyboard and visual checks.
+
+## Verify the route from the saved public posting
+
+- [ ] Exercise both entries with an interrupted save, absent profile, same-title posting, confirmed current version and an unsent message.
+- [ ] Verify the actual installed export pair against both displayed attachment receipts. Reject reordered or changed files.
+- [ ] Follow the explicit Agent choice without a connected account. Check the original history and both files after exit and require zero applications or sends.
+- [ ] Recheck native, renderer, installed, accessibility and independent review evidence for this revision.
+- [ ] From a recovered Browser version check the latest listing and facts in place. Keep receipt verification independent of this choice. Exercise superseded, unavailable and conflicting answers.
+
+## Continue from the personal search packet
+
+- [ ] Obtain independent specification approval for the [same-goal continuation](contracts/captured-word-attachments.md#continue-from-the-personal-search-packet).
+- [ ] Establish failing mounted controls using the real capture editor, native-shaped attachment and session adapters, exact current selection and conflict paths, retained competing draft and cancelled return, lost reply and no-account cases. Preserve the existing direct and selected-Agent controls.
+- [ ] Reuse the current attachment flow in the live personal search session. Bind the invitation to the exact current source and reviewed packet, keep the same existing switch and review decisions, and restore the personal attachment comparison through its original search context.
+- [ ] Qualify the [paired acceptance](acceptance.md#continue-from-the-personal-search-packet) and the existing attachment, document, session and independent source/authority checks against the assembled candidate.

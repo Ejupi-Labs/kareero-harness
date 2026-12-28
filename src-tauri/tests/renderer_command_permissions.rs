@@ -422,6 +422,7 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
         allowed,
         BTreeSet::from([
             "get_goal_agent_session",
+            "get_captured_packet_attachments",
             "get_goal_agent_choices",
             "update_goal_agent_session",
             "run_goal_agent_turn",
@@ -437,6 +438,19 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
         ])
     );
     assert!(allowed.is_subset(&registered_main_commands()));
+}
+
+#[test]
+fn reviewed_word_export_has_only_the_local_packet_permission() {
+    let (capabilities, manifests) = compiled_acl();
+    let command = "export_captured_packet_attachments";
+    let all = permission_ids(&capabilities);
+    let grants: Vec<_> = all
+        .into_iter()
+        .filter(|permission| allow(&manifests, permission).any(|name| name == command))
+        .collect();
+    assert_eq!(grants, vec!["allow-application-packets"]);
+    assert!(registered_main_commands().contains(command));
 }
 
 #[test]

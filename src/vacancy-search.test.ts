@@ -269,6 +269,10 @@ describe('Swiss vacancy review and local goal references', () => {
     view.replies.list_goal_vacancies = { vacancies: [kept] };
     view.button('Back to saved vacancies').click(); await flush();
     view.button('Open Environmental internship').click(); await flush();
+    expect(calls(view, 'get_goal_vacancy')).toHaveLength(0);
+    const savedSource = view.root.querySelector<HTMLButtonElement>('.saved-group > button')!;
+    if (savedSource.getAttribute('aria-expanded') === 'false') savedSource.click();
+    view.button('Open Environmental internship').click(); await flush();
     expect(calls(view, 'get_goal_vacancy')[0][1]).toEqual({ input: { goalId: goal, vacancyId: 'saved:1' } });
     expect(view.root.textContent).toContain('Saved evidence from');
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
@@ -307,6 +311,8 @@ describe('Swiss vacancy review and local goal references', () => {
 
     view.replies.list_goal_vacancies = { vacancies: [kept] };
     view.button('Back to saved vacancies').click(); await flush();
+    const savedSource = view.root.querySelector<HTMLButtonElement>('.saved-group > button')!;
+    if (savedSource.getAttribute('aria-expanded') === 'false') savedSource.click();
     view.button('Open Environmental internship').click(); await flush();
     expect(calls(view, 'open_vacancy_source')).toHaveLength(1);
     view.root.querySelector('details')!.open = true;
@@ -486,6 +492,8 @@ describe('Swiss vacancy review and local goal references', () => {
       previousObservation: { lead: { ...lead, title: 'Environmental field work' }, observedAt: old } };
     view.replies.list_goal_vacancies = { vacancies: [snapshot] }; view.replies.get_goal_vacancy = snapshot;
     view.button('Back to saved vacancies').click(); await flush();
+    const savedSource = view.root.querySelector<HTMLButtonElement>('.saved-group > button')!;
+    if (savedSource.getAttribute('aria-expanded') === 'false') savedSource.click();
     view.button('Open Environmental internship').click(); await flush();
     expect(view.root.textContent).toContain(old);
     expect(view.root.textContent).toContain('Environmental field work');
@@ -523,7 +531,7 @@ describe('Swiss vacancy review and local goal references', () => {
     const b = setup(localReplies(), otherGoal, a.root); await flush();
     slow.resolve(review); await flush();
     expect(calls(a, 'dismiss_vacancy_read')).toEqual([['dismiss_vacancy_read', { input: { goalId: goal, reviewId: review.reviewId } }]]);
-    expect(b.root.querySelector('summary')?.getAttribute('aria-label')).toBe('Panta search references, None saved');
+    expect(b.root.querySelector('.saved-group > button')?.getAttribute('aria-label')).toBe('Panta search references, None saved');
     expect(calls(b, 'confirm_vacancy_read')).toHaveLength(0);
   });
 
@@ -570,7 +578,7 @@ describe('goal-scoped Panta references', () => {
     await expect(adapter.keep(goal, 'review:1', official.lead.listingId)).rejects.toThrow();
     const view = setup({ ...localReplies(), list_goal_vacancies: { vacancies: [official] } });
     await flush();
-    expect(view.root.querySelector('summary')?.getAttribute('aria-label')).toBe('Panta search references, None saved');
+    expect(view.root.querySelector('.saved-group > button')?.getAttribute('aria-label')).toBe('Panta search references, None saved');
     expect(view.root.textContent).toContain('Save a reference from Panta search');
     expect(view.root.textContent).not.toContain('Campaign shortlist');
     expect(view.root.textContent).not.toContain(official.lead.title);
@@ -595,11 +603,12 @@ describe('goal-scoped Panta references', () => {
     ]) await expect(read(kept, row)).rejects.toThrow();
     const view = setup({ ...localReplies(), list_goal_vacancies: { vacancies: [kept, { ...official, goalId: otherGoal }] } });
     await flush();
-    expect(view.root.querySelector('summary')?.textContent).toMatch(/Panta search references.*unavailable/i);
+    expect(view.root.querySelector('.saved-group > button')?.textContent).toMatch(/Panta search references.*unavailable/i);
     expect(view.root.textContent).not.toContain(lead.title);
     view.replies.list_goal_vacancies = { vacancies: [other, official, kept] };
-    const group = view.root.querySelector('details')!;
-    group.open = true;
+    const group = view.root.querySelector('.saved-group')!;
+    const toggle = group.querySelector<HTMLButtonElement>(':scope > button')!;
+    toggle.click();
     expect(group.textContent).not.toContain('None saved');
     expect(group.textContent).not.toContain('Campaign shortlist');
     const retry = view.button('Check references again');
@@ -607,12 +616,12 @@ describe('goal-scoped Panta references', () => {
     retry.focus();
     retry.click(); retry.click();
     await flush();
-    expect(group.open).toBe(true);
-    expect(group.querySelector('summary')?.textContent).toContain('2 saved');
-    expect(group.querySelectorAll('button')).toHaveLength(2);
-    expect(group.querySelector('button')?.getAttribute('aria-label')).toContain('Panta search reference');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent).toContain('2 saved');
+    expect(group.querySelectorAll('.saved-rows button')).toHaveLength(2);
+    expect(group.querySelector('.saved-rows button')?.getAttribute('aria-label')).toContain('Panta search reference');
     expect(calls(view, 'list_goal_vacancies')).toHaveLength(2);
-    const actions = Array.from(group.querySelectorAll('button'));
+    const actions = Array.from(group.querySelectorAll('.saved-rows button'));
     expect(actions).toHaveLength(2);
     expect(actions[0].getAttribute('aria-label')).toContain('Open ' + lead.title);
     expect(actions[0].getAttribute('aria-label')).toContain('Panta');

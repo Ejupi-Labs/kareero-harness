@@ -29,6 +29,7 @@ SOURCES = (
     'installed_sourced_cv_check.py', 'installed_sourced_cv_phases.py', 'installed_sourced_cv_producer.py',
     'installed_sourced_cv_records.py', 'installed_sourced_cv_window.py',
     'linux_installed.py', 'linux_package_smoke.py', 'run_installed_sourced_cv.sh',
+    'installed_form_reader.py', 'installed_packet_question.py', 'installed_webkit_bridge.py',
 )
 FIXTURES = ('src-tauri/src/campaign/draft_order_fixture.rs', 'src-tauri/src/campaign_materials/draft_order_tests.rs')
 DESKTOP = {'width': 960, 'height': 700}

@@ -1,5 +1,6 @@
 import { markCvWordingOpener } from './campaign-cv-decision-key';
-import { exactOperation, sameValue, validWordingHistory, type DraftView } from './campaign-cv-draft';
+import { exactOperation, sameValue, validWordingHistory,
+  type CvWordingDeparture, type CvWordingDepartureApproval, type DraftView } from './campaign-cv-draft';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import type { Fact, ProfileAdapter } from './local-profile-facts';
 import { observeReviewText } from './review-text-interaction';
@@ -17,6 +18,8 @@ export type OpenCareerProfile = (host: HTMLElement, onReturn: () => void) => {
 export type AppStatusPublication = Readonly<{ current(): boolean }>;
 
 type SavedWording = { view: DraftView; target: ParagraphTarget; message: string };
+type LeaveIntent = { discard(): void; keep?(): void; signal?: AbortSignal };
+type LeaveChoice = LeaveIntent & { keepControl: HTMLButtonElement; discardControl: HTMLButtonElement };
 
 type Options = {
   view: DraftView;
@@ -39,6 +42,16 @@ export function focusWordingControl(control: HTMLElement) {
   }
 }
 
+const openEditors = new WeakMap<Element, (next: () => void) => void>();
+
+/** Run `next` once the wording editor shown inside `within`, if any, allows it to be removed. */
+export function leaveOpenWording(within: Element, next: () => void) {
+  const panel = within.querySelector('.campaign-cv-wording');
+  const requestLeave = panel && openEditors.get(panel);
+  if (requestLeave) requestLeave(next);
+  else next();
+}
+
 export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument;
   let view = options.view, target = options.target;
@@ -49,8 +62,8 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   let checkedHead: DraftView | null | undefined;
   type ReapplyOffer = { view: DraftView; proposed: string };
   let reapply: ReapplyOffer | null = null;
-  let disposed = false, busy = false, textChanges = 0;
-  let leave: { discard: () => void; keep?: () => void } | null = null;
+  let disposed = false, busy = false, textChanges = 0, localQuestions = 0;
+  let leave: LeaveChoice | null = null;
   let profile: ReturnType<OpenCareerProfile> | undefined;
   let sourceCurrent = true;
   let comparingRefusal: object | null = null;
@@ -222,7 +235,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     profile = options.correctSource(region, () => {
       const currentProfile = profile;
       if (!currentProfile) return;
-      currentProfile.dispose(); profile = undefined; region.remove();
+      currentProfile.dispose(); profile = undefined; region.remove(); clearHoldNotice();
       if (disposed) return;
       panel.hidden = false;
       proposal.focus({ preventScroll: true });
@@ -257,16 +270,14 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   const sourceAction = make('div'); sourceAction.className = 'campaign-cv-wording-source-action';
   sourceAction.append(correct);
   actions.append(reviewButton, undo, restore, cancel, sourceAction, checkButton, continueButton, reapplyButton, openButton);
-  const leavePanel = make('div'); leavePanel.className = 'feedback';
+  const leavePanel = make('div'); leavePanel.className = 'feedback'; leavePanel.hidden = true;
   const leavePrompt = make('p', 'Your wording has not been saved.');
   leavePrompt.id = `${identity}-leave`;
-  const keep = markCvWordingOpener(control('Keep editing', () => {
-    const decision = leave; leave = null; update(); focusProposal(); decision?.keep?.();
-  }));
-  const discard = control('Discard unsaved wording', () => { const decision = leave; leave = null; update(); decision?.discard(); });
-  keep.setAttribute('aria-describedby', leavePrompt.id);
-  discard.setAttribute('aria-describedby', leavePrompt.id);
-  leavePanel.append(leavePrompt, keep, discard);
+  const localLeaveControls = leaveControls(() => leave?.signal ? null : leave);
+  leavePanel.append(leavePrompt, localLeaveControls.keepControl, localLeaveControls.discardControl);
+  // Says why an exit cannot happen yet. It is shown only while that reason lasts.
+  const holdNotice = make('p'); holdNotice.className = 'feedback';
+  holdNotice.setAttribute('role', 'status');
   const checkGroup = make('div'); checkGroup.className = 'campaign-cv-wording-check';
   const earlier = make('section'); earlier.hidden = true;
   const previousCheck = make('p', 'This comparison is from the previous check. Clear the selection to see the latest result.');
@@ -726,7 +737,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     setHidden(reapplyButton, !reapply);
     setDisabled(reapplyButton, busy || retainedRefusalReview || !reapplyReady());
     setHidden(openButton, !saved);
-    setHidden(leavePanel, !leave);
+    // A question never outlives what it asks about.
+    if (leave && (leaveHeld() || !dirty())) withdrawLeave();
+    if (!profile && !leaveHeld()) clearHoldNotice();
     reviewDescription();
   }
   function resetReview() {
@@ -754,32 +767,114 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   accuracy.addEventListener('focus', () => {
     if (accuracy.matches(':focus-visible')) revealWorkspaceControl(accuracy, accuracyLabel);
   });
+  for (const type of ['click', 'input', 'change']) panel.addEventListener(type, event => {
+    const target = event.target;
+    if (!(target instanceof Element) || leavePanel.contains(target) ||
+        type === 'click' && !target.closest('button:not([aria-disabled="true"])')) return;
+    withdrawLeave();
+  }, true);
   panel.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !leaveHeld()) { event.preventDefault(); requestLeave(returnToDraft); }
+    if (event.key === 'Escape') { event.preventDefault(); requestLeave(returnToDraft); }
   });
   function returnToDraft() {
     if (saved) options.openSaved(saved, true);
     else options.close(target, checkedHead);
   }
-  const dirty = () => !pending && !settled && !!source && proposal.value !== baseline();
-  function requestLeave(next: () => void, keepEditing?: () => void) {
-    if (leaveHeld() || leave || profile) { keepEditing?.(); return; }
+  function dirty() { return !pending && !settled && !!source && proposal.value !== baseline(); }
+  function closeLeave(choice: LeaveChoice) {
+    if (leave !== choice) return false;
+    leave = null;
+    leavePanel.hidden = true;
+    if (choice.signal)
+      leavePanel.replaceChildren(leavePrompt, localLeaveControls.keepControl, localLeaveControls.discardControl);
+    return true;
+  }
+  function withdrawLeave() {
+    const choice = leave;
+    if (choice && closeLeave(choice)) choice.keep?.();
+  }
+  function leaveControls(readChoice: () => LeaveChoice | null) {
+    const keepControl = markCvWordingOpener(control('Keep editing', () => {
+      const choice = readChoice();
+      if (!choice || !closeLeave(choice)) return;
+      focusProposal();
+      choice.keep?.();
+    }));
+    const discardControl = control('Discard unsaved wording', () => {
+      const choice = readChoice();
+      if (choice && closeLeave(choice)) choice.discard();
+    });
+    keepControl.setAttribute('aria-describedby', leavePrompt.id);
+    discardControl.setAttribute('aria-describedby', leavePrompt.id);
+    return { keepControl, discardControl };
+  }
+  function showLeave(intent: LeaveIntent) {
+    // A new local decision supersedes any approval waiting on search withdrawal.
+    if (!intent.signal) localQuestions++;
+    const controls = intent.signal ? leaveControls(() => choice) : localLeaveControls;
+    const choice: LeaveChoice = { ...intent, ...controls };
+    leave = choice;
+    if (intent.signal) leavePanel.replaceChildren(leavePrompt, controls.keepControl, controls.discardControl);
+    leavePanel.hidden = false;
+    focusWordingControl(controls.keepControl);
+    return choice;
+  }
+  function clearHoldNotice() { holdNotice.remove(); holdNotice.textContent = ''; }
+  function explainStay() {
+    // The exit keeps focus. An empty status is connected first so that its reason is spoken.
+    host.prepend(holdNotice);
+    holdNotice.textContent = profile ? 'Return to your CV wording from Career profile before leaving.'
+      : 'Wait for this wording check or save to finish, then leave.';
+    holdNotice.scrollIntoView?.({ block: 'nearest' });
+  }
+  // An exit supersedes work that only informs this editor, and any earlier question.
+  function prepareLeave() {
     pendingPublication = undefined; comparisonPublication = undefined;
     if (comparingRefusal) { comparingRefusal = null; busy = false; update(); }
-    if (dirty()) {
-      leave = { discard: next, keep: keepEditing }; update(); focusWordingControl(keep);
-    } else next();
+    withdrawLeave();
   }
-  function beforeLeave(): true | Promise<boolean> {
-    if (disposed) return true;
-    if (leaveHeld() || leave || profile) return Promise.resolve(false);
-    if (!dirty()) { pendingPublication = undefined; comparisonPublication = undefined; return true; }
-    return new Promise(resolve => requestLeave(() => {
-      const current = baseline();
-      if (current !== undefined) change(current);
-      resolve(true);
-    }, () => resolve(false)));
+  function requestLeave(next: () => void, keepEditing?: () => void) {
+    if (disposed) return;
+    if (leaveHeld() || profile) { explainStay(); keepEditing?.(); return; }
+    prepareLeave();
+    if (dirty()) showLeave({ discard: next, keep: keepEditing });
+    else next();
   }
+  const departure: CvWordingDeparture = {
+    approve(signal) {
+      const owned = () => !signal.aborted && !disposed && panel.isConnected && panel.parentElement === host;
+      if (!owned()) return false;
+      if (leaveHeld() || profile) { explainStay(); return false; }
+      prepareLeave();
+      // What would be lost. A later change of any of these needs a new answer.
+      const atStake = () => [localQuestions, textChanges, accuracy.checked, reviewed, pending, settled];
+      const approved = atStake();
+      const current = () => owned() && !leaveHeld() && !leave && !profile &&
+        atStake().every((value, index) => value === approved[index]);
+      if (!dirty()) return { current };
+      return new Promise<CvWordingDepartureApproval | false>(resolve => {
+        const finish = (result: CvWordingDepartureApproval | false) => {
+          signal.removeEventListener('abort', cancel);
+          resolve(result);
+        };
+        const cancel = () => {
+          if (leave && leave.signal === signal) closeLeave(leave);
+          finish(false);
+        };
+        signal.addEventListener('abort', cancel, { once: true });
+        const choice = showLeave({ discard: () => finish(current() ? { current } : false), keep: cancel, signal });
+        if (!owned() || leave !== choice || doc.activeElement !== choice.keepControl) cancel();
+      });
+    },
+    ownsChoice(control, signal) {
+      return !!leave && leave.signal === signal && !signal.aborted && !disposed && panel.parentElement === host &&
+        (control === leave.keepControl || control === leave.discardControl) &&
+        !control.closest('[hidden], [inert], [aria-hidden="true"]');
+    },
+    showChoice(signal) {
+      if (leave && leave.signal === signal) focusWordingControl(leave.keepControl);
+    },
+  };
 
   async function revalidateProfileSource(readFact: ProfileAdapter['get'], expected: Fact) {
     // This explicit return starts a new source decision. A parent refusal still belongs to the unsaved CV edit.
@@ -1282,7 +1377,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   if (source) focusProposal();
   else if (lookupScope) focusWorkspaceControl(checkButton, actions);
   else focusWordingControl(checkButton);
-  return { requestLeave, beforeLeave, dispose() {
+  openEditors.set(panel, requestLeave);
+  return { requestLeave, departure, dispose() {
+    openEditors.delete(panel);
     disposed = true; pendingPublication = undefined; comparisonPublication = undefined; clearedPublisher = undefined;
     deferredDisplay = null; deferredDetails = undefined; deferredComparison = undefined;
     waitingReapplyGuidance = false; clearStatusCue(panel); statusMessages.forEach(clearStatusCue);
