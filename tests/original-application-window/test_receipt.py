@@ -80,6 +80,14 @@ class ReceiptTests(unittest.TestCase):
                 with self.assertRaises(receipt.ReceiptError):
                     accepted({**case, 'frames': reversed_frames})
 
+    def test_continuation_does_not_override_an_earlier_return_discrepancy(self):
+        case, _ = observation('changed', 'doubled-dark')
+        for sample in ([13, 'ask', 0, 0, 'forward'], [13, 'ask', 3, 3, 'none']):
+            changed = deepcopy(case)
+            changed['ledger']['notes'][2][3] = sample
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.checked_report(changed, 'changed', 'doubled-dark', 'changed')
+
     def test_reconstruct_applications_ring_even_with_recomputed_layout_flags(self):
         case, _ = observation('original', 'doubled-dark')
         for field in ('applications', *window.APPLICATION_ROW):
@@ -106,7 +114,7 @@ class ReceiptTests(unittest.TestCase):
         for where, field in (('list', 'sentStatus'), ('outcome', 'delivery'), ('pending', 'feedback'),
                              ('failed', 'retry'), ('approved', 'approved'), ('message', 'message'),
                              ('passage', 'long'), ('blank', 'blank'), ('letter-end', 'letterEnd'),
-                             ('retained', 'note'), ('later', 'unconfirmed'), ('receipt', 'receipt')):
+                             ('retained', 'note'), ('continued', 'note'), ('later', 'unconfirmed'), ('receipt', 'receipt')):
             altered = deepcopy(normal)
             row = next(item for item in altered['frames'] if item['name'] == where)
             self.assertIsNotNone(row['measurements'][field])
@@ -151,6 +159,34 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(receipt.viewer_stop(root, receipt.VIEWER_REFUSAL), expected)
             (root / 'status').write_bytes(window.json_line({'phase': 'load-first-asset', 'reason': 'pending'}))
             self.assertEqual(receipt.viewer_stop(root, 53), 'load-first-asset-viewer-segmentation')
+
+    def test_only_applicable_geometry_reasons_reach_the_job(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            for scope, phase, reason, allowed in (
+                ('original', 'earlier-return', 'geometry', True),
+                ('original', 'earlier-return', 'geometry-outline-clip', True),
+                ('changed', 'letter-summary', 'geometry-control-text', True),
+                ('changed', 'draft', 'geometry-control-hit', True),
+                ('original', 'draft', 'geometry-control-hit', False),
+                ('changed', 'draft', 'geometry-control-text', False),
+                ('changed', 'applications', 'geometry-outline-missing', False),
+                ('changed', 'letter-summary', 'geometry-separation', False),
+                ('changed', 'receipt', 'geometry-control-box', False),
+                ('changed', 'draft', 'geometry-feedback-clip', False),
+                ('original', 'today', 'geometry-focus-evidence', False),
+                ('original', 'startup', 'geometry-measurement', False),
+                ('original', 'list', 'geometry-unlisted', False),
+                ('changed', 'continued', 'note-return-range-end', True),
+                ('changed', 'retained', 'note-return-range-unverified', True),
+                ('changed', 'retained', 'note-return-direction-end', False),
+                ('changed', 'continued', 'note-insertion-end', False),
+                ('original', 'continued', 'note-return-range-end', False),
+            ):
+                (root / 'status').write_bytes(window.json_line({'phase': phase, 'reason': reason}))
+                with self.subTest(scope=scope, phase=phase, reason=reason):
+                    self.assertEqual(receipt.viewer_stop(root, receipt.VIEWER_REFUSAL, scope),
+                                     phase + '-' + reason if allowed else 'unconfirmed')
 
 
 if __name__ == '__main__':

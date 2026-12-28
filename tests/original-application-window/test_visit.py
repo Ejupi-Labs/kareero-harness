@@ -55,6 +55,7 @@ def ledger(scope, appearance='light', *, arrows=False, segments=0):
         stop('shift+Tab cv 17', 'shift+Tab close 15')
         stop('Return open 11')
         stop('Tab kind 12', 'Tab note 13')
+        stop('a note 13')
         stop('shift+Tab kind 12', 'shift+Tab open 11')
         stop('Return review 19')
         stop('Tab close 20')
@@ -77,7 +78,14 @@ def ledger(scope, appearance='light', *, arrows=False, segments=0):
          'Tab kind 31', 'Tab note 32', 'Tab save 33', 'Tab date 34', *(['Tab date 34'] * segments),
          'Tab next 35', 'Tab remind 36', 'Tab back 37')
     stop('Return sent 38')
-    return {'calls': calls, 'keys': keys, 'focusIds': ids, 'positions': positions, 'offsets': offsets}
+    notes = []
+    if scope == 'changed':
+        for name, calls_at, value in (('draft',3,'ask'),('departure',3,'ask'),
+                                     ('retained',5,'ask'),('continued',5,'aska')):
+            frame = 'draft' if name == 'departure' else name
+            notes.append([name, offsets[visit.FRAMES.index(frame)], calls_at,
+                          [13, value, len(value), len(value), 'forward']])
+    return {'calls': calls, 'keys': keys, 'focusIds': ids, 'positions': positions, 'offsets': offsets, 'notes': notes}
 
 
 def edge(kind, key, code, target, *, shift=False, trusted=True):
@@ -93,6 +101,128 @@ def check(edges, key, before, after):
 
 
 class ApplicationVisitTests(unittest.TestCase):
+    def test_only_reading_can_extend_the_changed_doubled_journey(self):
+        def tall(scope, number):
+            proof = ledger(scope, segments=4)
+            at = visit.SCOPES[scope].index('receipt')
+            start = proof['offsets'][at]
+            remaining = number - len(proof['keys'])
+            rows = [['Down','heading',8,'heading',8,[0,i*64],[0,(i+1)*64]] for i in range(remaining)]
+            proof['keys'][start][5] = proof['positions'][at] = rows[-1][-1]
+            proof['keys'][start:start] = rows
+            for index in range(at, len(proof['offsets'])):
+                proof['offsets'][index] += remaining
+            return proof
+
+        for scope in ('original','changed'):
+            for appearance in ('light','doubled-dark'):
+                limit = 111 if (scope,appearance) == ('changed','doubled-dark') else 100
+                self.assertTrue(visit.valid_ledger(tall(scope,limit),scope,appearance))
+                self.assertFalse(visit.valid_ledger(tall(scope,limit+1),scope,appearance))
+        proof = tall('changed',111)
+        keys = [row[0] for row in proof['keys']]
+        self.assertEqual(keys.count('Return'),14)
+        self.assertEqual(keys.count('shift+Tab'),7)
+        self.assertEqual(2*len(keys)+keys.count('Return')+2*keys.count('shift+Tab'),250)
+        for key in ('Tab','Return','shift+Tab','k'):
+            crossed = keys.copy()
+            crossed[crossed.index('Down')] = key
+            self.assertFalse(visit.within_budget(crossed,'changed','doubled-dark'))
+
+    def test_first_refusal_precedes_input_and_no_other_visit_can_start(self):
+        from unittest.mock import Mock
+        import window
+
+        for scope, appearance in (('other','light'),('original','dark'),('changed','unknown')):
+            ui = Mock(require=window.require, appearance=appearance)
+            with self.assertRaisesRegex(window.Refused, '^environment$'):
+                visit.visit(ui,scope)
+            ui.phase.assert_not_called()
+        ui = Mock(require=window.require,appearance='doubled-dark')
+        before = {'focus':'heading','focused':8}
+        for state, used, reason in (({'focused':None},0,'missing-focus'),
+                                    (before,111,'gesture-limit'),(before,100,'preflight-changed')):
+            journey = visit.Journey(ui,'changed')
+            journey.gestures = [['Down']]*used
+            journey.state = Mock(return_value={**before,'focused':9})
+            with self.assertRaisesRegex(window.Refused,'^'+reason+'$'):
+                journey.send('Tab',state,'open','sent',9)
+            ui.key.assert_not_called()
+
+    def test_note_readings_bind_owner_offsets_range_direction_and_issued_calls(self):
+        for i in range(4):
+            for field, value in enumerate((50, 'other', 0, 0, 'unknown')):
+                proof = ledger('changed')
+                proof['notes'][i][3][field] = value
+                self.assertFalse(visit.valid_ledger(proof,'changed','light'))
+            for field, value in enumerate(('unknown', 0, 4)):
+                proof = ledger('changed')
+                proof['notes'][i][field] = value
+                self.assertFalse(visit.valid_ledger(proof,'changed','light'))
+        proof = ledger('changed')
+        proof['notes'][2][3][4] = 'backward'
+        self.assertFalse(visit.valid_ledger(proof,'changed','doubled-dark'))
+        proof = ledger('original')
+        proof['notes'] = ledger('changed')['notes']
+        self.assertFalse(visit.valid_ledger(proof,'original','light'))
+
+    def test_diagnostic_character_cannot_repair_the_first_mismatch(self):
+        from unittest.mock import Mock
+        import window
+
+        for returned, result, refusal in (
+                ([3,3,'forward'], ['aska',4,4], None),
+                ([0,3,'backward'], ['a',1,1], 'note-return-range-replacement'),
+                ([0,0,'forward'], ['aska',4,4], 'note-return-range-end'),
+                ([3,3,'none'], ['aska',4,4], 'note-return-direction-end'),
+                ([3,3,'forward'], ['aask',1,1], 'note-insertion-start-or-second'),
+                ([3,3,'forward'], ['aska',0,0], 'note-insertion-caret')):
+            trip = visit.Journey(Mock(require=window.require, appearance='light'), 'changed')
+            trip.owners['earlier.note'] = 13
+            state = {'focus':'note','focused':13,'phase':'unconfirmed',
+                     'controls':{'note':{'id':13,'visible':True,'disabled':False}},
+                     'note':[13,'ask',3,3,'forward']}
+            trip.calls = trip.plan[:3]
+            trip.observe_note('draft',state)
+            trip.observe_note('departure',state)
+            trip.calls = trip.plan[:5]
+            trip.observe_note('retained',dict(state,note=[13,'ask',*returned]))
+            final = dict(state,note=[13,*result,'forward'])
+            if refusal:
+                with self.assertRaisesRegex(window.Refused,'^'+refusal+'$'):
+                    trip.observe_note('continued',final)
+            else:
+                trip.observe_note('continued',final)
+        for sample in ([13,'ask',4,4,'none'],[13,'ask',3,2,'none'],[13,'ask',True,2,'none'],
+                       [13,'unknown',3,3,'forward'],[14,'ask',3,3,'none'],[13,'ask',3,3,False]):
+            self.assertFalse(visit.valid_note(sample,13))
+
+    def test_departure_is_sampled_once_at_the_native_dispatch_boundary(self):
+        from unittest.mock import Mock
+        import window
+
+        before = {'focus':'note','focused':13,'phase':'unconfirmed',
+                  'controls':{key:{'id':identity,'visible':True,'disabled':False}
+                              for key,identity in (('note',13),('kind',12))},
+                  'note':[13,'ask',3,3,'forward']}
+        trip = visit.Journey(Mock(require=window.require, appearance='light'), 'changed')
+        trip.calls = trip.plan[:3]
+        trip.owners['earlier.note'] = 13
+        trip.observe_note('draft',before)
+        trip.state = Mock(return_value=before)
+        trip.frozen = Mock(return_value={'observedAt':100})
+
+        def dispatch(key, checkpoint, reverse_edge):
+            self.assertEqual(len(trip.notes),1)
+            checkpoint()
+            self.assertEqual(trip.notes[1],['departure',0,3,before['note']])
+            raise window.Refused('input')
+
+        trip.ui.key.side_effect = dispatch
+        with self.assertRaisesRegex(window.Refused,'^input$'):
+            trip.send('shift+Tab',before,'kind','unconfirmed',3)
+        trip.ui.key.assert_called_once()
+
     def test_exact_journey_rejects_missing_steps_and_foreign_commands(self):
         for scope in ('original', 'changed'):
             for appearance in ('light', 'doubled-dark'):
@@ -348,7 +478,7 @@ class ApplicationVisitTests(unittest.TestCase):
                     'identity': identity, 'controls': controls, 'focus': role, 'focused': identifier}
 
         viewer = object.__new__(window.Window)
-        viewer.scope, viewer.keys, viewer.deadline = 'changed', 0, 43
+        viewer.scope, viewer.keys, viewer.deadline, viewer.appearance = 'changed', [], 43, 'doubled-dark'
         viewer.step = 'opener'
         viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
         ui = Mock(key=viewer.key, require=window.require, owner=viewer.owner, deadline=viewer.deadline)

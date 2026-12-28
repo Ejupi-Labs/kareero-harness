@@ -60,6 +60,7 @@
   ];
   const calls = [], events = [], idsByNode = new WeakMap();
   let nextIdentity = 0, paint = 0, failure = null, step = 0, held = null, typed = '';
+  let noteOwner = null;
   const id = node => {
     if (!node) return null;
     if (!idsByNode.has(node)) idsByNode.set(node, ++nextIdentity);
@@ -237,6 +238,18 @@
     return cv.open ? 'cv' : 'approved';
   }
 
+  // Only synthetic outcomes of a single insertion into "ask" can be reported.
+  function noteReading(node) {
+    if (!changed || !node || node !== noteOwner || document.activeElement !== node ||
+        node.tagName !== 'TEXTAREA' || node.id !== 'followup-response-note' || node.readOnly ||
+        node.disabled || !node.isConnected || typed.length < 3) return null;
+    const { value, selectionStart: start, selectionEnd: end, selectionDirection: direction } = node;
+    if (!['ask', 'aska', 'aask', 'asak', 'aak', 'aa', 'asa', 'ak', 'a'].includes(value) ||
+        !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end ||
+        end > value.length || !['none', 'forward', 'backward'].includes(direction)) return null;
+    return [id(node), value, start, end, direction];
+  }
+
   function detailView(root, facts, controls, content) {
     const sent = steps[step][1] === 'sent';
     const local = one(root, ':scope > .application-followup-local');
@@ -262,7 +275,12 @@
     controls.next = one(local, 'input#followup-next-step');
     controls.remind = namedControl(local, 'Save reminder');
     controls.back = namedControl(root, 'Back to applications');
-    if (controls.kind?.value !== 'reply' || controls.note?.value !== (sent ? '' : typed) ||
+    // A displaced insertion is readable only at the immediate failed checkpoint.
+    // It never qualifies the next activation or another read.
+    const diagnostic = typed === 'aska' && calls.length === 5 && steps[step][0] === 'open' &&
+      phase === 'unconfirmed' && noteReading(controls.note);
+    if (controls.kind?.value !== 'reply' || (!sent && noteOwner && controls.note !== noteOwner) ||
+        (controls.note?.value !== (sent ? '' : typed) && !diagnostic) ||
         controls.date?.value !== '' || controls.next?.value !== '') return null;
     return phase;
   }
@@ -300,6 +318,7 @@
       document: document.hasFocus() && document.visibilityState === 'visible' && window === top,
       route: view.route, phase: view.phase, qualified: view.qualified,
       focus: owner(view.active, view.controls), focused: id(view.active),
+      note: noteReading(view.controls.note),
       controls: Object.fromEntries(Object.entries(view.controls).map(([name, node]) => [name,
         node ? { id: id(node), visible: visible(node),
           disabled: node.disabled === true || node.getAttribute('aria-disabled') === 'true' } : null])),
@@ -337,14 +356,21 @@
           event.repeat || event.isComposing || (!mouse && logicalKey(event) === 'other')) failure ??= 'input';
       if (kind === 'keydown' && ['a', 's', 'k'].includes(event.key)) {
         const letter = event.key.toUpperCase();
-        if (failure || !changed || calls.length !== 3 || !view.qualified || view.controls.note !== node ||
-            event.shiftKey || event.key !== 'ask'[typed.length] || event.code !== 'Key' + letter ||
+        const continuation = typed === 'ask';
+        const count = continuation ? 5 : 3;
+        if (failure || !changed || calls.length !== count || steps[step][0] !== 'open' || steps[step][2] !== count ||
+            !view.qualified || view.phase !== 'unconfirmed' || view.controls.note !== node ||
+            node.tagName !== 'TEXTAREA' || node.id !== 'followup-response-note' || !node.isConnected ||
+            node.readOnly || node.disabled || node.value !== typed || (noteOwner && noteOwner !== node) ||
+            (continuation && !noteReading(node)) ||
+            event.shiftKey || event.key !== 'aska'[typed.length] || event.code !== 'Key' + letter ||
             event.keyCode !== letter.charCodeAt(0)) failure ??= 'input';
-        else typed += event.key;
+        else { noteOwner = node; typed += event.key; }
       }
       if (mouse) {
         const down = events.at(-1), expected = steps[step];
-        if (failure || !expected[0] || expected[0] === 'release' || (expected[0] === 'open' && typed !== 'ask') ||
+        if (failure || !expected[0] || expected[0] === 'release' ||
+            (expected[0] === 'open' && typed !== (expected[2] === 3 ? 'ask' : 'aska')) ||
             !view.qualified || view.phase !== expected[1] ||
             calls.length !== expected[2] || view.controls[expected[0]] !== node ||
             event.detail !== 0 || event.button !== 0 || event.buttons !== 0 || event.shiftKey ||

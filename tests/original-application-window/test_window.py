@@ -74,13 +74,76 @@ class ApplicationWindowTests(unittest.TestCase):
                     {**packed, 'close': packed['close'] + [False]},
                     {**packed, 'close': [False, *packed['close'][1:]]}):
             viewer.read = Mock(return_value=[12, bad])
-            with self.assertRaises(window.Refused):
+            with self.assertRaisesRegex(window.Refused, '^geometry-measurement$'):
                 viewer.paint_geometry()
+
+    def test_missing_focus_is_distinct_from_malformed_measurements(self):
+        viewer = object.__new__(window.Window)
+        viewer.appearance, viewer.frames, viewer.frame_names = 'light', [], ['letter-summary']
+        viewer.owner, viewer.settings = Mock(), Mock()
+        viewer.until = lambda stable, *_: stable()
+        data = sample('changed', 'letter-summary')
+        for value, reason in ((None, 'geometry-focus-evidence'), ({}, 'geometry-measurement')):
+            data['letter'] = value
+            with self.assertRaisesRegex(window.Refused, '^' + reason + '$'):
+                viewer.frame('letter-summary', 'letter', lambda **_: [1, data])
+
+    def test_first_geometry_failure_uses_only_the_required_frame_predicates(self):
+        def verify(name, data, reason, scope='changed'):
+            focus = window.journey.FOCUS[scope][name]
+            flags = window.layout(data, focus)
+            self.assertTrue(window.valid_geometry(data, 'light', frame=name))
+            self.assertEqual(window.geometry_failure(name, data, flags, scope), reason)
+            self.assertEqual(window.evidence(name, data, flags, scope), reason is None)
+            if reason:
+                self.assertIn(name, window.GEOMETRY_PHASES[reason])
+
+        def cover(item):
+            item['rectangleHits'][4] = item['paintedHits'][4] = item['unobscured'] = False
+
+        for scope in ('original', 'changed'):
+            data = sample(scope, 'earlier-return')
+            control = data['unconfirmed']
+            control['clip'] = [0, 0, 13383, 24000]
+            verify('earlier-return', data, 'geometry-outline-clip', scope)
+            control['outline'] = [0, 192]
+            verify('earlier-return', data, 'geometry-outline-missing', scope)
+            control['focusVisible'] = False
+            verify('earlier-return', data, 'geometry-focus-visible', scope)
+            cover(control)
+            verify('earlier-return', data, 'geometry-control-hit', scope)
+            control['lines'][0][2] = 13400
+            verify('earlier-return', data, 'geometry-control-text', scope)
+            control['box'][2] = 13400
+            verify('earlier-return', data, 'geometry-control-box', scope)
+            data['scroll'][1] += 1
+            verify('earlier-return', data, 'geometry-overflow', scope)
+            data['sentStatus'] = None
+            verify('earlier-return', data, 'geometry-context', scope)
+        for frame, field, kind in (('pending', 'feedback', 'feedback'), ('passage', 'long', 'reading')):
+            data = sample('changed', frame)
+            cover(data[window.journey.FOCUS['changed'][frame]])
+            verify(frame, data, None if kind == 'reading' else 'geometry-control-hit')
+            cover(data[field])
+            verify(frame, data, 'geometry-' + kind + '-hit')
+            data[field]['clip'] = [0, 0, 100, 100]
+            verify(frame, data, 'geometry-' + kind + '-clip')
+        data = sample('changed', 'applications')
+        data['applicationRing']['box'][3] += 64
+        verify('applications', data, 'geometry-application-row')
+        data = sample('changed', 'letter-open')
+        data['letterStart']['box'] = data['letter']['box']
+        verify('letter-open', data, 'geometry-separation')
+        for name, field in (('draft', 'note'), ('letter-summary', 'letter')):
+            data = sample('changed', name)
+            cover(data[field])
+            data[field]['clip'] = [0, 0, 100, 100]
+            verify(name, data, 'geometry-control-box')
 
     def test_owned_reverse_uses_physical_shift_and_tab_release_order(self):
         viewer = object.__new__(window.Window)
         viewer.scope, viewer.step = 'changed', 'opener'
-        viewer.deadline = time.monotonic() + 42; viewer.keys = 0
+        viewer.deadline = time.monotonic() + 42; viewer.appearance, viewer.keys = 'light', []
         viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
         checkpoint, edge = Mock(), Mock()
         viewer.key('shift+Tab', checkpoint, edge)
@@ -88,12 +151,12 @@ class ApplicationWindowTests(unittest.TestCase):
             call('keydown', 'Tab', reason='input'), call('keyup', 'Tab', reason='input'),
             call('keyup', 'Shift_L', reason='input')])
         self.assertEqual(edge.call_args_list, [call(1), call(2), call(3), call(4)])
-        checkpoint.assert_called_once_with(); self.assertEqual(viewer.keys, 1)
+        checkpoint.assert_called_once_with(); self.assertEqual(len(viewer.keys), 1)
 
     def test_original_refuses_review_reverse_and_failed_edge_never_sends_later_key(self):
         viewer = object.__new__(window.Window)
         viewer.scope, viewer.step = 'original', 'opener'
-        viewer.keys = 0; viewer.owner, viewer.xdo = Mock(), Mock()
+        viewer.appearance, viewer.keys = 'light', []; viewer.owner, viewer.xdo = Mock(), Mock()
         with self.assertRaises(window.Refused):
             viewer.key('shift+Tab', Mock(), Mock())
         viewer.owner.assert_not_called(); viewer.xdo.assert_not_called()
@@ -163,16 +226,28 @@ class ApplicationWindowTests(unittest.TestCase):
         data['applications']['outline'] = [192, 192]
         self.assertFalse(accepted())
 
+    def test_native_input_stops_at_the_same_limit_before_the_next_edge(self):
+        for scope, appearance, limit in (('changed','doubled-dark',111), ('changed','light',100),
+                                         ('original','doubled-dark',100), ('original','light',100)):
+            viewer = object.__new__(window.Window)
+            viewer.scope, viewer.appearance, viewer.step = scope, appearance, 'receipt'
+            viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
+            viewer.keys = ['Down'] * (limit-1)
+            viewer.key('Down', Mock(), Mock())
+            with self.assertRaisesRegex(window.Refused, '^gesture-limit$'):
+                viewer.key('Down', Mock(), Mock())
+            viewer.xdo.assert_called_once()
+
     def test_only_reading_frames_allow_a_physical_scroll(self):
         for scope, name in (('original', 'list'), ('changed', 'retry'), ('changed', 'letter-start'),
                             ('original', 'receipt')):
             viewer = object.__new__(window.Window)
-            viewer.scope, viewer.step, viewer.keys = scope, name, 0
+            viewer.scope, viewer.step, viewer.appearance, viewer.keys = scope, name, 'light', []
             viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
             if name in window.journey.READING:
                 viewer.key('Down', Mock(), Mock())
                 viewer.pump_after_input.assert_called_once_with(.35)
-                self.assertEqual(viewer.keys, 1)
+                self.assertEqual(len(viewer.keys), 1)
             else:
                 with self.assertRaises(window.Refused):
                     viewer.key('Up', Mock(), Mock())
@@ -191,15 +266,28 @@ class ApplicationWindowTests(unittest.TestCase):
         self.assertTrue(window.valid_geometry(data, 'light'))
         self.assertFalse(window.evidence('draft', data, window.layout(data, 'note'), 'changed'))
 
+    def test_continue_once_only_after_the_original_three_characters(self):
+        for previous,key in (([], 'a'), (list('ask'), 's'), (list('ask'), 'a'), (list('aska'), 'a')):
+            viewer = object.__new__(window.Window)
+            viewer.scope, viewer.step, viewer.appearance, viewer.keys = 'changed','continued','light',previous
+            viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(),Mock(),Mock()
+            if previous == list('ask') and key == 'a':
+                viewer.key(key,Mock(),Mock())
+                viewer.xdo.assert_called_once()
+            else:
+                with self.assertRaises(window.Refused):
+                    viewer.key(key,Mock(),Mock())
+                viewer.xdo.assert_not_called()
+
     def test_typed_input_is_limited_to_the_unsaved_draft(self):
         for scope, name in (('original', 'draft'), ('changed', 'message'), ('changed', 'draft')):
             viewer = object.__new__(window.Window)
-            viewer.scope, viewer.step, viewer.keys = scope, name, 0
+            viewer.scope, viewer.step, viewer.appearance, viewer.keys = scope, name, 'light', []
             viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
             if scope == 'changed' and name == 'draft':
                 for letter in 'ask':
                     viewer.key(letter, Mock(), Mock())
-                self.assertEqual(viewer.keys, 3)
+                self.assertEqual(len(viewer.keys), 3)
             else:
                 with self.assertRaises(window.Refused):
                     viewer.key('a', Mock(), Mock())

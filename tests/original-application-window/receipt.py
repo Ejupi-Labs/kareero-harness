@@ -103,11 +103,14 @@ def stop_label(directory):
     return '-'.join(record) if record is not None else 'unconfirmed'
 
 
-def viewer_stop(directory, code):
+def viewer_stop(directory, code, scope=None):
     """Consume only a supervisor exit in the closed viewer range."""
     if type(code) is not int or code != VIEWER_REFUSAL and code not in VIEWER_EXIT:
         return None
     record = read_status(directory)
+    if (record and (record[1] in window.GEOMETRY_PHASES or record[1] in visit.NOTE_FAILURES) and scope is not None
+            and record[0] != 'today' and record[0] not in visit.SCOPES.get(scope, ())):
+        return 'unconfirmed'
     if code == VIEWER_REFUSAL:
         return '-'.join(record) if record and record[1] not in ('pending', 'success') else 'unconfirmed'
     phase = record[0] if record is not None else 'unconfirmed'
@@ -147,7 +150,7 @@ def checked_report(value, product, appearance, scope):
            and any(name.endswith('.js') for name in served) and any(name.endswith('.css') for name in served)
            and all(name in expected and digest == expected[name] for name, digest in served.items()))
     ledger = value['ledger']
-    insist(type(ledger) is dict and ledger.keys() == {'calls', 'keys', 'focusIds', 'offsets', 'positions'}
+    insist(type(ledger) is dict and ledger.keys() == {'calls', 'keys', 'focusIds', 'offsets', 'positions', 'notes'}
            and visit.valid_ledger(ledger, scope, appearance) and type(ledger['keys']) is list
            and type(value['keyCount']) is int and value['keyCount'] == len(ledger['keys']))
     rows = value['frames']

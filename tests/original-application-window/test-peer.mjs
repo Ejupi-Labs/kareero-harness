@@ -20,11 +20,14 @@ function load(changed = true) {
   const window = { compareOriginalApplications: changed, addEventListener(name, callback) { handlers.set(name, callback); } };
   const script = readFileSync(new URL('./peer.js', import.meta.url), 'utf8')
     .replace('  function targets() {', '  function targets() { if (window.view) return window.view;')
-    .replace('  function inspect() {', '  window.checks = { evidence, documentView, disclosed, roundedControl, probePoints, applicationsOwner, ringStyle, helpHit }; function inspect() {');
+    .replace('  function inspect() {', '  window.checks = { noteReading, evidence, documentView, disclosed, roundedControl, probePoints, applicationsOwner, ringStyle, helpHit }; function inspect() {');
   runInNewContext(script, { window, top: window, structuredClone, performance: { now: () => now }, document, Element,
     scrollX: 0, scrollY: 0, getComputedStyle: () => ({ visibility: 'visible', display: 'block' }) });
+  const note = Object.assign(new Element(), { tagName: 'TEXTAREA', id: 'followup-response-note',
+    isConnected: true, readOnly: false, disabled: false, value: '', selectionStart: 0,
+    selectionEnd: 0, selectionDirection: 'forward' });
   function focus(name, phase, qualified = true) {
-    const target = new Element();
+    const target = name === 'note' ? note : new Element();
     document.activeElement = target;
     window.view = { controls: { [name]: target }, phase, qualified, active: target };
     return target;
@@ -66,8 +69,13 @@ function typeNote(peer, text = 'ask', name = 'note') {
     const upper = key.toUpperCase();
     const event = { key, code: 'Key' + upper, keyCode: upper.charCodeAt(0) };
     peer.edge('keydown', target, event);
+    if (name === 'note') {
+      target.value += key;
+      target.selectionStart = target.selectionEnd = target.value.length;
+    }
     peer.edge('keyup', target, event);
   }
+  return target;
 }
 
 async function finish(peer, sent) {
@@ -176,6 +184,7 @@ test('one crossed answer, explicit retry, expanded summaries and two distinct la
   peer.activate('cv', 'approved');
   peer.activate('letter', 'cv');
   peer.activate('close', 'both');
+  typeNote(peer, 'a');
   peer.activate('open', 'unconfirmed');
   const moved = peer.invoke(read, input(earlier));
   peer.focus('close', 'pending');
@@ -192,6 +201,37 @@ test('one crossed answer, explicit retry, expanded summaries and two distinct la
   assert.deepEqual(Array.from(peer.ledger().calls, row => row[1]),
     [null, null, 'unconfirmed', 'crossed', 'retry', 'moved', 'closed', null, 'sent', null]);
   assert.equal(JSON.stringify(peer.ledger()).includes(original.form.replyAddress), false);
+});
+
+test('only the unchanged live note can report bounded selection evidence', async () => {
+  const peer = load();
+  await selected(peer);
+  const note = typeNote(peer);
+  const reading = () => peer.checks.noteReading(note);
+  const [id] = reading();
+  assert.deepEqual(Array.from(reading()), [id, 'ask', 3, 3, 'forward']);
+  for (const patch of [{ selectionStart: -1 }, { selectionStart: 1.5 }, { selectionEnd: 1 },
+    { selectionEnd: 4 }, { selectionDirection: 'other' }, { isConnected: false },
+    { value: 'else' }, { disabled: true }, { readOnly: true }, { id: 'replacement' }]) {
+    const original = { ...note };
+    Object.assign(note, patch);
+    assert.equal(reading(), null);
+    Object.assign(note, original);
+  }
+  peer.document.activeElement = { ...note };
+  assert.equal(peer.checks.noteReading(peer.document.activeElement), null);
+  assert.equal(reading(), null);
+});
+
+test('refuses typing in a disabled field or continuing before the review closes', async () => {
+  for (const readOnly of [true, false]) {
+    const peer = load();
+    await selected(peer);
+    peer.focus('note', 'unconfirmed').readOnly = readOnly;
+    typeNote(peer, readOnly ? 'a' : 'aska');
+    assert.ok(peer.ledger().refused);
+    assert.equal(peer.ledger().calls.length, 3);
+  }
 });
 
 test('never offers an approval automatically, on the old interface or with altered inputs', async () => {

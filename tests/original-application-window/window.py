@@ -24,20 +24,47 @@ ASSET_TYPES = {
     '.woff': 'font/woff', '.woff2': 'font/woff2', '.ico': 'image/x-icon',
 }
 MAX_ASSET = 16 * 1024 * 1024
-MAX_INPUT = journey.MAX_KEYS
 SIZES = {'light': (600, 480), 'doubled-dark': (600, 480)}
 LOAD_PHASES = ('load-entered', 'load-returned', 'load-first-asset',
                'load-asset-then-return', 'load-returned-then-asset')
 PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'finished')
+FEEDBACK_FRAMES = ('pending', 'failed', 'retry-pending', 'approved', 'moving', 'moved-pending',
+                   'moved', 'closing', 'closing-pending')
+ACTION_FRAMES = set(journey.FRAMES) - journey.READING.keys()
+GEOMETRY_PHASES = {
+    'geometry-measurement': journey.PHASES,
+    'geometry-focus-evidence': journey.FRAMES,
+    'geometry-context': journey.FRAMES,
+    'geometry-overflow': journey.FRAMES,
+    'geometry-reading-clip': journey.READING.keys(),
+    'geometry-reading-hit': journey.READING.keys(),
+    'geometry-feedback-clip': FEEDBACK_FRAMES,
+    'geometry-feedback-hit': FEEDBACK_FRAMES,
+    'geometry-control-box': ACTION_FRAMES,
+    'geometry-control-text': ACTION_FRAMES - {'draft', 'retained', 'continued'},
+    'geometry-control-hit': ACTION_FRAMES,
+    'geometry-focus-visible': ACTION_FRAMES,
+    'geometry-outline-missing': ACTION_FRAMES - {'applications'},
+    'geometry-outline-clip': ACTION_FRAMES - {'applications'},
+    'geometry-application-row': ('applications',),
+    'geometry-separation': (*FEEDBACK_FRAMES, 'retry', 'earlier', 'earlier-return', 'later', 'sent-return',
+                            'cv-open', 'letter-open', 'close'),
+}
 REASONS = ('pending', 'success', 'environment', 'sandbox', 'settings', 'gtk', 'assets', 'load',
            'web-process-terminated', 'ownership', 'javascript', 'input', 'export', 'document', 'route',
            'content', 'release', 'target', 'ledger', 'focus-order', 'geometry', 'snapshot-image',
-           'snapshot-viewport-changed', 'unexpected', *journey.REVERSE_REASONS)
+           'missing-focus', 'gesture-limit', 'preflight-changed', *journey.NOTE_FAILURES,
+           'snapshot-viewport-changed', 'unexpected', *journey.REVERSE_REASONS, *GEOMETRY_PHASES)
 REASON_PHASES = {
     'success': ('finished',), 'gtk': ('load-renderer',), 'route': journey.PHASES,
     'focus-order': journey.PHASES, 'snapshot-image': journey.FRAMES,
     'snapshot-viewport-changed': journey.FRAMES,
+    **{reason: tuple(name for name in journey.FRAMES if journey.PLAN[name] or name in journey.READING)
+       for reason in ('missing-focus', 'gesture-limit', 'preflight-changed')},
     **{reason: journey.RETURN_PHASES for reason in journey.REVERSE_REASONS},
+    **{reason: ('retained', 'continued') if reason.endswith('-unverified') else ('continued',)
+       for reason in journey.NOTE_FAILURES},
+    **GEOMETRY_PHASES,
 }
 
 class Refused(Exception):
@@ -432,20 +459,41 @@ def layout(value, focus):
     return result
 
 
-def evidence(name, data, flags, scope):
+def geometry_failure(name, data, flags, scope):
+    # Use the same ordered gates for capture and retained evidence. Reading
+    # positions have their own target and never substitute for a control.
     if {key for key in MEASUREMENTS if data[key] is not None} != required_context(scope, name):
-        return False
+        return 'geometry-context'
     if not flags['noHorizontalOverflow']:
-        return False
+        return 'geometry-overflow'
     reading = journey.READING.get(name)
     if reading:
-        # Keep the actual owner when scrolling to a separate reading position.
-        return flags[reading + 'Whole'] and data[reading]['unobscured']
-    if name in ('pending', 'failed', 'retry-pending', 'approved', 'moving', 'moved-pending',
-                'moved', 'closing', 'closing-pending'):
-        if not flags['feedbackWhole'] or not data['feedback']['unobscured']:
-            return False
-    return all(flags[key] for key in ('actionWhole', 'focusOutline', 'clearSeparation'))
+        if not flags[reading + 'Whole']:
+            return 'geometry-reading-clip'
+        return None if data[reading]['unobscured'] else 'geometry-reading-hit'
+    if name in FEEDBACK_FRAMES:
+        if not flags['feedbackWhole']:
+            return 'geometry-feedback-clip'
+        if not data['feedback']['unobscured']:
+            return 'geometry-feedback-hit'
+    if not flags['actionWhole']:
+        if not flags['actionBoxInside']:
+            return 'geometry-control-box'
+        if not flags['actionLinesInside']:
+            return 'geometry-control-text'
+        return 'geometry-control-hit'
+    if not flags['focusOutline']:
+        target = data[journey.FOCUS[scope][name]]
+        if not target['focusVisible']:
+            return 'geometry-focus-visible'
+        if name == 'applications':
+            return 'geometry-application-row'
+        return 'geometry-outline-missing' if target['outline'][0] == 0 else 'geometry-outline-clip'
+    return None if flags['clearSeparation'] else 'geometry-separation'
+
+
+def evidence(name, data, flags, scope):
+    return geometry_failure(name, data, flags, scope) is None
 
 
 class Window:
@@ -457,7 +505,7 @@ class Window:
         self.frame_names = journey.SCOPES[scope]
         self.dark = appearance == 'doubled-dark'
         self.font = journey.FONTS[appearance]
-        self.keys = 0
+        self.keys = []
         self.frames = []
         self.failure = None
         self.loaded = False
@@ -716,13 +764,17 @@ class Window:
 
 
     def key(self, key, checkpoint, reverse_edge):
-        require(key in journey.KEYS and self.keys < MAX_INPUT, 'input')
+        require(key in journey.KEYS, 'input')
+        require(journey.within_budget([*self.keys, key], self.scope, self.appearance), 'gesture-limit')
         if key == 'shift+Tab':
             require(self.step in journey.SCOPES[self.scope] and self.step in journey.RETURN_PHASES, 'input')
         if key in ('Up', 'Down'):
             require(self.step in journey.SCOPES[self.scope] and self.step in journey.READING, 'input')
         if key in ('a', 's', 'k'):
-            require(self.scope == 'changed' and self.step == 'draft', 'input')
+            letters = ''.join(old for old in self.keys if old in ('a', 's', 'k'))
+            require(self.scope == 'changed' and (
+                self.step == 'draft' and letters + key in ('a','as','ask')
+                or self.step == 'continued' and letters == 'ask' and key == 'a'), 'input')
         # Explicit edges keep Shift pressed across the physical reverse Tab.
         sequence = (('keydown', 'Shift_L'), ('keydown', 'Tab'),
                     ('keyup', 'Tab'), ('keyup', 'Shift_L'))
@@ -740,7 +792,7 @@ class Window:
                 reverse_edge(position)
         else:
             self.xdo('key', '--clearmodifiers', '--delay', '35', key, reason='input')
-        self.keys += 1
+        self.keys.append(key)
         self.pump_after_input(.35 if key in ('Up', 'Down') else .09)
         self.owner()
 
@@ -772,14 +824,15 @@ class Window:
           }
           return [serial, data];
         })()""", geometry=True)
-        require(type(sample) is list and len(sample) == 2 and valid_appearance(sample[1], self.appearance), 'geometry')
+        require(type(sample) is list and len(sample) == 2 and valid_appearance(sample[1], self.appearance),
+                'geometry-measurement')
         data = sample[1]
         for key in MEASUREMENTS:
             row = data[key]
             if row is not None:
-                require(type(row) is list and len(row) == len(MEASURE_FIELDS), 'geometry')
+                require(type(row) is list and len(row) == len(MEASURE_FIELDS), 'geometry-measurement')
                 data[key] = dict(zip(MEASURE_FIELDS, row, strict=True))
-        require(valid_geometry(data, self.appearance), 'geometry')
+        require(valid_geometry(data, self.appearance), 'geometry-measurement')
         return sample
 
     def frame(self, name, focus, observe):
@@ -792,8 +845,8 @@ class Window:
         def measure(*, after_capture=False):
             observed = observe(after_capture=after_capture)
             require(type(observed) is list and len(observed) == 2 and journey.integer(observed[0], 1, 20000)
-                    and valid_geometry(observed[1], self.appearance, frame=name)
-                    and focus in FOCUS and valid_item(focus, observed[1][focus]), 'geometry')
+                    and valid_geometry(observed[1], self.appearance, frame=name), 'geometry-measurement')
+            require(focus in FOCUS and valid_item(focus, observed[1][focus]), 'geometry-focus-evidence')
             return observed
 
         def stable():
@@ -827,7 +880,9 @@ class Window:
         self.owner()
         self.output.put(name + '.png', data)
         flags = layout(before, focus)
-        require(evidence(name, before, flags, self.scope), 'geometry')
+        failure = geometry_failure(name, before, flags, self.scope)
+        if failure is not None:
+            raise Refused(failure)
         self.frames.append({'name': name, 'focus': focus, 'measurements': before, 'layout': flags,
                             'sha256': sha256(data).hexdigest()})
 
@@ -838,6 +893,7 @@ def main(args):
     try:
         require(len(args) == 3, 'environment')
         product, appearance, scope = args
+        require(all(pins for _, _, pins in SUBJECTS.values()), 'environment')
         require(product in SUBJECTS and appearance in journey.FONTS and scope in journey.SCOPES and scope == product and os.getuid() != 0
                 and os.environ.get('GDK_BACKEND') in (None, 'x11')
                 and 'WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS' not in os.environ, 'environment')
@@ -856,7 +912,8 @@ def main(args):
         window = Window(modules, output, appearance, scope, SUBJECTS[product][2], peer,
                         time.monotonic() + 75)
         ledger = journey.visit(window, scope)
-        require(len(window.frames) == len(journey.SCOPES[scope]) and window.keys == len(ledger['keys']), 'export')
+        require(len(window.frames) == len(journey.SCOPES[scope])
+                and window.keys == [row[0] for row in ledger['keys']], 'export')
         gtk, wk = window.gtk, window.webkit
 
         def version(library):
@@ -871,7 +928,7 @@ def main(args):
                  'outcome': 'observed', 'viewport': {'width': window.width, 'height': window.height}, 'dark': window.dark,
                  'defaultFont': window.font, 'versions': {'gtk': version(gtk), 'webkit': version(wk)},
                  'inventory': inventory, 'served': window.served, 'frames': window.frames,
-                 'keyCount': window.keys, 'ledger': ledger}
+                 'keyCount': len(window.keys), 'ledger': ledger}
         window.close()
         output.put('result.json', json_line(value))
         output.status('finished', 'success')

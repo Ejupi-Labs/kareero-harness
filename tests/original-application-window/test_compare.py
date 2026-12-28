@@ -69,7 +69,7 @@ class ComparisonTests(unittest.TestCase):
             if args == ('status', '--porcelain', '--ignored'): return ''
             if args == ('rev-parse', orig[0] + '^{tree}'): return orig[1]
             if args == ('rev-parse', changed[0] + '^{tree}'): return changed[1]
-            if args == ('rev-parse', 'refs/remotes/origin/main'): return '1e1c0283c384a00a813aca289fb4168a376cd324'
+            if args == ('rev-parse', 'refs/remotes/origin/main'): return '89a8d0e713a95365553cfbf330c43d8ac29a8bdc'
             if args == ('rev-parse', 'refs/remotes/origin/feature/read-the-original-review-from-applications'): return changed[0]
             if args[:2] == ('merge-base', '--is-ancestor'): return ''
             raise AssertionError(args)
@@ -145,10 +145,17 @@ class ComparisonTests(unittest.TestCase):
 
     def test_no_visit_without_two_distinct_pins_and_the_specific_job(self):
         revision, tree, _ = compare.SUBJECTS['changed']
-        original = compare.SUBJECTS['original'][2]
-        for items in ({}, original, dict(original, extra='f' * 64), {**original, 'index.html': 'invalid'}):
+        original = {
+            'index.html': '0' * 64, 'assets/index-ABCD1234.js': '1' * 64,
+            'assets/index-ABCD1234.css': '2' * 64, 'assets/kareero-mark-ABCD1234.png': '3' * 64,
+            'assets/vortex-ABCD1234.png': '4' * 64, 'assets/vortex-static-ABCD1234.png': '5' * 64,
+        }
+        for base, items in (({}, original), (original, {}), (original, original),
+                            (original, dict(original, extra='f' * 64)),
+                            (original, {**original, 'index.html': 'invalid'})):
             with (self.subTest(size=len(items)), patch.object(compare, 'identity', return_value='b' * 40),
-                  patch.dict(compare.SUBJECTS, changed=(revision, tree, items)),
+                  patch.dict(compare.SUBJECTS, original=(*compare.SUBJECTS['original'][:2], base),
+                             changed=(revision, tree, items)),
                   patch.dict(compare.os.environ, APPLICATION_MODE='visit', GITHUB_JOB='original-application-window'),
                   patch.object(compare, 'build') as build, patch('builtins.print')):
                 self.assertEqual(compare.main(['original', 'light', 'original']), 1)

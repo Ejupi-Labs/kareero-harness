@@ -39,6 +39,7 @@ PLAN = {
     'close': ('-cv', '-close'),
     'closed': ('+open',),
     'retained': ('kind', 'note'),
+    'continued': ('=a',),
     'reopen': ('-kind', '-open'),
     'moving': ('+review',),
     'moved-pending': ('close',),
@@ -68,6 +69,9 @@ PHASES = ('today', *FRAMES)
 SCOPES = {'original': FRAMES[:FRAMES.index('draft')] + FRAMES[FRAMES.index('earlier-back'):], 'changed': FRAMES}
 KEYS = ('Tab', 'Return', 'shift+Tab', 'Up', 'Down', 'a', 's', 'k')
 MAX_KEYS = 100
+MAX_EVENTS = 250
+EXTRA_READINGS = 11
+TALL_CASE = ('changed', 'doubled-dark')
 MAX_DATE_TABS = 4
 
 # Frame -> (required outgoing owner, resulting phase, total commands).
@@ -110,6 +114,22 @@ def movement(action):
     if action.startswith('='):
         return action[1:], 'note'
     return {'+': 'Return', '-': 'shift+Tab'}.get(action[0], 'Tab'), action.lstrip('+-')
+
+
+def key_limit(scope, appearance):
+    return MAX_KEYS + (EXTRA_READINGS if (scope, appearance) == TALL_CASE else 0)
+
+
+def within_budget(keys, scope, appearance):
+    # Charge the extra allowance only to reading, wherever the arrows occur.
+    # Final navigation can follow a long passage without gaining any extra Tabs.
+    if len(keys) > key_limit(scope, appearance) or any(key not in KEYS for key in keys):
+        return False
+    expected = [movement(action)[0] for frame in SCOPES[scope] for action in actions(scope, frame)]
+    expected.extend(['Tab'] * MAX_DATE_TABS * sum('date' in actions(scope, frame) for frame in SCOPES[scope]))
+    if any(keys.count(key) > expected.count(key) for key in KEYS if key not in ('Up', 'Down')):
+        return False
+    return 2 * len(keys) + keys.count('Return') + 2 * keys.count('shift+Tab') <= MAX_EVENTS
 
 
 def checkpoints(scope):
@@ -187,11 +207,52 @@ def control_owner(phase, count, name):
     return ('sent.' if phase == 'sent' else 'earlier.') + name
 
 
+NOTE_STEPS = ('draft', 'departure', 'retained', 'continued')
+INSERTIONS = {'aska':'end', 'aask':'start-or-second', 'asak':'middle', 'ask':'unchanged',
+              'aak':'replacement', 'aa':'replacement', 'asa':'replacement', 'ak':'replacement', 'a':'replacement'}
+NOTE_FAILURES = tuple('note-' + first + '-' + result for first in ('return-range', 'return-direction', 'insertion')
+                      for result in (*sorted(set(INSERTIONS.values())), 'caret', 'unverified')
+                      if first != 'insertion' or result not in ('end', 'unverified'))
+
+
+def valid_note(sample, owner):
+    return (type(sample) is list and len(sample) == 5 and integer(sample[0]) and sample[0] == owner
+            and type(sample[1]) is str and sample[1] in INSERTIONS
+            and integer(sample[2], 0, len(sample[1])) and integer(sample[3], sample[2], len(sample[1]))
+            and sample[4] in ('none', 'forward', 'backward'))
+
+
+def valid_notes(proof, scope):
+    notes = proof['notes']
+    if scope == 'original':
+        return notes == []
+    if type(notes) is not list or len(notes) != 4:
+        return False
+    direction = None
+    for step, row in zip(NOTE_STEPS, notes, strict=True):
+        frame = 'draft' if step == 'departure' else step
+        index = FRAMES.index(frame)
+        if type(row) is not list or len(row) != 4 or row[0] != step:
+            return False
+        _, offset, count, sample = row
+        if (not integer(offset) or offset != proof['offsets'][index] or not integer(count)
+                or count != STEPS[scope][frame][2] or not valid_note(sample, proof['focusIds'][index])):
+            return False
+        if step == 'continued':
+            return sample[1:4] == ['aska', 4, 4]
+        direction = direction or sample[4]
+        if sample[1:] != ['ask', 3, 3, direction]:
+            return False
+    return False
+
+
 def valid_ledger(proof, scope, appearance):
     if (type(scope) is not str or scope not in SCOPES or type(appearance) is not str or appearance not in FONTS
-            or type(proof) is not dict or set(proof) != {'keys', 'calls', 'focusIds', 'positions', 'offsets'}
+            or type(proof) is not dict or set(proof) != {'keys', 'calls', 'focusIds', 'positions', 'offsets', 'notes'}
             or proof['calls'] != expected_calls(scope) or type(proof['keys']) is not list
-            or not integer(len(proof['keys']), 1, MAX_KEYS)
+            or not integer(len(proof['keys']), 1, key_limit(scope, appearance))
+            or not all(type(row) is list and len(row) == 7 for row in proof['keys'])
+            or not within_budget([row[0] for row in proof['keys']], scope, appearance)
             or any(type(proof[field]) is not list or len(proof[field]) != len(SCOPES[scope])
                    for field in ('focusIds', 'positions', 'offsets'))):
         return False
@@ -212,8 +273,6 @@ def valid_ledger(proof, scope, appearance):
         direction = None
         for j in range(end - index):
             row = proof['keys'][index]
-            if type(row) is not list or len(row) != 7:
-                return False
             key, before, previous, after, current, start, finish = row
             if (not position(start) or not position(finish) or start != scroll or before != owner
                     or not integer(previous) or identity is not None and previous != identity):
@@ -237,7 +296,7 @@ def valid_ledger(proof, scope, appearance):
         if (owner != focus or not integer(proof['focusIds'][i]) or proof['focusIds'][i] != identity
                 or not position(proof['positions'][i]) or proof['positions'][i] != scroll):
             return False
-    return index == len(proof['keys'])
+    return index == len(proof['keys']) and valid_notes(proof, scope)
 
 
 def reverse_issue(edges, before, after, *, start, end, through=4):
@@ -447,6 +506,8 @@ class Journey:
         self.owners = {}
         self.positions = []
         self.offsets = []
+        self.notes = []
+        self.return_issue = None
 
     def state(self, reason='document'):
         value = self.ui.read('window.applicationVisit?.inspect()')
@@ -476,7 +537,7 @@ class Journey:
 
         value = self.ui.read(f'window.applicationVisit.trace({self.offset})')
         self.ui.require(type(value) is dict and type(value.get('events')) is list
-                        and integer(value.get('count'), self.offset, 250)
+                        and integer(value.get('count'), self.offset, MAX_EVENTS)
                         and value['count'] == self.offset + len(value['events']), reason('event-count'))
         self.ui.require(type(value.get('calls')) is list, reason('changed-call', indexed=True))
         failure = value.get('failure')
@@ -498,8 +559,34 @@ class Journey:
         return bool(item and item['visible'] is True and item['disabled'] is disabled
                     and integer(item['id']) and state['focus'] == focus and state['focused'] == item['id'])
 
+    def observe_note(self, name, state):
+        sample = state.get('note')
+        self.ui.require(self.scope == 'changed' and self.target(state, 'note')
+                        and len(self.notes) < len(NOTE_STEPS) and name == NOTE_STEPS[len(self.notes)]
+                        and valid_note(sample, self.owners['earlier.note'])
+                        and state['focused'] == sample[0] and state['phase'] == 'unconfirmed'
+                        and self.calls == self.plan[:3 if name in ('draft','departure') else 5], 'content')
+        self.notes.append([name, len(self.gestures), len(self.calls), sample])
+        if name == 'continued':
+            result = INSERTIONS[sample[1]]
+            if result == 'end' and sample[2:4] != [4, 4]:
+                result = 'caret'
+            first = self.return_issue or 'insertion'
+            self.ui.require(not self.return_issue and result == 'end', f'note-{first}-{result}')
+            return
+        self.ui.require(sample[1] == 'ask', 'content')
+        if name == 'retained':
+            if sample[2:4] != [3, 3]:
+                self.return_issue = 'return-range'
+            elif sample[4] != self.notes[0][3][4]:
+                self.return_issue = 'return-direction'
+        else:
+            self.ui.require(sample[2:4] == [3, 3] and sample == self.notes[0][3], 'content')
+
     def send(self, key, before, expect, phase, count):
-        self.ui.require(integer(before['focused']) and len(self.gestures) < MAX_KEYS, 'target')
+        self.ui.require(integer(before.get('focused')), 'missing-focus')
+        keys = [row[0] for row in self.gestures] + [key]
+        self.ui.require(within_budget(keys, self.scope, self.appearance), 'gesture-limit')
         start = None
         reverse = key == 'shift+Tab'
         first = (before['focus'], before['focused'])
@@ -513,8 +600,13 @@ class Journey:
 
         def preflight():
             nonlocal start
-            self.ui.require(self.state() == before, 'target')
+            current = self.state()
+            self.ui.require(current == before, 'preflight-changed')
             start = self.frozen()['observedAt']
+            if key == 'a' and count == 5:
+                self.ui.require(len(self.notes) == 3 and self.notes[-1][3] == current['note']
+                                and self.target(current, 'note') and current['note'][1] == 'ask'
+                                and self.calls == self.plan[:5], 'target')
 
         released_trace = None
 
@@ -549,8 +641,13 @@ class Journey:
             self.ui.require(time.monotonic() < self.ui.deadline, 'reverse-time-4')
             released_trace = repeated
 
+        def checkpoint():
+            preflight()
+            if reverse and first[0] == 'note' and count == 3:
+                self.observe_note('departure', before)
+
         preflight()
-        self.ui.key(key, preflight, reverse_edge if reverse else None)
+        self.ui.key(key, checkpoint, reverse_edge if reverse else None)
         after = self.state()
         if key == 'Tab' and first[0] == 'date' and expect == 'next' and after['focus'] == 'date':
             # A native date input may expose multiple segments under the same owner.
@@ -658,17 +755,25 @@ class Journey:
                     self.ui.require(state['focus'] == 'next', 'focus-order')
             if name in READING:
                 state = self.reading(state, name)
+            if name in ('draft', 'retained', 'continued'):
+                self.observe_note(name, state)
             self.capture(name, state)
         self.frozen()
         proof = {'calls': self.calls, 'keys': self.gestures, 'focusIds': self.focus_ids,
-                 'positions': self.positions, 'offsets': self.offsets}
+                 'positions': self.positions, 'offsets': self.offsets, 'notes': self.notes}
         self.ui.require(valid_ledger(proof, self.scope, self.appearance), 'ledger')
         return proof
 
 
 def visit(ui, scope):
-    ui.require(type(scope) is str and scope in SCOPES, 'environment')
-    return Journey(ui, scope).run()
+    ui.require(type(scope) is str and scope in SCOPES and ui.appearance in FONTS, 'environment')
+    trip = Journey(ui, scope)
+    try:
+        return trip.run()
+    except Exception as error:
+        if trip.return_issue and str(error) not in NOTE_FAILURES:
+            ui.require(False, f'note-{trip.return_issue}-unverified')
+        raise
 
 
 if __name__ == '__main__':
