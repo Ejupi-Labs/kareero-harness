@@ -21,7 +21,7 @@ BRANCH = 'inspect-the-final-search-decision-and-its-recorded-run'
 APPEARANCES = ('light', 'doubled-dark')
 SCOPES = ('original', 'changed')
 REVISIONS = {'original': 'd68e0ef409236259a6db36eeaf871ccb3e2b154c',
-             'changed': '3f7ce77925d7d79f1c9c8a55b2e82b75b4bc870e'}
+             'changed': 'ad48963269a9afa184534ff1bd19acc896d7cf31'}
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
