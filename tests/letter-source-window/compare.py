@@ -21,7 +21,7 @@ BRANCH = 'check-the-letter-source-count-in-both-draft-editors'
 APPEARANCES = ('light', 'doubled-dark')
 SCOPES = ('campaign', 'panta')
 REVISIONS = {'before': 'f19d8c27a2ebb9db4aed451399d590b00e6f868b',
-             'current': '87839ea828a0bdf8cc6e0b737251d15044a2eed4'}
+             'current': '5df0eb0daa49cf489e6d47b5795ac47f45273d46'}
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
