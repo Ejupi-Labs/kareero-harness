@@ -44,7 +44,13 @@
 }
 .saved-model-check .button:hover { text-decoration: underline; }
 .saved-model-check .button[aria-disabled="true"] { background: var(--soft); color: var(--muted); }
-.saved-model-check [role="status"] { flex: 1 1 18rem; min-inline-size: 0; font-weight: 600; }
+.saved-model-check [role="status"] {
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+  font-weight: 600;
+  line-height: 1.375;
+}
+.saved-model-check [data-measure-answer] { min-block-size: 8.25em; }
 .saved-model-check [role="status"]:empty { display: block; min-block-size: 0; }
 .connection-local-model > .form-actions { margin-block: .5rem .25rem; }
 .connection-local-model > .form-actions .button {

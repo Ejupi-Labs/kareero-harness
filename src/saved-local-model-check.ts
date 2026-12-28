@@ -6,13 +6,13 @@ type ReadModel = (connectionId: string, generation: string) => Promise<SavedLoca
 
 function describe(result: SavedLocalModelCheck): string {
   switch (result.status) {
-    case 'stale': return 'This saved connection changed. Refresh Settings and check the model again.';
-    case 'unavailable': return 'The local check is unavailable. Make sure the saved server is running.';
+    case 'stale': return 'Connection changed. Refresh Settings and check the model again.';
+    case 'unavailable': return 'Check unavailable. Make sure the saved server is running.';
     case 'needs_model': return 'Open the saved model on this server or choose a different connection.';
-    case 'incompatible': return 'This setup is incompatible. Use the supported single-model server with an 8,192-token context.';
+    case 'incompatible': return 'Incompatible setup. Use the supported server with one model and an 8,192-token context.';
     case 'evidence_missing': return result.reason === 'profile_incomplete'
-      ? 'The server reported an incomplete profile. Check the local model configuration.'
-      : 'The model settings match. Kareero still needs to verify the server’s identity before it can draft a letter.';
+      ? 'Incomplete profile. Check the server configuration.'
+      : 'Settings match. Kareero must verify this server’s identity before drafting.';
   }
 }
 
@@ -75,8 +75,16 @@ export function createSavedModelChecks(read: ReadModel) {
     choice.feedback.textContent = 'Local model check started.';
     // Removing feedback on an earlier model may shorten the list. Compensate
     // only during the gesture, before the user can move on to something else.
-    const delta = choice.button.getBoundingClientRect().top - top;
-    if (delta && doc.getSelection()?.isCollapsed !== false) doc.defaultView?.scrollBy(0, delta);
+    const view = doc.defaultView;
+    if (view && doc.activeElement === choice.button && doc.hasFocus() && doc.getSelection()?.isCollapsed !== false) {
+      const delta = choice.button.getBoundingClientRect().top - top;
+      if (delta) view.scrollTo({top: view.scrollY + delta, behavior: 'instant'});
+      // Measure the answer space during activation only. No placeholder
+      // remains on the page and the reply never has to move the viewport.
+      choice.feedback.dataset.measureAnswer = '';
+      try { revealWorkspaceControl(choice.button, choice.feedback); }
+      finally { delete choice.feedback.dataset.measureAnswer; }
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let result: SavedLocalModelCheck = { status: 'unavailable' };
     try {

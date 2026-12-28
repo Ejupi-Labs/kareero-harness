@@ -31,7 +31,7 @@ function setup(enabled = true) {
 function description(button: HTMLElement) {
   return (button.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id)?.textContent ?? '').join(' ');
 }
-afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
+afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('saved local model check', () => {
   it('is opt-in, passive and distinguishes identical model labels by port', async () => {
@@ -139,6 +139,41 @@ describe('saved local model check', () => {
     late.pending.resolve({version:1,connectionId:first,generation,status:'needs_model'}); await tick();
     expect(late.host.textContent).not.toMatch(/Open the saved model/i);
     late.controller.dispose();
+  });
+
+  it('creates room for the second model when activated and never scrolls on reply', async () => {
+    const ui = setup(); await tick();
+    const [firstButton, button] = ui.buttons();
+    const earlier = firstButton.closest('.connection-entry')!.querySelector<HTMLElement>('[role="status"]')!;
+    const feedback = button.closest('.connection-entry')!.querySelector<HTMLElement>('[role="status"]')!;
+    earlier.textContent = 'Previous answer';
+    button.focus();
+    vi.stubGlobal('scrollY', 300);
+    const bottom = window.innerHeight;
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const scroll = vi.fn(({top, behavior}: ScrollToOptions) => {
+      expect(behavior).toBe('instant');
+      vi.stubGlobal('scrollY', top);
+    });
+    vi.stubGlobal('scrollTo', scroll);
+    const origin = () => bottom + 300 - window.scrollY - (earlier.textContent ? 130 : 230);
+    vi.spyOn(button, 'getBoundingClientRect').mockImplementation(() => new DOMRect(10, origin(), 230, 72));
+    vi.spyOn(feedback, 'getBoundingClientRect').mockImplementation(() =>
+      new DOMRect(10, origin() + 80, 320, feedback.hasAttribute('data-measure-answer') ? 200 : 36));
+    button.click();
+    expect(scroll).toHaveBeenCalledTimes(2);
+    expect(earlier.textContent).toBe('');
+    expect(origin()).toBe(bottom - 290);
+    expect(feedback.hasAttribute('data-measure-answer')).toBe(false);
+    vi.stubGlobal('scrollY', 10);
+    firstButton.focus();
+    ui.pending.resolve({version:1,connectionId:second,generation,status:'evidence_missing',reason:'owner_unverified'});
+    await tick();
+    expect(feedback.textContent).toContain('identity');
+    expect(window.scrollY).toBe(10);
+    expect(document.activeElement).toBe(firstButton);
+    expect(scroll).toHaveBeenCalledTimes(2);
+    ui.controller.dispose();
   });
 
   it.each(['status', 'both rows'])('keeps a selection across %s until the reader releases it', async scope => {
