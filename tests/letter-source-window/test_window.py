@@ -11,7 +11,7 @@ import window
 
 
 def measurement(box, clip, *, edge=True):
-    return {'box': box, 'lines': [box.copy()], 'clip': clip, 'scroll': [],
+    return {'box': box, 'lines': [box.copy()], 'lineHits': [True], 'clip': clip, 'scroll': [],
             'outline': [192, 192] if edge else [0, 0], 'focusVisible': edge, 'unobscured': True,
             'rectangleHits': [True] * 9, 'paintedHits': [True] * 9}
 
@@ -141,6 +141,20 @@ class LetterWindowTests(unittest.TestCase):
                     value[focus] = None
                     self.assertTrue(window.valid_geometry(value, appearance))
                     with self.assertRaises(window.Refused): window.layout(value, focus)
+
+    def test_pointer_requires_actual_focused_ring_even_after_keyboard_indication_ends(self):
+        value = geometry('doubled-dark', 'check')
+        button = value['check']
+        value['status'] = measurement([1800, 10000, 13000, 12000], button['clip'], edge=False)
+        button['focusVisible'] = False
+        self.assertIsNone(window.check_issue('checking', value, 'doubled-dark'))
+        self.assertEqual(window.check_issue('checking', value, 'light'), 'check-control')
+        self.assertEqual(window.check_issue('action', value, 'doubled-dark'), 'check-control')
+        button['outline'] = [0,0]
+        self.assertEqual(window.check_issue('checked', value, 'doubled-dark'), 'check-control')
+        button['outline'] = [192,192]
+        button['clip'][1] = button['box'][1]
+        self.assertEqual(window.check_issue('checked', value, 'doubled-dark'), 'check-control')
 
     def test_description_clipping_is_separate_from_focused_action(self):
         data = geometry('doubled-dark', focus='check')

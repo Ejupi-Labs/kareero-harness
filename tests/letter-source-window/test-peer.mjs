@@ -158,3 +158,29 @@ test('rounded fact probes keep original samples and never shift a center or edge
     assert.deepEqual(plain.adjusted,original);
   }
 });
+
+test('only unavailable hints join the exact source explanation on the focused check', () => {
+  const fixture = { window: { letterCase: { source: 'campaign', revision: 'current' } },
+    TextEncoder, document:{}, requestAnimationFrame() {} };
+  runInNewContext(source.replace('  function targets() {',
+    'globalThis.related = namesSources; globalThis.labels = messages; return; function targets() {'),fixture);
+  const description = {id:'sources',children:[],
+    textContent:'Counts original contributions, the selected excerpt, job title and employer. No model is contacted.'};
+  const check = {textContent:'Check model draft inputs',children:[]};
+  const status = {tagName:'P',id:'sources-status',children:[],getAttribute:()=>null,hasAttribute:()=>false};
+  for (const [text,kind] of fixture.labels) {
+    status.textContent = text;
+    const hint = ['language','fact'].includes(kind);
+    check.getAttribute = () => hint ? 'sources sources-status' : 'sources';
+    assert.equal(fixture.related(check,description,status),true);
+    for (const mutation of [{id:'detached'}, {children:[{}]}, {getAttribute:()=> 'off'}, {hasAttribute:()=>true}])
+      assert.equal(fixture.related(check,description,{...status,...mutation}),false);
+    assert.equal(fixture.related(check,{...description,textContent:'Counts original contributions.'},status),false);
+    check.getAttribute = () => hint ? 'sources' : 'sources sources-status';
+    assert.equal(fixture.related(check,description,status),false);
+  }
+  assert.equal(fixture.labels.get('Use it for Italian or fr-CH for Swiss French.'),'language');
+  assert.equal(fixture.labels.get('Checking sources on this device…'),'pending');
+  for (const count of [69,87]) assert.equal(fixture.labels.get('1 confirmed fact · '+count+
+    ' of 12,288 UTF-8 bytes. Text fits. Model, full request and token limit still unchecked.'),'checked-'+count);
+});

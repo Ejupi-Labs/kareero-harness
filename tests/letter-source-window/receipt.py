@@ -167,6 +167,10 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
                and (measurements['check'] is not None) is facts['description']
                and (measurements['description'] is not None) is facts['description']
                and (measurements['status'] is not None) is (facts['status'] not in (None, 'ready')))
+        insist(window.check_issue(name, measurements, appearance) is None)
+        if name in ('checked', 'adjust'):
+            held = by_name['retry-checking' if name == 'checked' and scope == 'panta' else 'checking']
+            insist(held['sha256'] != row['sha256'] and visit.mirrored_position(held, row))
         if facts['letter']:
             insist(all(measurements[key] is not None for key in ('language', 'kind', 'first', 'second', 'review', 'back')))
         if name == 'changed':
@@ -238,7 +242,8 @@ def checked_report(value, product, appearance, scope):
                    and len({row['facts']['statusId'] for row in (a, h, r)}) == 1
                    and len({row['facts']['form'] for row in (a, h, r)}) == 1
                    and ledger['keys'][index]['before'] == ['check', a['facts']['focused']]
-                   and visit.mirrored_position(a, h) and visit.mirrored_position(h, r))
+                   and len({row['facts']['descriptionId'] for row in (a, h, r)}) == 1
+                   and ledger['keys'][index]['toBox'] == h['measurements']['check']['box'])
             event = ledger['keys'][index]
             if event['key'] == 'primary':
                 left, top, right, bottom = a['measurements']['check']['box']

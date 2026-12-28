@@ -24,6 +24,11 @@ def observation(product='before', source='campaign', appearance='light'):
     canvas.putpixel((10, 10), (0, 0, 0))
     canvas.save(raw, 'PNG')
     image = frames.clean(raw.getvalue(), width, height)
+    images = {}
+    canvas.putpixel((50, 165), (255, 255, 255))
+    raw = io.BytesIO()
+    canvas.save(raw, 'PNG')
+    settled = frames.clean(raw.getvalue(), width, height)
     rows, inputs = [], []
     ids = {role: n + 2 for n, role in enumerate(visit.CONTROLS)}
     active = ['other', 1]
@@ -51,12 +56,14 @@ def observation(product='before', source='campaign', appearance='light'):
             data['status'] = measurement([1800, 10000, 13000, 12000], clip, edge=False)
         details = {**expected, 'main': 55, 'focused': ids[focus], 'inputCount': len(inputs),
                    'form': 80 if expected['letter'] else 0,
+                   'descriptionId': 92 if expected['description'] else 0,
                    'statusId': (93 if name == 'changed' else 91) if expected['description'] else 0,
                    'check': {'id': ids['check'], 'disabled': False, 'held': name in (
                        'choices', 'unavailable', 'fact-required', 'checking', 'retry-checking', 'changed')}
                    if expected['description'] else None}
+        images[name] = settled if name in ('checked', 'adjust') else image
         rows.append({'name': name, 'focus': focus, 'measurements': data, 'facts': details,
-                     'layout': window.layout(data, focus), 'sha256': sha256(image).hexdigest()})
+                     'layout': window.layout(data, focus), 'sha256': sha256(images[name]).hexdigest()})
 
     check_count = 0
     selected = 0
@@ -99,14 +106,14 @@ def observation(product='before', source='campaign', appearance='light'):
             'versions': {'gtk': '3.24.0', 'webkit': '2.48.0'}, 'inventory': inventory,
             'served': inventory, 'requests': ['index.html', *sorted(set(inventory) - {'index.html'})],
             'frames': rows, 'keyCount': sum(row['key'] != 'primary' for row in inputs),
-            'ledger': {'calls': calls(product, source), 'keys': inputs}}, image
+            'ledger': {'calls': calls(product, source), 'keys': inputs}}, images
 
 
 def write_case(folder, report, image):
     (folder / 'status').write_bytes(window.json_line({'phase': 'finished', 'reason': 'success'}))
     (folder / 'result.json').write_bytes(window.json_line(report))
     for record in report['frames']:
-        (folder / (record['name'] + '.png')).write_bytes(image)
+        (folder / (record['name'] + '.png')).write_bytes(image[record['name']])
 
 
 class ReceiptTests(unittest.TestCase):
@@ -139,19 +146,80 @@ class ReceiptTests(unittest.TestCase):
                 if fault == 'input': alternative['ledger']['calls'] += [visit.REVIEW]
                 receipt.checked_report(alternative, 'current', 'doubled-dark', 'panta')
 
-    def test_clipped_help_is_an_observed_layout_failure_even_when_other_content_is_exact(self):
+    def test_clipped_pending_answer_stops_even_when_other_content_is_exact(self):
         report, _ = observation('current', 'campaign', 'light')
         row = next(frame for frame in report['frames'] if frame['name'] == 'checking')
         row['measurements']['status']['clip'][3] = 100
         row['layout'] = window.layout(row['measurements'], row['focus'])
         self.assertFalse(row['layout']['statusWhole'])
-        self.assertEqual(receipt.checked_report(report, 'current', 'light', 'campaign'), (960, 700))
+        with self.assertRaises(receipt.ReceiptError):
+            receipt.checked_report(report, 'current', 'light', 'campaign')
+
+    def test_require_the_whole_hint_explanation_progress_and_answer_on_each_check(self):
+        report, _ = observation('current', 'panta', 'doubled-dark')
+        for original in report['frames']:
+            if original['focus'] != 'check':
+                continue
+            name = original['name']
+            fields = ['check']
+            if name in ('unavailable', 'fact-required', 'action', 'corrected', 'retry-action'):
+                fields.append('description')
+            if name not in ('action', 'corrected', 'retry-action'):
+                fields.append('status')
+            for field in fields:
+                for fault in ('obstructed', 'line', 'lost-probe', 'clip', 'box', 'viewport'):
+                    attempt = deepcopy(report)
+                    row = next(r for r in attempt['frames'] if r['name'] == name)
+                    item = row['measurements'][field]
+                    if fault == 'obstructed':
+                        item['rectangleHits'][4] = item['paintedHits'][4] = item['unobscured'] = False
+                    if fault == 'line': item['lineHits'][0] = False
+                    if fault == 'lost-probe': item['lineHits'] = []
+                    if fault == 'clip': item['clip'][3] = item['box'][3] - 1
+                    if fault == 'box': item['lines'][0][3] += 1
+                    if fault == 'viewport': item['box'][3] = item['clip'][3] = 481 * 64
+                    row['layout'] = window.layout(row['measurements'], 'check')
+                    with self.subTest(name=name, field=field, fault=fault), self.assertRaises(receipt.ReceiptError):
+                        receipt.checked_report(attempt, 'current', 'doubled-dark', 'panta')
+
+    def test_only_activation_can_move_the_view_and_progress_must_change(self):
+        for scope, held, result in (('campaign','checking','checked'), ('panta','checking','adjust'),
+                                    ('panta','retry-checking','checked')):
+            report, _ = observation('current', scope)
+            records = {row['name']:row for row in report['frames']}
+            for key in (held, result):
+                records[key]['measurements']['scroll'][5] = 64
+                records[key]['measurements']['description']['lineHits'][0] = False
+            self.assertEqual(receipt.checked_report(report, 'current', 'light', scope), (960,700))
+            for fault in ('same-image', 'delayed-scroll', 'nested-scroll', 'no-ring', 'changed-notice'):
+                attempt = deepcopy(report)
+                settled = next(row for row in attempt['frames'] if row['name'] == result)
+                data = settled['measurements']
+                if fault == 'same-image': settled['sha256'] = records[held]['sha256']
+                if fault == 'delayed-scroll': data['scroll'][5] += 1
+                if fault == 'nested-scroll': data['status']['scroll'] = [[120,120,100,200,0,10]]
+                if fault == 'no-ring': data['check']['outline'] = [0,0]
+                if fault == 'changed-notice': settled['facts']['descriptionId'] += 10
+                settled['layout'] = window.layout(data,'check')
+                with self.subTest(scope=scope, result=result, fault=fault), self.assertRaises(receipt.ReceiptError):
+                    receipt.checked_report(attempt, 'current', 'light', scope)
+
+    def test_matching_canonical_images_refused_even_with_a_recomputed_digest(self):
+        report, images = observation('current', 'campaign')
+        images['checked'] = images['checking']
+        next(row for row in report['frames'] if row['name'] == 'checked')['sha256'] = sha256(images['checked']).hexdigest()
+        with tempfile.TemporaryDirectory() as path:
+            folder = Path(path)
+            write_case(folder, report, images)
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.read_case(folder, 'current', 'light', 'campaign')
 
     def test_missing_extra_and_altered_frames_are_unconfirmed(self):
         with tempfile.TemporaryDirectory() as path:
             folder = Path(path)
             report, image = observation()
             write_case(folder, report, image)
+            image = image['today']
             name = folder / 'today.png'
             name.write_bytes(image + b'altered')
             with self.assertRaises(receipt.ReceiptError):
@@ -177,7 +245,7 @@ class ReceiptTests(unittest.TestCase):
                 'calls': report['ledger']['calls'][:last['callCount']],
                 'keys': report['ledger']['keys'][:last['inputCount']]})
             for row in rows:
-                (folder / (row['name'] + '.png')).write_bytes(image)
+                (folder / (row['name'] + '.png')).write_bytes(image[row['name']])
             data = folder / 'partial.json'
             data.write_bytes(window.json_line(prefix))
             checked, images = receipt.read_partial(folder, 'current', 'doubled-dark', 'panta')

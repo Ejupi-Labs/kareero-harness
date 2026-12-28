@@ -615,7 +615,7 @@ class Journey:
 
 
 FRAME_FACT_FIELDS = ('main', 'form', 'focused', 'letter', 'languageLabel', 'facts', 'language', 'selected',
-                     'status', 'statusId', 'atomic', 'description', 'checks', 'pending', 'bytes')
+                     'status', 'statusId', 'descriptionId', 'atomic', 'description', 'checks', 'pending', 'bytes')
 
 
 def facts_for_frame(state, inputs):
@@ -674,10 +674,13 @@ def valid_frame_facts(value, name, product, source):
     if not integer(value['form'], int(expected['letter']), 4096 if expected['letter'] else 0):
         return False
     if not expected['description']:
-        return value['check'] is None and integer(value['statusId'], 0, 0)
+        return (value['check'] is None and integer(value['statusId'], 0, 0)
+                and integer(value['descriptionId'], 0, 0))
     check = value['check']
     return (integer(value['statusId']) and type(check) is dict and check.keys() == {'id', 'disabled', 'held'}
-            and integer(check['id']) and check['disabled'] is False
+            and integer(check['id']) and integer(value['descriptionId'])
+            and len({value['descriptionId'], value['statusId'], check['id'], value['form'], value['main']}) == 5
+            and check['disabled'] is False
             and check['held'] is (name in ('choices', 'unavailable', 'fact-required', 'checking', 'retry-checking', 'changed'))
             and (FRAME_FOCUS[name] != 'check' or check['id'] == value['focused']))
 
@@ -685,8 +688,9 @@ def valid_frame_facts(value, name, product, source):
 def mirrored_position(first, second):
     a, b = first['measurements'], second['measurements']
     return (a['scroll'][4:] == b['scroll'][4:] and a['viewport'] == b['viewport']
-            and a['check']['box'] == b['check']['box']
-            and [row[4:] for row in a['check']['scroll']] == [row[4:] for row in b['check']['scroll']])
+            and all(a[key]['box'] == b[key]['box'] and
+                    [row[4:] for row in a[key]['scroll']] == [row[4:] for row in b[key]['scroll']]
+                    for key in ('check', 'status')))
 
 
 def visit(ui, product, source):
@@ -741,19 +745,19 @@ def visit(ui, product, source):
         journey.activate(action, allow=('check',), key=key)
         held = ready(lambda s: s['pending'] and s['checks'] == index and s['status'] == 'pending')
         require(held['selected'] == expected and held['form'] == action['form']
+                and held['descriptionId'] == action['descriptionId']
                 and held['statusId'] == action['statusId'] and Journey.owner(held) == Journey.owner(action), 'target')
         journey.frame(pending_name, held)
-        require(mirrored_position(ui.frames[-2], ui.frames[-1]), 'geometry')
         ui.phase('release')
         ui.owner()
         require(journey.state() == held and not journey.trace()['events'], 'ledger')
         require(ui.read('window.letterVisit.release()') is True, 'release')
         result = ready(lambda s: not s['pending'] and s['status'] == answer)
         require(result['selected'] == expected and result['form'] == held['form']
+                and result['descriptionId'] == held['descriptionId']
                 and result['statusId'] == held['statusId'] and Journey.owner(result) == Journey.owner(held)
                 and result['language'] == held['language'] and result['calls'] == held['calls'], 'target')
         journey.frame('adjust' if answer == 'fact-size' else 'checked', result)
-        require(mirrored_position(ui.frames[-2], ui.frames[-1]), 'geometry')
 
     if current:
         check(1, 'first', 'fact-size' if panta else 'checked-69')

@@ -32,11 +32,17 @@ PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'finished')
 REASONS = ('pending', 'success', 'environment', 'sandbox', 'settings', 'gtk', 'assets', 'load',
            'web-process-terminated', 'ownership', 'javascript', 'input', 'export', 'document', 'route',
            'content', 'release', 'target', 'ledger', 'focus-order', 'geometry', 'snapshot-image',
-           'snapshot-viewport-changed', 'unexpected', *journey.FACT_REASONS, *journey.REVERSE_REASONS)
+           'snapshot-viewport-changed', 'unexpected', 'check-control', 'check-explanation',
+           'check-hint', 'check-answer', 'same-image', *journey.FACT_REASONS, *journey.REVERSE_REASONS)
 REASON_PHASES = {
     'success': ('finished',), 'gtk': ('load-renderer',), 'route': journey.PHASES,
     'focus-order': journey.PHASES, 'snapshot-image': journey.FRAMES,
     'snapshot-viewport-changed': journey.FRAMES,
+    'same-image': ('adjust','checked'),
+    'check-control': tuple(name for name, focus in journey.FRAME_FOCUS.items() if focus == 'check'),
+    'check-explanation': ('unavailable', 'fact-required', 'action', 'corrected', 'retry-action'),
+    'check-hint': ('unavailable', 'fact-required'),
+    'check-answer': ('checking', 'retry-checking', 'adjust', 'checked'),
     **{reason: ('selection', 'correction') for reason in journey.FACT_REASONS},
     **{reason: ('language', 'selection', 'correction', 'back') for reason in journey.REVERSE_REASONS},
 }
@@ -278,11 +284,13 @@ def valid_hits(hits):
 
 
 def valid_measure(value, max_lines=24):
-    return (type(value) is dict and value.keys() == {'box', 'lines', 'clip', 'scroll', 'outline',
+    return (type(value) is dict and value.keys() == {'box', 'lines', 'lineHits', 'clip', 'scroll', 'outline',
                                                      'focusVisible', 'unobscured',
                                                      'rectangleHits', 'paintedHits'}
             and valid_box(value['box']) and valid_box(value['clip'], empty=True) and type(value['lines']) is list
             and 1 <= len(value['lines']) <= max_lines and all(valid_box(line) for line in value['lines'])
+            and type(value['lineHits']) is list and len(value['lineHits']) in (0, len(value['lines']))
+            and all(type(hit) is bool for hit in value['lineHits'])
             and type(value['scroll']) is list and len(value['scroll']) <= 12
             and all(type(row) is list and len(row) == 6
                     and all(journey.integer(x, 0, 100000) for x in row[:4])
@@ -360,10 +368,43 @@ def layout(value, focus):
               'noHorizontalOverflow': value['scroll'][1] <= value['scroll'][0] and all(
                   row[1] <= row[0] for label in MEASUREMENTS if value[label] is not None
                   for row in value[label]['scroll'])}
+    if focus == 'check':
+        # The control has a persistent :focus outline even when the browser's
+        # keyboard focus indication is suppressed after pointer activation.
+        result['checkRing'] = (width > 0 and inside(ring, target['clip'])
+                               and inside(ring, [0, 0, *value['viewport'][2:4]]))
     for name in CONTEXT:
         if value[name] is not None:
             result[name + 'Whole'] = whole(value[name])
     return result
+
+
+def readable(value, key):
+    item = value[key]
+    return (item is not None and item['unobscured'] and len(item['lineHits']) == len(item['lines'])
+            and all(item['lineHits']) and inside(item['box'], [0, 0, *value['viewport'][2:4]])
+            and inside(item['box'], item['clip']) and all(inside(line, item['box']) for line in item['lines']))
+
+
+def check_issue(name, value, appearance):
+    if journey.FRAME_FOCUS.get(name) != 'check':
+        return None
+    flags = layout(value, 'check')
+    after = name in REASON_PHASES['check-answer']
+    # Pointer activation may clear :focus-visible while the actual :focus
+    # outline remains. Inspect the painted extent in both input modes.
+    target = value['check']
+    if (not readable(value, 'check') or not flags['noHorizontalOverflow'] or not flags['clearSeparation']
+            or not flags['checkRing']
+            or not (target['focusVisible'] or after and appearance == 'doubled-dark')):
+        return 'check-control'
+    if after:
+        return None if readable(value, 'status') else 'check-answer'
+    if not readable(value, 'description'):
+        return 'check-explanation'
+    if name in REASON_PHASES['check-hint'] and not readable(value, 'status'):
+        return 'check-hint'
+    return None
 
 
 class Window:
@@ -703,6 +744,9 @@ class Window:
         value = self.read('window.letterVisit?.geometry()')
         require(valid_geometry(value, self.appearance) and focus in MEASUREMENTS
                 and valid_measure(value.get(focus)), 'geometry')
+        if focus == 'check':
+            issue = check_issue(self.step, value, self.appearance)
+            require(issue is None, issue)
         sample = value[focus]
         return (inside(sample['box'], sample['clip']) and all(inside(line, sample['clip']) for line in sample['lines'])
                 and sample['unobscured'])
@@ -714,6 +758,8 @@ class Window:
         self.owner()
         before = self.read('window.letterVisit?.geometry()')
         require(valid_geometry(before, self.appearance), 'geometry')
+        issue = check_issue(self.step, before, self.appearance)
+        require(issue is None, issue)
         flags = layout(before, 'check')
         require(all(flags.get(name) is True for name in ('actionWhole', 'focusOutline', 'clearSeparation',
                                                          'noHorizontalOverflow', 'descriptionWhole')), 'geometry')
@@ -763,6 +809,8 @@ class Window:
             return None
 
         serial, before = self.until(stable, 'snapshot-viewport-changed', 2)
+        issue = check_issue(name, before, self.appearance)
+        require(issue is None, issue)
         wk = self.webkit
         surface = self.async_result(
             lambda cancel, done: self.view.get_snapshot(wk.SnapshotRegion.VISIBLE, wk.SnapshotOptions.NONE,
@@ -781,9 +829,13 @@ class Window:
         except Exception:
             raise Refused('snapshot-image') from None
         self.owner()
+        digest = sha256(data).hexdigest()
+        if name in REASON_PHASES['same-image']:
+            require(self.frames[-1]['sha256'] != digest, 'same-image')
+            require(journey.mirrored_position(self.frames[-1], {'measurements': before}), 'geometry')
         self.output.put(name + '.png', data)
         self.frames.append({'name': name, 'focus': focus, 'measurements': before, 'layout': layout(before, focus), 'facts': facts,
-                            'sha256': sha256(data).hexdigest()})
+                            'sha256': digest})
 
 
 def main(args):

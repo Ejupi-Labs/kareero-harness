@@ -172,13 +172,22 @@
   const publication = title + ' · ' + employer + ' · ';
   const guidance = 'Counts original contributions, the selected excerpt, job title and employer. No model is contacted.';
   const verdict = (size) => '1 confirmed fact · ' + size +
-    ' of 12,288 bytes. The selected text fits. The model, complete request and token limit still need checking.';
+    ' of 12,288 UTF-8 bytes. Text fits. Model, full request and token limit still unchecked.';
   const messages = new Map([
-    ['', 'ready'], ['For a local model draft, choose it for Italian or fr-CH for Swiss French.', 'language'],
-    ['Choose at least one confirmed fact.', 'fact'], ['Checking the selected sources on this device…', 'pending'],
+    ['', 'ready'], ['Use it for Italian or fr-CH for Swiss French.', 'language'],
+    ['Choose at least one confirmed fact.', 'fact'], ['Checking sources on this device…', 'pending'],
     ['A contribution exceeds 2,000 bytes. Choose a shorter confirmed fact.', 'fact-size'],
     [verdict(69), 'checked-69'], [verdict(87), 'checked-87'],
   ]);
+  function namesSources(check, description, status) {
+    if (!check || !description || !status || !description.id || status.id !== description.id + '-status' ||
+        status.tagName !== 'P' || [check,description,status].some(node => node.children.length) ||
+        ![null,'polite'].includes(status.getAttribute('aria-live')) || status.hasAttribute('aria-hidden') ||
+        description.textContent !== guidance || check.textContent !== 'Check model draft inputs') return false;
+    const hint = ['language','fact'].includes(messages.get(status.textContent));
+    return check.getAttribute('aria-describedby') === description.id + (hint ? ' ' + status.id : '');
+  }
+
   function targets() {
     const main = one(document, '#main-content');
     // Campaign opens a second heading inside the original goal's shortlist.
@@ -213,11 +222,10 @@
     const statuses = [...(panel?.querySelectorAll('[role=status]') ?? [])];
     if (statuses.length > 1) spill = true;
     const statusNode = statuses.length === 1 ? statuses[0] : null;
-    const described = controls.check?.getAttribute('aria-describedby');
-    const description = one(panel,'p[id]', node => node.id === described && named(node,guidance));
-    const related = !!description && described === description.id &&
-      [...document.querySelectorAll('[id]')].filter(node => node.id === described).length === 1 &&
-      controls.check?.parentElement === panel && statusNode?.parentElement === panel;
+    const description = one(panel,'p[id]', node => named(node,guidance));
+    const related = namesSources(controls.check,description,statusNode) && panel.children.length === 3 &&
+      [description,controls.check,statusNode].every((node,index) => panel.children[index] === node) &&
+      [description,statusNode].every(item => [...document.querySelectorAll('[id]')].filter(node => node.id === item.id).length === 1);
     const label = (field,text) => !!field && !!one(form,'label', node => node.control === field && named(node,text));
     const boxes = form?.querySelectorAll('input[data-material-focus^="fact-"]');
     const factLabels = boxes?.length === 2 &&
@@ -283,7 +291,7 @@
         ? [active.selectionStart, active.selectionEnd] : null,
       selected:[controls.first?.checked === true,controls.second?.checked === true],
       status:statusNode ? messages.get(statusNode.textContent) ?? 'other' : null,
-      statusId:id(statusNode), atomic:statusNode?.getAttribute('aria-atomic') === 'true', description:v.related };
+      descriptionId:id(v.description), statusId:id(statusNode), atomic:statusNode?.getAttribute('aria-atomic') === 'true', description:v.related };
   }
   const unit = number => Math.round(number * 64);
   const box = rect => [rect.left, rect.top, rect.right, rect.bottom].map(unit);
@@ -336,16 +344,24 @@
     return points.map(([x, y]) => node.contains(elementAt(x, y)));
   }
 
-  function measure(node, rounded = false) {
+  function measure(node, rounded = false, verifyText = false) {
     if (!visible(node)) return null;
     const bounds = node.getBoundingClientRect();
     const range = document.createRange();
     const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    const lines = [];
+    const lines = [], lineHits = [];
     for (let leaf = text.nextNode(); leaf; leaf = text.nextNode()) {
       if (!leaf.textContent.trim() || !visible(leaf.parentElement)) continue;
       range.selectNodeContents(leaf);
-      lines.push(...[...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0).map(box));
+      const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+      if (verifyText && !rects.length) return null;
+      for (const rect of rects) {
+        lines.push(box(rect));
+        if (verifyText) {
+          const points = probePoints(rect,null,false);
+          lineHits.push(!!points && probeHits(node,points.original,(x,y) => document.elementFromPoint(x,y)).every(Boolean));
+        }
+      }
     }
     const field = node.matches('input,select');
     if (!lines.length && field) lines.push(box(bounds));
@@ -356,6 +372,7 @@
       bottom = Math.min(innerHeight, visualViewport.height);
     for (let parent = node.parentElement; parent && parent !== document.scrollingElement; parent = parent.parentElement) {
       const css = getComputedStyle(parent);
+      if (verifyText && css.opacity !== '1') lineHits.fill(false);
       const clipsX = /^(auto|scroll|hidden|clip)$/.test(css.overflowX);
       const clipsY = /^(auto|scroll|hidden|clip)$/.test(css.overflowY);
       if (!clipsX && !clipsY) continue;
@@ -367,13 +384,15 @@
         unit(parent.scrollLeft), unit(parent.scrollTop)]);
     }
     const style = getComputedStyle(node);
-    const outline = style.outlineStyle === 'none' ? 0
+    const transparent = color => color === 'transparent' || /^rgba\(.*,[ ]*0\)$/u.test(color);
+    if (verifyText && (style.opacity !== '1' || transparent(style.color))) lineHits.fill(false);
+    const outline = ['none','hidden'].includes(style.outlineStyle) || transparent(style.outlineColor) ? 0
       : Math.max(0, unit(parseFloat(style.outlineWidth)));
     const points = probePoints(bounds, style, rounded);
     if (!points) return null;
     const rectangleHits = probeHits(node, points.original, (x, y) => document.elementFromPoint(x, y));
     const paintedHits = probeHits(node, points.adjusted, (x, y) => document.elementFromPoint(x, y));
-    return { box: box(bounds), lines, clip: [left, top, Math.max(left, right), Math.max(top, bottom)].map(unit), scroll,
+    return { box: box(bounds), lines, lineHits, clip: [left, top, Math.max(left, right), Math.max(top, bottom)].map(unit), scroll,
       outline: [outline, unit(parseFloat(style.outlineOffset))], focusVisible: node.matches(':focus-visible'),
       unobscured: paintedHits.every(Boolean), rectangleHits, paintedHits };
   }
@@ -386,8 +405,8 @@
       font:getComputedStyle(document.documentElement).fontSize, dark:matchMedia('(prefers-color-scheme: dark)').matches,
       timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone === 'UTC',
       ...Object.fromEntries(Object.entries(view.controls).map(([key,node]) => [key,measure(node, node?.tagName === 'BUTTON' ||
-        (view.factLabels && (key === 'first' || key === 'second')))])),
-      description:measure(view.description), status:measure(view.statusNode),
+        (view.factLabels && (key === 'first' || key === 'second')), key === 'check')])),
+      description:measure(view.description,false,true), status:measure(view.statusNode,false,true),
     };
     if (fact === undefined) return result;
     const target = view.controls[fact];
