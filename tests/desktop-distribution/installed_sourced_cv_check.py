@@ -17,6 +17,7 @@ from installed_desktop_package import (
     read_private_result, registered_home, require, sha, write_private_result,
 )
 from installed_desktop_resources import RESOURCE_FAILURES, ResourceFailure, observe_resources
+from installed_order_focus import FAILURES as FOCUS_FAILURES
 from installed_sourced_cv_phases import DIRECT_STEPS, REOPEN_STEPS, FAILURES as WINDOW_FAILURES
 from installed_sourced_cv_producer import PRODUCER_FAILURES, ProducerFailure, image_digest, produce
 from installed_sourced_cv_records import RECORD_FAILURES, RecordsFailure, read_seed, read_direct, read_cold
@@ -42,11 +43,11 @@ STEPS = (
 )
 DIGESTS = {'frames-verified': 'focusSha256', 'seed-verified': 'seedSha256', 'direct-records-verified': 'directSha256',
            'cold-records-unchanged': 'coldSha256'}
-FAILURES = WINDOW_FAILURES | PRODUCER_FAILURES | RECORD_FAILURES | RESOURCE_FAILURES | {
+FAILURES = frozenset().union(WINDOW_FAILURES, PRODUCER_FAILURES, RECORD_FAILURES, RESOURCE_FAILURES, FOCUS_FAILURES, {
     'account-preflight', 'package-verification', 'occupied-workspace', 'unexpected-failure',
     'session-start', 'window-start', 'window-identity', 'accessibility-unavailable', 'control-unavailable',
     'native-state', 'window-close', 'scope-retirement', 'driver-verification', 'sourced-cv-drift',
-}
+})
 
 
 def input_digest(directory, names, *, staged=False):
@@ -247,8 +248,6 @@ def main():
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):
         return 2
-    from installed_order_focus import FAILURES as FOCUS_FAILURES
-    FAILURES.update(FOCUS_FAILURES)
     if args.action == 'compare':
         try:
             compare(args.directory, pins)
