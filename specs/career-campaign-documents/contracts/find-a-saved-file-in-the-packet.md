@@ -32,3 +32,7 @@ Use the isolated WebKit comparison at `366cde9bd52b8e4ecf3c718d5263f2cd9e8d5207`
 3. Check keyboard operation, source and return focus, announcements, readable guidance and complete control visibility at a regular light size and at 600 × 480 with doubled text in dark appearance. Retain observations of any baseline defect. Stop on an unexpected action, focus loss or unproven ownership. No scripted focus, DOM writes, extra grants, access to a real account or connected service, or personal data.
 
 Before the visit qualify two independent inventories of each renderer from one fresh run. Preserve the exact source, workflow, isolated input, image and receipt controls, and bound every command and gesture. Keep the tests separate from installed evidence. The two visits cannot establish CV reopening, platform support, real storage or release readiness.
+
+## Bind the same journey to the corrected test order
+
+Use `6270a4aeee28c19e78c0dcd4aa6dd9048fbc5d76` (tree `86eb92c418291078af1855bde869af3467a1bd3b`) as the changed source for both inventories and visits. Against `420fb0e543da69aa1602735727613c368a6696a6` this changes only the test for the order of the single reviewed packet after the refreshed library presents the letter before the CV. Prove that the production files match, keep both original and changed identities explicit, and qualify new inventories. The task, controls and interaction requirements are unchanged.
