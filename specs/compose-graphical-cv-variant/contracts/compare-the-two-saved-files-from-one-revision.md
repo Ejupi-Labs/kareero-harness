@@ -18,3 +18,9 @@ Extend [Read saved file](read-saved-file.md) and [the saved Plain check](../../i
 ## Verification
 
 Exercise the mounted view and real adapters for both source families. Include a later draft, a Plain result absent from the current page, a withheld or contradictory projection, no Plain export, a sibling with identical bytes, a different draft root or publication, changed ordering or provenance, a photo on and off, invalid pixels, late and crossed responses, cold reopen, keyboard return and the original standalone actions. Count boundary calls and compare the stored words, versions and native evidence independently. Inspect real installed controls and both documents before crediting full acceptance. Actual page review and external application eligibility remain separate.
+
+## Return to the pair after a photo decision
+
+Start with the exact saved Plain version. Choose the two-column layout, change the crop, cancel a replacement and save the separate reviewed copy. Open History after navigating away or reopening the workspace. Require both exact file identities and the words in the original order, including a repeated line. The image must come from the selected saved copy even if the source photo changed or is gone. Opening an adjacent copy with the same bytes must never substitute its version or update the current draft. An uncertain save stays checkable until confirmed. A missing, conflicting or withdrawn counterpart must leave an explicit route back to the original receipt.
+
+Cover both Campaign and retained Panta material with the production readers. Repeat with Photo off and with a changed order or omission. Reject late results after Back, goal changes and replacement requests. Verify that comparison cannot save, approve, restore a photo or rewrite history. Keep real Word, restart, keyboard and installed checks separate from mounted examples.
