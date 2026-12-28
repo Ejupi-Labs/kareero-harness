@@ -25,7 +25,7 @@ export function attachSavedFileReader(
   let image: HTMLImageElement | undefined;
   let busy = false;
 
-  function clear() {
+  function clear(clearNotice = true) {
     attempt++;
     if (image) {
       image.onload = image.onerror = null;
@@ -39,7 +39,7 @@ export function attachSavedFileReader(
     busy = false;
     trigger.removeAttribute('aria-disabled');
     trigger.setAttribute('aria-expanded', 'false');
-    notice.textContent = '';
+    if (clearNotice) notice.textContent = '';
   }
 
   function close() {
@@ -160,7 +160,8 @@ export function attachSavedFileReader(
     dismiss() { if (busy || reader) clear(); },
     hold() {
       const ownedFocus = reader?.contains(doc.activeElement);
-      clear();
+      // History owns the shared notice while withdrawing this receipt.
+      clear(false);
       trigger.setAttribute('aria-disabled', 'true');
       if (ownedFocus) {
         view.check.focus({ preventScroll: true });

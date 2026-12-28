@@ -16,6 +16,7 @@ export function attachSavedCvPair(
   file: SavedGraphicalReview,
   read: (file: SavedGraphicalReview, signal: AbortSignal) => Promise<SavedCvPair>,
   begin: () => { current(): boolean; canReveal(): boolean } | undefined,
+  receipt: () => 'ready' | 'held' | 'gone',
 ) {
   const { panel, notice, reviewed, actions } = view;
   const doc = panel.ownerDocument;
@@ -40,6 +41,7 @@ export function attachSavedCvPair(
   unavailable.hidden = true;
   notice.before(unavailable);
   let request: AbortController | undefined;
+  let back: HTMLButtonElement | undefined;
   let reader: HTMLElement | undefined;
   let image: HTMLImageElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -67,7 +69,7 @@ export function attachSavedCvPair(
         owner.abort();
         if (delayedNotice !== owner) return;
         delayedNotice = undefined;
-        if (panel.isConnected && panel.contains(notice) && notice.firstChild === prior) report(message);
+        if (panel.isConnected && panel.contains(notice) && notice.firstChild === prior && receipt() !== 'gone') report(message);
       }, { signal: owner.signal });
       return;
     }
@@ -83,6 +85,8 @@ export function attachSavedCvPair(
   }
 
   function clear() {
+    back?.remove();
+    back = undefined;
     delayedNotice?.abort();
     delayedNotice = undefined;
     request?.abort();
@@ -107,9 +111,9 @@ export function attachSavedCvPair(
   function availability(held: boolean, loading: boolean) {
     if (held || loading) {
       const ownedFocus = reader?.contains(doc.activeElement);
-      clear();
+      if (reader || request) fail('History changed. The comparison closed.');
       trigger.setAttribute('aria-disabled', 'true');
-      if (ownedFocus && view.check.isConnected) {
+      if (!loading && ownedFocus && view.check.isConnected) {
         view.check.focus({ preventScroll: true });
         revealWorkspaceControl(view.check);
       }
@@ -126,7 +130,37 @@ export function attachSavedCvPair(
 
   function fail(message: string) {
     clear();
+    const state = receipt();
+    if (state === 'gone') return;
+    if (state === 'held') trigger.setAttribute('aria-disabled', 'true');
     report(message);
+    const control = button('Back to saved receipt');
+    back = control;
+    control.classList.add('saved-cv-pair-back');
+    notice.after(control);
+    control.onclick = event => {
+      if (event.defaultPrevented || back !== control || !control.isConnected || control.parentElement !== panel ||
+          actions.parentElement !== panel || doc.hidden || control.closest('[hidden], [inert]')) return;
+      const current = receipt();
+      if (current === 'gone') return;
+      const usable = (node: HTMLButtonElement) => node.parentElement === actions && !node.disabled &&
+        !node.closest('[hidden], [inert], [aria-disabled="true"]');
+      const target = current === 'ready' && usable(trigger) ? trigger : view.check;
+      if (!usable(target)) return;
+      if (current === 'held') {
+        // A return to Check does not resolve the hold. Keep the refusal,
+        // including one waiting for the reader to release selected text.
+        control.remove();
+        back = undefined;
+        unavailable.hidden = false;
+      } else {
+        const selected = selectingNotice() && (delayedNotice || ownNotice === notice.textContent);
+        clear();
+        if (selected) report('');
+      }
+      target.focus({ preventScroll: true });
+      if (doc.activeElement === target) revealWorkspaceControl(target);
+    };
   }
 
   function show(pair: Extract<SavedCvPair, { state: 'matched' }>, focus: boolean) {
@@ -270,5 +304,8 @@ export function attachSavedCvPair(
   }
 
   trigger.addEventListener('click', () => { void open(); });
-  return { trigger, clear, availability };
+  function reportReceiptHold(message: string) {
+    if (receipt() === 'held') report(message);
+  }
+  return { trigger, clear, availability, reportReceiptHold };
 }

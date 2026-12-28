@@ -230,13 +230,15 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     openedGraphical?.comparison?.clear();
   }
 
+  function comparisonHeld({ operation, composition }: GraphicalReview) {
+    return !pairs || [operation, composition.root, composition.revision]
+      .some(reference => pairs.held(reference.operationId));
+  }
+
   function updateComparison() {
     const current = openedGraphical;
-    if (!current?.comparison || !pairs) return;
-    const { operation, composition } = current.review;
-    const blocked = current.held || [operation, composition.root, composition.revision]
-      .some(reference => pairs.held(reference.operationId));
-    current.comparison.availability(blocked, more.hasAttribute('aria-disabled'));
+    if (!current?.comparison) return;
+    current.comparison.availability(current.held || comparisonHeld(current.review), more.hasAttribute('aria-disabled'));
   }
 
   function claimRecoveryIntent() {
@@ -516,7 +518,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
 
   async function loadPage(before: string | null) {
     cvDetail?.receipt?.close();
-    dismissFileReaders();
+    // updateComparison withdraws the pair as soon as loading starts. Keep
+    // its original receipt reachable until another detail takes its place.
+    openedGraphical?.fileReader?.dismiss();
     const current = ++catalogRead;
     deferredItems = [];
     retainedPageSelection?.abort();
@@ -669,7 +673,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       openedGraphical.held = true;
       updateComparison();
       openedGraphical.fileReader?.hold();
-      openedGraphical.view.notice.textContent = 'Current confirmation unavailable. The earlier review is shown below.';
+      const message = 'Current confirmation unavailable. The earlier review is shown below.';
+      if (openedGraphical.comparison) openedGraphical.comparison.reportReceiptHold(message);
+      else openedGraphical.view.notice.textContent = message;
       openedGraphical.view.edit.setAttribute('aria-disabled', 'true');
     }
   }
@@ -807,7 +813,13 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           canReveal: () => position.unchanged() && !doc.hidden,
         };
       }
-      openedGraphical.comparison = attachSavedCvPair(view, next, pairs.read, startFileRead);
+      const receipt = structuredClone(next);
+      openedGraphical.comparison = attachSavedCvPair(view, next, pairs.read, startFileRead, () => {
+        if (!currentHost() || editor || view.panel.parentElement !== detail || openedGraphical?.view !== view ||
+            openedGraphical.review !== next || view.panel.dataset.graphicalReview !== receipt.operation.operationId ||
+            !sameGraphicalVersion(receipt, next)) return 'gone';
+        return openedGraphical.held || comparisonHeld(next) ? 'held' : 'ready';
+      });
       openedGraphical.fileReader = attachSavedFileReader(view, next, drafts.graphicalFile.readContents, startFileRead);
       updateComparison();
     }

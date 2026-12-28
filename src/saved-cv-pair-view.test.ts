@@ -35,13 +35,16 @@ function mount(read: (file: SavedGraphicalReview, signal: AbortSignal) => Promis
   file = makeFile(), current = () => true, canReveal = () => true) {
   const panel = document.body.appendChild(document.createElement('section'));
   const actions = document.createElement('div');
+  const check = document.createElement('button');
+  check.textContent = 'Check saved file';
+  actions.append(check);
   const notice = document.createElement('p');
   notice.setAttribute('role', 'status');
   const reviewed = document.createElement('div');
   const outside = document.body.appendChild(document.createElement('button'));
   panel.append(actions, notice, reviewed);
-  const view = { panel, actions, notice, reviewed } as ReturnType<typeof graphicalHistoryDetail>;
-  const handle = attachSavedCvPair(view, file, read, () => ({ current, canReveal }));
+  const view = { panel, actions, notice, reviewed, check } as ReturnType<typeof graphicalHistoryDetail>;
+  const handle = attachSavedCvPair(view, file, read, () => ({ current, canReveal }), () => current() ? 'ready' : 'gone');
   const section = () => panel.querySelector<HTMLElement>('[data-saved-cv-pair]');
   const control = (label: string) => [...panel.querySelectorAll('button')].find(button => button.textContent === label)!;
   const activate = (button: HTMLButtonElement) => { button.focus(); button.click(); };
@@ -98,6 +101,46 @@ it.each([
   expect(view.section()).toBeNull();
   expect(view.notice.textContent).toMatch(expected);
   expect(view.trigger.getAttribute('aria-disabled')).not.toBe('true');
+});
+
+it('returns only to the same receipt when its Compare opener is gone', async () => {
+  const read = vi.fn(async () => ({ state: 'missing' as const }));
+  const view = mount(read);
+  view.activate(view.trigger);
+  await settle();
+  const back = view.control('Back to saved receipt');
+  view.trigger.remove();
+  const check = vi.fn();
+  view.check.addEventListener('click', check);
+  view.activate(back);
+  expect(document.activeElement).toBe(view.check);
+  expect(check).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('keeps selected progress through withdrawal and never refocuses on release', async () => {
+  const view = mount(() => new Promise<SavedCvPair>(() => {}));
+  const selection = document.getSelection()!;
+  try {
+    view.activate(view.trigger);
+    const progress = view.notice.textContent;
+    selection.selectAllChildren(view.notice);
+    view.availability(false, true);
+    expect(selection.toString()).toBe(progress);
+    view.availability(false, false);
+    view.activate(view.control('Back to saved receipt'));
+    expect(document.activeElement).toBe(view.trigger);
+    expect(selection.toString()).toBe(progress);
+    view.outside.focus();
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+    await settle();
+    expect(view.notice.textContent).toBe('');
+    expect(document.activeElement).toBe(view.outside);
+  } finally {
+    selection.removeAllRanges();
+    view.clear();
+  }
 });
 
 it('cancels crossed reads and keeps a later outside control focused', async () => {

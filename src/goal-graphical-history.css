@@ -12,6 +12,8 @@
 .graphical-history-detail .actions { display: flex; flex-wrap: wrap; gap: .75rem; }
 .graphical-history-detail .actions + p { color: var(--muted); }
 .graphical-history-detail button { max-inline-size: 100%; white-space: normal; }
+.saved-cv-pair-back { margin-block: .25rem .75rem; min-block-size: 2.75rem; }
+.saved-cv-pair-back:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .graphical-history-detail ol { padding-inline-start: 1.5rem; }
 .graphical-history-detail li { margin-block: .55rem; white-space: pre-wrap; }
 .document-history[hidden] { display: none; }

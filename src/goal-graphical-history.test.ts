@@ -538,6 +538,132 @@ it.each(['Campaign', 'Panta'] as const)('compares the two %s files from History 
   expect(f.call.mock.calls.filter(([name]) => name === 'list_campaign_materials')).toHaveLength(3);
 });
 
+const backToReceipt = 'Back to saved receipt';
+
+for (const family of ['Campaign', 'Panta'] as const) {
+  it.each(['missing', 'changed version', 'withdrawn'] as const)(
+    'returns to the same ' + family + ' receipt after a %s comparison without another read', async cause => {
+      const f = await pairedHistory(family, cause !== 'changed version');
+      const panel = f.detail(), opener = f.trigger(), check = fileButton(panel, 'Check saved file');
+      const list = 'list_campaign_materials';
+      const late = delayedReply();
+      const sibling = fixtureId(986);
+      if (cause === 'withdrawn') {
+        f.call.mockReturnValueOnce(late.promise);
+        await choose(opener);
+        expect(panel.textContent).toContain('Reading the saved Plain and Graphical');
+        await f.refresh();
+        expect(document.activeElement).toBe(fileButton(f.host, 'Refresh history'));
+      } else {
+        const counterpart = structuredClone(f.plain);
+        if (cause === 'missing') {
+          counterpart.state = 'reviewed';
+          counterpart.document = null;
+        } else {
+          // Establish the exact off-page version before returning its equal-byte sibling.
+          await choose(opener);
+          await choose(fileButton(f.pair()!, 'Close comparison'));
+          counterpart.document!.fileVersionId = sibling;
+        }
+        f.replies[list] = { reviews: [counterpart], nextBefore: null };
+        const start = f.call.mock.calls.length;
+        await choose(opener);
+        expect(f.call.mock.calls.slice(start).map(([name]) => name)).toEqual(['campaign_graphical_cv_file', list]);
+        expect(f.call.mock.calls.at(-1)).toEqual([list, { input: { goalId, before: null, operationId: f.plain.operation.operationId } }]);
+        expect(panel.textContent).toContain(cause === 'missing' ? 'no saved Plain file' : 'pair could not be verified');
+      }
+
+      const back = fileButton(panel, backToReceipt);
+      expect(back.closest('[hidden], [inert]')).toBeNull();
+      expect(panel.querySelector('img, [data-saved-cv-pair]')).toBeNull();
+      expect(panel.textContent).not.toContain(sibling);
+      const count = f.call.mock.calls.length;
+      const target = cause === 'changed version' ? check : opener;
+      if (target === check) expect(opener.getAttribute('aria-disabled')).toBe('true');
+      await choose(back);
+      expect(document.activeElement).toBe(target);
+      expect(back.isConnected).toBe(false);
+      expect(f.detail()).toBe(panel);
+      expect(panel.dataset.graphicalReview).toBe(f.graphical.operation.operationId);
+      expect(panel.textContent).toContain(f.graphical.document.fileVersionId);
+      expect(f.trigger()).toBe(opener);
+      f.row().focus();
+      if (cause === 'withdrawn') late.resolve(structuredClone(f.replies.campaign_graphical_cv_file));
+      back.click(); await flush();
+      expect(document.activeElement).toBe(f.row());
+      expect(f.call).toHaveBeenCalledTimes(count);
+      expect(panel.querySelector('img, [data-saved-cv-pair]')).toBeNull();
+    });
+}
+
+it.each(['release', 'retire'] as const)(
+  'protects selected Panta progress when History withdraws the Graphical version before %s', async mode => {
+    const f = await pairedHistory('Panta', true);
+    const panel = f.detail(), opener = f.trigger(), check = fileButton(panel, 'Check saved file');
+    const notice = panel.querySelector<HTMLElement>('[role="status"]')!;
+    const late = delayedReply();
+    f.call.mockReturnValueOnce(late.promise);
+    await choose(opener);
+    const progress = notice.textContent, original = notice.firstChild;
+    expect(progress).toContain('Reading the saved Plain and Graphical');
+    const crossed = structuredClone(f.entry);
+    crossed.review.document.fileVersionId = fixtureId(987);
+    f.page.reviews = [crossed, f.newer];
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(notice);
+    try {
+      await f.refresh();
+      expect(fileButton(panel, 'Read saved file').getAttribute('aria-disabled')).toBe('true');
+      expect(opener.getAttribute('aria-disabled')).toBe('true');
+      expect(fileButton(panel, backToReceipt).isConnected).toBe(true);
+      late.resolve(structuredClone(f.replies.campaign_graphical_cv_file));
+      await flush();
+      expect(selection.toString()).toBe(progress);
+      expect(notice.firstChild).toBe(original);
+      expect(panel.querySelector('img, [data-saved-cv-pair]')).toBeNull();
+      expect(document.activeElement).toBe(fileButton(f.host, 'Refresh history'));
+      if (mode === 'retire') f.visit.dispose();
+    } finally {
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+    }
+    await flush();
+    if (mode === 'retire') {
+      expect(notice.textContent).not.toContain('Current confirmation unavailable');
+    } else {
+      expect(f.detail()).toBe(panel);
+      expect(notice.textContent).toContain('Current confirmation unavailable');
+      expect(panel.textContent).toContain(f.graphical.document.fileVersionId);
+      expect(panel.textContent).not.toContain(crossed.review.document.fileVersionId);
+      expect(document.activeElement).toBe(fileButton(f.host, 'Refresh history'));
+      await choose(fileButton(panel, backToReceipt));
+      expect(document.activeElement).toBe(check);
+      expect(notice.textContent).toContain('Current confirmation unavailable');
+      expect(panel.querySelector('img, [data-saved-cv-pair]')).toBeNull();
+    }
+    expect(f.call.mock.calls.map(([name]) => name)).toEqual([
+      'list_campaign_materials', 'campaign_graphical_cv_file', 'campaign_graphical_cv_file', 'list_campaign_materials',
+    ]);
+  });
+
+it('retires Back when a same-byte graphical sibling takes the place of the earlier receipt', async () => {
+  const f = history();
+  await flush();
+  const [first, , sibling] = f.buttons();
+  await choose(first);
+  const panel = f.detail();
+  await choose(fileButton(panel, compareFiles));
+  const obsolete = fileButton(panel, backToReceipt);
+  await choose(sibling);
+  const count = f.call.mock.calls.length, focused = document.activeElement;
+  expect(f.detail()).not.toBe(panel);
+  expect(f.detail().textContent).toContain(f.b.document.fileVersionId);
+  obsolete.click(); await flush();
+  expect(document.activeElement).toBe(focused);
+  expect(f.call).toHaveBeenCalledTimes(count);
+  expect(f.detail().textContent).not.toContain(backToReceipt);
+});
+
 it.each(['plain', 'graphical'] as const)('keeps an equal-byte %s conflict held across rechecks and paging', async kind => {
   const f = await pairedHistory('Campaign');
   await choose(f.trigger());
