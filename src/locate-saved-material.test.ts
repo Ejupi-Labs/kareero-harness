@@ -16,12 +16,15 @@ const preparationReads = [
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  document.documentElement.scrollTop = 0;
   document.body.replaceChildren();
 });
 
 describe('Find the confirmed original through the native campaign packet adapter', () => {
-  it.each(['new CV', 'recovered CV save', 'earlier letter'] as const)('finds the %s without changing another choice', async scenario => {
-    const letter = scenario === 'earlier letter', recover = scenario === 'recovered CV save';
+  it.each(['new CV', 'recovered CV save', 'earlier letter', 'letter above', 'letter below', 'visible letter',
+    'moved while reading', 'scrolled on focus'] as const)('finds the %s without changing another choice', async scenario => {
+    const recover = scenario === 'recovered CV save', letter = scenario !== 'new CV' && !recover;
     const { review } = draftFixture();
     const file = {
       fileVersionId: fixtureId(301), filename: letter ? 'Cover letter.docx' : 'CV variant.docx',
@@ -71,7 +74,39 @@ describe('Find the confirmed original through the native campaign packet adapter
       expect(call.mock.calls).toStrictEqual([...packetReads, ...preparationReads]);
       const before = call.mock.calls.length;
       if (letter) {
-        control('open-' + original.operation.operationId).click(); await flush();
+        const open = control('open-' + original.operation.operationId);
+        if (scenario === 'earlier letter') {
+          open.click(); await flush();
+        } else {
+          open.focus();
+          const top = scenario === 'letter above' ? 14.5 : scenario === 'visible letter' ? 150 : 485.5;
+          vi.stubGlobal('visualViewport', { offsetTop: 16, height: 480 });
+          vi.stubGlobal('scrollY', 140);
+          const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+          const measure = HTMLElement.prototype.getBoundingClientRect;
+          vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            return this.dataset.materialFocus === 'review-heading' ? new DOMRect(30, top, 480, 28) : measure.call(this);
+          });
+          const headingFocus = vi.fn((event: FocusEvent) => {
+            if ((event.target as HTMLElement).dataset.materialFocus === 'review-heading' && scenario === 'scrolled on focus') {
+              document.documentElement.scrollTop = 70;
+            }
+          });
+          root.addEventListener('focusin', headingFocus);
+          open.click();
+          if (scenario === 'moved while reading') control('kind').focus();
+          await flush();
+          root.removeEventListener('focusin', headingFocus);
+          if (scenario === 'moved while reading') {
+            expect(document.activeElement).toBe(control('kind'));
+          } else {
+            expect(document.activeElement).toBe(control('review-heading'));
+          }
+          if (scenario === 'letter above' || scenario === 'letter below') {
+            expect(scroll.mock.calls).toEqual([[{ top: scenario === 'letter above' ? 128 : 168, behavior: 'instant' }]]);
+          } else expect(scroll).not.toHaveBeenCalled();
+          if (scenario === 'scrolled on focus') expect(document.documentElement.scrollTop).toBe(70);
+        }
         expect(call.mock.calls.slice(before)).toStrictEqual([
           ['read_campaign_standalone_letter', { input: {
             vacancy: { kind: 'campaign', campaignId: context.campaignId }, assessment: context.assessmentId,

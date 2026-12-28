@@ -23,6 +23,14 @@ The normal document refresh is the source of the result. Never locate a cached r
 - Check mounted behavior with an earlier selected role and a different review, explicit paging, dismiss, retry, replacement, delayed replies after moving to another control or selecting text, keyboard and pointer. The exact checkbox and version must agree. Keep the original label copyable.
 - Compare the original and changed journey in regular and 600 × 480 windows. Verify wrapping, focus visibility, announcement order, dark and light appearance and doubled text. Exercise the installed application separately, including reopen after restart. A source receipt, a matching row, a reviewed packet and a delivered application are distinct evidence.
 
+## Keep the saved letter heading visible after Open
+
+In paired visit 52253948051 both 960 × 700 windows stopped because the focused Saved document heading or its text escaped the viewport after Open. Both 600 × 480 windows at double text completed the journey. Avoid assuming that the browser's default focus scroll exposes a complete line and focus ring.
+
+When the completed read of a verified original letter still owns the user's Open action, move focus to its existing heading without automatic scrolling. If focus, document visibility and scroll ownership remain intact, use the existing workspace reveal behavior once to bring the heading and ring fully into the visual viewport. Keep a visible heading still. Do not recenter the document or schedule later scrolling. Preserve the current selection, user navigation, later interactions, inactive-window behavior, other result states and CV recovery.
+
+Check partial clipping at both edges, a visual viewport offset, an already visible heading and a later competing interaction. Keep the two matching letter versions and earlier role assignment. Verify the corrected result in both window sizes with real keys. A stopped baseline stays a recorded refusal, never a successful comparison. Rebuild and requalify the changed source for both the paired and installed visits.
+
 ## Compare the earlier letter with the choice already in the packet
 
 Use the isolated WebKit comparison at `366cde9bd52b8e4ecf3c718d5263f2cd9e8d5207` for the interaction pattern. Verify the unchanged packaged renderer inputs of `e24866bc397bdeb197840c0d265869597a75bebf` and `420fb0e543da69aa1602735727613c368a6696a6` in separate private displays. Observe the actual application entered through Today. Only the native service boundary is synthetic. Use an eligible Campaign shortlist listing, a saved original and a copy with the same visible file name and bytes but a different identity. Keep their order, roles and review provenance observable.
