@@ -1,4 +1,4 @@
-name: Verify the two original saved Word files
+name: Observe one synthetic numbered document
 
 on:
   workflow_dispatch:
@@ -7,101 +7,60 @@ permissions:
   contents: read
 
 jobs:
-  installed-pair:
-    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.repository == 'Ejupi-Labs/kareero-harness' && github.ref == 'refs/heads/check-the-saved-graphical-receipt-after-reopening'
-    name: Open both Word files after restarting the installed app
+  list-projection:
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.repository == 'Ejupi-Labs/kareero-harness' && github.ref == 'refs/heads/compare-the-native-list-with-its-own-synthetic-paragraphs'
+    name: Compare one ordered list with five synthetic paragraphs
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 12
     env:
-      RUSTUP_TOOLCHAIN: 1.96.0
-      EXPECTED_REVISION: '92df36ba277b0d6f1ac13ddfd77d4f17a0bacda2'
-      EXPECTED_TREE: 'e1f5928dcb8621e967dc5c2e65e8c088637a33d3'
       PYTHONDONTWRITEBYTECODE: '1'
     defaults:
       run:
         shell: bash
-        working-directory: product
     steps:
-      - name: Check out the selected verifier
+      - name: Check out the selected comparison without repository credentials
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
-          path: verifier
           fetch-depth: 0
           persist-credentials: false
-      - name: Check out the reviewed product separately
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ env.EXPECTED_REVISION }}
-          path: product
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Confirm both sources before running either
+      - name: Confirm the product and verifier before testing the reader
         env:
           CHECK_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           test "$CHECK_ENVIRONMENT" = github-hosted
-          test "$RUNNER_OS" = Linux
-          test "$RUNNER_ARCH" = X64
-          test "$(id -u)" != 0
+          test "$RUNNER_OS" = Linux && test "$RUNNER_ARCH" = X64
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/linux-desktop.yml@$GITHUB_REF"
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
-          test "$(pwd -P)" = "$GITHUB_WORKSPACE/product"
-          test "$(git log -1 --format='%H %T')" = "$EXPECTED_REVISION $EXPECTED_TREE"
-          test "$(git -C ../verifier rev-parse HEAD)" = "$GITHUB_SHA"
-          for root in product verifier; do
-            cd "$GITHUB_WORKSPACE/$root"
-            test "$(git rev-parse --show-toplevel)" = "$GITHUB_WORKSPACE/$root"
-            test -z "$(git status --porcelain --untracked-files=all)"
-          done
-          git merge-base --is-ancestor "$EXPECTED_REVISION" HEAD
-          git diff --check "$EXPECTED_REVISION" HEAD
-          git diff --no-renames --name-status "$EXPECTED_REVISION" HEAD | diff -u <(cat <<'PATHS'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 118389b4458af4d4c0422585a6f502ca9ad40b5e
+          test "$(git rev-parse HEAD~2)" = d8ed051192d205318381c3d8d3de3f6ffc9ba1b0
+          test "$(git rev-parse d8ed051192d205318381c3d8d3de3f6ffc9ba1b0^{tree})" = 0e3a767a9e2e77f107d0f23bd55d154be3476006
+          test "$(git rev-parse 92df36ba277b0d6f1ac13ddfd77d4f17a0bacda2^{tree})" = e1f5928dcb8621e967dc5c2e65e8c088637a33d3
+          git merge-base --is-ancestor 92df36ba277b0d6f1ac13ddfd77d4f17a0bacda2 d8ed051192d205318381c3d8d3de3f6ffc9ba1b0
+          test "$(git rev-list --count d8ed051192d205318381c3d8d3de3f6ffc9ba1b0..HEAD)" = 2
+          test -z "$(git status --porcelain --untracked-files=all --ignored)"
+          git diff --check d8ed051192d205318381c3d8d3de3f6ffc9ba1b0 HEAD
+          git diff --name-status --no-renames d8ed051192d205318381c3d8d3de3f6ffc9ba1b0 HEAD | diff -u <(cat <<'PATHS'
           M	.github/workflows/linux-desktop.yml
           M	specs/compose-graphical-cv-variant/contracts/compare-the-two-saved-files-from-one-revision.md
-          A	tests/desktop-distribution/installed_pair_cv_check.py
-          A	tests/desktop-distribution/installed_pair_cv_docx.py
-          A	tests/desktop-distribution/installed_pair_cv_phases.py
-          A	tests/desktop-distribution/installed_pair_cv_records.py
-          A	tests/desktop-distribution/installed_pair_cv_window.py
-          M	tests/desktop-distribution/linux_package_smoke.py
-          M	tests/desktop-distribution/run_installed_sourced_cv.sh
-          A	tests/desktop-distribution/test_installed_pair_cv_check.py
-          A	tests/desktop-distribution/test_installed_pair_cv_records.py
-          A	tests/desktop-distribution/test_installed_pair_cv_window.py
-          M	tests/desktop-distribution/test_linux_package_smoke.py
+          A	tests/desktop-distribution/run_synthetic_list.sh
+          A	tests/desktop-distribution/synthetic_list.py
+          A	tests/desktop-distribution/test_synthetic_list.py
           PATHS
           ) -
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24.18.1
-          package-manager-cache: false
-      - name: Check the package and both Word observers in isolation
+          git diff --exit-code 92df36ba277b0d6f1ac13ddfd77d4f17a0bacda2 HEAD -- src src-tauri tests/desktop-distribution/installed_desktop_window.py
+          bash --noprofile --norc -n tests/desktop-distribution/run_synthetic_list.sh
+      - name: Install only the desktop observation dependencies
         run: |
           set -euo pipefail
-          python3 -B tests/linux-desktop/historical-launch.seam.py
-          cd "$GITHUB_WORKSPACE/verifier/tests/desktop-distribution"
-          python3 -B -m unittest -q test_linux_package_smoke.PairDispatchTests test_installed_pair_cv_check test_installed_pair_cv_records test_installed_pair_cv_window test_installed_panta_cv_check test_installed_pending_cv_check
-      - name: Install native build dependencies
-        run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf
-          rustup toolchain install 1.96.0 --profile minimal
-          rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
-          sudo apt-get install -y --no-install-recommends libgl1-mesa-dri xvfb xauth xdotool wmctrl x11-utils dbus-x11 bubblewrap xdg-dbus-proxy openbox libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi python3-pyatspi
-      - name: Build the unchanged default package and verify both installed visits
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils dbus-daemon libglib2.0-bin gir1.2-gtk-3.0 gir1.2-webkit2-4.1 python3-gi python3-pyatspi at-spi2-core libgl1-mesa-dri fonts-dejavu-core
+      - name: Require offline refusals and one fresh private observation
         run: |
           set -euo pipefail
-          umask 077
-          python3 -B "$GITHUB_WORKSPACE/verifier/tests/desktop-distribution/linux_package_smoke.py" --product "$PWD" --revision "$EXPECTED_REVISION"
-          output=$(mktemp -d "$RUNNER_TEMP/kareero-linux-package.XXXXXXXX")
-          trap 'rm -rf "$output"' EXIT
-          python3 -B tools/distribution/package_unix.py --product "$PWD" --output "$output"
-          set -- "$output"/*.tar.gz
-          test "$#" -eq 1
-          test -f "$1"
-          python3 -B "$GITHUB_WORKSPACE/verifier/tests/desktop-distribution/linux_package_smoke.py" --product "$PWD" --revision "$EXPECTED_REVISION" --archive "$1" >"$output/package.json"
-          cat "$output/package.json"
-          test "$(git log -1 --format='%H %T')" = "$EXPECTED_REVISION $EXPECTED_TREE"
-          bash "$GITHUB_WORKSPACE/verifier/tests/desktop-distribution/run_installed_sourced_cv.sh" "$1" "$output/package.json" "$EXPECTED_REVISION" "$EXPECTED_TREE"
+          cd tests/desktop-distribution
+          /usr/bin/python3 -EsB -m unittest -q test_synthetic_list
+          cd "$GITHUB_WORKSPACE"
+          bash --noprofile --norc "$GITHUB_WORKSPACE/tests/desktop-distribution/run_synthetic_list.sh"
