@@ -1,5 +1,6 @@
 import type { NativeConnectionStatus } from './local-connection-status';
 import type { SavedLocalModelCheck } from './native-connection-actions';
+import { trackCheckReturn } from './return-from-focused-check';
 import { revealWorkspaceControl } from './workspace-focus';
 
 type ReadModel = (connectionId: string, generation: string) => Promise<SavedLocalModelCheck>;
@@ -22,6 +23,7 @@ type Choice = {
   button: HTMLButtonElement;
   group: HTMLElement;
   feedback: HTMLElement;
+  navigation?: ReturnType<typeof trackCheckReturn>;
 };
 
 function revealModel({button, group}: Choice) {
@@ -45,6 +47,7 @@ export function createSavedModelChecks(read: ReadModel) {
   let active: Choice | null = null;
   const deferred = new Map<Choice, string>();
   let lifetime: AbortController | null = null;
+  let bindings: AbortController | null = null;
   const held = new Set<string>();
   const physical = (event: KeyboardEvent) =>
     event.code === 'NumpadEnter' || event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD ? 'NumpadEnter' : 'Enter';
@@ -81,8 +84,10 @@ export function createSavedModelChecks(read: ReadModel) {
     return false;
   }
 
-  async function check(choice: Choice) {
+  async function check(choice: Choice, event: MouseEvent) {
     if (active || !current(choice)) return;
+    for (const other of choices) if (other !== choice) other.navigation?.reset();
+    const settle = choice.navigation?.started(event);
     const doc = choice.button.ownerDocument;
     const reading = doc.getSelection()?.isCollapsed === false;
     const top = choice.button.getBoundingClientRect().top;
@@ -113,11 +118,11 @@ export function createSavedModelChecks(read: ReadModel) {
       finally { for (const sample of samples) sample.remove(); }
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let result: SavedLocalModelCheck = { status: 'unavailable' };
+    let result: SavedLocalModelCheck | undefined;
     try {
       // The native read has its own ten-second deadline. Also bound a missing IPC reply.
-      const missingReply = new Promise<SavedLocalModelCheck>(resolve => {
-        timer = setTimeout(() => resolve({status: 'unavailable'}), 11_000);
+      const missingReply = new Promise<undefined>(resolve => {
+        timer = setTimeout(() => resolve(undefined), 11_000);
       });
       result = await Promise.race([read(id, generation), missingReply]);
     } catch { /* Do not display transport errors or server text. */ }
@@ -127,8 +132,10 @@ export function createSavedModelChecks(read: ReadModel) {
       enableChecks();
     }
     if (!current(choice)) return;
-    deferred.set(choice, describe(result));
+    deferred.set(choice, describe(result ?? {status: 'unavailable'}));
     publish();
+    if (result && !deferred.has(choice)) settle?.();
+    else choice.navigation?.reset();
   }
 
   return {
@@ -148,6 +155,8 @@ export function createSavedModelChecks(read: ReadModel) {
     },
     render(root: HTMLElement, entries: NativeConnectionStatus[]) {
       // Each render replaces the bindings, even if a refresh brings the same IDs back.
+      bindings?.abort();
+      bindings = new AbortController();
       deferred.clear();
       choices = [];
       for (const group of root.querySelectorAll<HTMLElement>('.saved-model-check')) {
@@ -155,8 +164,27 @@ export function createSavedModelChecks(read: ReadModel) {
         const feedback = group.querySelector<HTMLElement>('[role="status"]');
         const entry = entries[Number(group.dataset.modelIndex)];
         if (!button || !feedback || !entry || entry.kind !== 'localServer' || entry.state !== 'ready') continue;
-        const choice = {button, feedback, group, entry};
+        const choice: Choice = {button, feedback, group, entry};
+        const prior = choices.at(-1);
         choices.push(choice);
+        const row = group.parentElement;
+        const previousRow = prior?.group.parentElement;
+        if (prior && row && previousRow && row.previousElementSibling === previousRow) {
+          // Non-ready rows have no Check. Never skip one to find a similarly named Disconnect.
+          const selector = ':scope > .actions > button[data-connection-action="native-disconnect"]';
+          const disconnect = previousRow.querySelector<HTMLButtonElement>(selector);
+          const previousIndex = prior.group.dataset.modelIndex;
+          const index = group.dataset.modelIndex;
+          const previous = () => {
+            if (!disconnect || !root.contains(row) || row.previousElementSibling !== previousRow ||
+                group.parentElement !== row || prior.group.parentElement !== previousRow || !current(prior) ||
+                prior.group.dataset.modelIndex !== previousIndex || group.dataset.modelIndex !== index ||
+                disconnect.dataset.index !== previousIndex) return null;
+            const controls = previousRow.querySelectorAll(selector);
+            return controls.length === 1 && controls[0] === disconnect ? disconnect : null;
+          };
+          choice.navigation = trackCheckReturn(button, previous, () => !active && current(choice), bindings.signal);
+        }
         button.onfocus = () => {
           if (current(choice) && root.ownerDocument.activeElement === button) revealModel(choice);
         };
@@ -167,22 +195,27 @@ export function createSavedModelChecks(read: ReadModel) {
           held.add(key);
         };
         // Preserve the keyboard position when a primary press lands on the
-        // already focused button. Leave pointer events, click and Tab native.
+        // already focused button. Leave pointer events and click native.
         button.onmousedown = event => {
           const doc = button.ownerDocument;
           if (event.button !== 0 || event.buttons !== 1 || event.detail !== 1 ||
               event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.getModifierState('AltGraph') ||
               doc.activeElement !== button || !doc.hasFocus() || doc.hidden || !doc.getSelection()?.isCollapsed ||
               button.closest(':disabled, [aria-disabled="true"], [hidden], [inert], [aria-hidden="true"]')) return;
-          if (!active && root.contains(group) && current(choice)) event.preventDefault();
+          if (!active && root.contains(group) && current(choice)) {
+            event.preventDefault();
+            choice.navigation?.pressed(event);
+          }
         };
         button.onclick = event => {
-          if (event.detail <= 1 && root.contains(group)) void check(choice);
+          if (event.detail <= 1 && root.contains(group)) void check(choice, event);
         };
       }
       enableChecks();
     },
     unmount() {
+      bindings?.abort();
+      bindings = null;
       lifetime?.abort();
       lifetime = null;
       deferred.clear();
