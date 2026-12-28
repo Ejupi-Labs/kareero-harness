@@ -3,6 +3,8 @@
 from contextlib import contextmanager
 import time
 
+from pyatspi.appevent import EventType
+
 from installed_firefox_popup import native_menu_tree, popup_event_loop
 from installed_inbox_check import CheckFailure, PRESENTATION_CAUSES, require
 
@@ -28,6 +30,9 @@ LIMIT = 512
 
 
 def event_kind(raw):
+    if type(raw) is EventType:
+        # The binding parses stripped components. Only its original string is evidence.
+        raw = str.__str__(raw)
     require(type(raw) is str and 0 < len(raw) <= 128, PREFIX + "kind-invalid")
     kind = SYSTEM_EVENTS.get(raw, raw)
     if kind in EVENTS:

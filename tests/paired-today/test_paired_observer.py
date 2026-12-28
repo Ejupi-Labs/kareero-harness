@@ -21,6 +21,11 @@ WORKFLOW = ".github/workflows/linux-desktop.yml"
 REVISION = "a" * 40
 
 
+class BindingEventType(str):
+    def __str__(self):
+        raise AssertionError("event conversion must not dispatch")
+
+
 @contextmanager
 def imports(directory):
     # Use the staged receipt interpreter, including its original file and browser checks.
@@ -29,6 +34,8 @@ def imports(directory):
             if name.startswith(("installed_", "linux_")) or name in ("today_journey", "question_presentation"):
                 del sys.modules[name]
         sys.modules["pyatspi"] = ModuleType("pyatspi")
+        sys.modules["pyatspi.appevent"] = ModuleType("pyatspi.appevent")
+        sys.modules["pyatspi.appevent"].EventType = BindingEventType
         sys.modules["gi.repository"] = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
         yield tuple(importlib.import_module(name) for name in (
             "installed_inbox_check", "installed_firefox_assets", "installed_desktop_window", "today_journey"))

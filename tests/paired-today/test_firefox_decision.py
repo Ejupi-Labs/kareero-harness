@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import paired_observer as comparison
-from test_paired_observer import SOURCE, imports
+from test_paired_observer import BindingEventType, SOURCE, imports
 
 
 class FirefoxDecision(unittest.TestCase):
@@ -441,9 +441,43 @@ class FirefoxDecision(unittest.TestCase):
                         self.assertLess(self.samples[0], 0.81)
                         self.assertAlmostEqual(self.samples[1] - self.samples[0], 0.12)
 
+    def test_binding_preserves_only_the_underlying_exact_signal(self):
+        self.stage(False)
+        import question_presentation as proof
+
+        for raw in (*proof.EVENTS, *proof.SYSTEM_EVENTS):
+            wrapped = BindingEventType(raw)
+            wrapped.major = "unrelated"
+            self.assertIs(type(proof.event_kind(wrapped)), str)
+            self.assertEqual(proof.event_kind(wrapped), proof.event_kind(raw))
+        for fault, kind, expected in (
+                ("empty-add", "object:children-changed:add", None),
+                ("popup-depart", "object:children-changed:remove", None),
+                ("insert", "object:text-changed:insert", "settle-changed"),
+                ("delete", "object:text-changed:delete", "settle-changed")):
+            with self.subTest(fault=fault):
+                result = self.question(fault, kinds={kind: BindingEventType(kind + ":system")})
+                self.assertEqual(result, proof.PREFIX + expected if expected else None)
+                self.assertEqual(self.keys, ["Return"])
+                self.assertEqual(len(self.samples), 0 if expected else 2)
+                self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
+
     def test_unknown_details_never_become_a_positive_signal(self):
         add = "object:children-changed:add"
+
+        class Impostor(BindingEventType):
+            def __str__(self):
+                return add
+
+        class OtherString(str):
+            pass
+
         for kind, cause in (
+                (Impostor(add), "kind-invalid"), (OtherString(add), "kind-invalid"),
+                (BindingEventType(""), "kind-invalid"), (BindingEventType("x" * 129), "kind-invalid"),
+                (BindingEventType(add + ":"), "kind-empty"), (BindingEventType(" " + add), "kind"),
+                (BindingEventType(add + ":system:system"), "kind-system"),
+                (BindingEventType(add + ":SYSTEM"), "kind"), (BindingEventType(add + "\0"), "kind"),
                 ("object:bounds-changed:", "kind-empty"), (add + ":", "kind-empty"),
                 ("object:state-changed:showing:system", "kind-system"),
                 ("object:property-change:accessible-name:system", "kind-system"),
