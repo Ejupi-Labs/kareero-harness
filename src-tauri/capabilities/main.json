@@ -6,6 +6,7 @@
   "permissions": [
     "allow-local-goals",
     "allow-goal-campaign-controls",
+    "allow-read-campaign-activity",
     "allow-goal-gmail-mandate",
     "allow-career-document-reads",
     "allow-career-document-selection",

@@ -35,7 +35,7 @@ export type DiscoveryReview = {
   campaignId: string; revision: 0; reviewDigest: string; plan: SearchPlan; effectiveSearchBudget: SearchBudget;
 };
 export type ReviewRequest = SearchPlan & { version: 1; requestId: string; campaignId: string; expectedRevision: 0 };
-export type CandidateScope = { goalId: string; campaignId: string; expectedRevision: number; operationId: string };
+export type CandidateScope = { goalId: string; campaignId: string; expectedRevision: number; operationId: string; recordKey?: string };
 export type CandidateAction = 'candidate_status' | 'review_candidates' | 'advance_candidates';
 type CandidateRow = { title: string; sourceUrl: string; apiUrl: string | null; stage: string; reason: string | null;
   verificationId: string | null; assessmentId: string | null; rank: number | null };
@@ -82,10 +82,13 @@ function lead(value: unknown): value is Lead {
 function verification(value: unknown): value is Verification {
   return object(value) && text(value.sourceUrl, 2048) && text(value.status, 50);
 }
+function attemptStatus(value: unknown): value is keyof typeof attemptStates {
+  return typeof value === 'string' && Object.hasOwn(attemptStates, value);
+}
 function attempt(value: unknown): value is Attempt {
   return object(value) && isGoalId(value.operationId) && integer(value.startedAt, 1, 253402300799)
     && (value.revision === undefined || integer(value.revision, 1))
-    && typeof value.status === 'string' && Object.hasOwn(attemptStates, value.status) && list(value.leads, 20, lead)
+    && attemptStatus(value.status) && list(value.leads, 20, lead)
     && (value.postings === undefined || list(value.postings, 20, verification));
 }
 function campaign(value: unknown): value is Campaign {
@@ -96,6 +99,43 @@ function campaign(value: unknown): value is Campaign {
 }
 function connection(value: unknown): value is DiscoveryConnection {
   return object(value) && isGoalId(value.id) && isGoalId(value.generation) && text(value.model, 200);
+}
+
+function exact(value: object, ...fields: string[]) {
+  return Reflect.ownKeys(value).length === fields.length && fields.every(field => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, field);
+    return descriptor?.enumerable && 'value' in descriptor;
+  });
+}
+const hash = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const bindingFields = ['goalId', 'campaignId', 'expectedRevision', 'operationId', 'recordKey'];
+
+export function recordedScope(scope: CandidateScope) {
+  return exact(scope, ...bindingFields) && isGoalId(scope.goalId) && isGoalId(scope.campaignId) &&
+    isGoalId(scope.operationId) && integer(scope.expectedRevision, 1) && hash(scope.recordKey);
+}
+
+export function recordedReply(reply: unknown, scope: CandidateScope, action: CandidateAction, digest?: string): reply is CandidateState {
+  if (!object(reply) || !exact(reply, 'version', ...bindingFields, 'reviewDigest', 'status', 'authorized',
+    'hasMatching', 'matching', 'expiresAt', 'candidates', 'shortlist') || reply.version !== 1 ||
+    reply.goalId !== scope.goalId || reply.campaignId !== scope.campaignId || reply.operationId !== scope.operationId ||
+    reply.expectedRevision !== scope.expectedRevision || reply.recordKey !== scope.recordKey ||
+    !hash(reply.reviewDigest) || (digest !== undefined && reply.reviewDigest !== digest) ||
+    typeof reply.authorized !== 'boolean' || typeof reply.hasMatching !== 'boolean' ||
+    (reply.hasMatching ? !isMatchingPlan(reply.matching) : reply.matching !== null) ||
+    !integer(reply.expiresAt, 1, 253402300799) || typeof reply.status !== 'string' ||
+    !candidateStatuses.includes(reply.status) || (action === 'review_candidates') !== (reply.status === 'review') ||
+    !list(reply.candidates, 20, candidateRow) || !reply.candidates.length || !list(reply.shortlist, 20, isGoalId)) return false;
+  const rows = reply.candidates;
+  if (Object.keys(rows).length !== rows.length || Object.keys(reply.shortlist).length !== reply.shortlist.length) return false;
+  const assessments = rows.flatMap(row => row.assessmentId ? [row.assessmentId] : []);
+  if (new Set(assessments).size !== assessments.length || rows.some(row =>
+    !exact(row, 'title', 'sourceUrl', 'apiUrl', 'stage', 'reason', 'verificationId', 'assessmentId', 'rank') ||
+    !['pending_source', 'pending_assessment', 'eligible', 'needs_review', 'skipped', 'blocked', 'waiting_for_companion'].includes(row.stage) ||
+    (row.stage === 'eligible' && (!row.assessmentId || !row.verificationId ||
+      row.reason !== 'eligible' || !integer(row.rank, 0, 255))))) return false;
+  const ranked = rows.filter(row => row.stage === 'eligible').sort((a, b) => b.rank! - a.rank!);
+  return sameMatching(reply.shortlist, ranked.map(row => row.assessmentId));
 }
 
 export function createOnlineDiscovery(call: Invoke = invoke) {
@@ -135,6 +175,18 @@ export function createOnlineDiscovery(call: Invoke = invoke) {
       return { campaigns: records.flatMap(record => record.campaigns), next: page.nextAfterCampaignId as string | null };
     },
     async candidates(action: CandidateAction, scope: CandidateScope, digest?: string): Promise<CandidateState> {
+      if ('recordKey' in scope) {
+        if (!recordedScope(scope) || !['candidate_status', 'review_candidates', 'advance_candidates'].includes(action) ||
+            (action === 'advance_candidates' ? !hash(digest) : digest !== undefined)) throw new Error('Invalid saved search');
+        const { goalId, campaignId, expectedRevision, operationId, recordKey } = scope;
+        const binding = { campaignId, expectedRevision, operationId, recordKey };
+        const request = { version: 1, ...binding, step: action, ...(action === 'advance_candidates' ? { reviewDigest: digest } : {}) };
+        const reply = await waitForNativeResponse(call('goal_campaign_search', {
+          input: { goalId, action: 'recorded_candidates', request },
+        }), action === 'advance_candidates' ? 45_000 : 10_000);
+        if (!recordedReply(reply, { goalId, ...binding }, action, digest)) throw new Error('Saved result did not match');
+        return reply;
+      }
       const {goalId, ...binding} = scope;
       const reply = await send(goalId, action, { version: 1, ...binding, ...(action === 'advance_candidates' ? { reviewDigest: digest } : {}) });
       if (reply.goalId !== goalId || reply.campaignId !== scope.campaignId || reply.operationId !== scope.operationId
@@ -179,13 +231,13 @@ export function createOnlineDiscovery(call: Invoke = invoke) {
       if (reply.status !== 'authorized' || reply.campaignId !== review.campaignId
           || reply.revision !== 1 || !integer(reply.nextDue, 1)) throw new Error('Campaign authorization was not confirmed');
     },
-    async run(goalId: string, item: Campaign, requestId: string) {
+    async run(goalId: string, item: Campaign, requestId: string): Promise<keyof typeof attemptStates | 'idle'> {
       const reply = await send(goalId, 'run_due', {
         version: 1, requestId, campaignId: item.campaignId, expectedRevision: item.revision, expectedDue: item.nextDue,
       });
       if (reply.status === 'idle') return 'idle';
       if (reply.operationId !== requestId || reply.campaignId !== item.campaignId || reply.revision !== item.revision
-          || typeof reply.status !== 'string' || !Object.hasOwn(attemptStates, reply.status)) {
+          || !attemptStatus(reply.status)) {
         throw new Error('Campaign run was not confirmed');
       }
       return reply.status;

@@ -251,6 +251,11 @@ fn saved_local_model_has_one_separate_local_main_window_read() {
 }
 
 #[test]
+fn scheduled_search_activity_has_one_passive_command_in_the_local_main_window() {
+    assert_local_presentation_command("allow-read-campaign-activity", "read_campaign_activity");
+}
+
+#[test]
 fn cv_order_feedback_has_one_bundled_local_main_command() {
     assert_local_presentation_command(
         "allow-announce-cv-order-outcome",

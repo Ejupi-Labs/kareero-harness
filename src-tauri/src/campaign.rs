@@ -5,6 +5,7 @@ use crate::{
     vacancy_assessment::matching::MatchingPlan,
 };
 pub use provider_connections::discovery::{DiscoveryOutcome as DiscoveryResult, Lead};
+pub(crate) mod activity;
 pub mod browser;
 pub(crate) mod gmail_candidates;
 mod job_posting;
@@ -22,6 +23,9 @@ pub(crate) use panta_assessment::{
 pub mod panta_source;
 pub mod retained_browser;
 pub use verify::application_channel;
+#[cfg(test)]
+#[path = "campaign/activity/tests.rs"]
+mod activity_tests;
 mod advance;
 mod verify;
 pub(crate) mod worker;
@@ -361,6 +365,11 @@ pub(crate) enum GoalCampaignSearch {
     CandidateStatus {
         goal_id: Uuid,
         request: advance::Occurrence,
+    },
+    #[serde(deserialize_with = "advance::recorded::envelope")]
+    RecordedCandidates {
+        goal_id: Uuid,
+        request: advance::recorded::Request,
     },
     PantaAdoptionStatus {
         goal_id: Uuid,
@@ -1480,6 +1489,9 @@ pub(crate) async fn goal_campaign_search(
     input: GoalCampaignSearch,
 ) -> Result<tauri::ipc::Response> {
     let ordinary = match input {
+        GoalCampaignSearch::RecordedCandidates { .. } if window.label() != "main" => {
+            return Err(Error::ReviewUnavailable);
+        }
         GoalCampaignSearch::CurrentVerifiedOpening { entry, request } => {
             #[cfg(target_os = "linux")]
             return verify::public_openings::entry::read(window, entry, request).await;
@@ -1520,6 +1532,19 @@ async fn ordinary_goal_campaign_search(
         }
         GoalCampaignSearch::CandidateStatus { goal_id, request } => {
             advance::inspect(&root, goal_id, request, at, false)
+        }
+        GoalCampaignSearch::RecordedCandidates { goal_id, request } => {
+            tauri::async_runtime::spawn_blocking(move || {
+                tauri::async_runtime::block_on(advance::recorded::execute(
+                    &root,
+                    goal_id,
+                    request,
+                    now,
+                    verify::dispatch,
+                ))
+            })
+            .await
+            .map_err(|_| Error::StoreUnavailable)?
         }
         GoalCampaignSearch::AdvanceCandidates { goal_id, request } => {
             tauri::async_runtime::spawn_blocking(move || {

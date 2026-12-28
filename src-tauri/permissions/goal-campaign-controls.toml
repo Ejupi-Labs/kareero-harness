@@ -7,3 +7,8 @@ commands.allow = [
   "update_goal_campaign_control",
   "manage_installed_campaign_worker"
 ]
+
+[[permission]]
+identifier = "allow-read-campaign-activity"
+description = "Read saved online search schedules and check a selected campaign in the local main window."
+commands.allow = ["read_campaign_activity"]
