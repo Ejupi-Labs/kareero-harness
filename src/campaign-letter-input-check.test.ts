@@ -373,3 +373,94 @@ it.each(['Campaign', 'Panta'] as const)('protects the focused %s check on a plai
   expect(mouse('mousedown')).toBe(true);
   expect(app.checks()).toHaveLength(1);
 });
+
+function tab(target: HTMLElement, shiftKey = false, key = 'Tab') {
+  return target.dispatchEvent(new KeyboardEvent('keydown', {
+    bubbles: true, cancelable: true, key, code: 'Tab', shiftKey,
+  }));
+}
+
+async function clickAfterTab(scope: 'Campaign' | 'Panta', read: () => Promise<unknown>) {
+  const app = setup(scope, read);
+  await flush();
+  app.language(scope === 'Campaign' ? 'it' : 'fr-CH');
+  app.choose();
+  const check = app.checkButton();
+  const review = app.control<HTMLButtonElement>('review');
+  const answer = check.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const activated = vi.fn();
+  review.addEventListener('click', activated);
+  review.focus();
+  expect(tab(review)).toBe(true);
+  // jsdom does not implement Tab's default focus transfer.
+  check.focus();
+  check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+  const mouse = (type: string, buttons: number) => check.dispatchEvent(new MouseEvent(type, {
+    bubbles: true, cancelable: true, detail: 1, button: 0, buttons,
+  }));
+  expect(mouse('pointerdown', 1)).toBe(true);
+  expect(mouse('mousedown', 1)).toBe(false);
+  expect(mouse('pointerup', 0)).toBe(true);
+  expect(mouse('mouseup', 0)).toBe(true);
+  expect(mouse('click', 0)).toBe(true);
+  expect(app.checks()).toHaveLength(1);
+  return { app, check, review, answer, activated };
+}
+
+it.each([
+  ['Campaign', { status: 'checked', factCount: 1, selectedBytes: 69 }, '69 of 12,288', 'Tab'],
+  ['Panta', { status: 'fact_size' }, 'A contribution exceeds 2,000 bytes.', 'Unidentified'],
+  ['Panta', { status: 'checked', factCount: 1, selectedBytes: 87 }, '87 of 12,288', 'Tab'],
+] as const)('returns from %s to Review without activating it after %o', async (scope, result, text, key) => {
+  const reply = pending();
+  const { app, check, review, answer, activated } = await clickAfterTab(scope, () => reply.promise);
+  expect(check.getAttribute('aria-disabled')).toBe('true');
+  expect(answer.textContent).toBe('Checking sources on this device…');
+  reply.resolve(result);
+  await flush();
+  const settled = answer.textContent;
+  expect(settled).toContain(text);
+  expect(check.hasAttribute('aria-disabled')).toBe(false);
+  expect(document.activeElement).toBe(check);
+  const calls = app.call.mock.calls.length;
+  check.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true, bubbles: true }));
+  expect(tab(check, true, key)).toBe(false);
+  expect(document.activeElement).toBe(review);
+  review.dispatchEvent(new KeyboardEvent('keyup', { key, code: 'Tab', shiftKey: true, bubbles: true }));
+  review.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', code: 'ShiftLeft', bubbles: true }));
+  expect(answer.textContent).toBe(settled);
+  expect(activated).not.toHaveBeenCalled();
+  expect(app.call.mock.calls).toHaveLength(calls);
+  expect(app.checks()).toHaveLength(1);
+  check.focus();
+  expect(tab(check, true)).toBe(true);
+});
+
+it.each(['pending', 'refreshed', 'changed', 'replaced', 'intervening', 'forward', 'failure', 'unavailable', 'malformed'])(
+  'leaves backward Tab native after a %s source check or navigation', async change => {
+    const reply = pending();
+    const { app, check, review, activated } = await clickAfterTab('Campaign', async () => {
+      if (change === 'failure') throw Error('unavailable');
+      return reply.promise;
+    });
+    if (change === 'pending') expect(tab(check, true)).toBe(true);
+    if (change === 'changed') app.language('fr-CH');
+    reply.resolve(change === 'malformed' ? {} : change === 'unavailable' ? { status: 'source_unavailable' }
+      : { status: 'checked', factCount: 1, selectedBytes: 69 });
+    await flush();
+    if (change === 'refreshed') app.language('it');
+    if (change === 'replaced') review.replaceWith(review.cloneNode(true));
+    if (change === 'intervening') review.after(document.createElement('button'));
+    if (change === 'forward') expect(tab(check)).toBe(true);
+    const current = app.checkButton();
+    if (change === 'changed') {
+      expect(current).not.toBe(check);
+      current.focus();
+    }
+    expect(tab(current, true)).toBe(true);
+    expect(document.activeElement).toBe(current);
+    expect(activated).not.toHaveBeenCalled();
+    expect(app.checks()).toHaveLength(1);
+  },
+);
