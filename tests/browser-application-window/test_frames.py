@@ -1,6 +1,10 @@
 """Inert in-memory controls for synthetic viewport sanitization."""
 import io
+from pathlib import Path
 import struct
+import subprocess
+import sys
+from textwrap import dedent
 import unittest
 import zlib
 from PIL import Image, PngImagePlugin
@@ -22,6 +26,45 @@ def image(size, mode='RGB', blank=False, metadata=False, alpha=255):
 
 def chunk(kind, value):
     return struct.pack('>I', len(value)) + kind + value + struct.pack('>I', zlib.crc32(kind + value) & 0xffffffff)
+
+
+class ReaderIsolationTests(unittest.TestCase):
+    def without_packages(self, check, data=b''):
+        setup = """
+            from importlib.util import find_spec
+            import sys
+            sys.path.insert(0, sys.argv[1])
+            assert sys.flags.isolated and sys.flags.no_site and find_spec('PIL') is None
+            import compare
+        """
+        subprocess.run([sys.executable, '-I', '-S', '-B', '-c', dedent(setup) + dedent(check),
+                        str(Path(__file__).resolve().parent)], input=data, check=True, timeout=10)
+
+    def test_inventory_hashes_all_six_files_without_a_reader(self):
+        self.without_packages("""
+            from hashlib import sha256
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
+            names = ('index.html', 'assets/index-12345678.js', 'assets/index-12345678.css',
+                     'assets/kareero-mark-12345678.png', 'assets/vortex-12345678.png',
+                     'assets/vortex-static-12345678.png')
+            with TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'assets').mkdir()
+                for name in names:
+                    (root / name).write_bytes(name.encode())
+                assert compare.discover(root) == {name: sha256(name.encode()).hexdigest() for name in names}
+        """)
+
+    def test_valid_viewport_still_requires_the_reader(self):
+        self.without_packages("""
+            try:
+                compare.receipt.frames.clean(sys.stdin.buffer.read(), 600, 480)
+            except ModuleNotFoundError as error:
+                assert error.name == 'PIL'
+            else:
+                raise AssertionError('Decoded a frame without the required reader')
+        """, image((600, 480)))
 
 
 class FramesTests(unittest.TestCase):

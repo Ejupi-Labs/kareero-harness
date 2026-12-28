@@ -2,7 +2,6 @@
 import io
 import struct
 import zlib
-from PIL import Image, UnidentifiedImageError
 
 SIGNATURE = b'\x89PNG\r\n\x1a\n'
 MAX_FILE = 8 * 1024 * 1024
@@ -11,6 +10,8 @@ META = frozenset((b'cHRM', b'gAMA', b'iCCP', b'sBIT', b'sRGB', b'pHYs',
 
 
 def clean(png_bytes, width, height):
+    from PIL import Image, UnidentifiedImageError
+
     if (type(width) is not int or type(height) is not int or (width, height) not in ((960, 700), (600, 480))
             or type(png_bytes) is not bytes or len(png_bytes) > MAX_FILE or not png_bytes.startswith(SIGNATURE)):
         raise ValueError('invalid viewport image')
