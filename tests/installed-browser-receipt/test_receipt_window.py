@@ -188,6 +188,148 @@ class ReceiptTests(unittest.TestCase):
                 self.assertTrue(all(call.args[0] == 'Return' for call in window.key.call_args_list))
 
 
+class Accessible:
+    def __init__(self, role, *children, name='', pid=102, focused=False):
+        self.row = row(name, role, focused=focused)
+        self.pid = pid
+        self.children = list(children)
+        self.parent = None
+        self.clear_cache = Mock()
+        for child in children:
+            child.parent = self
+
+    @property
+    def childCount(self):
+        return len(self.children)
+
+    def getChildAtIndex(self, index):
+        return self.children[index]
+
+    def get_parent(self):
+        return self.parent
+
+    def get_process_id(self):
+        return self.pid
+
+    def getRoleName(self):
+        return self.row['role']
+
+    def getState(self):
+        return SimpleNamespace(contains=self.row['states'].__contains__)
+
+    def get_index_in_parent(self):
+        return self.parent.children.index(self)
+
+    def get_application(self):
+        return self.pid
+
+
+class NativeTests(unittest.TestCase):
+    def setUp(self):
+        self.action = Accessible('push button', name=view.OPEN, focused=True)
+        self.action.row['text'] = 'Open goal'
+        self.doc = Accessible('document web', self.action, focused=True)
+        self.pane = Accessible('scroll pane', self.doc, focused=True)
+        self.app = Accessible('application', self.pane, pid=101)
+        self.desktop = Accessible('desktop', self.app)
+        self.window = Mock()
+        self.window.process.pid = 101
+        self.window.client.return_value = VIEW
+        self.window.snapshot.return_value = [row('Today', 'heading'), row(view.GOAL, 'heading'),
+                                             self.pane.row, self.doc.row, self.action.row]
+        flags = ('FOCUSED', 'FOCUSABLE', 'ACTIVE', 'EDITABLE', 'DEFUNCT', 'ENABLED', 'SENSITIVE',
+                 'VISIBLE', 'SHOWING')
+        at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda index: self.desktop),
+                             **{'STATE_'+flag: flag for flag in flags})
+        self.reader = SimpleNamespace(describe=lambda node: node.row,
+                                      belongs=lambda pid, root: pid in (root, 102),
+                                      in_view=lambda node, viewport: node['rect'] is not None)
+        modules = patch.dict('sys.modules', pyatspi=at, installed_desktop_window=self.reader)
+        modules.start()
+        self.addCleanup(modules.stop)
+
+    def guard(self):
+        return view._guard(self.window, EXPECTED, 0, view.OPEN)
+
+    def refuse(self, suffix):
+        reason = 'receipt-' + suffix
+        self.assertIn(reason, view.FAILURES)
+        with self.assertRaisesRegex(CheckFailure, '^'+reason+'$'):
+            self.guard()
+        self.window.key.assert_not_called()
+
+    def test_exact_name_with_separate_caption_and_structural_focus(self):
+        self.assertEqual(self.guard(), (self.action, None, self.doc, ('scroll pane', 'document web')))
+        for node in self.desktop, self.app, self.pane, self.doc, self.action:
+            node.clear_cache.assert_called()
+        self.action.row['name'] = self.action.row['text']
+        self.refuse('missing')
+
+    def test_only_the_stock_reciprocal_bridge_is_accepted(self):
+        forward = Accessible('filler', self.pane)
+        host = Accessible('filler', forward, pid=101)
+        host.parent = self.app
+        self.app.children = [host]
+        returned = Accessible('filler', self.pane)
+        returned.parent = host
+        returned.get_index_in_parent = lambda: 0
+        for node in forward, returned:
+            node.row['states'] = {'VISIBLE', 'SHOWING'}
+        self.assertIs(self.guard()[0], self.action)
+        returned.row['states'].add('EDITABLE')
+        self.refuse('ancestry')
+
+    def test_competing_owners_including_unknown_nonfocusable_role(self):
+        for role, reason in (('document web', 'ancestry'), ('scroll pane', 'ancestry'),
+                             ('custom control', 'focus'), ('heading', 'focus'), ('button', 'focus')):
+            sibling = Accessible(role, focused=True)
+            sibling.parent = self.pane
+            self.pane.children.append(sibling)
+            self.refuse(reason)
+            self.pane.children.pop()
+        self.doc.row['states'].add('EDITABLE')
+        self.refuse('focus')
+
+    def test_broken_and_stale_links(self):
+        self.action.parent = None
+        self.refuse('ancestry')
+        self.action.parent = self.doc
+        self.action.row['states'].add('DEFUNCT')
+        self.refuse('changed')
+        self.action.row['states'].remove('DEFUNCT')
+        self.doc.row['role'] = 'section'
+        self.doc.row['states'].remove('FOCUSED')
+        self.refuse('ancestry')
+
+    def test_duplicate_and_foreign_control(self):
+        self.doc.children.append(Accessible('button', name=view.OPEN))
+        self.refuse('duplicate')
+        self.doc.children.pop()
+        self.action.pid = 781
+        self.refuse('process')
+
+    def test_failed_traversal_and_refresh_are_distinct(self):
+        self.doc.children.append(None)
+        self.refuse('traversal')
+        self.doc.children.pop()
+        self.pane.clear_cache.side_effect = RuntimeError('private')
+        self.refuse('refresh')
+
+    def test_clipped_or_changed_final_readback(self):
+        self.action.row['rect'] = None
+        self.refuse('viewport')
+        self.action.row['rect'] = (10, 4, 260, 70)
+        self.window.snapshot.return_value[-1] = {**self.action.row, 'text': 'stale'}
+        self.refuse('readback')
+
+    def test_heading_must_keep_every_projected_word(self):
+        self.action.row.update(role='heading', name=view.APPLY, text=view.APPLY)
+        self.assertIs(view._guard(self.window, EXPECTED, 0, view.APPLY, heading=True)[0], self.action)
+        self.action.row['text'] = 'changed'
+        with self.assertRaisesRegex(CheckFailure, '^receipt-readback$'):
+            view._guard(self.window, EXPECTED, 0, view.APPLY, heading=True)
+
+
 class TransitionTests(unittest.TestCase):
     def setUp(self):
         self.check, self.feedback = object(), object()

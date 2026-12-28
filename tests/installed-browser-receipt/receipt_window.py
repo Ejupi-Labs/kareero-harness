@@ -1,4 +1,5 @@
 """One keyboard-only visit to an existing uncertain application on the private desktop."""
+from contextlib import contextmanager
 import time
 
 from installed_inbox_check import CheckFailure, require
@@ -8,7 +9,9 @@ STEPS = ('receipt-today', 'receipt-shortlist', 'receipt-assessment', 'receipt-hi
          'receipt-packet', 'receipt-unconfirmed', 'receipt-rechecked', 'receipt-back')
 FAILURES = tuple(step + '-unavailable' for step in STEPS) + (
     'receipt-owner', 'receipt-viewport', 'receipt-selection', 'receipt-channel',
-    'receipt-transition', 'receipt-settlement', 'receipt-event')
+    'receipt-transition', 'receipt-settlement', 'receipt-event',
+    'receipt-traversal', 'receipt-refresh', 'receipt-missing', 'receipt-duplicate',
+    'receipt-process', 'receipt-focus', 'receipt-ancestry', 'receipt-changed', 'receipt-readback')
 GOAL = 'Synthetic bakery goal'
 POSTING = 'Synthetic bakery'
 OPEN = 'Open goal, ' + GOAL + ', Most recent goal'
@@ -139,16 +142,19 @@ def _evidence(rows, expected, step):
         _receipt(rows, expected)
 
 
-def _focus(rows, title, viewport, visible, *, heading=False):
+def _focus(rows, title, viewport, visible, *, heading=False, shared=()):
     roles = ('heading',) if heading else BUTTONS
-    focused = [row for row in rows if 'FOCUSED' in row['states'] and
-               (row['role'] in BUTTONS + ('heading',) or 'FOCUSABLE' in row['states'])]
-    require(len(focused) == 1 and focused[0]['role'] in roles and visible(focused[0], viewport), OWNER)
+    focused = [row for row in rows if 'FOCUSED' in row['states']]
+    require(len(focused) == len(shared)+1 and focused[-1]['role'] in roles
+            and all('EDITABLE' not in row['states'] for row in focused), 'receipt-focus')
+    require(tuple(row['role'] for row in focused[:-1]) == shared, 'receipt-ancestry')
+    target = focused[-1]
+    require(visible(target, viewport), 'receipt-viewport')
     if heading:
-        require(_values(focused[0]) == {title}, OWNER)
+        require(_values(target) == {title}, 'receipt-readback')
     else:
-        require(_button(rows, title, OWNER) is focused[0], OWNER)
-    return focused[0]
+        require(_button(rows, title, 'receipt-readback') is target, 'receipt-focus')
+    return target
 
 
 def _viewport(window):
@@ -157,53 +163,130 @@ def _viewport(window):
     return bounds
 
 
-def _native(window, name):
-    """Retain the actual button across the final observation and the Return edge."""
+@contextmanager
+def _reading(reason):
+    try:
+        yield
+    except CheckFailure:
+        raise
+    except Exception:
+        raise CheckFailure(reason) from None
+
+
+def _native(window, name, heading=False):
+    """Bind the focused action and every shared focus to one live document."""
     import pyatspi as at
     from installed_desktop_window import belongs, describe, in_view
+    from installed_webkit_bridge import WebKitBridge
 
     window.active()
     pid = window.process.pid
-    desktop = at.Registry.getDesktop(0)
-    controls, feedback = [], []
-    visited = 0
-
-    def walk(node, depth):
-        nonlocal visited
-        visited += 1
-        require(visited <= 2200 and depth <= 55, OWNER)
-        role = node.getRoleName()
-        if role in BUTTONS or (name == CHECK and role == 'paragraph'):
-            node.clear_cache()
-            row = describe(node)
-            if role in BUTTONS and row['name'] == name:
-                controls.append(node)
-            if role == 'paragraph' and UNCERTAIN in _values(row) and in_view(row, viewport):
-                feedback.append(node)
-        for index in range(node.childCount):
-            walk(node.getChildAtIndex(index), depth+1)
-
     viewport = _viewport(window)
-    for index in range(desktop.childCount):
-        root = desktop.getChildAtIndex(index)
-        if belongs(root.get_process_id(), pid):
-            walk(root, 0)
-    require(len(controls) == 1 and len(feedback) <= 1, OWNER)
-    for node in controls + feedback:
-        require(belongs(node.get_process_id(), pid) and not node.getState().contains(at.STATE_DEFUNCT), OWNER)
+    bridge = WebKitBridge(pid, at)
+    controls, feedback, focused = [], [], []
+    nodes = {}
+    seen = set()
+
+    def refresh(node):
+        with _reading('receipt-refresh'):
+            node.clear_cache()
+
+    def process(node, *, candidate=False):
+        with _reading('receipt-process'):
+            owner = node.get_process_id()
+            require(type(owner) is int and owner >= (0 if candidate else 2), 'receipt-process')
+            return owner
+
+    def walk(node, path):
+        require(node is not None and len(nodes) < 2200 and len(path) <= 55, 'receipt-traversal')
+        require(node not in seen, 'receipt-ancestry')
+        seen.add(node)
+        owner = process(node)
+        require(belongs(owner, pid), 'receipt-process')
+        refresh(node)
+        require(process(node) == owner, 'receipt-process')
+        role = node.getRoleName()
+        state = node.getState()
+        nodes[path] = node, role, owner
+        if state.contains(at.STATE_FOCUSED):
+            require(not state.contains(at.STATE_EDITABLE), 'receipt-focus')
+            focused.append(path)
+        if role in (('heading',) if heading else BUTTONS) or (name == CHECK and role == 'paragraph'):
+            row = describe(node)
+            if (heading and name in _values(row)) or (role in BUTTONS and row['name'] == name):
+                controls.append(path)
+            if role == 'paragraph' and UNCERTAIN in _values(row) and in_view(row, viewport):
+                feedback.append(path)
+        count = node.childCount
+        require(type(count) is int and 0 <= count <= 2200, 'receipt-traversal')
+        for index in range(count):
+            walk(node.getChildAtIndex(index), path+(index,))
+
+    with _reading('receipt-traversal'):
+        desktop = at.Registry.getDesktop(0)
+        refresh(desktop)
+        count = desktop.childCount
+        require(type(count) is int and 0 <= count <= 2200, 'receipt-traversal')
+        roots = []
+        for index in range(count):
+            root = desktop.getChildAtIndex(index)
+            require(root is not None, 'receipt-traversal')
+            if belongs(process(root, candidate=True), pid):
+                roots.append((index, root))
+        require(len(roots) == 1 and process(roots[0][1]) == pid, 'receipt-process')
+        slot, root = roots[0]
+        walk(root, ())
+    require(controls, 'receipt-missing')
+    require(len(controls) == 1 and len(feedback) <= 1, 'receipt-duplicate')
+    target, = controls
+    require(target in focused, 'receipt-focus')
+    for path in focused:
+        if path != target:
+            require(nodes[path][1] in ('document web', 'scroll pane'), 'receipt-focus')
+            require(len(path) < len(target) and target[:len(path)] == path, 'receipt-ancestry')
+    ancestors = {path[:i] for path in controls+feedback for i in range(len(path)+1)}
+    documents = [path for path in ancestors if nodes[path][1] == 'document web']
+    require(len(documents) == 1 and all(path[:len(documents[0])] == documents[0]
+                                      for path in controls+feedback), 'receipt-ancestry')
+    with _reading('receipt-ancestry'):
+        for path in sorted(ancestors):
+            node, role, owner = nodes[path]
+            refresh(node)
+            require(process(node) == owner, 'receipt-process')
+            state = node.getState()
+            require(not state.contains(at.STATE_DEFUNCT) and node.getRoleName() == role, 'receipt-changed')
+            require(bool(state.contains(at.STATE_FOCUSED)) == (path in focused)
+                    and not (path in focused and state.contains(at.STATE_EDITABLE)), 'receipt-focus')
+            if path:
+                parent = nodes[path[:-1]][0]
+                require(parent.getChildAtIndex(path[-1]) == node, 'receipt-ancestry')
+                returned = node.get_parent()
+                if returned != parent:
+                    bridge.observe(node, parent, returned, path[-1])
+        bridge.verify(seen)
+        refresh(desktop)
+        require(desktop.getChildAtIndex(slot) == root, 'receipt-changed')
     window.active()
-    return controls[0], feedback[0] if feedback else None
+    shared = tuple(nodes[path][1] for path in focused if path != target)
+    return nodes[target][0], nodes[feedback[0]][0] if feedback else None, nodes[documents[0]][0], shared
 
 
-def _guard(window, expected, step, name, owner=None):
+def _guard(window, expected, step, name, owner=None, *, heading=False):
     from installed_desktop_window import describe, in_view
-    native = _native(window, name)
-    require(owner is None or owner == native[0], OWNER)
-    rows = window.snapshot()
+    native = _native(window, name, heading)
+    require(owner is None or owner == native[0], 'receipt-changed')
+    import pyatspi as at
+    with _reading('receipt-traversal'):
+        rows = window.snapshot()
     _evidence(rows, expected, step)
-    row = _focus(rows, name, _viewport(window), in_view)
-    native[0].clear_cache()
-    require(describe(native[0]) == row, OWNER)
+    row = _focus(rows, name, _viewport(window), in_view, heading=heading, shared=native[3])
+    for node in (native[2], native[1], native[0]):
+        if node is not None:
+            with _reading('receipt-refresh'):
+                node.clear_cache()
+                require(not node.getState().contains(at.STATE_DEFUNCT), 'receipt-changed')
+    with _reading('receipt-readback'):
+        require(describe(native[0]) == row, 'receipt-readback')
     window.active()
     return native
 
@@ -275,13 +358,13 @@ def _check(window, expected, owner):
     import pyatspi as at
     from gi.repository import GLib
 
-    transition = _Transition(*owner)
+    transition = _Transition(*owner[:2])
     listener = transition.observe
     context = GLib.MainContext.default()
     at.Registry.registerEventListener(listener, *transition.types)
     try:
         _drain(context)
-        require(_guard(window, expected, 5, CHECK, owner[0]) == owner, OWNER)
+        require(_guard(window, expected, 5, CHECK, owner[0]) == owner, 'receipt-changed')
         _drain(context)
         require(not transition.invalid, 'receipt-event')
         deadline = time.monotonic() + 15
@@ -290,7 +373,8 @@ def _check(window, expected, owner):
         _settle(transition, lambda: _drain(context), deadline)
         current = _guard(window, expected, 6, CHECK, owner[0])
         _drain(context)
-        require(current == owner and transition.settled() and time.monotonic() < deadline, 'receipt-settlement')
+        require(current == owner, 'receipt-changed')
+        require(transition.settled() and time.monotonic() < deadline, 'receipt-settlement')
     finally:
         at.Registry.deregisterEventListener(listener, *transition.types)
 
@@ -302,7 +386,7 @@ def _ready(rows, name):
 def _restored(rows, expected):
     # Remount can focus the retained review while both lists are still loading.
     buttons = [row for row in rows if row['role'] in BUTTONS and row['name'] == CHANNELS]
-    require(len(buttons) <= 1, OWNER)
+    require(len(buttons) <= 1, 'receipt-duplicate')
     if not buttons or not ENABLED | {'FOCUSED'} <= buttons[0]['states']:
         return False
     if any('Loading saved documents and reviews…' in _values(row) for row in rows):
@@ -312,20 +396,27 @@ def _restored(rows, expected):
 
 
 def _visit(window, expected, mark):
-    from installed_desktop_window import in_view
-
     require(expected['publicationId'] == '3e4be417-5d1b-4797-a7fe-48ef6c20f5aa', SELECTION)
     _viewport(window)
     review = 'Open review · Saved · Packet version ' + expected['packetVersionId']
+    document = None
+
+    def guard(step, name, *, heading=False):
+        nonlocal document
+        current = _guard(window, expected, step, name, heading=heading)
+        require(document is None or document == current[2], 'receipt-changed')
+        document = current[2]
+        return current
+
     for step, name in enumerate((OPEN, PREPARE, DOCUMENTS, review, CHANNELS, CHECK)):
         reason = FAILURES[step]
         rows = window.wait(lambda tree: _ready(tree, name) and
                            (step != 5 or any('Unconfirmed' in _values(row) for row in tree)), reason)
         _evidence(rows, expected, step)
         if step == 5:
-            _focus(rows, APPLY, _viewport(window), in_view, heading=True)
+            guard(step, APPLY, heading=True)
         window.focus(name, BUTTONS, reason)
-        owner = _guard(window, expected, step, name)
+        owner = guard(step, name)
         mark(STEPS[step])
         if step == 5:
             _check(window, expected, owner)
@@ -333,10 +424,10 @@ def _visit(window, expected, mark):
         else:
             window.key('Return', reason)
     window.focus(BACK, BUTTONS, FAILURES[7])
-    _guard(window, expected, 6, BACK)
+    guard(6, BACK)
     window.key('Return', FAILURES[7])
     window.wait(lambda tree: _restored(tree, expected), FAILURES[7])
-    _guard(window, expected, 7, CHANNELS)
+    guard(7, CHANNELS)
     mark(STEPS[7])
 
 
