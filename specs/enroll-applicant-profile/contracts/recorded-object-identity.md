@@ -40,10 +40,10 @@ The comparison only finds the lock file. Whether the worker is alive is still de
 
 ## Acceptance and verification
 
-Tests run the writer, then read with every device number shifted, through a seam that exists only in test builds.
+Tests run the writer, then read with other device numbers. A seam that exists only in test builds shifts every number, or the test changes only the recorded numbers.
 
 1. The original applicant is verified on a deliberate Check in a new owner, and an interrupted preparation can be checked and continued. No record changes on Check.
 2. The same reads refuse another inode, handle type or handle, a copied or swapped file or folder, another profile's publication, and a changed owner, operation or intent digest.
-3. A recorded child witness that is its parent apart from the device number is refused.
-4. Saved criteria recorded under another device number are read without a change to the record, then replaced and removed. Another inode in the record and a copy of the profile folder are refused. A saved criteria test changes only the recorded number.
-5. An attempt recorded under another device number stays unresolved while its worker holds the lock. After the worker is gone it is marked interrupted and Retry is allowed. A copied lock file, another attempt's lock file and a copied store folder are refused. The test changes only the recorded numbers.
+3. A recorded workspace witness that is its control folder apart from the device number is refused.
+4. Saved criteria recorded under another device number are read without a change to the record, then replaced and removed. Another inode in the record and a copy of the profile folder are refused.
+5. An attempt recorded under another device number stays unresolved while its worker holds the lock. After the worker is gone it is marked interrupted and Retry is allowed. A copied lock file, another attempt's lock file and a copied store folder are refused.

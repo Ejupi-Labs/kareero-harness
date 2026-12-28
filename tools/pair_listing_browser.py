@@ -237,8 +237,8 @@ def prepare(record_path, paths, data, browser, origin):
             created.append(temporary)
         temporary = staged(record_path, transaction)
         write_new(temporary, json_bytes(record), 0o600)
-        # Exclusive publication. The staged inode identities in this record
-        # let an interrupted install resume without adopting a foreign file.
+        # Exclusive publication. The content digests in this record let an
+        # interrupted install resume without adopting a different file.
         try:
             os.link(temporary, record_path)
             published = True

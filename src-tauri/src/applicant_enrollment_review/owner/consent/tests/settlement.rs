@@ -771,7 +771,7 @@ fn a_renumbered_disk_keeps_the_applicant_verified_after_a_restart() {
     ));
     assert_eq!(snapshot(), before);
 
-    let held = |choice_of: &ApplicantSetupReviews| {
+    let available = |choice_of: &ApplicantSetupReviews| {
         matches!(
             choice_of.returning(&config, &location, NamedCheckTarget::ReturnEligibility {}),
             NamedEnrollmentResult::ReturnAvailable { .. }
@@ -785,19 +785,7 @@ fn a_renumbered_disk_keeps_the_applicant_verified_after_a_restart() {
         let displaced = leaf.with_extension("held");
         fs::rename(&leaf, &displaced).unwrap();
         fs::copy(&displaced, &leaf).unwrap();
-        let page = ApplicantSetupReviews::default();
-        if held(&page) {
-            // Eligibility reads only the publication. Entry rejoins the rest.
-            let NamedEnrollmentResult::ReturnAvailable { entry } =
-                page.returning(&config, &location, NamedCheckTarget::ReturnEligibility {})
-            else {
-                unreachable!()
-            };
-            assert!(matches!(
-                page.returning(&config, &location, NamedCheckTarget::EnterReturn { entry }),
-                NamedEnrollmentResult::Held
-            ));
-        }
+        assert!(!available(&ApplicantSetupReviews::default()));
         fs::rename(&displaced, &leaf).unwrap();
     }
     fresh_choice(&ApplicantSetupReviews::default(), &config, &location);
@@ -815,7 +803,7 @@ fn a_renumbered_disk_keeps_the_applicant_verified_after_a_restart() {
         let entry = entry.unwrap();
         fs::copy(entry.path(), control.join(entry.file_name())).unwrap();
     }
-    assert!(!held(&ApplicantSetupReviews::default()));
+    assert!(!available(&ApplicantSetupReviews::default()));
 }
 
 #[test]
