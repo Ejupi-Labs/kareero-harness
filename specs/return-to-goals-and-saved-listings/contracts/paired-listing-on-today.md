@@ -101,3 +101,32 @@ The installed comparison at `479de00879e11bf2d786f444ea5ff588a8f21bbd` establish
 Bind each Return to its focused control and current owner immediately before activation. Reacquire rebuilt nodes by their logical record and action. A same-title manual item, crossed record, stale owner, unverified focus or missing field cannot qualify. Record each loaded destination and each restored action separately using closed stages only. Keep earlier progress if a later step fails. No proof from a heading alone.
 
 Extend the final closed-record comparison to include the goal vacancies and career profile stores along with the packet, export and receiver records. Compare protected application data across the read-only visit, allowing no new assessment, wording, packet, profile, submission or other durable side effect. Keep the unrelated paired browser job unreachable. Add inert controls for both returns, crossed ownership, missing evidence and a changed protected record. Verify the revised observer independently before a single fresh visit.
+
+## Leave a review in Firefox or send it to Today
+
+Keep every earlier comparison and refusal. This separate comparison answers two questions. Does a reviewed posting stay in Firefox when the reader stops there? After one explicit transfer, can the reader find the original posting under only the chosen goal after restarting Kareero?
+
+| Input for this comparison only | Revision | Tree |
+| --- | --- | --- |
+| Installed desktop, package checks and receiver | 9ad59a9a8096bb68375f125e82878dae915fe491 | d0bb0b4aaec9c61c6e50145b980a37d948da3a80 |
+| Independent installed test sources only | a811140ecf0c0f863f1bde70146cb324a4c82b8c | e57a4b1b757eb59679a1403cd837152796134f72 |
+| Paired Firefox package and synthetic Odoo fixture | 3ccdd54e631a89442c4601f999b59ea28ff693dc | 6ab963d9530c9f3ca3464a1cf261f7f8958109c4 |
+
+Use the [admission checks](#admission) on the single temporary branch `verify-the-current-firefox-decision-from-today` in place of the earlier branch. Permit one separately reviewed first-attempt manual dispatch. Keep other installed jobs unreachable. Pin the comparison separately. Verify the four source and fixture digests in the observer’s `installed_firefox_assets.py`, the rebuilt XPI and every staged adaptation. Use only the schema-one loopback listing. Preserve the desktop’s own package checks and the observer’s native identity checks.
+
+### Two independent visits
+
+1. Start with a clean paired account and a verified empty inbox. Use the ordinary Firefox popup through Read. Require the active fixture tab, one current popup and the complete reviewed fields with a single capture time. Stop before asking for local delivery permission. Verify neither a request nor Send started. Close only the identified review in its original window, after checking the original notification baseline, absence of a question, unchanged focus and ownership again immediately before input. Require ordinary browser exit and a closed-store comparison proving no operation, receipt or listing appeared. Use a distinct reviewed exit for this path. Never simulate a completed transfer to enter the receipt exit. Forced retirement cannot pass.
+2. Only after verified cleanup, use a fresh account, profile, pairing, display and empty stores. Repeat [the four desktop launches](#a-decision-that-survives-a-restart) with one actual permission decision and one Send. Verify the popup confirmation and direction to Browser inbox, then bind the waiting item, deferred receipt, reopened item and deliberate earlier-goal Link to that same operation and capture. Preserve the original guard for a fresh Read after permission. Never submit again. Keep the receiver-only comparison and its action visits separate.
+
+In window four prove the newer goal empty first. Under the earlier goal check the independent summaries, initial closure, manual instruction and absence of early Browser content before opening Browser. Require affirmative native article evidence, one unique indexed path under that Browser body and distinct live owners for the article and both enabled actions. Bind all six facts, the visible capture caption and the exact Assess and Prepare names to it. Recheck the same owners and open disclosures on the settled view. Do not activate either action. Compare the original closed records and verify all four processes retired.
+
+Exercise a complete positive article and reject a generic container, reused owner, changed stamp, detached action and a same-title manual sibling supplying any fact. Keep the empty manual group in this visit. A separate installed comparison must enter a same-title manual listing independently, reopen both records and verify distinct sources, actions and identities. Neither the empty group nor an inert decoy proves that case.
+
+### Preserve the first disputed Firefox notice
+
+The previous visit reached cold recovery but encountered additional shared markup before quitting. Shared caption, description, list or button attributes cannot identify a harmless notice. Preserve the original empty-notification and departed-offer proofs, including exact native identities, complete branch membership and inactive state. Never treat another branch as the original by matching words or appearance.
+
+At the existing first refusal for additional shared markup before quit, use only the already verified snapshot. Distinguish shared action marks, passive text marks alone and a mixture. Separately distinguish any active or interactive member, visible only, or neither. Keep incomplete, conflicting or differing branch evidence ambiguous. Record only fixed categories at that stage under the original failure. No new read, wait, dismissal, permission choice, quit input or retry follows uncertainty. Retire only the owned resources and report cleanup independently.
+
+Before dispatch test both successful sequences, crossed profiles, a premature grant, an unexpected receipt, stale focus, an extra notice in each category, incomplete evidence, refusal followed by an illegal success and cleanup failure. Require independent review of the staged sources, native interactions and two distinct closed reports. Keep completed observations on failure. Speech, held keys, independent manual entry and release qualification retain separate evidence.
