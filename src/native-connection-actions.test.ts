@@ -92,4 +92,39 @@ describe('native connection action boundary', () => {
     expect(await native.act(requestId,{kind:'legacy'})).toEqual({requestId,outcome:'prepared',connection:null});
     expect(call).toHaveBeenLastCalledWith('prepare_provider_legacy_reconnection',{input:{requestId}});
   });
+  it('checks one exact saved local connection and accepts only its closed echo', async () => {
+    const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>();
+    const native = createNativeConnectionActions(call);
+    const envelope = {version: 1, connectionId: id, generation};
+    for (const status of ['stale', 'unavailable', 'needs_model', 'incompatible'] as const) {
+      call.mockResolvedValueOnce({...envelope, status});
+      expect(await native.checkSavedLocalModel(id, generation)).toEqual({status});
+      expect(call).toHaveBeenLastCalledWith('check_saved_local_model', {input: envelope});
+    }
+    for (const reason of ['profile_incomplete', 'owner_unverified'] as const) {
+      call.mockResolvedValueOnce({...envelope, status: 'evidence_missing', reason});
+      expect(await native.checkSavedLocalModel(id, generation)).toEqual({status: 'evidence_missing', reason});
+    }
+  });
+
+  it('refuses malformed input and foreign or malformed model reports', async () => {
+    const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>();
+    const native = createNativeConnectionActions(call);
+    for (const invalid of ['', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'.toUpperCase(), requestId.replace('-4111-', '-5111-')]) {
+      expect(await native.checkSavedLocalModel(invalid, generation)).toEqual({status: 'unavailable'});
+      expect(await native.checkSavedLocalModel(id, invalid)).toEqual({status: 'unavailable'});
+    }
+    expect(call).not.toHaveBeenCalled();
+    const good = {version: 1, connectionId: id, generation, status: 'evidence_missing', reason: 'owner_unverified'};
+    for (const reply of [null, [], {...good, connectionId: requestId}, {...good, generation: id},
+      {...good, version: 2}, {...good, extra: true}, {...good, reason: 'other'},
+      {...good, status: 'needs_model'}, {...good, status: 'ready'},
+      {version: 1, connectionId: id, generation, status: 'evidence_missing'}]) {
+      call.mockResolvedValueOnce(reply);
+      expect(await native.checkSavedLocalModel(id, generation)).toEqual({status: 'unavailable'});
+    }
+    call.mockRejectedValueOnce(new Error('private'));
+    expect(await native.checkSavedLocalModel(id, generation)).toEqual({status: 'unavailable'});
+  });
+
 });
