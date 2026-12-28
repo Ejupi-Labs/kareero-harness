@@ -21,6 +21,7 @@ fn link_windows_integration_test_resource() {
 // Use Cargo's target, including when cross-compiling. The checked-in main
 // capability contains no permission to start an installed model. Derive a
 // target-local copy only for the desktop that can own the bounded runtime.
+// Copy every other capability unchanged: this directory replaces the default one.
 fn desktop_capabilities(attributes: tauri_build::Attributes) -> tauri_build::Attributes {
     println!("cargo::rustc-check-cfg=cfg(kareero_letter_model)");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
@@ -39,15 +40,27 @@ fn desktop_capabilities(attributes: tauri_build::Attributes) -> tauri_build::Att
         .expect("main permissions");
     permissions.push("allow-test-local-letter-model".into());
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("build output"))
-        .join("main-with-letter-test.json");
+        .join("desktop-capabilities");
+    if out.exists() {
+        std::fs::remove_dir_all(&out).expect("clear the target-specific capabilities");
+    }
+    std::fs::create_dir(&out).expect("create the target-specific capabilities");
+    for entry in std::fs::read_dir("capabilities").expect("read the capabilities") {
+        let entry = entry.expect("read a capability");
+        assert!(
+            entry.file_type().expect("capability type").is_file(),
+            "capabilities must stay directly in their directory"
+        );
+        std::fs::copy(entry.path(), out.join(entry.file_name())).expect("copy a capability");
+    }
     std::fs::write(
-        &out,
+        out.join("main.json"),
         serde_json::to_vec(&main).expect("serializable permissions"),
     )
     .expect("write the target-specific capability");
     println!("cargo::rustc-cfg=kareero_letter_model");
-    // Tauri requires a static glob. Keep this single path until build.rs exits.
-    let pattern = glob::Pattern::escape(out.to_str().expect("UTF-8 build output"));
+    // Tauri requires a static glob. Keep this pattern until build.rs exits.
+    let pattern = glob::Pattern::escape(out.to_str().expect("UTF-8 build output")) + "/*";
     attributes.capabilities_path_pattern(pattern.leak())
 }
 
