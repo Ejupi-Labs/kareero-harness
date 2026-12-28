@@ -26,3 +26,11 @@ Use fresh windows at 960×700 light with 16 px text and 600×480 dark with 32 px
 ## Review evidence
 
 Exercise crossed ports and generations, absent or replaced owners, duplicate input, early or late replies, hidden results, changed assets, incomplete records and failed retirement before visiting. Stop on first refusal and report cleanup separately. Retain only verified synthetic frames and closed reports for one day, binding each to its inputs, gestures, calls and frame digests. Independently compare both sizes and revisions. Keep native transport, installed marker exposure, speech and release qualification separate.
+
+## See which model has focus and preserve a stopped visit
+
+After cancelling setup, move back through both checks in the 960 × 700 window. At each check require the exact matching header, port, endpoint, privacy notice and focused control visible and unobscured in the same frame without a reading key. Validate actual owned text and line bounds, including the port. The 600 × 480 doubled-text visit retains its existing anchored reading allowance only when the complete span cannot fit. Keep the current pending, answer, keyboard and pointer requirements. No new command, browser service, external contact or application change is part of the observer.
+
+Wait for the first paint in the original bounded stability interval. A zero paint serial may occur only before the first positive sample on initial arrival. It cannot count toward stability. Validate geometry even then, reject regression and still require two matching positive observations with increasing serials and a verified capture. Never retry a gesture or extend a deadline. Use distinct fixed refusal reasons for invalid trace, edge, call, owner, continuity and release observations. Validate each proposed ledger entry and the full chain before committing it and its offset. On refusal retain only a coherent previously validated prefix, never a partial input, unverified frame, arbitrary text or false success. Reject prefixes that cannot independently be verified. Exercise these boundaries with inert tests.
+
+The revised application will require two new independent inventory builds per subject, preserving the original reference. Disable window visits until both are reviewed and pinned separately. A stopped visit is never evidence of a complete result.
