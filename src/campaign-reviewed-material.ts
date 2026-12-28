@@ -2,6 +2,7 @@ import { validMembershipMaterial, validMembershipShape, type SectionMembership }
 import type { LetterFileService } from './campaign-letter-file';
 import type { LetterRecovery } from './campaign-letter-recovery';
 import { newGoalId } from './local-goals';
+import { revealWorkspaceControl } from './workspace-focus';
 import { validPacketScope, type PacketContext, type PacketReceipt, type SavedMaterialLocation } from './campaign-document-packet';
 import { validSaved as validSavedDocument, type SavedDocument } from './career-documents';
 import { validDocument, validGeneratedFileState } from './campaign-material-document';
@@ -1127,6 +1128,13 @@ export function createCampaignReviewedMaterial(options: Options) {
         focusDocumentRecovery(node, recoveryFocus === 'reveal' && target === 'check-review');
       } else if (initial) {
         if (node && node !== active) node.focus({ preventScroll: true });
+      } else if (node && focus === 'review-heading' && passiveReview && review && review === confirmedOriginal &&
+          review.draft.request.kind === 'letter' && review.document) {
+        const position = captureDocumentScroll(doc);
+        node.focus({ preventScroll: true });
+        if (doc.activeElement === node && !doc.hidden && doc.hasFocus() && position.unchanged()) {
+          revealWorkspaceControl(node);
+        }
       } else if (returnedFile && focus === target && (target === 'find-export' || target === 'more-reviews')) {
         node?.focus({ preventScroll: true });
       } else node?.focus();
