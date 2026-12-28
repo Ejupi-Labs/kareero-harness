@@ -780,7 +780,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }, { once: true, signal: attempt.lifetime.signal });
     const sequence = epoch;
     const goalId = route.kind === 'detail' && route.state === 'ready' ? route.id
-      : route.kind === 'agent' ? route.goal.id : null;
+      : route.kind === 'agent' ? route.goal.id : route.kind === 'agent-tool' ? route.from.goal.id : null;
     const requests = [...goalPackets].filter(([, owner]) => owner === goalId).map(([request]) => request);
     const approvals: PacketDepartureApproval[] = [];
     const wording = cvWordingDeparture;
@@ -1036,9 +1036,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       goal: from.goal, readChoices: readAgentChoices, makeId, back: () => back(), call: options.careerDocumentsInvoke,
     });
     if (tool.kind === 'campaign-packet') return mountSessionPacket(content, from, () => back());
+    const registerPacket: RegisterGoalPacket = request => registerGoalPacket(from.goal.id, request);
     if (tool.kind === 'browser-inbox') return mountBrowserInbox(content, inboxApi, {
       sessionGoalId: from.goal.id, get: id => adapter.get(id),
-    }, () => back(), openingPress, { get: id => adapter.get(id), profile });
+    }, () => back(), openingPress, { get: id => adapter.get(id), profile, registerPacket });
 
     const panel = doc.createElement('section');
     panel.className = 'detail';
@@ -1055,7 +1056,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       onUseSaved: item => {
         if (item.goalId === from.goal.id) back({ kind: 'record_vacancy_search', vacancyId: item.vacancyId });
       },
-    }, undefined, page.entry, { goal: from.goal, form: currentPantaForms.open(from.goal) });
+    }, undefined, page.entry, { goal: from.goal, form: currentPantaForms.open(from.goal) }, registerPacket);
     const scope = { goalId: from.goal.id, vacancyId: tool.vacancyId };
     const captured = tool.kind === 'packet' ? tool.captured : undefined;
     const mail = captured && ((review: CapturedAttachments, current?: () => boolean) => {
@@ -1070,7 +1071,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
         back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
       }
-    }, tool.captured && { ...tool.captured, goalTitle: from.goal.title }, mail, tool.resume, profile, backControl);
+    }, tool.captured && { ...tool.captured, goalTitle: from.goal.title }, mail, tool.resume, profile, backControl,
+      { register: registerPacket });
     returnFromTool = () => packet.requestBack(backControl);
     return packet;
   }
@@ -1490,7 +1492,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       cvWordingDeparture?.ownsChoice(target, goalDeparture.lifetime.signal) === true);
   }
   function canStartGoalDeparture() {
-    return route.kind === 'agent' || (route.kind === 'detail' && route.state === 'ready');
+    return route.kind === 'agent' || route.kind === 'agent-tool' || (route.kind === 'detail' && route.state === 'ready');
   }
   function trackGoalDepartureKey(event: KeyboardEvent, target: EventTarget | null) {
     if ((event.key !== 'Enter' && event.key !== ' ') ||

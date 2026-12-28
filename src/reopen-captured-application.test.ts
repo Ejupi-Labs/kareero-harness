@@ -1632,6 +1632,23 @@ it('withdraws an open Agent return choice when a career fact visit starts', asyn
   expect(editor.isConnected).toBe(false);
 });
 
+it.each(['Today', 'Settings'])('asks before %s discards answers on the Agent application page', async exit => {
+  const peer = publicApplicationPeer(true, true);
+  installPeer(peer);
+  const view = mount(peer);
+  await openPublicApplication(view, 'Agent');
+  const editor = view.panel();
+  setText(editor, 'Name (optional)', draft1.name);
+  const leave = button(view.root, exit);
+  await press(leave);
+  await press(button(editor, 'Keep editing'));
+  expect(document.activeElement).toBe(leave);
+  expect(field(editor, 'Name (optional)').value).toBe(draft1.name);
+  await press(leave);
+  await press(button(editor, 'Discard edits and continue'));
+  expect(editor.isConnected).toBe(false);
+});
+
 it.each(['Direct', 'Agent'] as const)('confirms the first career fact in a %s Browser application and reopens the exact saved pair elsewhere', async entry => {
   const peer = publicApplicationPeer(true);
   const external = installPeer(peer);
@@ -2575,6 +2592,26 @@ describe('leaving a goal with application edits', () => {
       listingTitle: pantaTitle, provider: 'Panta', observedAt, lastCheckedAt: observedAt,
       referenceState: 'observed', advertisedType: null },
   }));
+
+  it('asks before Today discards answers on an application opened in the Agent vacancy search', async () => {
+    const visit = await goalVisit();
+    const root = visit.view.root;
+    await press(button(root, 'Open agent session'));
+    await press(button(root, 'Choose a source'));
+    await press(button(root, 'Open Panta search'));
+    await press(button(root, 'Keep working locally'));
+    await press(action(root, '.saved-group > button'));
+    await press(button(root, 'Open ' + pantaTitle));
+    await press(button(root, 'Prepare application packet'));
+    const panel = root.querySelector<HTMLElement>(panelSelector)!;
+    setText(panel, motivation, answer);
+    await press(button(root, 'Today'));
+    await press(button(panel, 'Keep editing'));
+    expect(field(panel, motivation).value).toBe(answer);
+    await press(button(root, 'Today'));
+    await press(button(panel, 'Discard edits and continue'));
+    expect(panel.isConnected).toBe(false);
+  });
 
   async function goalVisit(peer = capturedApplicationPeer(), searchAdapter?: SearchAdapter, materials?: Invoke) {
     const history = vi.fn(async (command: string, args?: Record<string, unknown>) => {

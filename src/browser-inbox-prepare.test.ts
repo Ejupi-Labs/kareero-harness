@@ -195,6 +195,29 @@ describe('preparing the exact Browser job immediately after assignment', () => {
       if (fault !== 'moved focus') expect(view.root.textContent).toMatch(/could not (match|confirm)/i);
     });
 
+  it.each([
+    ['Today', false], ['Settings', false], ['Today', true], ['Settings', true],
+  ] as const)('leaves the Agent inbox editor through %s, asking first when edited %s', async (exit, edited) => {
+    const view = fixture('Agent', 'initial', 1, false);
+    await view.link();
+    await view.click(prepare);
+    const editor = view.root.querySelector<HTMLElement>('.packet-editor')!;
+    const answer = editor.querySelector('textarea')!;
+    if (edited) {
+      answer.value = 'Synthetic unsaved answer';
+      answer.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await view.click(exit);
+    if (edited) {
+      await view.click('Keep editing', editor);
+      expect(editor.isConnected).toBe(true);
+      expect(answer.value).toBe('Synthetic unsaved answer');
+      await view.click(exit);
+      await view.click('Discard edits and continue', editor);
+    }
+    expect(editor.isConnected).toBe(false);
+  });
+
   it('does not deliver a pointer pressed on Back to the new preparation action', async () => {
     const view = fixture('Direct', 'initial', 1, false);
     await view.link();

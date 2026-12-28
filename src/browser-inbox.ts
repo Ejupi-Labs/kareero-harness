@@ -76,7 +76,8 @@ export function followLinkedPreparation(host: HTMLElement) {
 }
 
 type InboxPreparation = { get: GoalAdapter['get'] }
-  & ({ openGoal: (goal: Goal, listing: BrowserListing) => void } | { profile?: ApplicationProfile });
+  & ({ openGoal: (goal: Goal, listing: BrowserListing) => void }
+    | { profile?: ApplicationProfile; registerPacket?: RegisterGoalPacket });
 
 export function mountBrowserInbox(
   host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: (exit: HTMLButtonElement) => void,
@@ -118,7 +119,8 @@ export function mountBrowserInbox(
     return button;
   }
 
-  function openInline(goal: Goal, item: BrowserListing, action: HTMLButtonElement, profile?: ApplicationProfile) {
+  function openInline(goal: Goal, item: BrowserListing, action: HTMLButtonElement,
+    profile?: ApplicationProfile, registerPacket?: RegisterGoalPacket) {
     const panel = doc.createElement('section');
     panel.className = 'vacancy-search';
     const originalTop = action.getBoundingClientRect().top;
@@ -136,7 +138,8 @@ export function mountBrowserInbox(
       if (Math.abs(shift) > 1) view.scrollTo({ top: view.scrollY + shift, behavior: 'instant' });
       focusWithoutMovingReadingPosition(action);
       revealWorkspaceControl(action);
-    }, undefined, undefined, { origin: 'goal', listing: item, goalTitle: goal.title }, undefined, undefined, profile);
+    }, undefined, undefined, { origin: 'goal', listing: item, goalTitle: goal.title }, undefined, undefined, profile,
+      undefined, registerPacket && { register: registerPacket });
   }
 
   function review(received: BrowserListing, finish: ReturnType<typeof screen.beginInboxRead>) {
@@ -187,7 +190,7 @@ export function mountBrowserInbox(
           screen.report(confirmed);
           if (!stillHere()) return;
           if ('openGoal' in owner) owner.openGoal(selected.value, structuredClone(item));
-          else openInline(selected.value, structuredClone(item), action, owner.profile);
+          else openInline(selected.value, structuredClone(item), action, owner.profile, owner.registerPacket);
         } catch {
           if (stillHere()) screen.report('Kareero could not confirm the linked listing and its goal. Try again or go back.');
         } finally {
