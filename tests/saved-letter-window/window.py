@@ -30,7 +30,8 @@ LOAD_PHASES = ('load-entered', 'load-returned', 'load-first-asset',
                'load-asset-then-return', 'load-returned-then-asset')
 PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'finished')
 GEOMETRY_REASONS = ('geometry-measurement', 'geometry-visibility', 'geometry-outline',
-                    'geometry-separation', 'geometry-overflow')
+                    'geometry-separation', 'geometry-overflow', 'geometry-clip',
+                    'geometry-straight-hit', 'geometry-corner-hit')
 REASONS = ('pending', 'success', 'environment', 'sandbox', 'settings', 'gtk', 'assets', 'load',
            'web-process-terminated', 'ownership', 'javascript', 'input', 'export', 'document', 'route',
            'content', 'release', 'target', 'ledger', 'focus-order', 'geometry', 'snapshot-image',
@@ -282,7 +283,7 @@ def valid_hits(hits):
 
 
 MEASURE_FIELDS = ('box', 'lines', 'clip', 'scroll', 'outline', 'focusVisible', 'unobscured',
-                  'rectangleHits', 'paintedHits')
+                  'rectangleHits', 'paintedHits', 'packetControl')
 
 
 def valid_measure(value, max_lines=24, *, field=False):
@@ -298,12 +299,15 @@ def valid_measure(value, max_lines=24, *, field=False):
             and journey.integer(value['outline'][0], 0, 6400)
             and journey.integer(value['outline'][1], -6400, 6400)
             and type(value['focusVisible']) is bool
+            and (value['packetControl'] is None or
+                 (field and type(value['packetControl']) is str and value['packetControl'] in PACKET_FIELDS))
             and valid_hits(value['rectangleHits']) and valid_hits(value['paintedHits'])
             and all(value['rectangleHits'][i] == value['paintedHits'][i] for i in (1, 3, 4, 5, 7))
             and value['unobscured'] is all(value['paintedHits']))
 
 
-FIELDS = {'copy', 'original', 'cv', 'cover', 'other', 'language', 'kind', 'fact'}
+PACKET_FIELDS = {'copy', 'original', 'cv', 'cover', 'other'}
+FIELDS = PACKET_FIELDS | {'language', 'kind', 'fact'}
 CONTEXT = ('heading', 'reviewHeading', 'listingTitle', 'listingSource', 'caption',
            'copyLabel', 'originalLabel', 'cvLabel', 'coverLabel', 'otherLabel',
            'locationIdentity', 'guidance', 'sourceRow', 'version', 'hint')
@@ -351,8 +355,12 @@ def valid_geometry(value, appearance, *, frame=None):
             and all(value[label] is None or valid_measure(value[label], 80 if label in CONTEXT else 24,
                                                          field=label in FIELDS)
                     for label in MEASUREMENTS)
+            and all(value[label] is None or
+                    (value[label]['packetControl'] == label and value['proof'][0] is not None
+                     if label in PACKET_FIELDS else value[label]['packetControl'] is None)
+                    for label in MEASUREMENTS)
             and all(value[label] is None or value[label]['rectangleHits'] == value[label]['paintedHits']
-                    for label in MEASUREMENTS if label not in BUTTONS))
+                    for label in MEASUREMENTS if label not in BUTTONS and label not in PACKET_FIELDS))
 
 
 def inside(box, clip):
@@ -426,8 +434,13 @@ def geometry_failure(name, data, flags, scope):
         if not all(item['clip'][0] <= line[0] < line[2] <= item['clip'][2] for line in item['lines']):
             return 'geometry-overflow'
         return None if flags[reading + 'Whole'] and item['unobscured'] else 'geometry-visibility'
+    if not flags['actionBoxInside'] or not flags['actionLinesInside']:
+        return 'geometry-clip'
     if not flags['actionWhole']:
-        return 'geometry-visibility'
+        hits = data[journey.FOCUS[scope][name]]['paintedHits']
+        if not all(hits[index] for index in (1, 3, 4, 5, 7)):
+            return 'geometry-straight-hit'
+        return 'geometry-corner-hit'
     if not flags['focusOutline']:
         return 'geometry-outline'
     return None if flags['clearSeparation'] else 'geometry-separation'

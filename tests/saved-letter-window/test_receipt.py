@@ -113,7 +113,15 @@ class ReceiptTests(unittest.TestCase):
                 with self.assertRaises(receipt.ReceiptError):
                     receipt.checked_report(case, 'changed', appearance, 'changed')
             frame = next(row for row in normal['frames'] if row['name'] == 'returned')
-            frame['measurements']['original']['rectangleHits'][0] = False
+            original = frame['measurements']['original']
+            original['rectangleHits'][0] = False
+            self.assertEqual(receipt.checked_report(normal, 'changed', appearance, 'changed'), window.SIZES[appearance])
+            for substitute in ('copy', None):
+                original['packetControl'] = substitute
+                with self.assertRaises(receipt.ReceiptError):
+                    receipt.checked_report(normal, 'changed', appearance, 'changed')
+            original['packetControl'] = 'original'
+            frame['measurements']['originalLabel']['rectangleHits'][0] = False
             with self.assertRaises(receipt.ReceiptError):
                 receipt.checked_report(normal, 'changed', appearance, 'changed')
 

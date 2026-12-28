@@ -513,7 +513,7 @@
     return points.map(([x, y]) => node.contains(elementAt(x, y)));
   }
 
-  function measure(node, rounded = false) {
+  function measure(node, rounded = false, packetControl = null) {
     if (!visible(node)) return null;
     const bounds = node.getBoundingClientRect();
     const range = document.createRange();
@@ -548,11 +548,16 @@
     const paintedHits = probeHits(node, points.adjusted, (x, y) => document.elementFromPoint(x, y));
     return { box: box(bounds), lines, clip: [left, top, Math.max(left, right), Math.max(top, bottom)].map(unit), scroll,
       outline: [outline, unit(parseFloat(style.outlineOffset))], focusVisible: node.matches(':focus-visible'),
-      unobscured: paintedHits.every(Boolean), rectangleHits, paintedHits };
+      unobscured: paintedHits.every(Boolean), rectangleHits, paintedHits, packetControl };
   }
 
   function roundedControl(view, key, node) {
-    return !!node && view.controls[key] === node && node.tagName === 'BUTTON';
+    if (!node || view.controls[key] !== node) return false;
+    const type = ['copy', 'original'].includes(key) ? 'checkbox'
+      : ['cv', 'cover', 'other'].includes(key) ? 'radio' : null;
+    if (!type) return node.tagName === 'BUTTON';
+    // targets() has already matched the row, version, label, selection and role group.
+    return view.qualified === true && view.route === 'packet' && node.tagName === 'INPUT' && node.type === type;
   }
   function evidence(view) {
     if (view.route !== 'packet') return [null, null, null, announcements];
@@ -575,7 +580,8 @@
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone === 'UTC',
       ...Object.fromEntries(measurementNames.map(key => {
         const node = v.controls[key] ?? v.content[key];
-        return [key, measure(node, roundedControl(v, key, node))];
+        const rounded = roundedControl(v, key, node);
+        return [key, measure(node, rounded, rounded && node.tagName === 'INPUT' ? key : null)];
       })),
     };
   }

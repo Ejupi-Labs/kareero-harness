@@ -247,6 +247,37 @@ function node(tagName, textContent, ...children) {
     lastElementChild: children.at(-1), closest: () => null, getBoundingClientRect: () => ({ width: 100, height: 24 }) };
 }
 
+test('packet fields must belong to the exact qualified choice before probing their paint', () => {
+  const { roundedControl, probePoints, probeHits } = load().checks;
+  for (const [name, type] of [['copy', 'checkbox'], ['original', 'checkbox'], ['cv', 'radio'],
+    ['cover', 'radio'], ['other', 'radio']]) {
+    const field = { tagName: 'INPUT', type, contains: item => item === field };
+    const view = { route: 'packet', qualified: true, controls: { [name]: field } };
+    assert.equal(roundedControl(view, name, field), true);
+    assert.equal(roundedControl(view, name, { ...field }), false);
+    assert.equal(roundedControl({ ...view, route: 'material' }, name, field), false);
+    assert.equal(roundedControl({ ...view, qualified: false }, name, field), false);
+    for (const fake of [{ ...field, tagName: 'BUTTON' }, { ...field, type: type === 'radio' ? 'checkbox' : 'radio' }]) {
+      assert.equal(roundedControl({ ...view, controls: { [name]: fake } }, name, fake), false);
+    }
+    const bounds = { left: 2, top: 10, right: 20, bottom: 28 };
+    for (const radius of ['0px', '6.4px']) {
+      const style = { transform: 'none', clipPath: 'none', borderTopLeftRadius: radius,
+        borderTopRightRadius: radius, borderBottomLeftRadius: radius, borderBottomRightRadius: radius };
+      const { original, adjusted } = probePoints(bounds, style, roundedControl(view, name, field));
+      for (let index = 0; index < 9; index++) {
+        const moved = radius !== '0px' && [0, 2, 6, 8].includes(index);
+        assert.equal(adjusted[index].some((v, i) => original[index][i] !== v), moved);
+        const [left, top] = adjusted[index];
+        const hits = probeHits(field, adjusted, (x, y) => x === left && y === top ? null : field);
+        assert.deepEqual(Array.from(hits), Array.from({ length: 9 }, (_, i) => i !== index));
+      }
+      assert.equal(probePoints(bounds, { ...style, clipPath: 'inset(5px)' }, true), null);
+      assert.equal(probePoints(bounds, { ...style, transform: 'scale(2)' }, true), null);
+    }
+  }
+});
+
 test('painted corners belong only to the same button', () => {
   const { roundedControl, probePoints, probeHits } = load().checks;
   const other = { tagName: 'INPUT' };

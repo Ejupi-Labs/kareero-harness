@@ -13,7 +13,7 @@ import window
 def measurement(box, clip, *, edge=True):
     return {'box': box, 'lines': [box.copy()], 'clip': clip, 'scroll': [],
             'outline': [192, 192] if edge else [0, 0], 'focusVisible': edge, 'unobscured': True,
-            'rectangleHits': [True] * 9, 'paintedHits': [True] * 9}
+            'rectangleHits': [True] * 9, 'paintedHits': [True] * 9, 'packetControl': None}
 
 
 def geometry(appearance='light', focus='heading'):
@@ -41,6 +41,8 @@ def case_geometry(name, scope='changed', appearance='light'):
             value[key] = measurement([1800, 1000, 13000, 2500], value[focus]['clip'], edge=False)
             if key in window.FIELDS:
                 value[key]['lines'] = []
+        if key in window.PACKET_FIELDS:
+            value[key]['packetControl'] = key
     return value
 
 
@@ -56,6 +58,35 @@ class PacketWindowTests(unittest.TestCase):
                 hits[index] = True
         self.assertFalse(window.valid_geometry(geometry(focus='locate'), 'light', frame='packet'))
 
+    def test_packet_paint_requires_a_matching_control_and_a_packet(self):
+        for frame in ('packet', 'assigned', 'returned'):
+            data = case_geometry(frame)
+            for key in window.PACKET_FIELDS:
+                item = data[key]
+                if not item:
+                    continue
+                item['rectangleHits'][0] = False
+                self.assertTrue(window.valid_geometry(data, 'light', frame=frame))
+                for wrong in (None, '', 'kind', 'copy' if key != 'copy' else 'cv', [key]):
+                    item['packetControl'] = wrong
+                    self.assertFalse(window.valid_geometry(data, 'light', frame=frame))
+                item['packetControl'] = key
+            data['proof'] = [None, None, None, 2]
+            self.assertFalse(window.valid_geometry(data, 'light'))
+
+    def test_clipped_and_obstructed_fields_fail_for_separate_reasons(self):
+        for index in range(9):
+            data = case_geometry('packet')
+            item = data['copy']
+            item['paintedHits'][index] = item['rectangleHits'][index] = False
+            item['unobscured'] = False
+            flags = window.layout(data, 'copy')
+            reason = 'geometry-corner-hit' if index in (0, 2, 6, 8) else 'geometry-straight-hit'
+            self.assertEqual(window.geometry_failure('packet', data, flags, 'changed'), reason)
+            item['clip'][0] = item['box'][0] + 1
+            flags = window.layout(data, 'copy')
+            self.assertEqual(window.geometry_failure('packet', data, flags, 'changed'), 'geometry-clip')
+
     def test_first_geometry_failure_names_the_actual_guard(self):
         data = case_geometry('locate')
 
@@ -68,7 +99,7 @@ class PacketWindowTests(unittest.TestCase):
         self.assertEqual(reason(), 'geometry-outline')
         data['locate']['paintedHits'][8] = False
         data['locate']['unobscured'] = False
-        self.assertEqual(reason(), 'geometry-visibility')
+        self.assertEqual(reason(), 'geometry-corner-hit')
         data['scroll'][1] += 1
         self.assertEqual(reason(), 'geometry-overflow')
         data['hint'] = None
@@ -187,6 +218,10 @@ class PacketWindowTests(unittest.TestCase):
             for focus in window.FOCUS:
                 with self.subTest(appearance=appearance, focus=focus):
                     value = geometry(appearance, focus)
+                    if focus in window.PACKET_FIELDS:
+                        self.assertFalse(window.valid_geometry(value, appearance))
+                        value['proof'] = window.expected_proof('assigned')
+                        value[focus]['packetControl'] = focus
                     self.assertTrue(window.valid_geometry(value, appearance))
                     result = window.layout(value, focus)
                     self.assertTrue(result['actionWhole'] and result['focusOutline'] and result['noHorizontalOverflow'])
