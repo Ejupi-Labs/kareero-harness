@@ -141,6 +141,87 @@ describe('saved local model check', () => {
     late.controller.dispose();
   });
 
+  it.each([0, 1])('reveals the saved server through its focused action on row %i after setup', async index => {
+    const ui = setup(); await tick();
+    const action = (name: string) => ui.host.querySelector<HTMLButtonElement>(
+      `[data-connection-action="${name}"][data-kind="local-model"]`)!;
+    action('native-edit').click();
+    action('native-cancel').click();
+    const buttons = ui.buttons();
+    const button = buttons[index];
+    const row = button.closest('.connection-entry')!;
+    const header = row.querySelector('header')!;
+    const group = button.closest('.saved-model-check')!;
+    const feedback = row.querySelector('[role="status"]')!;
+    feedback.textContent = 'Previous answer';
+    expect(header.textContent).toContain('Port ' + (11434 + index));
+    buttons[1 - index].focus();
+    vi.stubGlobal('innerHeight', 700);
+    vi.stubGlobal('scrollY', 300);
+    const scroll = vi.fn();
+    vi.stubGlobal('scrollTo', scroll);
+    // Reverse navigation leaves the first header just above the viewport.
+    // Forward navigation can leave the second button below it.
+    const top = index ? 560 : -57.609375;
+    vi.spyOn(header, 'getBoundingClientRect').mockReturnValue(new DOMRect(53, top, 726, 27));
+    vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(new DOMRect(53, top + 104, 199, 48));
+    vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(new DOMRect(53, top + 68, 726, 740));
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(53, top - 17, 726, 930));
+    button.focus();
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll).toHaveBeenCalledWith({top: index ? 322 : 232, behavior: 'instant'});
+    expect(document.activeElement).toBe(button);
+    expect(feedback.textContent).toBe('Previous answer');
+    expect(ui.checks()).toHaveLength(0);
+    ui.controller.dispose();
+  });
+
+  it.each([
+    {headerTop: -220, noticeTop: -40, groupHeight: 720, expected: 70}, // exact fit with clearance
+    {headerTop: -221, noticeTop: -40, groupHeight: 720, expected: 250},
+    {headerTop: -300, noticeTop: -40, groupHeight: 320, expected: 250},
+    {headerTop: -430, noticeTop: -230, groupHeight: 720, expected: null},
+  ])('prioritizes the notice then the ring when enlarged at $headerTop', async ({headerTop, noticeTop, groupHeight, expected}) => {
+    const ui = setup(); await tick();
+    const button = ui.buttons()[0];
+    const header = button.closest('.connection-entry')!.querySelector('header')!;
+    const group = button.closest('.saved-model-check')!;
+    const notice = group.querySelector('p[id]')!;
+    const scroll = vi.fn();
+    vi.stubGlobal('scrollTo', scroll);
+    vi.stubGlobal('scrollY', 300);
+    vi.stubGlobal('visualViewport', {height: 480, offsetTop: 0});
+    vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(new DOMRect(50, 144, 360, 96));
+    vi.spyOn(header, 'getBoundingClientRect').mockReturnValue(new DOMRect(50, headerTop, 400, 90));
+    vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(new DOMRect(50, noticeTop, 400, groupHeight));
+    vi.spyOn(notice, 'getBoundingClientRect').mockReturnValue(new DOMRect(50, noticeTop, 400, 120));
+    button.focus();
+    if (expected === null) expect(scroll).not.toHaveBeenCalled();
+    else expect(scroll).toHaveBeenCalledWith({top: expected, behavior: 'instant'});
+    expect(document.activeElement).toBe(button);
+    expect(ui.checks()).toHaveLength(0);
+    ui.controller.dispose();
+  });
+
+  it('keeps an existing selection and reading position on focus', async () => {
+    const ui = setup(); await tick();
+    const [button, other] = ui.buttons();
+    button.focus();
+    const endpoint = other.closest('.connection-entry')!.querySelector('.supporting')!;
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(endpoint);
+    const scroll = vi.fn();
+    vi.stubGlobal('scrollTo', scroll);
+    vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -20, 200, 48));
+    button.dispatchEvent(new FocusEvent('focus'));
+    expect(document.activeElement).toBe(button);
+    expect(selection.toString()).toBe(endpoint.textContent);
+    expect(scroll).not.toHaveBeenCalled();
+    expect(ui.checks()).toHaveLength(0);
+    selection.removeAllRanges();
+    ui.controller.dispose();
+  });
+
   it('creates room for the second model when activated and never scrolls on reply', async () => {
     const ui = setup(); await tick();
     const [firstButton, button] = ui.buttons();

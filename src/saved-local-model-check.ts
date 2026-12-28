@@ -24,6 +24,22 @@ type Choice = {
   feedback: HTMLElement;
 };
 
+function revealModel({button, group}: Choice) {
+  const view = button.ownerDocument.defaultView;
+  if (!view || button.ownerDocument.getSelection()?.isCollapsed === false) return;
+  const height = view.visualViewport?.height ?? view.innerHeight;
+  const target = button.getBoundingClientRect();
+  // Match the ten pixels above and below used by revealWorkspaceControl.
+  function fits(element: HTMLElement | null) {
+    const box = element?.getBoundingClientRect();
+    return box && box.height > 0 && Math.max(target.bottom, box.bottom) - Math.min(target.top, box.top) + 20 <= height;
+  }
+  // The answer and Disconnect can extend well below the focused control.
+  const header = group.parentElement?.querySelector<HTMLElement>(':scope > header') ?? null;
+  const notice = group.querySelector<HTMLElement>(':scope > p[id]');
+  revealWorkspaceControl(button, fits(header) ? header : fits(group) ? group : notice);
+}
+
 export function createSavedModelChecks(read: ReadModel) {
   let choices: Choice[] = [];
   let active: Choice | null = null;
@@ -142,7 +158,7 @@ export function createSavedModelChecks(read: ReadModel) {
         const choice = {button, feedback, group, entry};
         choices.push(choice);
         button.onfocus = () => {
-          if (current(choice) && root.ownerDocument.activeElement === button) revealWorkspaceControl(button, group);
+          if (current(choice) && root.ownerDocument.activeElement === button) revealModel(choice);
         };
         button.onkeydown = event => {
           if (event.key !== 'Enter') return;
