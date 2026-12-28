@@ -26,7 +26,7 @@ def imports(directory):
     # Use the staged receipt interpreter, including its original file and browser checks.
     with patch.object(sys, "path", [str(directory), *sys.path]), patch.dict(sys.modules):
         for name in tuple(sys.modules):
-            if name.startswith(("installed_", "linux_")) or name == "today_journey":
+            if name.startswith(("installed_", "linux_")) or name in ("today_journey", "question_presentation"):
                 del sys.modules[name]
         sys.modules["pyatspi"] = ModuleType("pyatspi")
         sys.modules["gi.repository"] = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
@@ -57,7 +57,7 @@ class ComparisonControls(unittest.TestCase):
     def test_stage_is_closed_over_pinned_files_and_exact_edits(self):
         compare.stage_sources(SOURCE, self.stage)
         compare.verify_stage(self.stage)
-        self.assertEqual(len(list(self.stage.iterdir())), 16)
+        self.assertEqual(len(list(self.stage.iterdir())), 17)
         driver = (self.stage / "run_installed_inbox.sh").read_text()
         self.assertEqual(subprocess.run(["bash", "-n"], input=driver, text=True).returncode, 0)
         self.assertIn("verify-stage", driver)
@@ -72,7 +72,7 @@ class ComparisonControls(unittest.TestCase):
         with self.assertRaises(PackageFailure):
             compare.verify_stage(self.stage)
         file.unlink()
-        for name in ("installed_firefox_popup.py", "installed_inbox_check.py", "today_journey.py"):
+        for name in ("installed_firefox_popup.py", "installed_inbox_check.py", "today_journey.py", "question_presentation.py"):
             target = self.stage / name
             actual = target.read_bytes()
             target.unlink()

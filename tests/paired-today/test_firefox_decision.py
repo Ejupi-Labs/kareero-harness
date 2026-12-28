@@ -184,18 +184,193 @@ class FirefoxDecision(unittest.TestCase):
         self.assertEqual(inventory.call_count, 1)
         self.assertEqual(evidence.call_count, 1)
 
-    def test_transfer_still_requires_the_reviewed_permission_choice_once(self):
+    def question(self, fault="none", *, cleanup=True):
         today = self.stage(False)
+        import installed_firefox_popup as popup
+        import question_presentation as proof
+
         session = today.FirefoxSession(Path("browser"), Path("addon"))
+        session.process = SimpleNamespace(pid=7)
         session.observations = list(today.FIREFOX_STEPS[:5])
-        session.focus_review_choice = Mock()
-        session.key = Mock()
-        offer = object()
-        session.wait_permission_offer = Mock(return_value=offer)
+        registration = object()
+        context = (registration, ((0,), "/app", 7), ((0, 0), "/frame", 7), "Mozilla Firefox")
+        session.preopen_notification = (context, None)
+        session.preopen_tree = SimpleNamespace(selected=("/tab", 7, "page tab"))
+        session.preopen_focus = Mock()
+        session.permission_snapshot = Mock(return_value=["chrome"])
         session.click_permission_offer = Mock()
-        session.grant_native_offer("rows", "stamp")
-        session.focus_review_choice.assert_called_once_with("rows", "stamp")
-        session.key.assert_called_once_with("Return", "firefox-permission-prompt")
+        clock = SimpleNamespace(now=0.0)
+        listener = Mock()
+        listener.register_with_app.return_value = fault != "registration"
+        listener.deregister.return_value = cleanup
+
+        def focus(original, stamp, presentation):
+            self.assertEqual((original, stamp), ("rows", "stamp"))
+            self.assertEqual(listener.register_with_app.call_count, len(proof.EVENTS))
+            session.permission_context = context
+            presentation.request_deadline = 15
+        session.focus_review_choice = Mock(side_effect=focus)
+
+        class Node:
+            def __init__(self, path, role, parent=None):
+                self.path, self.role, self.parent = path, role, parent
+
+            def get_application(self):
+                return registration
+
+            def get_role_name(self):
+                return self.role
+
+            def get_process_id(self):
+                return 7
+
+            def get_parent(self):
+                return self.parent
+
+        frame = Node("/frame", "frame")
+        root = Node("/notice", "notification", frame)
+        child = Node("/yes", "push button", root)
+        alert = Node("/alert", "alert", frame)
+        show = "object:state-changed:showing"
+        movement = "object:bounds-changed"
+        queue = [(0.01, show, root, 1)]
+        if fault.startswith("empty-"):
+            session.preopen_notification = (context, SimpleNamespace(identity=((0, 0, 1), "/notice", 7)))
+            queue = [(0.01, movement, root, 1)]
+            if fault == "empty-show":
+                queue.append((0.20, show, child, 1))
+            elif fault != "empty-bounds":
+                queue.append((0.20, "object:children-changed:add", root, 1))
+        if fault == "stale":
+            queue[0] = (0, show, root, 1)
+        if fault == "missing":
+            queue.clear()
+        if fault == "unrelated":
+            queue[0] = (0.01, show, alert, 1)
+        if fault in ("early", "late"):
+            queue.append((0.10 if fault == "early" else 0.4, movement, child, 1))
+        if fault == "text":
+            queue.append((0.2, "object:property-change:accessible-name", child, 1))
+        if fault == "departed":
+            queue.append((0.15, show, root, 0))
+        if fault == "duplicate":
+            queue.append((0.15, show, Node("/another", "notification", frame), 1))
+        if fault == "selection":
+            queue.append((0.15, "object:state-changed:selected", Node("/tab", "page tab"), 0))
+        if fault == "lost":
+            queue.append((0.10, show, None, 1))
+        if fault == "deactivated":
+            queue.append((0.25, "window:deactivate", frame, 0))
+
+        def iteration(blocking):
+            self.assertFalse(blocking)
+            if queue and queue[0][0] <= clock.now:
+                _, kind, node, value = queue.pop(0)
+                create.call_args.args[0](SimpleNamespace(source=node, type=kind, detail1=value, any_data=child), None)
+                return True
+            return False
+
+        def key(symbol, reason, *, before_input):
+            self.assertEqual((symbol, reason), ("Return", "firefox-permission-prompt"))
+            before_input()
+            self.keys.append(symbol)
+        self.keys = []
+        session.key = Mock(side_effect=key)
+        create = Mock(return_value=listener)
+        loop = SimpleNamespace(iteration=iteration)
+
+        def offer(*, title="Allow", x=24, address="/notice"):
+            identity = ((0, 0, 1), address, 7)
+            target = dict(path=(0, 0, 1, 0), native_path="/yes", owner=7, role="push button",
+                          name=title, text="", description="", rect=(x, 24, 80, 44),
+                          states={"VISIBLE", "SHOWING"}, ancestors=(("application", "Firefox"),
+                          ("frame", "Mozilla Firefox"), ("notification", "")))
+            branch = (identity, "notification", "", frozenset({"SHOWING", "VISIBLE"}),
+                      (0, 0, 240, 160), "", "", None, None, None)
+            return popup.PermissionOffer(context, identity, (branch, popup.permission_row_evidence(target)), target, None)
+
+        first = offer(address="/changed" if fault == "crossed" else "/notice")
+        second = {"geometry": offer(x=25), "wording": offer(title="Different"),
+                  "identity": offer(address="/other")}.get(fault, first)
+        votes = iter([first, second])
+        self.samples = []
+
+        def observe(rows):
+            self.assertEqual(rows, ["chrome"])
+            self.assertFalse(listener.deregister.called)
+            self.samples.append(clock.now)
+            return "live", next(votes)
+
+        session.observe_permission = Mock(side_effect=observe)
+        self.session = session
+        self.listener = listener
+        tree = SimpleNamespace(selected=("/other", 7, "page tab")) if fault == "fixture" else session.preopen_tree
+        tree.nodes = (((0, 0), ("/frame", 7, "frame"), True),
+                      ((0, 0, 1), ("/notice", 7, "notification"), True))
+        if fault.startswith("empty-") and fault != "empty-replaced":
+            tree.nodes += (((0, 0, 1, 0), ("/yes", 7, "push button"), True),)
+        if fault == "lineage":
+            tree.nodes = (((0, 0), ("/replacement", 7, "frame"), True), tree.nodes[1])
+        timer = SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda d: setattr(clock, "now", clock.now+d))
+        with (patch.multiple(proof, popup_event_loop=Mock(return_value=(loop, None, create, Node, str)),
+                             visible=Mock(return_value=True), native_menu_tree=Mock(return_value=tree), time=timer),
+              patch.object(popup, "time", timer)):
+            try:
+                session.grant_native_offer("rows", "stamp")
+            except today.CheckFailure as failed:
+                self.assertEqual(session.observations, list(today.FIREFOX_STEPS[:5]))
+                session.click_permission_offer.assert_not_called()
+                return failed.reason
+        session.focus_review_choice.assert_called_once()
         self.assertEqual(session.observations, list(today.FIREFOX_STEPS[:6]))
-        self.assertIs(session.permission_prior, offer)
-        self.assertEqual(session.click_permission_offer.call_count, 1)
+        self.assertEqual(session.permission_prior, first)
+        session.click_permission_offer.assert_called_once_with(second, 15)
+        return None
+
+    def test_transfer_still_requires_the_reviewed_permission_choice_once(self):
+        for fault in ("none", "early", "empty-add", "empty-show"):
+            with self.subTest(fault=fault):
+                self.assertIsNone(self.question(fault))
+                self.assertEqual(self.keys, ["Return"])
+                self.assertEqual(len(self.samples), 2)
+                self.assertGreaterEqual(self.samples[0], 0.70 if fault.startswith("empty-") else 0.51)
+                self.assertAlmostEqual(self.samples[1]-self.samples[0], 0.12)
+                self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
+
+    def test_no_decision_without_one_live_settled_question(self):
+        for fault, detail in (("registration", "registration"), ("stale", "stale"), ("missing", "timeout"),
+                              ("empty-bounds", "timeout"), ("empty-replaced", "identity"),
+                              ("unrelated", "timeout"), ("duplicate", "identity"), ("departed", "departed"),
+                              ("late", "movement"), ("text", "changed"), ("lineage", "identity"),
+                              ("lost", "signal"), ("selection", "context"),
+                              ("deactivated", "context"), ("fixture", "context"), ("crossed", "identity")):
+            with self.subTest(fault=fault):
+                reason = self.question(fault)
+                self.assertEqual(reason, "firefox-permission-request-presentation-" + detail)
+                self.assertEqual(self.keys, [] if fault in ("registration", "stale") else ["Return"])
+                self.assertEqual(len(self.samples), int(fault in ("fixture", "crossed", "lineage", "empty-replaced")))
+                self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
+                steps = list(self.check.FIREFOX_VISIT[:16])
+                data = dict(reason=reason, observations=steps, outcome="FAIL", viewports=[dict(width=960, height=700)]*2)
+                self.assertIsNotNone(self.read(**data))
+                self.assertIsNone(self.read(**{**data, "observations": steps[:-1]}))
+
+    def test_two_disagreeing_offers_always_stop_without_a_third_vote(self):
+        for fault, detail in (("geometry", "geometry"), ("wording", "wording"), ("identity", "topology")):
+            with self.subTest(fault=fault):
+                reason = self.question(fault)
+                self.assertEqual(reason, "firefox-permission-request-complete-mismatch-" + detail)
+                self.assertEqual(self.keys, ["Return"])
+                self.assertEqual(len(self.samples), 2)
+                self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
+
+    def test_failed_listener_retirement_blocks_allow_and_preserves_a_prior_refusal(self):
+        for fault, detail in (("none", "presentation-cleanup"), ("geometry", "complete-mismatch-geometry")):
+            with self.subTest(fault=fault):
+                self.assertEqual(self.question(fault, cleanup=False), "firefox-permission-request-" + detail)
+                self.assertTrue(self.session.question_cleanup_failed)
+                self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
+                self.session.process = None
+                with self.assertRaises(self.check.CheckFailure) as failed:
+                    self.session.retire()
+                self.assertEqual(failed.exception.reason, "firefox-retirement")

@@ -35,19 +35,21 @@ ORIGINAL = {
     "run_installed_inbox.sh": "5ed8c179c5664a341f3bedcef8bc3c494eae0b90b44834f5b2e7d3163c4f4bfa"
 }
 REVISED = {
-    "installed_firefox_popup.py": "39b61366c8a1a737b8faff39a3e8ba79161c6cf0e0a6cd6cc9b6bc8a20510663",
-    "installed_inbox_check.py": "ca0391e19db6fb22a01306bcaad424a4dd58e75096d562f0c5040fc2a18d26a8",
+    "installed_firefox_popup.py": "6696b3284d3324096d55adae73d7376b9740aee2cda41f65f66cc64c2dd86589",
+    "installed_inbox_check.py": "028397d7a8532851df17c5a72a1b6e147133d304831f2c7d5bf6df2f31d2e3ca",
     "installed_desktop_window.py": "afe3bbbb30af20d63ec2beaee44a6a85bc9816bcfb3ead464c52fe399c5d2bea",
-    "run_installed_inbox.sh": "6a6abe1a81feade9a0f8a15438d89621354cd7d271db81b766fa4444b0c4c9c7"
+    "run_installed_inbox.sh": "f49316a2ee3f2930023b22d6e4f051c2e0cb88b5a9b0975eb773aa0d6392c2be"
 }
 JOURNEY = "c3ccab3a6ef4b759876dff93da523d88fbb4ec5490452fd5a6040a97840b99de"
-EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY}
+PRESENTATION = "664110f08661e4c1180629fd825d84bdb5319c85878913ebc0157aa981ad75ce"
+EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY, "question_presentation.py": PRESENTATION}
 
 # These are the only edits to the private copy of the frozen test sources.
 # Keep the original browser session, physical input and cold record checks intact.
 CHANGES = {
     "installed_firefox_popup.py": (
         ('        self.send_started = False', '''        self.shared_notice = None
+        self.question_cleanup_failed = False
         self.send_started = False'''),
         ('                    raise CheckFailure(firefox_late_quit_notice_refusal(detail))',
          '''                    if detail is LateQuitNoticeEvidence.SHARED_MARKUP:
@@ -59,13 +61,57 @@ CHANGES = {
                             self.shared_notice = "ambiguous"
                     raise CheckFailure(firefox_late_quit_notice_refusal(detail))'''),
         ('    def grant_native_offer(self, original, stamp):\n        reason = "firefox-permission-prompt"',
-         '    def focus_review_choice(self, original, stamp):'),
-        ('        self.permission_request_started = True', '''        return final
+         '    def focus_review_choice(self, original, stamp, presentation=None):'),
+        ('    def key(self, key, reason):', '    def key(self, key, reason, *, before_input=None):'),
+        ('        input_command("xdotool", "key", "--clearmodifiers", key, reason=reason)',
+         '''        if before_input is not None:
+            before_input()
+        input_command("xdotool", "key", "--clearmodifiers", key, reason=reason)'''),
+        ('''        self.permission_request_started = True
+        self.key("Return", reason)
+        deadline = time.monotonic() + 15
+        try:
+            offer = self.wait_permission_offer(deadline)''',
+         '''        if presentation is not None:
+            presentation.request_deadline = deadline
+        return final
 
     def grant_native_offer(self, original, stamp):
+        from question_presentation import QuestionPresentation
         reason = "firefox-permission-prompt"
-        self.focus_review_choice(original, stamp)
-        self.permission_request_started = True'''),
+        require(self.preopen_notification is not None and self.preopen_tree is not None,
+                "firefox-permission-pre-request-notification")
+        presentation = QuestionPresentation(self)
+        try:
+            with presentation.listen():
+                self.focus_review_choice(original, stamp, presentation)
+                self.permission_request_started = True
+                self.key("Return", reason, before_input=presentation.arm)
+                deadline = time.monotonic() + 15
+                presentation.wait(deadline)
+                offer = self.wait_permission_offer(deadline, presentation)
+                presentation.check(deadline)
+            require(time.monotonic() < deadline, "firefox-permission-request-presentation-timeout")'''),
+        ('            if failed.reason != PERMISSION_OFFER_CHANGED:\n                raise\n            reason = "firefox-permission-request-offer-changed"',
+         '            if failed.reason != PERMISSION_OFFER_CHANGED or not self.permission_request_started:\n                raise\n            reason = "firefox-permission-request-offer-changed"'),
+        ('    def wait_permission_offer(self, deadline):', '    def wait_permission_offer(self, deadline, presentation):'),
+        ('            state, offer = self.observe_permission()',
+         '''            presentation.check(deadline)
+            rows = self.permission_snapshot()
+            state, offer = self.observe_permission(rows)
+            if state in ("absent", PERMISSION_PROMPT_UNSETTLED):
+                raise _PermissionOfferInterruption(FirefoxPermissionInterruption.DISAPPEARED)'''),
+        ('                waiting_names = offer', '''                presentation.bind(rows, offer)
+                waiting_names = offer'''),
+        ('                    initial = offer', '''                    presentation.bind(rows, offer)
+                    initial = offer'''),
+        ('                    if consecutive:', '''                    presentation.bind(rows, offer)
+                    if consecutive:'''),
+        ('                consecutive = False\n                reason = state if state != "absent" else "firefox-permission-prompt"',
+         '''                raise CheckFailure(state)'''),
+        ('            self.require_retired()\n', '''            self.require_retired()
+        require(not self.question_cleanup_failed, "firefox-retirement")
+'''),
         ('        self.request_close(deadline)', '''        self.quit_verified_window(deadline)
 
     def quit_verified_window(self, deadline=None):
@@ -108,7 +154,13 @@ TODAY_FAILURE_AT = {
 ''',
          ""),
         ("FIREFOX_FAILURES.update(FAILURES | set(FIREFOX_PREPARE_STAGES) | {",
-         r'''if REVIEW_ONLY:
+         r'''if not REVIEW_ONLY:
+    FIREFOX_PERMISSION_REQUEST_REFUSALS = FIREFOX_PERMISSION_REQUEST_REFUSALS | {
+        'firefox-permission-request-presentation-' + reason for reason in (
+            'registration', 'stale', 'context', 'signal', 'identity', 'movement', 'departed', 'changed', 'timeout', 'cleanup')
+    }
+    FIREFOX_FAILURES.update(FIREFOX_PERMISSION_REQUEST_REFUSALS)
+if REVIEW_ONLY:
     FIREFOX_VISIT = (*FIREFOX_VISIT[:10], *FIREFOX_STEPS[:5], 'review-dismissed-without-request',
                      'firefox-closed', 'fixture-retired', 'pairing-removed', 'inbox-still-empty', 'scope-retired')
     FIREFOX_FAILURES.add('firefox-review-exit')
@@ -355,7 +407,7 @@ def describe(node):'''),
     python3 -EB "${GITHUB_WORKSPACE:?}/comparison/tests/paired-today/paired_observer.py" \
         verify-stage "$6" "$6/driver" "$archive" "$package_receipt" > /dev/null'''),
         ("installed_firefox_popup.py installed_firefox_visit.py)",
-         "installed_firefox_popup.py installed_firefox_visit.py today_journey.py)"),
+         "installed_firefox_popup.py installed_firefox_visit.py today_journey.py question_presentation.py)"),
     ),
 }
 
@@ -388,7 +440,7 @@ def adapt(name, raw):
     return raw
 
 
-REVIEW_CHECK = "9c456cbee466eee97204f7af75f2dca596a6e6107cd79bb556a0bfdcfcce91b7"
+REVIEW_CHECK = "5b861c85f0bb11d80164c957f1d60800d235401549e59e182f08b9250df6deaf"
 
 
 def stage_pins(review):
@@ -409,6 +461,8 @@ def stage_sources(source, stage, *, review=False):
     members = {name: adapt(name, read_file(source / name)) for name in ORIGINAL}
     members["today_journey.py"] = read_file(HERE / "today_journey.py")
     need(digest(members["today_journey.py"]) == JOURNEY, "journey")
+    members["question_presentation.py"] = read_file(HERE / "question_presentation.py")
+    need(digest(members["question_presentation.py"]) == PRESENTATION, "presentation")
     if review:
         name = "installed_inbox_check.py"
         members[name] = replace_one(members[name], b"REVIEW_ONLY = False", b"REVIEW_ONLY = True")
