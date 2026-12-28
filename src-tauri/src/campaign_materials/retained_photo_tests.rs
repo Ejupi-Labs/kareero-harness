@@ -707,3 +707,68 @@ fn history_opens_saved_files_reviewed_with_a_photo_and_after_removing_it() {
         }
     });
 }
+
+/// A remount, restore or move gives the same profile new device and file numbers.
+#[test]
+fn saved_two_column_files_and_photo_edits_survive_a_copied_profile() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let empty = editor.open();
+        let stage = editor.choose(&empty).unwrap();
+        let included = editor
+            .change(&empty, Uuid::new_v4(), use_stage(&stage, "fit"))
+            .unwrap();
+        let reviewed = editor.review(&included).unwrap();
+        let saved = apply(&reviews, root, &save_request(goal_id, &reviewed.operation)).unwrap();
+        let unsaved = editor.review(&included).unwrap();
+
+        let copy = tempfile::tempdir().unwrap();
+        for (path, contents) in profile_contents(root) {
+            let target = copy.path().join(&path);
+            match contents {
+                Some(_) => {
+                    fs::copy(root.join(path), target).unwrap();
+                }
+                None => fs::create_dir(target).unwrap(),
+            }
+        }
+        let root = copy.path();
+
+        let checked = readback(root, goal_id, &saved.operation);
+        assert_eq!(json!(checked), json!(saved));
+        assert_eq!(state(&readback(root, goal_id, &unsaved.operation)), "reviewed");
+        let file = saved.document.as_ref().unwrap();
+        crate::campaign_materials::document_origin(root, &file.file_version_id, &file.content_digest)
+            .unwrap();
+        read_saved(root, &saved_read_request(goal_id, &saved.operation, file)).unwrap();
+        let cold = Reviews::default();
+        let reopened = Editor {
+            reviews: &cold,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        assert_eq!(reopened.open(), included);
+        let next = reopened.review(&included).unwrap();
+        let next = apply(&cold, root, &save_request(goal_id, &next.operation)).unwrap();
+        assert_eq!(state(&next), "saved");
+        let removed = reopened
+            .change(&included, Uuid::new_v4(), json!({"kind":"remove"}))
+            .unwrap();
+        let without = reopened.review(&removed).unwrap();
+        let without = apply(&cold, root, &save_request(goal_id, &without.operation)).unwrap();
+        assert_eq!(state(&without), "saved");
+    });
+}
