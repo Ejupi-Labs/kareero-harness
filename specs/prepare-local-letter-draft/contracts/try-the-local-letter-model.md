@@ -55,6 +55,8 @@ Return exactly `{version: 1, visitId, operationId, status}` with the original ca
 
 Run the enabled Linux ARM64 target with its actual generated main-window permissions. On a synthetic Tauri main window at the bundled origin, deliver Stop for a fresh visit before a queued Start can arrive. Require the exact cancelled reply with no operation and a refused Start for that visit. No check may start. Reject another window, a remote caller and an invalid envelope. Keep these cases independent of a real machine's installed model or memory. Preserve ordinary disabled-target tests and all resource limits.
 
+The supported target compiles its permissions from a copy of `src-tauri/capabilities`. Every file in that directory must reach the compiled permissions with its own identifier and permission list. The model permission added to the main window is the only difference. A native test compares the files with the compiled set on every target, so a later capability file is covered without naming it.
+
 A separate, manually dispatched check of the reviewed product revision may compile the native ARM64 program and run these inert controls on a fresh native runner with read-only repository access. Use locked dependencies, the built renderer, the real build script, a first-attempt guard and a clean synthetic home for tests. Verify positive test counts and names. Do not fetch a model, use a real profile or launch a worker. This establishes command and build evidence only. Keep the actual launch, cancellation, retirement, accessibility, installation and end-to-end gates separate.
 
 ## Return to Settings while shutdown is pending

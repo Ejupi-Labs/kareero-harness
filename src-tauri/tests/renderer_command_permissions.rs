@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const RENDERER: &str = include_str!("../../src/local-search-schedule.ts");
 const HOST: &str = include_str!("../src/lib.rs");
@@ -175,6 +175,41 @@ fn only_the_optional_linux_cv_commands_receive_their_own_main_window_permissions
     for (permission, command) in expected {
         assert_local_presentation_command(permission, command);
     }
+}
+
+// Linux ARM64 compiles from a copy of the capability directory. A file left out
+// of the copy would take its permissions with it without failing the build.
+#[test]
+fn every_capability_file_reaches_the_compiled_permissions() {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
+    let mut declared = BTreeMap::new();
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        assert_eq!(
+            path.extension().and_then(|extension| extension.to_str()),
+            Some("json"),
+            "this comparison reads only JSON capabilities: {path:?}"
+        );
+        let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let identifier = file["identifier"].as_str().unwrap().to_owned();
+        let mut permissions = file["permissions"].take();
+        if identifier == "main-window" && cfg!(kareero_letter_model) {
+            permissions
+                .as_array_mut()
+                .unwrap()
+                .push("allow-test-local-letter-model".into());
+        }
+        assert!(declared.insert(identifier, permissions).is_none());
+    }
+    assert!(!declared.is_empty());
+    let (capabilities, _) = compiled_acl();
+    let compiled: BTreeMap<_, _> = capabilities
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(identifier, capability)| (identifier.clone(), capability["permissions"].clone()))
+        .collect();
+    assert_eq!(compiled, declared);
 }
 
 #[test]
