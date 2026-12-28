@@ -98,6 +98,54 @@ it('shows both exact identities and switches the selectable spelling and layout 
   expect(document.activeElement).toBe(view.trigger);
 });
 
+it('keeps saved wording separate from the native number and protects a selection in either layout', async () => {
+  const pair = makePair();
+  const lines = (name: string) => ['  1. ' + name + '  ', '', 'مرحبا · CV', 'مرحبا · CV', 'English · שלום\u00a0 '];
+  const plain = lines('Cafe\u0301'), graphical = lines('Café');
+  const read = vi.fn(async () => ({
+    ...pair, plain: { ...pair.plain, paragraphs: plain }, graphical: { ...pair.graphical, paragraphs: graphical },
+  }));
+  const view = mount(read);
+  view.activate(view.trigger);
+  await settle();
+  const section = view.section()!;
+  const selection = document.getSelection()!;
+  try {
+    for (const [layout, expected, other] of [['Plain', plain, 'Graphical'], ['Graphical', graphical, 'Plain']] as const) {
+      const list = section.querySelector('ol')!;
+      expect(section.querySelectorAll('ol')).toHaveLength(1);
+      expect(list.getAttribute('aria-label')).toBe('Text in the saved ' + layout + ' file');
+      expect(list.querySelector('button, a, input, [tabindex], [contenteditable]')).toBeNull();
+      expect(list.childNodes).toHaveLength(expected.length);
+      const paragraphs = [...list.children].map((item, index) => {
+        expect(item.tagName).toBe('LI');
+        expect(item.childNodes).toHaveLength(1);
+        const paragraph = item.firstElementChild!;
+        expect(paragraph.tagName).toBe('P');
+        expect(paragraph.getAttribute('dir')).toBe('auto');
+        expect(paragraph.childElementCount).toBe(0);
+        expect(paragraph.textContent).toBe(expected[index]);
+        return paragraph;
+      });
+      const focus = document.activeElement;
+      selection.selectAllChildren(paragraphs[0]);
+      view.control(other).click();
+      expect(selection.toString()).toBe(expected[0]);
+      expect(list.querySelector('p')).toBe(paragraphs[0]);
+      expect(view.control(layout).getAttribute('aria-pressed')).toBe('true');
+      expect(document.activeElement).toBe(focus);
+      selection.removeAllRanges();
+      view.activate(view.control(other));
+      expect(document.activeElement).toBe(view.control(other));
+      expect(view.control(other).getAttribute('aria-pressed')).toBe('true');
+    }
+    expect(read).toHaveBeenCalledOnce();
+  } finally {
+    selection.removeAllRanges();
+    view.clear();
+  }
+});
+
 it.each([
   ['missing', /plain.*(?:no |not |has yet)|no .*plain/i],
   ['held', /verif|confirm|held/i],
