@@ -873,7 +873,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const companyPage = route.kind === 'followed-companies';
     const from = route.kind === 'followed-companies' ? route.from : route;
     const active = doc.activeElement;
-    const focus = companyPage ? 'open-followed-companies' : active instanceof HTMLElement ? active.dataset.focus ?? null : null;
+    // A pointer can open Settings without focusing its button first.
+    const focus = companyPage ? 'open-followed-companies'
+      : from.kind === 'agent' && kind === 'settings' ? 'nav-settings'
+      : active instanceof HTMLElement ? active.dataset.focus ?? null : null;
     leaveCurrentGoal(() => {
       epoch++;
       refreshAfterToday = false;
@@ -899,19 +902,22 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function leaveSettings() {
     if (!isSettingsRoute(route)) return;
     const { from, focus, entry } = route;
+    const fromWorkspaceSettings = from.kind === 'agent' && !route.direct && focus === 'nav-settings';
     if (from.kind === 'agent' || from.kind === 'agent-tool') {
       const session = entry?.move('enter_person_agent');
       from.entry = from.kind === 'agent' ? session : session?.move(from.tool.kind === 'panta' ? 'enter_agent_panta_search' : 'suspend_person_agent_view');
     }
     epoch++;
     route = from;
-    if (from.kind === 'agent') from.view.returnFocus = focus === 'verified-openings' ? focus : 'connections';
+    if (fromWorkspaceSettings) delete from.view.returnFocus;
+    else if (from.kind === 'agent') from.view.returnFocus = focus === 'verified-openings' ? focus : 'connections';
     if (from.kind === 'detail' && (from.state === 'loading' || from.entry || focus === 'verified-openings' || focus === 'verified-opening-history')) {
       void openGoal(from.id, from.origin, focus ?? 'nav-settings', from.expandedSources);
       return;
     }
     if (from.kind === 'editor' && draft?.saved) render('open-saved', { top: 0 });
     else render(focus ?? 'nav-settings');
+    if (fromWorkspaceSettings && route === from) restoreFocus('nav-settings');
     if (from.kind === 'today') void loadToday();
   }
 
