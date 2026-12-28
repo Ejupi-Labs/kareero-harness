@@ -61,6 +61,10 @@ The [offline comparison](quickstart.md#check-the-measured-input-review) adds no 
 
 For T003b, use the [review-only source fields](contracts/local-letter-preparation.md#preserve-the-boundaries-of-the-reviewed-vacancy) in the existing native `ConsentReview` and isolated renderer. Keep the original route, goal and public official identity. Build the repeated title and employer from the held observation and verify both against the existing ordered native units before rendering. Keep the frozen request constructor, counter, native guards and renderer interaction recovery at their existing boundaries. The previous joined source string belongs only to earlier isolated evidence. No installed compatibility or data migration is needed for this unregistered return.
 
+## Choose a passage in the shared form
+
+Implement [exact passage selection](contracts/select-a-narrative-passage.md) using the existing narrative reader, a small selection helper and the shared Materials editor. Keep the normalized scalar range out of the historical request. Resolve it inside the native disclosure reader against the original Provided bytes. Compare ordinary Review and the independent literal read. Integrate with writing preferences only after both source paths are verified.
+
 ## Delivery sequence
 
 1. Close exact written decisions on the supported profile, native ordering, full keyboard disclosure and missing-proof path, durable recovery, and controlled and genuine output checks. Require the accepted enrolled applicant binding for an installed positive. Controlled contract work may advance alongside enrollment once separately assigned.
