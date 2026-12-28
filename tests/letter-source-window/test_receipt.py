@@ -1,0 +1,230 @@
+"""Reject forged, mixed or incomplete evidence without a renderer."""
+from copy import deepcopy
+from hashlib import sha256
+import io
+from pathlib import Path
+import tempfile
+import unittest
+
+from PIL import Image
+
+import frames
+import receipt
+from test_visit import calls, gesture
+from test_window import geometry, measurement
+import visit
+import window
+
+
+def observation(product='before', source='campaign', appearance='light'):
+    inventory = window.SUBJECTS[product][2]
+    width, height = window.SIZES[appearance]
+    raw = io.BytesIO()
+    canvas = Image.new('RGB', (width, height), (42, 84, 126))
+    canvas.putpixel((10, 10), (0, 0, 0))
+    canvas.save(raw, 'PNG')
+    image = frames.clean(raw.getvalue(), width, height)
+    rows, inputs = [], []
+    ids = {role: n + 2 for n, role in enumerate(visit.CONTROLS)}
+    active = ['other', 1]
+
+    def move(to):
+        nonlocal active
+        want = [to, ids[to]]
+        if active != want:
+            inputs.append(gesture('Tab', active, want))
+            active = want
+
+    def snapshot(name):
+        focus = visit.FRAME_FOCUS[name]
+        move(focus)
+        expected = visit.expected_frame_facts(name, product, source)
+        data = geometry(appearance, focus)
+        clip = data[focus]['clip']
+        if expected['letter']:
+            for key in ('language', 'kind', 'first', 'second', 'review', 'back'):
+                data[key] = data[key] or measurement([1800, 5000, 13000, 7000], clip, edge=False)
+        if expected['description']:
+            data['check'] = data['check'] or measurement([1800, 5000, 13000, 7000], clip, edge=False)
+            data['description'] = measurement([1800, 8000, 13000, 9500], clip, edge=False)
+        if expected['status'] not in (None, 'ready'):
+            data['status'] = measurement([1800, 10000, 13000, 12000], clip, edge=False)
+        details = {**expected, 'main': 55, 'focused': ids[focus], 'inputCount': len(inputs),
+                   'form': 80 if expected['letter'] else 0,
+                   'statusId': (93 if name == 'changed' else 91) if expected['description'] else 0,
+                   'check': {'id': ids['check'], 'disabled': False, 'held': name in (
+                       'choices', 'unavailable', 'fact-required', 'checking', 'retry-checking', 'changed')}
+                   if expected['description'] else None}
+        rows.append({'name': name, 'focus': focus, 'measurements': data, 'facts': details,
+                     'layout': window.layout(data, focus), 'sha256': sha256(image).hexdigest()})
+
+    check_count = 0
+    selected = 0
+    for key, label in visit.expected_actions(product, source, appearance):
+        if label == 'goal':
+            snapshot('today')
+        elif label == 'role':
+            snapshot('role')
+        elif label == 'prepare':
+            snapshot('adopted')
+        elif label == 'check':
+            if check_count:
+                snapshot('corrected')
+            snapshot('retry-action' if check_count else 'action')
+        move(label)
+        successor = ['prepare', ids['prepare']] if label == 'back' else active
+        inputs.append(gesture(key, active, successor))
+        active = successor
+        if key == 'Home':
+            snapshot('choices')
+            if product == 'current':
+                snapshot('unavailable')
+        if label == 'language' and key == ('shift+h' if source == 'panta' else 't') and product == 'current':
+            snapshot('fact-required')
+        if key == 'space':
+            if selected == 0:
+                snapshot('selected')
+            selected += 1
+        if label == 'check':
+            snapshot('retry-checking' if check_count else 'checking')
+            check_count += 1
+            snapshot('adjust' if check_count == 1 and source == 'panta' else 'checked')
+        if key == 'BackSpace':
+            snapshot('changed')
+        if label == 'back':
+            snapshot('returned')
+    return {'schema': 'letter-source-window-v1', 'product': product, 'appearance': appearance, 'scope': source,
+            'outcome': 'observed', 'viewport': {'width': width, 'height': height},
+            'dark': appearance == 'doubled-dark', 'defaultFont': visit.FONTS[appearance],
+            'versions': {'gtk': '3.24.0', 'webkit': '2.48.0'}, 'inventory': inventory,
+            'served': inventory, 'requests': ['index.html', *sorted(set(inventory) - {'index.html'})],
+            'frames': rows, 'keyCount': sum(row['key'] != 'primary' for row in inputs),
+            'ledger': {'calls': calls(product, source), 'keys': inputs}}, image
+
+
+def write_case(folder, report, image):
+    (folder / 'status').write_bytes(window.json_line({'phase': 'finished', 'reason': 'success'}))
+    (folder / 'result.json').write_bytes(window.json_line(report))
+    for record in report['frames']:
+        (folder / (record['name'] + '.png')).write_bytes(image)
+
+
+class ReceiptTests(unittest.TestCase):
+    def test_exact_files_geometry_and_receipt_for_all_eight_cases(self):
+        for product in visit.PRODUCTS:
+            for source in visit.SOURCES:
+                for appearance in visit.FONTS:
+                    with self.subTest(product=product, source=source, appearance=appearance), tempfile.TemporaryDirectory() as path:
+                        report, image = observation(product, source, appearance)
+                        folder = Path(path)
+                        write_case(folder, report, image)
+                        verified, images = receipt.read_case(folder, product, appearance, source)
+                        self.assertEqual(verified, report)
+                        self.assertEqual(set(images) | {'status', 'result.json'}, receipt.files_for(product, source))
+
+    def test_crossed_source_wrong_count_changed_custody_and_automatic_action_refused(self):
+        report, _ = observation('current', 'panta', 'doubled-dark')
+        for fault in ('scope', 'inventory', 'count', 'status', 'focus', 'selection', 'old-status', 'reply-moved', 'input'):
+            with self.subTest(fault=fault), self.assertRaises(receipt.ReceiptError):
+                alternative = deepcopy(report)
+                records = {row['name']: row for row in alternative['frames']}
+                if fault == 'scope': alternative['scope'] = 'campaign'
+                if fault == 'inventory': alternative['inventory'] = window.SUBJECTS['before'][2]
+                if fault == 'count': records['checked']['facts']['bytes'] = 69
+                if fault == 'status': records['adjust']['facts']['status'] = 'checked-69'
+                if fault == 'focus': records['retry-checking']['facts']['focused'] += 1
+                if fault == 'selection': records['checked']['facts']['selected'] = [True, False]
+                if fault == 'old-status': records['changed']['facts']['statusId'] = records['checked']['facts']['statusId']
+                if fault == 'reply-moved': records['checked']['measurements']['scroll'][5] += 1
+                if fault == 'input': alternative['ledger']['calls'] += [visit.REVIEW]
+                receipt.checked_report(alternative, 'current', 'doubled-dark', 'panta')
+
+    def test_clipped_help_is_an_observed_layout_failure_even_when_other_content_is_exact(self):
+        report, _ = observation('current', 'campaign', 'light')
+        row = next(frame for frame in report['frames'] if frame['name'] == 'checking')
+        row['measurements']['status']['clip'][3] = 100
+        row['layout'] = window.layout(row['measurements'], row['focus'])
+        self.assertFalse(row['layout']['statusWhole'])
+        self.assertEqual(receipt.checked_report(report, 'current', 'light', 'campaign'), (960, 700))
+
+    def test_missing_extra_and_altered_frames_are_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as path:
+            folder = Path(path)
+            report, image = observation()
+            write_case(folder, report, image)
+            name = folder / 'today.png'
+            name.write_bytes(image + b'altered')
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.read_case(folder, 'before', 'light', 'campaign')
+            name.unlink()
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.read_case(folder, 'before', 'light', 'campaign')
+            name.write_bytes(image)
+            (folder / 'extra.png').write_bytes(image)
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.read_case(folder, 'before', 'light', 'campaign')
+
+    def test_retired_partial_is_bound_to_the_case_and_never_accepted_as_complete(self):
+        report, image = observation('current', 'panta', 'doubled-dark')
+        with tempfile.TemporaryDirectory() as path:
+            folder = Path(path)
+            stopped = {'phase': 'checking', 'reason': 'snapshot-image'}
+            (folder / 'status').write_bytes(window.json_line(stopped))
+            prefix = {key: report[key] for key in ('product', 'appearance', 'scope', 'inventory', 'served', 'requests')}
+            rows = report['frames'][:8]
+            last = rows[-1]['facts']
+            prefix.update(**stopped, frames=rows, ledger={
+                'calls': report['ledger']['calls'][:last['callCount']],
+                'keys': report['ledger']['keys'][:last['inputCount']]})
+            for row in rows:
+                (folder / (row['name'] + '.png')).write_bytes(image)
+            data = folder / 'partial.json'
+            data.write_bytes(window.json_line(prefix))
+            checked, images = receipt.read_partial(folder, 'current', 'doubled-dark', 'panta')
+            self.assertEqual(checked, prefix)
+            self.assertEqual(len(images), len(rows))
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.read_case(folder, 'current', 'doubled-dark', 'panta')
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.read_partial(folder, 'current', 'doubled-dark', 'campaign')
+            for fault in ({'reason': 'unexpected'}, {'phase': 'finished'}, {'extra': 'untrusted'},
+                          {'requests': ['index.html']}, {'frames': rows[1:]}):
+                data.write_bytes(window.json_line({**prefix, **fault}))
+                with self.assertRaises(receipt.ReceiptError):
+                    receipt.read_partial(folder, 'current', 'doubled-dark', 'panta')
+
+    def test_rejects_late_or_crossed_input_automatic_check_and_unobserved_requests(self):
+        report, _ = observation('current', 'campaign', 'light')
+        for change in ('late', 'main', 'target', 'call', 'review', 'automatic', 'unserved', 'outside', 'extra-frame'):
+            alternative = deepcopy(report)
+            rows = {row['name']: row for row in alternative['frames']}
+            ledger = alternative['ledger']
+            index = rows['action']['facts']['inputCount']
+            if change == 'late':
+                ledger['keys'].append(gesture('Tab', ledger['keys'][-1]['after'], ['other', 999]))
+                alternative['keyCount'] += 1
+            if change == 'main': rows['selected']['facts']['main'] += 1
+            if change == 'target': ledger['keys'][index]['fromBox'][1] += 1
+            if change == 'call': rows['action']['facts']['callCount'] += 1
+            if change == 'review': rows['selected']['facts']['reviewAvailable'] = False
+            if change == 'automatic': rows['checking']['facts']['inputCount'] -= 1
+            if change == 'unserved': alternative['requests'].pop()
+            if change == 'outside': alternative['requests'].append('other')
+            if change == 'extra-frame': alternative['frames'].append(rows['returned'])
+            with self.subTest(change=change), self.assertRaises(receipt.ReceiptError):
+                receipt.checked_report(alternative, 'current', 'light', 'campaign')
+
+    def test_closed_refusal_requires_the_correct_phase(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            for phase, reason, expected in (('load-first-asset', 'pending', 'unconfirmed'),
+                                             ('load-first-asset', 'private', 'unconfirmed'),
+                                             ('checked', 'snapshot-image', 'checked-snapshot-image')):
+                (root / 'status').write_bytes(window.json_line({'phase': phase, 'reason': reason}))
+                self.assertEqual(receipt.viewer_stop(root, receipt.VIEWER_REFUSAL), expected)
+            (root / 'status').write_bytes(window.json_line({'phase': 'load-first-asset', 'reason': 'pending'}))
+            self.assertEqual(receipt.viewer_stop(root, 53), 'load-first-asset-viewer-segmentation')
+
+
+if __name__ == '__main__':
+    unittest.main()

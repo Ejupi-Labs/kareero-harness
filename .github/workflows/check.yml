@@ -9,12 +9,169 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      comparison_revision:
+        description: Exact verifier revision for the temporary letter source comparison
+        type: string
+        required: false
+      comparison_workflow:
+        description: Exact workflow SHA for the temporary letter source comparison
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
+  letter-source-controls:
+    name: Verify letter source comparison controls
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-the-letter-source-count-in-both-draft-editors' &&
+      github.sha == inputs.comparison_revision &&
+      github.workflow_sha == inputs.comparison_workflow
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      LETTER_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
+      LETTER_VERIFIER_WORKFLOW: ${{ inputs.comparison_workflow }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Prepare the bounded frame reader
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(grep -x 'ID=.*' /etc/os-release)" = 'ID=ubuntu'
+          test "$(grep -x 'VERSION_ID=.*' /etc/os-release)" = 'VERSION_ID="22.04"'
+          echo 'Verified stock Ubuntu 22.04 x86-64'
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends python3-pil
+      - name: Check both revisions and synthetic controls
+        run: |
+          cd tests/letter-source-window
+          bash -n scope.sh
+          bash -n display.sh
+          /usr/bin/python3 -Bs compare.py check
+          /usr/bin/python3 -Bs -m unittest -q
+          node --test test-peer.mjs
+          /usr/bin/python3 -Bs compare.py check
+
+  letter-source-analysis:
+    name: Analyze the comparison code
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-the-letter-source-count-in-both-draft-editors' &&
+      github.sha == inputs.comparison_revision &&
+      github.workflow_sha == inputs.comparison_workflow
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          config: |
+            paths:
+              - tests/letter-source-window
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          category: /letter-source-window:${{ matrix.language }}
+          upload: never
+          output: comparison-analysis
+      - name: Require completed analysis without findings
+        run: |
+          python3 -ISB - <<'PYTHON'
+          import json
+          from pathlib import Path
+          reports = list(Path('comparison-analysis').glob('*.sarif'))
+          if not reports:
+              raise SystemExit('Missing analysis')
+          for report in reports:
+              runs = json.loads(report.read_bytes()).get('runs')
+              if not runs:
+                  raise SystemExit('Missing analysis runs')
+              for run in runs:
+                  tool = run['tool']
+                  components = [tool['driver'], *tool.get('extensions', [])]
+                  if (tool['driver']['name'] != 'CodeQL' or run.get('results') != []
+                          or not any(component.get('rules') for component in components)
+                          or any(item.get('executionSuccessful') is not True for item in run.get('invocations', []))):
+                      raise SystemExit('Comparison analysis did not confirm a clean run')
+          PYTHON
+
+  letter-source-window:
+    name: Inspect ${{ matrix.product }} letter sources from ${{ matrix.source }} in ${{ matrix.appearance }}
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-the-letter-source-count-in-both-draft-editors' &&
+      github.sha == inputs.comparison_revision &&
+      github.workflow_sha == inputs.comparison_workflow
+    needs: [letter-source-controls, letter-source-analysis]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 21
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        appearance: [light, doubled-dark]
+        product: [before, current]
+        source: [campaign, panta]
+    env:
+      LETTER_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
+      LETTER_VERIFIER_WORKFLOW: ${{ inputs.comparison_workflow }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Prepare an isolated GTK and WebKit display
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(grep -x 'ID=.*' /etc/os-release)" = 'ID=ubuntu'
+          test "$(grep -x 'VERSION_ID=.*' /etc/os-release)" = 'VERSION_ID="22.04"'
+          echo 'Verified stock Ubuntu 22.04 x86-64'
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends \
+            python3-pil python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
+            acl bubblewrap xdg-dbus-proxy dbus dbus-x11 at-spi2-core xvfb xauth xdotool x11-utils \
+            x11-xkb-utils xkb-data xfonts-base openbox fonts-liberation fontconfig
+      - name: Inspect the chosen letter sources in the running editor
+        id: letter_visit
+        run: /usr/bin/python3 -Bs tests/letter-source-window/compare.py ${{ matrix.product }} ${{ matrix.appearance }} ${{ matrix.source }}
+      - name: Retain the independently verified letter source views
+        if: ${{ !cancelled() && (steps.letter_visit.outcome == 'success' || steps.letter_visit.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: letter-sources-${{ matrix.source }}-${{ matrix.product }}-${{ matrix.appearance }}
+          path: checked-frames/
+          retention-days: 1
+          if-no-files-found: ${{ steps.letter_visit.outcome == 'success' && 'error' || 'ignore' }}
+          compression-level: 0
+
   linux-native:
+    if: github.ref != 'refs/heads/check-the-letter-source-count-in-both-draft-editors'
     runs-on: ubuntu-26.04
     timeout-minutes: 50
     env:
@@ -97,6 +254,7 @@ jobs:
 
   linux-installed-applicant:
     if: >-
+      github.ref != 'refs/heads/check-the-letter-source-count-in-both-draft-editors' &&
       github.repository == 'Ejupi-Labs/kareero-harness' &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
@@ -150,6 +308,7 @@ jobs:
           bash tests/desktop-distribution/run_installed_applicant.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
 
   windows-arm64:
+    if: github.ref != 'refs/heads/check-the-letter-source-count-in-both-draft-editors'
     runs-on: windows-11-arm
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
