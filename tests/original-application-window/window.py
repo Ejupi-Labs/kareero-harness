@@ -351,6 +351,13 @@ def valid_appearance(value, appearance):
             and value['dark'] is (appearance == 'doubled-dark') and value['timeZone'] is True)
 
 
+def matching_hits(label, item):
+    if item is None:
+        return True
+    compared = (1, 3, 4, 5, 7) if label in BUTTONS or label == 'note' else range(9)
+    return all(item['rectangleHits'][index] == item['paintedHits'][index] for index in compared)
+
+
 def valid_geometry(value, appearance, *, frame=None):
     return (valid_appearance(value, appearance)
             and (frame is None or frame in journey.FRAMES)
@@ -359,8 +366,7 @@ def valid_geometry(value, appearance, *, frame=None):
             and all(coordinate(x) for x in value['scroll'][4:])
             and all(value[label] is None or valid_item(label, value[label])
                     for label in MEASUREMENTS)
-            and all(value[label] is None or value[label]['rectangleHits'] == value[label]['paintedHits']
-                    for label in MEASUREMENTS if label not in BUTTONS))
+            and all(matching_hits(label, value[label]) for label in MEASUREMENTS))
 
 
 def inside(box, clip):

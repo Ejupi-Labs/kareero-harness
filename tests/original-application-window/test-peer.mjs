@@ -20,7 +20,7 @@ function load(changed = true) {
   const window = { compareOriginalApplications: changed, addEventListener(name, callback) { handlers.set(name, callback); } };
   const script = readFileSync(new URL('./peer.js', import.meta.url), 'utf8')
     .replace('  function targets() {', '  function targets() { if (window.view) return window.view;')
-    .replace('  function inspect() {', '  window.checks = { evidence, documentView, disclosed }; function inspect() {');
+    .replace('  function inspect() {', '  window.checks = { evidence, documentView, disclosed, roundedControl, probePoints }; function inspect() {');
   runInNewContext(script, { window, top: window, structuredClone, performance: { now: () => now }, document, Element,
     scrollX: 0, scrollY: 0, getComputedStyle: () => ({ visibility: 'visible', display: 'block' }) });
   function focus(name, phase, qualified = true) {
@@ -84,6 +84,22 @@ async function finish(peer, sent) {
   for (const offset of [-1, count + 1, true, 0.1]) assert.equal(peer.trace(offset), null);
   await assert.rejects(peer.invoke(read, input(sent)));
 }
+
+test('only the response field and buttons use measured corners with five fixed interior samples', () => {
+  const { roundedControl, probePoints } = load().checks;
+  const note = { tagName: 'TEXTAREA', id: 'followup-response-note' };
+  assert.equal(roundedControl(note, 'note'), true);
+  assert.equal(roundedControl(note, 'next'), false);
+  assert.equal(roundedControl({ ...note, id: 'next-step' }, 'note'), false);
+  assert.equal(roundedControl({ tagName: 'BUTTON' }, 'retry'), true);
+  const style = { transform: 'none', clipPath: 'none', borderTopLeftRadius: '12px', borderTopRightRadius: '12px',
+    borderBottomLeftRadius: '12px', borderBottomRightRadius: '12px' };
+  const rect = { left: 10, top: 12, right: 180, bottom: 112 };
+  const { original, adjusted } = probePoints(rect, style, true);
+  for (const index of [1, 3, 4, 5, 7]) assert.deepEqual(original[index], adjusted[index]);
+  for (const index of [0, 2, 6, 8]) assert.notDeepEqual(original[index], adjusted[index]);
+  assert.equal(probePoints(rect, { ...style, borderTopLeftRadius: 'invalid' }, true), null);
+});
 
 test('the original visit reads only list and follow-up on each attempt', async () => {
   const peer = load(false);

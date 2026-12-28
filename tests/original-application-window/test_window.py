@@ -144,6 +144,19 @@ class ApplicationWindowTests(unittest.TestCase):
                     viewer.key('Up', Mock(), Mock())
                 viewer.xdo.assert_not_called()
 
+    def test_only_the_painted_note_corners_can_differ_from_the_rectangular_samples(self):
+        for index in range(9):
+            data = sample('changed', 'draft')
+            data['note']['rectangleHits'][index] = False
+            self.assertEqual(window.valid_geometry(data, 'light'), index in (0, 2, 6, 8))
+            data['date']['rectangleHits'][index] = False
+            self.assertFalse(window.valid_geometry(data, 'light'))
+        data = sample('changed', 'draft')
+        data['note']['paintedHits'][0] = False
+        data['note']['unobscured'] = False
+        self.assertTrue(window.valid_geometry(data, 'light'))
+        self.assertFalse(window.evidence('draft', data, window.layout(data, 'note'), 'changed'))
+
     def test_typed_input_is_limited_to_the_unsaved_draft(self):
         for scope, name in (('original', 'draft'), ('changed', 'message'), ('changed', 'draft')):
             viewer = object.__new__(window.Window)

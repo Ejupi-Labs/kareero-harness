@@ -389,7 +389,8 @@
     for (const corner of corners) { corner[0] *= factor; corner[1] *= factor; }
     const specs = [[left, top, 1, 1, tl], [right, top, -1, 1, tr],
       [left, bottom, 1, -1, bl], [right, bottom, -1, -1, br]];
-    const adjusted = original.map(([x, y]) => {
+    const adjusted = original.map(([x, y], index) => {
+      if (index % 2 || index === 4) return [x, y];
       for (const [edgeX, edgeY, signX, signY, [rx, ry]] of specs) {
         if (!rx || !ry) continue;
         const dx = (x - edgeX) * signX, dy = (y - edgeY) * signY;
@@ -449,6 +450,10 @@
       unobscured: paintedHits.every(Boolean), rectangleHits, paintedHits };
   }
 
+  function roundedControl(node, key) {
+    return node?.tagName === 'BUTTON' ||
+      (key === 'note' && node?.tagName === 'TEXTAREA' && node.id === 'followup-response-note');
+  }
   function geometry() {
     const v = targets();
     const root = document.scrollingElement;
@@ -462,7 +467,7 @@
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone === 'UTC',
       ...Object.fromEntries(measurementNames.map(key => {
         const node = v.controls[key] ?? v.content[key];
-        return [key, measure(node, node?.tagName === 'BUTTON')];
+        return [key, measure(node, roundedControl(node, key))];
       })),
     };
   }
