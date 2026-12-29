@@ -998,7 +998,7 @@ fn packet_letter_discovery_distinguishes_empty_pending_and_unrecorded_file_custo
     assert_eq!(store_bytes(root), unrecorded);
 }
 
-fn provided_packet(
+pub(super) fn provided_packet(
     root: &Path,
     fixture: &standalone_letter::tests::LetterFixture,
 ) -> serde_json::Value {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { personalLetterNotice } from './personal-letter-delivery';
 import { savedLayoutFiles } from './saved-cv-pair.test-fixture';
 import { png } from './cv-preview-png.test-fixture';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -749,7 +750,14 @@ it('keeps a saved personal letter readable between graphical CVs and a withheld 
   const buttons = [...host.querySelectorAll<HTMLButtonElement>('.document-history > ul > li > button')];
   expect(buttons).toHaveLength(3);
   expect(buttons[2].textContent).toContain('Local cover letter unavailable');
+  // Both letters are named as personal, and keep the notice beside their action.
+  expect(buttons[1].textContent).toMatch(/^Open personal letter review · /u);
+  expect(buttons[2].textContent).toMatch(/^Check this review · Personal letter · /u);
+  for (const button of buttons.slice(1)) expect(button.parentElement!.textContent).toContain(personalLetterNotice);
+  expect(buttons[0].parentElement!.textContent).not.toContain(personalLetterNotice);
   buttons[1].focus(); buttons[1].click(); await flush();
+  expect([...host.querySelectorAll('.document-history > section p')].map(node => node.textContent))
+    .toContain(personalLetterNotice);
   expect(host.textContent).toContain('Presento la mia candidatura.');
   expect(host.textContent).toContain('Porgo cordiali saluti.');
   expect(host.textContent).toContain('No saved writing direction');

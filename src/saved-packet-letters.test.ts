@@ -7,6 +7,7 @@ import { savedPacketCvDraftFixture } from './saved-campaign-packet-cv.test-fixtu
 import { emptyLetterWording, type LetterRevision } from './campaign-letter-draft';
 import type { CampaignShortlist } from './campaign-shortlist';
 import type { ReviewedLetterFile } from './campaign-letter-file';
+import { personalLetterNotice } from './personal-letter-delivery';
 import type { Invoke } from './local-goals';
 
 const command = 'read_saved_campaign_packet_letters';
@@ -364,3 +365,67 @@ it('discloses no wording for a letter carrying a field this reader does not know
   expect(view.host.textContent).not.toContain(opened.file.contents.revision.wording.opening);
   expect(view.button('Back to saved letters')).toBeUndefined();
 });
+
+// The same letters, read back as ones prepared from a saved writing direction.
+function personalFixture() {
+  const data = fixture('ordinary');
+  const generated = (text: string) => ({ kind: 'generated' as const, text });
+  for (const { file } of data.letters) {
+    file.contents.localLetter = { direction: { state: 'verified_empty' }, letter: {
+      version: 'v2', language: 'it', style: 'regular', applicability: 'verified_empty', role: file.contents.title,
+      passages: [
+        { slot: 'application', segments: [generated('Gentili Signore e Signori,'), generated('Presento la mia candidatura.')] },
+        { slot: 'evidence', segments: [...file.contents.facts.flatMap(fact => [generated('Vi propongo questo contributo:'),
+          { kind: 'fact' as const, id: fact.id, revision: fact.revision, factKind: 'employment' as const,
+            source: 'Applicant record', text: fact.wording }]), generated('Porgo cordiali saluti.')] },
+      ],
+    } };
+  }
+  const listed = { ...data.listed, items: data.listed.items.map(item => ({ ...item, personal: true })) };
+  return { ...data, listed };
+}
+
+it('labels a separately saved personal letter and says that Kareero cannot send it', async () => {
+  const data = personalFixture();
+  const reader = vi.fn<Invoke>().mockResolvedValueOnce(data.listed).mockResolvedValueOnce(data.opened(1));
+  const view = await enter('Direct', data, reader);
+  await view.click(view.button(label));
+  const rows = [...view.host.querySelectorAll('li')].filter(row => row.textContent?.includes('saved separately'));
+  expect(rows).toHaveLength(3);
+  for (const row of rows) {
+    expect(row.textContent).toContain('Personal letter saved separately · Not attached');
+    expect(row.textContent).toContain(personalLetterNotice);
+  }
+  const open = view.host.querySelector<HTMLButtonElement>(
+    `button[aria-label$="${data.letters[1].pin.document.fileVersionId}"]`)!;
+  expect(open.textContent).toBe('Open personal letter');
+  await view.click(open);
+  const { file } = data.letters[1];
+  const heading = [...view.host.querySelectorAll('h4')].find(node => node.textContent?.includes('Revision 2'))!;
+  const opened = heading.parentElement!.textContent!;
+  expect(opened).toContain('Personal letter saved separately · Not attached');
+  expect(opened).toContain(personalLetterNotice);
+  expect(opened).toContain('Presento la mia candidatura.');
+  expect(opened).toContain(file.contents.revision.wording.opening);
+  expect(opened).toContain('Porgo cordiali saluti.');
+  expect(opened).not.toContain('Gentili Signore e Signori,');
+  expectNoEffects(view);
+});
+
+it.each(['no retained body', 'crossed fact', 'unmarked body'] as const)(
+  'refuses a personal letter reply with %s', async fault => {
+    const data = personalFixture();
+    const opened = structuredClone(data.opened(0));
+    const listed = structuredClone(data.listed);
+    if (fault === 'no retained body') delete opened.file.contents.localLetter;
+    if (fault === 'crossed fact') opened.file.contents.facts[0].wording = 'Different words.';
+    if (fault === 'unmarked body') for (const item of listed.items) delete (item as { personal?: boolean }).personal;
+    const reader = vi.fn<Invoke>().mockResolvedValueOnce(listed).mockResolvedValueOnce(opened);
+    const view = await enter('Direct', data, reader);
+    await view.click(view.button(label));
+    await view.click(view.host.querySelector<HTMLButtonElement>(
+      `button[aria-label$="${data.letters[0].pin.document.fileVersionId}"]`));
+    expect(view.host.textContent).toContain('This saved letter could not be verified.');
+    expect(view.host.textContent).not.toContain('Presento la mia candidatura.');
+    expectNoEffects(view);
+  });
