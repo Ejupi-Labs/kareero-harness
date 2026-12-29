@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 && $# != 5 && $# != 6 ]]; then exit 2; fi
+if [[ $# != 4 ]]; then exit 2; fi
 archive=$(realpath "$1")
 package_receipt=$(realpath "$2")
 revision=$3
@@ -31,42 +31,7 @@ read -r archive_sha desktop_sha <<<"$package_pins"
 test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$archive_sha"
 pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha" --desktopSha256 "$desktop_sha")
 
-prefix=kareero-writing
 sources=(installed_applicant_check.py installed_applicant_window.py linux_package_smoke.py linux_installed.py)
-if (( $# >= 5 )); then
-    test "${GITHUB_REPOSITORY:-}" = Ejupi-Labs/kareero-harness
-    test "${GITHUB_EVENT_NAME:-}" = workflow_dispatch
-    test "${GITHUB_SHA:-}" = "$revision"
-    if [[ $# == 6 ]]; then
-        test "${GITHUB_RUN_ATTEMPT:-}" = 1
-        test "${GITHUB_WORKFLOW_SHA:-}" = "$revision"
-        test "$(git -C "$driver" rev-parse --verify HEAD)" = "$revision"
-        test "$(git -C "$driver" rev-parse --verify 'HEAD^{tree}')" = "$tree"
-        if [[ "$6" == --priorities ]]; then
-            test "${GITHUB_REF:-}" = refs/heads/feature/compare-a-followed-company-against-this-goal
-            sources+=(installed_company_priorities_window.py)
-            company_route=company-priorities
-            summary=summarize-priorities
-        elif [[ "$6" == --application-history ]]; then
-            test "${GITHUB_REF:-}" = refs/heads/feature/remember-an-open-application-i-made-elsewhere
-            sources+=(installed_application_history_window.py)
-            company_route=company-application-history
-            summary=summarize-application-history
-        else
-            exit 2
-        fi
-    else
-        test "${GITHUB_REF:-}" = refs/heads/feature/prepare-a-personal-application-without-an-advertised-job
-        company_route=company-draft
-        summary=summarize-drafts
-    fi
-    prefix=kareero-draft
-    actor=$(realpath -e "$5")
-    [[ "$actor" =~ ^.*/target/debug/deps/kareero_lib-[a-f0-9]+$ && -f "$actor" && -x "$actor" ]]
-    fixture_sha=$(sha256sum "$actor" | cut -d' ' -f1)
-    pins+=(--fixtureSha256 "$fixture_sha")
-    sources+=(installed_company_draft_check.py installed_company_draft_window.py)
-fi
 
 reports=$(mktemp -d "${RUNNER_TEMP:?}/kareero-writing-reports.XXXXXXXXXX")
 trap 'rm -rf -- "$reports"' EXIT
@@ -75,7 +40,7 @@ run_route() (
     set -euo pipefail
     # The private subshell outlives function locals on a redirected external failure.
     route=$1 account=$2 stage= unit= created=no uid= service=no
-    expected_stage="^/var/lib/$prefix\\.[a-zA-Z0-9]{10}$"
+    expected_stage="^/var/lib/kareero-writing\\.[a-zA-Z0-9]{10}$"
     trap 'cleanup' EXIT
     cleanup() {
         local status=$? closed=yes
@@ -116,9 +81,9 @@ run_route() (
     }
 
     if getent passwd "$account" >/dev/null || getent group "$account" >/dev/null; then exit 1; fi
-    stage=$(sudo -n mktemp -d "/var/lib/$prefix.XXXXXXXXXX")
+    stage=$(sudo -n mktemp -d /var/lib/kareero-writing.XXXXXXXXXX)
     [[ "$stage" =~ $expected_stage ]]
-    unit="$prefix-${stage##*.}.service"
+    unit="kareero-writing-${stage##*.}.service"
     sudo -n /usr/sbin/useradd --system --no-create-home --no-log-init --user-group \
         --home-dir "$stage/home" --shell /usr/sbin/nologin "$account"
     created=yes
@@ -127,9 +92,6 @@ run_route() (
     sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home" \
         "$stage/home/.local" "$stage/home/.local/share" "$stage/home/config" "$stage/home/cache" \
         "$stage/home/state" "$stage/home/runtime"
-    if [[ "$route" == company-draft || "$route" == company-priorities || "$route" == company-application-history ]]; then
-        sudo -n install -m 0550 -g "$account" "$actor" "$stage/company-fixture"
-    fi
     for source in "${sources[@]}"; do
         sudo -n install -m 0440 -g "$account" "$driver/$source" "$stage/$source"
     done
@@ -153,17 +115,6 @@ run_route() (
         >"$reports/$route.stdout" 2>"$reports/$route.stderr"
 )
 
-if [[ "$prefix" == kareero-draft ]]; then
-    # Keep raw output private and report only after the account has been retired.
-    set +e
-    run_route "$company_route" kareero-company-draft >"$reports/draft-carrier.log" 2>&1
-    draft_status=$?
-    set -e
-    python3 -B "$driver/installed_applicant_check.py" "${pins[@]}" "$summary" \
-        "$reports/$company_route.json" "$draft_status"
-    exit 0
-fi
-
 # The second route must execute even when the first package, launch or product check is held.
 set +e
 run_route first-launch kareero-writing-blank >"$reports/blank-carrier.log" 2>&1
@@ -171,11 +122,5 @@ blank_status=$?
 run_route existing-fact kareero-writing-fact >"$reports/fact-carrier.log" 2>&1
 fact_status=$?
 set -e
-summary_options=()
-if [[ ${GITHUB_REPOSITORY:-} == Ejupi-Labs/kareero-harness && ${GITHUB_EVENT_NAME:-} == workflow_dispatch &&
-      ${GITHUB_REF:-} == refs/heads/feature/prepare-a-personal-application-without-an-advertised-job &&
-      ${GITHUB_SHA:-} == "$revision" ]]; then
-    summary_options+=(--independent-company)
-fi
 python3 -B "$driver/installed_applicant_check.py" "${pins[@]}" summarize \
-    "$reports/first-launch.json" "$blank_status" "$reports/existing-fact.json" "$fact_status" "${summary_options[@]}"
+    "$reports/first-launch.json" "$blank_status" "$reports/existing-fact.json" "$fact_status"

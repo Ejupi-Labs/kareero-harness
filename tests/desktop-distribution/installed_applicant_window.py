@@ -410,44 +410,27 @@ def _writing_value(node):
     return text.getText(0, count) if 0 <= count <= 14000 else None
 
 
-def describe(node, *, writing=False, strict=False, defer_relations_for=None, observe_read=None):
-    def reading(operation):
-        if observe_read is not None:
-            observe_read(operation)
-
-    strict_read = writing or strict
-    reading("state")
+def describe(node, *, writing=False):
     state = node.getState()
-    reading("role")
     role = node.getRoleName()
     if role == "section":
-        reading("children")
         if node.childCount == 0:
             role = "section-text"
-    reading("label")
     native_name = node.name
     name = normalize(native_name or "")
-    reading("content")
-    text = get_text(node, writing=strict_read)
-    reading("state")
+    text = get_text(node, writing=writing)
     result = {"name": name, "role": role, "text": text,
               "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
-    if defer_relations_for is not None and isinstance(native_name, str):
-        result["observed_name"] = result["name"]
-    read_relations = defer_relations_for is None or not defer_relations_for(result)
     if writing and (role in BUTTONS + CHECKBOXES
                     or role in ENTRIES and {"EDITABLE", "FOCUSABLE"} & result["states"]
                     or WRITING_FOCUS <= result["states"]):
         result.update(native_name=result["name"], control_identity=node)
-        if read_relations:
-            result["labels"] = _writing_labels(node)
+        result["labels"] = _writing_labels(node)
         if role in ENTRIES and "EDITABLE" in result["states"]:
             result["value"] = _writing_value(node)
-    elif read_relations and not writing and not result["name"] and result["role"] in WRITING_CONTROLS:
-        reading("label")
-        result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY, writing=strict_read)
+    elif not writing and not result["name"] and result["role"] in WRITING_CONTROLS:
+        result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY, writing=writing)
     if result["role"] in VISIBLE_TEXT_ROLES or "FOCUSED" in result["states"]:
-        reading("geometry")
         try:
             rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
             result["rect"] = (rect.x, rect.y, rect.width, rect.height)
@@ -456,17 +439,15 @@ def describe(node, *, writing=False, strict=False, defer_relations_for=None, obs
                 raise
             result["rect"] = None
         except ACCESS_ERRORS:
-            if strict_read:
+            if writing:
                 raise
             result["rect"] = None
-        reading("label")
         try:
             description = node.description or ""
-            if read_relations:
-                description += " " + relations(node, pyatspi.RELATION_DESCRIBED_BY, writing=strict_read)
+            description += " " + relations(node, pyatspi.RELATION_DESCRIBED_BY, writing=writing)
             result["description"] = normalize(description)
         except ACCESS_ERRORS:
-            if strict_read:
+            if writing:
                 raise
             result["description"] = ""
     return result
