@@ -228,7 +228,6 @@ pub(crate) enum Origin {
     Unattributed,
 }
 
-/// A separate origin lookup never upgrades an unobserved record into an import claim.
 /// A saved letter drafted from a writing direction, or a file saved from a
 /// personal edit of one, which Kareero cannot send.
 pub(crate) fn is_personal_letter_document(
@@ -258,6 +257,7 @@ pub(crate) fn is_personal_letter_document(
     })
 }
 
+/// A separate origin lookup never upgrades an unobserved record into an import claim.
 pub(crate) fn document_origin(
     root: &Path,
     file_version_id: &str,
