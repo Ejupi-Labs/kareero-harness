@@ -1,4 +1,5 @@
 import { rowPacketNavigation, type RowPacketMount } from './campaign-packet-row';
+import { closeOpenWording, leaveOpenWording } from './campaign-cv-wording-editor';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { recordedReply, recordedScope, type CandidateAction, type CandidateScope, type CandidateState,
   type DiscoveryConnection, type OnlineDiscovery } from './local-online-discovery';
@@ -44,13 +45,19 @@ export function mountCandidateReview(host: HTMLElement, scope: CandidateScope, s
   const doc = host.ownerDocument;
   const section = doc.createElement('section'), heading = doc.createElement('h2'), notice = doc.createElement('p'), content = doc.createElement('div');
   heading.textContent = 'Retained candidates'; heading.tabIndex = -1; notice.setAttribute('role', 'status');
-  const navigation = rowPacketNavigation(host, section, openPacket);
+  const navigation = rowPacketNavigation(host, section, openPacket && ((panel, row, back) => {
+    // A row left open in the shortlist below stays as it was. Its wording editor, already
+    // answered for, must not go on refusing later exits from out of sight.
+    closeOpenWording(content);
+    return openPacket(panel, row, back);
+  }));
   let live = true, busy = false, mustCheck = false;
   let state: CandidateState | undefined;
   let shortlist: ReturnType<typeof mountCampaignShortlist> | undefined;
   function button(label: string, click: () => void) {
     const b = doc.createElement('button'); b.type = 'button'; b.className = 'button button-secondary'; b.textContent = label;
-    b.addEventListener('click', click); return b;
+    // Each of these redraws or removes the shortlist, where a CV editor can be open.
+    b.addEventListener('click', () => leaveOpenWording(content, click)); return b;
   }
   const check = button('Check candidate status', () => void perform('candidate_status'));
   section.append(heading, notice, check, content, button('Back to campaigns', back)); host.replaceChildren(section); heading.focus();

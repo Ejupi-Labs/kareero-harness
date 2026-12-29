@@ -41,10 +41,10 @@ A person who has opened a saved Campaign packet needs to read its original CV be
 
 The existing **Prepare documents** entry still requires an eligible Campaign selection. This increment starts when a saved packet has been opened. A person who can no longer reach any eligible entry for that vacancy still needs a separate way to open its older packet. That access is outside this increment. The saved CV reader itself uses the frozen packet and requires no renewed eligibility.
 
-- **FR-005 — Open the intended saved member.** Offer this route for saved Campaign packets and the original plain generated CVs eligible for those packets. Two same-name CVs with identical bytes can have different file versions and generated review operations. Resolve the deliberately requested member using its exact packet and file identity, and keep the saved packet, member order, roles, current choices and independent pending work intact. An old packet remains readable after changes to the working draft or the opportunity's current eligibility.
-- **FR-006 — Establish the original and compare its text.** Recheck the saved packet version, review digest, ordered membership, scope and frozen eligibility against the original generated review and exact saved-file receipt. Resolve that member by full file version and digest. Compare the retained DOCX bytes against the original review and show each decoded paragraph occurrence in order with its source. Give a clear reason if identity, file custody, format, review or source evidence cannot be confirmed. A missing file, an imported file or a different document role cannot qualify by matching a name or digest. Do not reconstruct a previous copy from the current draft. The comparison describes the saved contents, without granting visual inspection status or current eligibility.
-- **FR-007 — Own the reading and return.** Each native read follows a deliberate request on the exact current visit. An unavailable, repeated, delayed or outdated result cannot replace the packet, change a choice, open another record, interrupt later reading or revive a retired request. Keep the affected member and meaningful explanation accessible. Verify the return, keyboard focus, readable sources and retained selection at usual compact and wider sizes in both themes and with enlarged text, including cold reopening from the other entry.
-- **FR-008 — Keep channel authority separate.** Entering a packet and passive navigation start no lookup for the original CV. Reading and comparing the exact original take no action on a file, draft, source, inspection record, packet decision, approval, export, attachment or send. Keep existing channel review and its requirements as a separate user choice. No delegated or email access is part of this increment.
+- **FR-010 — Open the intended saved member.** Offer this route for saved Campaign packets and the original plain generated CVs eligible for those packets. Two same-name CVs with identical bytes can have different file versions and generated review operations. Resolve the deliberately requested member using its exact packet and file identity, and keep the saved packet, member order, roles, current choices and independent pending work intact. An old packet remains readable after changes to the working draft or the opportunity's current eligibility.
+- **FR-011 — Establish the original and compare its text.** Recheck the saved packet version, review digest, ordered membership, scope and frozen eligibility against the original generated review and exact saved-file receipt. Resolve that member by full file version and digest. Compare the retained DOCX bytes against the original review and show each decoded paragraph occurrence in order with its source. Give a clear reason if identity, file custody, format, review or source evidence cannot be confirmed. A missing file, an imported file or a different document role cannot qualify by matching a name or digest. Do not reconstruct a previous copy from the current draft. The comparison describes the saved contents, without granting visual inspection status or current eligibility.
+- **FR-012 — Own the reading and return.** Each native read follows a deliberate request on the exact current visit. An unavailable, repeated, delayed or outdated result cannot replace the packet, change a choice, open another record, interrupt later reading or revive a retired request. Keep the affected member and meaningful explanation accessible. Verify the return, keyboard focus, readable sources and retained selection at usual compact and wider sizes in both themes and with enlarged text, including cold reopening from the other entry.
+- **FR-013 — Keep channel authority separate.** Entering a packet and passive navigation start no lookup for the original CV. Reading and comparing the exact original take no action on a file, draft, source, inspection record, packet decision, approval, export, attachment or send. Keep existing channel review and its requirements as a separate user choice. No delegated or email access is part of this increment.
 
 The [saved packet CV contract](contracts/packet-document-identity.md#read-the-original-cv-from-a-saved-campaign-packet) defines the identity and passive read boundary. The [verification matrix](acceptance.md#verify-the-original-cv-from-a-saved-campaign-packet) separates local renderer checks, installed cold file reads and independent visual and accessibility review.
 
@@ -93,7 +93,7 @@ The native runtime owns selection, parsing, file bytes, identity, persistence, v
 
 ## Check a packet before choosing which CV to use
 
-- **FR-009 — See changes since the saved CV.** From the original [Campaign packet member](contracts/compare-a-packet-cv-with-the-current-draft.md), let the person compare its verified Word content with the latest saved revision of the same draft. Show changes in text and order. The original, letter, packet choices and application permissions remain intact. Decline an unverified comparison and keep the original reading and return paths usable.
+- **FR-014 — See changes since the saved CV.** From the original [Campaign packet member](contracts/compare-a-packet-cv-with-the-current-draft.md), let the person compare its verified Word content with the latest saved revision of the same draft. Show changes in text and order. The original, letter, packet choices and application permissions remain intact. Decline an unverified comparison and keep the original reading and return paths usable.
 
 ## Return to the CV and letter for a captured listing
 
@@ -114,3 +114,34 @@ As an applicant returning to a goal, I can [reopen a saved application packet](c
 ## Find a saved version without choosing it
 
 After saving a Word file for a vacancy, return from the confirmed original receipt to the exact row in the same packet. The person chooses whether to include it and how to use it. See [Find the file from my review](contracts/find-a-saved-file-in-the-packet.md) for proof, paging and recovery requirements.
+
+## Finish the saved Browser application
+
+After an interrupted save I can resume the same [captured application](contracts/finish-a-captured-application.md) through Direct or Agent, verify my original version and export its CV and letter despite an unavailable current profile. A second same-title posting cannot receive its words or its status.
+
+## Review Word attachments from a saved Browser listing
+
+A person who has saved a CV and cover letter for a captured listing can compare the actual generated attachments from either document entry and continue to the existing email form for the same goal. [Issue 33](https://github.com/Ejupi-Labs/kareero-harness/issues/33) covers this step. [Controlled receipt](https://github.com/Ejupi-Labs/kareero-harness/issues/34) remains separate.
+
+1. In the current saved Browser version offer **Review Word attachments** beside the existing local document actions. Keep original listing, summary, operation, saved date, version and document text together. Give both files a human-readable name and exact byte count. Expose the SHA-256 values on demand. Explain that these files are generated from saved wording and their page layout has not been inspected. A previously exported copy may differ.
+2. Keep checking and retrying an unresolved save, revising, exporting an earlier version, choosing a reviewed packet in Agent and the controlled test portal separate. Distinguish the Direct test portal by name. A historical, changed or unresolved version cannot start email preparation. Never select a version by merely reading it.
+3. **Continue to Gmail in Agent** opens the same goal's person-operated Agent session with that specific intent. Before a change, identify the requested materials and the present selection, explain what switching will change and offer Cancel. Use an already exact selection without a write. Preserve an unfinished draft or competing mail binding. Show the selected files beside the existing account, recipient, subject and message fields, or explain how to connect an account. Leave the address to the person.
+4. Only a separate, deliberate review creates an application. Recheck exact attachments before that review. The handoff grants no permission to approve, export, send or contact a service. Existing approval, expiration, delivery, history, Campaign, Panta and other channel contracts remain in force.
+
+Follow the [attachment and session contract](contracts/captured-word-attachments.md) and [acceptance cases](acceptance.md#compare-the-saved-browser-pair-before-composing-mail).
+
+## Check the wording while writing
+
+While composing a Browser application, I can read the exact CV and cover letter again without giving up my in-progress email. I can distinguish reading, editing documents, reviewing the application and sending it. I can find the employer, saved version, both file names and sizes without scanning long technical identifiers. I can expand details, including the complete fingerprints, when needed. The email form explains that preparing a message does not send it.
+
+## Return from a public posting to an unsent email
+
+Follow both existing contracts in order. A saved copy from a Browser observation stays readable and exportable after an interrupted save even when current facts cannot load. Only a fresh match with the current listing, version and facts can lead to [attachment review](contracts/captured-word-attachments.md). Missing employer and excerpt on a public posting remain absent. A job entered by hand stays local.
+
+### Check a recovered copy without leaving it
+
+From either entry, the saved Word pair recovered by **Check this save** is readable and exportable without a current profile. Offer **Check listing and facts** as a separate, deliberate read on that recovered Browser copy. A verified current version can continue to Word attachment review. Earlier or changed versions stay readable with revision guidance. Preserve the same words, return target and export action when the read cannot confirm the original. Never switch versions or infer consent to an Agent or email action.
+
+## Keep unsaved wording on every way out
+
+Follow [one rule for every exit](contracts/leave-with-unsaved-wording.md) wherever the CV wording editor was opened from.

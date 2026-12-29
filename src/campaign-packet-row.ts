@@ -1,3 +1,4 @@
+import { leaveOpenWording } from './campaign-cv-wording-editor';
 import { isGoalId, newGoalId, type Invoke } from './local-goals';
 import type { PacketSelection } from './campaign-document-packet';
 
@@ -31,16 +32,19 @@ export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, moun
       button.addEventListener('click', () => {
         if (disposed || child || !host.isConnected || !host.contains(region) || !region.contains(button) ||
             button.disabled || button.getAttribute('aria-disabled') === 'true' || button.closest('[hidden], [inert], [aria-hidden="true"]')) return;
-        const panel = host.ownerDocument.createElement('div');
-        host.replaceChildren(panel);
-        child = mount(panel, row, () => {
-          if (disposed || !child || !host.contains(panel) || !panel.isConnected) return;
-          const doc = host.ownerDocument;
-          const ownedFocus = doc.hasFocus() && panel.contains(doc.activeElement);
-          child?.dispose();
-          child = undefined;
-          host.replaceChildren(region);
-          if (!restore?.(row, ownedFocus) && ownedFocus) (region.contains(button) ? button : region.querySelector<HTMLElement>('h2'))?.focus();
+        // Opening a row replaces this list, which can hold another row's open CV editor.
+        leaveOpenWording(region, () => {
+          const panel = host.ownerDocument.createElement('div');
+          host.replaceChildren(panel);
+          child = mount(panel, row, () => {
+            if (disposed || !child || !host.contains(panel) || !panel.isConnected) return;
+            const doc = host.ownerDocument;
+            const ownedFocus = doc.hasFocus() && panel.contains(doc.activeElement);
+            child?.dispose();
+            child = undefined;
+            host.replaceChildren(region);
+            if (!restore?.(row, ownedFocus) && ownedFocus) (region.contains(button) ? button : region.querySelector<HTMLElement>('h2'))?.focus();
+          });
         });
       });
       return button;

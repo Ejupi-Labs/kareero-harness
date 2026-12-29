@@ -20,6 +20,7 @@ type Composition = layout_preview::Input;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Edit {
     version: u8,
+    /// Kept in the digest as written; see `graphical_file::Frozen::materials`.
     owner: Witness,
     composition: Composition,
     request: Uuid,
@@ -36,12 +37,11 @@ impl Edit {
     fn digest(&self) -> Result<String, Error> {
         evidence_digest(&("retained-cv-photo-v1", self)).map_err(|_| Error::StoreUnavailable)
     }
-    fn verify(&self, owner: Witness, input: &Composition) -> Result<(), Error> {
+    fn verify(&self, input: &Composition) -> Result<(), Error> {
         self.composition
             .validate()
             .map_err(|_| Error::StoreUnavailable)?;
         if self.version != 1
-            || self.owner != owner
             || self.composition.document() != input.document()
             || !valid_id(self.request)
             || !valid_id(self.generation)
@@ -137,11 +137,7 @@ pub(super) fn vacant(db: &Connection, id: Uuid) -> Result<(), Error> {
     storage_schema::require_no_other_graphical_owner(db, id)
 }
 
-pub(super) fn load(
-    db: &Connection,
-    owner: Witness,
-    input: &Composition,
-) -> Result<Snapshot, Error> {
+pub(super) fn load(db: &Connection, input: &Composition) -> Result<Snapshot, Error> {
     if !storage_schema::recognize(db)?.has_photo_choices() {
         return Ok(Snapshot::default());
     }
@@ -164,7 +160,7 @@ pub(super) fn load(
         };
     };
     let edit: Edit = serde_json::from_str(&raw).map_err(|_| Error::StoreUnavailable)?;
-    edit.verify(owner, input)?;
+    edit.verify(input)?;
     if serde_json::to_string(&edit).map_err(|_| Error::StoreUnavailable)? != raw
         || edit.request.to_string() != request
         || edit.ordinal != ordinal
@@ -249,7 +245,7 @@ impl Snapshot {
             previous: self.choice().filter(|_| allow_undo),
             can_undo: allow_undo,
         };
-        edit.verify(owner, input)?;
+        edit.verify(input)?;
         let raw = serde_json::to_string(&edit).map_err(|_| Error::StoreUnavailable)?;
         if raw.len() > LIMIT {
             return Err(Error::InvalidRequest);
@@ -279,7 +275,7 @@ impl Snapshot {
         if changed != 1 {
             return Err(Error::StaleRevision);
         }
-        let result = load(db, owner, input)?;
+        let result = load(db, input)?;
         if result.last.as_ref() != Some(&edit) {
             return Err(Error::StoreUnavailable);
         }

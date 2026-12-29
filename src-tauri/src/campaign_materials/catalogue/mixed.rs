@@ -127,8 +127,9 @@ fn graphical_position(
         .and_then(|record| serde_json::from_slice::<Value>(record).ok())
         .and_then(|record| record.get("version")?.as_u64());
     Ok(match version {
-        Some(1) => Position::Graphical(operation),
-        Some(2..) => Position::Held(id, Unsupported),
+        // Version 1 is Photo off as first reviewed; version 2 follows a photo edit.
+        Some(1 | 2) => Position::Graphical(operation),
+        Some(3..) => Position::Held(id, Unsupported),
         _ => Position::Held(id, Unavailable),
     })
 }

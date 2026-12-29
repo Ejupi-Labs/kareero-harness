@@ -68,7 +68,9 @@ class PendingComparisonControls(unittest.TestCase):
             'installed_pending_cv_reservation.py', 'installed_pending_cv_window.py',
         })
         self.assertEqual(len(set(check.SOURCES)), len(check.SOURCES))
-        self.assertEqual(len(check.SOURCES), 23)
+        self.assertEqual(len(check.SOURCES), 26)
+        self.assertLessEqual({'installed_form_reader.py', 'installed_packet_question.py', 'installed_webkit_bridge.py'},
+                             set(check.SOURCES))
         self.assertNotEqual(check.input_digest(self.stage, check.SOURCES), common.input_digest(self.stage, common.SOURCES))
         self.assertEqual(check.FIXTURES, common.FIXTURES)
 

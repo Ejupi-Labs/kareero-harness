@@ -237,11 +237,6 @@ jobs:
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked
 
   ordinary-saved-pages-arm64:
-    if: >-
-      github.event_name == 'push' &&
-      github.repository == 'Ejupi-Labs/kareero-harness' &&
-      (github.ref == 'refs/heads/feature/view-the-original-saved-word-pages' ||
-       github.ref == 'refs/heads/feature/publish-saved-pages-for-the-verified-original')
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 50
     env:
@@ -255,7 +250,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Confirm the original ARM64 reader revision and its isolated checks
+      - name: Confirm the ARM64 event revision and its isolated checks
         run: |
           set -euo pipefail
           test "$(uname -m)" = aarch64

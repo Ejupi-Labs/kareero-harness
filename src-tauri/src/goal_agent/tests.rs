@@ -1,5 +1,6 @@
 use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
+mod captured_packet_attachments;
 #[cfg(target_os = "linux")]
 mod expiring_batch_transport;
 #[path = "network_mail_journey.rs"]
@@ -191,6 +192,7 @@ impl Fixture {
 
 #[derive(Default)]
 struct FakeMail {
+    accounts: AtomicUsize,
     sends: AtomicUsize,
     response: Mutex<Option<MailResult>>,
     checked: Mutex<Option<MailResult>>,
@@ -198,6 +200,7 @@ struct FakeMail {
 }
 impl Mail for FakeMail {
     fn account(&self, id: &str, generation: &str) -> Result<Account> {
+        self.accounts.fetch_add(1, Ordering::SeqCst);
         if id != "synthetic-account" || generation != "original-generation" {
             return Err(AgentError::new("account_unavailable"));
         }

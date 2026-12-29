@@ -29,12 +29,25 @@ export function revealWorkspaceControl(
     if (control.getAttribute('aria-labelledby') === control.id + ' ' + reason.id &&
       control.ownerDocument.getElementById(reason.id) === reason) return reason;
   }
-  // Keep the opened copy's identity next to the heading before adding the start of its text.
-  if (include(context)) {
-    if (continuation) include(continuation);
-  } else if (!include(adjacentReason()) && !include(context?.querySelector(':scope > [data-focus-identity]'))) {
-    const explanation = context?.querySelector('[data-focus-explanation]:not([hidden])');
-    if (control.getAttribute('aria-invalid') === 'true' || explanation?.contains(control)) include(explanation);
+  // The result starts above the decision. Include it through this named action,
+  // leaving secondary actions below the fold when the whole group is too tall.
+  const identity = context?.querySelector<HTMLElement>(':scope > [data-focus-identity]');
+  function resultHeading() {
+    const start = context?.dataset.focusFrom;
+    if (!context || !start || !identity?.id || !control.id || !context.contains(control) ||
+        control.ownerDocument.getElementById(control.id) !== control ||
+        control.getAttribute('aria-labelledby') !== control.id + ' ' + identity.id ||
+        control.ownerDocument.getElementById(identity.id) !== identity) return;
+    const heading = control.ownerDocument.getElementById(start);
+    if (heading && heading.nextElementSibling === context.parentElement) return heading;
+  }
+  if (!include(resultHeading())) {
+    // Keep the opened copy's identity next to the heading before adding the start of its text.
+    if (include(context)) include(continuation);
+    else if (!include(adjacentReason()) && !include(identity)) {
+      const explanation = context?.querySelector('[data-focus-explanation]:not([hidden])');
+      if (control.getAttribute('aria-invalid') === 'true' || explanation?.contains(control)) include(explanation);
+    }
   }
   const distance = top < min ? Math.floor(top - min) : bottom > max ? Math.ceil(bottom - max) : 0;
   // Absolute coordinates keep the painted position aligned with the DOM at enlarged GTK text scales.

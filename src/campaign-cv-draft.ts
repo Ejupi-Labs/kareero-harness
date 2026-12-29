@@ -17,8 +17,14 @@ export type LocalOrderIntent = {
   root?: MaterialOperation; moves?: LocalMove[]; omission?: LocalOmission; restoredSection?: FactReference;
   priorOrders?: FactReference[][];
 };
+export type CvWordingDepartureApproval = { current(): boolean };
+export type CvWordingDeparture = {
+  approve(signal: AbortSignal): CvWordingDepartureApproval | false | Promise<CvWordingDepartureApproval | false>;
+  ownsChoice(control: HTMLButtonElement, signal: AbortSignal): boolean;
+  showChoice(signal: AbortSignal): void;
+};
 export type CvDraftWorkspace = {
-  holdLeave(check: () => true | Promise<boolean>): () => void;
+  holdLeave(owner: CvWordingDeparture): () => void;
   orderIntent(binding: DraftBinding): LocalOrderIntent | undefined;
   rememberOrder(binding: DraftBinding, intent: LocalOrderIntent | undefined): void;
 };

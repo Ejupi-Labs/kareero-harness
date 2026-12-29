@@ -1776,7 +1776,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         close(target, true);
       },
     });
-    releaseWordingLeave = options.workspace?.holdLeave(wordingEditor.beforeLeave);
+    releaseWordingLeave = options.workspace?.holdLeave(wordingEditor.departure);
   }
 
   function summary(references: FactReference[], identity?: string) {

@@ -9,19 +9,17 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "chec
 
 class OrdinarySavedPageBuild(unittest.TestCase):
     def setUp(self):
-        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.workflow = workflow = WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(workflow.count("\n  ordinary-saved-pages-arm64:\n"), 1)
         self.job = workflow.split("\n  ordinary-saved-pages-arm64:\n")[1]
         self.assertNotRegex(self.job, r"\n  \S")
         self.assertIn("permissions:\n  contents: read\n\njobs:", workflow)
 
-    def test_isolated_target_uses_only_the_reviewed_source(self):
-        conditions = self.job.split("    if: >-\n", 1)[1].split("\n    runs-on:", 1)[0]
-        self.assertEqual(" ".join(conditions.split()), (
-            "github.event_name == 'push' && github.repository == 'Ejupi-Labs/kareero-harness' && "
-            "(github.ref == 'refs/heads/feature/view-the-original-saved-word-pages' || "
-            "github.ref == 'refs/heads/feature/publish-saved-pages-for-the-verified-original')"
-        ))
+    def test_isolated_target_builds_main_and_its_pull_requests_from_the_event_revision(self):
+        # Nothing else builds the optional workspace, so no condition may narrow these events.
+        self.assertIn("\n  push:\n    branches:\n      - main\n", self.workflow)
+        self.assertIn("\n  pull_request:\n    branches: [main]\n", self.workflow)
+        self.assertNotRegex(self.job, r"(?m)^    (if|needs):")
         for required in ("runs-on: ubuntu-26.04-arm", "timeout-minutes: 50", "ref: ${{ github.sha }}",
                          'test "$(uname -m)" = aarch64', 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
                          "persist-credentials: false", "package-manager-cache: false", "npm ci", "npm run build"):

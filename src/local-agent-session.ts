@@ -1,11 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { PacketOperation } from './campaign-document-packet';
-import type { Finding } from './local-assessments';
+import { validSelection, type Finding } from './local-assessments';
+import type { PacketDraft } from './local-packets';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import { isManualListing } from './local-manual-listings';
 
 export type AgentVacancy = { id: string; title: string; employer: string | null; provider: string; observedAt: string };
-export type AgentPacket = { vacancyId: string; operationId: string | null; version: number | null; facts: { id: string; revision: string }[] };
+export type AgentPacket = { vacancyId: string; operationId: string | null; version: number | null; facts: { id: string; revision: string }[]; draft?: PacketDraft | null };
 export type AgentAssessment = { vacancyId: string; sourceRevision: string | null; needsReview: boolean; findings: Finding[] };
 export type AgentPlanStep = {
   id: 'search' | 'assessment' | 'materials' | 'mandate' | 'delivery' | 'followup';
@@ -108,10 +109,16 @@ function finding(v: unknown): v is Finding {
 function assessment(v: unknown): v is AgentAssessment {
   return object(v) && key(v.vacancyId) && nullable(v.sourceRevision, key) && typeof v.needsReview === 'boolean' && every(v.findings, finding);
 }
-function packet(v: unknown): v is AgentPacket {
-  return object(v) && key(v.vacancyId) && nullable(v.operationId, isGoalId) && nullable(v.version, positive)
-    && (v.operationId === null) === (v.version === null)
-    && Array.isArray(v.facts) && v.facts.every(item => object(item) && key(item.id) && key(item.revision));
+function packet(v: unknown, goalId: string): v is AgentPacket {
+  if (!object(v) || !key(v.vacancyId) || !nullable(v.operationId, isGoalId) || !nullable(v.version, positive) ||
+      (v.operationId === null) !== (v.version === null) ||
+      !Array.isArray(v.facts) || !v.facts.every(item => object(item) && key(item.id) && key(item.revision))) return false;
+  const draft = v.draft;
+  return draft === undefined || draft === null || (object(draft) &&
+    validSelection(draft.selection, { goalId, vacancyId: v.vacancyId }) && integer(draft.baseVersion) &&
+    text(draft.name) && text(draft.contact) && text(draft.narrative) && typeof draft.narrativeApproved === 'boolean' &&
+    Array.isArray(draft.facts) && draft.facts.every(fact => object(fact) && isGoalId(fact.id) && isGoalId(fact.revision) &&
+      text(fact.cv) && text(fact.letter) && typeof fact.wordingApproved === 'boolean'));
 }
 function receipt(v: unknown): v is NonNullable<AgentApplication['receipt']> {
   return object(v) && isGoalId(v.attemptId) && key(v.providerRef) && timestamp(v.settledAt);
@@ -162,7 +169,7 @@ export function isAgentSnapshot(v: unknown, goalId: string): v is AgentSnapshot 
   if (!text(context.note) || !nullable(context.selectedVacancyId, key) || !nullable(context.selectedVacancy, vacancy)
     || (context.selectedVacancy?.id ?? null) !== context.selectedVacancyId) return false;
   return every(v.plan, step) && every(v.events, event)
-    && every(v.vacancies, vacancy) && nullable(v.assessment, assessment) && nullable(v.packet, packet)
+    && every(v.vacancies, vacancy) && nullable(v.assessment, assessment) && nullable(v.packet, (value): value is AgentPacket => packet(value, goalId))
     && every(v.applications, application) && every(v.turns, turn) && v.turns.every(item => item.goalId === goalId);
 }
 

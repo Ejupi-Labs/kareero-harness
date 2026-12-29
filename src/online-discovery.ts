@@ -1,4 +1,5 @@
 import type { RowPacketMount } from './campaign-packet-row';
+import { leaveOpenWording } from './campaign-cv-wording-editor';
 import type { Goal } from './local-goals';
 import { mountCampaignRunSettings } from './campaign-run-settings';
 import { createProfileAdapter, type Fact, type ProfileAdapter } from './local-profile-facts';
@@ -86,7 +87,7 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
   const notice = el('p', '', 'supporting');
   notice.setAttribute('role', 'status');
   const body = el('div');
-  root.append(heading, el('p', goal.title), notice, body, actions(button('Back to agent session', options.back)));
+  root.append(heading, el('p', goal.title), notice, body, actions(button('Back to agent session', () => leaveOpenWording(root, options.back))));
   host.replaceChildren(root);
   heading.focus();
 

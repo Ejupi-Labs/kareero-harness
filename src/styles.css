@@ -506,7 +506,12 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .browser-inbox select, .manual-listings select { width: 100%; max-width: 100%; padding: .7rem .8rem; border: 1px solid var(--border); border-radius: .4rem; color: var(--ink); background: var(--surface); font: inherit; }
 .browser-inbox select:focus-visible, .manual-listings select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .browser-shelf .button { margin: .25rem .4rem .5rem 0; }
-.manual-listing-evidence dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.manual-listing-evidence dd, .manual-preparation-excerpt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.manual-saved-facts { margin-block: .9rem 0; max-inline-size: 68ch; line-height: 1.5; }
+.manual-saved-facts > dt { margin-block: .85rem .125rem; color: var(--ink); font-weight: 600; }
+.manual-saved-facts > dd { margin: 0; }
+.manual-saved-facts > dd:first-of-type { font-variant-numeric: tabular-nums; }
+.manual-shelf .saved-pagination[hidden] { display: none; }
 .browser-shelf { margin-block: 1.5rem; }
 .browser-shelf summary { cursor: pointer; color: var(--action); }
 .local-search-schedule { overflow-wrap: anywhere; }
@@ -517,6 +522,8 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   border-radius: .4rem; font: inherit;
 }
 .local-search-schedule select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.browser-observation { min-width: 0; overflow-wrap: anywhere; }
+.browser-observation .vacancy-facts dd { min-width: 0; overflow-wrap: anywhere; }
 .browser-observation p { white-space: pre-wrap; }
 @media (prefers-color-scheme: dark) { .profile select { border-color: #bba89a; } }
 
@@ -829,8 +836,12 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .goal-heading > div { flex: 1 1 25rem; min-width: 0; }
 .goal-heading h1 { font-size: 2rem; line-height: 1.2; text-wrap: balance; }
 .goal-heading .goal-date { margin-block-start: .5rem; color: var(--muted); }
+.goal-actions { margin-block-start: 1.25rem; }
+.goal-actions + .saved-opportunities { margin-block-start: 1.5rem; }
+.goal-actions h2 { font-size: 1.25rem; margin-block-end: .6rem; }
+.goal-actions p { color: var(--muted); font-size: .9375rem; margin-block-start: .45rem; max-width: 65ch; }
 .goal-workspace > .goal-aim { max-width: 70ch; margin-block-start: 1rem; line-height: 1.6; }
-.goal-workspace :is(.goal-heading, .goal-task, .saved-group) { scroll-margin-block: .75rem; }
+.goal-workspace :is(.goal-heading, .goal-actions, .goal-task, .saved-group) { scroll-margin-block: .75rem; }
 .saved-opportunities { margin-block: 2.25rem 1.35rem; }
 .saved-opportunities > h2, .goal-task h2, .panta-start h2 { font-size: 1.25rem; }
 .saved-sources {
@@ -842,7 +853,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 }
 .saved-sources > .browser-shelf { margin: 0; }
 .saved-sources > div + div { border-block-start: 1px solid var(--border); }
-.saved-group > summary {
+.saved-group > button {
   position: relative;
   display: flex;
   flex-wrap: wrap;
@@ -854,12 +865,16 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   padding-block: .65rem;
   margin-block: .5rem;
   cursor: pointer;
-  list-style: none;
+  width: 100%;
+  border: 0;
+  border-radius: .2rem;
+  padding-inline-start: 0;
+  text-align: start;
+  background: transparent;
   color: var(--action);
   font-weight: 650;
 }
-.saved-group > summary::-webkit-details-marker { display: none; }
-.saved-group > summary::after {
+.saved-group > button::after {
   content: "";
   position: absolute;
   inset-inline-end: .25rem;
@@ -870,8 +885,8 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   border-block-end: 2px solid currentColor;
   transform: translateY(-.12rem) rotate(45deg);
 }
-.saved-group[open] > summary::after { transform: translateY(.12rem) rotate(225deg); }
-.saved-group > summary:hover > span:first-child { text-decoration: underline; text-underline-offset: .2em; }
+.saved-group > button[aria-expanded="true"]::after { transform: translateY(.12rem) rotate(225deg); }
+.saved-group > button:hover > span:first-child { text-decoration: underline; text-underline-offset: .2em; }
 .saved-count, .saved-caption {
   font-size: .9375rem;
   font-variant-numeric: tabular-nums;
@@ -893,7 +908,6 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .saved-rows .saved-actions > .button, .saved-rows > .button { margin: 0; }
 .saved-rows > .button, .saved-pagination:not(:empty) { display: block; margin-block-start: 1rem; }
 .goal-task { padding-block: 1.4rem; }
-.goal-task + .goal-task { border-block-start: 1px solid var(--border); }
 .goal-task > div:first-child { flex: 1 1 20rem; }
 .goal-task > .actions { flex: 0 1 auto; }
 .goal-task p, .panta-start .supporting { color: var(--muted); margin-block-start: .45rem; max-width: 65ch; }
@@ -903,7 +917,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   .goal-heading h1 { font-size: 1.75rem; }
   .goal-task > .actions { flex-basis: 100%; }
   .saved-opportunities { margin-block: 1.65rem .65rem; }
-  .saved-group > summary { gap: .25rem .85rem; padding-block: .375rem; }
+  .saved-group > button { gap: .25rem .85rem; padding-block: .375rem; }
   .saved-count { flex-basis: 100%; }
   .goal-workspace .saved-rows .vacancy-facts { grid-template-columns: minmax(0, 1fr); gap: .2rem; }
   .goal-workspace .saved-rows .vacancy-facts dd { margin-block-end: .7rem; }
@@ -916,7 +930,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   }
 }
 @media (forced-colors: active) {
-  .saved-group > summary { color: LinkText; }
+  .saved-group > button { color: LinkText; }
   .saved-sources, .saved-sources > div + div { border-color: CanvasText; }
 }
 
@@ -942,6 +956,10 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .listing-workspace .button:disabled { background: var(--soft); border-color: var(--border); color: var(--muted); cursor: not-allowed; }
 .listing-controls > .listing-status { min-width: 0; max-width: 100%; flex: 1 1 100%; }
 .listing-controls .field { min-width: 0; flex: 1 1 100%; margin: 0; }
+/* Leave the job, save result and next step together at enlarged text sizes. */
+.manual-listings:has(> [data-focus-from]) { margin-block-start: .65rem; }
+.manual-listings > [data-focus-from] > div:not([hidden]) + .listing-status:not(:empty) { margin-block-start: .5rem; }
+.manual-listings > [data-focus-from] > .listing-controls { margin-block-start: .8rem; }
 /* WebKit can extend the page to the native option width. Keep the field's
    own outline outside containment and the full destination in normal flow. */
 .listing-controls select { display: block; margin-block: .35rem; min-width: 0; contain: paint; }

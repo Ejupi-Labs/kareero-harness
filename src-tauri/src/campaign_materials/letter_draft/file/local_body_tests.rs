@@ -237,6 +237,7 @@ fn a_rehashed_claim_must_still_match_the_exact_local_original_and_authored_revis
                 reference_state: "observed".into(),
                 advertised_type: None,
                 browser_observation: None,
+                manual_observation: None,
                 official_source: None,
             },
             facts: Vec::new(),

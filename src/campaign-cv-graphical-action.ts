@@ -54,6 +54,8 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
   const preview = structuredClone(options.preview), photo = structuredClone(options.photo ?? 'off');
   const originalFile = options.originalFile && structuredClone(options.originalFile);
   const goal = preview.binding.scope.context.selection.goalId;
+  // Without a way there from this screen, say whose History holds the file.
+  const historyPlace = options.onHistory ? 'Document review history' : 'this goal’s Document review history';
   let requestId: string | undefined, digest: string | null = null;
   let presented: GraphicalReview | undefined;
   let confirmedCopy: SavedDocument | undefined;
@@ -143,10 +145,10 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
       const version = doc.createElement('p');
       version.textContent = 'Saved file version ' + file.fileVersionId;
       receipt.replaceChildren(name, version);
-      notice.textContent = 'Two-column CV saved locally. Find this version in Document review history.';
+      notice.textContent = `Two-column CV saved locally. Find this version in ${historyPlace}.`;
     } else if (claimObserved) {
       available('check-file');
-      notice.textContent = 'Save not yet confirmed. Check this file or return to Document review history.';
+      notice.textContent = `Save not yet confirmed. Check this file or return to ${historyPlace}.`;
     } else if (from === 'review') {
       presented = structuredClone(value);
       available('save');
@@ -162,8 +164,8 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
     service.retire();
     available(saveRequested ? 'check-file' : null);
     notice.textContent = saveRequested
-      ? 'Check the original Word file in Document review history. Check this separate save before continuing.'
-      : 'Check the original Word file in Document review history. Return to the CV for a fresh comparison.';
+      ? `Check the original Word file in ${historyPlace}. Check this separate save before continuing.`
+      : `Check the original Word file in ${historyPlace}. Return to the CV for a fresh comparison.`;
   }
 
   async function decide(which: Action) {
@@ -211,7 +213,7 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
           digest = result.value.operation.reviewDigest;
           if (!authorizing && result.value.state === 'saved') {
             publish(result.value, which);
-            notice.textContent += ' Check the original Word file separately in Document review history.';
+            notice.textContent += ` Check the original Word file separately in ${historyPlace}.`;
           } else {
             recheckOriginal(writing || claimObserved);
           }
@@ -258,8 +260,8 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
     }
     available(writing ? 'check-file' : 'check-review');
     notice.textContent = writing
-      ? 'Save not confirmed. Check this file or find its review in Document review history.'
-      : 'Review not confirmed. Check the original request in Document review history before continuing.';
+      ? `Save not confirmed. Check this file or find its review in ${historyPlace}.`
+      : `Review not confirmed. Check the original request in ${historyPlace} before continuing.`;
   }
 
   available('review');

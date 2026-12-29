@@ -62,7 +62,7 @@ function deferred<T = unknown>() {
 type WritingPreparation = { writingPreferences?: WritingPreferenceAdapter; material?: boolean;
   initialFacts?: Promise<{ facts: MaterialReview['draft']['facts'] }>; searchAdapter?: SearchAdapter; beforePacket?: (host: HTMLElement) => Promise<void> };
 
-async function setup(entry: 'shortlist' | 'Agent', vacancy: 'Campaign' | 'Panta', saved: boolean | 'pending' = true,
+async function setup(entry: 'shortlist' | 'Agent' | 'candidates', vacancy: 'Campaign' | 'Panta', saved: boolean | 'pending' = true,
   withCvDraft = false, initialDraft?: Promise<null>, writing?: WritingPreparation) {
   const panta = vacancy === 'Panta';
   const context = { ...(panta ? { pantaContextId: contextId } : { campaignId }), assessmentId, selection };
@@ -174,11 +174,27 @@ async function setup(entry: 'shortlist' | 'Agent', vacancy: 'Campaign' | 'Panta'
     }
     throw new Error(`Unexpected native action ${command} ${input?.action ?? ''}`);
   });
+  // A retained candidate list lists its own rows above the shortlist of the same search.
+  const expiresAt = Math.floor(Date.now() / 1000) + 9000;
+  const campaign = { campaignId, revision: 1, nextDue: expiresAt, used: 1, status: 'budget_exhausted',
+    effectiveSearchBudget: { maxWebCalls: 1, maxOutputTokens: 2048 },
+    plan: { goalId: goal.id, connectionId: id(20), connectionGeneration: id(21), query: 'stock', allowedDomains: [],
+      maxCandidates: 5, intervalMinutes: 60, maxRuns: 1, expiresAt },
+    attempts: [{ operationId: id(30), revision: 1, startedAt: 1790000000, status: 'completed',
+      leads: [{ title: candidate.title, sourceUrl: 'https://boards.greenhouse.io/sample/42' }] }] };
+  const onlineDiscovery = entry !== 'candidates' ? undefined : {
+    status: async () => ({ campaigns: [campaign], connections: [] }),
+    campaignPage: async () => ({ campaigns: [campaign], next: null }),
+    candidates: async (_: string, scope: object) => ({ ...scope, status: 'shortlisted', authorized: true, hasMatching: false,
+      matching: null, reviewDigest: 'a'.repeat(64), expiresAt, shortlist: [assessmentId],
+      candidates: [{ title: candidate.title, sourceUrl: 'https://boards.greenhouse.io/sample/42', apiUrl: null,
+        stage: 'eligible', reason: 'eligible', verificationId: id(31), assessmentId, rank: 1 }] }),
+  } as unknown as NonNullable<Parameters<typeof mountApp>[1]>['onlineDiscovery'];
   const host = document.body.appendChild(document.createElement('main'));
   const writingAccess: { writingPreferences?: WritingPreferenceAdapter } = { writingPreferences: writing?.writingPreferences };
   const app = mountApp(host, {
     ...writingAccess,
-    entrance: false, readCampaignShortlist: async () => shortlist, careerDocumentsInvoke: native,
+    entrance: false, readCampaignShortlist: async () => shortlist, careerDocumentsInvoke: native, onlineDiscovery,
     profileAdapter: withCvDraft || writing ? createProfileAdapter(native) : undefined, searchAdapter: writing?.searchAdapter,
     adapter: {
       today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
@@ -210,7 +226,17 @@ async function setup(entry: 'shortlist' | 'Agent', vacancy: 'Campaign' | 'Panta'
   await flush();
   await activate(button('Open goal'));
   await writing?.beforePacket?.(host);
-  if (entry === 'Agent') {
+  if (entry === 'candidates') {
+    await activate(button('Open agent session'));
+    await activate(button('Choose a source'));
+    await activate(button('Search online'));
+    await flush();
+    await activate(button('Open retained candidates'));
+    await flush();
+    // The first row is the candidate list; the second belongs to the shortlist below it.
+    await activate(Array.from(host.querySelectorAll('button')).filter(node => node.textContent === 'Prepare application')[1]);
+    await activate(button('Review documents for this vacancy'));
+  } else if (entry === 'Agent') {
     await activate(button('Open agent session'));
     await activate(button('Review campaign documents'));
     await activate(button(`${candidate.title} · ${candidate.organization} · Publication greenhouse / sample / 42`));
@@ -4600,4 +4626,53 @@ describe.each(draftRangeRoutes)('recovery of the separately submitted letter fil
       });
   });
 
+});
+
+describe('an application covered by a retained candidate', () => {
+  const shown = (host: HTMLElement, label: string) => Array.from(host.querySelectorAll('button'))
+    .filter(node => node.textContent === label && !node.closest('[hidden]'));
+
+  it('keeps an unsaved cover letter while another candidate is opened, without asking', async () => {
+    const app = await setup('candidates', 'Campaign');
+    await app.openReview();
+    await app.activate(app.byFocus('edit-letter'));
+    const wording = app.host.querySelector('textarea')!;
+    wording.value = 'My own opening.';
+    wording.dispatchEvent(new Event('input', { bubbles: true }));
+    await app.activate(shown(app.host, 'Prepare application')[0]);
+    expect(shown(app.host, 'Discard unsaved wording')).toHaveLength(0);
+    await app.activate(shown(app.host, 'Back to candidates')[0]);
+    expect(app.host.querySelector('textarea')).toBe(wording);
+    expect(wording.value).toBe('My own opening.');
+  });
+
+  it('keeps the choices for a new document while another candidate is opened', async () => {
+    const app = await setup('candidates', 'Campaign');
+    const language = app.host.querySelector<HTMLInputElement>('[data-material-focus="language"]')!;
+    language.value = 'fr-CH';
+    language.dispatchEvent(new Event('input', { bubbles: true }));
+    language.dispatchEvent(new Event('change', { bubbles: true }));
+    await app.activate(shown(app.host, 'Prepare application')[0]);
+    await app.activate(shown(app.host, 'Back to candidates')[0]);
+    expect(app.host.querySelector('[data-material-focus="language"]')).toBe(language);
+    expect(language.value).toBe('fr-CH');
+  });
+});
+
+describe('returning through two applications opened under retained materials navigation', () => {
+  afterEach(() => { Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__'); });
+
+  it('leaves the covered application with its own Back action', async () => {
+    Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: true });
+    const app = await setup('candidates', 'Campaign');
+    const shown = (label: string) => Array.from(app.host.querySelectorAll('button'))
+      .filter(node => node.textContent === label && !node.closest('[hidden]'));
+    await app.activate(shown('Prepare application')[0]);
+    await app.activate(shown('Back to candidates')[0]);
+    await app.activate(shown('Back to packet')[0]);
+    await app.activate(shown('Back')[0]);
+    await app.activate(shown('Back to candidates')[0]);
+    expect(shown('Back to candidates')).toHaveLength(0);
+    expect(shown('Prepare application')).toHaveLength(2);
+  });
 });

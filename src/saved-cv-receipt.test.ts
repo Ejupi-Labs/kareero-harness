@@ -7,6 +7,7 @@ import { savedCvReceiptControl, watchCvFileReader, type ReadSavedCvPages } from 
 import { SavedCvReceipts } from './saved-cv-receipt';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { mountApp } from './main';
+import { occurrence, type WordingRequest } from './campaign-cv-wording';
 import { draftContext, draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import { dragSurface, moveMarker, sectionSequence } from './campaign-cv-section-drag.test-fixture';
 import { activateCv, flushRestore as flush, openSectionRestoreRoute, sectionRestoreFixture } from './campaign-cv-restore.test-fixture';
@@ -6251,4 +6252,179 @@ it('cancels a late required-passage offer after closing its comparison without m
   expect(entry.call.mock.calls.at(-1)).toEqual([cmd, { input: { action: 'cancel', reference: entry.reference, operationId } }]);
   expect(entry.host.querySelector('[data-saved-cv-required-passages]')).toBeNull();
   expect(document.activeElement).toBe(compare);
+});
+
+it.each(['source correction', 'refused save'] as const)(
+  'announces the final %s answer for CV wording opened from the History route', async step => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const view = historyDraftJourney('Campaign', true);
+    const native = view.call.getMockImplementation()!;
+    view.call.mockImplementation(async (name, args) => {
+      if (name !== 'campaign_cv_wording') return native(name, args);
+      const input = args!.input as { action: string; request: WordingRequest };
+      // The saved CV changed elsewhere before this Save reached it.
+      if (input.action !== 'review') {
+        const later = draftFixture(view.context, view.publication.identity, 4, view.current.head.order, view.current.head);
+        later.binding.scope.publication = structuredClone(view.publication);
+        later.review.draft.eligibility.observationRevision = structuredClone(view.publication);
+        view.state.view = later;
+        throw 'stale_parent';
+      }
+      const source = occurrence(view.current, input.request.target)!;
+      return structuredClone({ reviewDigest: 'f'.repeat(64), wording: { request: input.request, root: view.current.root,
+        actor: 'Local editor', candidate: { operationId: input.request.requestId, reviewDigest: 'e'.repeat(64) },
+        contentDigest: 'c'.repeat(64), source: { fact: source.fact, originalSourceLine: source.original.sourceLine,
+          originalText: source.original.text, effectiveText: source.effective } } });
+    });
+    await view.inspectEarlier();
+    await click(button(view.host, openCurrentDraft)); await flush();
+    const status = view.host.querySelector<HTMLElement>(':scope > [role="status"]')!;
+    await click([...view.host.querySelectorAll('button')].find(node => node.textContent!.startsWith('Edit paragraph')));
+    const field = view.host.querySelector<HTMLTextAreaElement>('textarea')!;
+    field.value = 'Recorded the spring count.'; field.dispatchEvent(new Event('input', { bubbles: true }));
+    if (step === 'source correction') {
+      await click(button(view.host, 'Correct source in Career profile'));
+      await click(button(view.host, 'Back to CV wording')); await flush();
+      expect(status.textContent).toBe('The confirmed source could not be verified. Your wording is retained.');
+    } else {
+      await click(button(view.host, 'Review wording')); await flush();
+      view.host.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+      await click(button(view.host, 'Save CV wording')); await flush(); await flush();
+      expect(status.textContent).toContain('Compare the current saved wording');
+    }
+  });
+
+it('reaches a two-column file saved from the History draft route through its History button', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const view = historyDraftJourney('Campaign');
+  const native = view.call.getMockImplementation()!;
+  let composition: object | undefined, saved: Record<string, unknown> | undefined;
+  view.call.mockImplementation(async (name, args) => {
+    const input = args?.input as Record<string, unknown>;
+    const size = { byteLength: 4192, contentDigest: 'f'.repeat(64) };
+    if (name === 'preview_campaign_cv_layout') return structuredClone({ ...input, paragraphs: view.current.review.draft.paragraphs, ...size });
+    if (name === 'campaign_cv_photo') {
+      return (input.action as { kind: string }).kind === 'open' ? { ...input, result: { outcome: 'ready', generation: null,
+        photo: null, previewPng: null, canUndo: false, ...size } } : { ...input, result: null };
+    }
+    if (name !== 'campaign_graphical_cv_file') return native(name, args);
+    if (input.kind === 'check') return structuredClone(saved);
+    if (input.kind === 'review') {
+      composition = structuredClone(input.composition as object);
+      saved = { composition, operation: { operationId: input.requestId, reviewDigest: 'a'.repeat(64) },
+        paragraphs: view.current.review.draft.paragraphs, photo: 'off', state: 'reviewed', ...size, document: null, origin: null };
+      return structuredClone(saved);
+    }
+    saved = { ...saved!, state: 'saved', origin: { kind: 'generated', review: saved!.operation }, document: {
+      filename: 'CV variant.docx', format: 'docx', interpretation: 'document', fileVersionId: fixtureId(990),
+      parentVersionId: null, duplicateOf: null, ...size } };
+    return structuredClone(saved);
+  });
+  await view.inspectEarlier();
+  await click(button(view.host, openCurrentDraft)); await flush();
+  await click(button(view.host, 'Compare CV layouts'));
+  const comparison = view.host.querySelector<HTMLElement>('.campaign-cv-comparison')!;
+  [...comparison.querySelectorAll<HTMLInputElement>('input[type=radio]')]
+    .find(node => node.labels?.[0]?.textContent?.trim() === 'Graphical')!.click();
+  await flush();
+  await click(button(comparison, 'Preview layout')); await flush();
+  await click(button(comparison, 'Review graphical CV')); await flush();
+  await click(button(comparison, 'Save this document')); await flush();
+  expect(comparison.textContent).toContain('Find this version in Document review history.');
+  const history = button(comparison, 'Document review history')!;
+  expect(history.hidden).toBe(false);
+  await click(history); await flush();
+  expect(comparison.isConnected).toBe(false);
+  const detail = view.host.querySelector<HTMLElement>('[data-graphical-review]')!;
+  expect(detail.textContent).toContain(fixtureId(990));
+  expect(detail.closest('[hidden]')).toBeNull();
+});
+
+async function writeFromHistory() {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const view = historyDraftJourney('Campaign', true);
+  await view.inspectEarlier();
+  await click(button(view.host, openCurrentDraft)); await flush();
+  await click([...view.host.querySelectorAll('button')].find(node => node.textContent!.startsWith('Edit paragraph')));
+  const field = view.host.querySelector<HTMLTextAreaElement>('#campaign-cv-wording-proposal')!;
+  field.value = 'Kept until I decide.'; field.dispatchEvent(new Event('input', { bubbles: true }));
+  const named = (label: string) => [...view.host.querySelectorAll<HTMLButtonElement>('button')]
+    .filter(node => node.textContent === label && !node.closest('[hidden]'));
+  return { ...view, field, named };
+}
+
+it.each(['Today', 'Settings', 'Back to document review history'])(
+  'asks before "%s" leaves CV wording opened from History, and keeps, withdraws or discards as chosen', async exit => {
+    const { field, named } = await writeFromHistory();
+    await click(named(exit)[0]); await flush();
+    expect(named('Keep editing')).toHaveLength(1);
+    await click(named('Keep editing')[0]); await flush();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe('Kept until I decide.');
+
+    await click(named(exit)[0]); await flush();
+    field.value = 'Kept until I decide. More.'; field.dispatchEvent(new Event('input', { bubbles: true })); await flush();
+    expect(named('Keep editing')).toHaveLength(0);
+    expect(field.isConnected).toBe(true);
+
+    await click(named(exit)[0]); await flush();
+    await click(named('Discard unsaved wording')[0]); await flush();
+    expect(field.isConnected).toBe(false);
+  });
+
+it.each(['Today', 'Settings'])('says why "%s" waits while Career profile corrects the source from History', async exit => {
+  const { field, named, host } = await writeFromHistory();
+  await click(named('Correct source in Career profile')[0]); await flush();
+  await click(named(exit)[0]); await flush();
+  expect(named('Keep editing')).toHaveLength(0);
+  expect(field.isConnected).toBe(true);
+  expect([...host.querySelectorAll('[role="status"]')].map(node => node.textContent))
+    .toContain('Return to your CV wording from Career profile before leaving.');
+});
+
+it('opens the earlier review again after a two-column file saved from its draft cannot be checked', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const view = historyDraftJourney('Campaign');
+  const native = view.call.getMockImplementation()!;
+  let composition: object | undefined, saved: Record<string, unknown> | undefined, unavailable = false;
+  view.call.mockImplementation(async (name, args) => {
+    const input = args?.input as Record<string, unknown>;
+    const size = { byteLength: 4192, contentDigest: 'f'.repeat(64) };
+    if (name === 'preview_campaign_cv_layout') return structuredClone({ ...input, paragraphs: view.current.review.draft.paragraphs, ...size });
+    if (name === 'campaign_cv_photo') {
+      return (input.action as { kind: string }).kind === 'open' ? { ...input, result: { outcome: 'ready', generation: null,
+        photo: null, previewPng: null, canUndo: false, ...size } } : { ...input, result: null };
+    }
+    if (name !== 'campaign_graphical_cv_file') return native(name, args);
+    if (input.kind === 'check') {
+      if (unavailable) throw 'store_unavailable';
+      return structuredClone(saved);
+    }
+    if (input.kind === 'review') {
+      composition = structuredClone(input.composition as object);
+      saved = { composition, operation: { operationId: input.requestId, reviewDigest: 'a'.repeat(64) },
+        paragraphs: view.current.review.draft.paragraphs, photo: 'off', state: 'reviewed', ...size, document: null, origin: null };
+      return structuredClone(saved);
+    }
+    saved = { ...saved!, state: 'saved', origin: { kind: 'generated', review: saved!.operation }, document: {
+      filename: 'CV variant.docx', format: 'docx', interpretation: 'document', fileVersionId: fixtureId(990),
+      parentVersionId: null, duplicateOf: null, ...size } };
+    return structuredClone(saved);
+  });
+  await view.inspectEarlier();
+  await click(button(view.host, openCurrentDraft)); await flush();
+  await click(button(view.host, 'Compare CV layouts'));
+  const comparison = view.host.querySelector<HTMLElement>('.campaign-cv-comparison')!;
+  [...comparison.querySelectorAll<HTMLInputElement>('input[type=radio]')]
+    .find(node => node.labels?.[0]?.textContent?.trim() === 'Graphical')!.click();
+  await flush();
+  await click(button(comparison, 'Preview layout')); await flush();
+  await click(button(comparison, 'Review graphical CV')); await flush();
+  await click(button(comparison, 'Save this document')); await flush();
+  unavailable = true;
+  await click(button(comparison, 'Document review history')); await flush();
+  expect(view.host.textContent).toContain('Could not verify this graphical CV.');
+  expect(view.host.querySelector('[data-graphical-review]')).toBeNull();
+  await view.showEarlier(); await flush();
+  expect(button(view.host, inspect)).toBeDefined();
 });

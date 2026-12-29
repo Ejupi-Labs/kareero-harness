@@ -28,7 +28,7 @@ import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { validDocument } from './campaign-material-document';
 import { createProfileAdapter } from './local-profile-facts';
 import { object } from './campaign-packet-row';
-import type { OpenCareerProfile } from './campaign-cv-wording-editor';
+import type { AppStatusPublication, OpenCareerProfile } from './campaign-cv-wording-editor';
 import type { StatusPublication } from './workspace-controls';
 
 let historyNumber = 0;
@@ -36,10 +36,11 @@ let historyNumber = 0;
 export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean };
 export type HistoryGraphicalEntry = GraphicalFileReference & { focusOnMount: boolean };
 type HistoryDraftOptions = { workspace?: CvDraftWorkspace; makeId?: () => string;
-  announce?: (text: string) => StatusPublication | void; correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages;
-  writingPreferences?: WritingPreferenceAdapter };
+  announce?: (text: string) => StatusPublication | void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined;
+  correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages; writingPreferences?: WritingPreferenceAdapter };
 export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke,
-  initialLetter?: HistoryLetterEntry, initialGraphical?: HistoryGraphicalEntry, draftOptions: HistoryDraftOptions = {}) {
+  initialLetter?: HistoryLetterEntry, initialGraphical?: HistoryGraphicalEntry, draftOptions: HistoryDraftOptions = {},
+  focusOnMount = false) {
   const { writingPreferences } = draftOptions;
   const doc = host.ownerDocument;
   const heading = doc.createElement('h1');
@@ -199,7 +200,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (letter) void open(letter.original.operationId, checkLetter);
   });
   checkLetter.setAttribute('aria-describedby', letterMessage.id);
-  section.append(heading, exit);
+  const scopeHint = doc.createElement('p');
+  scopeHint.className = 'supporting';
+  scopeHint.textContent = 'Campaign document reviews for this goal. Reopen a Browser or manual listing to see its application versions.';
+  section.append(heading, exit, scopeHint);
   if (letter) section.append(letterMessage, checkLetter);
   const packets = button('Saved application packets', openPackets);
   const packetHint = doc.createElement('p');
@@ -238,7 +242,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (target === heading || target === exit || target === packets || target === checkLetter || target === idField || target === find ||
         list.contains(target) || paging.contains(target) || target === displayed?.title) revealHistoryFocus(target);
   });
-  if (initialLetter?.focusOnMount ?? initialGraphical?.focusOnMount ?? !!activeElement()) heading.focus();
+  if (focusOnMount || (initialLetter?.focusOnMount ?? initialGraphical?.focusOnMount ?? !!activeElement())) heading.focus();
 
   function openPackets() {
     if (packetVisit || !currentHost()) return;
@@ -567,6 +571,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     try {
       draftEditor = mountCampaignCvDraft(editorHost, {
         initial: view, service: drafts, makeId: draftOptions.makeId ?? newGoalId, announce: draftOptions.announce,
+        appStatus: draftOptions.appStatus, appStatusPublication: draftOptions.appStatusPublication,
         workspace: draftOptions.workspace, correctSource: draftOptions.correctSource, receipts: new SavedCvReceipts(goalId, call),
         reviewIsValid, documentIsValid: validDocument, earlierFile: review.document!, backLabel: 'Back to document review history',
         async readEarlierSection(operation) {
@@ -583,6 +588,14 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           return byId.size === facts.value.length && earlier.draft.facts.every(fact => sameValue(byId.get(fact.id), fact));
         },
         onBack: backFromDraft,
+        onGraphicalHistory(reference) {
+          if (disposed || !draftEditor || visit !== draftVisit || !editorHost.isConnected ||
+              reference.goalId !== goalId || !isGoalId(reference.requestId)) return;
+          const keep = doc.hasFocus() && editorHost.contains(doc.activeElement);
+          draftEditor.dispose(); draftEditor = undefined; editorHost.remove();
+          section.hidden = false; section.inert = false;
+          showRequestedFile(reference, keep);
+        },
       });
     } catch {
       editorHost.remove(); section.hidden = false; section.inert = false;
@@ -879,6 +892,21 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
   }
 
+  // An editor requested its own review. Never leave the previous receipt in
+  // place while this exact file is being checked.
+  function showRequestedFile(reference: GraphicalFileReference, keepFocus: boolean) {
+    openedGraphical = undefined;
+    // Forget the removed review, so that choosing it again draws it.
+    cvDetail?.receipt?.close();
+    cvDetail = undefined; displayed = null;
+    detail.replaceChildren();
+    clearValidation();
+    idField.value = reference.requestId;
+    if (keepFocus) heading.focus();
+    void loadPage(null);
+    void openGraphical(reference, heading, ++lookupVersion);
+  }
+
   async function returnToCurrent(file: GraphicalReview, view: ReturnType<typeof graphicalHistoryDetail>) {
     if (!currentHost() || editor || !detail.contains(view.panel) || view.edit.hasAttribute('aria-disabled')) return;
     claimRecoveryIntent();
@@ -901,18 +929,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       editor.dispose(); editor = undefined;
       target.remove();
       section.hidden = false; section.inert = false;
-      if (reference) {
-        // The editor requested its own review. Never leave the previous
-        // receipt in place while this exact file is being checked.
-        openedGraphical = undefined;
-        detail.replaceChildren();
-        clearValidation();
-        idField.value = reference.requestId;
-        if (keep) heading.focus();
-        void loadPage(null);
-        void openGraphical(reference, heading, ++lookupVersion);
-        return;
-      }
+      if (reference) { showRequestedFile(reference, keep); return; }
       if (!openedGraphical?.held) {
         view.edit.removeAttribute('aria-disabled');
         view.notice.textContent = 'You are viewing the earlier graphical review. The current draft is separate.';
@@ -925,6 +942,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
     const opened = await resumeGraphicalDraft(target, {
       review: structuredClone(file), call, workspace: draftOptions.workspace, active,
+      announce: draftOptions.announce, appStatus: draftOptions.appStatus,
+      appStatusPublication: draftOptions.appStatusPublication, correctSource: draftOptions.correctSource,
       onBack: () => returnToHistory(),
       onGraphicalHistory: returnToHistory,
     }).catch(() => null);

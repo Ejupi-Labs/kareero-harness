@@ -172,6 +172,10 @@ struct Frozen {
     picture: Option<Evidence>,
     draft: Draft,
     parent: Option<Operation>,
+    /// The store identities in these records are the device and file numbers
+    /// seen by the run that wrote them. A remount, restore or move changes them,
+    /// so only the running Save compares them. A later read relies on the
+    /// digests, the claim and the generated origin.
     materials: Witness,
     token: Uuid,
     filename: String,
@@ -301,7 +305,7 @@ impl Presentations {
     }
 }
 
-fn read_record(db: &Connection, materials: Witness, id: Uuid) -> Result<Option<Record>, Error> {
+fn read_record(db: &Connection, id: Uuid) -> Result<Option<Record>, Error> {
     storage_schema::require_no_other_graphical_owner(db, id)?;
     if !storage_schema::recognize(db)?.has_graphical_cvs() {
         return Ok(None);
@@ -355,7 +359,6 @@ fn read_record(db: &Connection, materials: Witness, id: Uuid) -> Result<Option<R
         || !frozen.photo.valid()
         || frozen.photo.choice().is_some() != frozen.picture.is_some()
         || frozen.request_id != id
-        || frozen.materials != materials
         || !valid_id(frozen.token)
         || frozen.composition.goal_id()?.to_string() != goal
         || frozen.filename != FILENAME
@@ -377,13 +380,12 @@ fn read_record(db: &Connection, materials: Witness, id: Uuid) -> Result<Option<R
         receipt.map(|raw| decode(&raw, CLAIM_LIMIT)).transpose()?;
     if claim.as_ref().is_some_and(|claim| {
         claim.operation != operation
-            || claim.materials != materials
             || !valid_id(claim.actor)
             || claim
                 .initial_documents
-                .is_some_and(|before| before.0 != materials.0)
+                .is_some_and(|before| before.0 != claim.materials.0)
             || claim.execution.is_some_and(|actual| {
-                actual.0 != materials.0
+                actual.0 != claim.materials.0
                     || claim
                         .initial_documents
                         .is_some_and(|before| before != actual)
@@ -432,9 +434,6 @@ impl Record {
     fn observe(&self, root: &Path) -> Result<(State, Option<SavedFile>), Error> {
         let docs = DocumentStore::new(root);
         let before = docs.identity().map_err(|_| Error::StoreUnavailable)?;
-        if before.is_some_and(|identity| identity.0 != self.frozen.materials.0) {
-            return Err(Error::StoreUnavailable);
-        }
         let mut saved = None;
         let state = match &self.claim {
             None => {
@@ -450,16 +449,7 @@ impl Record {
                 State::Reviewed
             }
             Some(claim) => {
-                if claim
-                    .initial_documents
-                    .is_some_and(|initial| before != Some(initial))
-                    || claim
-                        .execution
-                        .is_some_and(|expected| before != Some(expected))
-                {
-                    return Err(Error::StoreUnavailable);
-                }
-                if let Some(expected) = claim.execution {
+                if claim.execution.is_some() {
                     match self
                         .with_binding(|binding| docs.read_generated_file(binding))
                         .map_err(|_| Error::StoreUnavailable)?
@@ -477,8 +467,6 @@ impl Record {
                                     .as_ref()
                                     .is_some_and(|receipt| receipt != &proven)
                                 || bytes != self.bytes
-                                || docs.identity().map_err(|_| Error::StoreUnavailable)?
-                                    != Some(expected)
                             {
                                 return Err(Error::StoreUnavailable);
                             }
@@ -534,11 +522,7 @@ fn load<T>(
     id: Uuid,
     action: impl FnOnce(Record) -> Result<T, Error>,
 ) -> Result<Option<T>, Error> {
-    read_with_store(root, |db, witness| {
-        let owner = witness.witness().map_err(|_| Error::StoreUnavailable)?;
-        read_record(db, owner, id)?.map(action).transpose()
-    })
-    .map(Option::flatten)
+    read_with_store(root, |db, _| read_record(db, id)?.map(action).transpose()).map(Option::flatten)
 }
 
 pub(crate) fn check(
@@ -643,7 +627,7 @@ fn review(
         &composition,
         |selected, expiry| {
             write(root, |db, materials| {
-                let existing = read_record(db, materials, request_id)?;
+                let existing = read_record(db, request_id)?;
                 if existing.as_ref().is_some_and(|record| {
                     record.frozen.composition != composition
                         || record.frozen.photo != photo
@@ -654,13 +638,8 @@ fn review(
                 }
                 let mut current =
                     layout_preview::compose_current(root, db, &composition, selected)?;
-                let picture = retained_photo::include_confirmed(
-                    db,
-                    materials,
-                    &composition,
-                    photo,
-                    &mut current,
-                )?;
+                let picture =
+                    retained_photo::include_confirmed(db, &composition, photo, &mut current)?;
                 if current.draft.request.facts.is_empty()
                     || current.content_digest != content_digest
                     || current.byte_length != byte_length
@@ -760,8 +739,8 @@ pub(super) fn save_with_hook(
         &record.frozen.composition,
         |selected, expiry| {
             write(root, |db, materials| {
-                let record = read_record(db, materials, operation.operation_id)?
-                    .ok_or(Error::ReviewUnavailable)?;
+                let record =
+                    read_record(db, operation.operation_id)?.ok_or(Error::ReviewUnavailable)?;
                 record.require_scope(goal, Some(&operation.review_digest))?;
                 if record.claim.is_some() {
                     return Ok((false, None));
@@ -780,7 +759,6 @@ pub(super) fn save_with_hook(
                 )?;
                 let picture = retained_photo::include_confirmed(
                     db,
-                    materials,
                     &record.frozen.composition,
                     record.frozen.photo,
                     &mut current,
@@ -830,13 +808,14 @@ pub(super) fn save_with_hook(
     hook(SavePoint::AfterClaim)?;
     // Only the original claimant can reserve the exact Documents destination.
     write(root, |db, materials| {
-        let record = read_record(db, materials, operation.operation_id)?
-            .ok_or(Error::WriteOutcomeUnknown)?;
+        let record = read_record(db, operation.operation_id)?.ok_or(Error::WriteOutcomeUnknown)?;
         record.require_scope(goal, Some(&operation.review_digest))?;
         let claim = record
             .claim
             .as_ref()
-            .filter(|claim| claim.actor == actor && claim.execution.is_none())
+            .filter(|claim| {
+                claim.actor == actor && claim.materials == materials && claim.execution.is_none()
+            })
             .ok_or(Error::WriteOutcomeUnknown)?;
         let docs = DocumentStore::new(root);
         if record.receipt.is_some()
@@ -870,19 +849,21 @@ pub(super) fn save_with_hook(
     })?;
     // The durable execution proof is now present. No later caller can reach the importer.
     write(root, |db, materials| {
-        let record = read_record(db, materials, operation.operation_id)?
-            .ok_or(Error::WriteOutcomeUnknown)?;
+        let record = read_record(db, operation.operation_id)?.ok_or(Error::WriteOutcomeUnknown)?;
         record.require_scope(goal, Some(&operation.review_digest))?;
         let claim = record
             .claim
             .as_ref()
-            .filter(|claim| claim.actor == actor)
+            .filter(|claim| claim.actor == actor && claim.materials == materials)
             .ok_or(Error::WriteOutcomeUnknown)?;
         let destination = claim.execution.ok_or(Error::WriteOutcomeUnknown)?;
         if record.receipt.is_some() {
             return Err(Error::WriteOutcomeUnknown);
         }
         let docs = DocumentStore::new(root);
+        if docs.identity().map_err(|_| Error::WriteOutcomeUnknown)? != Some(destination) {
+            return Err(Error::WriteOutcomeUnknown);
+        }
         let before = record.answer(root)?;
         let imported = if let Some(saved) = before.document {
             saved

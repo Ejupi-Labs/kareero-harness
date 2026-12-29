@@ -173,6 +173,6 @@ PY
     exit "$status"
 )
 
-check_application installed_sourced_cv_check.py 11
-check_application installed_panta_cv_check.py 18
-check_application installed_pending_cv_check.py 23
+check_application installed_sourced_cv_check.py 14
+check_application installed_panta_cv_check.py 21
+check_application installed_pending_cv_check.py 26

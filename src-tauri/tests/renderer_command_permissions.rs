@@ -190,6 +190,41 @@ fn only_the_optional_linux_cv_commands_receive_their_own_main_window_permissions
     }
 }
 
+// Linux ARM64 compiles from a copy of the capability directory. A file left out
+// of the copy would take its permissions with it without failing the build.
+#[test]
+fn every_capability_file_reaches_the_compiled_permissions() {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
+    let mut declared = BTreeMap::new();
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        assert_eq!(
+            path.extension().and_then(|extension| extension.to_str()),
+            Some("json"),
+            "this comparison reads only JSON capabilities: {path:?}"
+        );
+        let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let identifier = file["identifier"].as_str().unwrap().to_owned();
+        let mut permissions = file["permissions"].take();
+        if identifier == "main-window" && cfg!(kareero_letter_model) {
+            permissions
+                .as_array_mut()
+                .unwrap()
+                .push("allow-test-local-letter-model".into());
+        }
+        assert!(declared.insert(identifier, permissions).is_none());
+    }
+    assert!(!declared.is_empty());
+    let (capabilities, _) = compiled_acl();
+    let compiled: BTreeMap<_, _> = capabilities
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(identifier, capability)| (identifier.clone(), capability["permissions"].clone()))
+        .collect();
+    assert_eq!(compiled, declared);
+}
+
 #[test]
 fn the_foreground_model_command_is_granted_only_on_linux_arm64() {
     let permission = "allow-test-local-letter-model";
@@ -527,6 +562,7 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
         allowed,
         BTreeSet::from([
             "get_goal_agent_session",
+            "get_captured_packet_attachments",
             "get_goal_agent_choices",
             "update_goal_agent_session",
             "run_goal_agent_turn",
@@ -542,6 +578,19 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
         ])
     );
     assert!(allowed.is_subset(&registered_main_commands()));
+}
+
+#[test]
+fn reviewed_word_export_has_only_the_local_packet_permission() {
+    let (capabilities, manifests) = compiled_acl();
+    let command = "export_captured_packet_attachments";
+    let all = permission_ids(&capabilities);
+    let grants: Vec<_> = all
+        .into_iter()
+        .filter(|permission| allow(&manifests, permission).any(|name| name == command))
+        .collect();
+    assert_eq!(grants, vec!["allow-application-packets"]);
+    assert!(registered_main_commands().contains(command));
 }
 
 #[test]

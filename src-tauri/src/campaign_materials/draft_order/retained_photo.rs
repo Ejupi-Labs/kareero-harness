@@ -268,7 +268,7 @@ fn inspect<T>(
                 return Err(Error::StaleParent);
             }
             let current = layout_preview::compose_current(root, db, input, selected)?;
-            let snapshot = journal::load(db, owner, input)?;
+            let snapshot = journal::load(db, input)?;
             read(db, owner, current, snapshot)
         })?
         .ok_or(Error::ReviewUnavailable)?;
@@ -281,12 +281,11 @@ fn inspect<T>(
 /// claim transaction. An already claimed file never passes through this path.
 pub(super) fn include_confirmed(
     db: &Connection,
-    owner: Witness,
     input: &layout_preview::Input,
     decision: Decision,
     current: &mut layout_preview::Composition,
 ) -> Result<Option<Evidence>, Error> {
-    let snapshot = journal::load(db, owner, input)?;
+    let snapshot = journal::load(db, input)?;
     if snapshot.decision() != decision {
         return Err(Error::StaleRevision);
     }
@@ -397,7 +396,7 @@ fn change(
                 return Err(Error::StaleParent);
             }
             let current = layout_preview::compose_current(root, db, input, selected)?;
-            let previous = journal::load(db, owner, input)?;
+            let previous = journal::load(db, input)?;
             previous.expect(generation)?;
             let old = previous.choice();
             let missing = match old {
