@@ -297,6 +297,9 @@ fn original_claim_is_never_restarted_and_committed_import_reconciles_without_rec
                 review.operation.clone(),
                 |point| {
                     if point == boundary {
+                        // This callback runs after the durable boundary. Page
+                        // retirement must leave the original claim recoverable.
+                        reviews.graphical_presented.page_replaced();
                         Err(Error::WriteOutcomeUnknown)
                     } else {
                         Ok(())
@@ -332,6 +335,134 @@ fn original_claim_is_never_restarted_and_committed_import_reconciles_without_rec
             assert_eq!(fs::read(&materials).unwrap(), after);
             assert_eq!(file_count(root), count + usize::from(after_import));
         }
+    });
+}
+
+#[test]
+fn replacing_the_page_retires_authority_even_after_an_identical_successor_review() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let (request, expected) =
+            review_request(root, &composition(&view, "equal"), Uuid::new_v4());
+        let review = apply(&reviews, root, &request).unwrap();
+        let save = save_request(goal_id, &review.operation);
+        // Bind the original request before its blocking worker runs.
+        let original_page = reviews.graphical_presented.page().unwrap();
+        let delayed_save = || {
+            native::handle_on_page(
+                &reviews,
+                root,
+                native::Input::parse(&save).unwrap(),
+                Some(original_page),
+            )
+        };
+        let materials = root.join(crate::campaign_materials::FILE);
+        let before = fs::read(&materials).unwrap();
+        let count = file_count(root);
+
+        reviews.graphical_presented.page_replaced();
+        assert_eq!(
+            state(&readback(root, goal_id, &review.operation)),
+            "reviewed"
+        );
+        assert!(apply(&reviews, root, &save).is_err());
+        assert_eq!(fs::read(&materials).unwrap(), before);
+        assert_eq!(file_count(root), count);
+
+        let successor = apply(&reviews, root, &request).unwrap();
+        assert_eq!(successor.operation, review.operation);
+        assert!(delayed_save().is_err());
+        assert_eq!(fs::read(&materials).unwrap(), before);
+        assert_eq!(file_count(root), count);
+
+        reviews.graphical_presented.page_replaced();
+        reviews.graphical_presented.page_replaced();
+        assert!(apply(&reviews, root, &save).is_err());
+        assert_eq!(fs::read(&materials).unwrap(), before);
+
+        let fresh = apply(&reviews, root, &request).unwrap();
+        assert_eq!(fresh.operation, review.operation);
+        let saved = apply(&reviews, root, &save).unwrap().document.unwrap();
+        assert_eq!(stored_bytes(root, &saved), expected);
+        assert_eq!(file_count(root), count + 1);
+    });
+}
+
+#[test]
+fn a_delayed_review_cannot_grant_save_to_the_successor_page() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let (request, _) = review_request(root, &composition(&view, "equal"), Uuid::new_v4());
+        let review = apply(&reviews, root, &request).unwrap();
+        let delayed_review = native::Input::parse(&request).unwrap();
+        let original_page = reviews.graphical_presented.page().unwrap();
+
+        reviews.graphical_presented.page_replaced();
+        let materials = root.join(crate::campaign_materials::FILE);
+        let before = fs::read(&materials).unwrap();
+        let count = file_count(root);
+        assert!(
+            native::handle_on_page(&reviews, root, delayed_review, Some(original_page)).is_err()
+        );
+        let recovered = readback(root, goal_id, &review.operation);
+        assert_eq!(recovered.operation, review.operation);
+        assert_eq!(state(&recovered), "reviewed");
+        assert!(apply(&reviews, root, &save_request(goal_id, &review.operation)).is_err());
+        assert_eq!(fs::read(&materials).unwrap(), before);
+        assert_eq!(file_count(root), count);
+    });
+}
+
+#[test]
+fn page_retirement_before_claim_commit_rolls_back_the_tentative_marker() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let (request, _) = review_request(root, &composition(&view, "equal"), Uuid::new_v4());
+        let review = apply(&reviews, root, &request).unwrap();
+        let materials = root.join(crate::campaign_materials::FILE);
+        let before = fs::read(&materials).unwrap();
+        let count = file_count(root);
+        let mut reached = false;
+
+        let result =
+            native::save_with_hook(&reviews, root, goal_id, review.operation.clone(), |point| {
+                assert_eq!(point, native::SavePoint::BeforeClaimCommit);
+                assert!(!reached);
+                reached = true;
+                // The worker has done its tentative write, but has yet to
+                // acquire the page mutex. Retirement can win without a wait.
+                reviews.graphical_presented.page_replaced();
+                Ok(())
+            });
+        assert!(reached);
+        assert!(matches!(result, Err(Error::ReviewUnavailable)));
+        assert_eq!(
+            state(&readback(root, goal_id, &review.operation)),
+            "reviewed"
+        );
+        assert_eq!(fs::read(&materials).unwrap(), before);
+        assert_eq!(file_count(root), count);
+        assert!(apply(&reviews, root, &save_request(goal_id, &review.operation)).is_err());
+
+        let fresh = apply(&reviews, root, &request).unwrap();
+        let saved = apply(&reviews, root, &save_request(goal_id, &fresh.operation)).unwrap();
+        assert_eq!(state(&saved), "saved");
+        assert_eq!(file_count(root), count + 1);
     });
 }
 

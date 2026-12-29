@@ -871,9 +871,12 @@ pub(crate) async fn campaign_graphical_cv_file<R: Runtime>(
 ) -> Result<Option<graphical_file::Response>, Error> {
     let value = saved_cv_reference_input(request.body()).ok_or(Error::InvalidRequest)?;
     let input = graphical_file::Input::parse(value)?;
+    // Bind before the blocking job is queued. A successor page cannot lend
+    // this invocation a newer stamp while the worker is waiting.
+    let page = input.capture_page(&state.graphical_presented)?;
     let path = root(&app)?;
     let reviews = state.inner().clone();
-    local(move || graphical_file::handle(&reviews, &path, input)).await
+    local(move || graphical_file::handle_on_page(&reviews, &path, input, page)).await
 }
 
 #[tauri::command]

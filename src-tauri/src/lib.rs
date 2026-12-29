@@ -441,6 +441,7 @@ pub fn run() {
                 if view.label() == "main"
                     && let Some(reviews) = view.try_state::<Arc<campaign_materials::Reviews>>()
                 {
+                    reviews.graphical_presented.page_replaced();
                     reviews.photo_editor.page_replaced();
                 }
                 #[cfg(target_os = "linux")]
@@ -481,6 +482,7 @@ pub fn run() {
                 if window.label() == "main"
                     && let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>()
                 {
+                    reviews.graphical_presented.page_replaced();
                     reviews.photo_editor.page_replaced();
                     reviews.letter_files.page_replaced();
                 }
