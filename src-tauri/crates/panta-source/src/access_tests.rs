@@ -379,6 +379,31 @@ async fn a_history_held_elsewhere_refuses_one_decision_and_a_later_one_charges_o
     assert_eq!(handoffs.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn a_failed_charge_commit_does_not_claim_the_allowance_was_unused() {
+    let profile = tempdir().unwrap();
+    let access = PantaAccess::for_review(profile.path()).unwrap();
+    let handoffs = Arc::new(AtomicUsize::new(0));
+    let consent = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    drop(PantaAccess::open(profile.path()).unwrap());
+    // An open read lets the charge be written but stops its commit.
+    let reader = rusqlite::Connection::open(crate::budget_file::path(profile.path())).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM attempts")
+        .unwrap();
+    assert_eq!(
+        counted(&access, consent, &handoffs).await.unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    reader.execute_batch("ROLLBACK").unwrap();
+    assert!(!access.refused_before_charge(consent));
+    assert_eq!(handoffs.load(Ordering::SeqCst), 0);
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_temporary_failure_before_the_first_history_allows_a_later_confirmation() {
