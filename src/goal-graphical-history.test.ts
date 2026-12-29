@@ -712,3 +712,44 @@ it.each(['refresh', 'read', 'recheck', 'dispose'] as const)('retires the unfinis
   expect(f.host.querySelector('[data-saved-cv-pair]')).toBeNull();
   if (action === 'read') expect(f.detail().querySelector('[data-saved-contents]')).toBeTruthy();
 });
+
+it('keeps a saved personal letter readable between graphical CVs and a withheld letter in the mixed page', async () => {
+  const cv = graphical(713, 802);
+  const letter = structuredClone(draftFixture().review);
+  letter.draft.request.kind = 'letter';
+  letter.draft.request.language = 'it';
+  const generated = (text: string) => ({ kind: 'generated' as const, text });
+  const [fact, ...others] = letter.draft.facts;
+  letter.localLetter = { direction: { state: 'verified_empty' }, letter: {
+    version: 'v2', language: 'it', style: 'regular', applicability: 'verified_empty',
+    role: letter.draft.source.listingTitle,
+    passages: [{ slot: 'application', segments: [generated('Gentili Signore e Signori,'), generated('Presento la mia candidatura.')] },
+      { slot: 'evidence', segments: [...[fact, ...others].flatMap(source => [generated('Vi propongo questo contributo:'),
+        { kind: 'fact' as const, id: source.id, revision: source.revision, factKind: source.kind,
+          source: source.source, text: source.contribution }]), generated('Porgo cordiali saluti.')] }],
+  } };
+  const withheld = { state: 'local_letter_unavailable', goalId, contentDigest: 'd'.repeat(64),
+    operation: { operationId: fixtureId(240), reviewDigest: 'e'.repeat(64) } };
+  const rows = [{ state: 'graphical_cv', review: cv }, letter, withheld];
+  const call = vi.fn<Invoke>(async (command, args) => {
+    const input = args?.input as { view?: string; operationId?: string };
+    if (command === 'list_campaign_materials' && input.view === 'document_history') {
+      return { reviews: structuredClone(rows), nextBefore: null };
+    }
+    if (command === 'list_campaign_materials' && (input as { originalLetter?: { operationId: string } }).originalLetter?.operationId === letter.operation.operationId) {
+      return { reviews: [structuredClone(letter)], nextBefore: null };
+    }
+    throw Error('Unexpected command ' + command);
+  });
+  const host = document.body.appendChild(document.createElement('main'));
+  const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call);
+  cleanup.push(mounted.dispose);
+  await flush();
+  const buttons = [...host.querySelectorAll<HTMLButtonElement>('.document-history > ul > li > button')];
+  expect(buttons).toHaveLength(3);
+  expect(buttons[2].textContent).toContain('Local cover letter unavailable');
+  buttons[1].focus(); buttons[1].click(); await flush();
+  expect(host.textContent).toContain('Presento la mia candidatura.');
+  expect(host.textContent).toContain('Porgo cordiali saluti.');
+  expect(host.textContent).toContain('No saved writing direction');
+});

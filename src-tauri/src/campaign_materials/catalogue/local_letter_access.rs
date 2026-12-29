@@ -133,3 +133,72 @@ fn a_personal_letter_without_custody_is_a_redacted_row_and_a_valid_cursor() {
     assert_eq!(serde_json::to_value(qualified()).unwrap(), snapshot);
     assert_eq!(std::fs::read(catalogue).unwrap(), retired);
 }
+
+#[test]
+fn a_personal_letter_keeps_its_position_between_graphical_rows_in_the_mixed_page() {
+    let Some(applicant) = owner::initialized() else {
+        return;
+    };
+    let (config, root) = (&applicant.config, &applicant.root);
+    let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
+    let goal = Uuid::parse_str(&fixture.request.selection.goal_id).unwrap();
+    let reviews = Reviews::default();
+    owner::save_short(&applicant);
+    let mut request = fixture.request.clone();
+    request.operation_id = Some(ordered_id(2));
+    request.language = "it".into();
+    let expected = prepared_letter::expected(config, root, &request).unwrap();
+    let personal =
+        prepared_letter::prepare(&reviews, config, root, &request, &expected.intent).unwrap();
+    {
+        let mut bound = store(root, true).unwrap().unwrap();
+        let tx = bound
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        storage_schema::ensure_cv_drafts(&tx, || Ok(())).unwrap();
+        storage_schema::enable_graphical_cvs(&tx).unwrap();
+        for position in [1, 3] {
+            tx.execute(
+                "INSERT INTO graphical_cv_reviews VALUES (?1,?2,?3,'{',X'',NULL,NULL)",
+                params![
+                    ordered_id(position).to_string(),
+                    goal.to_string(),
+                    "a".repeat(64)
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let catalogue = root.join(FILE);
+    let before = std::fs::read(&catalogue).unwrap();
+    let graphical = |position| {
+        json!({"state":"graphical_unavailable","goalId":goal,
+            "operationId":ordered_id(position),"reason":"unavailable"})
+    };
+    let tail = |page: CataloguePage| {
+        let page = serde_json::to_value(page).unwrap();
+        assert_eq!(page["nextBefore"], serde_json::Value::Null);
+        let rows = page["reviews"].as_array().unwrap();
+        rows[rows.len() - 3..].to_vec()
+    };
+    assert_eq!(
+        tail(
+            reviews
+                .mixed_catalogue(Some(config), root, goal, None)
+                .unwrap()
+        ),
+        [graphical(3), json!(personal), graphical(1)]
+    );
+    assert_eq!(
+        tail(reviews.mixed_catalogue(None, root, goal, None).unwrap()),
+        [
+            graphical(3),
+            json!({"state":"local_letter_unavailable","goalId":goal,
+                "operation":personal.operation,"contentDigest":personal.content_digest}),
+            graphical(1)
+        ]
+    );
+    assert_eq!(std::fs::read(catalogue).unwrap(), before);
+}

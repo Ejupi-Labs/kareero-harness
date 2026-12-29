@@ -464,3 +464,48 @@ it.each(['pending', 'refreshed', 'changed', 'replaced', 'intervening', 'forward'
     expect(app.checks()).toHaveLength(1);
   },
 );
+
+function switchType(app: ReturnType<typeof setup>, kind: 'cv' | 'letter') {
+  const type = app.control<HTMLSelectElement>('kind');
+  type.value = kind;
+  type.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+it.each(['Campaign', 'Panta'] as const)('drops a pending %s source check when the document type changes', async scope => {
+  const reply = pending();
+  const app = setup(scope, () => reply.promise); await flush();
+  app.language('it'); app.choose(); await flush();
+  const old = app.checkButton(); old.click(); await flush();
+  switchType(app, 'cv');
+  expect(app.host.querySelector('.letter-input-check')).toBeNull();
+  expect(visibleButton(app.host, 'Writing preferences')).toBeUndefined();
+  switchType(app, 'letter');
+  expect(app.host.querySelectorAll('.letter-input-check')).toHaveLength(1);
+  reply.resolve({ status: 'checked', factCount: 1, selectedBytes: 909 }); await flush();
+  old.click(); await flush();
+  expect(app.host.textContent).not.toContain('909');
+  expect(app.checks()).toHaveLength(1);
+  expect(app.checkButton().hasAttribute('aria-disabled')).toBe(false);
+});
+
+it('keeps the document type while Writing preferences is open and offers the change after returning', async () => {
+  const app = setup('Campaign', async () => ({ status: 'checked', factCount: 1, selectedBytes: 27 })); await flush();
+  app.language('it'); app.choose(); await flush();
+  activateWritingControl(app.host, 'Writing preferences'); await flush();
+  const preparation = app.host.querySelector<HTMLElement>('.material-preparation')!;
+  expect(preparation.hidden).toBe(true);
+  switchType(app, 'cv'); await flush();
+  activateWritingControl(app.host, 'Back to Cover letter preparation'); await flush();
+  expect(app.host.querySelector('.material-preparation')).toBe(preparation);
+  expect(preparation.hidden).toBe(false);
+  expect(app.host.querySelectorAll('.letter-input-check')).toHaveLength(1);
+  expect(visibleButton(app.host, 'Writing preferences')).toBeDefined();
+  app.checkButton().click(); await flush();
+  expect(app.checks()).toHaveLength(1);
+  switchType(app, 'cv');
+  expect(app.host.querySelector('.letter-input-check')).toBeNull();
+  expect(visibleButton(app.host, 'Writing preferences')).toBeUndefined();
+  switchType(app, 'letter');
+  expect(visibleButton(app.host, 'Writing preferences')).toBeDefined();
+  expect(app.checkButton()).toBeDefined();
+});
