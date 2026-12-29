@@ -769,7 +769,9 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   });
   for (const type of ['click', 'input', 'change']) panel.addEventListener(type, event => {
     const target = event.target;
-    if (!(target instanceof Element) || leavePanel.contains(target) ||
+    // The field already reports each edit as input. Its change arrives only as focus leaves,
+    // which includes focus moving to the question.
+    if (!(target instanceof Element) || leavePanel.contains(target) || type === 'change' && target === proposal ||
         type === 'click' && !target.closest('button:not([aria-disabled="true"])')) return;
     withdrawLeave();
   }, true);

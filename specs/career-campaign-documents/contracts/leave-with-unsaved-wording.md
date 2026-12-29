@@ -14,7 +14,7 @@ The covered exits include Today, Settings, the goal's own actions, the Back acti
 
 ## A question lasts only as long as its reason
 
-**Keep editing** cancels the whole departure and returns to the field with its selection. Typing, restoring, reviewing or using another control of the editor answers an open question the same way. So does a save that leaves nothing unsaved. Losing the window cancels a departure.
+**Keep editing** cancels the whole departure and returns to the field with its selection. Typing, restoring, reviewing or using another control of the editor answers an open question the same way. Moving focus from the field to the question is not an edit, including when the field reports its change at that moment. So does a save that leaves nothing unsaved. Losing the window cancels a departure.
 
 Discarding takes effect only when the departure happens. If another check refuses the departure, or the wording changes while a check is waiting, the editor and its words remain.
 

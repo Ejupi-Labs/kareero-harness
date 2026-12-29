@@ -213,3 +213,18 @@ it.each(['typed wording', 'an untouched editor'] as const)(
     await press(named('Today')[0]);
     expect(root.querySelector('.app-shell')!.getAttribute('data-route')).toBe('today');
   });
+
+it.each(['Escape', 'Today'] as const)(
+  'keeps the question after %s when the field reports its change as focus leaves it', async exit => {
+    await writeFrom('goal page');
+    const written = field()!;
+    // A browser fires the pending change of an edited field when focus moves away. jsdom does not.
+    written.addEventListener('blur', () => written.dispatchEvent(new Event('change', { bubbles: true })), { once: true });
+    written.focus();
+    if (exit === 'Escape') written.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    else named('Today')[0].click();
+    await settle();
+    expect(named('Keep editing')).toHaveLength(1);
+    expect(document.activeElement).toBe(named('Keep editing')[0]);
+    expect(written.value).toBe(words);
+  });
