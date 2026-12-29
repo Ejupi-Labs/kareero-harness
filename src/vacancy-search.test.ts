@@ -423,6 +423,24 @@ describe('Swiss vacancy review and local goal references', () => {
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
   });
 
+  it.each(['reply', 'refused command'])('says nothing was sent only when a storage failure in a %s is certain about it', async form => {
+    const unsent = 'Nothing was sent to Panta and none of your request allowance was used. You can review the search and confirm again.';
+    for (const code of ['store_unavailable_not_sent', 'store_unavailable']) {
+      const view = setup();
+      view.replies.confirm_vacancy_read = { ...page, status: 'failed', errorCode: code, leads: [], hasMore: false,
+        canReadNext: false, canReadDetail: false, loaded: null, excluded: null, unresolved: null, duplicates: null };
+      if (form === 'refused command') view.call.mockImplementation(async command => {
+        if (command === 'confirm_vacancy_read') throw { code };
+        return view.replies[command];
+      });
+      await search(view);
+      expect(view.root.textContent?.includes(unsent)).toBe(code === 'store_unavailable_not_sent');
+      expect(view.root.textContent?.includes('could not confirm the local operation')).toBe(code === 'store_unavailable');
+      view.dispose();
+      view.root.remove();
+    }
+  });
+
   it('displays only the closed recognized provider diagnostic', async () => {
     const view = setup();
     view.replies.confirm_vacancy_read = { ...page, status: 'failed', errorCode: 'invalid_brief',

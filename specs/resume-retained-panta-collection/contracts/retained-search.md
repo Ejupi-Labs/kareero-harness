@@ -54,6 +54,15 @@ A storage failure while opening the history happens before any charge or handoff
 - Once a failed opening has found a provider directory entry, that connection never creates a history. It can only open a complete existing one and honor its debits, holds and limits.
 - This covers only a failure before the charge. An attempt whose handoff or settlement is uncertain stays charged and is never repeated by itself.
 
+### Say whether anything was sent
+
+A storage failure on Confirm can happen before anything leaves the device or after it. The person is told which only where it is certain.
+
+- When the goal or the request history could not be read or opened, or the charge stopped before it was being committed, the message says that nothing was sent to Panta, that none of the request allowance was used, and that the person can review the search and confirm again.
+- Every other storage failure keeps the cautious message and promises neither. This covers a charge whose commit failed, a check after the charge, a settlement after the response, and a confirmation the window stopped waiting for.
+
+Verify each side: the two messages, a failure before the charge that reports nothing sent, and a failure at the commit or after the handoff that does not.
+
 Verify with a temporary failure before creation and with a history held by another writer. In each case the failed decision charges and sends nothing, its replay is stale, and one later confirmation makes exactly one debit and one handoff. Verify that a partial history keeps refusing, and that removing it afterwards does not give the same connection a new history.
 
 ### Open the original ordinary request history

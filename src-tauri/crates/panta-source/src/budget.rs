@@ -58,6 +58,8 @@ pub(crate) struct Budget {
     binding: [u8; 32],
     #[cfg(test)]
     pub(crate) before_reservation_commit: Option<fn(&Connection)>,
+    /// Set once a reservation reaches its commit, whose failure leaves the charge unknown.
+    pub(crate) commit_started: bool,
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -581,6 +583,7 @@ impl Budget {
             ordinary_origin: None,
             profile: profile.to_owned(),
             binding,
+            commit_started: false,
             #[cfg(test)]
             before_reservation_commit: None,
         })
@@ -684,6 +687,7 @@ impl Budget {
         now: i64,
         retained: Option<&RetainedAdmission>,
     ) -> Result<(), AccessError> {
+        self.commit_started = false;
         #[cfg(windows)]
         let _ordinary_history = self.hold_ordinary_history()?;
         #[cfg(target_os = "linux")]
@@ -743,6 +747,7 @@ impl Budget {
         custody.verify(&tx, true)?;
         #[cfg(target_os = "linux")]
         Self::verify_ordinary_root(self.ordinary_root.as_deref(), &self.profile, self.binding)?;
+        self.commit_started = true;
         tx.commit()?;
         Ok(())
     }

@@ -778,6 +778,25 @@ fn goal_review_is_local_only_and_old_or_cross_goal_confirmations_cannot_read() {
     assert!(!dir.path().join("goal-vacancies.sqlite3").exists());
 }
 
+#[test]
+fn an_unreadable_goal_store_on_confirm_reports_that_nothing_was_sent() {
+    let f = Fixture::new();
+    let review = f.prepare(FIRST);
+    let goals = f.dir.path().join("goals.sqlite3");
+    assert!(goals.exists());
+    std::fs::write(&goals, b"not a SQLite database").unwrap();
+    let refused = tauri::async_runtime::block_on(f.service.confirm_fixture(
+        ReviewInput {
+            goal_id: FIRST.into(),
+            review_id: review.review_id,
+        },
+        200,
+        vec![],
+    ));
+    assert_eq!(refused.unwrap_err().code, "store_unavailable_not_sent");
+    assert_eq!(f.count(), 0);
+}
+
 #[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_partial_provider_directory_appearing_after_preview_refuses_the_original_confirmation() {
@@ -787,7 +806,7 @@ fn a_partial_provider_directory_appearing_after_preview_refuses_the_original_con
     assert!(!provider.exists());
     std::fs::create_dir(&provider).unwrap();
     let outcome = f.confirm(&review, 200, page());
-    assert_eq!(outcome.error_code, Some("store_unavailable"));
+    assert_eq!(outcome.error_code, Some("store_unavailable_not_sent"));
     assert!(outcome.leads.is_empty());
     let replay = ReviewInput {
         goal_id: FIRST.into(),

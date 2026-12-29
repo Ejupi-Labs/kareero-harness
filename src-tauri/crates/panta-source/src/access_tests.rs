@@ -333,6 +333,7 @@ async fn a_history_held_elsewhere_refuses_one_decision_and_a_later_one_charges_o
     );
     writer.execute_batch("ROLLBACK").unwrap();
     drop(writer);
+    assert!(access.refused_before_charge(consent));
     assert_eq!(
         counted(&access, consent, &handoffs).await.unwrap_err(),
         AccessError::NoCurrentReview
@@ -346,6 +347,21 @@ async fn a_history_held_elsewhere_refuses_one_decision_and_a_later_one_charges_o
         .consent_id;
     let receipt = counted(&access, later, &handoffs).await.unwrap();
     assert_eq!(receipt.outcome.unwrap_err(), ReadFailure::Timeout);
+    assert!(!access.refused_before_charge(later));
+    // An opened history held at the charge itself is as certain.
+    let held = access
+        .review(&search("another"), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    let writer = rusqlite::Connection::open(crate::budget_file::path(profile.path())).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(
+        counted(&access, held, &handoffs).await.unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    writer.execute_batch("ROLLBACK").unwrap();
+    drop(writer);
+    assert!(access.refused_before_charge(held));
     assert_eq!(
         counted(&access, later, &handoffs).await.unwrap_err(),
         AccessError::NoCurrentReview
@@ -661,6 +677,7 @@ async fn a_parent_exchange_during_transport_withholds_settlement_and_preserves_t
         .consent_id;
     let (handoff, handed_off) = oneshot::channel();
     let (release, reply_ready) = oneshot::channel();
+    let checked = Arc::clone(&access);
     let result = tokio::spawn(async move {
         access
             .confirm_with(
@@ -681,6 +698,8 @@ async fn a_parent_exchange_during_transport_withholds_settlement_and_preserves_t
         result.await.unwrap().unwrap_err(),
         AccessError::LocalStateUnavailable
     );
+    // The request left the device, so this failure never claims otherwise.
+    assert!(!checked.refused_before_charge(consent));
     fixture.restore(true);
     let reopened = PantaAccess::for_review(&fixture.profile).unwrap();
     let next = reopened
@@ -730,6 +749,8 @@ async fn exchanging_the_provider_at_reservation_commit_withholds_both_debit_and_
         blocked(&access, consent, NOW).await,
         AccessError::LocalStateUnavailable
     );
+    // The check right after the exchange stopped the charge before its commit.
+    assert!(access.refused_before_charge(consent));
     assert_eq!(
         blocked(&access, consent, NOW).await,
         AccessError::NoCurrentReview
