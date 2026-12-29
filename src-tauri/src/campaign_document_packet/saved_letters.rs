@@ -247,32 +247,25 @@ fn list(
     reference: &Reference,
     after_read: impl FnOnce(),
 ) -> Result<(Vec<Row>, bool), Error> {
-    let (found, mut incomplete) = with_packet(
-        root,
-        reference,
-        |scope| candidates(root, scope),
-        after_read,
-    )?;
+    let (found, mut incomplete) =
+        with_packet(root, reference, |scope| candidates(root, scope), after_read)?;
     let mut items = Vec::new();
     let mut operations = HashSet::new();
     let mut versions = HashSet::new();
     for candidate in found {
         let row = match candidate {
             Candidate::Read(row) => row,
-            Candidate::Personal(claim) => prepared_letter::with_original(
-                config,
-                root,
-                &claim.anchor.original,
-                |access| {
+            Candidate::Personal(claim) => {
+                prepared_letter::with_original(config, root, &claim.anchor.original, |access| {
                     with_packet(
                         root,
                         reference,
                         |scope| read_packet_letter(root, scope, &claim, false, access),
                         || {},
                     )
-                },
-            )
-            .unwrap_or(None),
+                })
+                .unwrap_or(None)
+            }
         };
         let Some(row) = row else {
             incomplete = true;
@@ -309,8 +302,8 @@ fn open(
         ([claim], false) => claim,
         _ => return Err(Error::ReviewUnavailable),
     };
-    let observed = read_packet_letter(root, scope, request, true, access)?
-        .ok_or(Error::ReviewUnavailable)?;
+    let observed =
+        read_packet_letter(root, scope, request, true, access)?.ok_or(Error::ReviewUnavailable)?;
     if observed.pin != *pin {
         return Err(Error::ReviewUnavailable);
     }
@@ -335,13 +328,15 @@ impl Lookup {
         after_read: impl FnOnce(),
     ) -> Reply {
         let result = match self.0 {
-            Request::List { reference } => list(config, root, &reference, after_read).map(
-                |(items, incomplete)| Reply::Listed {
-                    reference,
-                    items,
-                    incomplete,
-                },
-            ),
+            Request::List { reference } => {
+                list(config, root, &reference, after_read).map(|(items, incomplete)| {
+                    Reply::Listed {
+                        reference,
+                        items,
+                        incomplete,
+                    }
+                })
+            }
             // The applicant check is held around the whole read, so that a
             // personal letter is never verified without its own applicant.
             Request::Open { reference, pin } => {

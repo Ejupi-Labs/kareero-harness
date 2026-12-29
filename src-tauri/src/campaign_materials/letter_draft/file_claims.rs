@@ -551,8 +551,7 @@ pub(crate) fn read_packet_letter(
     access.recheck()?;
     let result = draft_order::read_with_store(root, |db, store| {
         let witness = store.witness().map_err(|_| Error::StoreUnavailable)?;
-        let claim =
-            read_claim(db, witness, request, access)?.ok_or(Error::ReviewUnavailable)?;
+        let claim = read_claim(db, witness, request, access)?.ok_or(Error::ReviewUnavailable)?;
         let local = claim.original.local_letter.clone();
         let original = &claim.original.draft;
         let evidence: crate::vacancy_assessment::matching::Eligibility =
