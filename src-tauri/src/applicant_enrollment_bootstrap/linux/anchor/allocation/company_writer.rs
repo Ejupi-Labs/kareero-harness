@@ -304,6 +304,44 @@ impl OriginalCompanyWriter<'_> {
         Ok(candidate)
     }
 
+    /// End a transaction which a stopped save left in the company store.
+    pub(crate) fn restore_company_store(self) -> Result<(), Unconfirmed> {
+        let Self {
+            registry,
+            settlement,
+            owner,
+        } = self;
+        let current = || true;
+        let guard = WritingDirectory::hold(
+            &registry,
+            settlement.evidence(),
+            owner.writing_child,
+            &current,
+        )?;
+        let ShelfAttestation::Ready(ready) = guard.attestation(&registry, settlement)? else {
+            return Ok(());
+        };
+        let mut pair = CompanyWritePair::open(&guard, &ready, None)?;
+        if !stopped_save::journal_active(&pair.read_journal)? {
+            return Ok(());
+        }
+        pair.open_write_journal()?;
+        let owner_current = || guard.current(&registry);
+        let custody = PairWriteCustody {
+            pair: &pair,
+            owner_current: &owner_current,
+        };
+        if !custody.admit_content_writes() {
+            return Err(Unconfirmed);
+        }
+        stopped_save::end_stopped_transaction(
+            &pair.read_journal,
+            pair.write_journal.as_ref().ok_or(Unconfirmed)?,
+            pair.prepared(true)?,
+            &custody,
+        )
+    }
+
     /// The caller has claimed the selected detail once and completed its
     /// separate network request. This path can only update an original Ready
     /// association. Both predicates must remain non-reentrant during pager IO.

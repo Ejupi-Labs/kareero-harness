@@ -510,6 +510,16 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             app.manage(campaign_word_copy_commands::CommandOwner::default());
             schedule_commands::start(app)?;
+            // Before any page can read them, end saves which a stop interrupted.
+            #[cfg(target_os = "linux")]
+            if let (Ok(config), Ok(profile)) = (
+                app.path().app_config_dir(),
+                app.path().app_local_data_dir(),
+            ) {
+                applicant_enrollment_bootstrap::linux::anchor::restore_stopped_saves(
+                    &config, &profile,
+                );
+            }
             app.manage(Arc::new(SearchService::new(
                 app.path().app_local_data_dir()?,
             )));

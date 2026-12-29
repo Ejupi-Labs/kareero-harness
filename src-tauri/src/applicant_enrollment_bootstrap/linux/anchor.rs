@@ -15,6 +15,8 @@ mod continuity;
 pub(crate) mod report_store;
 pub(crate) use report_store::exclusion_store;
 mod returning;
+mod stopped_save;
+pub(crate) use stopped_save::restore_stopped_saves;
 pub(super) mod settlement;
 pub(crate) mod writing_store;
 use crate::applicant_enrollment_commands::EnrollmentReceipt;

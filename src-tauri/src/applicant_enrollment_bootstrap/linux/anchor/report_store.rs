@@ -1,6 +1,7 @@
 //! Original account witnesses for reports, employer decisions and private experiences.
 //! These stores share file qualification. Each has its own pair and first-use proof.
 use super::*;
+use super::stopped_save;
 use crate::{
     applicant_enrollment_review::FreshWritingSetup,
     prior_application_history::ReportWritingNamespace, recorded_object::RecordedObject,
@@ -950,6 +951,31 @@ fn with_store<T>(
     }
     let result = visit(Some(pair), &custody)?;
     custody.current().then_some(result).ok_or(Unconfirmed)
+}
+
+/// End a transaction which a stopped save left in either private report store.
+pub(super) fn restore_stopped(config: &Path, profile: &Path) {
+    for store in [&REPORTS, &EXPERIENCES] {
+        let _ = with_protected_writing(config, profile, WritingAccess::Write, |owner| {
+            with_store(owner, store, &|| true, |pair, custody| {
+                let Some(pair) = pair else {
+                    return Ok(());
+                };
+                if !stopped_save::journal_active(pair.journal)? {
+                    return Ok(());
+                }
+                if !custody.admit_content_writes() {
+                    return Err(Unconfirmed);
+                }
+                stopped_save::end_stopped_transaction(
+                    pair.journal,
+                    pair.write_journal.ok_or(Unconfirmed)?,
+                    pair.write()?,
+                    custody,
+                )
+            })
+        });
+    }
 }
 
 /// Invoked only after a deliberate, previously unclaimed form Save has bound its

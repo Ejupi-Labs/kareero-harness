@@ -114,6 +114,7 @@ COMPANY_WRITES = (
     "actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt",
     "competing_follow_reviews_preserve_one_original_and_its_private_reason",
     "followed_companies_are_read_and_saved_after_the_disk_is_renumbered",
+    "saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start",
 )
 CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})

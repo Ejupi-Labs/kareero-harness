@@ -1289,3 +1289,125 @@ fn followed_companies_are_read_and_saved_after_the_disk_is_renumbered() {
 }
 
 mod source_check;
+
+const STOPPED_DATABASE: &str = "KAREERO_STOPPED_SAVE_DATABASE";
+const STOPPED_STATEMENT: &str = "KAREERO_STOPPED_SAVE_STATEMENT";
+// Spills the page cache, so SQLite syncs its journal and changes the database.
+const SYNCED_CHANGE: &str = "PRAGMA cache_size=1; BEGIN;
+    CREATE TABLE stopped_save(x BLOB);
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<64)
+    INSERT INTO stopped_save SELECT randomblob(4096) FROM n;";
+// Stays in the page cache, so the journal is never synced.
+const UNSYNCED_CHANGE: &str = "BEGIN; CREATE TABLE stopped_save(x BLOB);";
+
+fn journal_of(database: &Path) -> PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push("-journal");
+    name.into()
+}
+
+fn journal_active(database: &Path) -> bool {
+    let bytes = fs::read(journal_of(database)).unwrap();
+    bytes.iter().take(28).any(|byte| *byte != 0)
+}
+
+/// Kill a second process inside a transaction on the original database.
+fn stop_a_save(test: &str, database: &Path, statement: &str) {
+    use std::os::unix::process::ExitStatusExt;
+    let selector = module_path!().split_once("::").unwrap().1;
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            &format!("{selector}::{test}"),
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(STOPPED_DATABASE, database)
+        .env(STOPPED_STATEMENT, statement)
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert!(journal_active(database));
+}
+
+fn stop_here_when_asked() {
+    let Some(database) = std::env::var_os(STOPPED_DATABASE) else {
+        return;
+    };
+    let connection = rusqlite::Connection::open(PathBuf::from(database)).unwrap();
+    connection
+        .execute_batch("PRAGMA journal_mode=PERSIST")
+        .unwrap();
+    connection
+        .execute_batch(&std::env::var(STOPPED_STATEMENT).unwrap())
+        .unwrap();
+    // SAFETY: the signal ends this disposable child without unwinding.
+    unsafe { libc::raise(libc::SIGKILL) };
+}
+
+#[test]
+fn saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start() {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::{
+        report_store::{self, experience_store},
+        restore_stopped_saves,
+    };
+    use crate::applicant_enrollment_commands::{ApplicantProfileState, applicant_profile_state};
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    stop_here_when_asked();
+    let test = "saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start";
+    confirm_with_original_writing(&location, &config);
+    let initial = start_frame(&config, &location);
+    let prefix = original_bytes(&config).1;
+    let state = || applicant_profile_state(&config, &location);
+    let goal = goal(&location);
+    let follow = input(&initial, goal).freeze().unwrap();
+    submit_follow(&config, &location, &follow).unwrap();
+    let followed = original_bytes(&config).1;
+
+    let company = Uuid::new_v4();
+    let note = experience_store::Change::save(None, "Synthetic private note".into()).unwrap();
+    with_protected_writing(&config, &location, WritingAccess::Write, |owner| {
+        experience_store::commit(owner, company, &|| true, &note)?;
+        report_store::prepare_first(owner)
+    })
+    .unwrap();
+    let read_note = || {
+        with_protected_writing(&config, &location, WritingAccess::Read, |owner| {
+            experience_store::read(owner, company, &|| true)
+        })
+    };
+
+    let chain = frames(&followed, &prefix);
+    let company_store =
+        pair_location(&config, &location, &initial, &chain).join("followed-companies.sqlite3");
+    let writing = company_store.parent().unwrap().parent().unwrap().to_owned();
+    // The report pair was only prepared. A stopped first save leaves nothing to
+    // restore, so give it committed pages of its own, in place.
+    let reports = writing.join("prior-application-reports.sqlite3");
+    fs::write(&reports, fs::read(&company_store).unwrap()).unwrap();
+
+    for database in [
+        company_store,
+        writing.join("private-employer-experiences.sqlite3"),
+        reports,
+    ] {
+        for statement in [SYNCED_CHANGE, UNSYNCED_CHANGE] {
+            let before = fs::read(&database).unwrap();
+            stop_a_save(test, &database, statement);
+            restore_stopped_saves(&config, &location);
+            assert!(!journal_active(&database), "{}", database.display());
+            assert_eq!(fs::read(&database).unwrap(), before, "{}", database.display());
+            assert_eq!(state(), ApplicantProfileState::Confirmed);
+            submit_follow(&config, &location, &follow).unwrap();
+            assert_eq!(
+                read_note().unwrap().text.as_deref(),
+                Some("Synthetic private note")
+            );
+        }
+    }
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start"
+    );
+}
