@@ -16,7 +16,8 @@
   font-weight: 650;
 }
 
-.private-experience-text {
+.private-experience-text,
+.private-experience-written {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

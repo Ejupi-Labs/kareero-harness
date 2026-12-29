@@ -232,7 +232,7 @@ export function mountPrivateExperience(options: {
     // Until a save is settled, these may be the only copy of the words.
     function showWritten() {
       if (draft === null) return;
-      const words = paragraph(draft, 'private-experience-text private-experience-written');
+      const words = paragraph(draft, 'private-experience-written');
       words.dir = 'auto';
       content.append(paragraph('Your written note. Select and copy it to keep it.'), words);
     }
