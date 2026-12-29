@@ -844,11 +844,11 @@ it.each(entries)('saves and reopens separate Plain and two-column versions of th
         await flushRestore();
         const rows = [...historyHost.querySelectorAll<HTMLButtonElement>('.document-history > ul > li > button')];
         expect(rows).toHaveLength(3);
-        const plainFile = rows.find(row => row.textContent?.includes(receipt.document.fileVersionId))!;
-        expect(plainFile.textContent).not.toContain('Graphical CV');
+        const plainFile = rows.find(row => row.parentElement!.textContent?.includes(receipt.document.fileVersionId))!;
+        expect(plainFile.parentElement!.textContent).not.toContain('Graphical CV');
         expect(rows.find(row => /conflict/i.test(row.textContent ?? ''))).toBeTruthy();
-        const secondFile = rows.find(row => row.textContent?.includes(graphicalSaved.document.fileVersionId))!;
-        expect(secondFile.textContent).toContain('Graphical CV');
+        const secondFile = rows.find(row => row.parentElement!.textContent?.includes(graphicalSaved.document.fileVersionId))!;
+        expect(secondFile.parentElement!.textContent).toContain('Graphical CV');
         secondFile.focus(); secondFile.click(); await flushRestore();
         const detail = historyHost.querySelector('[data-graphical-review]')!;
         expect(detail.textContent).toContain(graphicalSaved.document.fileVersionId);

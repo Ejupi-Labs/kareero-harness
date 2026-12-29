@@ -228,8 +228,8 @@ pub(crate) enum Origin {
     Unattributed,
 }
 
-/// A separate origin lookup never upgrades an unobserved record into an import claim.
-/// A saved letter drafted from a writing direction, which Kareero cannot send.
+/// A saved letter drafted from a writing direction, or a file saved from a
+/// personal edit of one, which Kareero cannot send.
 pub(crate) fn is_personal_letter_document(
     root: &Path,
     file_version_id: &str,
@@ -246,7 +246,7 @@ pub(crate) fn is_personal_letter_document(
         return false;
     };
     Uuid::parse_str(&review_operation).is_ok_and(|operation_id| {
-        prepared_letter::is_local_original(
+        prepared_letter::is_personal_letter(
             root,
             &Operation {
                 operation_id,
@@ -257,6 +257,7 @@ pub(crate) fn is_personal_letter_document(
     })
 }
 
+/// A separate origin lookup never upgrades an unobserved record into an import claim.
 pub(crate) fn document_origin(
     root: &Path,
     file_version_id: &str,

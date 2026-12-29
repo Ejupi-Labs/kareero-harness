@@ -1,4 +1,4 @@
-import { leaveOpenWording } from './campaign-cv-wording-editor';
+import { leaveOpenWording } from './unsaved-wording-departure';
 import { isGoalId, newGoalId, type Invoke } from './local-goals';
 import type { PacketSelection } from './campaign-document-packet';
 

@@ -45,6 +45,8 @@
   cursor: pointer;
 }
 .writing-preferences-language:focus-within label { color: var(--action); }
+/* Focus scrolls only the box into view. The margin keeps the rest of its taller row there too. */
+.writing-preferences .writing-preferences-language input { scroll-margin-block: 1rem; }
 .writing-preferences-body textarea { min-width: 0; min-height: 7rem; }
 .writing-preferences-body .hint { margin: 0; }
 .writing-preferences-validation { color: var(--action); font-weight: 600; }
@@ -73,3 +75,4 @@
   .writing-preferences { gap: .9rem; }
   .writing-preferences-card, .writing-preferences-review { padding: .75rem; }
 }
+.writing-preferences .feedback .button:first-of-type { margin-inline-end: .75rem; }

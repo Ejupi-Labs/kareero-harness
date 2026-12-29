@@ -573,7 +573,8 @@ export function mountGoalManualListings(
       else focusWorkspaceControl(action);
     };
     const instance = kind === 'assessment'
-      ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
+      ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected),
+        registerPacket && { register: registerPacket, reveal: () => setExpanded(true) })
       : mountEnteredApplication(editor, scope, back, expected, profile,
         registerPacket && { register: registerPacket, reveal: () => setExpanded(true) });
     if (live && preparation === visit) mounted = instance;

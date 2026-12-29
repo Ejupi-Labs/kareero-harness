@@ -26,7 +26,7 @@ impl MaterialClaim {
             // Nothing here has the applicant a personal letter is verified
             // with, so name it and leave it unsent.
             let personal = uuid::Uuid::parse_str(review_operation).is_ok_and(|operation_id| {
-                campaign_materials::prepared_letter::is_local_original(
+                campaign_materials::prepared_letter::is_personal_letter(
                     root,
                     &campaign_materials::Operation {
                         operation_id,

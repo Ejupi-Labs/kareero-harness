@@ -246,7 +246,7 @@ it.each(['missing source', 'crossed posting', 'ordinary posting', 'observation t
   refreshing = true;
   await click(action(history, 'Refresh history'));
   await click(action(drafts, 'Refresh saved drafts'));
-  expect(rows(history)[0].textContent).toContain(healthy[0].operation.operationId);
+  expect(rows(history)[0].parentElement!.textContent).toContain(healthy[0].operation.operationId);
   expect(visible()).toBeTruthy();
   expect(checked().checked).toBe(true);
   expect(inputs.some(input => input.operationId)).toBe(false);
@@ -312,7 +312,7 @@ it.each(['Check', 'Find', 'Refresh'])('recovers the same twentieth review with %
   const view = host(), mounted = mountGoalMaterialHistory(view, goalId, vi.fn(), call);
   await flush();
   const held = rows(view)[19];
-  expect(held?.getAttribute('aria-label')).toBe(`CV section review unavailable · Check this review · Review ID ${id}`);
+  expect(held?.getAttribute('aria-label')).toBe(`Check this review · CV section review unavailable · Review ending ${id.slice(-4)}`);
   expect(view.textContent).toContain('20 document reviews shown. Unavailable CV section reviews: 1.');
   expect(view.querySelector('section > section')?.textContent).toBe('');
   ready = true;
@@ -320,7 +320,7 @@ it.each(['Check', 'Find', 'Refresh'])('recovers the same twentieth review with %
     const field = view.querySelector('input')!; field.value = id;
     await click(action(view, 'Find review'));
   } else await click(mode === 'Refresh' ? action(view, 'Refresh history') : held);
-  expect(rows(view)[19].textContent).toContain('CV variant · Warehouse role');
+  expect(rows(view)[19].parentElement!.textContent).toContain('CV variant · Warehouse role');
   expect(view.textContent).not.toContain('Unavailable CV section reviews');
   expect([...view.querySelectorAll('[role="status"]')].filter(node =>
     node.textContent?.includes(`CV section review ${id} is available.`))).toHaveLength(1);
@@ -330,7 +330,7 @@ it.each(['Check', 'Find', 'Refresh'])('recovers the same twentieth review with %
   }
   await click(action(view, 'More reviews'));
   expect(rows(view)).toHaveLength(21);
-  expect(rows(view)[20].textContent).toContain(older.operation.operationId);
+  expect(rows(view)[20].parentElement!.textContent).toContain(older.operation.operationId);
   expect(call.mock.calls.every(([command]) => command === 'list_campaign_materials')).toBe(true);
   mounted.dispose();
 });
@@ -406,7 +406,7 @@ it.each(['scroll', 'focus in detail', 'selection', 'status selection', 'exit'])(
     expect(check.textContent).toContain('Check this review');
     selected.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await flush();
     expect(view.textContent).not.toContain('Clear the selection');
-    expect(check.textContent).toContain('CV variant · Warehouse role');
+    expect(check.parentElement!.textContent).toContain('CV variant · Warehouse role');
     expect(view.querySelector('section > section > h2')).toBe(title);
     expect(document.activeElement).toBe(check);
     expect(document.documentElement.scrollTop).toBe(103);
@@ -430,7 +430,7 @@ it('keeps a later Check when a preceding Refresh is still pending', async () => 
   await click(rows(view)[0]);
   const detail = document.activeElement;
   finish(page([held])); await flush();
-  expect(rows(view)[0].textContent).toContain('CV variant · Warehouse role');
+  expect(rows(view)[0].parentElement!.textContent).toContain('CV variant · Warehouse role');
   expect(document.activeElement).toBe(detail);
   expect(view.textContent).toContain(`CV section review ${id} is available.`);
   mounted.dispose();
@@ -489,7 +489,7 @@ it.each(delayedReads.flatMap(action => ['success', 'failure', 'selected row'].ma
   selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await flush();
   if (outcome === 'failure') expect(view.textContent).toContain('unavailable.');
   else if (paging === 'More') expect(rows(view)).toHaveLength(21);
-  else expect(rows(view)[19].textContent).toContain('CV variant');
+  else expect(rows(view)[19].parentElement!.textContent).toContain('CV variant');
   expect(view.textContent).not.toContain('Reading document reviews');
   expect(document.documentElement.scrollTop).toBe(124);
   mounted.dispose();

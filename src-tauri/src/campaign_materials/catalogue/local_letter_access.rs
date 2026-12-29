@@ -3,7 +3,10 @@ use super::*;
 use crate::{
     applicant_enrollment_review::local_letter_test_owner as owner,
     campaign_materials::{prepared_letter, standalone_letter::tests::letter_fixture},
+    goal_store::GoalStore,
+    goals::CreateGoalInput,
 };
+use rusqlite::Connection;
 use serde_json::json;
 
 fn ordered_id(position: u128) -> Uuid {
@@ -201,4 +204,184 @@ fn a_personal_letter_keeps_its_position_between_graphical_rows_in_the_mixed_page
         ]
     );
     assert_eq!(std::fs::read(catalogue).unwrap(), before);
+}
+
+#[derive(Clone, Copy)]
+enum Conflict {
+    Graphical,
+    Photo,
+}
+
+impl Conflict {
+    fn insert(self, db: &Connection, operation: Uuid, foreign: Uuid) {
+        let operation = operation.to_string();
+        let foreign = foreign.to_string();
+        match self {
+            Self::Graphical => db
+                .execute(
+                    "INSERT INTO graphical_cv_reviews VALUES (?1,?2,?3,'{}',X'',NULL,NULL)",
+                    params![operation, foreign, "a".repeat(64)],
+                )
+                .unwrap(),
+            Self::Photo => db
+                .execute(
+                    "INSERT INTO cv_photo_edits VALUES (?1,?2,1,?3,?4,'{}')",
+                    params![
+                        operation,
+                        foreign,
+                        Uuid::new_v4().to_string(),
+                        "a".repeat(64)
+                    ],
+                )
+                .unwrap(),
+        };
+    }
+}
+
+fn protected_letter_collision_isolated(conflict: Conflict) {
+    let Some(applicant) = owner::initialized() else {
+        return;
+    };
+    let (config, root) = (&applicant.config, &applicant.root);
+    let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
+    let goal = Uuid::parse_str(&fixture.request.selection.goal_id).unwrap();
+    let foreign = Uuid::new_v4();
+    GoalStore::new(root)
+        .create_goal(CreateGoalInput {
+            id: foreign.to_string(),
+            title: "Synthetic warehouse goal".into(),
+            aim: None,
+        })
+        .unwrap();
+    let reviews = Reviews::default();
+
+    let mut lower = fixture.request.clone();
+    lower.operation_id = Some(ordered_id(1));
+    let lower = reviews.review(root, lower).unwrap();
+    for position in 4..=18 {
+        let mut request = fixture.request.clone();
+        request.operation_id = Some(ordered_id(position));
+        reviews.review(root, request).unwrap();
+    }
+
+    owner::save_short(&applicant);
+    let make_letter = |position, language: &str| {
+        let mut request = fixture.request.clone();
+        request.operation_id = Some(ordered_id(position));
+        request.language = language.into();
+        let expected = prepared_letter::expected(config, root, &request).unwrap();
+        prepared_letter::prepare(&reviews, config, root, &request, &expected.intent).unwrap()
+    };
+    let letter = make_letter(2, "it");
+    let neighbor = make_letter(3, "fr-CH");
+    let materials = root.join(FILE);
+    let targeted = |id| {
+        reviews
+            .list_goal_with_applicant(Some(config), root, goal, None, Some(id))
+            .map(|page| json!(page.reviews))
+    };
+    let mixed = |before| {
+        reviews
+            .mixed_catalogue(Some(config), root, goal, before)
+            .map(|page| json!(page))
+    };
+    {
+        let bound = store(root, false).unwrap().unwrap();
+        let layout = storage_schema::recognize(&bound.db).unwrap();
+        assert!(!layout.has_graphical_cvs());
+        assert!(!layout.has_photo_choices());
+    }
+    let legacy_bytes = std::fs::read(&materials).unwrap();
+    let legacy_page = mixed(None).unwrap();
+    assert_eq!(
+        targeted(letter.operation.operation_id).unwrap(),
+        json!([letter])
+    );
+    assert_eq!(std::fs::read(&materials).unwrap(), legacy_bytes);
+
+    {
+        let mut bound = store(root, true).unwrap().unwrap();
+        let tx = bound.db.transaction().unwrap();
+        storage_schema::ensure_cv_drafts(&tx, || Ok(())).unwrap();
+        storage_schema::enable_photo_choices(&tx).unwrap();
+        // An unrelated reservation in the other family must leave this goal readable.
+        // A separate photo has its own draft. Two initial edits of the same
+        // draft would fail the catalogue constraint before the ownership read.
+        let unrelated_owner = match conflict {
+            Conflict::Graphical => foreign,
+            Conflict::Photo => Uuid::new_v4(),
+        };
+        conflict.insert(&tx, Uuid::new_v4(), unrelated_owner);
+        tx.commit().unwrap();
+    }
+
+    let before = std::fs::read(&materials).unwrap();
+    let original_page = mixed(None).unwrap();
+    assert_eq!(original_page, legacy_page);
+    assert_eq!(
+        original_page["nextBefore"],
+        json!(letter.operation.operation_id)
+    );
+    assert_eq!(original_page["reviews"][18], json!(neighbor));
+    assert_eq!(original_page["reviews"][19], json!(letter));
+    let following_page = mixed(Some(letter.operation.operation_id)).unwrap();
+    assert_eq!(
+        following_page["reviews"][0]["operation"],
+        json!(lower.operation)
+    );
+    assert_eq!(
+        targeted(letter.operation.operation_id).unwrap(),
+        json!([letter])
+    );
+    assert_eq!(std::fs::read(&materials).unwrap(), before);
+
+    // Qualify the genuine applicant first, then introduce the reservation so
+    // this lookup must recheck the protected row itself, without re-routing.
+    let protected =
+        prepared_letter::with_original(Some(config), root, &letter.operation, |access| {
+            assert!(access.lookup(root, &letter.operation)?.is_some());
+            {
+                let bound = store(root, true)?.unwrap();
+                conflict.insert(&bound.db, letter.operation.operation_id, foreign);
+            }
+            let conflicted = std::fs::read(&materials).unwrap();
+            let result = access.lookup(root, &letter.operation);
+            assert_eq!(std::fs::read(&materials).unwrap(), conflicted);
+            Ok(result)
+        })
+        .unwrap();
+
+    let conflicted = std::fs::read(&materials).unwrap();
+    let exact = targeted(letter.operation.operation_id);
+    let page = mixed(None);
+    assert_eq!(
+        targeted(neighbor.operation.operation_id).unwrap(),
+        json!([neighbor])
+    );
+    assert_eq!(
+        mixed(Some(letter.operation.operation_id)).unwrap(),
+        following_page
+    );
+    assert_eq!(std::fs::read(&materials).unwrap(), conflicted);
+
+    let mut expected = original_page;
+    expected["reviews"][19] = json!({
+        "state":"graphical_unavailable",
+        "goalId":goal,
+        "operationId":letter.operation.operation_id,
+        "reason":"collision",
+    });
+    assert_eq!(page.unwrap(), expected);
+    assert!(matches!(exact, Err(Error::RequestConflict)));
+    assert!(matches!(protected, Err(Error::RequestConflict)));
+}
+
+#[test]
+fn a_graphical_reservation_in_another_goal_holds_only_the_conflicting_letter() {
+    protected_letter_collision_isolated(Conflict::Graphical);
+}
+
+#[test]
+fn a_photo_reservation_holds_only_the_conflicting_letter() {
+    protected_letter_collision_isolated(Conflict::Photo);
 }

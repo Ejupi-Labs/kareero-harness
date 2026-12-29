@@ -1,3 +1,4 @@
+import type { CvDraftWorkspace } from './campaign-cv-draft';
 /** The mounted view receives a current native-owned visit through this adapter. */
 export type WritingLanguage = 'it' | 'fr-CH';
 export type DirectionReference = {
@@ -52,6 +53,8 @@ export interface WritingPreferenceViewOptions {
   makeOperationId(): string;
   onReturn(restoreFocus: boolean): void;
   onCareerProfile(restoreFocus: boolean): void;
+  /** The parent's departure question, asked before its exits remove unsaved wording. */
+  workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
 }
 export type MountWritingPreferences = (host: HTMLElement, options: WritingPreferenceViewOptions) => { dispose(): void };
 

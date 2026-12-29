@@ -282,6 +282,8 @@ fn interrupt(checkpoint: &str, code: i32) {
         ))
         .args(["--exact", "--ignored"])
         .env("KAREERO_SETTLEMENT_STOP", checkpoint)
+        // The hosted check reads one test's report; the child's must not join it.
+        .stdout(std::process::Stdio::null())
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(code));
@@ -818,6 +820,9 @@ fn a_renumbered_disk_keeps_the_applicant_verified_after_a_restart() {
         fs::copy(entry.path(), control.join(entry.file_name())).unwrap();
     }
     assert!(!available(&ApplicantSetupReviews::default()));
+    println!(
+        "KAREERO_ACCOUNT_CHECK a_renumbered_disk_keeps_the_applicant_verified_after_a_restart"
+    );
 }
 
 #[test]

@@ -42,6 +42,74 @@ pub(crate) fn read(root: &Path, saved: SavedCampaign<'_>) -> Result<CampaignAsse
     Ok(proof)
 }
 
+/// Hold the historic assessment and exact producer observation used by a saved packet.
+pub(crate) fn with_packet_publication<T>(
+    root: &Path,
+    campaign: Uuid,
+    assessment: Uuid,
+    selection: &Selection,
+    publication: &ObservationVersion,
+    source: &EvidenceSource,
+    action: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let (mut db, witness) =
+        open_initialized_read(root, FILE).map_err(|_| Error::StoreUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    validate_campaign_store(&tx)?;
+    let (hash, raw): (String, String) = tx
+        .query_row(
+            "SELECT digest,receipt FROM requests WHERE id=?1
+         AND length(CAST(digest AS BLOB))=64 AND length(CAST(receipt AS BLOB))<=?2",
+            params![assessment.to_string(), RECEIPT_LIMIT],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(database_error)?;
+    let receipt: Receipt = stored(&raw)?;
+    let decision = &receipt.assessment;
+    let binding = &decision.binding;
+    ids(
+        receipt.version,
+        &[
+            campaign,
+            assessment,
+            binding.goal_id,
+            binding.operation_id,
+            binding.verification_id,
+        ],
+    )?;
+    if decision.assessment_id != assessment
+        || decision.status != Status::Eligible
+        || binding.campaign_id != campaign
+        || binding.goal_id.to_string() != selection.goal_id
+        || binding.verification_id != publication.verification_id
+        || decision.observation.as_ref() != Some(publication)
+        || !verify_historical_assessment(&tx, assessment, &hash, "vacancy_assessment", &raw)?
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let observation = verify::official_for_prior_application(&tx, binding)?;
+    if ObservationVersion::from(&observation) != *publication {
+        return Err(Error::ReviewUnavailable);
+    }
+    let (mut original, _) = VacancyStore::official_projection(&selection.goal_id, &observation)
+        .map_err(|_| Error::ReviewUnavailable)?;
+    if source.reference_state == "changed" {
+        original.state = ObservationState::Changed;
+    }
+    let choice = assessment_store::choice(&source.goal_title, &original, selection.posting_index)
+        .map_err(|_| Error::ReviewUnavailable)?;
+    if &choice.source != source || &choice.selection != selection {
+        return Err(Error::ReviewUnavailable);
+    }
+    if receipt.assessment_only_review_id.is_some() {
+        retained::adoption::verify_packet_selection(&tx, decision, selection)?;
+    }
+    check_read_snapshot(&witness, root, FILE).map_err(|_| Error::StoreUnavailable)?;
+    let result = action()?;
+    check_read_snapshot(&witness, root, FILE).map_err(|_| Error::StoreUnavailable)?;
+    Ok(result)
+}
+
 fn verify_file(tx: &Transaction<'_>, saved: SavedCampaign<'_>) -> Result<CampaignAssessment> {
     let unavailable = Error::ReviewUnavailable;
     let (hash, raw): (String, String) = tx

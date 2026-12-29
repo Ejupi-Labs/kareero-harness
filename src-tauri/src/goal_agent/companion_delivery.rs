@@ -32,9 +32,29 @@ impl Error {
         AgentError::new(code).into()
     }
 
-    #[cfg(windows)]
-    pub(crate) fn from_host(code: &'static str, revision: Option<u64>) -> Self {
-        Self { code, revision }
+    /// A refusal the installed Windows host reported for its own step.
+    #[cfg(any(windows, test))]
+    pub(crate) fn from_host(error: &serde_json::Value) -> Self {
+        let code = match error["code"].as_str() {
+            Some("application_review_changed") => "application_review_changed",
+            Some("duplicate_application") => "duplicate_application",
+            Some("history_review_required") => "history_review_required",
+            Some("mandate_unavailable") => "mandate_unavailable",
+            Some("personal_letter_not_delivered") => "personal_letter_not_delivered",
+            Some("request_conflict") => "request_conflict",
+            Some("stale_revision") => "stale_revision",
+            Some("store_unavailable") => "store_unavailable",
+            Some("write_outcome_unknown") => "write_outcome_unknown",
+            Some("validation") => "validation",
+            _ => "companion_unavailable",
+        };
+        Self {
+            code,
+            revision: error["revision"].as_u64(),
+            letter_version: error["letterVersion"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok()),
+        }
     }
 }
 
@@ -783,4 +803,17 @@ pub fn status(root: &Path, goal_id: Uuid, attempt_id: Uuid) -> Result<Status> {
 
 pub fn stop(root: &Path, goal_id: Uuid, approval: Approval) -> Result<Status> {
     Ok(ledger::stop(root, &goal_id.to_string(), &approval.into())?.into())
+}
+
+#[cfg(test)]
+mod host_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn a_personal_letter_refused_by_the_host_still_names_the_letter() {
+        let letter = Uuid::new_v4().to_string();
+        let sent = serde_json::to_value(Error::from(AgentError::personal_letter(&letter))).unwrap();
+        assert_eq!(sent["letterVersion"], letter);
+        assert_eq!(serde_json::to_value(Error::from_host(&sent)).unwrap(), sent);
+    }
 }

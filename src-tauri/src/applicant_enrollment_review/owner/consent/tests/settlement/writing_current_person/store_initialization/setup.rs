@@ -336,6 +336,7 @@ fn a_renumbered_disk_keeps_the_writing_storage_usable() {
     );
     assert_eq!(set_up(&config, &location), (true, StoreResult::Empty));
     assert_eq!(snapshot(&config, &location), before);
+    println!("KAREERO_ACCOUNT_CHECK a_renumbered_disk_keeps_the_writing_storage_usable");
 }
 
 #[test]
@@ -363,4 +364,5 @@ fn a_renumbered_disk_lets_an_interrupted_setup_finish() {
     let _restarted = crate::recorded_object::renumbered_disk::restart();
     assert_not_set_up(&config, &location);
     assert_eq!(set_up(&config, &location), (true, StoreResult::Empty));
+    println!("KAREERO_ACCOUNT_CHECK a_renumbered_disk_lets_an_interrupted_setup_finish");
 }

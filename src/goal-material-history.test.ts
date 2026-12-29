@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { draftContext, draftFixture, draftIdentity, fixtureId } from './campaign-cv-draft.test-fixture';
 import type { OrderCheck, OrderSave } from './campaign-cv-draft';
-import type { MaterialReview } from './campaign-reviewed-material';
+import { validHistoricalMaterial, type MaterialReview } from './campaign-reviewed-material';
 
 afterEach(() => document.body.replaceChildren());
 
@@ -60,11 +60,12 @@ it.each(['Campaign', 'retained Panta'])('distinguishes exported versions and dra
       const { operation } = previews[index];
       const visible = control.textContent ?? '';
       const name = control.getAttribute('aria-label') ?? visible;
-      for (const text of [visible, name]) {
-        expect.soft(text).toContain('Warehouse role');
-        expect.soft(text).toContain('greenhouse / sample / 42');
-        expect.soft(text).toContain('Review ID ' + operation.operationId);
-      }
+      for (const text of [visible, name]) expect.soft(text).toContain('Warehouse role');
+      // The action name begins with its visible words. The exact references stay beside it.
+      expect.soft(name.startsWith(visible)).toBe(true);
+      expect.soft(control.parentElement!.textContent).toContain('greenhouse / sample / 42');
+      expect.soft(control.parentElement!.textContent).toContain('Review ID ' + operation.operationId);
+      expect.soft(buttons.filter(other => other.getAttribute('aria-label') === name)).toHaveLength(1);
       expect(control.querySelectorAll('[role="status"], [aria-live]').length).toBe(0);
       expect(control.dataset.reviewBinding?.split(':')[0]).toBe(operation.operationId);
       control.focus();
@@ -74,16 +75,19 @@ it.each(['Campaign', 'retained Panta'])('distinguishes exported versions and dra
       const name = control.getAttribute('aria-label') ?? text;
       for (const reading of [text, name]) {
         expect.soft(reading).toContain('File recorded');
-        expect.soft(reading).toContain(file.document!.filename);
-        expect.soft(reading).toMatch(new RegExp(`File version ${file.document!.fileVersionId}.*Review ID`, 's'));
+        expect.soft(reading).toContain(`Version ending ${file.document!.fileVersionId.slice(-4)}`);
         expect.soft(reading.match(/File recorded/g)?.length).toBe(1);
       }
+      expect.soft(name).toContain(file.document!.filename);
+      const beside = control.parentElement!.textContent!;
+      expect.soft(beside).toContain(`Filename ${file.document!.filename}`);
+      expect.soft(beside).toMatch(new RegExp(`File version ${file.document!.fileVersionId}.*Review ID`, 's'));
     }
     expect.soft(reviewed.textContent).toContain('Review only');
     expect.soft(saving.textContent).toContain('Save pending');
-    expect.soft(reviewed.textContent).not.toContain('File version');
+    expect.soft(reviewed.parentElement!.textContent).not.toContain('File version');
     expect(call.mock.calls).toEqual([['list_campaign_materials', { input: { goalId, before: null, view: 'document_history' } }]]);
-    expect.soft(newFile.textContent).not.toContain(first.document!.fileVersionId);
+    expect.soft(newFile.parentElement!.textContent).not.toContain(first.document!.fileVersionId);
     newFile.focus(); newFile.click(); await flush();
     expect(call.mock.calls.at(-1)).toEqual(['list_campaign_materials', { input: { goalId, before: null, operationId: second.operation.operationId } }]);
     expect(call.mock.calls.length).toBe(2);
@@ -110,6 +114,7 @@ it.each(['CV', 'cover letter'])('retains the original %s choice through a refusa
     return { reviews: [catalogue], nextBefore: null };
   });
   const control = () => host.querySelector<HTMLButtonElement>('.document-history > ul button')!;
+  const beside = () => control().parentElement!.textContent;
   const refresh = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Refresh history')!.click();
   const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call);
   try {
@@ -119,14 +124,14 @@ it.each(['CV', 'cover letter'])('retains the original %s choice through a refusa
     else {
       answer = { ...saved, state: 'file_unconfirmed', document: null, letterFileCustody: { status: 'unconfirmed' } };
       original.click(); await flush();
-      expect.soft(control().textContent).toContain('The original saved file could not be confirmed.');
+      expect.soft(beside()).toContain('The original saved file could not be confirmed.');
     }
     original.focus(); refresh(); await flush();
     expect.soft(document.activeElement === original).toBe(true);
-    expect.soft(control().textContent).toContain('Last confirmed file');
-    expect.soft(control().textContent).toContain(saved.document!.fileVersionId);
-    expect.soft(control().textContent).toContain('greenhouse / sample / 42');
-    expect.soft(control().textContent).not.toContain('greenhouse / different');
+    expect.soft(beside()).toContain('Last confirmed file');
+    expect.soft(beside()).toContain(saved.document!.fileVersionId);
+    expect.soft(beside()).toContain('greenhouse / sample / 42');
+    expect.soft(beside()).not.toContain('greenhouse / different');
     expect.soft(control().textContent).not.toContain('File recorded');
     answer = kind === 'CV' ? saved : { ...saved, letterFileCustody: { status: 'verified' } };
     const requestCount = call.mock.calls.length;
@@ -135,8 +140,8 @@ it.each(['CV', 'cover letter'])('retains the original %s choice through a refusa
     const input = call.mock.calls.at(-1)?.[1]?.input;
     expect(input).toEqual(kind === 'CV' ? { goalId, before: null, operationId: id } : { goalId, before: null, originalLetter: saved.operation });
     expect.soft(control().textContent).toContain('File recorded');
-    expect.soft(control().textContent).toContain(saved.document!.fileVersionId);
-    expect.soft(control().textContent).not.toContain('Last confirmed file');
+    expect.soft(beside()).toContain(saved.document!.fileVersionId);
+    expect.soft(beside()).not.toContain('Last confirmed file');
   } finally { mounted.dispose(); }
 });
 
@@ -873,4 +878,262 @@ it.each((['row', 'Review ID', 'Find review'] as const).flatMap(lookup =>
     }
     expect(native.mock.calls.every(([command]) => command === 'list_campaign_materials')).toBe(true);
   } finally { selection.removeAllRanges(); mount.dispose(); }
+});
+
+// A saved root, omission of A, and independent restorations into BCAD, BACD
+// and ABCD. A and B have identical words but distinct confirmed references.
+function sectionOrderHistory(context = draftContext) {
+  const view = structuredClone(draftFixture(context));
+  const root = view.review;
+  const facts = root.draft.facts;
+  facts[0].contribution = facts[1].contribution;
+  facts.push({ ...facts[2], id: fixtureId(223), revision: fixtureId(233), contribution: 'Checked the delivery.' });
+  const original = facts.map(({ id, revision }) => ({ id, revision }));
+  const [a, b, c, d] = original;
+  function ordered(row: MaterialReview, order: typeof original) {
+    const draft = row.draft;
+    draft.facts = order.map(ref => facts.find(fact => fact.id === ref.id)!);
+    draft.request.facts = draft.facts.map(({ id, revision, contribution }) => ({ id, revision, wording: contribution }));
+    draft.paragraphs = [root.draft.paragraphs[0], ...draft.facts.flatMap(({ id, revision, contribution }) =>
+      contribution.split('\n').map(text => ({ text, provenance: { kind: 'fact' as const, id, revision } })))];
+  }
+  ordered(root, original);
+  function revision(id: number, version: number, order: typeof original, digest: string) {
+    const row = structuredClone(root);
+    row.operation = { operationId: fixtureId(id), reviewDigest: id.toString(16).padStart(64, '0') };
+    row.draft.request.operationId = row.operation.operationId;
+    ordered(row, order);
+    row.contentDigest = digest.repeat(64);
+    const omitted = order.length === original.length ? [] : [{ source: a, capturedFrom: root.operation,
+      orderAtOmission: original, effectiveParagraphs: facts[0].contribution.split('\n') }];
+    row.draft.sectionMembership = { version: '1', draftId: view.binding.draftId, root: root.operation,
+      original, included: order, omitted };
+    return savedChoice(row, version);
+  }
+  const omitted = revision(601, 701, [b, c, d], 'c');
+  const moved = revision(602, 702, [b, c, a, d], 'd');
+  const tied = revision(603, 703, [b, a, c, d], 'b');
+  const restored = revision(604, 704, original, 'b');
+  const worded = revision(605, 705, original, 'e');
+  worded.draft.authoredWording = { version: '1', draftId: view.binding.draftId, root: root.operation,
+    edits: [{ anchor: { factId: a.id, factRevision: a.revision, emittedOrdinal: 1 },
+      confirmedSourceDigest: 'a'.repeat(64), originalTextSha256: 'b'.repeat(64), text: 'Printed accurate labels.' }] };
+  worded.draft.paragraphs[1].text = 'Printed accurate labels.';
+  const bare = revision(606, 706, [b, c, a, d], 'd');
+  delete bare.draft.sectionMembership;
+  tied.document!.duplicateOf = fixtureId(700);
+  restored.document!.duplicateOf = fixtureId(700);
+  return { root: savedChoice(root, 700), omitted, moved, tied, restored, worded, bare };
+}
+
+const orderCue = /(?:Original|Different) section order/;
+const orderExplanation = /sections appear in (?:the same|a different) order/i;
+
+it.each(['Campaign', 'retained Panta'])('recognises each verified section order in %s History while keeping exact review identity', async entry => {
+  const context = entry === 'Campaign' ? draftContext : { assessmentId: draftContext.assessmentId,
+    selection: draftContext.selection, pantaContextId: fixtureId(938) };
+  const { root, omitted, moved, tied, restored, worded, bare } = sectionOrderHistory(context);
+  const previews = [bare, worded, restored, tied, moved, omitted, root];
+  const goalId = context.selection.goalId;
+  for (const row of previews) expect(validHistoricalMaterial(row.draft.sectionMembership ? { ...row, membershipRoot: root } : row, goalId)).toBe(true);
+  const hidden = omitted.draft.sectionMembership!.omitted[0].source;
+  for (const restoredRow of [moved, tied, restored]) {
+    const membership = restoredRow.draft.sectionMembership!;
+    expect(membership.included.filter(ref => ref.id !== hidden.id)).toEqual(omitted.draft.sectionMembership!.included);
+    expect(membership.omitted).toEqual([]);
+  }
+  expect(tied.draft.paragraphs.map(p => p.text)).toEqual(root.draft.paragraphs.map(p => p.text));
+  expect(tied.draft.sectionMembership!.included).not.toEqual(root.draft.facts.map(({ id, revision }) => ({ id, revision })));
+  const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    if (command !== 'list_campaign_materials') throw Error(command);
+    const input = args?.input as { operationId?: string };
+    return { reviews: input.operationId ? previews.filter(row => row.operation.operationId === input.operationId) : previews, nextBefore: null };
+  });
+  const host = document.body.appendChild(document.createElement('main'));
+  const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call);
+  try {
+    await flush();
+    const actions = [...host.querySelectorAll<HTMLButtonElement>('.document-history > ul > li > button')];
+    expect(actions).toHaveLength(previews.length);
+    const cues = ['', 'Original section order', 'Original section order', 'Different section order', 'Different section order', '', ''];
+    const selection = document.getSelection()!;
+    for (const [index, control] of actions.entries()) {
+      const row = previews[index], cue = cues[index];
+      const item = control.parentElement!, reference = control.nextElementSibling!;
+      expect(control.dataset.reviewBinding).toBe(`${row.operation.operationId}:${row.operation.reviewDigest}:${row.contentDigest}`);
+      expect(item.querySelectorAll('button')).toHaveLength(1);
+      expect(reference.firstElementChild?.textContent).toBe('File version ' + row.document!.fileVersionId);
+      expect(reference.lastElementChild?.textContent).toBe('Review ID ' + row.operation.operationId);
+      const name = control.getAttribute('aria-label')!;
+      expect.soft(name).toBe(['Open CV review', 'Warehouse role', 'File recorded', cue,
+        'Version ending ' + row.document!.fileVersionId.slice(-4), row.document!.filename].filter(Boolean).join(' · '));
+      if (cue) {
+        expect.soft(control.textContent).toContain(cue);
+        const explanation = [...item.children].slice(2).find(node => orderExplanation.test(node.textContent ?? ''));
+        expect.soft(explanation?.textContent).toMatch(cue.startsWith('Original') ? /same order.*original CV/i : /different order.*original CV/i);
+        expect.soft(explanation?.getAttribute('tabindex')).toBeNull();
+        expect.soft(explanation?.closest('[aria-live], [role="status"]')).toBeNull();
+      } else {
+        expect.soft(item.textContent).not.toMatch(orderCue);
+        expect.soft(item.textContent).not.toMatch(orderExplanation);
+      }
+      expect(control.hasAttribute('aria-describedby')).toBe(false);
+      control.focus(); expect(document.activeElement).toBe(control);
+      const primary = reference.firstElementChild!.firstChild!, secondary = reference.lastElementChild!.firstChild!;
+      selection.setBaseAndExtent(primary, 0, secondary, secondary.textContent!.length);
+      const selected = selection.toString();
+      expect(selected).toContain(row.document!.fileVersionId);
+      expect(selected).toContain(row.operation.operationId);
+      selection.setBaseAndExtent(secondary, secondary.textContent!.length, primary, 0);
+      expect(selection.toString()).toBe(selected);
+      selection.removeAllRanges();
+    }
+    for (const control of [...actions].reverse()) { control.focus(); expect(document.activeElement).toBe(control); }
+    expect(call.mock.calls).toEqual([['list_campaign_materials', { input: { goalId, before: null, view: 'document_history' } }]]);
+    actions[4].focus(); actions[4].click(); await flush();
+    expect(call.mock.calls.slice(1)).toEqual([moved, root].map(row => ['list_campaign_materials',
+      { input: { goalId, before: null, operationId: row.operation.operationId } }]));
+    const detail = host.querySelector('h2')!.parentElement!;
+    expect(detail.querySelector('h2')?.nextElementSibling?.textContent).toContain(moved.document!.fileVersionId);
+    const sectionRevisions = [...detail.querySelectorAll('small')].map(node => node.textContent).filter(text => text?.includes('Confirmed fact'));
+    expect(sectionRevisions).toEqual(moved.draft.facts.map(fact => `Confirmed fact · ${fact.source} · Revision ${fact.revision}`));
+  } finally { mounted.dispose(); }
+});
+
+it('omits unsupported section-order cues and preserves validation refusals', async () => {
+  const { root, moved, restored } = sectionOrderHistory();
+  const goalId = draftContext.selection.goalId;
+  const { document: _file, ...unsaved } = restored;
+  const letter = earlierReview(0); letter.draft.request.kind = 'letter';
+  const pending = { ...unsaved, document: null, state: 'save_pending' } satisfies MaterialReview;
+  const reviewed = { ...pending, state: 'reviewed' } satisfies MaterialReview;
+  const missingFile = { ...restored, document: null };
+  const duplicate = structuredClone(restored); duplicate.draft.sectionMembership!.included[1] = duplicate.draft.sectionMembership!.included[0];
+  const revised = structuredClone(restored); revised.draft.sectionMembership!.included[1].revision = fixtureId(988);
+  const substituted = structuredClone(restored); substituted.draft.sectionMembership!.included[1].id = fixtureId(989);
+  const mismatchedRoot = structuredClone(root); mismatchedRoot.operation.reviewDigest = 'f'.repeat(64);
+  const collision = structuredClone(moved); collision.document!.fileVersionId = restored.document!.fileVersionId;
+  const scenarios = [
+    { rows: [pending, root], state: 'Save pending' }, { rows: [reviewed, root], state: 'Review only' },
+    { rows: [savedChoice(letter, 710)], state: 'File recorded' },
+    { rows: [restored], state: 'CV section review unavailable' },
+    { rows: [restored, mismatchedRoot], state: 'CV section review unavailable' },
+    { rows: [missingFile, root] }, { rows: [duplicate, root] }, { rows: [revised, root] }, { rows: [substituted, root] },
+    { rows: [restored, collision, root], state: 'Unconfirmed', collision: true },
+  ];
+  for (const scenario of scenarios) {
+    const host = document.body.appendChild(document.createElement('main'));
+    const call = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
+      const input = args?.input as { operationId?: string };
+      return { reviews: input.operationId ? scenario.rows.filter(row => row.operation.operationId === input.operationId) : scenario.rows, nextBefore: null };
+    });
+    const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call);
+    try {
+      await flush();
+      const actions = [...host.querySelectorAll<HTMLButtonElement>('.document-history > ul > li > button')];
+      if (!scenario.state) {
+        expect(actions).toHaveLength(0);
+        expect(host.textContent).toContain('Document review history is unavailable.');
+      } else {
+        const action = actions[scenario.collision ? 1 : 0];
+        expect(action.getAttribute('aria-label')).toContain(scenario.state);
+        expect(action.getAttribute('aria-label')).not.toMatch(orderCue);
+        expect(action.parentElement?.textContent).not.toMatch(orderCue);
+        expect(action.parentElement?.textContent).not.toMatch(orderExplanation);
+      }
+    } finally { mounted.dispose(); host.remove(); }
+  }
+});
+
+it('withdraws a held order cue once the reader releases the row while preserving the selected file reference', async () => {
+  const { root, moved } = sectionOrderHistory();
+  const goalId = draftContext.selection.goalId;
+  const host = document.body.appendChild(document.createElement('main'));
+  const changed = structuredClone(moved); changed.document!.fileVersionId = fixtureId(710);
+  const updated = deferred<Page>();
+  let requested = false;
+  const call = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
+    const input = args?.input as { operationId?: string };
+    if (input.operationId) return { reviews: [moved, root].filter(row => row.operation.operationId === input.operationId), nextBefore: null };
+    if (!requested) { requested = true; return { reviews: [moved, root], nextBefore: null }; }
+    return updated.response;
+  });
+  const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call);
+  const pointer = (target: EventTarget, name: string) => {
+    const event = new MouseEvent(name, { bubbles: true, button: 0, buttons: name === 'pointerdown' ? 1 : 0 });
+    Object.defineProperty(event, 'pointerId', { value: 5 }); target.dispatchEvent(event);
+  };
+  const selection = document.getSelection()!;
+  const scroll = document.documentElement;
+  try {
+    await flush();
+    const control = host.querySelector<HTMLButtonElement>('.document-history > ul > li > button')!;
+    const version = control.nextElementSibling!.firstElementChild!;
+    const originalText = version.firstChild!;
+    const originalBinding = control.dataset.reviewBinding;
+    const originalName = control.getAttribute('aria-label');
+    expect.soft(originalName).toContain('Different section order');
+    const refresh = [...host.querySelectorAll('button')].find(button => button.textContent === 'Refresh history')!;
+    refresh.click(); control.focus();
+    pointer(control.firstChild!, 'pointerdown');
+    selection.setBaseAndExtent(originalText, originalText.textContent!.length, originalText, 0);
+    const selected = selection.toString();
+    scroll.scrollTop = 320;
+    updated.complete({ reviews: [changed, root], nextBefore: null }); await flush();
+    // The page repaints no row while the reader holds the press and the selection.
+    expect(control.getAttribute('aria-label')).toBe(originalName);
+    expect(originalText.isConnected).toBe(true);
+    expect(selection.anchorNode).toBe(originalText);
+    expect(selection.toString()).toBe(selected);
+    expect(scroll.scrollTop).toBe(320);
+    pointer(document, 'pointerup'); await flush();
+    expect(selection.toString()).toBe(selected);
+    expect(call.mock.calls).toHaveLength(2);
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+    await flush();
+    expect(control.getAttribute('aria-label')).toContain('Unconfirmed');
+    expect(control.getAttribute('aria-label')).not.toMatch(orderCue);
+    expect(control.textContent).not.toMatch(orderCue);
+    expect(control.dataset.reviewBinding).toBe(originalBinding);
+    expect(document.activeElement).toBe(control);
+    expect(control.nextElementSibling!.firstElementChild).toBe(version);
+    expect(version.textContent).toBe('Last confirmed file version ' + moved.document!.fileVersionId);
+    expect(control.parentElement?.textContent).not.toMatch(orderCue);
+    expect(control.parentElement?.textContent).not.toMatch(orderExplanation);
+    control.click(); await flush();
+    expect(call.mock.calls.slice(2)).toEqual([moved, root].map(row => ['list_campaign_materials',
+      { input: { goalId, before: null, operationId: row.operation.operationId } }]));
+    expect(control.dataset.reviewBinding).toBe(originalBinding);
+    expect(control.getAttribute('aria-label')).toBe(originalName);
+    expect(control.parentElement?.textContent).toContain(moved.document!.fileVersionId);
+    expect(control.parentElement?.textContent).not.toContain(changed.document!.fileVersionId);
+  } finally { selection.removeAllRanges(); mounted.dispose(); scroll.scrollTop = 0; }
+});
+
+it('keeps an action and its name when a later page holds a file version with the same ending', async () => {
+  const goalId = draftContext.selection.goalId;
+  const first = Array.from({ length: 20 }, (_, i) => savedChoice(earlierReview(i), 700 + i));
+  const older = savedChoice(earlierReview(25), 700);
+  older.document!.fileVersionId = '11111111-0000-4000-8000-000000000700';
+  const cursor = first.at(-1)!.operation.operationId;
+  const call = vi.fn(async (_command: string, args?: Record<string, unknown>) =>
+    (args?.input as { before: string | null }).before === cursor
+      ? { reviews: [older], nextBefore: null } : { reviews: first, nextBefore: cursor });
+  const host = document.body.appendChild(document.createElement('main'));
+  const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call);
+  const actions = () => [...host.querySelectorAll<HTMLButtonElement>('.document-history > ul > li > button')];
+  try {
+    await flush();
+    const chosen = actions()[0], name = chosen.getAttribute('aria-label');
+    expect(name).toContain('Version ending 0700');
+    chosen.focus();
+    [...host.querySelectorAll('button')].find(button => button.textContent === 'More reviews')!.click();
+    await flush();
+    expect(actions()).toHaveLength(21);
+    expect(actions()[0]).toBe(chosen);
+    expect(chosen.getAttribute('aria-label')).toBe(name);
+    const names = actions().map(action => action.getAttribute('aria-label')!);
+    expect(new Set(names).size).toBe(21);
+    expect(names[20]).toMatch(/Version ending .{5,}000700 /);
+  } finally { mounted.dispose(); }
 });

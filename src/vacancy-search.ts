@@ -42,6 +42,7 @@ const errors: Record<string, string> = {
   stale_review: 'This review has expired. Review the request again.', stale_read: 'This result is no longer available for that action.',
   unavailable_selection: 'This listing is unavailable for that action.', goal_not_found: 'This goal is no longer available.',
   store_unavailable: 'Kareero could not confirm the local operation. Reopen saved vacancies to check.',
+  store_unavailable_not_sent: 'Kareero could not use its local storage. Nothing was sent to Panta and none of your request allowance was used. Choose Edit search to review it and confirm again.',
   source_unavailable: 'This source link is no longer available for opening. Check the original link before using it.',
   open_unavailable: 'Kareero could not open your browser. You can copy the link instead.',
   source_removed: 'That keep operation was removed. It cannot be restored by retrying the same operation.',
@@ -211,7 +212,7 @@ export function mountVacancySearch(
   let loading = false;
   let busy = '';
   let note = '';
-  let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
+  let assessment: { dispose(): void } | null = null;
   let advancement: ReturnType<typeof mountPantaAdvance> | null = null;
   let termProposals: ReturnType<typeof mountRoleProposals> | null = null;
   let savedCriteria: ReturnType<typeof mountSavedPantaCriteria> | null = null;
@@ -1000,7 +1001,8 @@ export function mountVacancySearch(
         if (!saved) return;
         const scope={goalId,vacancyId:saved.vacancyId};
         const place=el('div'); body.replaceChildren(place); status.textContent='';
-        assessment=mountVacancyAssessment(place,scope,()=>go('saved'));
+        assessment=mountVacancyAssessment(place,scope,()=>go('saved'),undefined,
+          registerPacket && { register: registerPacket });
       },true),action('Prepare application packet', () => {
         if(!saved)return;
         const place=el('div');body.replaceChildren(place);status.textContent='';

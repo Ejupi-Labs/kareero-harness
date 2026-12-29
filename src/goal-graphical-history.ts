@@ -4,6 +4,7 @@ import { sameValue } from './campaign-cv-draft';
 import { frozenPhotoAppearance } from './career-document-origin';
 import type { HistoryItem } from './campaign-reviewed-material';
 import type { DocumentHistoryItem } from './native-campaign-reviewed-material';
+import { paintHistoryChoice, shortJobTitle, type referenceCues } from './history-choice';
 
 export type GraphicalItem = Exclude<DocumentHistoryItem, HistoryItem>;
 export const isGraphicalItem = (item: DocumentHistoryItem): item is GraphicalItem =>
@@ -34,33 +35,31 @@ export function graphicalRowKey(item: GraphicalItem) {
   return 'graphical' in item ? id + ':graphical:' + item.graphical.operation.reviewDigest : id + ':unavailable';
 }
 
-export function paintGraphicalChoice(button: HTMLButtonElement, item: GraphicalItem) {
-  const doc = button.ownerDocument;
-  const summary = doc.createElement('span'), status = doc.createElement('span');
-  const version = doc.createElement('span'), reference = doc.createElement('span');
-  summary.className = 'review-choice-summary'; status.className = 'review-choice-state';
-  version.className = 'review-choice-file'; reference.className = 'review-reference';
-  summary.append(status, version);
+export function paintGraphicalChoice(button: HTMLButtonElement, item: GraphicalItem, cues: ReturnType<typeof referenceCues>) {
   const review = 'graphical' in item ? item.graphical : null;
-  let title = 'Document review unavailable';
+  const id = historyPosition(item), file = review?.document;
+  const title = review ? `Graphical CV · ${review.paragraphs[0].text}` : 'Document review unavailable';
+  let state = '', reason = '';
   if (review) {
-    title = 'Graphical CV · ' + review.paragraphs[0].text;
-    status.textContent = stateText(review) + ' · ' + graphicalFileDescription({ ...review.composition, paragraphs: review.paragraphs }, review.photo);
-    if (review.document) version.textContent = 'File version ' + review.document.fileVersionId;
+    state = stateText(review);
     button.removeAttribute('aria-disabled');
   } else if ('graphicalUnavailable' in item) {
-    const reason = item.graphicalUnavailable.reason;
-    status.textContent = reason === 'collision' ? 'Conflicting reviews share this ID.' :
-      reason === 'unsupported' ? 'This version needs a compatible app.' : 'The original document could not be verified.';
+    const why = item.graphicalUnavailable.reason;
+    state = why === 'collision' ? 'Conflicting reviews share this ID.' :
+      why === 'unsupported' ? 'This version needs a compatible app.' : 'The original document could not be verified.';
     button.setAttribute('aria-disabled', 'true');
   }
-  reference.textContent = 'Review ID ' + historyPosition(item);
-  const name = [title, status.textContent, version.textContent, reference.textContent].filter(Boolean).join(' · ');
-  button.dataset.reviewBinding = graphicalRowKey(item);
-  if (button.getAttribute('aria-label') !== name) {
-    button.setAttribute('aria-label', name);
-    button.replaceChildren(title + ' ', summary, reference);
-  }
+  const action = review ? 'Open graphical CV review' : 'Graphical CV review unavailable';
+  const label = [action, shortJobTitle(review?.paragraphs[0].text ?? ''), state,
+    file ? cues.label('Version', file.fileVersionId) : cues.label('Review', id)].filter(Boolean).join(' · ');
+  const description = review ? graphicalFileDescription({ ...review.composition, paragraphs: review.paragraphs }, review.photo) : '';
+  paintHistoryChoice(button, {
+    binding: graphicalRowKey(item), label, name: [label, file?.filename, description].filter(Boolean).join(' · '),
+    reference: file ? `File version ${file.fileVersionId}` : `Review ID ${id}`,
+    reviewReference: file ? `Review ID ${id}` : '',
+    title, filename: file?.filename ?? '', source: '', order: '',
+    reason: description,
+  });
 }
 
 export function graphicalHistoryDetail(doc: Document, review: GraphicalReview) {

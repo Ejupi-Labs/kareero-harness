@@ -99,6 +99,7 @@ type ListingPreparation = {
   kind: 'embedded' | 'manual-packet';
   editor: HTMLElement;
   takePersonalWording?(): PersonalPacketWord[];
+  requestLeave?(from: HTMLElement, leave: () => void, destination: string): void;
   dispose(): void;
 };
 let nextPersonalReference = 0;
@@ -1849,7 +1850,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     header.dataset.focusContext = '';
     const caption = (row: AgentVacancy) => [vacancySource(row), row.employer, savedTime(row.observedAt)].filter(Boolean).join(' · ');
     const summary = el('p', caption(item), 'saved-caption');
-    const back = button('Back to saved results', 'back-saved-results', () => backToResults(inspection));
+    const back = button('Back to saved results', 'back-saved-results', () => {
+      const leave = () => backToResults(inspection);
+      // An assessment open under this listing may hold typed excerpts.
+      const preparation = inspection.preparation;
+      if (preparation?.requestLeave) preparation.requestLeave(back, leave, 'the saved results');
+      else leave();
+    });
     back.classList.add('agent-detail-back');
     const controls = actions(back);
     controls.classList.add('agent-detail-actions');
@@ -2380,7 +2387,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       }
       try {
         const instance = kind === 'assessment'
-          ? mountVacancyAssessment(editor, scope, back)
+          ? mountVacancyAssessment(editor, scope, back, undefined,
+            options.registerPacket && { register: options.registerPacket })
           : mountApplicationPacket(editor, scope, back, undefined, undefined,
             { origin: 'goal', listing: retained, goalTitle: goal.title }, (pair, stillHere) => void continueToMail(pair, stillHere), undefined, options.profile);
         if (!ownsPreparation()) {
@@ -2448,14 +2456,16 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         preparation.show(true);
         restorePreparationControl(origin, top);
       };
-      const instance: Pick<ListingPreparation, 'dispose' | 'takePersonalWording'> = kind === 'assessment'
-        ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
+      const instance: Pick<ListingPreparation, 'dispose' | 'takePersonalWording' | 'requestLeave'> = kind === 'assessment'
+        ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected),
+          options.registerPacket && { register: options.registerPacket })
         : mountEnteredApplication(editor, scope, back, expected, options.profile,
           options.registerPacket && { register: options.registerPacket });
       // Initial focus can synchronously close the session before mounting returns.
       if (inspection.preparation === visit) {
         mounted = instance;
         if (instance.takePersonalWording) visit.takePersonalWording = instance.takePersonalWording;
+        if (instance.requestLeave) visit.requestLeave = instance.requestLeave;
       } else instance.dispose();
     };
     const assess = button('Assess for this goal', 'manual-assess-' + listing.listingId, () => prepare('assessment', assess));

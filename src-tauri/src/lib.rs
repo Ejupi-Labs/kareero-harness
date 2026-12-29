@@ -443,6 +443,7 @@ pub fn run() {
                 if view.label() == "main"
                     && let Some(reviews) = view.try_state::<Arc<campaign_materials::Reviews>>()
                 {
+                    reviews.graphical_presented.page_replaced();
                     reviews.photo_editor.page_replaced();
                 }
                 #[cfg(target_os = "linux")]
@@ -483,6 +484,7 @@ pub fn run() {
                 if window.label() == "main"
                     && let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>()
                 {
+                    reviews.graphical_presented.page_replaced();
                     reviews.photo_editor.page_replaced();
                     reviews.letter_files.page_replaced();
                 }
@@ -623,6 +625,7 @@ pub fn run() {
             campaign_document_packet_commands::save_campaign_document_packet,
             campaign_document_packet_commands::check_campaign_document_packet,
             campaign_document_packet_commands::read_saved_campaign_packet_cv,
+            campaign_document_packet_commands::read_saved_campaign_packet_letters,
             campaign_document_packet_commands::compare_saved_campaign_packet_cv_text,
             #[cfg(target_os = "linux")]
             campaign_word_copy_commands::review_campaign_word_copy,

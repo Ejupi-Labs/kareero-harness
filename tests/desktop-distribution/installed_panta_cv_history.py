@@ -301,11 +301,28 @@ def inspect_and_compare(window, seed, version, byte_length, prefix, mark, confir
     mark(prefix + '-file-closed')
 
 
+def reference_cue(value):
+    """The short ending, or whole reference, which History puts in a saved review's name."""
+    endings = [f'ending {re.escape(value[-size:])}' for size in range(4, len(value))]
+    return '(?:' + '|'.join([*endings, re.escape(value)]) + ')'
+
+
 def history_controls(tree, seed, confirmed):
+    """History actions for this recorded CV, proved by the full references listed beside them."""
     observation = cv.publication(seed, 'chosen')
-    label = (f"CV variant · {observation['title']} · File recorded · {FILENAME} · File version {confirmed.file_version}"
-             f" · Source {cv.identity(observation)} · Review ID {confirmed.saved_operation}")
-    return cv.named_controls(tree, label, cv.BUTTONS)
+    title = observation['title']
+    # The synthetic title is short enough for History to name it in full.
+    name = re.compile(fr'Open CV review · {re.escape(title)} · File recorded(?: · (?:Original|Different) section order)?'
+                      fr' · Version {reference_cue(confirmed.file_version)}'
+                      fr'(?: · Review {reference_cue(confirmed.saved_operation)})? · {re.escape(FILENAME)}')
+    lines = (f'File version {confirmed.file_version}', f'Review ID {confirmed.saved_operation}',
+             f'CV variant · {title}', f'Filename {FILENAME}', f'Source {cv.identity(observation)}')
+    result = []
+    for control in cv.named_controls(tree, name, cv.BUTTONS):
+        owner = cv.nearest_item(tree, control)
+        if owner and all(len(cv.readonly(cv.children(tree, owner), line)) == 1 for line in lines):
+            result.append(control)
+    return result
 
 
 def history_review_details(tree, seed, confirmed):

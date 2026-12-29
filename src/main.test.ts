@@ -118,6 +118,25 @@ describe('writing preferences from personal Settings', () => {
     expect(document.activeElement).toBe(nav);
   });
 
+  it('asks before Today removes writing that was typed and not saved', async () => {
+    const api = writingPreferenceFixture(); start(api.adapter); await flush();
+    activateWritingControl(root, 'Settings'); activateWritingControl(root, 'Writing preferences'); await flush();
+    activateWritingControl(root, 'Edit direction');
+    const textarea = root.querySelector<HTMLTextAreaElement>('.writing-preferences textarea')!;
+    textarea.value = 'Use a different opening.'; textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    activateWritingControl(root, 'Today'); await flush();
+    expect(root.querySelector('.writing-preferences textarea')).toBe(textarea);
+    expect(document.activeElement).toBe(visibleButton(root, 'Keep editing'));
+    activateWritingControl(root, 'Keep editing'); await flush();
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.value).toBe('Use a different opening.');
+    activateWritingControl(root, 'Today'); await flush();
+    activateWritingControl(root, 'Discard unsaved wording'); await flush();
+    expect(root.querySelector('section.writing-preferences')).toBeNull();
+    expect(byAction('today').getAttribute('aria-current')).toBe('page');
+    expect(api.commit).not.toHaveBeenCalled();
+  });
+
   it('preserves external focus and reading position on a local Settings return', async () => {
     const api = writingPreferenceFixture(); start(api.adapter); await flush();
     activateWritingControl(root, 'Settings'); activateWritingControl(root, 'Writing preferences'); await flush();

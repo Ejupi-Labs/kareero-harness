@@ -227,6 +227,8 @@ impl OriginalAccess<'_> {
 /// source-only Draft cannot deserialize this envelope as an ordinary row.
 fn read_in(db: &Connection, operation: &Operation) -> Result<Option<(Stored, Proof)>, Error> {
     validate_operation(operation)?;
+    // Applicant access does not confer ownership against another file family.
+    storage_schema::require_no_graphical_review(db, operation.operation_id)?;
     let Some((goal, token, record, bytes, content_digest, attempted, draft_digest)) =
         material_row(db, operation)?
     else {
@@ -328,9 +330,32 @@ pub(crate) fn is_local_original(root: &Path, operation: &Operation) -> Result<bo
     Ok(local)
 }
 
-/// The marker is only a routing hint. A selected record still needs its exact
-/// shape, typed digest, original operation and protected proof verified.
+/// Whether a saved file's operation is a personal letter's: the reviewed
+/// original, or a Word file saved from a personal edit of it. Only for saying
+/// that Kareero cannot send the file; it grants no access to the letter.
+pub(crate) fn is_personal_letter(root: &Path, operation: &Operation) -> Result<bool, Error> {
+    validate_operation(operation)?;
+    let Some(bound) = store(root, false)? else {
+        return Ok(false);
+    };
+    let original = letter_draft::file_claims::original_of_file(&bound.db, operation)?;
+    let personal = has_letter_marker(&bound.db, original.as_ref().unwrap_or(operation))?;
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok(personal)
+}
+
+/// Route an operation to the personal letter reader. An identity that another
+/// file family also holds is refused and reaches neither reader.
 pub(super) fn is_local(db: &Connection, operation: &Operation) -> Result<bool, Error> {
+    storage_schema::require_no_graphical_review(db, operation.operation_id)?;
+    has_letter_marker(db, operation)
+}
+
+/// The marker is only a routing hint. A selected record still needs its exact
+/// shape, typed digest, original operation and protected proof verified. A
+/// personal letter keeps its mark, and stays unsendable, when its identity is
+/// held elsewhere.
+fn has_letter_marker(db: &Connection, operation: &Operation) -> Result<bool, Error> {
     let record:Option<String>=db.query_row(
         "SELECT record FROM material_reviews WHERE operation=? AND review_digest=? AND length(CAST(record AS BLOB))<=?",
         params![operation.operation_id.to_string(),operation.review_digest,RECORD_LIMIT as u32],

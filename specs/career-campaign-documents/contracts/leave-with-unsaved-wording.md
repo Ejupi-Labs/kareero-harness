@@ -14,7 +14,7 @@ The covered exits include Today, Settings, the goal's own actions, the Back acti
 
 ## A question lasts only as long as its reason
 
-**Keep editing** cancels the whole departure and returns to the field with its selection. Typing, restoring, reviewing or using another control of the editor answers an open question the same way. Moving focus from the field to the question is not an edit, including when the field reports its change at that moment. So does a save that leaves nothing unsaved. Losing the window cancels a departure.
+**Keep editing** cancels the whole departure and returns to the field with its selection. Typing, restoring, reviewing or using another control of the editor answers an open question the same way. So does a save that leaves nothing unsaved. Moving focus from the field to the question is not an edit, including when the field reports its change at that moment. Losing the window cancels a departure.
 
 Discarding takes effect only when the departure happens. If another check refuses the departure, or the wording changes while a check is waiting, the editor and its words remain.
 
@@ -23,6 +23,30 @@ Discarding takes effect only when the departure happens. If another check refuse
 A retained candidate list can sit above a shortlist whose open row holds the editor. Opening a candidate answers for that editor first, then closes only the editor, back to its draft. Later exits, including Today and Settings, leave as they would if no editor had been opened.
 
 The covered application itself stays. Returning from the candidate shows it again with an unsaved cover letter, the choices for a new document and everything else it held, and its own Back action returns to the shortlist. This also holds where saved materials keep their retained navigation.
+
+## Writing preferences
+
+A direction I am typing in **Writing preferences** is protected the same way, from Settings and from Cover letter preparation. Its exits are **Back**, **Cancel** of the direction being typed, Today and Settings. **Keep editing** returns to the text with its selection, or to the heading of the review. Leaving Writing preferences for a letter returns that letter with its unfinished input, whether or not I discarded a direction on the way.
+
+Words are at stake while the text or its languages differ from what the edit started from, and while a change that was refused or left unconfirmed is held only on the page. Nothing is asked for an unchanged direction, a withdrawal, or a change that storage already holds.
+
+A change I confirmed with **Save direction** has been handed to storage. Leaving while its answer is outstanding does not ask and does not make me wait, and the late answer cannot repaint another visit.
+
+## Answers typed into an application
+
+Answers typed into an application for a saved listing follow the same rule, whether the listing came from Panta, from the browser or was entered by hand. **Back to listing** and, on an Agent page, **Back to agent session** never discard them silently. This also holds when the application was opened from a Panta search on that page. With nothing typed, or nothing left unsaved, the exit leaves at once.
+
+The question puts focus on **Keep editing** and is announced with the reason for it. **Keep editing** leaves every answer in place and returns to the exit that was chosen. Only discarding leaves.
+
+The question names where the chosen exit goes. **Back to agent session** says that the person is going back to the agent session, also above a Panta search, where the session and its goal remain. It says that the person is leaving the goal only for an exit that does leave it, such as Settings, Today or the browser inbox of the goal page. Any other exit stays in the goal and is named by its label, such as **Back to goal** or **Open Panta search**.
+
+Verify with a Panta listing on an Agent page: each Back exit with and without typed answers, keep and discard, with no save made.
+
+## Excerpts and interpretations typed into an assessment
+
+**Assess for this goal** holds what was typed until a save: excerpts, amounts and day counts. Its **Back to vacancy**, the **Back to saved results** above a listing in an Agent session, **Back to agent session**, Settings, Today and the goal's other exits follow the same rule, wherever the form was opened. The question names the destination and the listing. With nothing typed, after a save, or while a reviewed save request is retained on this device for checking, the exit leaves at once. **Back to assessments** from a saved assessment returns to the typed entries.
+
+Verify each place that opens the form, each exit with and without typed text, keep and discard.
 
 ## Not covered
 

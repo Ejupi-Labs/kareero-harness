@@ -80,4 +80,7 @@ fn saved_opening_assessments_stay_readable_after_a_disk_renumbering() {
     let evidence = write_personal_opening_cycle(&location, &config, &writing, selected);
     let _restarted = crate::recorded_object::renumbered_disk::restart();
     evidence.recover(&location, &config, &writing, selected);
+    println!(
+        "KAREERO_ACCOUNT_CHECK saved_opening_assessments_stay_readable_after_a_disk_renumbering"
+    );
 }

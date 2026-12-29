@@ -70,6 +70,17 @@ enum Request {
 
 pub(crate) struct Input(Request);
 impl Input {
+    pub(crate) fn capture_page(
+        &self,
+        presentations: &Presentations,
+    ) -> Result<Option<Page>, Error> {
+        if matches!(&self.0, Request::Review { .. } | Request::Save { .. }) {
+            presentations.page().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     pub(crate) fn parse(value: &Value) -> Result<Self, Error> {
         encode(value, RECORD_LIMIT)?;
         let request = Request::deserialize(value).map_err(|_| Error::InvalidRequest)?;
@@ -277,31 +288,88 @@ struct SavedFile {
     bytes: Vec<u8>,
 }
 
-#[derive(Default)]
-pub(crate) struct Presentations(Mutex<VecDeque<(PathBuf, Witness, Operation)>>);
-impl Presentations {
-    fn remember(&self, root: &Path, witness: Witness, operation: &Operation) -> Result<(), Error> {
-        let mut entries = self.0.lock().map_err(|_| Error::StoreUnavailable)?;
-        let key = (root.to_owned(), witness, operation.clone());
-        entries.retain(|entry| entry != &key);
-        if entries.len() == 16 {
-            entries.pop_front();
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Page(u64);
+
+struct PagePresentations {
+    generation: Option<Page>,
+    entries: VecDeque<(PathBuf, Witness, Operation)>,
+}
+
+impl Default for PagePresentations {
+    fn default() -> Self {
+        Self {
+            generation: Some(Page(0)),
+            entries: VecDeque::new(),
         }
-        entries.push_back(key);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Presentations(Mutex<PagePresentations>);
+
+impl Presentations {
+    pub(crate) fn page(&self) -> Result<Page, Error> {
+        self.0
+            .lock()
+            .map_err(|_| Error::StoreUnavailable)?
+            .generation
+            .ok_or(Error::StoreUnavailable)
+    }
+
+    pub(crate) fn page_replaced(&self) {
+        // A poisoned mutex is permanently unavailable to writers.
+        if let Ok(mut live) = self.0.lock() {
+            live.generation = live
+                .generation
+                .and_then(|Page(generation)| generation.checked_add(1).map(Page));
+            live.entries.clear();
+        }
+    }
+
+    fn require_page(&self, page: Page) -> Result<(), Error> {
+        if self.page()? != page {
+            return Err(Error::ReviewUnavailable);
+        }
         Ok(())
     }
-    fn contains(
+
+    fn remember(
         &self,
+        page: Page,
         root: &Path,
         witness: Witness,
         operation: &Operation,
-    ) -> Result<bool, Error> {
-        Ok(self
-            .0
-            .lock()
-            .map_err(|_| Error::StoreUnavailable)?
-            .iter()
-            .any(|entry| entry.0.as_path() == root && entry.1 == witness && &entry.2 == operation))
+    ) -> Result<(), Error> {
+        let mut live = self.0.lock().map_err(|_| Error::StoreUnavailable)?;
+        if live.generation != Some(page) {
+            return Err(Error::ReviewUnavailable);
+        }
+        let key = (root.to_owned(), witness, operation.clone());
+        live.entries.retain(|entry| entry != &key);
+        if live.entries.len() == 16 {
+            live.entries.pop_front();
+        }
+        live.entries.push_back(key);
+        Ok(())
+    }
+
+    fn claim_guard(
+        &self,
+        page: Page,
+        root: &Path,
+        witness: Witness,
+        operation: &Operation,
+    ) -> Result<std::sync::MutexGuard<'_, PagePresentations>, Error> {
+        let live = self.0.lock().map_err(|_| Error::StoreUnavailable)?;
+        if live.generation != Some(page)
+            || !live.entries.iter().any(|entry| {
+                entry.0.as_path() == root && entry.1 == witness && &entry.2 == operation
+            })
+        {
+            return Err(Error::ReviewUnavailable);
+        }
+        Ok(live)
     }
 }
 
@@ -585,6 +653,14 @@ pub(super) fn write<T>(
     root: &Path,
     action: impl FnOnce(&Connection, Witness) -> Result<(T, Option<i64>), Error>,
 ) -> Result<T, Error> {
+    write_guarded(root, action, |_, _| Ok(()))
+}
+
+fn write_guarded<T, Guard>(
+    root: &Path,
+    action: impl FnOnce(&Connection, Witness) -> Result<(T, Option<i64>), Error>,
+    protect_commit: impl FnOnce(&T, Witness) -> Result<Guard, Error>,
+) -> Result<T, Error> {
     let mut bound = career_document_db::open_existing_writer(
         root,
         campaign_materials::FILE,
@@ -604,23 +680,37 @@ pub(super) fn write<T>(
     let (result, expiry) = action(&tx, owner)?;
     career_document_db::check_binding(&bound.witness, root, bound.leaf)
         .map_err(|_| Error::StoreUnavailable)?;
+    // A successful claimant and page retirement serialize at this boundary.
+    // Preparing the transaction does not hold the lifetime lock.
+    let guard = protect_commit(&result, owner)?;
     if let Some(expiry) = expiry {
         commit_with_live_authority(&tx, expiry, crate::campaign::now)?;
     }
     tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
+    drop(guard);
     bound.recheck().map_err(|_| Error::WriteOutcomeUnknown)?;
     Ok(result)
 }
 
+struct PreviewArchive {
+    content_digest: String,
+    byte_length: u32,
+}
+
 fn review(
     reviews: &Reviews,
+    page: Page,
     root: &Path,
     request_id: Uuid,
     composition: layout_preview::Input,
     photo: Photo,
-    content_digest: String,
-    byte_length: u32,
+    archive: PreviewArchive,
 ) -> Result<GraphicalReview, Error> {
+    reviews.graphical_presented.require_page(page)?;
+    let PreviewArchive {
+        content_digest,
+        byte_length,
+    } = archive;
     let goal = composition.goal_id()?;
     let (operation, materials, unclaimed) = layout_preview::with_current(
         root,
@@ -694,25 +784,42 @@ fn review(
     if unclaimed {
         reviews
             .graphical_presented
-            .remember(root, materials, &operation)?;
+            .remember(page, root, materials, &operation)?;
     }
-    check(
+    let review = check(
         root,
         goal,
         operation.operation_id,
         Some(&operation.review_digest),
     )?
-    .ok_or(Error::ReviewUnavailable)
+    .ok_or(Error::ReviewUnavailable)?;
+    reviews.graphical_presented.require_page(page)?;
+    Ok(review)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SavePoint {
+    #[cfg(test)]
+    BeforeClaimCommit,
     AfterClaim,
     AfterImport,
 }
 
+#[cfg(test)]
 pub(super) fn save_with_hook(
     reviews: &Reviews,
+    root: &Path,
+    goal: Uuid,
+    operation: Operation,
+    hook: impl FnMut(SavePoint) -> Result<(), Error>,
+) -> Result<GraphicalReview, Error> {
+    let page = reviews.graphical_presented.page()?;
+    save_on_page_with_hook(reviews, page, root, goal, operation, hook)
+}
+
+fn save_on_page_with_hook(
+    reviews: &Reviews,
+    page: Page,
     root: &Path,
     goal: Uuid,
     operation: Operation,
@@ -738,19 +845,18 @@ pub(super) fn save_with_hook(
         root,
         &record.frozen.composition,
         |selected, expiry| {
-            write(root, |db, materials| {
+            let prepare_claim = |db: &Connection, materials: Witness| {
                 let record =
                     read_record(db, operation.operation_id)?.ok_or(Error::ReviewUnavailable)?;
                 record.require_scope(goal, Some(&operation.review_digest))?;
                 if record.claim.is_some() {
                     return Ok((false, None));
                 }
-                if !reviews
-                    .graphical_presented
-                    .contains(root, materials, &operation)?
-                {
-                    return Err(Error::ReviewUnavailable);
-                }
+                drop(
+                    reviews
+                        .graphical_presented
+                        .claim_guard(page, root, materials, &operation)?,
+                );
                 let mut current = layout_preview::compose_current(
                     root,
                     db,
@@ -793,6 +899,19 @@ pub(super) fn save_with_hook(
                     return Err(Error::StoreUnavailable);
                 }
                 Ok((true, Some(expiry)))
+            };
+            write_guarded(root, prepare_claim, |claimed, materials| {
+                #[cfg(test)]
+                if *claimed {
+                    hook(SavePoint::BeforeClaimCommit)?;
+                }
+                claimed
+                    .then(|| {
+                        reviews
+                            .graphical_presented
+                            .claim_guard(page, root, materials, &operation)
+                    })
+                    .transpose()
             })
         },
     )?;
@@ -903,10 +1022,21 @@ pub(super) fn save_with_hook(
     .ok_or(Error::WriteOutcomeUnknown)
 }
 
+#[cfg(test)]
 pub(crate) fn handle(
     reviews: &Reviews,
     root: &Path,
     input: Input,
+) -> Result<Option<Response>, Error> {
+    let page = input.capture_page(&reviews.graphical_presented)?;
+    handle_on_page(reviews, root, input, page)
+}
+
+pub(crate) fn handle_on_page(
+    reviews: &Reviews,
+    root: &Path,
+    input: Input,
+    page: Option<Page>,
 ) -> Result<Option<Response>, Error> {
     match input.0 {
         Request::Review {
@@ -917,18 +1047,26 @@ pub(crate) fn handle(
             byte_length,
         } => review(
             reviews,
+            page.ok_or(Error::ReviewUnavailable)?,
             root,
             request_id,
             *composition,
             photo,
-            content_digest,
-            byte_length,
+            PreviewArchive {
+                content_digest,
+                byte_length,
+            },
         )
         .map(|review| Some(Response::Review(Box::new(review)))),
-        Request::Save { goal_id, operation } => {
-            save_with_hook(reviews, root, goal_id, operation, |_| Ok(()))
-                .map(|review| Some(Response::Review(Box::new(review))))
-        }
+        Request::Save { goal_id, operation } => save_on_page_with_hook(
+            reviews,
+            page.ok_or(Error::ReviewUnavailable)?,
+            root,
+            goal_id,
+            operation,
+            |_| Ok(()),
+        )
+        .map(|review| Some(Response::Review(Box::new(review)))),
         Request::Check {
             goal_id,
             request_id,
@@ -950,5 +1088,33 @@ pub(crate) fn handle(
             byte_length,
         )
         .map(|read| Some(Response::ReadSavedFile(read))),
+    }
+}
+
+#[cfg(test)]
+mod presentation_generation_tests {
+    use super::{Page, Presentations};
+
+    #[test]
+    fn exhausting_the_generation_disables_future_presentations() {
+        let presentations = Presentations::default();
+        presentations.0.lock().unwrap().generation = Some(Page(u64::MAX));
+        assert!(presentations.page().is_ok());
+        presentations.page_replaced();
+        assert!(presentations.page().is_err());
+        presentations.page_replaced();
+        assert!(presentations.page().is_err());
+    }
+
+    #[test]
+    fn replacing_a_poisoned_page_does_not_restore_authority() {
+        let presentations = Presentations::default();
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = presentations.0.lock().unwrap();
+            panic!("test presentation owner failed");
+        });
+        assert!(presentations.page().is_err());
+        presentations.page_replaced();
+        assert!(presentations.page().is_err());
     }
 }

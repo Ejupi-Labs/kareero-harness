@@ -82,14 +82,20 @@ pub(super) fn positions(
         }
         let position = match (row.plain_exists, row.graphical_exists) {
             (true, true) => Position::Held(id, Collision),
-            (true, false) => legacy_position(
-                db,
-                goal,
-                Operation {
-                    operation_id: id,
-                    review_digest: row.plain_digest.ok_or(Error::StoreUnavailable)?,
-                },
-            )?,
+            // A photo edit can hold this identity as well. Hold this position
+            // alone, before reading a record that another file owns.
+            (true, false) => match storage_schema::require_no_graphical_review(db, id) {
+                Ok(()) => legacy_position(
+                    db,
+                    goal,
+                    Operation {
+                        operation_id: id,
+                        review_digest: row.plain_digest.ok_or(Error::StoreUnavailable)?,
+                    },
+                )?,
+                Err(Error::RequestConflict) => Position::Held(id, Collision),
+                Err(error) => return Err(error),
+            },
             (false, true) => {
                 graphical_position(db, id, row.graphical_digest, row.graphical_record)?
             }

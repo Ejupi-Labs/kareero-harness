@@ -283,8 +283,165 @@ fn ordinary_preview_refuses_missing_partial_and_damaged_storage() {
 }
 
 #[cfg(any(target_os = "linux", windows))]
+fn debits(profile: &Path) -> i64 {
+    rusqlite::Connection::open_with_flags(
+        crate::budget_file::path(profile),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+    .query_row("SELECT count(*) FROM attempts", [], |row| row.get(0))
+    .unwrap()
+}
+
+/// Confirm one review and count whether it reached the transport.
+#[cfg(any(target_os = "linux", windows))]
+async fn counted(
+    access: &PantaAccess,
+    consent: Uuid,
+    handoffs: &Arc<AtomicUsize>,
+) -> Result<ReadReceipt, AccessError> {
+    let handoffs = Arc::clone(handoffs);
+    access
+        .confirm_with(
+            consent,
+            move |_| async move {
+                handoffs.fetch_add(1, Ordering::SeqCst);
+                Err(ReadFailure::Timeout)
+            },
+            || at(NOW),
+        )
+        .await
+}
+
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
-async fn ambiguous_first_open_refuses_the_exact_consent_and_cannot_reopen_after_repair() {
+async fn a_history_held_elsewhere_refuses_one_decision_and_a_later_one_charges_once() {
+    let profile = tempdir().unwrap();
+    let access = PantaAccess::for_review(profile.path()).unwrap();
+    let operation = search("research");
+    let handoffs = Arc::new(AtomicUsize::new(0));
+    let consent = access
+        .review(&operation, AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    drop(PantaAccess::open(profile.path()).unwrap());
+    let writer = rusqlite::Connection::open(crate::budget_file::path(profile.path())).unwrap();
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert_eq!(
+        counted(&access, consent, &handoffs).await.unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    writer.execute_batch("ROLLBACK").unwrap();
+    drop(writer);
+    assert!(access.refused_before_charge(consent));
+    assert_eq!(
+        counted(&access, consent, &handoffs).await.unwrap_err(),
+        AccessError::NoCurrentReview
+    );
+    assert_eq!(debits(profile.path()), 0);
+    assert_eq!(handoffs.load(Ordering::SeqCst), 0);
+
+    let later = access
+        .review(&operation, AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    let receipt = counted(&access, later, &handoffs).await.unwrap();
+    assert_eq!(receipt.outcome.unwrap_err(), ReadFailure::Timeout);
+    assert!(!access.refused_before_charge(later));
+    // An opened history held at the charge itself is as certain.
+    let held = access
+        .review(&search("another"), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    let writer = rusqlite::Connection::open(crate::budget_file::path(profile.path())).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(
+        counted(&access, held, &handoffs).await.unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    writer.execute_batch("ROLLBACK").unwrap();
+    drop(writer);
+    assert!(access.refused_before_charge(held));
+    assert_eq!(
+        counted(&access, later, &handoffs).await.unwrap_err(),
+        AccessError::NoCurrentReview
+    );
+    // The uncertain request is not repeated by a new first confirmation either.
+    let again = access
+        .review(&operation, AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    assert_eq!(
+        counted(&access, again, &handoffs).await.unwrap_err(),
+        AccessError::AlreadyAttempted
+    );
+    assert_eq!(debits(profile.path()), 1);
+    assert_eq!(handoffs.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn a_failed_charge_commit_does_not_claim_the_allowance_was_unused() {
+    let profile = tempdir().unwrap();
+    let access = PantaAccess::for_review(profile.path()).unwrap();
+    let handoffs = Arc::new(AtomicUsize::new(0));
+    let consent = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    drop(PantaAccess::open(profile.path()).unwrap());
+    // An open read lets the charge be written but stops its commit.
+    let reader = rusqlite::Connection::open(crate::budget_file::path(profile.path())).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM attempts")
+        .unwrap();
+    assert_eq!(
+        counted(&access, consent, &handoffs).await.unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    reader.execute_batch("ROLLBACK").unwrap();
+    assert!(!access.refused_before_charge(consent));
+    assert_eq!(handoffs.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_temporary_failure_before_the_first_history_allows_a_later_confirmation() {
+    use std::os::unix::fs::PermissionsExt;
+    let profile = tempdir().unwrap();
+    let path = profile.path().to_owned();
+    let permit = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    permit(0o700);
+    let mut access = PantaAccess::for_review(&path).unwrap();
+    let operation = search("research");
+    let handoffs = Arc::new(AtomicUsize::new(0));
+    let consent = access
+        .review(&operation, AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    let read_only = path.clone();
+    access.before_first_budget_open(move || {
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o500)).unwrap();
+    });
+    assert_eq!(
+        counted(&access, consent, &handoffs).await.unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    permit(0o700);
+    assert_no_provider_history(&path);
+    assert_eq!(handoffs.load(Ordering::SeqCst), 0);
+    let later = access
+        .review(&operation, AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    assert!(counted(&access, later, &handoffs).await.is_ok());
+    assert_eq!(debits(&path), 1);
+    assert_eq!(handoffs.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn a_partial_history_keeps_refusing_and_is_never_replaced_by_this_connection() {
     let profile = tempdir().unwrap();
     let access = PantaAccess::for_review(profile.path()).unwrap();
     let operation = search("research");
@@ -306,44 +463,40 @@ async fn ambiguous_first_open_refuses_the_exact_consent_and_cannot_reopen_after_
         blocked(&access, consent, NOW).await,
         AccessError::NoCurrentReview
     );
+    let still_partial = access
+        .review(&operation, AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    assert_eq!(
+        blocked(&access, still_partial, NOW).await,
+        AccessError::LocalStateUnavailable
+    );
     assert_eq!(
         fs::read_dir(profile.path().join(PROVIDER)).unwrap().count(),
         0
     );
 
     fs::remove_dir(profile.path().join(PROVIDER)).unwrap();
-    drop(PantaAccess::open(profile.path()).unwrap());
-    let ledger = crate::budget_file::path(profile.path());
-    let original = fs::read(&ledger).unwrap();
-    match access.review(&operation, AttemptKind::Initial) {
-        Ok(replacement) => {
-            assert_eq!(
-                blocked(&access, replacement.consent_id, NOW).await,
-                AccessError::LocalStateUnavailable
-            );
-            assert_eq!(
-                blocked(&access, replacement.consent_id, NOW).await,
-                AccessError::NoCurrentReview
-            );
-        }
-        Err(error) => assert_eq!(error, AccessError::LocalStateUnavailable),
-    }
-    assert_eq!(fs::read(ledger).unwrap(), original);
-
-    let independent = PantaAccess::for_review(profile.path()).unwrap();
-    assert!(
-        attempt(
-            &independent,
-            &operation,
-            AttemptKind::Initial,
-            NOW,
-            Ok(first_page(NOW))
-        )
-        .await
+    let removed = access
+        .review(&operation, AttemptKind::Initial)
         .unwrap()
-        .outcome
-        .is_ok()
+        .consent_id;
+    assert_eq!(
+        blocked(&access, removed, NOW).await,
+        AccessError::LocalStateUnavailable
     );
+    assert_no_provider_history(profile.path());
+
+    // A complete history written by another opener is honored.
+    drop(PantaAccess::open(profile.path()).unwrap());
+    let handoffs = Arc::new(AtomicUsize::new(0));
+    let repaired = access
+        .review(&operation, AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    assert!(counted(&access, repaired, &handoffs).await.is_ok());
+    assert_eq!(debits(profile.path()), 1);
+    assert_eq!(handoffs.load(Ordering::SeqCst), 1);
 }
 
 #[cfg(target_os = "linux")]
@@ -549,6 +702,7 @@ async fn a_parent_exchange_during_transport_withholds_settlement_and_preserves_t
         .consent_id;
     let (handoff, handed_off) = oneshot::channel();
     let (release, reply_ready) = oneshot::channel();
+    let checked = Arc::clone(&access);
     let result = tokio::spawn(async move {
         access
             .confirm_with(
@@ -569,6 +723,8 @@ async fn a_parent_exchange_during_transport_withholds_settlement_and_preserves_t
         result.await.unwrap().unwrap_err(),
         AccessError::LocalStateUnavailable
     );
+    // The request left the device, so this failure never claims otherwise.
+    assert!(!checked.refused_before_charge(consent));
     fixture.restore(true);
     let reopened = PantaAccess::for_review(&fixture.profile).unwrap();
     let next = reopened
@@ -618,6 +774,8 @@ async fn exchanging_the_provider_at_reservation_commit_withholds_both_debit_and_
         blocked(&access, consent, NOW).await,
         AccessError::LocalStateUnavailable
     );
+    // The check right after the exchange stopped the charge before its commit.
+    assert!(access.refused_before_charge(consent));
     assert_eq!(
         blocked(&access, consent, NOW).await,
         AccessError::NoCurrentReview

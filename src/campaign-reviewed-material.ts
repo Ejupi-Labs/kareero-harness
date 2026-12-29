@@ -1,5 +1,6 @@
 import { chooseNarrativePassage, type NarrativePassage } from './narrative-passage';
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
+import { personalLetterNotice } from './personal-letter-delivery';
 import { appendLocalLetterBody, localDirectionExplanation, localDirectionSource, localLetterExpected, localLetterLanguage,
   localLetterRecovery, validLocalLetterProjection, type LocalLetterExpected, type LocalLetterIntent, type LocalLetterProjection,
   type LocalLetterRecovery } from './campaign-local-letter';
@@ -950,7 +951,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     const generation = ++writingVisitGeneration;
     root.append(visit.panel);
     visit.view = mountWritingPreferences(visit.panel, {
-      origin: 'letter', adapter, makeOperationId: options.makeId ?? newGoalId,
+      origin: 'letter', adapter, makeOperationId: options.makeId ?? newGoalId, workspace: options.cvDraftWorkspace,
       onReturn: restoreFocus => closeWritingVisit(visit, true, restoreFocus),
       onCareerProfile(restoreFocus) {
         if (writingVisit !== visit) return;
@@ -1461,6 +1462,12 @@ export function createCampaignReviewedMaterial(options: Options) {
         if ((status?.history || fileHold) && options.onLetterHistory) {
           area.append(button('Document review history', 'letter-history', () => showLetterHistory(selectedReview)));
         }
+      }
+      // Said before the person relies on the letter, beside the action which saves it.
+      if (review.localLetter && review.state === 'reviewed') {
+        const notice = doc.createElement('p');
+        notice.textContent = personalLetterNotice;
+        area.append(notice);
       }
       if (cvHeld) {
         const status = doc.createElement('p');

@@ -458,6 +458,9 @@ fn a_renumbered_disk_keeps_saved_directions_readable_changeable_and_withdrawable
         || cold.check(second.intent.operation),
         settled(&second, &withdrawn.revision),
     );
+    println!(
+        "KAREERO_ACCOUNT_CHECK a_renumbered_disk_keeps_saved_directions_readable_changeable_and_withdrawable"
+    );
 }
 
 #[test]
@@ -521,6 +524,7 @@ fn a_renumbered_disk_lets_a_stopped_save_finish() {
         || fixture.candidate().open(),
         DirectionOutcome::Current(current.clone()),
     );
+    println!("KAREERO_ACCOUNT_CHECK a_renumbered_disk_lets_a_stopped_save_finish");
 }
 
 fn assert_held(fixture: &DirectionFixture) {
@@ -569,6 +573,7 @@ fn a_renumbered_disk_does_not_admit_copied_storage() {
         fixture.candidate().open(),
         (true, DirectionOutcome::Current(current))
     );
+    println!("KAREERO_ACCOUNT_CHECK a_renumbered_disk_does_not_admit_copied_storage");
 }
 
 #[test]
@@ -623,4 +628,5 @@ fn a_renumbered_disk_does_not_admit_another_applicants_storage() {
         fs::rename(&kept, &name).unwrap();
     }
     assert_eq!(other.open(), (true, DirectionOutcome::Empty));
+    println!("KAREERO_ACCOUNT_CHECK a_renumbered_disk_does_not_admit_another_applicants_storage");
 }

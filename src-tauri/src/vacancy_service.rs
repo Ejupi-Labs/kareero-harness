@@ -74,6 +74,13 @@ fn access_code(error: AccessError) -> &'static str {
         AccessError::RetryNotEligible => "retry_not_eligible",
     }
 }
+/// A storage failure met before the source was asked to read.
+fn before_sending(error: VacancyError) -> VacancyError {
+    match error.code {
+        "store_unavailable" => VacancyError::new("store_unavailable_not_sent"),
+        _ => error,
+    }
+}
 fn retry_at(delay: RetryDelay, when: OffsetDateTime) -> Option<i64> {
     let RetryDelay::Seconds(duration) = delay else {
         return Some(i64::MAX);
@@ -269,10 +276,12 @@ impl VacancyService {
             .ok_or(VacancyError::new("stale_review"))
     }
     pub async fn confirm(&self, input: ReviewInput) -> Result<ReadOutcome, VacancyError> {
-        let pending = self.take(&input)?;
-        self.goal(&input.goal_id)?;
-        let result = self.source()?.confirm(pending.id).await;
-        self.finish(pending, result)
+        let pending = self.take(&input).map_err(before_sending)?;
+        self.goal(&input.goal_id).map_err(before_sending)?;
+        let source = self.source().map_err(before_sending)?;
+        let result = source.confirm(pending.id).await;
+        let unsent = source.refused_before_charge(pending.id);
+        self.finish(pending, result, unsent)
     }
     #[cfg(test)]
     pub(crate) async fn confirm_fixture(
@@ -281,18 +290,20 @@ impl VacancyService {
         status: u16,
         body: Vec<u8>,
     ) -> Result<ReadOutcome, VacancyError> {
-        let pending = self.take(&input)?;
-        self.goal(&input.goal_id)?;
-        let result = self
-            .source()?
+        let pending = self.take(&input).map_err(before_sending)?;
+        self.goal(&input.goal_id).map_err(before_sending)?;
+        let source = self.source().map_err(before_sending)?;
+        let result = source
             .confirm_fixture(pending.id, status, Some("application/json"), None, body)
             .await;
-        self.finish(pending, result)
+        let unsent = source.refused_before_charge(pending.id);
+        self.finish(pending, result, unsent)
     }
     fn finish(
         &self,
         pending: Pending,
         result: Result<ReadReceipt, AccessError>,
+        unsent: bool,
     ) -> Result<ReadOutcome, VacancyError> {
         let selection = pending.selection;
         let id = pending.id.to_string();
@@ -302,7 +313,12 @@ impl VacancyService {
         let mut page = None;
         match result {
             Err(e) => {
-                reply.error_code = Some(access_code(e));
+                let code = access_code(e);
+                reply.error_code = Some(if unsent {
+                    before_sending(VacancyError::new(code)).code
+                } else {
+                    code
+                });
                 if let AccessError::WaitUntil(t) = e
                     && t <= MAX_DISPLAY_DATE_MS
                 {
