@@ -160,3 +160,9 @@ This is an additional content read within T007. It supplies no page or visual ev
 ### Reopen the particular CV that I saved
 
 Two exported CVs can look identical. Follow [the original Materials file and its export](contracts/confirm-the-original-saved-cv.md) from independent creation to the exact generated version in the controlled Linux case. An inability to confirm its origin leaves the existing file receipt and saved text comparison available. It cannot grant inspection or delivery authority.
+
+## Tell apart two saved CVs with the same filename
+
+I saved a CV, changed the order of its sections and saved a second file for the same vacancy. Both files have the same name. When choosing a review, I want to recognise the change before comparing long identifiers. Put a short, visible **Different section order** cue with the review action when a comparison to its verified original supports it. Explain what it means in that row. A saved revision with the same complete order can say **Original section order**. This describes the order only.
+
+Keep the exact file and review references, even if the same cue applies twice. A missing cue is never evidence of an original or unchanged file. Respect the existing warning and recovery actions for unavailable or unconfirmed files. A text change, date or restoration cannot be deduced from the displayed order.

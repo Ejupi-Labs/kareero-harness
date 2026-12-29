@@ -233,3 +233,9 @@ Use the [installed original-file journey](contracts/read-the-original-word-in-th
 ### Identify the selected publication in the packet picker
 
 Use the [selected vacancy presentation](../career-campaign-documents/contracts/packet-document-identity.md#identify-the-selected-vacancy-before-reviewing-its-documents) and the [installed publication observation](contracts/read-the-original-word-in-the-installed-workspace.md#prove-the-selected-publication-before-opening-the-packet) as the next qualification increment. First establish failing renderer and observer controls for the existing selected Campaign and retained Panta row. Implement the visible caption and exact command association within the existing picker, retaining the validated source identity and current action guards. Then independently qualify the staged installed reader on the exact candidate. Keep literal document reading and original source/receipt qualification unchanged.
+
+## Recognise the saved section order
+
+Use the existing material History choice on both routes. A validated section-membership review already binds an immutable original and an ordered sequence of section references. Project the comparison from that single record, after the current file and hold checks. Keep the typed eligibility rule close to the existing order comparison. No lookup of a different version, new data field on disk, network request, model call or change to the saved file is needed.
+
+Preserve the [saved order comparison](contracts/saved-cv-inspection.md#compare-the-order-in-one-verified-cv-history-record) in the same presentation and revision checks as the button, without adding the phrase to a binding key. Keep the action and selectable reference together within the visual viewport. The full explanation may follow the reference. If the combined control becomes too tall, adjust the compact treatment and recheck all four focus edges. Do not truncate or remove the primary reference.

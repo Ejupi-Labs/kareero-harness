@@ -139,3 +139,9 @@ Apply the [ordinary inspection sequence](contracts/inspect-the-confirmed-passage
 - [ ] Under T008 follow [Verify the installed Word worker on the saved original](contracts/verify-the-installed-word-worker-on-the-original-file.md). Bind the live launch and resulting pages to the installed profile and reopen each real synthetic result with the passive reader. Keep ordinary Start closed until runtime, independent review and installed checks pass.
 
 - [ ] Under T008 follow [Publish saved pages for the verified original](contracts/publish-saved-pages-for-the-verified-original.md). Bind one installed conversion to its existing permit, publish under original custody and verify cold reads from both entries. Keep ordinary Start and interactive review separately gated.
+
+## Distinguish the saved CV section order
+
+- [ ] Add failing cases for an equal and different original order among otherwise similar file choices. Cover unchanged wording, changed wording, incomplete or unconfirmed evidence, a conflicting file identity and a held choice.
+- [ ] Present a bounded [order comparison](contracts/saved-cv-inspection.md#compare-the-order-in-one-verified-cv-history-record) only for the eligible saved record. Keep reference selection, warning, focus and press ownership intact.
+- [ ] Perform the [order recognition checks](acceptance.md#recognise-a-cv-by-section-order) and the existing file-choice and History checks on both routes. Verify actual compact keyboard travel, announcements, copy and cold reopening independently.
