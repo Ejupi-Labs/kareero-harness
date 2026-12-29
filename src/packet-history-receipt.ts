@@ -13,7 +13,7 @@ type Visit = {
   receipt: Receipt;
   position: ReturnType<typeof captureDocumentScroll>;
   current(): boolean;
-  onSuspend(): void;
+  onSuspend?(): void;
   onClose(): void;
 };
 
@@ -89,7 +89,7 @@ export function presentPacketHistoryReceipt({ reader, surface, suspended, check,
         radio.removeAttribute('name');
       }
       if (!active()) { close(); return; }
-      onSuspend();
+      onSuspend?.();
       focusWithoutMovingReadingPosition(heading);
       if (active() && doc.activeElement === heading) revealSavedCvControl(heading);
     },

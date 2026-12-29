@@ -58,7 +58,7 @@ type ReaderOptions = {
   current: () => boolean;
   checkpoint: (retainsSelection?: () => boolean) => (() => boolean) | undefined;
   continues?: (event: KeyboardEvent) => boolean;
-  onSuspend(): void;
+  onSuspend?(): void;
   onBack: () => void;
   deadlineMs?: number;
 };

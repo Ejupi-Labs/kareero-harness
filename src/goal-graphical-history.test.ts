@@ -79,8 +79,9 @@ it('opens mixed frozen photo decisions by exact saved review with no photo-servi
     [sibling, f.sibling, 'Fit whole photo'],
   ] as const;
   for (const [button, review, mode] of expected) {
-    expect(button.textContent).toContain(mode);
-    expect(button.textContent).not.toContain('PPI');
+    expect(button.getAttribute('aria-label')).toContain(mode);
+    expect(button.parentElement!.textContent).toContain(mode);
+    expect(button.parentElement!.textContent).not.toContain('PPI');
     button.focus(); button.click();
     await flush();
     expect(f.detail().textContent).toContain(mode);
@@ -155,8 +156,8 @@ it('keeps same-byte files and a conflicting identity in distinct History positio
   await flush();
   expect(f.buttons()).toHaveLength(4);
   const [first, held, second] = f.buttons();
-  expect(first.textContent).toContain(f.a.document.fileVersionId);
-  expect(second.textContent).toContain(f.b.document.fileVersionId);
+  expect(first.parentElement!.textContent).toContain(f.a.document.fileVersionId);
+  expect(second.parentElement!.textContent).toContain(f.b.document.fileVersionId);
   expect(held.textContent).toMatch(/conflict/i);
   held.click();
   expect(f.call).toHaveBeenCalledTimes(1);

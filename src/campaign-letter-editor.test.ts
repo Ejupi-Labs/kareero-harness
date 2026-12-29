@@ -1305,7 +1305,7 @@ it.each(delayedLetterProgress)(
     await flush();
     const check = button('Check this cover letter');
     const row = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-review-binding]'))
-      .find(control => control.textContent?.includes(other.operation.operationId))!;
+      .find(control => control.parentElement!.textContent?.includes(other.operation.operationId))!;
     const start = original ? check : row, first = original ? anchor : other;
     const prompt = original ? 'Checking the original cover letter…' : 'Reading the recorded review…';
     const reply = deferred<MaterialReview[]>();
@@ -1385,7 +1385,7 @@ it.each(earlierPress)(
     const item = original ? anchor : other;
     const trigger = original ? button('Check this cover letter')
       : Array.from(host.querySelectorAll<HTMLButtonElement>('[data-review-binding]'))
-        .find(node => node.textContent?.includes(other.operation.operationId))!;
+        .find(node => node.parentElement!.textContent?.includes(other.operation.operationId))!;
     const prompt = original ? 'Checking the original cover letter…' : 'Reading the recorded review…';
     const first = deferred<MaterialReview[]>(), second = deferred<MaterialReview[]>();
     const calls = native.mock.calls.length;
@@ -1593,7 +1593,7 @@ it.each(['original reply first', 'newer reply first'] as const)('retires the ori
   await activate(check);
   expect(letterMessage.textContent).toBe('Checking the original cover letter…');
   const row = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-review-binding]'))
-    .find(control => control.textContent?.includes(other.operation.operationId))!;
+    .find(control => control.parentElement!.textContent?.includes(other.operation.operationId))!;
   await activate(row);
   expect(letterMessage.textContent).toBe(previous);
   expect(document.activeElement).toBe(row);
@@ -1632,7 +1632,7 @@ it.each(['ordinary reply first', 'original reply first'] as const)('retires olde
   const { host, original, other, exact, native, button, activate } = historyFixture(true, true);
   await flush();
   const row = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-review-binding]'))
-    .find(control => control.textContent?.includes(other.operation.operationId))!;
+    .find(control => control.parentElement!.textContent?.includes(other.operation.operationId))!;
   exact.mockResolvedValueOnce([]);
   await activate(row);
   const general = Array.from(host.querySelectorAll('[role=status]'))
@@ -1684,7 +1684,7 @@ it.each(['opening control', 'later focus in the displayed review'] as const)('se
   const { host, original, other, exact, native, activate } = historyFixture(false, true);
   await flush();
   const row = (review: MaterialReview) => Array.from(host.querySelectorAll<HTMLButtonElement>('[data-review-binding]'))
-    .find(control => control.textContent?.includes(review.operation.operationId))!;
+    .find(control => control.parentElement!.textContent?.includes(review.operation.operationId))!;
   await activate(row(original));
   const originalTitle = document.activeElement as HTMLElement;
   const originalDetail = originalTitle.parentElement!;
