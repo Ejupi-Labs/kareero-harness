@@ -6,6 +6,7 @@ use super::{
 };
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
 use crate::applicant_enrollment_review::ApplicantReviewPresentation;
+use crate::recorded_object::RecordedObject;
 use private_sqlite::{
     PreparedPair, PreparedPairCustody, PreparedPairResult, PreparedPairUse, PrivateStore,
     PrivateStoreUnavailable, read_prepared_pair, write_prepared_pair,
@@ -44,6 +45,16 @@ pub(super) struct OriginalRegistryPair<'a> {
     pub(super) workspace: &'a File,
     pub(super) main: &'a File,
     pub(super) journal: &'a File,
+    pub(super) recorded: RecordedPair<'a>,
+}
+
+/// The witnesses the preparation recorded for the objects which `control` does
+/// not name. The registry scope is digested from these and `control`.
+#[derive(Clone, Copy)]
+pub(super) struct RecordedPair<'a> {
+    pub(super) parent: &'a ObjectWitness,
+    pub(super) main: &'a ObjectWitness,
+    pub(super) journal: &'a ObjectWitness,
 }
 
 /// Only a freshly committed reservation from this running operation may create
@@ -116,10 +127,10 @@ impl OriginalRegistryPair<'_> {
             "kareero-applicant-registry-original-v1",
             self.control,
             self.workspace_name,
-            ObjectWitness::original(self.parent, true)?,
-            ObjectWitness::original(self.workspace, true)?,
-            ObjectWitness::original(self.main, false)?,
-            ObjectWitness::original(self.journal, false)?,
+            self.recorded.parent.rejoin(self.parent, true)?,
+            self.control.workspace.rejoin(self.workspace, true)?,
+            self.recorded.main.rejoin(self.main, false)?,
+            self.recorded.journal.rejoin(self.journal, false)?,
         );
         let bytes = serde_json::to_vec(&native_objects).map_err(|_| Unconfirmed)?;
         Ok(Sha256::digest(bytes).into())
@@ -434,18 +445,20 @@ impl OriginalRegistryPair<'_> {
             false,
         )
         .map_err(|_| PrivateStoreUnavailable)?;
-        if writing.original != evidence.writing_original {
+        if !evidence.writing_original.is_same_object(&writing.original) {
             return Err(PrivateStoreUnavailable);
         }
-        let witness = serde_json::to_vec(&writing.original).map_err(|_| PrivateStoreUnavailable)?;
+        let witness =
+            serde_json::to_vec(&evidence.writing_original).map_err(|_| PrivateStoreUnavailable)?;
         let operation = OwnedOperation {
             operation: Uuid::from_bytes(reviewed.operation),
             owner: &self.control.owner,
             intent: &reviewed.intent_digest,
             applicant: Uuid::from_bytes(reviewed.applicant),
         };
-        let data_parent =
-            ObjectWitness::original(self.parent, true).map_err(|_| PrivateStoreUnavailable)?;
+        // `identity` rejoined this record with the held folder above. The
+        // frozen intent was digested from it.
+        let data_parent = self.recorded.parent;
         read_prepared_pair(self.prepared(), &writing, |rows| {
             schema::require_original_schema(rows, &scope)?;
             intent::require_created_original(
@@ -471,7 +484,7 @@ impl OriginalRegistryPair<'_> {
             let presentation =
                 ApplicantReviewPresentation::from_original(evidence.presentation, name, code)
                     .filter(|p| {
-                        p.original_intent(reviewed, self.control.principal, &data_parent)
+                        p.original_intent(reviewed, self.control.principal, data_parent)
                             == Some(reviewed.intent_digest)
                     })
                     .ok_or(PrivateStoreUnavailable)?;
@@ -488,7 +501,7 @@ impl OriginalRegistryPair<'_> {
                 if !single
                     || active != evidence.receipt
                     || active_child != evidence.writing_child
-                    || active_root != evidence.writing_original
+                    || !active_root.is_same_object(&evidence.writing_original)
                     || active.applicant_id.is_nil()
                     || active.enrollment_generation.is_nil()
                     || active.selection_generation.is_nil()
@@ -519,9 +532,8 @@ impl OriginalRegistryPair<'_> {
             &writing_child_name(child)?,
             libc::O_DIRECTORY | libc::O_RDONLY,
         )?;
-        (ObjectWitness::original(&file, true)? == *witness)
-            .then_some(file)
-            .ok_or(Unconfirmed)
+        witness.rejoin(&file, true)?;
+        Ok(file)
     }
 
     /// Returns only whether all four enrollment record sets are empty. Neither

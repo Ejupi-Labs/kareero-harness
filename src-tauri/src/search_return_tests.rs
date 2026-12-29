@@ -513,3 +513,124 @@ fn independent_worker_blocks_reconciliation_then_a_durable_fence_rejects_its_lat
             .is_none()
     );
 }
+
+/// Change only the device numbers an attempt recorded, as though it had started
+/// while the disk had other ones.
+fn record_other_numbers(root: &std::path::Path, run: &str) -> String {
+    let db = Connection::open(root.join("goal-search.sqlite3")).unwrap();
+    let recorded: String = db
+        .query_row(
+            "SELECT owner_identity FROM attempt_owners WHERE run_id=?1",
+            [run],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut witness: super::super::StoreIdentity = serde_json::from_str(&recorded).unwrap();
+    witness.0.0 += 1 << 20;
+    witness.1.0 += 1 << 20;
+    let changed = serde_json::to_string(&witness).unwrap();
+    db.execute(
+        "UPDATE attempt_owners SET owner_identity=?1 WHERE run_id=?2",
+        params![changed, run],
+    )
+    .unwrap();
+    changed
+}
+
+fn recorded_identity(store: &SearchStore, run: &str) -> String {
+    let db = store.open(false).unwrap().unwrap();
+    db.query_row(
+        "SELECT owner_identity FROM attempt_owners WHERE run_id=?1",
+        [run],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_renumbered_disk_lets_an_interrupted_search_be_retried_once_its_worker_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SearchStore::new(dir.path());
+    let input = request();
+    let owner = store.admit(&input, None).unwrap();
+    assert!(store.claim(&input).unwrap());
+    assert!(store.enter(&input).unwrap());
+    let recorded = record_other_numbers(dir.path(), &input.run_id);
+    let run = store.find(&input.goal_id, None).unwrap().unwrap();
+
+    // The worker is still alive: the lock keeps the attempt unresolved.
+    let before = history(&store, &input.goal_id);
+    store.reconcile(&run).unwrap();
+    assert_eq!(history(&store, &input.goal_id), before);
+    assert_eq!(before["attempts"][0]["fenced"], false);
+    assert!(store.admit(&new_attempt(&input), None).is_err());
+
+    drop(owner);
+    store.reconcile(&run).unwrap();
+    let state = store.return_state(&input.goal_id).unwrap();
+    assert!(state.attempts[0].fenced);
+    assert!(state.attempts[0].retry_eligible);
+    assert_eq!(recorded_identity(&store, &input.run_id), recorded);
+    let retry = store
+        .change_decision(
+            &saved_goal(&input.goal_id),
+            None,
+            &open(),
+            Some(&input.run_id),
+        )
+        .unwrap();
+    store.admit(&new_attempt(&input), Some(&retry)).unwrap();
+}
+
+#[test]
+fn a_renumbered_disk_still_refuses_a_copied_or_foreign_lock_and_a_copied_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in(dir.path()).unwrap().keep();
+    let store = SearchStore::new(&root);
+    let input = request();
+    let owner = store.admit(&input, None).unwrap();
+    record_other_numbers(&root, &input.run_id);
+    let run = store.find(&input.goal_id, None).unwrap().unwrap();
+    let lock = root.join(store.owner_path(&input.run_id).unwrap());
+    let held = dir.path().join("held-lock");
+    let unresolved = |store: &SearchStore| {
+        assert!(store.reconcile(&run).is_err());
+        assert!(!store.return_state(&input.goal_id).unwrap().attempts[0].fenced);
+    };
+
+    // An unlocked copy cannot stand in for the file a live worker holds. It is
+    // written afresh because a locked file cannot be read on every system.
+    std::fs::rename(&lock, &held).unwrap();
+    std::fs::write(&lock, owner.generation()).unwrap();
+    std::fs::set_permissions(&lock, std::fs::metadata(&held).unwrap().permissions()).unwrap();
+    unresolved(&store);
+    std::fs::rename(&held, &lock).unwrap();
+    drop(owner);
+
+    // Another attempt's lock file under this attempt's name.
+    let other = StartInput {
+        goal_id: Uuid::new_v4().to_string(),
+        ..new_attempt(&input)
+    };
+    drop(store.admit(&other, None).unwrap());
+    std::fs::rename(&lock, &held).unwrap();
+    std::fs::rename(root.join(store.owner_path(&other.run_id).unwrap()), &lock).unwrap();
+    unresolved(&store);
+    std::fs::rename(&held, &lock).unwrap();
+
+    // A copied store folder keeps the names and contents with other inodes.
+    let original = dir.path().join("held-profile");
+    std::fs::rename(&root, &original).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::metadata(&original).unwrap().permissions()).unwrap();
+    for leaf in std::fs::read_dir(&original).unwrap() {
+        let leaf = leaf.unwrap();
+        std::fs::copy(leaf.path(), root.join(leaf.file_name())).unwrap();
+    }
+    unresolved(&SearchStore::new(&root));
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::rename(&original, &root).unwrap();
+
+    store.reconcile(&run).unwrap();
+    assert!(store.return_state(&input.goal_id).unwrap().attempts[0].fenced);
+}

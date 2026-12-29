@@ -456,7 +456,7 @@ impl HeldControl<'_> {
             let (control, publication) = recover(&self.path, self.review.as_ref())?;
             if publication != self.original
                 || !same_object(&self.control, &control)?
-                || ObjectWitness::original(&receipt, false)? != self.original.receipt
+                || self.original.receipt.rejoin(&receipt, false).is_err()
                 || !self.still_current()
             {
                 return Err(Unconfirmed);
@@ -464,9 +464,7 @@ impl HeldControl<'_> {
             if let Some((held, expected)) = bound_child {
                 let name = allocation::reserved_name(&self.original)?;
                 let current = open_child(self.review.workspace(), &name, DIRECTORY)?;
-                if !same_object(held, &current)?
-                    || &ObjectWitness::original(&current, true)? != expected
-                {
+                if !same_object(held, &current)? || expected.rejoin(&current, true).is_err() {
                     return Err(Unconfirmed);
                 }
             }
@@ -533,11 +531,10 @@ impl HeldPreparation for HeldControl<'_> {
             .as_ref()
             .is_none_or(|parent| parent.is_current(&parent.location))
             && self.path.recheck().is_ok()
-            && observed_leaf(self.path.last(), ORIGINAL)
-                .ok()
-                .flatten()
-                .as_ref()
-                == Some(&self.original.receipt)
+            && is_recorded_leaf(
+                Some(&self.original.receipt),
+                observed_leaf(self.path.last(), ORIGINAL).ok().flatten(),
+            )
     }
 }
 
@@ -690,7 +687,10 @@ fn recover(
         || original.reviewed != *scope.reviewed()
         || original.recovery_context != scope.recovery_context()
         || original.origin.owner != scope.owner()
-        || &original.origin.workspace != scope.workspace_witness()
+        || !original
+            .origin
+            .workspace
+            .is_same_object(scope.workspace_witness())
     {
         return Err(Unconfirmed);
     }
@@ -705,7 +705,6 @@ fn read_published_control(
     if observed_leaf(parent, PENDING)?.is_some() {
         return Err(Unconfirmed);
     }
-    let fingerprint = ObjectWitness::original(receipt, false)?;
     let mut bytes = Vec::new();
     receipt
         .take(MAX_ORIGINAL_BYTES + 1)
@@ -717,20 +716,20 @@ fn read_published_control(
     if !matches!(original.version, 1 | 2)
         || (original.version == 2) != original.child_reservation.is_some()
         || original.child_reservation == Some([0; 16])
-        || original.account_home
-            != ObjectWitness::original(&path.directories[path.private_from], true)?
-        || original.application_config
-            != ObjectWitness::original(&path.directories[path.directories.len() - 2], true)?
-        || original.receipt != fingerprint
         || original.origin.principal != unsafe { libc::geteuid() }
-        || original.origin.control_parent != ObjectWitness::original(parent, true)?
     {
         return Err(Unconfirmed);
     }
+    original
+        .account_home
+        .rejoin(&path.directories[path.private_from], true)?;
+    original
+        .application_config
+        .rejoin(&path.directories[path.directories.len() - 2], true)?;
+    original.receipt.rejoin(receipt, false)?;
+    original.origin.control_parent.rejoin(parent, true)?;
     let control = open_child(parent, CONTROL, libc::O_RDONLY | libc::O_NONBLOCK)?;
-    if ObjectWitness::original(&control, false)? != original.origin.control {
-        return Err(Unconfirmed);
-    }
+    original.origin.control.rejoin(&control, false)?;
     Ok((control, original, Sha256::digest(bytes).into()))
 }
 
@@ -830,9 +829,7 @@ fn hold_below_home<'a>(
     let receipt = open_child(path.last(), ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
     scope.observe_original(&receipt, true)?;
     let (control, original) = recover(&path, scope.as_ref())?;
-    if ObjectWitness::original(&receipt, false)? != original.receipt {
-        return Err(Unconfirmed);
-    }
+    original.receipt.rejoin(&receipt, false)?;
     scope.observe_original(&control, false)?;
     let held = HeldControl {
         data_parent,

@@ -1,9 +1,10 @@
 //! Reserve one native-chosen directory under the verified application data
 //! parent. The independent account control retains the reservation and original
 //! child witness across restarts. A directory name can never recover a child.
-use super::super::registry::OriginalRegistryPair;
+use super::super::registry::{OriginalRegistryPair, RecordedPair};
 use super::*;
 use crate::applicant_enrollment_review::ApplicantReviewPresentation;
+use crate::recorded_object::RecordedObject;
 use crate::saved_goal_entries::{
     ApplicantContinuity, ApplicantSelection, HeldApplicantSelection, Unavailable,
 };
@@ -86,11 +87,8 @@ impl HeldPreparation for AllocatedWorkspace<'_> {
             && held_child(self.control.review.workspace(), &self.name)
                 .ok()
                 .flatten()
-                .and_then(|f| ObjectWitness::original(&f, true).ok())
-                .as_ref()
-                == Some(&self.origin.workspace)
-            && ObjectWitness::original(&self.child, true).ok().as_ref()
-                == Some(&self.origin.workspace)
+                .is_some_and(|f| self.origin.workspace.rejoin(&f, true).is_ok())
+            && self.origin.workspace.rejoin(&self.child, true).is_ok()
     }
     fn can_release(&self) -> bool {
         self.control.can_release() && self.still_current()
@@ -240,12 +238,11 @@ fn perform_allocation(
     } else {
         libc::LOCK_EX
     };
-    if unsafe { libc::flock(log.as_raw_fd(), lock | libc::LOCK_NB) } != 0
-        || !outer.still_current()
-        || ObjectWitness::original(&log, false)? != outer.original.origin.control
+    if unsafe { libc::flock(log.as_raw_fd(), lock | libc::LOCK_NB) } != 0 || !outer.still_current()
     {
         return Err(Unconfirmed);
     }
+    outer.original.origin.control.rejoin(&log, false)?;
     verify(&outer.objects())?;
     let records = history(&mut log)?;
     let Some((
@@ -263,7 +260,7 @@ fn perform_allocation(
     if parent_origin != &outer.original.origin
         || reviewed != &outer.original.reviewed
         || *child != child_id
-        || parent.original != parent_origin.workspace
+        || !parent_origin.workspace.is_same_object(&parent.original)
         || (prepare_fresh_pair && !rest.is_empty())
     {
         return Err(Unconfirmed);
@@ -285,9 +282,7 @@ fn perform_allocation(
             ..,
         ] => {
             let child = held_child(parent.path.last(), &name)?.ok_or(Unconfirmed)?;
-            if ObjectWitness::original(&child, true)? != *original {
-                return Err(Unconfirmed);
-            }
+            original.rejoin(&child, true)?;
             (child, original.clone())
         }
         _ => return Err(Unconfirmed),
@@ -647,8 +642,7 @@ fn with_verified_first_active<T>(
     let current = || {
         read.current()
             && preparation_digest(&read.control_log).ok() == Some(evidence.preparation_digest)
-            && ObjectWitness::original(&root, true).ok().as_ref()
-                == Some(&evidence.writing_original)
+            && evidence.writing_original.rejoin(&root, true).is_ok()
             && pair
                 .open_writing_root(evidence.writing_child, &evidence.writing_original)
                 .is_ok()
@@ -789,13 +783,12 @@ impl HeldWritingOwner<'_> {
 
     pub(crate) fn current(&self) -> bool {
         (self.current)()
-            && ObjectWitness::original(self.directory, true).ok().as_ref() == Some(self.original)
-            && ObjectWitness::original(self.workspace, true).ok().as_ref()
-                == Some(self.workspace_original)
-            && ObjectWitness::original(self.control_parent, true)
-                .ok()
-                .as_ref()
-                == Some(self.control_original)
+            && self.original.rejoin(self.directory, true).is_ok()
+            && self.workspace_original.rejoin(self.workspace, true).is_ok()
+            && self
+                .control_original
+                .rejoin(self.control_parent, true)
+                .is_ok()
             && self.principal == unsafe { libc::geteuid() }
             && (self.current)()
     }
@@ -885,6 +878,8 @@ struct PreparedRegistryWrite<'a, 'control> {
     main: File,
     journal: File,
     read_journal: File,
+    main_original: ObjectWitness,
+    journal_original: ObjectWitness,
     content: &'a PreparedRegistryContent,
 }
 
@@ -914,6 +909,7 @@ impl<'a, 'control> PreparedRegistryWrite<'a, 'control> {
         }
         // Closing another ordinary fd for the main can drop SQLite's process
         // locks. Retain only its metadata descriptor before opening the pager.
+        let main_original = main.original.clone();
         drop(main);
         let held = Self {
             workspace,
@@ -923,6 +919,8 @@ impl<'a, 'control> PreparedRegistryWrite<'a, 'control> {
             main: metadata_main,
             journal: journal.file,
             read_journal,
+            main_original,
+            journal_original: journal.original,
             content,
         };
         held.current().then_some(held).ok_or(Unconfirmed)
@@ -943,6 +941,11 @@ impl<'a, 'control> PreparedRegistryWrite<'a, 'control> {
             workspace: &self.workspace.child,
             main: &self.main,
             journal: &self.journal,
+            recorded: RecordedPair {
+                parent: &self.workspace.control.original.origin.workspace,
+                main: &self.main_original,
+                journal: &self.journal_original,
+            },
         })
     }
 
@@ -1017,6 +1020,8 @@ struct PreparedRegistryRead<'a> {
     control_log: File,
     main: File,
     journal: File,
+    main_original: ObjectWitness,
+    journal_original: ObjectWitness,
     records: Vec<Record>,
     consent: Box<dyn PassiveRegistryConsent + 'a>,
     continuity: OriginalContinuity,
@@ -1030,11 +1035,10 @@ impl<'a> PreparedRegistryRead<'a> {
         }
         let consent = outer.review.hold_passive_registry().ok_or(Unconfirmed)?;
         let mut control_log = File::open(descriptor_path(&outer.control))?;
-        if unsafe { libc::flock(control_log.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0
-            || ObjectWitness::original(&control_log, false)? != outer.original.origin.control
-        {
+        if unsafe { libc::flock(control_log.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
             return Err(Unconfirmed);
         }
+        outer.original.origin.control.rejoin(&control_log, false)?;
         let continuity = OriginalContinuity::new()?;
         continuity.observe(&control_log, true)?;
         let records = history(&mut control_log)?;
@@ -1084,11 +1088,9 @@ impl<'a> PreparedRegistryRead<'a> {
         let journal = open_child(&child, JOURNAL, libc::O_RDONLY)?;
         continuity.observe(&main, true)?;
         continuity.observe(&journal, true)?;
-        if ObjectWitness::original(&main, false)? != *main_id
-            || ObjectWitness::original(&journal, false)? != *journal_id
-        {
-            return Err(Unconfirmed);
-        }
+        main_id.rejoin(&main, false)?;
+        journal_id.rejoin(&journal, false)?;
+        let (main_original, journal_original) = (main_id.clone(), journal_id.clone());
         let held = Self {
             allocated: AllocatedWorkspace {
                 control: outer,
@@ -1099,6 +1101,8 @@ impl<'a> PreparedRegistryRead<'a> {
             control_log,
             main,
             journal,
+            main_original,
+            journal_original,
             records,
             consent,
             continuity,
@@ -1119,6 +1123,11 @@ impl<'a> PreparedRegistryRead<'a> {
             .ok_or(Unconfirmed)?;
         let workspace_name = self.allocated.name.to_str().map_err(|_| Unconfirmed)?;
         Ok(super::super::registry::OriginalRegistryPair {
+            recorded: RecordedPair {
+                parent: &self.allocated.control.original.origin.workspace,
+                main: &self.main_original,
+                journal: &self.journal_original,
+            },
             control: &self.allocated.origin,
             parent_path: &parent.location,
             parent: parent.original_directory(),

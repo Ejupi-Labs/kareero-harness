@@ -1,6 +1,7 @@
 //! Existing-only return to a named enrollment with independent settlement.
 use super::{settlement::HeldSettlement, *};
 use crate::applicant_enrollment_review::ApplicantReviewPresentation;
+use crate::recorded_object::RecordedObject;
 
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct ReturningSnapshot {
@@ -133,7 +134,10 @@ fn with_returning_control<T>(
     let settlement = HeldSettlement::open(path.last(), &digest)?;
     let evidence = settlement.evidence();
     if origin.version != 2
-        || origin.origin.workspace != *data_parent.original_identity()
+        || !origin
+            .origin
+            .workspace
+            .is_same_object(data_parent.original_identity())
         || evidence.receipt.operation_id.as_bytes() != &origin.reviewed.operation
         || evidence.receipt.applicant_id.as_bytes() != &origin.reviewed.applicant
     {

@@ -108,3 +108,11 @@ status reachability after Send and Check settle. If the stock run cannot establi
 conditions, mark the affected criterion incomplete. The existing broker timeout test provides
 separately attributed diagnostic coverage. Any new deterministic diagnostic requires its own
 approved test-only scope, artifact and method record.
+
+## Installed file identity
+
+This applies to every browser the [managed registration](../../../tools/pair_listing_browser.py) pairs on Linux. The installation record keeps, for the host executable, the pairing file and the manifest, the device, inode and SHA-256 written at installation. A restart can change the device number of an unchanged file, so both the registration tool and the [Mozilla launch checks](../../../src-tauri/crates/listing-inbox/src/mozilla_registration.rs) ignore the recorded device and inode. A file is the installed one when its exact path, owner, mode and SHA-256 match, under the existing ancestor, link and size checks. The record format is unchanged.
+
+So a file replaced by identical bytes with the same owner and mode at the same path counts as the installed file, and unpairing removes it. A link, another path, owner, mode or content stays refused and is left untouched.
+
+Acceptance: after only the recorded device numbers change, delivery, unpairing and pairing again work. Changed content, mode or a linked file stays refused. Verify with the listing host's registration tests and `tests/browser-pairing`.

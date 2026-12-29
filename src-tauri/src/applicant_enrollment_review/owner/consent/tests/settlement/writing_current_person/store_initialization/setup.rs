@@ -321,3 +321,46 @@ fn setup_never_follows_a_linked_storage_name() {
         fs::remove_file(name).unwrap();
     }
 }
+
+#[test]
+fn a_renumbered_disk_keeps_the_writing_storage_usable() {
+    let Some((location, config, _)) = confirmed_without_storage() else {
+        return;
+    };
+    assert_eq!(set_up(&config, &location), (true, StoreResult::Empty));
+    let _restarted = crate::recorded_object::renumbered_disk::restart();
+    let before = snapshot(&config, &location);
+    assert_eq!(
+        Candidate::new(&config, &location).open(),
+        (true, StoreResult::Empty)
+    );
+    assert_eq!(set_up(&config, &location), (true, StoreResult::Empty));
+    assert_eq!(snapshot(&config, &location), before);
+}
+
+#[test]
+fn a_renumbered_disk_lets_an_interrupted_setup_finish() {
+    let Some((location, config, _)) = confirmed_without_storage() else {
+        return;
+    };
+    let paths = StorePaths::original(&config, &location);
+    for point in [
+        StorePoint::ReservationDurable,
+        StorePoint::PairDurable,
+        StorePoint::GenesisClosed,
+    ] {
+        interrupt_setup(&config, &location, point);
+        let restarted = crate::recorded_object::renumbered_disk::restart();
+        assert_not_set_up(&config, &location);
+        assert_eq!(set_up(&config, &location), (true, StoreResult::Empty));
+        drop(restarted);
+        remove_storage(&paths);
+    }
+
+    // The completion line was cut short.
+    assert_eq!(set_up(&config, &location), (true, StoreResult::Empty));
+    truncate(&paths.record, first_line(&paths) + 400);
+    let _restarted = crate::recorded_object::renumbered_disk::restart();
+    assert_not_set_up(&config, &location);
+    assert_eq!(set_up(&config, &location), (true, StoreResult::Empty));
+}

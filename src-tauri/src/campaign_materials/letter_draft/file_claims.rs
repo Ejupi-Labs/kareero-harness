@@ -12,6 +12,7 @@ use crate::{
     career_documents::{
         ClaimDestination, DocumentStore, GeneratedFileBinding, GeneratedFileCustody, StoredDocument,
     },
+    recorded_object::RecordedObject,
     store_file::{StoreFile, Witness},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -89,6 +90,11 @@ struct Execution {
     entered: bool,
 }
 
+/// Whether today's Documents store is the one a claim recorded.
+fn is_recorded_store(recorded: Witness, found: Option<Witness>) -> bool {
+    found.is_some_and(|found| recorded.is_same_object(&found))
+}
+
 struct Claim {
     frozen: Frozen,
     bytes: Vec<u8>,
@@ -148,8 +154,10 @@ fn read_claim(
     if saved.request_id != request.request_id
         || saved.anchor.original.operation_id.to_string() != original
         || saved.revision_id.to_string() != revision
-        || frozen.materials != materials
-        || frozen.documents.is_some_and(|owner| owner.0 != materials.0)
+        || !frozen.materials.is_same_object(&materials)
+        || frozen
+            .documents
+            .is_some_and(|owner| !owner.0.is_same_object(&materials.0))
         || !valid_id(frozen.token)
         || frozen.byte_length != bytes.len()
         || frozen.filename != filename(&Kind::Letter)
@@ -189,10 +197,10 @@ fn read_claim(
         .transpose()?;
     if executor.as_ref().is_some_and(|execution| {
         !valid_id(execution.actor)
-            || execution.documents.0 != materials.0
+            || !execution.documents.0.is_same_object(&materials.0)
             || frozen
                 .documents
-                .is_some_and(|before| before != execution.documents)
+                .is_some_and(|before| !before.is_same_object(&execution.documents))
     }) || receipt.as_ref().is_some_and(|file| {
         executor.as_ref().is_none_or(|execution| !execution.entered)
             || !Uuid::parse_str(&file.file_version_id).is_ok_and(valid_id)
@@ -233,9 +241,12 @@ impl Claim {
         if self
             .executor
             .as_ref()
-            .is_some_and(|executor| Some(executor.documents) != before)
-            || self.frozen.documents.is_some() && self.frozen.documents != before
-            || before.is_some_and(|owner| owner.0 != self.frozen.materials.0)
+            .is_some_and(|executor| !is_recorded_store(executor.documents, before))
+            || self
+                .frozen
+                .documents
+                .is_some_and(|recorded| !is_recorded_store(recorded, before))
+            || before.is_some_and(|owner| !owner.0.is_same_object(&self.frozen.materials.0))
         {
             return Err(Error::StoreUnavailable);
         }
@@ -561,7 +572,11 @@ pub(crate) fn finish_with_access(
             if matches!(status, FileStatus::Pending) {
                 let docs = DocumentStore::new(root);
                 let before = docs.identity().map_err(|_| Error::StoreUnavailable)?;
-                if claim.frozen.documents.is_some() && claim.frozen.documents != before {
+                if claim
+                    .frozen
+                    .documents
+                    .is_some_and(|recorded| !is_recorded_store(recorded, before))
+                {
                     return Err(Error::StoreUnavailable);
                 }
                 access.recheck()?;
@@ -683,6 +698,48 @@ pub(crate) fn finish_with_access(
         },
         access,
     )
+}
+
+/// Rewrite one claim's recorded numbers, and its binding digest to match, as a
+/// fixture for a claim written while the disk had other numbers.
+#[cfg(test)]
+pub(crate) fn rewrite_recorded_numbers(
+    root: &Path,
+    request: &FileRequest,
+    admission: impl Fn(&mut Witness),
+    execution: impl Fn(&mut Witness),
+) {
+    let db = Connection::open(root.join(campaign_materials::FILE)).unwrap();
+    let id = request.request_id.to_string();
+    let (frozen, executor): (String, Option<String>) = db
+        .query_row(
+            "SELECT frozen,executor FROM letter_file_claims WHERE request=?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let mut frozen: Frozen = serde_json::from_str(&frozen).unwrap();
+    admission(&mut frozen.materials);
+    if let Some(documents) = &mut frozen.documents {
+        admission(documents);
+    }
+    let executor = executor.map(|raw| {
+        let mut recorded: Execution = serde_json::from_str(&raw).unwrap();
+        execution(&mut recorded.documents);
+        encode(&recorded).unwrap()
+    });
+    let changed = db
+        .execute(
+            "UPDATE letter_file_claims SET frozen=?1,binding_digest=?2,executor=?3 WHERE request=?4",
+            params![
+                encode(&frozen).unwrap(),
+                evidence_digest(&frozen).unwrap(),
+                executor,
+                id
+            ],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
 }
 
 fn record_receipt(

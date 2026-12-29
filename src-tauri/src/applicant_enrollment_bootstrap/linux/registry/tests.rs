@@ -19,6 +19,8 @@ struct OriginalWorkspace {
     directory: File,
     main: File,
     control: ControlOrigin,
+    main_original: ObjectWitness,
+    journal_original: ObjectWitness,
 }
 
 impl OriginalWorkspace {
@@ -51,7 +53,13 @@ impl OriginalWorkspace {
             control_parent: ObjectWitness::original(&parent, true).unwrap(),
             workspace: ObjectWitness::original(&directory, true).unwrap(),
         };
+        let witness = |name: &str| {
+            let leaf = File::open(directory_path.join(name)).unwrap();
+            ObjectWitness::original(&leaf, false).unwrap()
+        };
         Self {
+            main_original: witness("applicant-registry.sqlite3"),
+            journal_original: witness("applicant-registry.sqlite3-journal"),
             at,
             parent,
             directory,
@@ -94,6 +102,11 @@ impl OriginalWorkspace {
             workspace: &self.directory,
             main: &self.main,
             journal,
+            recorded: RecordedPair {
+                parent: &self.control.control_parent,
+                main: &self.main_original,
+                journal: &self.journal_original,
+            },
         }
     }
 
@@ -320,6 +333,89 @@ fn same_display_original_receipt_keeps_b_selected_until_deliberate_return_to_a()
         returned_a.active.selection_generation,
         evidence.receipt.selection_generation
     );
+}
+
+#[test]
+fn a_renumbered_disk_keeps_the_recorded_enrollment_readable() {
+    let files = OriginalWorkspace::new();
+    let owner = files.control.owner;
+    let code = "5b5b5b-5b5b5b";
+    let presentation = ApplicantReviewPresentation::from_original(
+        Uuid::from_bytes([91; 16]),
+        "Original".into(),
+        code.into(),
+    )
+    .unwrap();
+    let mut original = reviewed(
+        41,
+        51,
+        ApplicantContext::DistinctNew {
+            proof_generation: [11; 16],
+        },
+    );
+    original.intent_digest = presentation
+        .original_intent(
+            &original,
+            files.control.principal,
+            &files.control.control_parent,
+        )
+        .unwrap();
+    let journal = files.journal(true);
+    let writer = files.pair(&journal);
+    confirmed(writer.initialize(&ControlledOriginal));
+    let reservation =
+        confirmed(writer.reserve_writing_namespace(&ControlledOriginal, &owner, &original));
+    let child = reservation.child_id();
+    let root = confirmed(writer.create_writing_namespace(
+        &ControlledOriginal,
+        &files.journal(false),
+        reservation,
+    ));
+    let receipt = confirmed(writer.commit_enrollment(&ControlledOriginal, &root, "Original", code));
+    drop(journal);
+
+    let _restarted = crate::recorded_object::renumbered_disk::restart();
+    let evidence = |writing_original: ObjectWitness| OriginalEnrollment {
+        presentation: presentation.review_id,
+        preparation_digest: [0; 32],
+        writing_child: child,
+        writing_original,
+        receipt: receipt.clone(),
+    };
+    let journal = files.journal(false);
+    let read = |reviewed: &ReviewedPreparation, writing: ObjectWitness| {
+        files.pair(&journal).read_returning_enrollment(
+            &ControlledOriginal,
+            reviewed,
+            &evidence(writing),
+            |_| Ok(()),
+            false,
+        )
+    };
+    let recorded = root.original().clone();
+    let returned = read(&original, recorded.clone()).unwrap();
+    assert_eq!(returned.active, receipt);
+    assert_eq!(returned.presentation, presentation);
+    assert_eq!(returned.active_root, recorded);
+
+    let mut other_inode = recorded.clone();
+    other_inode.inode += 1;
+    assert!(read(&original, other_inode).is_err());
+    let mut other_handle = recorded.clone();
+    other_handle.handle[0] ^= 1;
+    assert!(read(&original, other_handle).is_err());
+    let mut changed_intent = original.clone();
+    changed_intent.intent_digest[0] ^= 1;
+    assert!(read(&changed_intent, recorded.clone()).is_err());
+
+    let writing = files
+        .at
+        .path()
+        .join("workspace")
+        .join(format!("applicant-writing-{}", child.simple()));
+    fs::rename(&writing, files.at.path().join("held-original")).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&writing).unwrap();
+    assert!(read(&original, recorded).is_err(), "a swapped folder");
 }
 
 #[test]

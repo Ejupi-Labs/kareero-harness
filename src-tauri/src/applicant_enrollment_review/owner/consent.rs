@@ -22,6 +22,7 @@ use crate::applicant_enrollment_bootstrap::linux::{
     ProvisionalEffect, ProvisionalEffectCustody, anchor::PublishedControl,
 };
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
+use crate::recorded_object::RecordedObject;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::fs::File;
@@ -375,7 +376,10 @@ fn owns_published_effect(
     original.reviewed == proposal.intent.original
         && original.origin.owner == proposal.intent.owner
         && original.origin.principal == proposal.workspace.principal()
-        && &original.origin.workspace == proposal.workspace.original_identity()
+        && original
+            .origin
+            .workspace
+            .is_same_object(proposal.workspace.original_identity())
         && original.recovery_context == proposal.intent.recovery
         && original.child_reservation.is_some()
         && (effect == ProvisionalEffect::CreateRegistryWorkspace) != bound_child.is_some()

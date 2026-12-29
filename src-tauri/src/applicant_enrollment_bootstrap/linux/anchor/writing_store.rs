@@ -1,6 +1,7 @@
 //! One isolated direction store under freshly held original applicant custody.
 //! The immutable account owner binds the prepared pair and its independent history.
 use super::*;
+use crate::recorded_object::RecordedObject;
 use private_sqlite::{
     PreparedPair, PreparedPairCustody, PreparedPairResult, PreparedPairUse, PreparedRows,
     PrivateStore, PrivateStoreUnavailable, read_prepared_pair, write_prepared_pair,
@@ -212,15 +213,15 @@ impl OwnerRecord {
             journal: self.journal.as_ref().ok_or(Unconfirmed)?,
             history: self.history.as_ref().ok_or(Unconfirmed)?,
         };
-        if pair.main == pair.journal
-            || pair.main == &self.record
-            || pair.journal == &self.record
-            || pair.history == &self.record
-            || pair.history == pair.main
-            || pair.history == pair.journal
-            || pair.namespace == &self.workspace
-            || pair.namespace == &self.writing_directory
-            || pair.namespace == &self.control_parent
+        if pair.main.is_same_object(pair.journal)
+            || pair.main.is_same_object(&self.record)
+            || pair.journal.is_same_object(&self.record)
+            || pair.history.is_same_object(&self.record)
+            || pair.history.is_same_object(pair.main)
+            || pair.history.is_same_object(pair.journal)
+            || pair.namespace.is_same_object(&self.workspace)
+            || pair.namespace.is_same_object(&self.writing_directory)
+            || pair.namespace.is_same_object(&self.control_parent)
         {
             return Err(Unconfirmed);
         }
@@ -266,7 +267,9 @@ fn parse_complete(
         serde_json::from_slice(lines.next().ok_or(Unconfirmed)?).map_err(|_| Unconfirmed)?;
     let complete: OwnerRecord =
         serde_json::from_slice(lines.next().ok_or(Unconfirmed)?).map_err(|_| Unconfirmed)?;
-    let expected = OwnerRecord::reservation(owner, ObjectWitness::original(file, false)?);
+    // Later comparisons and the storage scope use the recorded witness.
+    let record = reserved.record.rejoin(file, false)?.clone();
+    let expected = OwnerRecord::reservation(owner, record);
     if lines.next().is_some()
         || reserved != expected
         || complete != reserved.complete(complete.objects()?)?
@@ -282,7 +285,7 @@ fn parse_complete(
 }
 
 fn matches(file: &File, directory: bool, expected: &ObjectWitness) -> bool {
-    ObjectWitness::original(file, directory).ok().as_ref() == Some(expected)
+    expected.rejoin(file, directory).is_ok()
 }
 
 fn named(parent: &File, name: &CStr, directory: bool, expected: &ObjectWitness) -> bool {

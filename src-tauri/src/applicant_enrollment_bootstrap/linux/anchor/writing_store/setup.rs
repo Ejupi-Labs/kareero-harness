@@ -100,7 +100,24 @@ fn unfinished(owner: &HeldWritingOwner<'_>) -> Result<Unfinished, Unconfirmed> {
             .ok_or(Unconfirmed);
     };
     let recorded = record.bytes(MAX_RECORD_BYTES)?;
-    let reservation = OwnerRecord::reservation(owner, record.witness.clone());
+    // A complete first line carries the numbers this creation was recorded
+    // with. The creation's other objects were recorded with the same ones.
+    let written = recorded
+        .split_inclusive(|byte| *byte == b'\n')
+        .next()
+        .filter(|line| line.ends_with(b"\n"))
+        .and_then(|line| serde_json::from_slice::<OwnerRecord>(line).ok())
+        .map(|first| first.record)
+        .filter(|first| first.is_same_object(&record.witness));
+    let found_record = record.witness.clone();
+    let as_recorded = |witness: &ObjectWitness| match &written {
+        Some(written) if witness.device == found_record.device => ObjectWitness {
+            device: written.device,
+            ..witness.clone()
+        },
+        _ => witness.clone(),
+    };
+    let reservation = OwnerRecord::reservation(owner, as_recorded(&record.witness));
     let reserved = record_line(&reservation)?;
     found.record = Some((record, reserved.len().min(recorded.len()) as u64));
     if recorded.len() < reserved.len() {
@@ -132,10 +149,10 @@ fn unfinished(owner: &HeldWritingOwner<'_>) -> Result<Unfinished, Unconfirmed> {
     found.journal = Found::under(&held, JOURNAL, false)?;
     let identity = match (&found.main, &found.journal, &found.history) {
         (Some(main), Some(journal), Some(history)) => Some(reservation.complete(StoreObjects {
-            namespace: &directory.witness,
-            main: &main.witness,
-            journal: &journal.witness,
-            history: &history.witness,
+            namespace: &as_recorded(&directory.witness),
+            main: &as_recorded(&main.witness),
+            journal: &as_recorded(&journal.witness),
+            history: &as_recorded(&history.witness),
         })?),
         _ => None,
     };
