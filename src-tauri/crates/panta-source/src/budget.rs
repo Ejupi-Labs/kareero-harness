@@ -135,8 +135,10 @@ impl PreviewBudget {
     ) -> Result<Budget, AccessError> {
         let opened = self.root.open(
             &self.profile,
-            self.original_binding,
-            !self.found_provider_entry,
+            budget_file::linux::ReviewedHistory {
+                binding: self.original_binding,
+                may_create: !self.found_provider_entry,
+            },
             before_use,
             after_creation,
             after_stage,

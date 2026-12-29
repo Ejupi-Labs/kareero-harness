@@ -288,15 +288,16 @@ impl ReviewRoot {
     pub(crate) fn open(
         &self,
         profile: &Path,
-        expected: Option<[u8; 32]>,
-        may_create: bool,
+        history: ReviewedHistory,
         before_use: impl FnOnce(),
         after_creation: impl FnOnce(&CStr, &OwnedFd),
         after_stage: impl FnOnce(&CStr),
         after_leaf: impl FnOnce(),
     ) -> Result<OrdinaryOpening, AccessError> {
         let prior = super::binding(profile)?;
-        if (expected.is_some() && prior != expected) || (!may_create && prior.is_none()) {
+        if (history.binding.is_some() && prior != history.binding)
+            || (!history.may_create && prior.is_none())
+        {
             return Err(UNAVAILABLE);
         }
         self.verify(profile)?;
@@ -397,6 +398,12 @@ impl ReviewRoot {
             fresh,
         })
     }
+}
+
+/// What the review saw of the request history, and whether opening may still create one.
+pub(crate) struct ReviewedHistory {
+    pub(crate) binding: Option<[u8; 32]>,
+    pub(crate) may_create: bool,
 }
 
 pub(crate) struct OrdinaryOpening {
