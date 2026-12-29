@@ -839,3 +839,28 @@ fn saved_browser_address_must_satisfy_company_page_policy() {
         assert!(!is_public_company_page(address), "{address}");
     }
 }
+
+#[tokio::test]
+async fn a_page_which_is_slow_to_tokenize_neither_blocks_a_poll_nor_outlasts_the_deadline() {
+    // Tokenizing compares each attribute of one tag with all earlier ones.
+    let attributes: String = (0..30_000).map(|index| format!(" a{index}")).collect();
+    let body = format!("<p{attributes}>");
+    let started = Instant::now();
+    let mut read = std::pin::pin!(read_with(
+        PAGE,
+        started + Duration::from_millis(200),
+        |_| ready(Ok(vec![peer()])),
+        |_, _, _| ready(Ok(reply(200, None, body.clone()))),
+    ));
+    let mut longest_poll = Duration::ZERO;
+    let result = std::future::poll_fn(|context| {
+        let polled = Instant::now();
+        let outcome = read.as_mut().poll(context);
+        longest_poll = longest_poll.max(polled.elapsed());
+        outcome
+    })
+    .await;
+    assert_eq!(result, Err(ReadError::Timeout));
+    assert!(longest_poll < Duration::from_millis(100), "{longest_poll:?}");
+    assert!(started.elapsed() < Duration::from_secs(1));
+}

@@ -461,13 +461,21 @@ where
                     .ok()
                     .and_then(|value| i64::try_from(value.as_secs()).ok())
                     .ok_or(ReadError::Unavailable)?;
-                return parse_observed_page(
-                    &response.body,
-                    source_url,
-                    &current,
-                    observed_at,
-                    with_opening && redirects == 0,
-                );
+                // A caller may poll this read while it holds a lock, and no
+                // deadline can interrupt tokenizing. A hostile page takes long.
+                let source_url = source_url.to_owned();
+                let final_url = current.clone();
+                return tokio::task::spawn_blocking(move || {
+                    parse_observed_page(
+                        &response.body,
+                        &source_url,
+                        &final_url,
+                        observed_at,
+                        with_opening && redirects == 0,
+                    )
+                })
+                .await
+                .map_err(|_| ReadError::Unavailable)?;
             }
         }
         Err(ReadError::Refused)
