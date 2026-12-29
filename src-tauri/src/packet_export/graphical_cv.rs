@@ -1,19 +1,22 @@
-//! Editable, photo-free comparison output. All text comes from the materialized
+//! Editable two-column output. All text comes from the materialized
 //! CV. The caller supplies explicit presentation choices for that same ledger.
 use super::{DOC_RELS, ROOT_RELS, TYPES};
-use crate::campaign_materials::{
-    Draft, DraftParagraph, FactChoice, Kind, NarrativeChoice, Provenance,
-};
+#[cfg(test)]
+use crate::campaign_materials::NarrativeChoice;
+use crate::campaign_materials::{Draft, DraftParagraph, FactChoice, Kind, Provenance};
+use serde::{Deserialize, Serialize};
 use std::io::{self, Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ColumnWidths {
     Equal,
     WiderLeft,
     WiderRight,
 }
 
+#[cfg(test)]
 pub(crate) struct Layout<'a> {
     /// Explicit designation of the selected narrative's two leading lines.
     pub name_and_contact: Option<&'a NarrativeChoice>,
@@ -23,6 +26,7 @@ pub(crate) struct Layout<'a> {
     pub start_next: Option<&'a FactChoice>,
 }
 
+#[cfg(test)]
 pub(crate) struct Composition {
     pub bytes: Vec<u8>,
     pub identity_applied: bool,
@@ -64,11 +68,12 @@ fn match_group(
     next: &mut usize,
     text: &str,
     source: Provenance,
+    exact_text: bool,
 ) -> io::Result<()> {
     let first = *next;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let paragraph = paragraphs.get(*next).ok_or_else(invalid)?;
-        if paragraph.text != line || paragraph.provenance != source {
+        if (exact_text && paragraph.text != line) || paragraph.provenance != source {
             return Err(invalid());
         }
         *next += 1;
@@ -79,11 +84,11 @@ fn match_group(
     Ok(())
 }
 
-pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composition> {
+fn start_of_body(draft: &Draft) -> io::Result<usize> {
     let request = &draft.request;
     let paragraphs = &draft.paragraphs;
     if request.kind != Kind::Cv
-        || request.facts.is_empty()
+        || (request.facts.is_empty() && request.narrative.is_none())
         || request.facts.len() != draft.facts.len()
         || paragraphs.len() > 64
         || paragraphs.first().is_none_or(|p| {
@@ -102,9 +107,21 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
                 file_version_id: selected.file_version_id.clone(),
                 content_digest: selected.content_digest.clone(),
             },
+            true,
         )?;
     }
-    let body_start = next;
+    Ok(next)
+}
+
+#[cfg(test)]
+pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composition> {
+    let request = &draft.request;
+    let paragraphs = &draft.paragraphs;
+    if request.facts.is_empty() {
+        return Err(invalid());
+    }
+    let body_start = start_of_body(draft)?;
+    let mut next = body_start;
     let identity_applied = body_start == 3 && layout.name_and_contact == request.narrative.as_ref();
     let mut headings = Vec::new();
     let mut column_break = None;
@@ -124,6 +141,7 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
                 id: choice.id.clone(),
                 revision: choice.revision.clone(),
             },
+            true,
         )?;
         if layout.headings.contains(&choice) {
             if next - first < 2 {
@@ -144,7 +162,106 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
     {
         return Err(invalid());
     }
+    let bytes = write_columns(
+        paragraphs,
+        body_start,
+        identity_applied,
+        &headings,
+        layout.widths,
+        column_break,
+        None,
+    )?;
+    Ok(Composition {
+        bytes,
+        identity_applied,
+    })
+}
 
+/// The retained Materials read has already verified the full authored and
+/// membership ancestry. Count its original occurrences per source, while the
+/// exact effective saved paragraph text remains the text written to Word.
+pub(crate) fn compose_retained(
+    draft: &Draft,
+    widths: ColumnWidths,
+    start_next: Option<&FactChoice>,
+    photo: Option<&cv_photo::RenderedPhoto>,
+) -> io::Result<Vec<u8>> {
+    let request = &draft.request;
+    let paragraphs = &draft.paragraphs;
+    let body_start = start_of_body(draft)?;
+    let mut next = body_start;
+    let mut column_break = None;
+    for (choice, fact) in request.facts.iter().zip(&draft.facts) {
+        if choice.id != fact.id
+            || choice.revision != fact.revision
+            || choice.wording != fact.contribution
+        {
+            return Err(invalid());
+        }
+        let first = next;
+        match_group(
+            paragraphs,
+            &mut next,
+            &fact.contribution,
+            Provenance::Fact {
+                id: fact.id.clone(),
+                revision: fact.revision.clone(),
+            },
+            false,
+        )?;
+        if Some(choice) == start_next {
+            if first == body_start || column_break.is_some() {
+                return Err(invalid());
+            }
+            column_break = Some(first);
+        }
+    }
+    if next != paragraphs.len() || column_break.is_some() != start_next.is_some() {
+        return Err(invalid());
+    }
+    if photo.is_some() && (body_start == 0 || body_start >= paragraphs.len()) {
+        return Err(invalid());
+    }
+    write_columns(
+        paragraphs,
+        body_start,
+        false,
+        &[],
+        widths,
+        column_break,
+        photo,
+    )
+}
+
+/// The optional image is a run on the last existing full-width paragraph.
+/// It never replaces text, adds an identity, or changes the column break.
+fn inline_picture(width: u32, height: u32) -> String {
+    format!(
+        concat!(
+            r#"<w:r><w:br/><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" "#,
+            r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" "#,
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" distT="0" distB="0" distL="0" distR="0">"#,
+            r#"<wp:extent cx="{0}" cy="{1}"/><wp:docPr id="1" name="CV photo" descr="Photo"/>"#,
+            r#"<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>"#,
+            r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>"#,
+            r#"<pic:nvPicPr><pic:cNvPr id="1" name="CV photo"/><pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr></pic:nvPicPr>"#,
+            r#"<pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"#,
+            r#"<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{0}" cy="{1}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>"#,
+            r#"</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+        ),
+        width, height
+    )
+}
+
+fn write_columns(
+    paragraphs: &[DraftParagraph],
+    body_start: usize,
+    identity_applied: bool,
+    headings: &[usize],
+    widths: ColumnWidths,
+    column_break: Option<usize>,
+    photo: Option<&cv_photo::RenderedPhoto>,
+) -> io::Result<Vec<u8>> {
     let mut xml = format!(r#"<w:document xmlns:w="{WORD}"><w:body>"#);
     for (index, line) in paragraphs.iter().enumerate() {
         let style = if identity_applied && index == 1 {
@@ -178,10 +295,17 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
             .replace('<', "&lt;")
             .replace('>', "&gt;");
         xml.push_str(&format!(
-            r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
+            r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#
         ));
+        if let Some(picture) = photo.filter(|_| index + 1 == body_start) {
+            xml.push_str(&inline_picture(
+                picture.metrics.width_emu,
+                picture.metrics.height_emu,
+            ));
+        }
+        xml.push_str("</w:p>");
     }
-    let (left, right) = match layout.widths {
+    let (left, right) = match widths {
         ColumnWidths::Equal => (4333, 4333),
         ColumnWidths::WiderLeft => (5070, 3596),
         ColumnWidths::WiderRight => (3596, 5070),
@@ -189,12 +313,21 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
     xml.push_str(&format!(r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{left}" w:space="360"/><w:col w:w="{right}" w:space="0"/></w:cols></w:sectPr></w:body></w:document>"#));
 
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut types = TYPES.to_owned();
+    let mut relationships = DOC_RELS.to_owned();
+    if photo.is_some() {
+        types = types.replace(
+            "</Types>",
+            r#"<Override PartName="/word/media/cv-photo.png" ContentType="image/png"/></Types>"#,
+        );
+        relationships=relationships.replace("</Relationships>",r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/cv-photo.png"/></Relationships>"#);
+    }
     let style_sheet = styles();
     for (name, value) in [
-        ("[Content_Types].xml", TYPES),
+        ("[Content_Types].xml", types.as_str()),
         ("_rels/.rels", ROOT_RELS),
         ("word/styles.xml", style_sheet.as_str()),
-        ("word/_rels/document.xml.rels", DOC_RELS),
+        ("word/_rels/document.xml.rels", relationships.as_str()),
         ("word/document.xml", xml.as_str()),
     ] {
         archive.start_file(
@@ -205,8 +338,14 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
         )?;
         archive.write_all(value.as_bytes())?;
     }
-    Ok(Composition {
-        bytes: archive.finish()?.into_inner(),
-        identity_applied,
-    })
+    if let Some(picture) = photo {
+        archive.start_file(
+            "word/media/cv-photo.png",
+            SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Stored)
+                .last_modified_time(zip::DateTime::default()),
+        )?;
+        archive.write_all(&picture.png)?;
+    }
+    Ok(archive.finish()?.into_inner())
 }

@@ -30,6 +30,15 @@ impl EventQueue {
         &mut self,
         mut inspect: impl FnMut(u32, &[u8]) -> Result<(), Unconfirmed>,
     ) -> Result<(), Unconfirmed> {
+        self.drain_native(|_, mask, _, name| inspect(mask, name))
+    }
+    /// The one actual workspace publication needs the native watch identity and
+    /// paired rename cookie. Ordinary continuity retains its existing callback.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn drain_native(
+        &mut self,
+        mut inspect: impl FnMut(i32, u32, u32, &[u8]) -> Result<(), Unconfirmed>,
+    ) -> Result<(), Unconfirmed> {
         let mut buffer = [0u8; 8192];
         loop {
             let count = match self.0.read(&mut buffer) {
@@ -52,7 +61,7 @@ impl EventQueue {
                 if event.mask & (libc::IN_Q_OVERFLOW | libc::IN_IGNORED | libc::IN_UNMOUNT) != 0 {
                     return Err(Unconfirmed);
                 }
-                inspect(event.mask, name)?;
+                inspect(event.wd, event.mask, event.cookie, name)?;
                 events = &events[length..];
             }
         }

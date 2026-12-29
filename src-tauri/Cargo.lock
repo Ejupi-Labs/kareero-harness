@@ -806,6 +806,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "52560adf09603e58c9a7ee1fe1dcb95a16927b17c127f0ac02d6e768a0e25bc1"
 
 [[package]]
+name = "cv-photo"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "jpeg-decoder",
+ "png 0.18.1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2267,6 +2278,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2306,6 +2323,7 @@ dependencies = [
  "base64 0.22.1",
  "campaign-launcher",
  "controlled-portal",
+ "cv-photo",
  "dirs",
  "dom_query",
  "getrandom 0.4.3",

@@ -4,6 +4,8 @@ import { validPacketScope } from './campaign-document-packet';
 import type { MaterialOperation, MaterialReview } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
 import type { WordingReceipt, WordingService } from './campaign-cv-wording';
+import type { CvLayout, CvLayoutPreview } from './campaign-cv-layout';
+import type { GraphicalFileService } from './campaign-cv-graphical-file';
 
 export type FactReference = { id: string; revision: string };
 type Publication = MaterialReview['draft']['eligibility']['observationRevision'];
@@ -19,6 +21,7 @@ export type CvWordingDepartureApproval = { current(): boolean };
 export type CvWordingDeparture = {
   approve(signal: AbortSignal): CvWordingDepartureApproval | false | Promise<CvWordingDepartureApproval | false>;
   ownsChoice(control: HTMLButtonElement, signal: AbortSignal): boolean;
+  showChoice(signal: AbortSignal): void;
 };
 export type CvDraftWorkspace = {
   holdLeave(owner: CvWordingDeparture): () => void;
@@ -55,6 +58,8 @@ export type ExportReceipt = ExportReference & { document: SavedDocument; origin:
 export type Result<T> = { ok: true; value: T } | { ok: false; reason: string };
 export type CvDraftService = {
   wording?: WordingService;
+  graphicalFile?: GraphicalFileService;
+  previewLayout?(view: DraftView, layout: CvLayout): Promise<Result<CvLayoutPreview>>;
   read(context: PacketContext, draftId?: string, review?: MaterialOperation): Promise<Result<DraftView | null>>;
   takeover(context: PacketContext, review: MaterialOperation): Promise<Result<DraftView>>;
   stage(input: OrderRequest): Promise<Result<OrderSave>>;
@@ -187,7 +192,8 @@ function validProposedOrder(parent: FactReference[], order: FactReference[], int
   }
 }
 
-function possibleOrderSave(earlier: KnownOrder, saved: OrderRevision, intent: OrderIntent): boolean {
+function possibleOrderSave(earlier: KnownOrder, saved: OrderRevision, intent: OrderIntent, orderKnown: boolean): boolean {
+  if (intent.kind === 'reorder' && saved.order.length < 2) return false;
   const gap = saved.ordinal - earlier.ordinal - 1;
   const wording = Number(earlier.authoredWordingDigest !== saved.authoredWordingDigest);
   if (gap < wording) return false;
@@ -204,7 +210,7 @@ function possibleOrderSave(earlier: KnownOrder, saved: OrderRevision, intent: Or
   if (intent.kind === 'restore_section') {
     return orderChanges(earlier.order, withoutSection(saved.order, intent.target), true) + wording <= gap;
   }
-  if (intent.kind === 'reorder' && gap === wording && sameOrder(earlier.order, saved.order)) return false;
+  if (intent.kind === 'reorder' && gap === wording && orderKnown && sameOrder(earlier.order, saved.order)) return false;
   return orderChanges(earlier.order, saved.order, false) + wording <= gap;
 }
 
@@ -387,8 +393,12 @@ function validDraftReceipts(view: DraftView, proof?: WordingProof): boolean {
     if (outcome.state !== 'committed') return true;
     if (intent.kind === 'reorder' && parent?.order && sameOrder(request.order, parent.order)) return false;
     const saved = outcome.revision;
-    const earlier = newestFirst.find(row => row.ordinal < saved.ordinal) ?? root;
-    return possibleOrderSave(earlier, saved, intent);
+    const earlier = newestFirst.find(row => row.ordinal < saved.ordinal);
+    if (earlier) return possibleOrderSave(earlier, saved, intent, true);
+    // Without section changes, the head tells us which facts existed at the
+    // root. Only a retained revision or restore target can tell us their order.
+    const rootOrder = evidence.get(view.root.operationId)?.order;
+    return possibleOrderSave({ ordinal: 1, order: rootOrder ?? original }, saved, intent, rootOrder !== undefined);
   });
 }
 

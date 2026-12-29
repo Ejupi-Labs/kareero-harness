@@ -15,7 +15,7 @@ static DOCUMENT_LOCK: Mutex<()> = Mutex::new(());
 static HISTORY_LOCK: Mutex<()> = Mutex::new(());
 static PACKET_LOCK: Mutex<()> = Mutex::new(());
 static MATERIALS_LOCK: Mutex<()> = Mutex::new(());
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "linux", feature = "cv-inspection-workspace")))]
 static INSPECTION_CUSTODY_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 static LETTER_ATTEMPT_LOCK: Mutex<()> = Mutex::new(());
@@ -159,7 +159,18 @@ fn open_access(
     create: bool,
 ) -> Result<Option<BoundDatabase>, VacancyError> {
     let guard = store_lock(kind).lock().map_err(|_| VacancyError::store())?;
-    open_guarded(root, leaf, writable, create, guard)
+    open_guarded(root, leaf, writable, create, None, guard)
+}
+
+/// Only the original claim may create a previously absent Documents store.
+/// A competing creator requires a new decision about the destination.
+pub(crate) fn create_claimed_documents(
+    root: &Path,
+    leaf: &'static str,
+    profile: (u64, u64),
+) -> Result<BoundDatabase, VacancyError> {
+    let guard = DOCUMENT_LOCK.lock().map_err(|_| VacancyError::store())?;
+    open_guarded(root, leaf, true, true, Some(profile), guard)?.ok_or_else(VacancyError::store)
 }
 
 fn store_lock(kind: StoreKind) -> &'static Mutex<()> {
@@ -177,7 +188,7 @@ fn store_lock(kind: StoreKind) -> &'static Mutex<()> {
 
 /// Only first legacy inspection briefly needs both stores in order.
 /// Bound the in-process wait as well as SQLite's separate busy timeout.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
 pub(crate) fn open_for_reservation(
     root: &Path,
     leaf: &'static str,
@@ -188,14 +199,17 @@ pub(crate) fn open_for_reservation(
         time::{Duration, Instant},
     };
 
-    if !matches!(kind, StoreKind::Materials | StoreKind::InspectionCustody) {
-        return Err(VacancyError::store());
+    match kind {
+        StoreKind::Materials => (),
+        #[cfg(test)]
+        StoreKind::InspectionCustody => (),
+        _ => return Err(VacancyError::store()),
     }
     let lock = store_lock(kind);
     let deadline = Instant::now() + Duration::from_millis(500);
     loop {
         match lock.try_lock() {
-            Ok(guard) => return open_guarded(root, leaf, true, false, guard),
+            Ok(guard) => return open_guarded(root, leaf, true, false, None, guard),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -209,6 +223,7 @@ fn open_guarded(
     leaf: &'static str,
     writable: bool,
     create: bool,
+    new_in_profile: Option<(u64, u64)>,
     guard: MutexGuard<'static, ()>,
 ) -> Result<Option<BoundDatabase>, VacancyError> {
     if !directory_exists(root).map_err(|_| VacancyError::store())? {
@@ -225,8 +240,15 @@ fn open_guarded(
         }
     }
     let path = root.join(leaf);
+    if let Some(expected) = new_in_profile
+        && crate::store_file::directory_identity(root).map_err(|_| VacancyError::store())?
+            != expected
+    {
+        return Err(VacancyError::store());
+    }
+    let mut created = None;
     match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_file() => (),
+        Ok(meta) if meta.file_type().is_file() && new_in_profile.is_none() => (),
         Err(error) if error.kind() == ErrorKind::NotFound && !create => return Ok(None),
         Err(error) if error.kind() == ErrorKind::NotFound => {
             let mut options = OpenOptions::new();
@@ -237,17 +259,210 @@ fn open_guarded(
                 options.mode(0o600);
             }
             match options.open(&path) {
-                Ok(file) => drop(file),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
+                Ok(file) if new_in_profile.is_some() => created = Some(file),
+                Ok(_) => (),
+                Err(error)
+                    if error.kind() == ErrorKind::AlreadyExists && new_in_profile.is_none() => {}
                 Err(_) => return Err(VacancyError::store()),
             }
         }
         _ => return Err(VacancyError::store()),
     }
+    // A claimed store must still be the file this call created exclusively.
+    let claimed = match new_in_profile {
+        Some(expected) => Some((expected, created.ok_or_else(VacancyError::store)?)),
+        None => None,
+    };
+    connect_bound(
+        root,
+        leaf,
+        writable,
+        create,
+        claimed,
+        guard,
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+        None,
+    )
+    .map(Some)
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn original_handle(db: &Connection) -> bool {
+    use rusqlite::ffi;
+    let mut moved: std::ffi::c_int = -1;
+    // SQLite owns the main file for this entire borrow. The control writes one int.
+    let rc = unsafe {
+        ffi::sqlite3_file_control(
+            db.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_HAS_MOVED,
+            std::ptr::addr_of_mut!(moved).cast(),
+        )
+    };
+    rc == ffi::SQLITE_OK && moved == 0
+}
+
+/// SQLite's Unix VFS owns a process lock on the byte following PENDING_BYTE.
+/// The device printed for a lock can differ from a subvolume's file device.
+/// Ask the kernel about the exact file directly, without acquiring a lock.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn reserved_byte_held(identity: (u64, u64)) -> bool {
+    use std::{mem::MaybeUninit, os::fd::RawFd};
+    const RESERVED_BYTE: libc::off_t = 0x4000_0001;
+    // The descriptor number is observed, never borrowed as a Rust file or closed.
+    // A descriptor disappearing or changing files during a check invalidates that check.
+    let same_original = |fd: RawFd| {
+        let mut metadata = MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: fstat checks the numeric descriptor and initializes this record on success.
+        if unsafe { libc::fstat(fd, metadata.as_mut_ptr()) } != 0 {
+            return false;
+        }
+        // SAFETY: the successful fstat above initialized the metadata.
+        let metadata = unsafe { metadata.assume_init() };
+        let inode = metadata.st_ino;
+        // Some 32-bit Linux ABIs expose a narrower ino_t.
+        #[cfg(target_pointer_width = "32")]
+        let inode = u64::from(inode);
+        (metadata.st_dev, inode) == identity
+    };
+    let Ok(entries) = fs::read_dir("/proc/self/fd") else {
+        return false;
+    };
+    for entry in entries.take(4096).flatten() {
+        let Some(fd) = entry.file_name().to_str().and_then(|s| s.parse().ok()) else {
+            continue;
+        };
+        if !same_original(fd) {
+            continue;
+        }
+        // An OFD conflict query sees even our own POSIX lock. F_GETLK would
+        // ignore it. The first matching descriptor must pass every check.
+        // SAFETY: Linux flock consists of integer fields. Input l_pid must be zero.
+        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+        lock.l_type = libc::F_WRLCK as _;
+        lock.l_whence = libc::SEEK_SET as _;
+        lock.l_start = RESERVED_BYTE;
+        lock.l_len = 1;
+        // SAFETY: the kernel checks fd and writes only the supplied flock.
+        let rc = unsafe { libc::fcntl(fd, libc::F_OFD_GETLK, &mut lock) };
+        return same_original(fd)
+            && rc == 0
+            && i32::from(lock.l_type) == libc::F_WRLCK
+            && i32::from(lock.l_whence) == libc::SEEK_SET
+            && lock.l_start == RESERVED_BYTE
+            && lock.l_len == 1
+            && lock.l_pid > 0
+            && lock.l_pid as u32 == std::process::id();
+    }
+    false
+}
+
+/// Use the ordinary pager on a file the controlled owner still holds after
+/// exclusive creation. This path cannot create, recover or adopt a database.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn connect_new_materials(
+    root: &Path,
+    leaf: &'static str,
+    original: &std::fs::File,
+) -> Result<BoundDatabase, VacancyError> {
+    let guard = MATERIALS_LOCK
+        .try_lock()
+        .map_err(|_| VacancyError::store())?;
+    connect_bound(root, leaf, true, true, None, guard, Some(original))
+}
+
+/// Initialize only the custody inode already created exclusively by the live setup owner.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn connect_new_inspection_custody(
+    root: &Path,
+    leaf: &'static str,
+    original: &std::fs::File,
+) -> Result<BoundDatabase, VacancyError> {
+    let guard = INSPECTION_CUSTODY_LOCK
+        .try_lock()
+        .map_err(|_| VacancyError::store())?;
+    let bound = connect_bound(root, leaf, true, true, None, guard, Some(original))?;
+    bound.db.pragma_update(None, "trusted_schema", "OFF")?;
+    bound.recheck()?;
+    Ok(bound)
+}
+
+/// The ordinary inspection reader may only open an existing initialized custody ledger.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn open_inspection_custody_read(
+    root: &Path,
+    leaf: &'static str,
+) -> Result<Option<BoundDatabase>, VacancyError> {
+    open_existing_inspection_ledger(root, leaf, false)
+}
+
+/// Only the existing inspection ledger can receive confirmed passage positions.
+/// The caller keeps the original ledger and inspection lock held across this open.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn open_inspection_custody_write(
+    root: &Path,
+    leaf: &'static str,
+) -> Result<Option<BoundDatabase>, VacancyError> {
+    if leaf != "saved-cv-inspection-custody.sqlite3" {
+        return Err(VacancyError::store());
+    }
+    open_existing_inspection_ledger(root, leaf, true)
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+fn open_existing_inspection_ledger(
+    root: &Path,
+    leaf: &'static str,
+    writable: bool,
+) -> Result<Option<BoundDatabase>, VacancyError> {
+    let guard = INSPECTION_CUSTODY_LOCK
+        .try_lock()
+        .map_err(|_| VacancyError::store())?;
+    let bound = open_guarded(root, leaf, writable, false, None, guard)?;
+    if let Some(bound) = &bound {
+        bound.db.pragma_update(None, "trusted_schema", "OFF")?;
+        bound.recheck()?;
+    }
+    Ok(bound)
+}
+
+fn connect_bound(
+    root: &Path,
+    leaf: &'static str,
+    writable: bool,
+    allow_empty: bool,
+    claimed: Option<((u64, u64), fs::File)>,
+    guard: MutexGuard<'static, ()>,
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    original: Option<&std::fs::File>,
+) -> Result<BoundDatabase, VacancyError> {
+    let path = root.join(leaf);
     let witness = StoreFile::bind(root, leaf, true).map_err(|_| VacancyError::store())?;
+    if let Some((expected, file)) = claimed {
+        if witness.witness().map_err(|_| VacancyError::store())?.0 != expected
+            || !witness
+                .matches_handle(&file)
+                .map_err(|_| VacancyError::store())?
+        {
+            return Err(VacancyError::store());
+        }
+        // Close the creation handle before SQLite takes any advisory locks.
+        drop(file);
+    }
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    if let Some(first) = original {
+        check_read_snapshot(&witness, root, leaf)?;
+        if !witness
+            .matches_handle(first)
+            .map_err(|_| VacancyError::store())?
+            || first.metadata().map_err(|_| VacancyError::store())?.len() != 0
+        {
+            return Err(VacancyError::store());
+        }
+    }
     #[cfg(not(unix))]
     witness
-        .rollback_header(create)
+        .rollback_header(allow_empty)
         .map_err(|_| VacancyError::store())?;
     let flags = if writable {
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -257,7 +472,7 @@ fn open_guarded(
     let db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     #[cfg(unix)]
     witness
-        .rollback_header(&db, create)
+        .rollback_header(&db, allow_empty)
         .map_err(|_| VacancyError::store())?;
     witness.recheck().map_err(|_| VacancyError::store())?;
     db.busy_timeout(std::time::Duration::from_millis(500))?;
@@ -277,13 +492,13 @@ fn open_guarded(
     } else {
         db.pragma_update(None, "query_only", "ON")?;
     }
-    Ok(Some(BoundDatabase {
+    Ok(BoundDatabase {
         db,
         witness,
         root: root.to_owned(),
         leaf,
         _lock: guard,
-    }))
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -515,6 +730,41 @@ pub(crate) mod tests {
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
             record("unchanged after reopen");
         }
+
+        // This is the live passage writer's mutex and existing-only opener.
+        const LEAF: &str = "saved-cv-inspection-custody.sqlite3";
+        let dir = tempfile::tempdir().unwrap();
+        let writer = || open_inspection_custody_write(dir.path(), LEAF);
+        assert!(writer().unwrap().is_none());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(open_inspection_custody_write(dir.path(), "materials.sqlite3").is_err());
+        let database = open(dir.path(), LEAF, true, StoreKind::InspectionCustody)
+            .unwrap()
+            .unwrap();
+        database
+            .db
+            .execute_batch("CREATE TABLE fixture(value INTEGER)")
+            .unwrap();
+        assert!(writer().is_err());
+        drop(database);
+        let before = std::fs::read(dir.path().join(LEAF)).unwrap();
+        let ledger = writer().unwrap().unwrap();
+        assert!(original_handle(&ledger.db));
+        assert_eq!(
+            ledger
+                .db
+                .query_row("PRAGMA trusted_schema", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert!(open_inspection_custody_read(dir.path(), LEAF).is_err());
+        ledger.recheck().unwrap();
+        drop(ledger);
+        let journal = dir.path().join(format!("{LEAF}-journal"));
+        std::fs::write(&journal, b"unresolved").unwrap();
+        assert!(writer().is_err());
+        assert_eq!(std::fs::read(&journal).unwrap(), b"unresolved");
+        assert_eq!(std::fs::read(dir.path().join(LEAF)).unwrap(), before);
     }
 
     /// The child attempts an immediate transaction and rolls it back if it can acquire the writer.

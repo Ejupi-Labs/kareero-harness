@@ -1844,7 +1844,7 @@ describe('leaving a saved goal with an entered application', () => {
       key(destinationFocus as HTMLInputElement, 'keyup');
     }
     expect(calls('list_campaign_materials')).toEqual(history
-      ? [['list_campaign_materials', { input: { goalId: earlier.id, before: null } }]] : []);
+      ? [['list_campaign_materials', { input: { goalId: earlier.id, before: null, view: 'document_history' } }]] : []);
     expect(calls('get_goal_agent_session')).toEqual(history
       ? [] : [['get_goal_agent_session', { input: { goalId: earlier.id } }]]);
     expect(f.agentMutations).toEqual([]);

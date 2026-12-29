@@ -1,22 +1,44 @@
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import { invoke } from '@tauri-apps/api/core';
-import { agreesWithLetterFile, appendMaterialText, confirmsMaterialFile, letterFileHold, materialFileIdentity, recordedLetterFile, sameMaterialReview, validHistoricalMaterial, type LetterHistoryAnchor, type MaterialReview, type UnavailableSectionReview } from './campaign-reviewed-material';
-import { isGoalId, type Invoke } from './local-goals';
-import { createNativeCvDraftService, readMaterialHistoryPage, readOriginalLetterHistory } from './native-campaign-reviewed-material';
-import { bindingForReview, sameValue, validOrderCheck, validOrderPage, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
+import { agreesWithLetterFile, appendMaterialText, confirmsMaterialFile, letterFileHold, materialFileIdentity, recordedLetterFile, sameMaterialReview, validHistoricalMaterial, validHistoricalProjection, type LetterHistoryAnchor, type MaterialReview, type UnavailableSectionReview } from './campaign-reviewed-material';
+import { isGoalId, newGoalId, type Invoke } from './local-goals';
+import { createNativeCvDraftService, type DocumentHistoryItem, readDocumentHistoryPage, readMaterialHistoryPage, readMaterialPage, readOriginalLetterHistory } from './native-campaign-reviewed-material';
+import type { GraphicalReview } from './campaign-cv-graphical-file';
+import type { GraphicalFileReference } from './campaign-cv-graphical-action';
+import { graphicalHistoryDetail, graphicalRowKey, historyPosition, isGraphicalItem, paintGraphicalChoice, sameGraphicalVersion, type GraphicalItem } from './goal-graphical-history';
+import { createSavedCvPairs } from './saved-cv-pair';
+import { attachSavedCvPair } from './saved-cv-pair-view';
+import { attachSavedFileReader } from './saved-graphical-contents';
+import { resumeGraphicalDraft } from './graphical-cv-history-editor';
+import './goal-graphical-history.css';
+import { bindingForReview, exactOperation, sameValue, validDraftView, validOrderCheck, validOrderPage, type CvDraftWorkspace, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
 import { observeReviewText } from './review-text-interaction';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { SavedCvReceipts } from './saved-cv-receipt';
-import { revealSavedCvControl, savedCvReceiptControl, unconfirmedCvFile } from './saved-cv-receipt-view';
-import { revealWorkspaceControl } from './workspace-focus';
+import { revealSavedCvControl, savedCvReceiptControl, unconfirmedCvFile, watchCvFileReader, type ReadSavedCvPages } from './saved-cv-receipt-view';
+import { focusWithoutMovingReadingPosition, revealWorkspaceControl } from './workspace-focus';
+import { createSavedApplicationPackets } from './native-saved-application-packets';
+import { mountSavedApplicationPackets } from './saved-application-packets';
 import type { SavedDocument } from './career-documents';
+import type { SavedBinding } from './saved-cv-inspection-contract';
+import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
+import { validDocument } from './campaign-material-document';
+import { createProfileAdapter } from './local-profile-facts';
+import { object } from './campaign-packet-row';
+import type { AppStatusPublication, OpenCareerProfile } from './campaign-cv-wording-editor';
+import type { StatusPublication } from './workspace-controls';
 
 let historyNumber = 0;
 
 export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean };
-export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void,
-  call: Invoke = invoke, initialLetter?: HistoryLetterEntry, focusOnMount = false) {
+export type HistoryGraphicalEntry = GraphicalFileReference & { focusOnMount: boolean };
+type HistoryDraftOptions = { workspace?: CvDraftWorkspace; makeId?: () => string;
+  announce?: (text: string) => StatusPublication | void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined;
+  correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages };
+export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke,
+  initialLetter?: HistoryLetterEntry, initialGraphical?: HistoryGraphicalEntry, draftOptions: HistoryDraftOptions = {},
+  focusOnMount = false) {
   const doc = host.ownerDocument;
   const heading = doc.createElement('h1');
   heading.textContent = 'Document review history';
@@ -26,6 +48,12 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   reviewMessage.setAttribute('role', 'status');
   const list = doc.createElement('ul'), detail = doc.createElement('section');
   const rows = new Map<string, MaterialReview>();
+  const graphRows = new Map<string, GraphicalItem>();
+  let deferredItems: readonly DocumentHistoryItem[] = [];
+  let openedGraphical: { review: GraphicalReview; view: ReturnType<typeof graphicalHistoryDetail>; held: boolean;
+    fileReader?: ReturnType<typeof attachSavedFileReader>;
+    comparison?: ReturnType<typeof attachSavedCvPair> } | undefined;
+  let editor: { target: HTMLElement; dispose(): void } | undefined;
   const receipts = new SavedCvReceipts(goalId, call);
   const heldFiles = new Set<string>();
   const heldInteractions = new Set<AbortController>();
@@ -34,17 +62,21 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   // A refresh replaces the visible pages. Keep the first section identity even when its row moves off the page.
   const sectionIdentities = new Map<string, UnavailableSectionReview>();
   const drafts = createNativeCvDraftService(call);
+  const pairs = drafts.graphicalFile && createSavedCvPairs(call, goalId, receipts, drafts.graphicalFile.readContents);
   const letter = initialLetter && structuredClone(initialLetter);
   const knownLetterFiles = new Map<string, LetterHistoryAnchor>();
   if (letter?.file || letter?.recordedFile) knownLetterFiles.set(letter.original.operationId, letter);
   const recordedChoices = new Map<string, ReturnType<typeof choiceIdentity>>();
   const letterChoices = new Map<string, { review?: MaterialReview; refusal?: string }>();
   let disposed = false, catalogRead = 0, reviewRead = 0, displayedReview = 0, cursor: string | null = null;
-  let pendingSectionRead: number | undefined, pendingRefresh: number | undefined;
+  let pendingSectionRead: number | undefined, pendingRefresh: number | undefined, pendingCatalogRead: number | undefined;
+  const pendingRecoveryReads = new Set<() => boolean>();
   let lookupVersion = 0, requestedLookup: HTMLElement | undefined;
   let displayed: { review: MaterialReview; title: HTMLElement; status: HTMLElement } | null = null;
   let cvDetail: { id: string; status: HTMLElement; controls: HTMLElement;
     receipt?: ReturnType<typeof savedCvReceiptControl> } | undefined;
+  let draftEditor: ReturnType<typeof mountCampaignCvDraft> | undefined;
+  let draftVisit = 0, checkingReturn = false;
   // Keep the last stable message until its replacement is actually visible.
   const progress = new Map<HTMLElement, { previous: string; previousLetterId?: string;
     waiting?: AbortController; resultLetterId?: string }>();
@@ -169,9 +201,19 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   scopeHint.textContent = 'Campaign document reviews for this goal. Reopen a Browser or manual listing to see its application versions.';
   section.append(heading, exit, scopeHint);
   if (letter) section.append(letterMessage, checkLetter);
-  section.append(lookup, catalogMessage, list, paging, reviewMessage, detail, letterAnnouncement);
+  const packets = button('Saved application packets', openPackets);
+  const packetHint = doc.createElement('p');
+  packetHint.setAttribute('role', 'status');
+  packetHint.id = idField.id + '-packets';
+  packets.setAttribute('aria-describedby', packetHint.id);
+  let packetVisit: { host: HTMLElement; view: ReturnType<typeof mountSavedApplicationPackets> } | undefined;
+  section.append(lookup, catalogMessage, list, paging, reviewMessage, detail, letterAnnouncement, packets, packetHint);
   host.replaceChildren(section);
-  const currentHost = () => !disposed && host.isConnected && section.parentElement === host;
+  // History is out of reach while saved packets or a continued draft replace it. The graphical
+  // editor also hides it, but returns through History's own checks.
+  const currentHost = () => !disposed && host.isConnected && section.parentElement === host && !packetVisit && !draftEditor;
+  const draftHandoffReady = () => currentHost() && !checkingReturn && pendingCatalogRead === undefined &&
+    pendingSectionRead === undefined && !Array.from(pendingRecoveryReads).some(current => current());
   const activeElement = () => currentHost() && doc.hasFocus() ? doc.activeElement : null;
   const reviewBinding = (row: Pick<MaterialReview, 'operation' | 'contentDigest'>) =>
     `${row.operation.operationId}:${row.operation.reviewDigest}:${row.contentDigest}`;
@@ -193,10 +235,41 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   section.addEventListener('focusin', event => {
     const target = event.target;
     if (restoring || !(target instanceof HTMLElement)) return;
-    if (target === heading || target === exit || target === checkLetter || target === idField || target === find ||
+    if (target === heading || target === exit || target === packets || target === checkLetter || target === idField || target === find ||
         list.contains(target) || paging.contains(target) || target === displayed?.title) revealHistoryFocus(target);
   });
-  if (focusOnMount || (initialLetter?.focusOnMount ?? !!activeElement())) heading.focus();
+  if (focusOnMount || (initialLetter?.focusOnMount ?? initialGraphical?.focusOnMount ?? !!activeElement())) heading.focus();
+
+  function openPackets() {
+    if (packetVisit || !currentHost()) return;
+    const openingEditor = openedGraphical && !openedGraphical.held && openedGraphical.view.edit.hasAttribute('aria-disabled');
+    if (!draftHandoffReady() || openingEditor || progress.size || heldInteractions.size || cvDetail?.receipt?.pending()) {
+      packetHint.textContent = 'Wait for the current review to finish, then choose Saved application packets again.';
+      return;
+    }
+    packetHint.textContent = '';
+    const position = captureDocumentScroll(doc), selection = doc.getSelection();
+    const range = selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode &&
+        section.contains(selection.anchorNode) && section.contains(selection.focusNode)
+      ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : null;
+    const child = doc.createElement('div');
+    section.hidden = true; section.inert = true;
+    host.append(child);
+    const view = mountSavedApplicationPackets(child, goalId, createSavedApplicationPackets(goalId, call), () => {
+      if (disposed || packetVisit?.host !== child || child.parentElement !== host || section.parentElement !== host) return;
+      packetVisit = undefined;
+      child.remove();
+      section.hidden = false; section.inert = false;
+      if (!currentHost()) return;
+      restoring = true;
+      try {
+        focusWithoutMovingReadingPosition(packets);
+        if (range && section.contains(range[0]) && section.contains(range[2])) selection?.setBaseAndExtent(...range);
+        position.restore();
+      } finally { restoring = false; }
+    });
+    packetVisit = { host: child, view };
+  }
 
   function rememberLetterFile(row: MaterialReview) {
     const id = row.operation.operationId;
@@ -211,8 +284,25 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
   }
 
+  function dismissFileReaders() {
+    openedGraphical?.fileReader?.dismiss();
+    openedGraphical?.comparison?.clear();
+  }
+
+  function comparisonHeld({ operation, composition }: GraphicalReview) {
+    return !pairs || [operation, composition.root, composition.revision]
+      .some(reference => pairs.held(reference.operationId));
+  }
+
+  function updateComparison() {
+    const current = openedGraphical;
+    if (!current?.comparison) return;
+    current.comparison.availability(current.held || comparisonHeld(current.review), more.hasAttribute('aria-disabled'));
+  }
+
   function claimRecoveryIntent() {
     cvDetail?.receipt?.close();
+    dismissFileReaders();
     pendingSectionRead = undefined;
     retainedStatusSelection?.abort();
     reviewRead++;
@@ -385,6 +475,131 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     present();
   }
 
+  async function currentCandidate(scope: DraftBinding['scope']) {
+    const { context, publication } = scope;
+    const { campaignId, pantaContextId, assessmentId, selection } = context;
+    const description = publication as typeof publication & Record<string, unknown>;
+    if (typeof description.title !== 'string' ||
+        (description.organization !== null && typeof description.organization !== 'string')) return false;
+    const input = { version: 1, goalId, assessmentId, draftSource: { selection, publication },
+      ...(campaignId ? { action: 'get', campaignId } : { action: 'get_panta', contextId: pantaContextId }) };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('unavailable')), 10_000); });
+      const reply = await Promise.race([call('manage_goal_packet_candidate', { input }), limit]);
+      if (!object(reply) || reply.version !== 1 || reply.status !== 'candidate' || reply.goalId !== goalId ||
+          reply.assessmentId !== assessmentId || reply.title !== description.title || reply.organization !== description.organization ||
+          typeof reply.candidateDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(reply.candidateDigest) ||
+          !sameValue(reply.officialIdentity, publication.identity)) return false;
+      if (campaignId) return reply.campaignId === campaignId && reply.contextId === undefined && reply.sourceKind === undefined;
+      return reply.campaignId === undefined && reply.sourceKind === 'panta_local' && reply.contextId === pantaContextId &&
+        reply.vacancyId === selection.vacancyId && sameValue(reply.selection, selection) && object(reply.eligibility) &&
+        reply.eligibility.goalId === goalId && reply.eligibility.assessmentId === assessmentId &&
+        sameValue(reply.eligibility.vacancySourceIdentity, publication.identity) && sameValue(reply.eligibility.observationRevision, publication);
+    } catch { return false; }
+    finally { clearTimeout(timer); }
+  }
+
+  async function readCurrentDraft(owner: NonNullable<typeof cvDetail>, original: SavedBinding, stillHere: () => boolean) {
+    if (!draftHandoffReady() || draftEditor || cvDetail !== owner || !displayed ||
+        original.lineage.kind !== 'draft' || !stillHere()) return false;
+    const review = displayed.review, lineage = original.lineage, scope = bindingForReview(review);
+    if (!exactOperation(original.review, review.operation) || !exactOperation(lineage.exportedReview, review.operation) ||
+        original.fileVersionId !== review.document?.fileVersionId || lineage.revisionId !== review.operation.operationId) return false;
+    const expected = { scope, draftId: lineage.draftId }, visit = ++draftVisit;
+    const reading = captureDocumentScroll(doc);
+    const current = () => visit === draftVisit && draftHandoffReady() && cvDetail === owner && displayed?.review === review && stillHere();
+    const reviewIsValid = (value: MaterialReview) => validHistoricalProjection(value, goalId) &&
+      sameValue(bindingForReview(value), scope);
+    const result = await drafts.read(scope.context, expected.draftId, review.operation);
+    if (!current() || !result.ok || !result.value || !validDraftView(result.value, scope.context, reviewIsValid, expected) ||
+        !exactOperation(result.value.root, lineage.root)) return false;
+    const view = result.value;
+    const exported = [view.head, view.previous].find(row => row?.operation.operationId === lineage.revisionId);
+    if (exported && (!exactOperation(exported.operation, lineage.exportedReview) ||
+        (exported.parent?.operationId ?? null) !== lineage.parentRevisionId) ||
+        view.head.ordinal === 1 && !exactOperation(view.head.operation, lineage.exportedReview)) return false;
+    if (!await currentCandidate(scope) || !current() || !reading.unchanged()) return false;
+    return { view, review, scope, reviewIsValid, visit, reading, current };
+  }
+
+  async function openDraft(owner: NonNullable<typeof cvDetail>, original: SavedBinding, action: HTMLButtonElement, stillHere: () => boolean) {
+    const saved = await readCurrentDraft(owner, original, stillHere);
+    if (!saved || !saved.current() || !saved.reading.unchanged()) return false;
+    const { view, review, scope, reviewIsValid, visit, reading } = saved;
+    // The History result remains the exact original DOM and keeps its receipt
+    // proof. The editor has its own mounted owner and ordinary recovery state.
+    const editorHost = doc.createElement('div'); editorHost.className = 'history-current-draft';
+    section.hidden = true; section.inert = true;
+    host.append(editorHost);
+    const profile = createProfileAdapter(call);
+    const backFromDraft = () => {
+      if (disposed || !draftEditor || visit !== draftVisit || !editorHost.isConnected) return;
+      draftEditor.dispose(); draftEditor = undefined; editorHost.remove();
+      section.hidden = false; section.inert = false;
+      const surviving = currentHost() && cvDetail === owner && action.isConnected && !receipts.held(owner.id) && !heldFiles.has(owner.id);
+      if (!surviving) {
+        reviewMessage.textContent = 'The earlier saved Word version could not be confirmed. Choose its review again.';
+        heading.focus(); return;
+      }
+      restoring = true;
+      action.focus({ preventScroll: true }); reading.restore();
+      restoring = false;
+      revealSavedCvControl(action);
+      // A new passive read checks the original on return without replacing the
+      // selected inspection or withdrawing any confirmation from it.
+      const returned = receipts.select(review, 'history');
+      if (!returned) { holdFile(owner.id); heading.focus(); return; }
+      checkingReturn = true;
+      const waiting = watchCvFileReader(action, owner.controls, undefined, true);
+      const ownsReturn = () => currentHost() && visit === draftVisit && cvDetail === owner && !heldFiles.has(owner.id);
+      void returned.read(ownsReturn).then(found => {
+        if (!ownsReturn()) return;
+        if (found.state !== 'confirmed' || !sameValue(found.binding, original)) {
+          const ownsFocus = waiting.waiting();
+          holdFile(owner.id);
+          reviewMessage.textContent = 'The earlier saved Word version could not be confirmed. Choose its review again.';
+          if (ownsFocus) heading.focus();
+        }
+      }).finally(() => { returned.retire(); waiting.dispose(); if (visit === draftVisit) checkingReturn = false; });
+    };
+    try {
+      draftEditor = mountCampaignCvDraft(editorHost, {
+        initial: view, service: drafts, makeId: draftOptions.makeId ?? newGoalId, announce: draftOptions.announce,
+        appStatus: draftOptions.appStatus, appStatusPublication: draftOptions.appStatusPublication,
+        workspace: draftOptions.workspace, correctSource: draftOptions.correctSource, receipts: new SavedCvReceipts(goalId, call),
+        reviewIsValid, documentIsValid: validDocument, earlierFile: review.document!, backLabel: 'Back to document review history',
+        async readEarlierSection(operation) {
+          const page = await readMaterialPage(call, goalId, null, operation.operationId);
+          if (page.outcome !== 'available' || page.value.nextBefore !== null || page.value.reviews.length !== 1) return;
+          const earlier = page.value.reviews[0];
+          if (exactOperation(earlier.operation, operation) && validHistoricalMaterial(earlier, goalId) &&
+              earlier.draft.request.kind === 'cv' && sameValue(bindingForReview(earlier), scope)) return earlier;
+        },
+        async verifyRestoreSources(earlier) {
+          const facts = await profile.list();
+          if (!facts.ok) return false;
+          const byId = new Map(facts.value.map(fact => [fact.id, fact]));
+          return byId.size === facts.value.length && earlier.draft.facts.every(fact => sameValue(byId.get(fact.id), fact));
+        },
+        onBack: backFromDraft,
+        onGraphicalHistory(reference) {
+          if (disposed || !draftEditor || visit !== draftVisit || !editorHost.isConnected ||
+              reference.goalId !== goalId || !isGoalId(reference.requestId)) return;
+          const keep = doc.hasFocus() && editorHost.contains(doc.activeElement);
+          draftEditor.dispose(); draftEditor = undefined; editorHost.remove();
+          section.hidden = false; section.inert = false;
+          showRequestedFile(reference, keep);
+        },
+      });
+    } catch {
+      editorHost.remove(); section.hidden = false; section.inert = false;
+      action.focus({ preventScroll: true }); reading.restore();
+      return false;
+    }
+    return true;
+  }
+
   function showFile(id: string) {
     if (!cvDetail || cvDetail.id !== id || !displayed) return;
     const { status, controls, receipt } = cvDetail;
@@ -407,7 +622,14 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       const owner = cvDetail;
       const control = savedCvReceiptControl(doc, selection, () => currentHost() && cvDetail === owner &&
         owner.controls.contains(control.panel) && !heldFiles.has(id) && !receipts.held(id) &&
-        pendingRefresh === undefined && pendingSectionRead === undefined);
+        pendingRefresh === undefined && pendingSectionRead === undefined,
+        (binding, action, active) => openDraft(owner, binding, action, active), draftHandoffReady,
+        async (binding, active) => {
+          const saved = await readCurrentDraft(owner, binding, active);
+          if (!saved || !saved.current() || !saved.reading.unchanged()) return;
+          return structuredClone({ head: saved.view.head, approved: saved.review.draft.paragraphs,
+            current: saved.view.review.draft.paragraphs });
+        }, draftOptions.readSavedPages);
       cvDetail.receipt = control;
       controls.append(control.panel);
       target = control.action;
@@ -429,6 +651,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   function holdFile(id: string) {
     receipts.hold(id);
     if (!receipts.last(id)) return;
+    pairs?.hold(id);
     heldFiles.add(id);
     const control = rowControl(id), row = unavailable.get(id) ?? rows.get(id);
     if (control && row) paintChoice(control, row);
@@ -436,7 +659,12 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   function checkOriginal(id: string, value?: MaterialReview | null) {
+    if (value) {
+      if (value.membershipRoot) pairs?.observe(value.membershipRoot);
+      pairs?.observe(value);
+    }
     if (receipts.checkOriginal(id, value)) return true;
+    pairs?.hold(id);
     if (cvDetail?.id === id) cvDetail.receipt?.action.setAttribute('aria-disabled', 'true');
     return false;
   }
@@ -453,7 +681,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   function reportCatalogSize(recovered: string[] = []) {
-    const count = rows.size + unavailable.size;
+    const count = rows.size + unavailable.size + graphRows.size;
     const notice = recovered.length === 1 ? `CV section review ${recovered[0]} is available. `
       : recovered.length ? `${recovered.length} CV section reviews are available again. ` : '';
     catalogMessage.textContent = count ? `${notice}${count} document reviews shown.${unavailable.size ? ` Unavailable CV section reviews: ${unavailable.size}.` : ''}`
@@ -472,21 +700,37 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   const matchesSection = (review: MaterialReview, identity: UnavailableSectionReview | undefined) => !identity ||
     (reviewBinding(review) === reviewBinding(identity) && sameValue(review.draft.sectionMembership?.root, identity.root));
 
+  function checkGraphicalIdentity(observed: DocumentHistoryItem) {
+    if (!openedGraphical || openedGraphical.held || historyPosition(observed) !== openedGraphical.review.operation.operationId) return;
+    if (!('graphical' in observed) || !sameGraphicalVersion(openedGraphical.review, observed.graphical)) {
+      graphicalRefusal(openedGraphical.review.operation.operationId);
+    }
+  }
+
   async function loadPage(before: string | null) {
     cvDetail?.receipt?.close();
+    // updateComparison withdraws the pair as soon as loading starts. Keep
+    // its original receipt reachable until another detail takes its place.
+    openedGraphical?.fileReader?.dismiss();
     const current = ++catalogRead;
+    deferredItems = [];
+    pendingCatalogRead = current;
     retainedPageSelection?.abort();
     pendingRefresh = before === null ? current : undefined;
     if (before === null && pendingSectionRead === reviewRead) claimRecoveryIntent();
     const position = readingPosition();
     more.setAttribute('aria-disabled', 'true');
+    updateComparison();
     catalogMessage.textContent = 'Reading document reviews…';
-    const result = await readMaterialHistoryPage(call, goalId, before);
+    const result = await readDocumentHistoryPage(call, goalId, before);
     if (!currentHost() || current !== catalogRead) return;
     const refused: string[] = [];
     if (result.outcome === 'available') {
       for (const item of result.value.items) {
-        const id = ('review' in item ? item.review : item.unavailable).operation.operationId;
+        const id = historyPosition(item);
+        if ('graphical' in item) pairs?.observeGraphical(item.graphical);
+        else if (!('review' in item)) pairs?.hold(id);
+        checkGraphicalIdentity(item);
         if (!checkOriginal(id, 'review' in item ? item.review : null)) refused.push(id);
       }
     } else if (!before) {
@@ -496,17 +740,22 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
     const selection = textInteraction.waitForRelease(catalogMessage);
     if (selection) {
+      // Both readers may be released by the same selectionchange. The receipt
+      // must see the observed identities even before the list can be painted.
+      if (result.outcome === 'available') deferredItems = result.value.items;
       if (!refused.length) retainedPageSelection = selection.controller;
       await finishInteraction(selection, refused, () => current === catalogRead);
       if (!currentHost() || current !== catalogRead) return;
     }
     pendingRefresh = undefined;
+    deferredItems = [];
+    pendingCatalogRead = undefined;
     more.removeAttribute('aria-disabled');
     if (result.outcome === 'available') {
       const { items, nextBefore } = result.value;
-      const ids = items.map(item => ('review' in item ? item.review : item.unavailable)?.operation?.operationId);
-      if (new Set(ids).size === ids.length && items.every(item => 'unavailable' in item || validHistoricalMaterial(item.review, goalId))
-          && (!before || ids.every(id => !rows.has(id) && !unavailable.has(id)))
+      const ids = items.map(historyPosition);
+      if (new Set(ids).size === ids.length && items.every(item => !('review' in item) || validHistoricalMaterial(item.review, goalId))
+          && (!before || ids.every(id => !rows.has(id) && !unavailable.has(id) && !graphRows.has(id)))
           && (nextBefore === null || (isGoalId(nextBefore) && items.length === 20 && ids.at(-1) === nextBefore))) {
         const focused = activeElement();
         const laterScroll = !selection && position.unchanged() ? undefined : captureDocumentScroll(doc);
@@ -516,8 +765,27 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         const previouslyHeld = new Set(unavailable.keys());
         const elements: HTMLLIElement[] = [];
         let retained: HTMLLIElement | undefined;
-        if (before === null) { rows.clear(); unavailable.clear(); heldFiles.clear(); }
+        if (before === null) { rows.clear(); unavailable.clear(); heldFiles.clear(); graphRows.clear(); }
         for (const observed of items) {
+          // A receipt can finish opening while the page waits for a text selection.
+          checkGraphicalIdentity(observed);
+          if (isGraphicalItem(observed)) {
+            const id = historyPosition(observed);
+            graphRows.set(id, observed);
+            if (reader && focusedReview === graphicalRowKey(observed) && reader.parentElement instanceof HTMLLIElement) {
+              retained = reader.parentElement;
+              paintGraphicalChoice(reader, observed);
+              elements.push(retained);
+            } else {
+              const control = button('', () => {
+                if (list.contains(control) && !control.hasAttribute('aria-disabled')) void open(id, control);
+              });
+              paintGraphicalChoice(control, observed);
+              const element = doc.createElement('li');
+              element.append(control); elements.push(element);
+            }
+            continue;
+          }
           const identity = rememberSection('review' in observed ? observed.review : observed.unavailable);
           const item = identity && ('unavailable' in observed || !matchesSection(observed.review, identity))
             ? { unavailable: identity } : observed;
@@ -526,7 +794,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           if ('review' in item) {
             rows.set(id, item.review);
             reconcileLetterChoice(item.review);
-            if (!letterChoices.has(id) && !receipts.observe(item.review)) heldFiles.add(id);
+            if (!letterChoices.has(id) && !receipts.observe(item.review)) {
+              heldFiles.add(id);
+              pairs?.hold(id);
+            }
             else {
               if (fileRefusal?.id === id && fileRefusal.message === reviewMessage.textContent && receipts.last(id)) {
                 fileRefusal = undefined;
@@ -540,7 +811,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
                 displayed.review = item.review;
               }
             }
-          } else { unavailable.set(id, item.unavailable); receipts.hold(id); }
+          } else { unavailable.set(id, item.unavailable); receipts.hold(id); pairs?.hold(id); }
           if (reader && focusedReview === reviewChoice(row).binding && reader.parentElement instanceof HTMLLIElement) {
             retained = reader.parentElement;
             paintChoice(reader, row);
@@ -558,6 +829,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           for (const element of [...list.children]) if (element !== retained) element.remove();
           retained.before(...elements.slice(0, position)); retained.after(...elements.slice(position + 1));
         } else list.replaceChildren(...elements);
+        updateComparison();
         if (cvDetail) showFile(cvDetail.id);
         const moreHadFocus = focused === more;
         cursor = nextBefore;
@@ -582,13 +854,198 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       for (const id of rows.keys()) holdFile(id);
       if (cvDetail && !rows.has(cvDetail.id)) holdFile(cvDetail.id);
     }
+    updateComparison();
     catalogMessage.textContent = before ? 'Older document reviews are unavailable. Try More reviews again.'
       : 'Document review history is unavailable. You can refresh to try again.';
     if (cvDetail && !selection && position.unchanged()) revealSavedCvControl(refresh);
   }
 
-  async function open(id: string, trigger: HTMLElement, row?: MaterialReview, lookup?: number) {
+  function graphicalRefusal(id: string) {
+    reviewMessage.textContent = 'Could not verify this graphical CV. Refresh History or check the original review again.';
+    if (openedGraphical?.review.operation.operationId === id) {
+      openedGraphical.held = true;
+      updateComparison();
+      openedGraphical.fileReader?.hold();
+      const message = 'Current confirmation unavailable. The earlier review is shown below.';
+      if (openedGraphical.comparison) openedGraphical.comparison.reportReceiptHold(message);
+      else openedGraphical.view.notice.textContent = message;
+      openedGraphical.view.edit.setAttribute('aria-disabled', 'true');
+    }
+  }
+
+  // An editor requested its own review. Never leave the previous receipt in
+  // place while this exact file is being checked.
+  function showRequestedFile(reference: GraphicalFileReference, keepFocus: boolean) {
+    openedGraphical = undefined;
+    // Forget the removed review, so that choosing it again draws it.
     cvDetail?.receipt?.close();
+    cvDetail = undefined; displayed = null;
+    detail.replaceChildren();
+    clearValidation();
+    idField.value = reference.requestId;
+    if (keepFocus) heading.focus();
+    void loadPage(null);
+    void openGraphical(reference, heading, ++lookupVersion);
+  }
+
+  async function returnToCurrent(file: GraphicalReview, view: ReturnType<typeof graphicalHistoryDetail>) {
+    if (!currentHost() || editor || !detail.contains(view.panel) || view.edit.hasAttribute('aria-disabled')) return;
+    claimRecoveryIntent();
+    const ticket = reviewRead, position = readingPosition();
+    const owner = doc.activeElement;
+    const target = doc.createElement('div');
+    target.hidden = true;
+    section.after(target);
+    view.edit.setAttribute('aria-disabled', 'true');
+    view.notice.textContent = 'Checking the latest saved CV…';
+    const current = () => currentHost() && reviewRead === ticket && !editor &&
+      detail.contains(view.panel) && openedGraphical?.review === file && !openedGraphical.held;
+    const active = () => current() && target.isConnected && doc.activeElement === owner &&
+      position.unchanged() && doc.getSelection()?.isCollapsed !== false;
+    const location = captureDocumentScroll(doc);
+    function returnToHistory(reference?: GraphicalFileReference) {
+      if (editor?.target !== target || !currentHost()) return;
+      if (reference && (reference.goalId !== goalId || !isGoalId(reference.requestId))) return;
+      const keep = doc.hasFocus() && target.contains(doc.activeElement);
+      editor.dispose(); editor = undefined;
+      target.remove();
+      section.hidden = false; section.inert = false;
+      if (reference) { showRequestedFile(reference, keep); return; }
+      if (!openedGraphical?.held) {
+        view.edit.removeAttribute('aria-disabled');
+        view.notice.textContent = 'You are viewing the earlier graphical review. The current draft is separate.';
+      }
+      if (keep && view.edit.isConnected) {
+        location.restore();
+        view.edit.focus({ preventScroll: true });
+        revealWorkspaceControl(view.edit, view.notice);
+      }
+    }
+    const opened = await resumeGraphicalDraft(target, {
+      review: structuredClone(file), call, workspace: draftOptions.workspace, active,
+      announce: draftOptions.announce, appStatus: draftOptions.appStatus,
+      appStatusPublication: draftOptions.appStatusPublication, correctSource: draftOptions.correctSource,
+      onBack: () => returnToHistory(),
+      onGraphicalHistory: returnToHistory,
+    }).catch(() => null);
+    if (!opened || !current()) {
+      opened?.dispose(); target.remove();
+      if (currentHost() && detail.contains(view.panel) && openedGraphical?.review === file) {
+        if (!openedGraphical.held) view.edit.removeAttribute('aria-disabled');
+        if (ticket === reviewRead) view.notice.textContent = !position.unchanged() || doc.activeElement !== owner
+          ? 'You can return to the editor when ready.' : 'The current CV is unavailable. This earlier review is still here.';
+      }
+      return;
+    }
+    editor = { target, dispose: opened.dispose };
+    section.hidden = true; section.inert = true;
+    view.notice.textContent = '';
+  }
+
+  async function openGraphical(reference: GraphicalFileReference, trigger: HTMLElement, lookup?: number,
+    known?: GraphicalReview, checked?: GraphicalReview) {
+    const { requestId: id, reviewDigest } = reference;
+    if (!currentHost() || editor || reference.goalId !== goalId || !isGoalId(id)) return;
+    claimRecoveryIntent();
+    const ticket = reviewRead, position = readingPosition();
+    const owner = activeElement();
+    if (lookup !== undefined) requestedLookup = reviewMessage;
+    const current = () => currentHost() && !editor && ticket === reviewRead &&
+      (lookup === undefined || lookupVersion === lookup && idField.value.trim() === id);
+    const prior = openedGraphical?.review.operation.operationId === id ? openedGraphical.review : null;
+    const observed = graphRows.get(id);
+    if (observed && 'graphicalUnavailable' in observed) { graphicalRefusal(id); return; }
+    reviewMessage.textContent = 'Checking the original graphical review…';
+    const answer = checked ? { ok: true as const, value: checked } :
+      await drafts.graphicalFile?.check(goalId, id, reviewDigest);
+    if (!current()) return;
+    const next = answer?.ok ? answer.value : null;
+    const agreesWithHistory = (file: GraphicalReview) => {
+      const waiting = deferredItems.find(item => historyPosition(item) === id);
+      if (waiting && (!('graphical' in waiting) || !sameGraphicalVersion(waiting.graphical, file))) return false;
+      const listed = graphRows.get(id);
+      return (!listed || ('graphical' in listed && sameGraphicalVersion(listed.graphical, file))) &&
+        !rows.has(id) && !unavailable.has(id) && !sectionIdentities.has(id) && !knownLetterFiles.has(id);
+    };
+    if (!next || next.operation.operationId !== id ||
+        (reviewDigest !== null && next.operation.reviewDigest !== reviewDigest) ||
+        (known && !sameGraphicalVersion(known, next)) || (prior && !sameGraphicalVersion(prior, next)) ||
+        !agreesWithHistory(next)) {
+      graphicalRefusal(id);
+      return;
+    }
+    const release = textInteraction.waitForRelease(reviewMessage);
+    if (release) {
+      retainedStatusSelection = release.controller;
+      await release.released;
+      if (!current()) return;
+      if (!agreesWithHistory(next)) { graphicalRefusal(id); return; }
+    }
+    const callerStillOwns = position.unchanged() && owner === trigger && activeElement() === trigger;
+    const selection = doc.getSelection();
+    if ((!callerStillOwns && detail.contains(doc.activeElement)) ||
+        (selection && !selection.isCollapsed && selection.rangeCount > 0 && selection.getRangeAt(0).intersectsNode(detail))) {
+      reviewMessage.textContent = 'The graphical review is available. Choose it again when ready.';
+      return;
+    }
+    const later = !callerStillOwns && !position.unchanged() ? captureDocumentScroll(doc) : undefined;
+    const view = graphicalHistoryDetail(doc, next);
+    const visible = { graphical: next };
+    if (graphRows.has(id)) {
+      graphRows.set(id, visible);
+      const control = rowControl(id);
+      if (control) paintGraphicalChoice(control, visible);
+    }
+    displayedReview = ticket;
+    cvDetail = undefined; displayed = null;
+    openedGraphical = { review: next, view, held: false };
+    if (next.state === 'saved' && drafts.graphicalFile && pairs) {
+      pairs.observeGraphical(next);
+      function startFileRead() {
+        const present = () => currentHost() && !editor && detail.contains(view.panel) &&
+          openedGraphical?.view === view && !openedGraphical.held;
+        if (!present() || view.edit.hasAttribute('aria-disabled')) return;
+        claimRecoveryIntent();
+        const generation = reviewRead, position = readingPosition();
+        return {
+          current: () => generation === reviewRead && present(),
+          canReveal: () => position.unchanged() && !doc.hidden,
+        };
+      }
+      const receipt = structuredClone(next);
+      openedGraphical.comparison = attachSavedCvPair(view, next, pairs.read, startFileRead, () => {
+        if (!currentHost() || editor || view.panel.parentElement !== detail || openedGraphical?.view !== view ||
+            openedGraphical.review !== next || view.panel.dataset.graphicalReview !== receipt.operation.operationId ||
+            !sameGraphicalVersion(receipt, next)) return 'gone';
+        return openedGraphical.held || comparisonHeld(next) ? 'held' : 'ready';
+      });
+      openedGraphical.fileReader = attachSavedFileReader(view, next, drafts.graphicalFile.readContents, startFileRead);
+      updateComparison();
+    }
+    detail.replaceChildren(view.panel);
+    view.check.onclick = () => {
+      if (currentHost() && detail.contains(view.panel)) void openGraphical({
+        goalId, requestId: id, reviewDigest: next.operation.reviewDigest,
+      }, view.check, undefined, next);
+    };
+    view.edit.onclick = () => { void returnToCurrent(next, view); };
+    reviewMessage.textContent = 'Graphical CV · ' + view.status.textContent + '.';
+    if (callerStillOwns && !doc.hidden && selection?.isCollapsed !== false) {
+      view.title.focus({ preventScroll: true });
+      revealWorkspaceControl(view.title, view.status);
+    }
+    later?.restore();
+  }
+
+  async function open(id: string, trigger: HTMLElement, row?: MaterialReview, lookup?: number) {
+    const exactGraphical = graphRows.get(id);
+    if (exactGraphical) {
+      if ('graphicalUnavailable' in exactGraphical) { claimRecoveryIntent(); graphicalRefusal(id); return; }
+      return openGraphical({ goalId, requestId: id, reviewDigest: exactGraphical.graphical.operation.reviewDigest },
+        trigger, lookup, exactGraphical.graphical);
+    }
+    cvDetail?.receipt?.close();
+    dismissFileReaders();
     retainedStatusSelection?.abort();
     if (letterAnnouncement.textContent) writeStatus(letterAnnouncement, '');
     const current = ++reviewRead;
@@ -614,7 +1071,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       catalogRead++;
       retainedPageSelection?.abort();
       pendingRefresh = undefined;
+      pendingCatalogRead = undefined;
       more.removeAttribute('aria-disabled');
+      updateComparison();
       reportCatalogSize();
     }
     const stillCurrent = () => currentHost() && current === reviewRead &&
@@ -643,7 +1102,16 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       found = exactReview(await readOriginalLetterHistory(call, goalId, exact));
       if (!stillCurrent()) return;
     }
+    if (lookup !== undefined && !exact && !listed && !held && !found && !receipts.last(id) && !sectionIdentities.has(id)) {
+      const graphical = await drafts.graphicalFile?.check(goalId, id, null);
+      if (!stillCurrent()) return;
+      if (graphical?.ok && graphical.value) {
+        return openGraphical({ goalId, requestId: id, reviewDigest: graphical.value.operation.reviewDigest },
+          trigger, lookup, undefined, graphical.value);
+      }
+    }
     const refused = !checkOriginal(id, found);
+    updateComparison();
     const laterText = laterTextInteraction() || selectedStatus(statusMessage);
     const letterRead = !!exact;
     const release = (checkingCv || (!letterRead && laterText)) && textInteraction.waitForRelease(statusMessage);
@@ -761,6 +1229,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
     displayedReview = current;
     cvDetail = undefined;
+    openedGraphical = undefined;
     detail.replaceChildren();
     const title = doc.createElement('h2'); title.tabIndex = -1;
     title.textContent = found.draft.source.listingTitle;
@@ -827,6 +1296,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         claimRecoveryIntent();
         checking = true; check.setAttribute('aria-disabled', 'true');
         checkMessage.textContent = 'Checking the retained save…';
+        const pending = () => active(expected);
+        pendingRecoveryReads.add(pending);
         void drafts.check({ binding: save.request.binding, requestId: save.request.requestId, history: anchor }).then(reply => {
           if (!active(expected)) return;
           checking = false; check.removeAttribute('aria-disabled');
@@ -840,7 +1311,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
               ? 'No record was found for this exact save. You can check again.'
               : 'This retained save could not be read. You can check it again.';
           }
-        });
+        }).finally(() => pendingRecoveryReads.delete(pending));
       });
       check.setAttribute('aria-label', `Check this save ${save.request.requestId}`);
       panel.append(status, order, check, checkMessage);
@@ -854,7 +1325,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       paging = true;
       if (before) trigger.setAttribute('aria-disabled', 'true');
       message.textContent = 'Reading retained CV saves…';
-      const result = await drafts.history({ ...anchor, before });
+      const pending = () => active(expected);
+      pendingRecoveryReads.add(pending);
+      const result = await drafts.history({ ...anchor, before }).finally(() => pendingRecoveryReads.delete(pending));
       if (!active(expected) || before !== cursor) return;
       paging = false;
       trigger.removeAttribute('aria-disabled');
@@ -898,8 +1371,15 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
 
   void loadPage(null);
   if (letter) void open(letter.original.operationId, heading);
+  else if (initialGraphical?.goalId === goalId) void openGraphical({ ...initialGraphical }, heading);
   return { dispose() {
-    disposed = true;
+    disposed = true; draftVisit++; draftEditor?.dispose(); draftEditor = undefined;
+    packetVisit?.view.dispose(); packetVisit?.host.remove(); packetVisit = undefined;
+    pendingRecoveryReads.clear();
+    cvDetail?.receipt?.close();
+    host.querySelector(':scope > .history-current-draft')?.remove();
+    dismissFileReaders();
+    editor?.dispose(); editor?.target.remove(); editor = undefined;
     retainedPageSelection?.abort(); retainedStatusSelection?.abort();
     for (const pending of progress.values()) pending.waiting?.abort();
     for (const interaction of heldInteractions) interaction.abort();

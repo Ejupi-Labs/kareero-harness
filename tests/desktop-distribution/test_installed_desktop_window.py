@@ -20,7 +20,7 @@ def require(condition, reason):
 def load_window():
     check = types.SimpleNamespace(CheckFailure=CheckFailure, require=require)
     repository = types.SimpleNamespace(GLib=types.SimpleNamespace(Error=RuntimeError))
-    with patch.dict(sys.modules, {"installed_inbox_check": check,
+    with patch.dict(sys.modules, {"installed_desktop_package": check,
                                   "pyatspi": types.ModuleType("pyatspi"),
                                   "gi": types.ModuleType("gi"), "gi.repository": repository}):
         spec = importlib.util.spec_from_file_location(

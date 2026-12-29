@@ -1,8 +1,8 @@
 //! Ordered comparison for the independently decoded output of a supported generated DOCX.
 use super::{
     contract::{
-        Hash, PageKey, PageSet, ReviewKey, Reviewer, SavedBinding, VerifiedSavedVersion, sha256,
-        valid_hash, valid_id,
+        Hash, PageKey, PageSet, ReviewKey, SavedBinding, VerifiedSavedVersion, coverage_commitment,
+        sha256, valid_hash, valid_id,
     },
     plain_content::{self, ContentError, TextIssue, canonical},
 };
@@ -10,6 +10,7 @@ use serde::Serialize;
 use std::{collections::HashSet, ops::Range};
 
 pub use super::plain_content::{Provenance, RetainedReview};
+pub use super::role_evidence::{ApprovedSpan, Role, RoleAuthority, RoleEvidence, RoleMapping};
 
 const DOCUMENT_LIMIT: usize = 512 * 1024;
 const PAGE_LIMIT: usize = 128;
@@ -132,6 +133,7 @@ pub enum Boundary {
     Start,
     Paragraph,
     NaturalSpace,
+    #[cfg(test)]
     NaturalJoin,
     Unverified,
 }
@@ -300,6 +302,7 @@ pub fn compare_pages(
                     complete_occurrence(document, &mut result, &mut text, &mut locations)?
                 }
                 Boundary::NaturalSpace => text.push(' '),
+                #[cfg(test)]
                 Boundary::NaturalJoin => (),
             }
             if !first {
@@ -370,39 +373,6 @@ fn complete_occurrence(
     Ok(())
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
-pub enum Role {
-    ApprovedName,
-    ApprovedContact,
-    EssentialSection(String),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub enum ApprovedSpan {
-    Occurrences(Range<usize>),
-    Omitted { approved_passage: String },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct RoleMapping {
-    pub role: Role,
-    pub span: ApprovedSpan,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub enum RoleAuthority {
-    IdentifiedSource,
-    ExplicitConfirmation(Reviewer),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct RoleEvidence {
-    pub review: ReviewKey,
-    /// The bound source or explicit confirmation vouches for the complete required set.
-    pub authority: RoleAuthority,
-    pub roles: Vec<RoleMapping>,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CoveredRole {
     pub role: Role,
@@ -437,7 +407,11 @@ pub fn coverage(
     let mut name = 0;
     let mut contacts = 0;
     let mut sections = HashSet::new();
+    // Only controlled fixtures can describe an approved but omitted span.
+    #[cfg(test)]
     let mut missing = Vec::new();
+    #[cfg(not(test))]
+    let missing = Vec::new();
     let mut covered = Vec::new();
     let mut spans = HashSet::new();
     for mapping in &roles.roles {
@@ -449,6 +423,7 @@ pub fn coverage(
             Role::EssentialSection(_) => return Coverage::Unverified,
         }
         let range = match &mapping.span {
+            #[cfg(test)]
             ApprovedSpan::Omitted { approved_passage }
                 if !approved_passage.trim().is_empty()
                     && roles.authority == RoleAuthority::IdentifiedSource =>
@@ -503,18 +478,7 @@ impl VerifiedPageCoverage {
     }
 }
 
-pub(super) fn coverage_commitment(binding: &SavedBinding, pages: &PageSet) -> Hash {
-    evidence_digest(&(evidence_digest(binding), pages))
-}
-
-pub fn page_manifest_digest(pages: &PageSet) -> Hash {
-    evidence_digest(&(
-        &pages.key.attempt_id,
-        &pages.key.output_digest,
-        &pages.render,
-        &pages.pages,
-    ))
-}
+pub use super::contract::page_manifest_digest;
 
 pub fn verified_page_coverage(
     document: &OrderedDocument,
@@ -633,7 +597,7 @@ pub(crate) mod tests {
         VerifiedSavedVersion::from_custody(fixture, bytes, bytes).unwrap()
     }
 
-    fn review() -> RetainedReview {
+    pub(crate) fn review() -> RetainedReview {
         let paragraph = |i: usize| Paragraph {
             style: if i == 0 { Style::Title } else { Style::Body },
             text: LINES[i].into(),

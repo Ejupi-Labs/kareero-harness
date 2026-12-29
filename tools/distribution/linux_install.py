@@ -32,6 +32,9 @@ COUNTER_REVISION = "44d50873b56b568c28ef2ad8d6445069feaa9fbd"
 COUNTER_TREE = "d9a0286da91d6acebcd27f80712561a2ede99699"
 COUNTER_DIR = "src-tauri/native/local-letter-counter/"
 LINUX_OVERLAY = "src-tauri/tauri.linux.conf.json"
+INSPECTION_VARIANT = "cv-inspection-workspace"
+INSPECTION_INPUT = "tools/distribution/linux-cv-inspection.txt"
+INSPECTION_TITLE = b"Create workspace for CV inspection records"
 SOURCE_INPUTS = {
     "LICENSE", "package.json", "package-lock.json", "src-tauri/Cargo.toml",
     "src-tauri/Cargo.lock", "src-tauri/tauri.conf.json",
@@ -106,7 +109,7 @@ def verify_source_record(release, members):
             or not valid_revision(source["tree"])
             or source["sourceUrl"] != REPOSITORY + "/tree/" + release["revision"]
             or source["platform"] != {"os": "linux", "architecture": release["architecture"], "version": release["version"]}
-            or source["variant"] not in ("default", "local-letter-counter")
+            or source["variant"] not in ("default", "local-letter-counter", INSPECTION_VARIANT)
             or source["nativeMembers"] != NATIVE_MEMBERS):
         raise ValueError("The Linux source record does not match its package.")
     pinned_license = {"bytes": 34523, "sha256": LICENSE_SHA256}
@@ -117,6 +120,7 @@ def verify_source_record(release, members):
                                      "path": "LICENSE", **pinned_license}):
         raise ValueError("The Linux code license does not match its pinned text.")
     counter = source["variant"] == "local-letter-counter"
+    inspection = source["variant"] == INSPECTION_VARIANT
     upstream = {"repository": COUNTER_REPOSITORY, "revision": COUNTER_REVISION,
                 "tree": COUNTER_TREE, "sourceUrl": COUNTER_REPOSITORY + "/tree/" + COUNTER_REVISION}
     if (counter and (release["architecture"] != "aarch64" or source["counterSource"] != upstream)
@@ -126,6 +130,8 @@ def verify_source_record(release, members):
     if not isinstance(inputs, dict):
         raise ValueError("Invalid Linux source inputs.")
     expected_paths = SOURCE_INPUTS | (COUNTER_INPUTS if counter else set())
+    if inspection:
+        expected_paths.add(INSPECTION_INPUT)
     if set(inputs) not in (expected_paths, expected_paths | {LINUX_OVERLAY}) or not all(
             valid_identity(value) for value in inputs.values()):
         raise ValueError("Invalid Linux source input identities.")
@@ -137,6 +143,8 @@ def verify_source_record(release, members):
     body = members["INSTALL.txt"]
     if not valid_identity(source["install"]) or source["install"] != file_identity(body):
         raise ValueError("Installation instructions differ from their source record.")
+    if body.count(INSPECTION_TITLE) != int(inspection):
+        raise ValueError("Unexpected CV inspection workspace installation guidance.")
     counter_heading = b"Local letter counter third-party notices"
     if counter:
         size = inputs[COUNTER_DIR + "NOTICE.txt"]["bytes"]
@@ -146,11 +154,52 @@ def verify_source_record(release, members):
     if counter_heading in body:
         raise ValueError("Unexpected counter notice in installation instructions.")
     body = remove_notice(body, inputs["src/assets/NOTICE.md"])
+    if inspection:
+        size = inputs[INSPECTION_INPUT]["bytes"]
+        guidance = body[:size]
+        if (not guidance.startswith(INSPECTION_TITLE + b"\n")
+                or guidance != guidance.rstrip() + b"\n" or body[size:size+1] != b"\n"
+                or file_identity(guidance) != inputs[INSPECTION_INPUT]):
+            raise ValueError("CV inspection workspace installation guidance differs from its source composition.")
+        body = body[size+1:]
     if not body or body != body.rstrip() or file_identity(body + b"\n") != inputs["tools/distribution/linux-install.txt"]:
         raise ValueError("Installation instructions do not match their source composition.")
+    return source["variant"]
 
 
-def checked_manifest(directory, pin=None, installed=False):
+def file_witness(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+            info.st_size, info.st_nlink, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def check_staged_inspection_programs(directory, release, checked):
+    expected = f"{release['revision']} {INSPECTION_VARIANT}\n".encode()
+    for name in ("kareero", "kareero-cli"):
+        path = directory / name
+        witness = file_witness(checked[name])
+        # Execute the checked file descriptor, keeping argv[0] at the real
+        # staged entry point. Never run this diagnostic on a retained release.
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            fd = stream.fileno()
+            if (file_witness(os.fstat(fd)) != witness
+                    or file_identity(stream.read(LIMIT + 1)) != release["files"][name]
+                    or file_witness(os.fstat(fd)) != witness):
+                raise ValueError("The staged CV inspection program changed before verification.")
+            result = subprocess.run([path, "--check-linux-package"], executable=f"/proc/self/fd/{fd}",
+                                    pass_fds=(fd,), cwd=directory, check=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=10)
+            content, info = read_file(path, LIMIT, 0o700)
+            if (file_witness(os.fstat(fd)) != witness or file_witness(info) != witness
+                    or file_identity(content) != release["files"][name]):
+                raise ValueError("The staged CV inspection program changed during verification.")
+        if result.stdout != expected or result.stderr != b"":
+            raise ValueError(f"{name} did not verify the staged CV inspection workspace package identity.")
+
+
+def checked_manifest(directory, pin=None, installed=False, *, diagnose_inspection=False):
+    if diagnose_inspection and not installed:
+        raise ValueError("CV inspection diagnostics require a privately staged installation.")
     raw, manifest_info = read_file(directory / "release.json", 16384, 0o600 if installed else None)
     if pin and hashed(raw) != pin:
         raise ValueError("The installed manifest changed.")
@@ -173,6 +222,7 @@ def checked_manifest(directory, pin=None, installed=False):
         raise ValueError("Unsafe format-3 manifest permissions.")
     machine = {"x86_64": 62, "aarch64": 183}[obj["architecture"]]
     source_members = {}
+    checked_programs = {}
     for name, mode in files.items():
         content, info = read_file(directory / name, SOURCE_LIMITS.get(name, LIMIT), mode if installed else None)
         expected = obj["files"][name]
@@ -188,8 +238,15 @@ def checked_manifest(directory, pin=None, installed=False):
             raise ValueError(f"Wrong executable architecture: {name}")
         if modern and name not in NATIVE:
             source_members[name] = content
+        if diagnose_inspection and name in ("kareero", "kareero-cli"):
+            checked_programs[name] = info
     if modern:
-        verify_source_record(obj, source_members)
+        variant = verify_source_record(obj, source_members)
+        if diagnose_inspection and variant == INSPECTION_VARIANT:
+            check_staged_inspection_programs(directory, obj, checked_programs)
+            # Recheck the whole installation after the diagnostic, including
+            # components other than those executed above.
+            return checked_manifest(directory, hashed(raw), installed=True)
     return {"revision": obj["revision"], "manifest": hashed(raw)}, files
 
 
@@ -293,7 +350,7 @@ def install(root, here, old, bin_dir, apps):
             stage.mkdir(mode=0o700)
             for name, mode in {**files, "release.json": 0o600}.items():
                 write_new(stage / name, read(here / name, 16384 if name == "release.json" else SOURCE_LIMITS.get(name, LIMIT)), mode)
-            manifest(stage, new["manifest"], installed=True)
+            checked_manifest(stage, new["manifest"], installed=True, diagnose_inspection=True)
             flush_directory(stage)
             stage.rename(dest)
             flush_directory(dest.parent)

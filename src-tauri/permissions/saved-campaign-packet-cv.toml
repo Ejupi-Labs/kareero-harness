@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-read-saved-campaign-packet-cv"
+description = "Identify the original generated CV in an exact saved Campaign packet."
+commands.allow = ["read_saved_campaign_packet_cv"]
+
+[[permission]]
+identifier = "allow-compare-saved-campaign-packet-cv-text"
+description = "Compare the original retained CV text for an exact saved Campaign packet member."
+commands.allow = ["compare_saved_campaign_packet_cv_text"]

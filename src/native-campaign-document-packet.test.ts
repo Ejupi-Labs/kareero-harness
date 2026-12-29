@@ -27,7 +27,12 @@ describe('native campaign packet adapter', () => {
     const root = document.createElement('main'); document.body.append(root);
     const controller = createNativeCampaignPacket({ context, onBack: vi.fn(), call }); controller.mount(root); await flush();
     expect(calls).toEqual(['list_career_documents', 'list_campaign_document_packets']);
-    root.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); const role = root.querySelector<HTMLSelectElement>('select')!; role.value = 'cv'; role.dispatchEvent(new Event('change')); root.querySelector<HTMLButtonElement>('[data-packet-focus="start"]')!.click(); await flush();
+    const choice = root.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const label = choice.labels![0];
+    expect(label.control).toBe(choice);
+    expect(label.textContent).toContain(doc.fileVersionId);
+    label.click();
+    root.querySelector<HTMLInputElement>('input[type="radio"][value="cv"]')!.click(); root.querySelector<HTMLButtonElement>('[data-packet-focus="start"]')!.click(); await flush();
     expect(call).toHaveBeenCalledWith('review_campaign_document_packet', { input: { ...context, members: [member] } });
     root.querySelector<HTMLButtonElement>('[data-packet-focus="save"]')!.click(); await flush();
     expect(call).toHaveBeenCalledWith('save_campaign_document_packet', { input: { operation: review.operation } });
@@ -59,13 +64,14 @@ describe('native campaign packet adapter', () => {
     root.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
     expect((document.activeElement as HTMLElement).dataset.packetFocus).toBe('prepare-material'); controller.dispose();
   });
-  it('returns a reviewed local document to the packet alongside an unchanged original', async () => {
+  it.each(['back', 'locate-file', 'stale-panta'] as const)('returns a reviewed letter alongside an unchanged original via %s', async route => {
     const fact = { id: id(10), revision: id(11), kind: 'employment', contribution: 'Organised inventory.', source: 'Synthetic note', confirmedAt: '2026-12-01T09:00:00.000Z' };
     let operation: { operationId: string; reviewDigest: string };
-    const created = { fileVersionId: id(13), filename: 'Cover letter.docx', format: 'docx', interpretation: 'document', byteLength: 200, contentDigest: '2'.repeat(64), parentVersionId: null };
+    const created = { fileVersionId: id(13), filename: 'Cover letter.docx', format: 'docx', interpretation: 'document', byteLength: 200, contentDigest: '2'.repeat(64), parentVersionId: null, duplicateOf: null };
+    const copy = { ...created, fileVersionId: id(14), duplicateOf: created.fileVersionId };
     let hasCreated = false;
     const call = vi.fn(async (command: string, args: Record<string, unknown>) => {
-      if (command === 'list_career_documents') return { documents: hasCreated ? [doc, created] : [doc], nextBefore: null };
+      if (command === 'list_career_documents') return { documents: hasCreated ? [copy, created, doc] : [doc], nextBefore: null };
       if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
       if (command === 'list_profile_facts') return { facts: [fact] };
       if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
@@ -76,17 +82,59 @@ describe('native campaign packet adapter', () => {
       throw new Error('unexpected command');
     });
     const root = document.createElement('main'); document.body.append(root);
-    const controller = createNativeCampaignPacket({ context, onBack: vi.fn(), call }); controller.mount(root); await flush();
+    const check = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    const stale = route === 'stale-panta';
+    const controller = createNativeCampaignPacket({
+      context: stale ? { pantaContextId: id(50), assessmentId: context.assessmentId, selection: context.selection } : context,
+      checkPrepareMaterial: stale ? check : undefined, onBack: vi.fn(), call,
+    });
+    controller.mount(root); await flush();
+    const choice = (file: string) => root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${file}"]`)!;
+    if (route === 'locate-file') {
+      choice(doc.fileVersionId).click();
+      root.querySelector<HTMLInputElement>(`[data-packet-focus="role-${doc.fileVersionId}-cv"]`)!.click();
+    }
     root.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await flush();
     const lang = root.querySelector<HTMLInputElement>('[data-material-focus="language"]')!; lang.value = 'en'; lang.dispatchEvent(new Event('input')); root.querySelector<HTMLInputElement>(`[data-material-focus="fact-${fact.id}"]`)!.click(); root.querySelector<HTMLButtonElement>('[data-material-focus="review"]')!.click(); await flush();
     root.querySelector<HTMLButtonElement>('[data-material-focus="save"]')!.click(); await flush();
-    root.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
-    root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${doc.fileVersionId}"]`)!.click();
-    let role = root.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${doc.fileVersionId}"]`)!; role.value = 'cv'; role.dispatchEvent(new Event('change'));
+    if (route === 'back') {
+      root.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
+      choice(doc.fileVersionId).click();
+      root.querySelector<HTMLInputElement>(`[data-packet-focus="role-${doc.fileVersionId}-cv"]`)!.click();
+    } else {
+      const find = root.querySelector<HTMLButtonElement>('[data-material-focus="locate-file"]')!;
+      expect(find.textContent).toBe('Find this file in my packet');
+      const before = call.mock.calls.length;
+      find.focus();
+      find.click();
+      await flush();
+      if (stale) {
+        expect(check).toHaveBeenCalledTimes(2);
+        expect(call.mock.calls).toHaveLength(before);
+        expect(document.activeElement).toBe(find);
+        expect(root.textContent).toContain(created.fileVersionId);
+        expect(root.querySelector('[data-packet-focus="library"]')).toBeNull();
+        controller.dispose();
+        return;
+      }
+      expect(call.mock.calls.slice(before)).toEqual([
+        ['list_career_documents', { input: { before: null } }],
+        ['list_campaign_document_packets', { input: { goalId: context.selection.goalId, before: null } }],
+      ]);
+      expect(document.activeElement).toBe(choice(created.fileVersionId));
+      expect(choice(created.fileVersionId).checked).toBe(false);
+      expect(choice(copy.fileVersionId).checked).toBe(false);
+      expect(choice(doc.fileVersionId).checked).toBe(true);
+      expect(root.querySelector<HTMLInputElement>(`[data-packet-focus="role-${doc.fileVersionId}-cv"]`)!.checked).toBe(true);
+    }
     root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${created.fileVersionId}"]`)!.click();
-    role = root.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${created.fileVersionId}"]`)!; role.value = 'cover_letter'; role.dispatchEvent(new Event('change'));
+    root.querySelector<HTMLInputElement>('[data-packet-focus="role-' + created.fileVersionId + '-cover_letter"]')!.click();
     root.querySelector<HTMLButtonElement>('[data-packet-focus="start"]')!.click(); await flush();
-    expect(call).toHaveBeenCalledWith('review_campaign_document_packet', { input: { ...context, members: [member, { role: 'cover_letter', fileVersionId: created.fileVersionId, filename: created.filename, contentDigest: created.contentDigest }] } });
+    // The refreshed library is [copy, created, doc]. Review follows library order, skipping the unchecked copy.
+    const letter = { role: 'cover_letter', fileVersionId: created.fileVersionId, filename: created.filename, contentDigest: created.contentDigest };
+    expect(call.mock.calls.filter(([name]) => name === 'review_campaign_document_packet')).toEqual([
+      ['review_campaign_document_packet', { input: { ...context, members: [letter, member] } }],
+    ]);
     expect(root.textContent).toContain(`Version ${doc.fileVersionId}`); expect(root.textContent).toContain(`Version ${created.fileVersionId}`); controller.dispose();
   });
 });
@@ -116,13 +164,13 @@ it.each(['Campaign', 'Panta'])('keeps the exact %s file choice across a document
   try {
     controller.mount(host); await flush();
     control('doc-' + copy.fileVersionId).click();
-    const select = () => host.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${copy.fileVersionId}"]`)!;
-    select().value = 'other'; select().dispatchEvent(new Event('change'));
+    const option = () => host.querySelector<HTMLInputElement>(`[data-packet-focus="role-${copy.fileVersionId}-other"]`)!;
+    option().click();
     control('prepare-material').click(); await flush();
     files = [copy, cv];
     host.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
     expect(document.activeElement).toBe(control('prepare-material'));
-    expect(select().value).toBe('other');
+    expect(option().checked).toBe(true);
     expect(host.textContent).toContain(copy.fileVersionId);
     expect(call.mock.calls.some(([name]) => name.startsWith('review_'))).toBe(false);
     control('start').click(); await flush();
@@ -183,8 +231,8 @@ describe.each(['Campaign', 'Panta'])('%s return after checking saved work', rout
       await flush();
       const { packet, call } = app;
       packet('doc-' + second.fileVersionId).click();
-      const role = () => packet<HTMLSelectElement>('role-' + second.fileVersionId);
-      role().value = 'cover_letter'; role().dispatchEvent(new Event('change'));
+      const role = () => packet<HTMLInputElement>('role-' + second.fileVersionId + '-cover_letter');
+      role().click();
       const prepare = packet('prepare-material');
       prepare.focus(); prepare.click(); await flush();
       const back = app.back();
@@ -210,13 +258,13 @@ describe.each(['Campaign', 'Panta'])('%s return after checking saved work', rout
       packet('refresh-all').click(); await flush();
       expect(packet<HTMLInputElement>('doc-' + first.fileVersionId).checked).toBe(false);
       expect(packet<HTMLInputElement>('doc-' + second.fileVersionId).checked).toBe(true);
-      expect(role().value).toBe('cover_letter');
+      expect(role().checked).toBe(true);
       packet('open-' + earlier.operation.packetVersionId).click(); await flush();
       expect(call.mock.calls.filter(([name]) => name === 'present_campaign_document_packet')).toEqual([
         ['present_campaign_document_packet', { input: { operation: earlier.operation } }],
       ]);
       expect(app.host.querySelector('[data-packet-focus="review"]')?.parentElement?.textContent).toContain('CV · Version ' + first.fileVersionId);
-      expect(role().value).toBe('cover_letter');
+      expect(role().checked).toBe(true);
       expect(call.mock.calls.filter(([name]) => /^(review_|save_|stage_|send_|submit_)/.test(name))).toEqual([]);
       packet('start').click(); await flush();
       expect(call).toHaveBeenCalledWith('review_campaign_document_packet', { input: { ...scope, members: [chosen] } });
@@ -287,15 +335,15 @@ describe('reading the packet during a Panta document entry check', () => {
     });
     const mount = async () => { controller.mount(host); await flush(); };
     const control = (key: string) => host.querySelector<HTMLButtonElement>(`[data-packet-focus="${key}"]`)!;
-    const role = () => host.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${second.fileVersionId}"]`)!;
+    const role = () => host.querySelector<HTMLInputElement>(`[data-packet-focus="role-${second.fileVersionId}-cover_letter"]`)!;
     const exactChoice = () => {
       expect(host.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${second.fileVersionId}"]`)?.checked).toBe(true);
       expect(host.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${doc.fileVersionId}"]`)?.checked).toBe(false);
-      expect(role().value).toBe('cover_letter');
+      expect(role().checked).toBe(true);
     };
     await mount();
     control('doc-' + second.fileVersionId).click();
-    role().value = 'cover_letter'; role().dispatchEvent(new Event('change'));
+    role().click();
     control(entry).focus();
     return { host, calls, pending, announce, check, control, mount, exactChoice };
   }
@@ -500,7 +548,7 @@ describe('reading the packet during a Panta document entry check', () => {
       if (action === 'focus') { control('back').focus(); start.focus(); }
       if (action === 'copy' || action === 'wheel') start.dispatchEvent(new Event(action, { bubbles: true }));
       if (action === 'selection') {
-        const text = host.querySelector('.packet-file p')!.firstChild!;
+        const text = host.querySelector('.packet-file-choice label')!.firstChild!;
         document.getSelection()!.setBaseAndExtent(text, 6, text, 0);
         document.dispatchEvent(new Event('selectionchange'));
       }
@@ -552,7 +600,7 @@ describe('reading the packet during a Panta document entry check', () => {
   describe.each(['accepted', 'refused', 'error'])('%s response', outcome => {
     it.each([...waiting, ...interrupted])('respects %s without changing another visit', async mode => {
       const { control, calls, check, announce, host, pending, mount, exactChoice } = await visit();
-      const start = control(entry), line = host.querySelector('.packet-file p')!, text = line.firstChild!;
+      const start = control(entry), line = host.querySelector('.packet-file-choice label')!, text = line.firstChild!;
       const selection = document.getSelection()!;
       const point = (node: Element, action: string, pointerId = 1) => node.dispatchEvent(new PointerEvent(
         action, { button: 0, pointerId, isPrimary: true, bubbles: true },

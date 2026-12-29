@@ -108,8 +108,9 @@ export async function openSectionRestoreRoute(entry: 'Direct' | 'Agent', root: M
   });
   const agent: AgentSnapshot = { goalId: goal.id, revision: 0, context: { note: '', selectedVacancyId: null, selectedVacancy: null },
     plan: [], events: [], vacancies: [], assessment: null, packet: null, applications: [], turns: [] };
+  const agentCall = vi.fn<Invoke>(async () => agent);
   const app = mountApp(host, { entrance: false, careerDocumentsInvoke: call, readCampaignShortlist: async () => shortlist,
-    agentAdapter: createAgentAdapter(async () => agent), readAgentChoices: async () => ({ models: [], accounts: [] }),
+    agentAdapter: createAgentAdapter(agentCall), readAgentChoices: async () => ({ models: [], accounts: [] }),
     adapter: { today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
       listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }), create: async () => { throw new Error('Unexpected goal write'); } } });
   const byName = (text: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === text);
@@ -130,5 +131,5 @@ export async function openSectionRestoreRoute(entry: 'Direct' | 'Agent', root: M
   await click(host.querySelector('[data-packet-focus="prepare-material"]'));
   await click(byName('Open saved CV draft'));
   expect(cvControl(host, 'heading')?.textContent).toBe('Campaign CV draft');
-  return { host, call, dispose: () => { app.dispose(); host.remove(); } };
+  return { host, call, agentCall, dispose: () => { app.dispose(); host.remove(); } };
 }

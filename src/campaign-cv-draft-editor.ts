@@ -1,3 +1,5 @@
+import { mountCvLayoutComparison } from './campaign-cv-layout-editor';
+import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { markCvWordingOpener, watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { isSectionInsertion, restoredPosition, sameSection, sectionParagraphs, withoutSection, type LocalOmission } from './campaign-cv-section-membership';
 import { changesMembership, fitOrderCheck, keepSectionReaderVisible, revealSectionSaveHint, sectionRecovery, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
@@ -8,7 +10,7 @@ import type { SavedDocument } from './career-documents';
 import { distinctGeneratedVersion } from './campaign-material-document';
 import type { SavedCvReceipts } from './saved-cv-receipt';
 import { revealSavedCvControl, savedCvReceiptControl, watchCvFilePointer, watchCvFileReader } from './saved-cv-receipt-view';
-import { focusWordingControl, mountCampaignCvWordingEditor, type OpenCareerProfile } from './campaign-cv-wording-editor';
+import { focusWordingControl, mountCampaignCvWordingEditor, type OpenCareerProfile, type AppStatusPublication } from './campaign-cv-wording-editor';
 import type { ParagraphTarget } from './campaign-cv-wording';
 import { captureDocumentScroll, documentRecoveryFeedback, visibleMaterialFocus } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
@@ -27,9 +29,14 @@ type Options = {
   focusOnMount?: boolean;
   service: CvDraftService;
   receipts?: SavedCvReceipts;
+  onGraphicalHistory?: (file: GraphicalFileReference) => void;
   onBack: () => void;
+  backLabel?: string;
+  earlierFile?: SavedDocument;
   makeId: () => string;
   announce?: (text: string) => StatusPublication | void;
+  appStatus?: HTMLElement;
+  appStatusPublication?: () => AppStatusPublication | undefined;
   correctSource?: OpenCareerProfile;
   workspace?: CvDraftWorkspace;
   reviewIsValid: (value: MaterialReview) => boolean;
@@ -92,9 +99,10 @@ function validLocalOrder(intent: LocalOrderIntent, view: DraftView) {
 export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument, service = options.service, binding = options.initial.binding;
   let mountedSection: HTMLElement | null = null;
+  let layoutVisit: ReturnType<typeof mountCvLayoutComparison> | null = null;
   let renderGeneration = 0;
-  const releaseKeys = watchCvDecisionKeys(host, () => mountedSection, () => saveRead?.keepsOrderReader === true);
-  const actionsFor = new WeakMap<HTMLButtonElement, { action(trigger: HTMLButtonElement): void; disabled: boolean }>();
+  const releaseKeys = watchCvDecisionKeys(host, () => mountedSection, () => !!filePending || saveRead?.keepsOrderReader === true);
+  const actionsFor = new WeakMap<HTMLButtonElement, { action(trigger: HTMLButtonElement): void; disabled(): boolean }>();
   const saveControlIdentity = new WeakMap<HTMLButtonElement, SaveControlIdentity>();
   const controlIdentity = new WeakMap<HTMLElement, OrderRequest | FactReference | ExportReference>();
   const receiptActions = new WeakMap<HTMLElement, ExportReceipt>();
@@ -102,7 +110,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   let fitLaterOrderReader = false;
   type WordingPosition = ReturnType<ReturnType<typeof watchSaveRead>['takeWordingPosition']>;
   let laterWordingPosition: { request: OrderRequest; position: NonNullable<WordingPosition> } | undefined;
-  let retireDrag: (() => void) | undefined;
+  let drag: ReturnType<typeof attachSectionDrag> | undefined;
   let wordingEditor: ReturnType<typeof mountCampaignCvWordingEditor> | null = null;
   let releaseWordingLeave: (() => void) | undefined;
   let view = options.initial, order = [...view.head.order];
@@ -172,31 +180,42 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   let reviewMessageAtAction = false, quietFileResult = false;
   let fileProgress: StatusPublication | void;
   let showFileReviewInPlace: ((ownsFocus: boolean) => void) | undefined;
+  let updatePlainFile: ((input: ExportReference, state: 'working' | 'unknown' | 'saved',
+    from: 'save-file' | 'file-check', reveal: boolean) => boolean) | undefined;
   let pendingReviewCleanup: AbortController | undefined;
   let deferredFile: AbortController | undefined;
   const filePointer = watchCvFilePointer(doc);
   let fileReader: ReturnType<typeof watchCvFileReader> | undefined;
+  let retainedRead: ReturnType<typeof watchCvFileReader> | undefined;
   const savedFileMessage = 'CV file saved on this device.';
   const pendingFileMessage = 'An earlier file save is unconfirmed. Its original receipt is available in document review history when confirmed.';
   const unconfirmedFile = 'This file save is unconfirmed. Check this file save for its receipt.';
+  const unconfirmedFileDescription = 'Unconfirmed. Recheck this saved file in Document review history.';
   const exportReference = (): ExportReference => ({ binding, revision: view.head.operation });
   const pendingMembershipFile = () => view.review.draft.sectionMembership && view.review.state === 'save_pending'
     ? exportReference() : null;
+  const pendingOrdinaryFile = () => !view.review.draft.sectionMembership && view.review.state === 'save_pending' &&
+    view.review.document === null ? structuredClone(exportReference()) : null;
   let fileReview: MaterialReview | null = null, filePending: ExportReference | null = pendingMembershipFile();
+  // An observed pending save of the displayed revision does not own this
+  // editor's working order or wording, unlike a Save initiated in this visit.
+  let retainedFilePending = pendingOrdinaryFile();
+  let retainedFileFeedback = 'Check the original file save.';
   let fileFeedback = unconfirmedFile;
   let checkedReceipt = !inconsistent && !pending && first && first.outcome.state !== 'pending' ? first : null;
   let savedFile: SavedDocument | null = view.review.document;
+  let recordedFileOnly = false;
   let confirmedFile: ExportReceipt | null = null;
   // Remember only verified versions in this editor. A later passive read
   // cannot withdraw an existing file or assign it to a different revision.
   const knownFiles = new Map<string, { revision: OrderRevision; document: SavedDocument }>();
-  function acceptFileVersion(revision: OrderRevision, document: SavedDocument | null) {
+  function acceptFileVersion(revision: OrderRevision, document: SavedDocument | null, remember = true) {
     const id = revision.operation.operationId, known = knownFiles.get(id);
     if (!document) return !known;
     const metadata = { ...document, duplicateOf: document.duplicateOf ?? null };
     if (known) return sameValue(known.revision, revision) && sameValue(known.document, metadata);
     if (!distinctGeneratedVersion(document, knownFiles.values())) return false;
-    knownFiles.set(id, structuredClone({ revision, document: metadata }));
+    if (remember) knownFiles.set(id, structuredClone({ revision, document: metadata }));
     return true;
   }
   acceptFileVersion(view.head, savedFile);
@@ -207,11 +226,16 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   function readFileState() {
+    retireRetainedRead();
     fileReview = null;
     if (confirmedFile && (!exactOperation(confirmedFile.revision, view.head.operation) ||
         !options.documentIsValid(confirmedFile.document, view.review))) confirmedFile = null;
     savedFile = confirmedFile?.document ?? view.review.document;
+    recordedFileOnly = false;
     filePending = savedFile ? null : pendingMembershipFile();
+    retainedFilePending = savedFile ? null : pendingOrdinaryFile() ??
+      (exactExport(retainedFilePending, exportReference()) ? retainedFilePending : null);
+    retainedFileFeedback = 'Check the original file save.';
     fileFeedback = unconfirmedFile;
   }
   const terminalSaves = new Map<string, OrderSave>();
@@ -272,6 +296,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (mountedSection && operationMessage === generation) publish(mountedSection, input, local?.announcement ?? text);
   };
   const sayFile = (text: string) => { fileFeedback = text; return say(text); };
+  function retireRetainedRead() {
+    const read = retainedRead;
+    retainedRead = undefined;
+    read?.dispose();
+  }
   const focused = () => doc.activeElement instanceof HTMLElement && mountedSection?.contains(doc.activeElement)
     ? doc.activeElement.dataset.cvFocus : undefined;
   const normalizeLabel = (label: string) => label.normalize().trim().replace(/\s+/g, ' ');
@@ -315,6 +344,49 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return collide ? `Section ${stableIds.indexOf(id) + 1} · ${names[index]}` : names[index];
   };
   const actionCue = (reference: FactReference) => labelFor(reference, actionNames);
+  // Opener names describe immutable occurrences, independent of the headings
+  // used by Move, Omit and Restore. Reserve the complete root's section cues,
+  // including when their owners are currently omitted from the CV.
+  const sectionName = ({ id }: FactReference) => `Section ${stableIds.indexOf(id) + 1}`;
+  const withoutInvisibleNameCharacters = (name: string) => name.replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\u2800]/gu, '');
+  const nameKey = (name: string) => {
+    // Invisible characters cannot distinguish two painted names. Compare the
+    // raw source before whitespace folding (which also treats BOM as space).
+    const visible = normalizeLabel(withoutInvisibleNameCharacters(name));
+    const printable = normalizeLabel(visible.replace(/\p{Cc}/gu, ''));
+    // Fold each scalar independently to avoid contextual final sigma and
+    // include expanding case pairs such as both sharp s forms. Dotless i
+    // remains distinct under default (non-Turkic) caseless matching.
+    return Array.from(printable.normalize('NFD'), character => {
+      const lower = character.toLowerCase();
+      return lower === '\u0131' ? lower : lower.toUpperCase().toLowerCase();
+    }).join('').normalize();
+  };
+  const repeatedNames = (names: string[]) => {
+    const seen = new Set<string>(), repeated = new Set<string>();
+    for (const name of names) {
+      if (seen.has(name)) repeated.add(name);
+      seen.add(name);
+    }
+    return repeated;
+  };
+  const reservedNames = new Set(facts.map(fact => nameKey(sectionName(fact))));
+  const sourceKeys = facts.map(fact => nameKey(fact.source));
+  const repeatedSources = repeatedNames(sourceKeys);
+  const editName = (ordinal: number, cue: string) => `Edit paragraph ${ordinal} · ${cue}`;
+  const proposedOpeners = facts.map((fact, index) => {
+    const source = fact.shortSource, key = sourceKeys[index];
+    const readable = key.length > 0 && withoutInvisibleNameCharacters(fact.source) === fact.source && !/\p{Cc}/u.test(source);
+    const distinct = readable && Array.from(source).length <= 48 && !reservedNames.has(key) && !repeatedSources.has(key);
+    const section = sectionName(fact), cue = distinct ? source : section;
+    const names = fact.contribution.split('\n').filter(line => line.trim())
+      .map((_line, index) => nameKey(editName(index + 1, cue)));
+    return { fact, section, cue, names };
+  });
+  const repeatedActions = repeatedNames(proposedOpeners.flatMap(item => item.names));
+  const openerCues = proposedOpeners.map(({ fact, section, cue, names }) => ({
+    fact, section, cue: names.some(name => repeatedActions.has(name)) ? section : cue,
+  }));
   const sourceCue = (reference: FactReference) => {
     const fact = labels.find(item => sameSection(item, reference));
     const label = labelFor(reference);
@@ -351,13 +423,75 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     next.splice(restoredPosition(next, { target, orderAtOmission: block.orderAtOmission }), 0, target);
     return next;
   }
+  function originalFileAgrees() {
+    if (recordedFileOnly || (savedFile && savedFile.duplicateOf === undefined)) return false;
+    const current = savedFile ? { ...view.review, state: 'saved' as const, document: savedFile } : view.review;
+    return options.receipts?.agreesForComparison(current) !== false;
+  }
+  function comparisonHold() {
+    if (retainedFilePending || retainedRead)
+      return 'Check the earlier file save before comparing layouts. Find the confirmed receipt in Document review history.';
+    if (pending || filePending || unsettledHeadReceipt || recovery.heldOrders(view).length)
+      return 'Check the earlier save before comparing layouts.';
+    if (!originalFileAgrees())
+      return 'Recheck the file in Document review history before comparing layouts.';
+    // A cold read can still describe a pending claim after Check has recovered
+    // the exact receipt. A receipt for any other head cannot release the hold.
+    const claimed = fileReview?.state === 'save_pending' || view.review.state === 'save_pending';
+    if (claimed && !(confirmedFile && savedFile && exactExport(confirmedFile, exportReference()) &&
+        exactOperation(confirmedFile.origin.review, view.head.operation) && sameValue(confirmedFile.document, savedFile)))
+      return 'Check the earlier file in Document review history before comparing layouts.';
+    if (conflictingHistory || refreshRequired || view.review.state === 'file_unavailable' || view.review.state === 'file_unconfirmed')
+      return 'Refresh the saved CV draft before comparing layouts.';
+    if (nextSave || readingSaves) return 'Finish checking the CV saves before comparing layouts.';
+    if (dirty() || omission || restoration || readingOverLocalMoves) return 'Save or undo your section changes to compare the saved revision.';
+    if (editsHeld() || reviewingFile || checkingFromContinue) return 'Finish the current check before comparing layouts.';
+    return '';
+  }
+  function compareLayouts(opener: HTMLButtonElement, update: () => void) {
+    const original = mountedSection, preview = service.previewLayout;
+    if (!original || !preview || layoutVisit || !original.contains(opener)) return;
+    if (comparisonHold()) { update(); return; }
+    const position = captureDocumentScroll(doc);
+    const revision = view;
+    original.hidden = true;
+    original.inert = true;
+    const unchanged = options.receipts?.watchOriginal(revision.review.operation.operationId);
+    const originalCurrent = () => originalFileAgrees() && (!unchanged || unchanged());
+    const visit = mountCvLayoutComparison(host, {
+      draft: revision,
+      async preview(source, layout) {
+        const unavailable = { ok: false, reason: 'unavailable' } as const;
+        if (!originalCurrent()) return unavailable;
+        const result = await preview(source, layout);
+        return originalCurrent() ? result : unavailable;
+      },
+      graphicalFile: service.graphicalFile, originalFile: savedFile && structuredClone(savedFile), originalCurrent,
+      makeId: options.makeId, onHistory: options.onGraphicalHistory,
+      active: () => !disposed && mountedSection === original && original.parentElement === host && view === revision,
+      back() {
+        if (layoutVisit !== visit) return;
+        const restore = visit.ownsFocus() && doc.hasFocus();
+        visit.dispose();
+        layoutVisit = null;
+        original.hidden = false;
+        original.inert = false;
+        if (restore && opener.isConnected) {
+          position.restore();
+          focusWorkspaceControl(opener);
+        }
+      },
+    });
+    layoutVisit = visit;
+    visit.focus();
+  }
   function canMove(index: number, step: -1 | 1) {
     const neighbor = order[index + step];
     return !!neighbor && (!restoration || sameSection(order[index], restoration) || sameSection(neighbor, restoration));
   }
   const dirty = () => !sameOrder(order, view.head.order);
   const editsHeld = () => busy || checkingRestoreSources || !!pending || recovery.holdsEdits() ||
-    confirming || refreshRequired || !!filePending || !!wordingEditor;
+    confirming || refreshRequired || !!filePending || !!wordingEditor || !!layoutVisit;
   const membershipHeld = () => conflictingHistory || !!nextSave || recovery.heldOrders(view).length > 0;
   // The ordinary submission outlives its announcement and reader. The
   // operation, ordered references and admitted digest identify it throughout.
@@ -401,18 +535,24 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const keyFor = (element: HTMLElement) =>
       element.dataset.cvText ?? element.dataset.cvParagraph ?? element.dataset.cvFocus;
     const range = selection.getRangeAt(0);
-    const included = (section: HTMLElement, span: Range) => [...section.querySelectorAll<HTMLElement>('.campaign-cv-sections > li')]
-      .filter(row => span.intersectsNode(row)).map(keyFor);
-    const before = moving ? { rows: included(mountedSection, range), text: selection.toString() } : undefined;
+    const list = mountedSection.querySelector<HTMLOListElement>('.campaign-cv-sections');
+    const rowsIn = (section: HTMLElement) => [...section.querySelectorAll<HTMLElement>('.campaign-cv-sections > li')];
+    const included = (rows: HTMLElement[], span: Range) => rows.filter(row => span.intersectsNode(row)).map(keyFor);
+    const rows = rowsIn(mountedSection), selected = included(rows, range);
+    const listEdge = selection.anchorNode === list || selection.focusNode === list;
+    const words = selection.toString();
+    const before = { rows: selected, order: rows.map(keyFor), text: words };
     const endpoint = (node: Node | null, offset: number) => {
       if (!node || !mountedSection?.contains(node)) return;
       const element = node instanceof HTMLElement ? node : node.parentElement;
       if (!element || (node !== element && (element.childNodes.length !== 1 || node.nodeType !== Node.TEXT_NODE))) return;
-      // A range can include a whole row with neither endpoint inside its text.
-      if (moving && element.dataset.cvText === 'section-list' && node === element) {
+      // At an OL boundary, remember the actual selected row and its edge,
+      // independent of its position. The range identifies the edge for either
+      // selection direction, including keyboard Move, Omit and both Undos.
+      if (element === list && node === element) {
         const edge = range.startContainer === node && range.startOffset === offset ? 0 : 1;
         const row = element.children[offset - edge] as HTMLElement | undefined;
-        if (row) return { key: keyFor(row), edge, offset, text: row.textContent, inText: false };
+        if (row?.tagName === 'LI') return { key: keyFor(row), edge, offset, text: row.textContent, inText: false };
       }
       const key = keyFor(element);
       if (key) return { key, offset, text: node.textContent, inText: node !== element };
@@ -420,11 +560,32 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const anchor = endpoint(selection.anchorNode, selection.anchorOffset);
     const end = endpoint(selection.focusNode, selection.focusOffset);
     if (!anchor || !end) return;
+    // A single paragraph keeps its identity and complete wording even when
+    // Omit or Undo moves it between the ordered list and omitted sections.
+    const paragraphKey = selection.anchorNode === selection.focusNode && anchor.inText
+      ? selection.anchorNode?.parentElement?.dataset.cvParagraph : undefined;
+    const uniqueParagraph = paragraphKey && [...mountedSection.querySelectorAll<HTMLElement>('[data-cv-paragraph]')]
+      .filter(item => item.dataset.cvParagraph === paragraphKey).length === 1;
     return (section: HTMLElement) => {
       const candidates = [...section.querySelectorAll<HTMLElement>('[data-cv-text], [data-cv-paragraph], [data-cv-focus]')];
+      const nextList = section.querySelector<HTMLOListElement>('.campaign-cv-sections'), nextRows = rowsIn(section);
+      // Undo can return a selection wholly inside omitted sections to the
+      // list. Even an empty original row set is part of the proof when the
+      // list changes. Keep ordinary non-list redraws as before.
+      const guarded = moving || listEdge || !sameValue(before.order, nextRows.map(keyFor)) ? before : undefined;
+      const paragraphs = paragraphKey ? candidates.filter(item => item.dataset.cvParagraph === paragraphKey) : [];
+      const paragraph = uniqueParagraph && paragraphs.length === 1 ? paragraphs[0] : undefined;
       const resolve = (point: typeof anchor) => {
-        const element = candidates.find(item => keyFor(item) === point.key && item.textContent === point.text
-          && (point.edge !== undefined || point.inText || point.offset <= item.childNodes.length));
+        if (paragraphKey) {
+          const node = paragraph?.firstChild;
+          return paragraph?.childNodes.length === 1 && node?.nodeType === Node.TEXT_NODE && node.textContent === point.text
+            ? { node, offset: point.offset } : undefined;
+        }
+        const matches = candidates.filter(item => keyFor(item) === point.key && item.textContent === point.text
+          && (point.edge !== undefined ? item.tagName === 'LI' && item.parentElement === nextList
+            : point.inText ? item.childNodes.length === 1 && item.firstChild?.nodeType === Node.TEXT_NODE
+            : point.offset <= item.childNodes.length));
+        const element = guarded && matches.length !== 1 ? undefined : matches[0];
         if (point.edge !== undefined && element?.parentElement) {
           const node = element.parentElement;
           return { node, offset: [...node.children].indexOf(element) + point.edge };
@@ -433,9 +594,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         return node && { node, offset: point.offset };
       };
       const first = resolve(anchor), last = resolve(end);
-      if (!first || !last) return;
+      if (!first || !last) {
+        if ((paragraphKey || guarded) && !selection.isCollapsed && selection.rangeCount &&
+            selection.getRangeAt(0).intersectsNode(section)) selection.removeAllRanges();
+        return;
+      }
       selection.setBaseAndExtent(first.node, first.offset, last.node, last.offset);
-      if (before && (selection.toString() !== before.text || !sameValue(included(section, selection.getRangeAt(0)), before.rows))) {
+      if (paragraphKey ? selection.toString() !== words : guarded &&
+          (selection.toString() !== guarded.text || !sameValue(included(nextRows, selection.getRangeAt(0)), guarded.rows))) {
         selection.collapse(last.node, last.offset);
       }
     };
@@ -509,8 +675,16 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     orderSettlement?: OrderRequest, reflow?: ReadReflow, ordinaryOrderPosition = false, ordinarySaveEntry?: OrdinarySaveEntry,
     wordingPosition?: WordingPosition, steadyOrder = false, retireProgress?: () => void) {
     if (disposed || wordingEditor || (mountedSection && mountedSection.parentElement !== host)) return;
+    // A replacement editor has its own connected file action. The prior
+    // passive read cannot settle it, even for the same saved revision.
+    retireRetainedRead();
+    if (layoutVisit) {
+      layoutVisit.dispose();
+      layoutVisit = null;
+      if (mountedSection) { mountedSection.hidden = false; mountedSection.inert = false; }
+    }
     const generation = ++renderGeneration;
-    retireDrag?.(); retireDrag = undefined;
+    drag?.dispose(); drag = undefined;
     removeFinishedCheck?.();
     feedback.clearCheckName();
     const active = host.isConnected && doc.hasFocus();
@@ -529,6 +703,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       ? visibleMaterialFocus(doc.activeElement) : undefined;
     pendingReviewCleanup?.abort();
     showFileReviewInPlace = undefined;
+    updatePlainFile = undefined;
     const restoreSelection = retainDraftSelection(recoveryFocus === 'drop');
     const controlsHeldForReview: HTMLButtonElement[] = [];
     let section = doc.createElement('section');
@@ -544,19 +719,21 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (identity) element.dataset.cvText = identity;
       return element;
     };
-    const button = (label: string, key: string, action: (trigger: HTMLButtonElement) => void, disabled = false, name?: string) => {
+    const button = (label: string, key: string, action: (trigger: HTMLButtonElement) => void, unavailable: boolean | (() => boolean) = false, name?: string) => {
       const control = doc.createElement('button');
       control.type = 'button'; control.className = 'button button-secondary';
       control.textContent = label; control.dataset.cvFocus = key;
-      const heldForReview = reviewingFile && !disabled && key !== 'back' && key !== 'show-saves';
+      const disabled = typeof unavailable === 'function' ? unavailable : () => unavailable;
+      const heldForReview = reviewingFile && !disabled() && key !== 'back' && key !== 'show-saves';
       if (heldForReview) controlsHeldForReview.push(control);
-      if (disabled || heldForReview) control.setAttribute('aria-disabled', 'true');
+      if (disabled() || heldForReview) control.setAttribute('aria-disabled', 'true');
       if (name) control.setAttribute('aria-label', name);
       actionsFor.set(control, { action, disabled });
       control.onclick = event => {
         const current = actionsFor.get(control);
-        if (!event.defaultPrevented && current && !current.disabled && !control.hasAttribute('aria-disabled') &&
-            !disposed && mountedSection === section && section.parentElement === host && section.contains(control)) current.action(control);
+        if (!event.defaultPrevented && !layoutVisit && current && !current.disabled() && !control.hasAttribute('aria-disabled') &&
+            !control.closest('[hidden], [inert]') && !disposed && mountedSection === section &&
+            section.parentElement === host && section.contains(control)) current.action(control);
       };
       return control;
     };
@@ -564,12 +741,13 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const goalTitle = 'goalTitle' in source && typeof source.goalTitle === 'string' ? source.goalTitle : source.goalId;
     const resultHeading = heading('h2', source.listingTitle, 'result');
     section.append(heading('h1', 'Campaign CV draft', 'heading'),
-      button('Back to document preparation', 'back', () => {
+      button(options.backLabel ?? 'Back to document preparation', 'back', () => {
         if (wordingEditor) wordingEditor.requestLeave(options.onBack); else options.onBack();
       }), resultHeading,
       text('p', `Goal ${goalTitle} · Opportunity ${publication.authority} / ${publication.tenant} / ${publication.postingId}`, 'draft-opportunity'),
       text('p', `${refreshRequired ? 'Last known revision' : 'Revision'} ${view.head.ordinal} · ${view.head.author} · Saved ${new Date(view.head.savedAt).toLocaleString()}`,
         `revision-${view.head.operation.operationId}`));
+    if (options.earlierFile) section.append(text('p', `Earlier saved Word file: ${options.earlierFile.filename} · Version ${options.earlierFile.fileVersionId}`, 'earlier-file'));
     const keptOrder = orderDecisionDestination === 'kept';
     const besideTitle = keptOrder || orderDecisionDestination === 'result';
     const status = text(keptOrder ? 'span' : 'p', summaryMessage ?? message, keptOrder ? 'kept-order' : undefined);
@@ -599,7 +777,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (refreshRequired || conflictingHistory) {
       if (conflictingHistory) section.append(text('p', 'Some CV saves do not match this draft. Refresh before changing sections.'));
       if (unsettledHeadReceipt) section.append(text('p', `Saved revision ${unsettledHeadReceipt.ordinal} confirmed. The current draft could not be refreshed.`));
-      section.append(button('Refresh saved CV draft', 'refresh', () => void refreshHead('refresh'), busy));
+      section.append(button('Refresh saved CV draft', 'refresh', () => void refreshHead('refresh'), () => busy));
     }
 
     let narrativeOccurrence = 0;
@@ -615,10 +793,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     const orderFlow = doc.createElement('div'); orderFlow.className = 'campaign-cv-order-flow';
     let groups = doc.createElement('ol'); groups.className = 'campaign-cv-sections'; groups.dataset.cvText = 'section-list';
+    groups.setAttribute('role', 'list');
     if (order.length > 1) groups.classList.add('campaign-cv-spaced');
     const savedMembership = view.review.draft.sectionMembership;
-    const editHeld = editsHeld();
-    const wordingHeld = editHeld || !!omission || !!restoration;
+    const wordingHeld = () => editsHeld() || !!omission || !!restoration;
     const submission = busy ? savingOrderCue() : undefined;
     const heldOrders = recovery.heldOrders(view);
     const onlySubmittingOrder = submission && heldOrders.length === 1 && heldOrders[0] === submission.operation;
@@ -642,15 +820,28 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const item = doc.createElement('li'); item.className = 'profile-fact';
       item.dataset.cvText = `item-${fact.id}-${fact.revision}`;
       const label = labelFor(fact);
+      const opener = openerCues.find(({ fact: source }) => sameSection(source, reference));
       item.append(heading('h3', label, `section-${fact.id}`, `heading-${fact.id}-${fact.revision}`));
+      const position = `CV position ${index + 1}`;
+      item.setAttribute('aria-label', position);
+      // A labelled list item has one accessible rank. Its visual marker is
+      // excluded from the accessibility tree and has no selectable text node.
+      const marker = doc.createElement('span');
+      marker.className = 'campaign-cv-position'; marker.dataset.cvPosition = position;
+      marker.setAttribute('aria-hidden', 'true'); item.append(marker);
+      if (service.wording && opener && opener.cue === opener.section &&
+          label !== opener.section && !label.startsWith(`${opener.section} · `)) {
+        const cue = text('span', opener.section, `opener-cue-${fact.id}-${fact.revision}`);
+        cue.className = 'campaign-cv-opener-cue'; item.append(cue);
+      }
       let emittedOrdinal = 0;
       const words = restored?.effectiveParagraphs ?? sectionParagraphs(view.review.draft.paragraphs, reference).map(p => p.text);
       for (const value of words) {
         const wording = text('p', value); wording.className = 'profile-text'; item.append(wording);
         emittedOrdinal++; wording.dataset.cvParagraph = `${fact.id}-${fact.revision}-${emittedOrdinal}`;
-        if (service.wording) {
+        if (service.wording && opener) {
           const target = { factId: fact.id, factRevision: fact.revision, emittedOrdinal };
-          const name = `Edit paragraph ${emittedOrdinal} · ${label}`;
+          const name = editName(emittedOrdinal, opener.cue);
           const edit = markCvWordingOpener(button(name, wordingFocus(target), () => openWording(target), wordingHeld));
           if (wordingResult && edit.dataset.cvFocus === wordingFocus(wordingResult.target)) {
             const group = doc.createElement('div'); group.className = 'campaign-cv-wording-result';
@@ -666,23 +857,24 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const controls = doc.createElement('div'); controls.className = 'campaign-cv-actions';
       controls.dataset.cvText = `actions-${fact.id}-${fact.revision}`;
       controls.append(
-        button('Move up', `up-${fact.id}`, () => move(reference, -1), editHeld || !canMove(index, -1), `Move up ${label}`),
-        button('Move down', `down-${fact.id}`, () => move(reference, 1), editHeld || !canMove(index, 1), `Move down ${label}`),
+        button('Move up', `up-${fact.id}`, () => move(reference, -1), () => editsHeld() || !canMove(index, -1), `Move up ${label}`),
+        button('Move down', `down-${fact.id}`, () => move(reference, 1), () => editsHeld() || !canMove(index, 1), `Move down ${label}`),
       );
       membershipAction(controls, button('Omit from this CV', `omit-${fact.id}`, () => omitSection(reference),
-        editHeld || membershipHeld() || !!omission || !!restoration,
+        () => editsHeld() || membershipHeld() || !!omission || !!restoration,
         `Omit from this CV · ${actionCue(reference)} · Position ${index + 1} of ${order.length}`));
       item.append(controls); groups.append(item);
     });
     orderFlow.append(groups); section.append(orderFlow);
+    let dragHelp: HTMLElement | undefined;
     function enableDrag() {
-      if (order.length <= 1 || editHeld || reviewingFile) return;
-      const help = text('p', 'Drag a grip to reorder sections, or use Move up and Move down.', 'drag-instruction');
-      groups.before(help);
+      if (dragHelp || order.length <= 1 || editsHeld() || reviewingFile) return;
+      dragHelp = text('p', 'Drag a grip to reorder sections, or use Move up and Move down.', 'drag-instruction');
+      groups.before(dragHelp);
       const notice = text('p', '');
       notice.className = 'feedback';
       const reference = ({ id, revision }: FactReference) => ({ id, revision });
-      retireDrag = attachSectionDrag(groups, {
+      drag = attachSectionDrag(groups, {
         order, restored: restoration,
         labelFor(reference) {
           const fact = labels.find(item => sameSection(item, reference));
@@ -752,7 +944,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const actions = doc.createElement('div'); actions.className = 'campaign-cv-actions';
     if (!omission && !restoration) actions.classList.add('campaign-cv-order-actions');
     const previousMove = moves.at(-1);
-    actions.append(button('Undo move', 'undo', undo, editHeld || !previousMove || !sameGroups(previousMove.order, order)));
+    actions.append(button('Undo move', 'undo', undo, () => editsHeld() || !previousMove || !sameGroups(previousMove.order, order)));
     if (omission) {
       const intent: OrderIntent = { kind: 'omit_section', target: omission.target };
       const permitted = sameOrder(omission.orderAtOmission, view.head.order) && draftAllows(intent, view.head, order);
@@ -764,7 +956,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           actions.append(text('p', 'Undo the omission and save your changed order first, then omit this section.'));
         }
         membershipAction(actions, button('Save omission', 'save-omission', () => void start(order, view.head, intent, 'save-omission'),
-          editHeld || membershipHeld() || !permitted || previewOmissionUndo));
+          () => editsHeld() || membershipHeld() || !permitted || previewOmissionUndo));
       }
     } else if (restoration) {
       const target = restoration;
@@ -773,19 +965,19 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (!pending) {
         actions.append(text('p', `Unsaved restoration · ${sourceCue(target)} · ${placement(order, index)}.`));
         membershipAction(actions, button('Save restoration', 'save-restoration', () => void start(order, view.head, intent, 'save-restoration'),
-          editHeld || membershipHeld() || !draftAllows(intent, view.head, order)));
-        actions.append(button('Undo restoration', 'undo-restoration', undoRestoration, editHeld, `Undo restoration · ${actionCue(target)}`));
+          () => editsHeld() || membershipHeld() || !draftAllows(intent, view.head, order)));
+        actions.append(button('Undo restoration', 'undo-restoration', undoRestoration, editsHeld, `Undo restoration · ${actionCue(target)}`));
       }
     } else {
       const save = button('Save order', 'order-save', trigger => void start(order, view.head, { kind: 'reorder' }, 'order-save', trigger),
-        editHeld || !dirty());
+        () => editsHeld() || !dirty());
       saveControlIdentity.set(save, structuredClone({ binding: view.binding, parent: view.head.operation, order, generation }));
       actions.append(save);
     }
     if (view.previous && sameGroups(view.previous.order, view.head.order) && !confirming) actions.append(button('Restore previous order', 'restore', () => {
       ordinaryOrderCue = undefined;
       confirming = true; render('confirm-restore');
-    }, editHeld || dirty()));
+    }, () => editsHeld() || dirty()));
     if (view.previous && confirming) {
       const previous = view.previous;
       actions.append(text('p', `Save the order from revision ${previous.ordinal} as a new revision.`),
@@ -823,7 +1015,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const dismiss = button('Dismiss comparison', 'dismiss-order-comparison', () => {
         priorOrders = []; say('Order comparison dismissed.');
         render(order.length ? 'section-' + order[0].id : 'omitted-sections', 'dismiss-order-comparison');
-      }, busy || checkingRestoreSources || !!pending);
+      }, () => busy || checkingRestoreSources || !!pending);
       dismiss.setAttribute('aria-describedby', explanation.id);
       comparison.append(dismiss);
       section.append(comparison);
@@ -858,17 +1050,17 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
             const choices = doc.createElement('div');
             choices.className = 'campaign-cv-actions campaign-cv-placement-actions';
             choices.append(
-              button('Confirm undo omission', 'confirm-undo-omission', applyOmissionUndo, editHeld),
-              button('Keep omission', 'keep-omission', () => { previewOmissionUndo = false; render('undo-omission', 'keep-omission'); }, editHeld));
+              button('Confirm undo omission', 'confirm-undo-omission', applyOmissionUndo, editsHeld),
+              button('Keep omission', 'keep-omission', () => { previewOmissionUndo = false; render('undo-omission', 'keep-omission'); }, editsHeld));
             omitted.append(text('p', `Put ${name} at position ${position + 1} of ${order.length + 1}${neighbors ? `, ${neighbors}` : ''}.`), choices);
-          } else omitted.append(button('Undo omission', 'undo-omission', undoOmission, editHeld, `Undo omission · ${name}`));
+          } else omitted.append(button('Undo omission', 'undo-omission', undoOmission, editsHeld, `Undo omission · ${name}`));
         } else if (!block.local) {
           const proposed = suggestedOrder(block.target);
           const index = proposed.findIndex(ref => sameSection(ref, block.target));
           const position = placement(proposed, index);
           omitted.append(text('p', `Suggested placement · ${position}.`, `placement-${block.target.id}-${block.target.revision}`));
           const restore = button('Restore section', `restore-section-${block.target.id}`, () => restoreSection(block.target),
-            editHeld || membershipHeld() || dirty() || !view.membershipRoot || !options.verifyRestoreSources,
+            () => editsHeld() || membershipHeld() || dirty() || !view.membershipRoot || !options.verifyRestoreSources,
             `Restore section · ${name} · position ${index + 1} of ${proposed.length}`);
           controlIdentity.set(restore, block.target);
           membershipAction(omitted, restore);
@@ -887,7 +1079,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     };
     const saveActions = doc.createElement('div'); saveActions.className = 'campaign-cv-actions';
     function appendCheck(group: HTMLElement, request: OrderRequest, action: () => void) {
-      const check = button('Check this save', 'order-check', action, busy || checkingRestoreSources,
+      const check = button('Check this save', 'order-check', action, () => busy || checkingRestoreSources,
         'Check this save · ' + recoveryLabel(request));
       controlIdentity.set(check, request);
       // An unreadable recheck has no advisory head. Its owner is still
@@ -994,7 +1186,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const group = doc.createElement('div'), label = recoveryLabel(operation.request);
       group.className = 'campaign-cv-actions';
       const check = button('Check this save', 'recover-save-' + id, () => recover(operation),
-        busy || checkingRestoreSources || (confirming && !recovery.holdsEdits()), 'Check this save · ' + label);
+        () => busy || checkingRestoreSources || (confirming && !recovery.holdsEdits()), 'Check this save · ' + label);
       controlIdentity.set(check, operation.request);
       group.append(text('p', 'Unconfirmed · ' + label, 'unconfirmed-' + id), check);
       section.append(group);
@@ -1005,7 +1197,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       saved.id = 'campaign-cv-retained-saves';
       const open = button(savesOpen ? 'Hide CV saves' : 'Review CV saves', 'show-saves', () => {
         savesOpen = !savesOpen;
-        render();
+        if (filePending && !savedMembership) {
+          saved.hidden = !savesOpen;
+          open.textContent = savesOpen ? 'Hide CV saves' : 'Review CV saves';
+          open.setAttribute('aria-expanded', String(savesOpen));
+        } else render();
       });
       open.setAttribute('aria-expanded', String(savesOpen));
       open.setAttribute('aria-controls', saved.id);
@@ -1023,7 +1219,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         const caption = changesMembership(save.request.intent)
           ? (save.outcome.state === 'pending' && !recovery.kept(save, view) ? 'Pending' : saveStatus(save)) + ' · ' + recoveryLabel(save.request)
           : `${saveStatus(save)} · ${id.slice(-8)}`;
-        const select = button('Select this save', `select-${id}`, () => selectSave(save), selectingHeld(),
+        const select = button('Select this save', `select-${id}`, () => selectSave(save), selectingHeld,
           'Select this save · ' + caption);
         controlIdentity.set(select, save.request);
         const selected = id === selectedSave();
@@ -1032,45 +1228,51 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         list.append(row);
       }
       saved.append(list);
-      if (nextSave) saved.append(button('More CV saves', 'more-saves', () => void readMoreSaves(), readingSaves || busy));
+      if (nextSave) saved.append(button('More CV saves', 'more-saves', () => void readMoreSaves(), () => readingSaves || busy));
       saveActions.append(open);
       section.append(saveActions, saved);
     } else if (saveActions.childElementCount) section.append(saveActions);
 
     const files = doc.createElement('section');
+    let updateComparison: (() => void) | undefined;
     files.className = 'campaign-cv-file';
     const fileHeading = heading('h2', 'CV file', undefined, 'cv-file');
+    fileHeading.id = 'campaign-cv-file-heading-' + binding.draftId;
+    files.setAttribute('aria-labelledby', fileHeading.id);
     files.append(fileHeading);
-    const saveFileButton = () => button('Save this document', 'save-file', () => void saveFile(), editHeld);
+    const saveFileButton = () => button('Save this document', 'save-file', () => void saveFile(), editsHeld);
     function identifyReviewedRevision(submit: HTMLButtonElement) {
       const reviewed = text('p', `Reviewed revision ${view.head.ordinal}. File not yet saved.`, 'reviewed-revision');
       reviewed.id = 'campaign-cv-reviewed-revision';
       submit.id = 'campaign-cv-save-document';
       submit.setAttribute('aria-labelledby', submit.id + ' ' + reviewed.id);
-      files.append(reviewed);
       return reviewed;
     }
     const fileScope = savedMembership && `Revision ${view.head.ordinal} · ${savedMembership.included.length} included · ${savedMembership.omitted.length} omitted`;
-    if (savedFile) {
-      const info = doc.createElement('div'), version = savedFile.fileVersionId;
-      info.append(text('p', savedFile.filename, 'file-name-' + version), ' ',
+    function appendSavedFile(document: SavedDocument) {
+      const info = doc.createElement('div'), version = document.fileVersionId;
+      info.append(text('p', document.filename, 'file-name-' + version), ' ',
         text('p', 'Saved file version ' + version, 'file-' + version), ' ',
-        text('p', `${fileScope ?? 'Revision ' + view.head.ordinal} · ${savedFile.byteLength} bytes`, 'file-revision-' + version));
+        text('p', `${fileScope ?? 'Revision ' + view.head.ordinal} · ${document.byteLength} bytes`, 'file-revision-' + version));
       info.tabIndex = -1; info.dataset.cvFocus = 'file-saved';
       info.setAttribute('role', 'group');
       files.append(info);
-      if (confirmedFile && options.receipts) {
+      if (recordedFileOnly) {
+        files.append(text('p', unconfirmedFileDescription));
+      } else if (confirmedFile && options.receipts) {
         const receipt = confirmedFile;
         const entry = { ...view.review, state: 'saved' as const, document: receipt.document };
         const selection = !refreshRequired && options.receipts.select(entry, { receipt, view });
         if (selection) {
           const control = savedCvReceiptControl(doc, selection, () => !disposed && !wordingEditor &&
             mountedSection === section && section.parentElement === host && confirmedFile === receipt);
+          control.panel.setAttribute('role', 'group');
+          control.panel.setAttribute('aria-label', `Saved Word file · ${receipt.document.filename} · Version ${receipt.document.fileVersionId}`);
           control.action.dataset.cvFocus = 'inspect-file';
           receiptActions.set(control.action, receipt);
           files.append(control.panel);
         } else {
-          files.append(text('p', 'Unconfirmed. Recheck this saved file in Document review history.'));
+          files.append(text('p', unconfirmedFileDescription));
         }
       } else if (options.receipts) {
         files.append(text('p', 'To check this file, open Document review history.'));
@@ -1079,17 +1281,25 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       // complete visible text names this one group, including any recovery.
       const hint = info.nextElementSibling;
       info.setAttribute('aria-label', info.textContent + (hint?.tagName === 'P' ? ' ' + hint.textContent : ''));
+      return info;
     }
+    let fileCheck: HTMLButtonElement | undefined, fileStatus: HTMLElement | undefined;
+    function appendFileRecovery(progress: HTMLElement) {
+      const check = button('Check this file save', 'file-check', () => void checkFile(), () => busy);
+      fileCheck = check;
+      fileStatus = progress;
+      files.append(documentRecoveryFeedback(progress, check, 'campaign-cv-file-recovery-status'));
+      return check;
+    }
+    if (savedFile) appendSavedFile(savedFile);
     if (filePending) {
       if (fileScope) files.append(text('p', fileScope, 'file-scope'));
-      files.append(documentRecoveryFeedback(separateFileStatus ? text('p', fileFeedback) : status,
-        button('Check this file save', 'file-check', () => void checkFile(), busy),
-        'campaign-cv-file-recovery-status'));
-    } else if (!savedFile && !dirty()) {
-      if (!fileReview) {
+      appendFileRecovery(separateFileStatus ? text('p', fileFeedback) : status);
+    } else if (!savedFile && (retainedFilePending || !dirty())) {
+      if (!fileReview && !retainedFilePending) {
         if (reviewMessageAtAction) files.append(status);
-        files.append(button('Review CV file', 'present-file', () => void presentFile(), editHeld));
-      } else if (fileReview.state === 'reviewed') {
+        files.append(button('Review CV file', 'present-file', () => void presentFile(), editsHeld));
+      } else if (!retainedFilePending && fileReview?.state === 'reviewed') {
         const submit = saveFileButton();
         if (fileScope) {
           const preview = doc.createElement('div');
@@ -1102,17 +1312,25 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           submit.setAttribute('aria-describedby', scope.id);
           files.append(heading('h3', 'Reviewed DOCX', 'file-review'), preview, scope);
         } else {
-          identifyReviewedRevision(submit);
+          files.append(identifyReviewedRevision(submit));
         }
         files.append(submit);
       }
-      if (!savedMembership && (reviewingFile || fileReview?.state === 'save_pending')) {
+      if (!savedMembership && (reviewingFile || retainedFilePending || fileReview?.state === 'save_pending')) {
         const result = doc.createElement('div');
         const title = heading('h3', 'CV file save unconfirmed', 'file-held');
         const explanation = text('p', pendingFileMessage);
         explanation.id = 'campaign-cv-pending-file-review';
         title.setAttribute('aria-describedby', explanation.id);
         result.append(title, explanation);
+        const appendRetainedCheck = () => {
+          if (!retainedFilePending) return;
+          const description = text('p', `Revision ${view.head.ordinal}. ${retainedFileFeedback}`, 'retained-file-status');
+          const check = button('Check this file save', 'file-check', () => void checkFile(),
+            busy || checkingRestoreSources || confirming || refreshRequired || !currentHead(view.head));
+          result.append(documentRecoveryFeedback(description, check, 'campaign-cv-file-recovery-status'));
+        };
+        appendRetainedCheck();
         result.hidden = reviewingFile;
         files.append(result);
         const review = files.querySelector<HTMLButtonElement>('[data-cv-focus="present-file"]');
@@ -1149,16 +1367,20 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           for (const control of controlsHeldForReview) {
             if (control !== review) control.removeAttribute('aria-disabled');
           }
+          updateComparison?.();
           if (reviewed) {
             // A late success is available for deliberate navigation. Rebuilding
             // this section would refocus the reader and speak over their action.
-            result.remove();
             review.tabIndex = -1;
             const submit = saveFileButton();
             decision = { submit, note: identifyReviewedRevision(submit) };
-            files.append(submit);
+            // Save stays next after Review, ahead of the layout comparison.
+            result.replaceWith(decision.note, submit);
             enableDrag();
-          } else result.hidden = false;
+          } else {
+            appendRetainedCheck();
+            result.hidden = false;
+          }
           const selected = doc.getSelection();
           const includes = (node: Node) => !!selected && !selected.isCollapsed && selected.rangeCount > 0 &&
             selected.getRangeAt(0).intersectsNode(node);
@@ -1200,8 +1422,96 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         };
       }
     }
+    if (service.previewLayout) {
+      const compare = button('Compare CV layouts', 'compare-layouts', opener =>
+        compareLayouts(opener, () => updateComparison?.()));
+      const help = text('p', '', 'layout-comparison-step');
+      help.id = 'cv-layout-comparison-step';
+      help.className = 'hint';
+      updateComparison = () => {
+        const hold = comparisonHold();
+        help.hidden = !hold;
+        help.textContent = hold;
+        if (hold) {
+          compare.setAttribute('aria-disabled', 'true');
+          compare.setAttribute('aria-describedby', help.id);
+        } else {
+          compare.removeAttribute('aria-disabled');
+          compare.removeAttribute('aria-describedby');
+        }
+      };
+      updateComparison();
+      files.append(help, compare);
+    }
     section.append(files);
-    for (const control of files.querySelectorAll<HTMLElement>('[data-cv-focus]')) controlIdentity.set(control, exportReference());
+    function identifyFileControls() {
+      for (const control of files.querySelectorAll<HTMLElement>('[data-cv-focus]')) controlIdentity.set(control, exportReference());
+    }
+    identifyFileControls();
+    if (!savedMembership) {
+      const reviewed = exportReference();
+      updatePlainFile = (input, state, from, reveal) => {
+        if (disposed || wordingEditor || mountedSection !== section || section.parentElement !== host ||
+            files.parentElement !== section || fileHeading.parentElement !== files || !exactExport(reviewed, input) ||
+            !exactExport(input, exportReference())) return false;
+        const active = doc.activeElement;
+        const ownsFocus = doc.hasFocus() && active instanceof HTMLElement && files.contains(active) && active.dataset.cvFocus === from;
+        const scroll = captureDocumentScroll(doc);
+        const selection = doc.getSelection();
+        const restoreSelection = selection?.isCollapsed === false ? retainDraftSelection() : undefined;
+        const keepReader = !ownsFocus && !doc.hidden && selection?.isCollapsed &&
+          active instanceof HTMLElement && section.contains(active) ? visibleMaterialFocus(active) : undefined;
+        let destination: HTMLElement | undefined;
+        let retired: Element[] = [];
+        // The layout comparison stays last, below whatever the file action adds.
+        const layoutStep = files.querySelector(':scope > [data-cv-text="layout-comparison-step"]');
+        const layoutAction = files.querySelector(':scope > [data-cv-focus="compare-layouts"]');
+        const end = files.lastElementChild;
+        if (state === 'saved' && savedFile) {
+          if (fileStatus && files.contains(fileStatus)) fileStatus.textContent = savedFileMessage;
+          else files.append(text('p', savedFileMessage));
+          if (fileCheck && files.contains(fileCheck)) retired = [fileCheck];
+          destination = appendSavedFile(savedFile);
+          enableDrag();
+        } else if (fileCheck && fileStatus) {
+          fileStatus.textContent = fileFeedback;
+          destination = fileCheck;
+        } else {
+          // Only the file action changes. Its heading and all draft text remain mounted.
+          retired = [...files.children].filter(child => ![fileHeading, layoutStep, layoutAction].includes(child));
+          const progress = text('p', fileFeedback);
+          if (!options.announce) progress.setAttribute('role', 'status');
+          destination = appendFileRecovery(progress);
+          // Cancel an active gesture while preserving the heading and grip geometry.
+          drag?.cancel();
+        }
+        while (layoutStep && end?.nextSibling) layoutStep.before(end.nextSibling);
+        if (ownsFocus && destination && doc.hasFocus() && doc.activeElement === active && destination !== active) {
+          destination.focus({ preventScroll: true });
+        }
+        retired.forEach(node => node.remove());
+        groups.toggleAttribute('data-cv-drag-held', editsHeld());
+        if (selection?.isCollapsed) restoreSelection?.(section);
+        identifyFileControls();
+        // Refresh the existing controls against the same gates used by a full render.
+        for (const control of section.querySelectorAll<HTMLButtonElement>('button[data-cv-focus]')) {
+          const action = actionsFor.get(control);
+          if (!action) continue;
+          if (action.disabled()) control.setAttribute('aria-disabled', 'true');
+          else control.removeAttribute('aria-disabled');
+        }
+        updateComparison?.();
+        if (ownsFocus && destination && reveal && doc.activeElement === destination && selection?.isCollapsed) {
+          const other = state === 'saved' ? files.querySelector<HTMLElement>('[data-cv-focus="inspect-file"]') ?? destination.nextElementSibling
+            : fileStatus;
+          revealSavedCvControl(destination, other instanceof HTMLElement ? other : destination);
+          return true;
+        }
+        scroll.restore();
+        if (active instanceof HTMLElement) keepReader?.(active);
+        return true;
+      };
+    }
     if (ordinarySaveEntry && foreground && doc.getSelection()?.isCollapsed && busy && pending &&
         generation === ordinarySaveEntry.generation + 1 && mountedSection === ordinarySaveEntry.section &&
         mountedSection.parentElement === host && host.isConnected &&
@@ -1219,8 +1529,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           originalIdentity.generation === ordinarySaveEntry.generation && nextIdentity.generation === generation &&
           sameOrder(originalIdentity.order, request.order) && sameValue(nextIdentity.binding, request.binding) &&
           exactOperation(nextIdentity.parent, request.parent) && sameOrder(nextIdentity.order, request.order) &&
-          actionsFor.get(trigger)?.disabled === false && !trigger.hasAttribute('aria-disabled') &&
-          actionsFor.get(next)?.disabled === true && next.hasAttribute('aria-disabled') &&
+          !trigger.hasAttribute('aria-disabled') &&
+          actionsFor.get(next)?.disabled() === true && next.hasAttribute('aria-disabled') &&
           !next.closest('[hidden], [inert]') && keepOrderReader(mountedSection, section, trigger, next)) {
         section = mountedSection;
         groups = section.querySelector<HTMLOListElement>('.campaign-cv-sections')!;
@@ -1411,7 +1721,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (!service.wording || editsHeld() || omission || restoration || !mountedSection) return;
     ordinaryOrderCue = undefined;
     retirePage();
-    retireDrag?.(); retireDrag = undefined;
+    retireRetainedRead();
+    drag?.dispose(); drag = undefined;
     const editing = doc.createElement('div');
     editing.className = 'campaign-cv-wording-host';
     const original = mountedSection;
@@ -1440,7 +1751,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     let lastKnown = view;
     wordingEditor = mountCampaignCvWordingEditor(editing, {
       view, target, service: service.wording, makeId: options.makeId,
-      announce: options.announce, correctSource: options.correctSource,
+      announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication, correctSource: options.correctSource,
       close(anchor, checkedHead) {
         if (checkedHead !== undefined) {
           wordingResult = undefined;
@@ -2111,7 +2422,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       doc.hasFocus() && !doc.hidden && doc.activeElement === trigger && doc.getSelection()?.isCollapsed &&
       mountedSection.contains(trigger) && trigger.dataset.cvFocus === 'order-save' &&
       mountedSection.querySelectorAll('button[data-cv-focus="order-save"]').length === 1 &&
-      actionsFor.get(trigger)?.disabled === false && !trigger.hasAttribute('aria-disabled') &&
+      actionsFor.get(trigger)?.disabled() === false && !trigger.hasAttribute('aria-disabled') &&
       !!request.binding.draftId && !!request.parent.operationId && !!request.parent.reviewDigest &&
       sameValue(binding, view.binding) && sameValue(parent, view.head) && sameOrder(next, order) &&
       triggerIdentity.generation === renderGeneration && sameValue(triggerIdentity.binding, request.binding) &&
@@ -2536,8 +2847,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
 
   function waitForFileSelection(reader: ReturnType<typeof watchCvFileReader>, inPlace = false) {
     if (!mountedSection || reader !== fileReader) return;
-    const status = mountedSection.querySelector<HTMLElement>(
-      '#campaign-cv-file-recovery-status, .campaign-cv-file > .feedback, :scope > .feedback') ?? undefined;
+    const localStatus = mountedSection.querySelector<HTMLElement>('#campaign-cv-file-recovery-status');
+    const status = (!view.review.draft.sectionMembership && localStatus) || mountedSection.querySelector<HTMLElement>(
+      '#campaign-cv-file-recovery-status, .campaign-cv-file > .feedback, :scope > .feedback') || undefined;
     const files = mountedSection.querySelector('.campaign-cv-file');
     const selection = reader.waitForRelease(status, () => {
       // A local result can appear alongside a selected Review label or
@@ -2611,12 +2923,19 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         render('file-check', 'present-file', false, preserve ?? 'reveal');
         return;
       }
-      if (fileReview.state === 'save_pending' && showFileReviewInPlace) {
-        const showResult = showFileReviewInPlace;
-        showFileReviewInPlace = undefined;
-        // The heading and its description are the one pending result.
-        record(pendingFileMessage);
-        showResult(!preserve);
+      if (fileReview.state === 'save_pending') {
+        retainedFilePending = structuredClone(input);
+        retainedFileFeedback = 'Check the original file save.';
+        if (showFileReviewInPlace) {
+          const showResult = showFileReviewInPlace;
+          showFileReviewInPlace = undefined;
+          // The heading and its description are the one pending result.
+          record(pendingFileMessage);
+          showResult(!preserve);
+        } else {
+          report(pendingFileMessage);
+          render('file-held', 'present-file', false, preserve);
+        }
         return;
       }
       if (savedFile) record(savedFileMessage);
@@ -2653,40 +2972,141 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   function checkFile() {
-    if (busy || !filePending) return;
-    return settleFile(filePending, 'check');
+    if (busy) return;
+    if (filePending) return settleFile(filePending, 'check');
+    if (retainedRead || !retainedFilePending || checkingRestoreSources || confirming || refreshRequired ||
+        !currentHead(view.head) || !exactExport(retainedFilePending, exportReference())) return;
+    return checkRetainedFile(retainedFilePending);
+  }
+
+  async function checkRetainedFile(input: ExportReference) {
+    const owner = mountedSection;
+    const control = owner?.querySelector<HTMLButtonElement>('[data-cv-focus="file-check"]');
+    if (!owner || !control?.isConnected || owner.parentElement !== host) return;
+    const parked = filePointer.beforeReveal();
+    if (doc.activeElement !== control) control.focus({ preventScroll: true });
+    if (disposed || !control.isConnected || mountedSection !== owner || owner.parentElement !== host ||
+        !owner.contains(control) || !exactExport(retainedFilePending, input)) return;
+    const read = watchCvFileReader(control, host, parked());
+    retainedRead = read;
+    const result = await service.checkFile(input);
+    if (disposed || retainedRead !== read) return;
+    const owned = read.waiting() && exactExport(input, exportReference()) &&
+      exactExport(retainedFilePending, input) && currentHead(view.head);
+    retireRetainedRead();
+    // Keep the original question, focus and selected text connected after
+    // interruption. The retained operation is still available for an explicit
+    // new Check. Only a waiting reader gets a handoff to the receipt.
+    if (!owned) return;
+
+    const reply = result.ok ? result.value : null;
+    const closedCheck = !!reply && typeof reply === 'object' && Object.keys(reply).length === 4 &&
+      ['binding', 'revision', 'document', 'origin'].every(key => Object.hasOwn(reply, key));
+    const exact = closedCheck && exactExport(reply, input);
+    if (exact && reply?.origin?.kind === 'generated' && exactOperation(reply.origin.review, input.revision) &&
+        reply.document && options.documentIsValid(reply.document, view.review) &&
+        Object.keys(reply.origin).length === 2 && Object.keys(reply.document).length === 8 &&
+        ['fileVersionId', 'filename', 'format', 'interpretation', 'byteLength', 'contentDigest', 'duplicateOf', 'parentVersionId']
+          .every(key => Object.hasOwn(reply.document!, key)) && reply.document.duplicateOf !== undefined &&
+        acceptFileVersion(view.head, reply.document, false)) {
+      const receipt = structuredClone({ ...reply, document: reply.document, origin: reply.origin });
+      if (options.receipts?.observe({ ...view.review, state: 'saved', document: receipt.document }, { receipt, view }) !== false) {
+        acceptFileVersion(view.head, receipt.document);
+        confirmedFile = receipt;
+        savedFile = receipt.document;
+        retainedFilePending = null;
+        quietFileResult = true;
+        render('file-saved', 'file-check');
+        return;
+      }
+    }
+    retainedFileFeedback = exact && reply?.document === null && reply.origin === null
+      ? 'No saved file was confirmed. You can check it again.'
+      : 'This file save could not be checked. You can check it again.';
+    quietFileResult = true;
+    render(undefined, undefined, false, 'reveal');
   }
 
   async function settleFile(input: ExportReference, action: 'save' | 'check') {
+    // An older page may already have contributed recovery evidence. Keep it,
+    // and leave the cursor in place for a fresh deliberate More CV saves.
+    if (!view.review.draft.sectionMembership) retirePage();
     busy = true;
     const parked = filePointer.beforeReveal();
     fileProgress = sayFile(action === 'save' ? 'Saving the CV file…' : 'Checking this CV file save…');
-    render('file-check', action === 'save' ? 'save-file' : 'file-check', false, 'reveal');
+    const from = action === 'save' ? 'save-file' : 'file-check';
+    if (!updatePlainFile?.(input, 'working', from, true)) render('file-check', from, false, 'reveal');
     const origin = watchFileAction('file-check', parked);
     const result = action === 'save' ? await service.saveFile(input) : await service.checkFile(input);
     const release = !disposed && waitForFileSelection(origin);
     if (release) await release;
     const preserve = release || !origin.waiting() ? 'reader' : undefined;
     origin.dispose();
-    if (disposed || fileReader !== origin || !exactExport(input, exportReference())) return;
+    if (disposed || fileReader !== origin) return;
     fileReader = undefined;
     busy = false;
+    if (!host.isConnected || mountedSection?.parentElement !== host || wordingEditor) {
+      fileProgress?.retire?.(); fileProgress = undefined;
+      return;
+    }
+    const current = exportReference();
+    if (!exactExport(filePending, input) || !exactExport(input, current)) {
+      if (!exactExport(filePending, current)) filePending = null;
+      fileReview = null;
+      refreshRequired = true;
+      const changed = 'The saved CV changed. Refresh the draft to review its current file.';
+      if (filePending) sayFile(changed); else say(changed);
+      render(filePending ? 'file-check' : 'refresh', 'file-check', false, preserve);
+      return;
+    }
     const refused = action === 'save' && !result.ok && fileRefused(result.reason, true);
-    if (result.ok && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
-        exactOperation(result.value.origin.review, input.revision) && result.value.document && options.documentIsValid(result.value.document, view.review) &&
-        acceptFileVersion(view.head, result.value.document)) {
-      confirmedFile = structuredClone({ ...result.value, document: result.value.document, origin: result.value.origin });
-      options.receipts?.observe({ ...view.review, state: 'saved', document: confirmedFile.document },
-        { receipt: confirmedFile, view });
-      savedFile = confirmedFile.document; filePending = null; record(savedFileMessage);
+    let confirmed: ExportReceipt | null = null;
+    let recorded: SavedDocument | undefined;
+    if (result.ok && (action === 'check' || !dirty()) && currentHead(view.head) && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
+        exactOperation(result.value.origin.review, input.revision) && result.value.document &&
+        options.documentIsValid(result.value.document, view.review)) {
+      const { document } = result.value;
+      const saved = { ...view.review, state: 'saved' as const, document };
+      if (document.duplicateOf === undefined) {
+        if (!knownFiles.has(view.head.operation.operationId) && acceptFileVersion(view.head, document, false)) {
+          // Both document and generated origin were checked above. Compare
+          // the original object before cloning can drop an unexpected field.
+          const description = options.receipts?.recordedDraft(saved, { receipt: result.value as ExportReceipt, view });
+          if (description) recorded = structuredClone(description);
+        }
+      } else if (acceptFileVersion(view.head, document, false)) {
+        const candidate = structuredClone(result.value as ExportReceipt);
+        if (options.receipts?.observe(saved, { receipt: candidate, view }) !== false) confirmed = candidate;
+      }
+    }
+    if (confirmed) {
+      acceptFileVersion(view.head, confirmed.document);
+      confirmedFile = confirmed;
+      recordedFileOnly = false;
+      savedFile = confirmed.document; filePending = null; retainedFilePending = null; record(savedFileMessage);
+      if (!updatePlainFile?.(input, 'saved', 'file-check', !preserve)) render('file-saved', 'file-check', false, preserve);
+    } else if (recorded) {
+      recordedFileOnly = true;
+      savedFile = recorded;
+      filePending = null;
+      retainedFilePending = null;
+      record('');
+      quietFileResult = true;
       render('file-saved', 'file-check', false, preserve);
     } else if (refused) {
       filePending = null; fileReview = null; refreshRequired = true;
       say(refused);
       render('refresh', 'file-check', false, preserve);
     } else {
-      sayFile(action === 'save' ? unconfirmedFile : 'This file save is unconfirmed. You can check it again.');
-      render(undefined, undefined, false, preserve ?? 'reveal');
+      const message = action === 'save' ? unconfirmedFile : 'This file save is unconfirmed. You can check it again.';
+      if (preserve || fileProgress?.current?.() === false) {
+        fileFeedback = message;
+        record(message);
+        quietFileResult = true;
+      } else {
+        sayFile(message);
+      }
+      if (!updatePlainFile?.(input, 'unknown', 'file-check', false)) render(undefined, undefined, false, preserve ?? 'reveal');
     }
   }
 
@@ -2700,9 +3120,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       releaseKeys();
       feedback.retire();
       retireOrderProgress();
+      retireRetainedRead();
       restoreSourceRead?.dispose(); restoreSourceRead = undefined;
       fileProgress?.retire?.(); fileProgress = undefined;
-      retireDrag?.(); retireDrag = undefined;
+      drag?.dispose(); drag = undefined;
       removeFinishedCheck?.();
       pendingReviewCleanup?.abort();
       deferredRestore?.abort();
@@ -2719,6 +3140,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         else if (!existingOrder || sameLocalDraft(existingOrder, view)) options.workspace?.rememberOrder(binding, undefined);
       }
       disposed = true; releaseWordingLeave?.(); wordingEditor?.dispose();
+      layoutVisit?.dispose(); layoutVisit = null;
     },
   };
 }

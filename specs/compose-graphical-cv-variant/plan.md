@@ -54,3 +54,19 @@ Add a CV-only Appearance branch to the shared retained editor. Use one versioned
 - [CV order and Save](https://github.com/Ejupi-Labs/kareero-harness/issues/38) supplies typed editor lineage, settled historical Save and both ordinary entry paths. Require accepted integration, including the actual retained Panta direct entry, before counting entry parity or shipping this feature. A synthetic Campaign alias supplies no positive retained Panta evidence.
 - [Saved-CV inspection](https://github.com/Ejupi-Labs/kareero-harness/issues/44) supplies exact page, concern, decision and cold recovery behavior. Provider and runtime enrollment, receipt and History integration, compiled capability, conversion and its installed T007 remain owned by that lane. This feature adds a separately reviewed bounded graphical admission. Existing plain admission and prior evidence retain their own scope.
 - Confirm the bounded adjacent-column grammar, distinct photo modes, decode budget and graphical format/effective provider limits in written review. Prove ordinary editability, true column flow, actual print geometry and per-range font identity on each accepted stack. Any future font distribution or applicant use of application art requires a separate rights decision. The proposed system-resolved fonts and synthetic shapes need no new asset distribution.
+
+## Deliver the comparison before graphical file custody
+
+Build on the shared editor with both sourced wording and order recovery present. First exercise the current Plain controls and freeze the comparison cases independently of the compositor. Keep the new [in-memory read](contracts/compare-retained-cv-layouts.md) separate from the path that records a presented review. Use the current live source and retained material gates. Connect a bounded native writer, typed local service and one temporary editor panel. The estimated screen layout and actual immutable DOCX are different observations. Verify both. Preserve the existing saved-file and inspection adapters. No migration or dependency is required for this step.
+
+## Review, save and find a separate two-column file
+
+Use the [Photo-off contract](contracts/save-two-column-cv.md). Share the current, validated composition within the native source and commit guards. Separate deliberate review and one original file claim from the passive layout command. Reuse the exact Generated destination and file reader. Add a transactional Materials catalogue with cross-family exclusion. Keep typed graphical history distinct from the ordinary material list and saved Plain receipt. Integrate the same controls in the retained editor for both entry paths, then check the saved file in local documents and mixed History. Treat the legacy file, current editor and earlier History view as independent subjects.
+
+## Integrate the optional photo with a retained graphical file
+
+Keep document selection and capture native. Use a reusable Rust image library, a single main-window selection owner and scoped immutable pixels. Version the Materials extension and graphical review explicitly. Keep the existing guarded file claim, verification of original bytes and view retirement. The [photo contract](contracts/retained-cv-photo.md) defines admission, recovery and legacy behavior. Render a local stage and confirmation beside the current comparison. Preserve a clear route back to the same placement and document without external calls.
+
+## Read the saved file from History
+
+Reuse the existing graphical command with a separate read-only request for the exact saved version. Recheck the generated file through both stores, compare the decoded occurrences and derive a bounded preview only from verified embedded pixels. Keep the existing request and response shapes for other operations. Connect the passive reader to one current History detail. The [file contract](contracts/read-saved-file.md) separates this comparison from physical pages and a human decision.

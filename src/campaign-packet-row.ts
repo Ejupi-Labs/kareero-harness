@@ -1,3 +1,4 @@
+import { leaveOpenWording } from './campaign-cv-wording-editor';
 import { isGoalId, newGoalId, type Invoke } from './local-goals';
 import type { PacketSelection } from './campaign-document-packet';
 
@@ -18,6 +19,7 @@ export function sameRow(view: Record<string, unknown>, row: PacketRow) {
 export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, mount?: RowPacketMount,
   restore?: (row: PacketEntryTarget, ownedFocus: boolean) => boolean) {
   let child: ReturnType<RowPacketMount> | undefined;
+  let disposed = false;
   return {
     button(row: PacketEntryTarget, label: string, accessibleName?: string) {
       const source = 'contextId' in row ? row.contextId : row.campaignId;
@@ -28,21 +30,26 @@ export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, moun
       button.textContent = label;
       if (accessibleName) button.setAttribute('aria-label', accessibleName);
       button.addEventListener('click', () => {
-        if (child || !region.contains(button)) return;
-        const panel = host.ownerDocument.createElement('div');
-        host.replaceChildren(panel);
-        child = mount(panel, row, () => {
-          const doc = host.ownerDocument;
-          const ownedFocus = doc.hasFocus() && panel.contains(doc.activeElement);
-          child?.dispose();
-          child = undefined;
-          host.replaceChildren(region);
-          if (!restore?.(row, ownedFocus)) (region.contains(button) ? button : region.querySelector<HTMLElement>('h2'))?.focus();
+        if (disposed || child || !host.isConnected || !host.contains(region) || !region.contains(button) ||
+            button.disabled || button.getAttribute('aria-disabled') === 'true' || button.closest('[hidden], [inert], [aria-hidden="true"]')) return;
+        // Opening a row replaces this list, which can hold another row's open CV editor.
+        leaveOpenWording(region, () => {
+          const panel = host.ownerDocument.createElement('div');
+          host.replaceChildren(panel);
+          child = mount(panel, row, () => {
+            if (disposed || !child || !host.contains(panel) || !panel.isConnected) return;
+            const doc = host.ownerDocument;
+            const ownedFocus = doc.hasFocus() && panel.contains(doc.activeElement);
+            child?.dispose();
+            child = undefined;
+            host.replaceChildren(region);
+            if (!restore?.(row, ownedFocus) && ownedFocus) (region.contains(button) ? button : region.querySelector<HTMLElement>('h2'))?.focus();
+          });
         });
       });
       return button;
     },
-    dispose() { child?.dispose(); child = undefined; },
+    dispose() { disposed = true; child?.dispose(); child = undefined; },
   };
 }
 

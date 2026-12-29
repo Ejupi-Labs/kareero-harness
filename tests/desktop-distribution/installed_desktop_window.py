@@ -14,7 +14,7 @@ from installed_form_reader import fresh_snapshot
 import pyatspi
 from gi.repository import GLib
 
-from installed_inbox_check import CheckFailure, require
+from installed_desktop_package import CheckFailure, require
 
 
 def sha(data):
@@ -160,16 +160,15 @@ def describe(node):
         result["name"] = result["name"] or result["labelled_by"]
     elif not result["name"] and role in BUTTONS + ENTRIES + CHECKBOXES + SELECTS:
         result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY)
-    if result["role"] in VISIBLE_TEXT_ROLES or result["role"] in DISCLOSURES or "FOCUSED" in result["states"]:
-        try:
-            rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-            result["rect"] = (rect.x, rect.y, rect.width, rect.height)
-        except ACCESS_ERRORS:
-            result["rect"] = None
-        try:
-            result["description"] = normalize((node.description or "") + " " + relations(node, pyatspi.RELATION_DESCRIBED_BY))
-        except ACCESS_ERRORS:
-            result["description"] = ""
+    try:
+        rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        result["rect"] = (rect.x, rect.y, rect.width, rect.height)
+    except ACCESS_ERRORS:
+        result["rect"] = None
+    try:
+        result["description"] = normalize((node.description or "") + " " + relations(node, pyatspi.RELATION_DESCRIBED_BY))
+    except ACCESS_ERRORS:
+        result["description"] = ""
     return result
 
 
@@ -177,14 +176,14 @@ def accessibility(pid):
     records = []
     visited = 0
 
-    def walk(node, depth):
+    def walk(node, address):
         nonlocal visited
         visited += 1
-        require(visited <= 2200 and depth <= 55, "accessibility-unavailable")
+        require(visited <= 2200 and len(address) <= 56, "accessibility-unavailable")
         try:
-            records.append(describe(node))
+            records.append({**describe(node), "address": address})
             for index in range(node.childCount):
-                walk(node.getChildAtIndex(index), depth + 1)
+                walk(node.getChildAtIndex(index), (*address, index))
         except ACCESS_ERRORS:
             return
 
@@ -193,7 +192,7 @@ def accessibility(pid):
         for index in range(desktop.childCount):
             child = desktop.getChildAtIndex(index)
             if belongs(child.get_process_id(), pid):
-                walk(child, 0)
+                walk(child, (index,))
     except ACCESS_ERRORS:
         return []
     return records
@@ -278,7 +277,8 @@ def force_group(process):
 
 
 class Desktop:
-    def __init__(self, launcher, digest):
+    def __init__(self, launcher, digest, sample=lambda: None):
+        self.sample = sample
         self.launcher = launcher
         self.image = launcher.resolve(strict=True)
         self.digest = digest
@@ -314,13 +314,14 @@ class Desktop:
     @contextmanager
     def launch(self):
         require(self.launcher.resolve(strict=True) == self.image and sha(self.image.read_bytes()) == self.digest, "window-identity")
+        self.sample()
         process = subprocess.Popen([self.launcher], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         app = None
         try:
             generation = process_start(process.pid)
             require((process.pid, generation) not in self.past_processes, "window-identity")
             self.past_processes.add((process.pid, generation))
-            app = Window(process, generation, self.image, self.digest)
+            app = Window(process, generation, self.image, self.digest, self.sample)
             app.ready()
             yield app
             require(app.closed, "window-close")
@@ -330,7 +331,8 @@ class Desktop:
 
 
 class Window:
-    def __init__(self, process, generation, image, digest):
+    def __init__(self, process, generation, image, digest, sample=lambda: None):
+        self.sample = sample
         self.process, self.generation, self.image, self.digest = process, generation, image, digest
         self.window = None
         self.viewport = None
@@ -373,6 +375,7 @@ class Window:
         raise CheckFailure("window-start")
 
     def active(self):
+        self.sample()
         self.identity()
         actual = input_command("xdotool", "getactivewindow", reason="window-identity").strip()
         require(actual.isdigit() and int(actual) == int(self.window, 16), "window-identity")

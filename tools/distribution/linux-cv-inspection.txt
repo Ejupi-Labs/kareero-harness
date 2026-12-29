@@ -1,0 +1,56 @@
+Create workspace for CV inspection records
+
+This separate Linux build is for testing first use on a new account. Decide
+before you open Kareero, use the CLI, connect a service or pair a browser.
+The Applications menu opens Today as usual. If Today or another program
+creates the workspace first, you cannot add these original records later.
+Keep any existing workspace and its files intact.
+
+1. Install and check the active program
+
+Compare the archive's SHA-256 with a trusted copy supplied separately.
+If they match, extract it as the ordinary user who will use Kareero. From
+the extracted directory run each command below. Stop on any error or
+difference. Keep other installers and Kareero closed during these checks.
+
+  ./linux_install.py install
+  ./linux_install.py status
+  cmp release.json "$(dirname "$(readlink -f "$HOME/.local/bin/kareero")")/release.json"
+  cmp SOURCE.json "$(dirname "$(readlink -f "$HOME/.local/bin/kareero")")/SOURCE.json"
+  cmp kareero "$HOME/.local/bin/kareero"
+  cmp kareero-cli "$HOME/.local/bin/kareero-cli"
+
+Each successful comparison is silent. Check that the revision in status
+matches SOURCE.json and that its variant is cv-inspection-workspace.
+Only then run these two checks. Each must print that same revision, one
+space and cv-inspection-workspace.
+
+  ~/.local/bin/kareero --check-linux-package
+  ~/.local/bin/kareero-cli --check-linux-package
+
+2. Choose before Today opens
+
+In your graphical desktop session, request the choice with this command
+alone. You do not need to supply a folder.
+
+  ~/.local/bin/kareero --prepare-cv-inspection-workspace
+
+At “Use this new workspace for CV inspection records?” review the workspace,
+configuration and any additional folders. Choose Create workspace to create
+them and an empty local Materials catalogue. Continue to Today is the
+default. Dismissing the choice also skips this step. Today can then create
+an ordinary workspace. If setup is interrupted, some folders or files may
+remain. If Kareero cannot confirm creation, leave everything in place.
+
+3. Check a saved CV later
+
+For an eligible saved CV, choose Check inspection record. If Kareero offers
+Set up inspection records, you can review that separate decision before
+confirming it. Creating a workspace does not qualify older files. Page
+inspection is unavailable.
+
+An update or rollback can change the active program. Repeat the checks
+against the intended archive before using its commands. The installer will
+not replace another variant of the same revision. If an older manager cannot
+return to a retained newer program, follow the verified archive rollback
+instructions below. Program changes do not reset your workspace.

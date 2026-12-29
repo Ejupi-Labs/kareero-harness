@@ -170,10 +170,15 @@ it('retains a target-only unsaved move until the person resolves it, with later 
   const text = surface.querySelector<HTMLElement>(`[data-cv-paragraph="${target.id}-${target.revision}-2"]`)!.firstChild!;
   const selected = document.getSelection()!;
   selected.setBaseAndExtent(text, 8, text, 2);
+  const words = selected.toString();
   key(surface, `omit-${target.id}`)!.click();
   expect(document.activeElement).toBe(key(surface, `section-${sibling.id}`));
   expect(selected.anchorOffset).toBe(8); expect(selected.focusOffset).toBe(2);
   expect(selected.anchorNode?.parentElement?.closest('section')).toBe(key(surface, 'omitted-sections')!.parentElement);
+  const omittedWords = surface.querySelector(`[data-cv-paragraph="${target.id}-${target.revision}-2"]`)!.firstChild;
+  expect(selected.anchorNode).toBe(omittedWords);
+  expect(selected.focusNode).toBe(omittedWords);
+  expect(selected.toString()).toBe(words);
   expect(key(surface, 'save-omission')?.getAttribute('aria-disabled')).toBe('true');
   key(surface, 'save-omission')!.click();
   key(surface, 'undo-omission')!.click();
@@ -183,6 +188,62 @@ it('retains a target-only unsaved move until the person resolves it, with later 
   ]);
   expect(selected.anchorNode?.parentElement?.closest('ol')).toBe(surface.querySelector('.campaign-cv-sections'));
   expect(selected.anchorOffset).toBe(8); expect(selected.focusOffset).toBe(2);
+  const restoredWords = surface.querySelector(`[data-cv-paragraph="${target.id}-${target.revision}-2"]`)!.firstChild;
+  expect(selected.anchorNode).toBe(restoredWords);
+  expect(selected.focusNode).toBe(restoredWords);
+  expect(selected.toString()).toBe(words);
+  expect(call).not.toHaveBeenCalled();
+});
+
+it.each(['forward', 'backward'] as const)('retains the exact %s paragraph selection across omission and undo with equal wording in a sibling', direction => {
+  const { root, target, sibling } = authoredSourceFixture();
+  const call = vi.fn<Call>(), surface = mount(root, call);
+  const paragraph = (source: typeof target) =>
+    surface.querySelector<HTMLElement>(`[data-cv-paragraph="${source.id}-${source.revision}-2"]`)!;
+  const [anchor, focus] = direction === 'forward' ? [2, 8] : [8, 2];
+  key(surface, `section-${sibling.id}`)!.focus();
+  const selected = document.getSelection()!;
+  const targetText = paragraph(target).firstChild!;
+  expect(paragraph(target).textContent).toBe(paragraph(sibling).textContent);
+  selected.setBaseAndExtent(targetText, anchor, targetText, focus);
+  const words = selected.toString();
+  expect(words).toBe('peated');
+  const assertSelection = (owner: Element) => {
+    const current = paragraph(target);
+    expect(document.activeElement).toBe(key(surface, `section-${sibling.id}`));
+    expect(owner.contains(current)).toBe(true);
+    expect(selected.anchorNode).toBe(current.firstChild);
+    expect(selected.focusNode).toBe(current.firstChild);
+    expect([selected.anchorOffset, selected.focusOffset, selected.toString()]).toEqual([anchor, focus, words]);
+    expect(selected.isCollapsed).toBe(false);
+    expect(paragraph(sibling).textContent).toBe(current.textContent);
+  };
+  key(surface, `omit-${target.id}`)!.click();
+  assertSelection(key(surface, 'omitted-sections')!.parentElement!);
+  key(surface, 'undo-omission')!.click();
+  assertSelection(surface.querySelector('.campaign-cv-sections')!);
+  expect(call).not.toHaveBeenCalled();
+});
+
+it.each(['forward', 'backward'] as const)('invalidates a %s selection across sections when omission separates its endpoints', direction => {
+  const { root, target, sibling } = authoredSourceFixture();
+  const call = vi.fn<Call>(), surface = mount(root, call);
+  const paragraph = (source: typeof target) =>
+    surface.querySelector<HTMLElement>(`[data-cv-paragraph="${source.id}-${source.revision}-2"]`)!.firstChild!;
+  key(surface, `section-${sibling.id}`)!.focus();
+  const selected = document.getSelection()!;
+  const first = paragraph(target), last = paragraph(sibling);
+  if (direction === 'forward') selected.setBaseAndExtent(first, 2, last, 8);
+  else selected.setBaseAndExtent(last, 8, first, 2);
+  expect(selected.toString()).not.toBe('');
+  key(surface, `omit-${target.id}`)!.click();
+  expect(document.activeElement).toBe(key(surface, `section-${sibling.id}`));
+  expect(selected.toString()).toBe('');
+  expect(selected.isCollapsed).toBe(true);
+  key(surface, 'undo-omission')!.click();
+  expect(document.activeElement).toBe(key(surface, `section-${sibling.id}`));
+  expect(selected.toString()).toBe('');
+  expect(selected.isCollapsed).toBe(true);
   expect(call).not.toHaveBeenCalled();
 });
 
@@ -239,6 +300,43 @@ function openLocalDraft(initial: DraftView, retained?: LocalOrderIntent) {
   const order = () => [...host.querySelectorAll<HTMLElement>('.campaign-cv-sections h3')].map(node => node.dataset.cvFocus);
   return { call, host, enter, order, intent: () => retained };
 }
+
+it.each([false, true])('recovers the exact pending membership file with an unsaved order (unavailable first = %s)', async unavailable => {
+  const { root, result } = authoredSourceFixture();
+  const initial: DraftView = { ...result, membershipRoot: root.review,
+    review: { ...result.review, state: 'save_pending', document: null } };
+  const [a, b] = initial.head.order;
+  const local: LocalOrderIntent = { binding: initial.binding, root: initial.root, parent: initial.head.operation,
+    order: [b, a], moves: [{ id: b.id, order: [a, b] }] };
+  const { host, enter, order, call, intent } = openLocalDraft(initial, local);
+  const receipt = { binding: initial.binding, revision: initial.head.operation,
+    origin: { kind: 'generated' as const, review: initial.head.operation },
+    document: { fileVersionId: fixtureId(979), filename: 'Saved CV.docx', format: 'docx' as const,
+      interpretation: 'document' as const, contentDigest: initial.review.contentDigest, byteLength: 3015, parentVersionId: null, duplicateOf: null } };
+  if (unavailable) call.mockResolvedValueOnce(null);
+  call.mockResolvedValueOnce(receipt);
+  const editor = enter();
+  const expectedOrder = [`section-${b.id}`, `section-${a.id}`];
+  expect(order()).toEqual(expectedOrder);
+  expect(key(host, 'undo')!.getAttribute('aria-disabled')).toBe('true');
+  choose(host, 'file-check'); await wait();
+  if (unavailable) {
+    expect(key(host, 'file-check')!.hasAttribute('aria-disabled')).toBe(false);
+    expect(key(host, 'undo')!.getAttribute('aria-disabled')).toBe('true');
+    expect(order()).toEqual(expectedOrder);
+    expect(editor.confirmedFileReceipt()).toBeNull();
+    choose(host, 'file-check'); await wait();
+  }
+  expect(editor.confirmedFileReceipt()).toEqual(receipt);
+  expect(key(host, 'file-check')).toBeNull();
+  expect(key(host, 'file-saved')!.textContent).toContain(receipt.document.fileVersionId);
+  expect(order()).toEqual(expectedOrder);
+  expect(key(host, 'undo')!.hasAttribute('aria-disabled')).toBe(false);
+  const read = ['check_campaign_cv_draft_export', { input: { ...initial.binding, revision: initial.head.operation } }];
+  expect(call.mock.calls).toEqual(unavailable ? [read, read] : [read]);
+  editor.dispose();
+  expect(intent()).toEqual(local);
+});
 
 it.each(['matching', 'missing root', 'another parent', 'another binding', 'changed revision', 'duplicate', 'unknown member'])(
   'keeps old orders read-only on the corresponding workspace with %s', change => {
@@ -434,7 +532,7 @@ it('opens a saved CV and cover letter alongside a later omission in goal History
   expect(detail.textContent).not.toContain(cv.document.fileVersionId);
   expect(detail.textContent).not.toContain(letter.document.fileVersionId);
   expect(call.mock.calls.map(([, args]) => args?.input)).toEqual([
-    { goalId, before: null }, { goalId, before: null, operationId: cv.operation.operationId },
+    { goalId, before: null, view: 'document_history' }, { goalId, before: null, operationId: cv.operation.operationId },
     { goalId, before: null, originalLetter: letter.operation }, { goalId, before: null, operationId: parent.head.operation.operationId },
     { goalId, before: null, operationId: result.head.operation.operationId },
     { goalId, before: null, operationId: cv.operation.operationId },

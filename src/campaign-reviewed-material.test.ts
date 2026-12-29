@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCampaignReviewedMaterial, type MaterialRequest, type MaterialReview, type MaterialService } from './campaign-reviewed-material';
 import type { CvDraftService, DraftView, Result } from './campaign-cv-draft';
 import { draftContext, draftFixture } from './campaign-cv-draft.test-fixture';
 import type { PacketContext } from './campaign-document-packet';
+import { SavedCvReceipts } from './saved-cv-receipt';
 import type { Fact } from './local-profile-facts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
@@ -17,16 +18,16 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 function value(input: MaterialRequest, sourceFacts: Fact[] = [fact]): MaterialReview {
   return { operation, contentDigest: saved.contentDigest, state: 'reviewed', document: null, draft: { request: structuredClone(input), facts: sourceFacts.filter(f => input.facts.some(item => item.id === f.id)), paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, ...(input.narrative ? input.narrative.excerpt.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'narrative' as const, fileVersionId: input.narrative!.fileVersionId, contentDigest: input.narrative!.contentDigest } })) : []), ...input.facts.flatMap(item => item.wording.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'fact' as const, id: item.id, revision: item.revision } })))], eligibility: { goalId: input.selection.goalId, assessmentId: input.assessmentId, vacancySourceIdentity: identity, observationRevision: { identity, ...version }, selectedFacts: [] }, source: { goalId: input.selection.goalId, vacancyId: input.selection.vacancyId, listingTitle: 'Synthetic opportunity', officialSource: { ...identity, ...version } } } };
 }
-function setup(scope: PacketContext = context, extra: Partial<Parameters<typeof createCampaignReviewedMaterial>[0]> = {}, firstFacts?: Promise<void>) {
+function setup(scope: PacketContext = context, extra: Partial<Parameters<typeof createCampaignReviewedMaterial>[0]> = {}, firstFacts?: Promise<void>, sourceFacts = [fact]) {
   const service: MaterialService = {
     facts: vi.fn<MaterialService['facts']>(async () => {
       if (firstFacts) await firstFacts;
-      return { outcome: 'available', value: [fact] };
+      return { outcome: 'available', value: sourceFacts };
     }),
     documents: vi.fn<MaterialService['documents']>(async () => ({ outcome: 'available', value: { documents: [], nextBefore: null } })),
     narrative: vi.fn<MaterialService['narrative']>(async () => ({ outcome: 'unavailable' })),
     list: vi.fn<MaterialService['list']>(async () => ({ outcome: 'available', value: { reviews: [], nextBefore: null } })),
-    review: vi.fn<MaterialService['review']>(async input => ({ outcome: 'available', value: value(input) })),
+    review: vi.fn<MaterialService['review']>(async input => ({ outcome: 'available', value: value(input, sourceFacts) })),
     present: vi.fn<MaterialService['present']>(async () => ({ outcome: 'unavailable' })),
     save: vi.fn<MaterialService['save']>(async () => ({ outcome: 'available', value: { operation, document: saved } })),
     check: vi.fn<MaterialService['check']>(async () => ({ outcome: 'not_observed', operation })),
@@ -285,7 +286,14 @@ describe('preparing the document language and facts', () => {
       setLanguage(app); app.control(choice).click();
       const type = app.control<HTMLSelectElement>('kind'), factChoice = app.control<HTMLInputElement>(choice);
       const review = app.control('review');
+      // Changing a selection keeps this form alive. A completed review
+      // actually replaces it, so only then can its old inputs be stale.
       factChoice.click(); app.control(choice).click();
+      expect(app.control(choice)).toBe(factChoice);
+      expect(app.control('kind')).toBe(type);
+      review.click(); await flush();
+      expect(app.service.review).toHaveBeenCalledOnce();
+      expect([type, factChoice, review].every(control => !control.isConnected)).toBe(true);
       const field = app.control<HTMLInputElement>('language');
       field.value = 'fr'; field.dispatchEvent(new Event('input'));
       type.value = 'cv'; type.dispatchEvent(new Event('change'));
@@ -294,8 +302,12 @@ describe('preparing the document language and facts', () => {
       expect(app.control<HTMLSelectElement>('kind').value).toBe('letter');
       expect(app.control<HTMLInputElement>(choice).checked).toBe(true);
       review.click();
-      expect(app.service.review).not.toHaveBeenCalled();
+      expect(app.service.review).toHaveBeenCalledOnce();
       app.control('review').click(); await flush();
+      expect(app.service.review).toHaveBeenCalledTimes(2);
+      expect(app.service.review).toHaveBeenLastCalledWith(expect.objectContaining({
+        kind: 'letter', language: 'fr', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }],
+      }));
       const save = app.control('save');
       expect(save.isConnected).toBe(true);
       app.view.dispose();
@@ -437,6 +449,135 @@ describe('preparing the document language and facts', () => {
       expect(app.service.save).not.toHaveBeenCalled();
       app.view.dispose();
     });
+
+  it.each([['Campaign', context], ['Panta', panta]] as const)(
+    'preserves the mounted %s selector, fact checkboxes and source order through keyboard edits', async (_, scope) => {
+      const second = { ...fact, id: id(90), revision: id(91), contribution: 'Checked the station timetable.', source: 'Rail notes' };
+      const app = setup(scope, {}, undefined, [fact, second]);
+      await flush();
+      const language = app.control<HTMLInputElement>('language'), type = app.control<HTMLSelectElement>('kind');
+      const boxes = [fact, second].map(item => app.control<HTMLInputElement>(`fact-${item.id}`));
+      const labels = boxes.map(box => box.labels![0]);
+      const review = app.control('review');
+      const scroll = document.scrollingElement ?? document.documentElement;
+      const previous = scroll.scrollTop;
+      function keyChange(control: HTMLElement, key: string, change: () => void) {
+        control.focus();
+        scroll.scrollTop = 137;
+        control.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        change();
+        control.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }));
+        expect(document.activeElement).toBe(control);
+        expect(scroll.scrollTop).toBe(137);
+        expect(app.control('language')).toBe(language);
+        expect(app.control('kind')).toBe(type);
+        expect(app.control('review')).toBe(review);
+        expect(boxes.map((box, index) => box.labels![0] === labels[index] && box.isConnected)).toEqual([true, true]);
+        expect(labels.map(label => label.textContent)).toEqual([
+          fact.contribution + ' · Source: ' + fact.source,
+          second.contribution + ' · Source: ' + second.source,
+        ]);
+      }
+      function changeType(kind: string) {
+        keyChange(type, 'End', () => {
+          type.value = kind;
+          type.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      }
+      try {
+        setLanguage(app);
+        language.setSelectionRange(1, 2, 'backward');
+        changeType('cv');
+        expect(type.value).toBe('cv');
+        for (const box of [boxes[0], boxes[1], boxes[0], boxes[0]]) {
+          keyChange(box, ' ', () => box.click());
+        }
+        expect(boxes.map(box => box.checked)).toEqual([true, true]);
+        expect(language.value).toBe('en');
+        expect([language.selectionStart, language.selectionEnd, language.selectionDirection]).toEqual([1, 2, 'backward']);
+        expect(app.service.review).not.toHaveBeenCalled();
+        review.click();
+        await flush();
+        expect(app.service.review).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          kind: 'cv', language: 'en', facts: [fact, second].map(({ id, revision, contribution }) => ({ id, revision, wording: contribution })),
+        }));
+        const oldAction = app.control('save'), currentType = app.control<HTMLSelectElement>('kind');
+        expect(oldAction.isConnected).toBe(true);
+        currentType.focus();
+        currentType.value = 'letter';
+        currentType.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(app.control('kind')).toBe(currentType);
+        expect(document.activeElement).toBe(currentType);
+        expect(app.control('review-heading')).toBeNull();
+        expect(app.control('save')).toBeNull();
+        expect(app.root.textContent).not.toContain('Review the text and sources before saving.');
+        oldAction.click();
+        expect(app.service.save).not.toHaveBeenCalled();
+      } finally { scroll.scrollTop = previous; app.view.dispose(); }
+    });
+
+  it('keeps composition held when changing another choice and preserves an exact unresolved review check', async () => {
+    const app = setup();
+    await flush();
+    vi.mocked(app.service.review).mockResolvedValue({ outcome: 'unavailable' });
+    setLanguage(app);
+    app.control<HTMLInputElement>(`fact-${fact.id}`).click();
+    const field = app.control<HTMLInputElement>('language'), picker = app.control<HTMLSelectElement>('kind');
+    field.dispatchEvent(new CompositionEvent('compositionstart'));
+    picker.value = 'cv';
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+    app.control('review').click();
+    expect(app.service.review).not.toHaveBeenCalled();
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    app.control('review').click();
+    await flush();
+    const check = app.control('check-review'), old = app.control<HTMLSelectElement>('kind');
+    expect(check.isConnected).toBe(true);
+    old.value = 'letter';
+    old.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(app.control('check-review')).toBe(check);
+    expect(app.root.textContent).toContain('The draft is not confirmed.');
+    expect(app.control('review').getAttribute('aria-disabled')).toBe('true');
+    check.click();
+    await flush();
+    expect(app.service.list).toHaveBeenLastCalledWith(context.selection.goalId, null, operation.operationId);
+    expect(app.service.review).toHaveBeenCalledOnce();
+    expect(app.service.save).not.toHaveBeenCalled();
+    app.view.dispose();
+  });
+
+  it('refuses held or detached material controls without retiring the original save check', async () => {
+    const app = setup();
+    await flush();
+    vi.mocked(app.service.save).mockResolvedValue({ outcome: 'unavailable' });
+    setLanguage(app);
+    const originalType = app.control<HTMLSelectElement>('kind');
+    const originalFact = app.control<HTMLInputElement>(`fact-${fact.id}`);
+    originalFact.click();
+    app.control('review').click();
+    await flush();
+    const save = app.control('save');
+    originalType.value = 'cv';
+    originalType.dispatchEvent(new Event('change', { bubbles: true }));
+    originalFact.checked = false;
+    originalFact.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(app.control('save')).toBe(save);
+    save.click();
+    await flush();
+    const check = app.control('check');
+    const type = app.control<HTMLSelectElement>('kind'), box = app.control<HTMLInputElement>(`fact-${fact.id}`);
+    expect(type.disabled).toBe(true);
+    expect(box.disabled).toBe(true);
+    type.dispatchEvent(new Event('change', { bubbles: true }));
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(app.control('check')).toBe(check);
+    expect(app.root.textContent).toContain('The save is not confirmed.');
+    check.click();
+    await flush();
+    expect(app.service.save).toHaveBeenCalledExactlyOnceWith(operation);
+    expect(app.service.check).toHaveBeenCalledExactlyOnceWith(operation);
+    app.view.dispose();
+  });
 
   it.each(['language', 'kind', `fact-${fact.id}`].flatMap(field =>
     ['bottom', 'top', 'reverse', 'fits', 'shortcut', 'expired', 'pointer'].map(edge => ({ field, edge }))))(
@@ -1106,7 +1247,7 @@ describe('document review history from the goal detail', () => {
       shell.dispose(); root.remove();
     }
     expect(call.mock.calls).toEqual(Array.from({ length: 2 }, () => [
-      ['list_campaign_materials', { input: { goalId: goal.id, before: null } }],
+      ['list_campaign_materials', { input: { goalId: goal.id, before: null, view: 'document_history' } }],
       ['list_campaign_materials', { input: { goalId: goal.id, before: null, originalLetter: operation } }],
     ]).flat());
   });
@@ -1331,5 +1472,138 @@ describe('delayed CV entry keeps later local interaction', () => {
       expect(app.service.save).not.toHaveBeenCalled();
       expect(app.root.textContent).toContain(draft.root.operationId);
     } finally { hasFocus.mockRestore(); app.view.dispose(); }
+  });
+});
+
+describe('Locate a confirmed material in the current packet', () => {
+  const documentFile = { ...saved, duplicateOf: null };
+  type Locate = NonNullable<Parameters<typeof createCampaignReviewedMaterial>[0]['onLocateSavedFile']>;
+  beforeEach(() => { vi.spyOn(document, 'hasFocus').mockReturnValue(true); });
+  afterEach(() => {
+    document.getSelection()?.removeAllRanges();
+    vi.restoreAllMocks();
+  });
+
+  async function prepare(onLocateSavedFile: Locate, kind: 'letter' | 'cv' = 'letter') {
+    const cvReceipts = new SavedCvReceipts(context.selection.goalId, vi.fn());
+    const app = setup(context, { onLocateSavedFile, cvReceipts });
+    await flush();
+    if (kind === 'cv') {
+      const field = app.control<HTMLSelectElement>('kind');
+      field.value = kind;
+      field.dispatchEvent(new Event('change'));
+    }
+    setLanguage(app);
+    app.control(`fact-${fact.id}`).click();
+    app.control('review').click();
+    await flush();
+    expect(app.control('locate-file')).toBeNull();
+    return { ...app, cvReceipts };
+  }
+
+  it('passes the original CV only while its live receipt remains selectable', async () => {
+    const locate = vi.fn<Locate>(async () => false);
+    const app = await prepare(locate, 'cv');
+    const file = { ...documentFile, filename: 'CV variant.docx' };
+    vi.mocked(app.service.save).mockResolvedValueOnce({ outcome: 'available', value: { operation, document: file } });
+    app.control('save').click(); await flush();
+    const action = app.control('locate-file');
+    expect(action.textContent).toBe('Find this file in my packet');
+    action.focus(); action.click(); await flush();
+    expect(locate).toHaveBeenCalledWith({ context, operation, kind: 'cv', document: file }, expect.any(Function));
+    expect(document.activeElement).toBe(action);
+    expect(app.root.textContent).toContain('Could not return to the packet');
+    app.cvReceipts.hold(operation.operationId);
+    action.click();
+    expect(locate).toHaveBeenCalledOnce();
+    app.view.dispose();
+  });
+
+  it('does not navigate from an unresolved CV inspection or a cancelled locate click', async () => {
+    const locate = vi.fn<Locate>(async () => false);
+    const app = await prepare(locate, 'cv');
+    vi.mocked(app.service.save).mockResolvedValueOnce({ outcome: 'available',
+      value: { operation, document: { ...documentFile, filename: 'CV variant.docx' } } });
+    app.control('save').click(); await flush();
+    const action = app.control('locate-file');
+    action.focus();
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    click.preventDefault();
+    action.dispatchEvent(click);
+    const inspect = app.control('inspect-file');
+    inspect.focus(); inspect.click(); action.click();
+    await flush();
+    inspect.click(); action.click();
+    expect(locate).not.toHaveBeenCalled();
+    app.view.dispose();
+  });
+
+  it.each(['save', 'check'])('uses a matching letter %s without requiring a second custody field', async mode => {
+    let owned = false;
+    const locate = vi.fn<Locate>(async (_file, current) => {
+      owned = current();
+      throw new Error('private');
+    });
+    const app = await prepare(locate);
+    vi.mocked(app.service.save).mockResolvedValueOnce(mode === 'save'
+      ? { outcome: 'available', value: { operation, document: documentFile } } : { outcome: 'unavailable' });
+    app.control('save').click(); await flush();
+    if (mode === 'check') {
+      expect(app.control('locate-file')).toBeNull();
+      vi.mocked(app.service.check).mockResolvedValueOnce({ outcome: 'saved', operation, document: documentFile });
+      app.control('check').click(); await flush();
+    }
+    const action = app.control('locate-file');
+    action.focus(); action.click(); await flush();
+    expect(locate).toHaveBeenCalledWith({ context, operation, kind: 'letter', document: documentFile }, expect.any(Function));
+    expect(app.root.textContent).toContain('Could not return to the packet');
+    expect(owned).toBe(true);
+    expect(app.root.textContent).not.toContain('private');
+    expect(app.service.save).toHaveBeenCalledOnce();
+    app.view.dispose();
+    action.click();
+    expect(locate).toHaveBeenCalledOnce();
+  });
+
+  it.each(['verified', 'catalogue', 'held', 'changed'])('requires verified current original letter proof on reopen (%s)', async mode => {
+    const row: MaterialReview = { ...value({ ...context, kind: 'letter', language: 'en', narrative: null,
+      facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }] }), state: 'saved', document: documentFile };
+    const original: MaterialReview = { ...row, ...(mode === 'catalogue' ? {} : { letterFileCustody: { status: 'verified' as const } }),
+      document: mode === 'changed' ? { ...documentFile, fileVersionId: id(99) } : documentFile };
+    const locate = vi.fn<Locate>(async () => false);
+    const app = setup(context, { onLocateSavedFile: locate,
+      readLetter: async () => ({ status: mode === 'held' ? 'held' : 'editable', original }) });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [row], nextBefore: null } });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    app.control(`open-${operation.operationId}`).click(); await flush();
+    const action = app.control('locate-file');
+    if (mode === 'verified') {
+      action.focus(); action.click(); await flush();
+      expect(locate).toHaveBeenCalledWith({ context, operation, kind: 'letter', document: documentFile }, expect.any(Function));
+    } else expect(action).toBeNull();
+    app.view.dispose();
+  });
+
+  it.each(['focus', 'selection', 'wheel', 'copy', 'departure'])('retires a single pending return on later %s', async mode => {
+    let finish!: () => void;
+    const locate = vi.fn<Locate>(() => new Promise(resolve => { finish = () => resolve(false); }));
+    const app = await prepare(locate);
+    vi.mocked(app.service.save).mockResolvedValueOnce({ outcome: 'available', value: { operation, document: documentFile } });
+    app.control('save').click(); await flush();
+    const action = app.control('locate-file');
+    action.focus(); action.click(); action.click();
+    expect(locate).toHaveBeenCalledOnce();
+    const current = locate.mock.calls[0][1];
+    expect(current()).toBe(true);
+    if (mode === 'focus') app.control('back').focus();
+    if (mode === 'selection') document.getSelection()!.selectAllChildren(app.root.querySelector('[data-material-original-file]')!);
+    if (mode === 'wheel' || mode === 'copy') action.dispatchEvent(new Event(mode, { bubbles: true }));
+    if (mode === 'departure') app.view.unmount();
+    expect(current()).toBe(false);
+    finish(); await flush();
+    expect(app.root.textContent).not.toContain('Could not return to the packet');
+    if (mode === 'focus') expect(document.activeElement).toBe(app.control('back'));
+    if (mode === 'selection') expect(document.getSelection()?.toString()).toContain(saved.fileVersionId);
+    app.view.dispose();
   });
 });

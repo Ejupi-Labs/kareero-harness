@@ -45,6 +45,10 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
+      - name: Check both offline verifier build contracts
+        run: |
+          cd tests/linux-saved-cv
+          python3 -B -m unittest -v test_hosted_saved_page test_hosted_installed_word
       - run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_*.py' -v
       - name: Check installed Linux browser registrations with the built receiver
         env:
@@ -135,3 +139,81 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/crates/panta-source/Cargo.toml --check
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked
+
+  ordinary-saved-pages-arm64:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 50
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Confirm the ARM64 event revision and its isolated checks
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --ignored)"
+          python3 -B -m unittest discover -s tests/linux-saved-cv -p test_ordinary_saved_pages.py -v
+          (cd tests/linux-saved-cv && python3 -B -m unittest -v test_published_flowing_original test_ordinary_publication.PublishedSampleControls)
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev
+          rustup toolchain install 1.96.0 --profile minimal --component clippy
+      - run: npm ci
+      - run: npm run build
+      - name: Lint and link the ordinary application without test actors
+        run: |
+          cargo clippy --manifest-path src-tauri/Cargo.toml --locked --package kareero --lib --bin kareero --features cv-inspection-workspace -- -D warnings
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --package kareero --lib --bin kareero --features cv-inspection-workspace
+      - name: Check reader lifetimes and Word worker boundaries on synthetic data
+        run: |
+          set -euo pipefail
+          fixture_root="$(sudo mktemp -d /run/kareero-tests.XXXXXXXX)"
+          trap 'sudo rmdir -- "$fixture_root"' EXIT
+          sudo chown "$(id -u):$(id -g)" "$fixture_root"
+          export KAREERO_TEST_OWNER_DIRECTORY="$fixture_root"
+          report="$(mktemp "$RUNNER_TEMP/saved-pages.XXXXXXXX")"
+          controls=(
+            campaign_materials_commands::inspection::pages::tests::closing_the_receipt_revokes_the_pending_check_and_a_returned_page_in_the_same_goal
+            campaign_materials_commands::inspection::pages::tests::a_cancelled_or_replayed_check_cannot_replace_the_newer_receipt
+            campaign_materials_commands::inspection::pages::tests::retiring_the_window_does_not_consume_a_write_permission
+            campaign_materials_commands::inspection::pages::tests::an_older_native_entry_cannot_revoke_a_page_in_the_newer_visit
+            campaign_materials_commands::inspection::pages::tests::a_view_is_bound_only_once_to_the_original_file_and_reservation
+            campaign_materials_commands::inspection::pages::tests::both_page_envelopes_are_closed_and_never_admit_setup_or_a_path
+            campaign_materials::draft_order::tests::section_restore::section_files::saved_binding_tests::bundled_binding_command_only_serves_the_local_main_window
+            applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary_inspection_actor::tests::the_installed_word_exercise_never_replaces_the_controlled_worker_by_default
+            saved_cv_inspection::installed_toolchain::a_valid_synthetic_selection_cannot_supply_an_installed_worker
+            saved_cv_inspection::installed_toolchain_tests::passive_selection_binds_all_roles_and_the_conversion_policy
+            saved_cv_inspection::installed_toolchain_tests::a_live_selection_rejects_replaced_names_ancestors_and_changed_held_bytes
+            saved_cv_inspection::installed_toolchain_tests::passive_open_refuses_malformed_members_and_unsafe_names
+            saved_cv_inspection::controlled_render::process::installed_runtime_tests::installed_writer_requires_the_exact_executable_and_all_libraries_from_one_process
+            saved_cv_inspection::controlled_render::process::installed_runtime_tests::installed_decoder_rejects_an_unqualified_library_alias_or_other_decoder
+            saved_cv_inspection::controlled_render::process::installed_runtime_tests::held_staged_fonts_reject_added_or_substituted_members_without_crediting_a_read
+            applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::inspection::passages::an_interruption_before_or_during_admission_blocks_the_installed_claim
+            saved_cv_inspection::native_custody::ordinary::reservation::launch::the_claim_holds_one_selection_even_when_another_has_identical_configuration
+            saved_cv_inspection::native_custody::ordinary::reservation::pages::tests::a_result_never_replaces_an_existing_destination_even_with_an_empty_directory
+            saved_cv_inspection::controlled_render::installed::tests::published_result_must_remain_current_through_retirement_and_final_tool_check
+            saved_cv_inspection::controlled_render::installed::tests::unchanged_authority_cannot_outlive_interruption_or_the_deadline
+            saved_cv_inspection::controlled_render::installed::tests::only_a_fresh_private_same_device_directory_can_hold_an_attempt
+            saved_cv_inspection::controlled_render::installed::tests::retirement_never_removes_a_replacement_at_the_same_name
+            saved_cv_inspection::controlled_render::installed::tests::a_recreated_worker_directory_cannot_be_mounted_or_released
+            campaign_materials::draft_order::tests::original_processes::only_the_disposable_flowing_campaign_has_a_distinct_issue_and_recovery
+            campaign_materials::draft_order::tests::original_export_journeys::the_flowing_original_is_reviewed_before_reordering_whole_contributions
+          )
+          test "${#controls[@]}" = 25
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --package kareero --lib --features cv-inspection-workspace -- --exact --test-threads=1 "${controls[@]}" | tee "$report"
+          for control in "${controls[@]}"; do
+            grep -Fqx "test $control ... ok" "$report"
+          done

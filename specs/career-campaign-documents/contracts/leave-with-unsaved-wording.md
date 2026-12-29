@@ -1,0 +1,33 @@
+# Leave with unsaved CV wording
+
+I am rewriting a paragraph of my CV and choose to go somewhere else. My words stay until I decide to discard them, wherever I opened the editor from: a goal, an Agent session, Document review history, Campaign activity or an earlier two-column review.
+
+## One rule for every exit
+
+Every action that would remove the editor does exactly one of three things.
+
+1. **Leave**, when nothing would be lost.
+2. **Ask**, with **Keep editing** focused first and **Discard unsaved wording** second. One question is shown at a time. A later exit replaces the earlier destination. Choosing the same exit again returns to the question already asked.
+3. **Say why I must stay**, while a save or check of this wording is unfinished, or while Career profile is open to correct its source. The reason disappears when it no longer applies.
+
+The covered exits include Today, Settings, the goal's own actions, the Back actions of the draft, **Cancel edit**, Escape, and the Back, check and processing actions of a candidate list that surrounds an open application.
+
+## A question lasts only as long as its reason
+
+**Keep editing** cancels the whole departure and returns to the field with its selection. Typing, restoring, reviewing or using another control of the editor answers an open question the same way. So does a save that leaves nothing unsaved. Moving focus from the field to the question is not an edit, including when the field reports its change at that moment. Losing the window cancels a departure.
+
+Discarding takes effect only when the departure happens. If another check refuses the departure, or the wording changes while a check is waiting, the editor and its words remain.
+
+## A covered application releases its wording editor
+
+A retained candidate list can sit above a shortlist whose open row holds the editor. Opening a candidate answers for that editor first, then closes only the editor, back to its draft. Later exits, including Today and Settings, leave as they would if no editor had been opened.
+
+The covered application itself stays. Returning from the candidate shows it again with an unsaved cover letter, the choices for a new document and everything else it held, and its own Back action returns to the shortlist. This also holds where saved materials keep their retained navigation.
+
+## Not covered
+
+The cover letter editor keeps its own behaviour.
+
+## Verification
+
+Mounted tests enter from a goal, an Agent session, Document review history and Campaign activity with unsaved wording, try the exits, keep, discard and withdraw, and count the native writes.

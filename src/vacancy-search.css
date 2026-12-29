@@ -23,6 +23,9 @@
 .campaign-shortlist .shortlist-postings, .campaign-shortlist .shortlist-findings { list-style: none; padding-inline-start: 0; }
 .campaign-shortlist .shortlist-findings > li { margin-block: 1rem; }
 .campaign-shortlist .vacancy-item > .supporting + .button { margin-block-start: .75rem; }
+.campaign-shortlist .shortlist-source { margin-block-start: .4rem; overflow-wrap: anywhere; }
+.campaign-shortlist .shortlist-actions { margin-block-start: .8rem; gap: .6rem; }
+.campaign-shortlist .shortlist-actions .button { max-inline-size: 100%; white-space: normal; }
 .campaign-shortlist .shortlist-citation p { margin-block: .4rem; }
 .campaign-shortlist [role=status]:empty { margin: 0; }
 @media (max-width: 30rem) {

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 
+from installed_desktop_package import CheckFailure, require
 from installed_packet_question import CONTRIBUTION_DETAILS
 from installed_first_fact import STAGES as FIRST_FACT_VISIT, FAILURES as FIRST_FACT_FAILURES
 from installed_form_reader import FIRST_FACT_READER_FAILURES, REVIEWED_FOLDER_FAILURES, REVIEWED_READER_FAILURES
@@ -193,17 +194,6 @@ def contract(documents, attachments, first_fact_attachments=False, first_fact_at
     if documents:
         return DOCUMENT_SCHEMA, DOCUMENT_STEPS, DOCUMENT_FAILURES
     return SCHEMA, STEPS, FAILURES
-
-
-class CheckFailure(Exception):
-    def __init__(self, reason):
-        super().__init__(reason)
-        self.reason = reason
-
-
-def require(condition, reason='native-state'):
-    if not condition:
-        raise CheckFailure(reason)
 
 
 def exact_hex(value, length):

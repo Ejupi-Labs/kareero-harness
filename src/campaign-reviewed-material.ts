@@ -1,10 +1,12 @@
 import { chooseNarrativePassage, type NarrativePassage } from './narrative-passage';
+import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { validMembershipMaterial, validMembershipShape, type SectionMembership } from './campaign-cv-section-membership';
 import type { LetterFileService } from './campaign-letter-file';
 import type { LetterRecovery } from './campaign-letter-recovery';
 import type { EarlierLetterReader } from './earlier-letter-wording';
 import { newGoalId } from './local-goals';
-import { validPacketScope, type PacketContext, type PacketReceipt } from './campaign-document-packet';
+import { revealWorkspaceControl } from './workspace-focus';
+import { validPacketScope, type PacketContext, type PacketReceipt, type SavedMaterialLocation } from './campaign-document-packet';
 import { validSaved as validSavedDocument, type SavedDocument } from './career-documents';
 import { validDocument, validGeneratedFileState } from './campaign-material-document';
 import type { SavedCvReceipts } from './saved-cv-receipt';
@@ -14,7 +16,7 @@ import { bindingForReview, exactOperation, validDraftContext, validDraftView, ty
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { mountCampaignLetterEditor } from './campaign-letter-editor';
 import { validLetterRevision, type LetterRevision, type SaveLetterWording } from './campaign-letter-draft';
-import type { OpenCareerProfile } from './campaign-cv-wording-editor';
+import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
 import { authoredParagraphs, type AuthoredWording } from './campaign-cv-wording';
 import { captureDocumentScroll, documentRecoveryFeedback, focusDocumentRecovery, materialFocusFits, visibleMaterialFocus, watchDocumentRecoveryFocus } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
@@ -59,7 +61,7 @@ export type ActiveLetter = { status: 'editable' | 'held'; original: MaterialRevi
 export type LetterDraftSave = (context: PacketContext, original: MaterialOperation, input: Parameters<SaveLetterWording>[0]) => ReturnType<SaveLetterWording>;
 export type LetterRead = (context: PacketContext, original: MaterialOperation) => Promise<ActiveLetter | null>;
 export type LetterHistoryAnchor = { original: MaterialOperation; file: SavedDocument | null; recordedFile?: SavedDocument };
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; earlierLetters?: (target: MaterialReview) => EarlierLetterReader; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; deadlineMs?: number; makeId?: () => string };
+type Options = { onLocateSavedFile?: (file: SavedMaterialLocation, current: () => boolean) => Promise<boolean>; cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; earlierLetters?: (target: MaterialReview) => EarlierLetterReader; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; deadlineMs?: number; makeId?: () => string };
 const uuid = (value: string) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -452,7 +454,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   const ready = () => sourcesAvailable && !loading && !busy && !checking && !pending && !awaitingReview && validLanguage(language) && (selected.size > 0 || !!narrative) && (!narrative || (text(narrative.excerpt, 2400) && narrativePage.includes(narrative.excerpt))) && [...selected].every(([id, choice]) => { const fact = facts.find(f => f.id === id); return !!fact && fact.revision === choice.revision && choice.wording === fact.contribution && text(choice.wording, 2000); });
   let preparationVersion = 0;
   function ownsPreparationControl(node: HTMLElement) {
-    return !disposed && !draftEditor && !letterEditor && node.isConnected && host?.contains(node) &&
+    return !disposed && !draftEditor && !letterEditor && node.isConnected && host?.contains(node) === true &&
       !node.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
   }
 
@@ -463,12 +465,115 @@ export function createCampaignReviewedMaterial(options: Options) {
     node.type = 'button'; node.className = 'button button-secondary'; node.textContent = label;
     node.dataset.materialFocus = key;
     if (disabled) node.setAttribute('aria-disabled', 'true');
-    node.onclick = () => {
+    node.onclick = event => {
+      if (key === 'locate-file' && event.defaultPrevented) return;
       if (!(current ? current() : version === preparationVersion) || !ownsPreparationControl(node)) return;
       if (key !== 'open-cv-draft' && key !== 'take-over-cv' && key !== 'edit-letter') viewIntent++;
       action();
     };
     return node;
+  }
+
+  // Only an explicit save, check or exact original read may qualify a review.
+  // Catalogue replacement and editor-only exports never inherit this identity.
+  let confirmedOriginal: MaterialReview | null = null;
+  function locationFor(item: MaterialReview): SavedMaterialLocation | null {
+    const { document, operation, draft } = item;
+    if (item !== confirmedOriginal || item.state !== 'saved' || !document ||
+        !exactOperation(operation, operation) || !validDocument(document, item) ||
+        document.duplicateOf === undefined || Object.keys(document).length !== 8 ||
+        fileHeld(operation.operationId) || !same(context, options.context)) return null;
+    const kind = draft.request.kind;
+    if (kind === 'cv') {
+      if (reviewMembership === 'unavailable' || !validListedReview(item) ||
+          !receipts?.select(item, 'material_receipt')) return null;
+    } else {
+      const first = firstLetterFile(item);
+      if (!validCurrentReview(item, null, undefined, true) ||
+          (letterFeedback?.history && sameOperation(letterFeedback.operation, operation)) ||
+          !same(document, first) || letterFileHold(item, first, earlierRecordedFile(item))) return null;
+    }
+    return structuredClone({ context, operation, kind, document });
+  }
+
+  function appendFileLocation(area: HTMLElement, item: MaterialReview,
+    inspection?: { action: HTMLButtonElement; canCompare: () => boolean }) {
+    const locate = options.onLocateSavedFile, root = host;
+    if (!locate || !root) return;
+    const file = locationFor(item);
+    if (!file) return;
+    const doc = root.ownerDocument, version = preparationVersion;
+    const hint = doc.createElement('p');
+    hint.id = choicesId + '-locate-hint';
+    hint.textContent = 'Finding this file leaves the choice of documents to you.';
+    const feedback = doc.createElement('p');
+    feedback.setAttribute('role', 'status');
+    let waiting = false;
+    const action: HTMLButtonElement = materialButton(doc, 'Find this file in my packet', 'locate-file', () => void find(),
+      false, () => !waiting && available() && !reading());
+    action.dataset.materialOperation = file.operation.operationId;
+    action.setAttribute('aria-describedby', hint.id);
+    const group = doc.createElement('div');
+    group.append(hint, action, feedback);
+    area.append(group);
+    if (inspection) {
+      // A file check owns this receipt until Back. Closing an unresolved
+      // check cannot silently reinstate an earlier file confirmation.
+      let checked = false;
+      inspection.action.addEventListener('click', () => {
+        checked = inspection.canCompare();
+      }, true);
+      inspection.action.addEventListener('click', () => {
+        const open = !!area.querySelector('[data-saved-cv-result]');
+        if (version !== preparationVersion || host !== root || !root.isConnected || review !== item) return;
+        if (group.hidden && !open && !checked && confirmedOriginal === item) confirmedOriginal = null;
+        group.hidden = open || confirmedOriginal !== item;
+      });
+    }
+
+    const available = (): boolean => version === preparationVersion && root === host && area.contains(action) &&
+      ownsPreparationControl(action) && !doc.hidden && doc.hasFocus() && review === item &&
+      !area.querySelector('[data-saved-cv-result]') && !loading && !busy && !checking && !pending && !awaitingReview && !letterBusy &&
+      !draftBusy && !retainedSaveCheck?.reading && same(locationFor(item), file);
+    const reading = () => {
+      const selection = doc.getSelection();
+      return !!selection && !selection.isCollapsed && selection.rangeCount > 0 &&
+        selection.getRangeAt(0).intersectsNode(root);
+    };
+    async function find() {
+      if (!locate || !file || !available() || reading()) return;
+      const focus = doc.activeElement, intent = viewIntent, position = captureDocumentScroll(doc);
+      const draft = draftTicket, letter = letterTicket, request = epoch;
+      const laterText = textInteraction?.checkpoint();
+      const lifetime = new AbortController();
+      const retire = () => lifetime.abort();
+      const listeners = { signal: lifetime.signal, capture: true };
+      for (const event of ['focusin', 'focusout', 'pointerdown', 'copy', 'wheel', 'touchstart', 'visibilitychange']) {
+        doc.addEventListener(event, retire, listeners);
+      }
+      doc.addEventListener('scroll', () => { if (!position.unchanged()) retire(); }, listeners);
+      doc.addEventListener('keydown', event => {
+        if (!event.repeat && !event.defaultPrevented && event.key !== 'Enter' && event.key !== ' ') retire();
+      }, listeners);
+      doc.addEventListener('selectionchange', () => { if (reading()) retire(); }, listeners);
+      doc.defaultView?.addEventListener('blur', retire, { signal: lifetime.signal });
+      const current = () => !lifetime.signal.aborted && viewIntent === intent && available() &&
+        draft === draftTicket && letter === letterTicket && request === epoch &&
+        doc.activeElement === focus && position.unchanged() && !laterText?.() && !reading();
+      waiting = true;
+      action.setAttribute('aria-busy', 'true');
+      let opened = false;
+      try { opened = await bounded(locate(structuredClone(file), current), options.deadlineMs ?? 10_000); }
+      catch { /* Keep the same receipt and offer an ordinary return. */ }
+      finally {
+        waiting = false;
+        action.removeAttribute('aria-busy');
+        if (!opened && current()) {
+          feedback.textContent = 'Could not return to the packet. Try again or use Back to packet.';
+        }
+        retire();
+      }
+    }
   }
 
   function showDraftLookup(entry: HTMLElement) {
@@ -724,10 +829,9 @@ export function createCampaignReviewedMaterial(options: Options) {
     type.value = kind;
     type.onchange = () => {
       if (!ownsPreparationControl(type) || type.disabled) return;
-      viewIntent++;
-      kind = type.value === 'cv' ? 'cv' : 'letter';
-      review = null;
-      render('kind');
+      if ((type.value !== 'cv' && type.value !== 'letter') || kind === type.value) return;
+      kind = type.value;
+      editPreparation();
     };
     form.append(typeLabel, type);
     if (!loading && !preparationNotice && !facts.length) { const p = doc.createElement('p'); p.textContent = 'No confirmed facts are available. Confirm a fact or choose a saved narrative.'; form.append(p); }
@@ -746,11 +850,10 @@ export function createCampaignReviewedMaterial(options: Options) {
       wrapper.append(box, label);
       box.onchange = () => {
         if (!ownsPreparationControl(box) || box.disabled) return;
-        viewIntent++;
+        if (box.checked === selected.has(fact.id)) return;
         if (box.checked) selected.set(fact.id, { revision: fact.revision, wording: fact.contribution });
         else selected.delete(fact.id);
-        review = null;
-        render(`fact-${fact.id}`);
+        editPreparation();
       };
       form.append(wrapper);
     }
@@ -905,15 +1008,12 @@ export function createCampaignReviewedMaterial(options: Options) {
       composingLanguage = true;
       reviewDraft.setAttribute('aria-disabled', 'true');
     });
-    function changeLanguage(event: Event) {
-      if (!ownsPreparationControl(lang) || lang.disabled) return;
-      if (event.type === 'compositionend') composingLanguage = false;
-      // Preserve the live input, composition and selection. Rebuilding the
-      // whole form here makes a reader announce the field on every key.
+    function editPreparation() {
+      // Keep controls and their labels connected. Only the obsolete review
+      // and its own save feedback belong to the earlier choices.
       viewIntent++;
-      language = lang.value.trim();
       root.querySelector('[data-material-source-announcement]')?.remove();
-      if (review) {
+      if (review && !pending) {
         retainedSaveDisplay?.abort();
         review = null;
         preview?.remove();
@@ -922,9 +1022,15 @@ export function createCampaignReviewedMaterial(options: Options) {
           message = '';
         }
       }
-      if (composingLanguage || event instanceof InputEvent && event.isComposing || !ready()) {
-        reviewDraft.setAttribute('aria-disabled', 'true');
-      } else reviewDraft.removeAttribute('aria-disabled');
+      if (composingLanguage || !ready()) reviewDraft.setAttribute('aria-disabled', 'true');
+      else reviewDraft.removeAttribute('aria-disabled');
+    }
+    function changeLanguage(event: Event) {
+      if (!ownsPreparationControl(lang) || lang.disabled) return;
+      if (event.type === 'compositionend') composingLanguage = false;
+      else if (event instanceof InputEvent && event.isComposing) composingLanguage = true;
+      language = lang.value.trim();
+      editPreparation();
     }
     lang.addEventListener('input', changeLanguage);
     lang.addEventListener('compositionend', changeLanguage);
@@ -1024,8 +1130,9 @@ export function createCampaignReviewedMaterial(options: Options) {
             control.action.dataset.materialOperation = id;
             if (loading || busy || checking) control.action.setAttribute('aria-disabled', 'true');
             area.append(control.panel);
+            appendFileLocation(area, current, { action: control.action, canCompare: selection.canCompare });
           } else version.append(' · Unconfirmed. Refresh saved drafts to recheck this file.');
-        }
+        } else if (review.draft.request.kind === 'letter') appendFileLocation(area, current);
       }
       preview = area;
       section.append(area);
@@ -1109,6 +1216,13 @@ export function createCampaignReviewedMaterial(options: Options) {
         focusDocumentRecovery(node, recoveryFocus === 'reveal' && target === 'check-review');
       } else if (initial) {
         if (node && node !== active) node.focus({ preventScroll: true });
+      } else if (node && focus === 'review-heading' && passiveReview && review && review === confirmedOriginal &&
+          old === 'open-' + review.operation.operationId && review.draft.request.kind === 'letter' && review.document) {
+        const position = captureDocumentScroll(doc);
+        node.focus({ preventScroll: true });
+        if (doc.activeElement === node && !doc.hidden && doc.hasFocus() && position.unchanged()) {
+          revealWorkspaceControl(node);
+        }
       } else if (returnedFile && focus === target && (target === 'find-export' || target === 'more-reviews')) {
         node?.focus({ preventScroll: true });
       } else node?.focus();
@@ -1294,6 +1408,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
     letterFeedback = null;
     review = structuredClone(original);
+    if (editable && original.letterFileCustody?.status === 'verified') confirmedOriginal = review;
     passiveReview ||= !editable || !!original.document;
     const recovery = options.letterRecovery?.(structuredClone(original.operation));
     const earlierLetters = editable && revision === undefined && recovery && options.saveLetterDraft &&
@@ -1453,7 +1568,12 @@ export function createCampaignReviewedMaterial(options: Options) {
     draftEditor = mountCampaignCvDraft(root, {
       initial: savedDraft, focusOnMount: feedbackControl !== null, service: drafts, makeId: options.makeId ?? newGoalId,
       receipts: options.cvReceipts,
-      announce: options.announce, workspace: options.cvDraftWorkspace, correctSource: options.correctSource, reviewIsValid: draftReviewIsValid, documentIsValid: validDocument,
+      onGraphicalHistory: options.onGraphicalHistory && (file => {
+        if (!disposed && host === root && root.isConnected && draftEditor && ticket === draftTicket &&
+            file.goalId === context.selection.goalId && uuid(file.requestId) &&
+            (file.reviewDigest === null || hash(file.reviewDigest))) options.onGraphicalHistory?.(structuredClone(file));
+      }),
+      announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication, workspace: options.cvDraftWorkspace, correctSource: options.correctSource, reviewIsValid: draftReviewIsValid, documentIsValid: validDocument,
       async readEarlierSection(operation) {
         const goalId = context.selection.goalId;
         const page = await bounded(service.list(goalId, null, operation.operationId), options.deadlineMs ?? 10_000);
@@ -1889,9 +2009,10 @@ export function createCampaignReviewedMaterial(options: Options) {
   }
 
   function showReview(item: MaterialReview, membership: { status: typeof reviewMembership; draft?: DraftView },
-    focus: 'review-heading' | 'preserve' | 'inspect-file' = 'review-heading') {
+    focus: 'review-heading' | 'preserve' | 'inspect-file' = 'review-heading', verifiedCv = false) {
     rememberSavedCv(item);
     review = structuredClone(rememberLetter(item));
+    confirmedOriginal = verifiedCv ? review : null;
     letterFeedback = null;
     reviewMembership = membership.status;
     passiveReview = membership.status !== 'nonmember';
@@ -1943,6 +2064,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     const item = page?.nextBefore === null && Array.isArray(page.reviews) && page.reviews.length === 1 ? page.reviews[0] : null;
     if (item && validCurrentReview(item, null, input) && item.operation.operationId === input.operationId) {
       review = structuredClone(rememberLetter(item));
+      confirmedOriginal = null;
       reviewMembership = 'nonmember';
       passiveReview = true;
       awaitingReview = null;
@@ -1985,7 +2107,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (valid && (owner.observe(found) ||
         owner.recorded(found) && same(found.document, item.document) && sameMaterialReview(found, item))) {
       showReview(found, membership, preserve ? 'preserve' :
-        trigger instanceof HTMLElement && trigger.dataset.materialFocus === 'inspect-file' ? 'inspect-file' : 'review-heading');
+        trigger instanceof HTMLElement && trigger.dataset.materialFocus === 'inspect-file' ? 'inspect-file' : 'review-heading', true);
       return;
     }
     owner.hold(id);
@@ -2087,6 +2209,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     review = structuredClone(original);
     reviewMembership = 'nonmember';
     passiveReview = true;
+    confirmedOriginal = ready && original.letterFileCustody?.status === 'verified' ? review : null;
     letterFeedback = ready ? null : { operation: expected.operation, history: true, fileUnconfirmed,
       message: fileHold ? 'Editing is held. Check the original in Document review history.' : held };
     message = 'The recorded cover letter is readable.';
@@ -2128,6 +2251,7 @@ export function createCampaignReviewedMaterial(options: Options) {
         validDocument(result.value.document, item)) {
       pending = null;
       review = { ...item, state: 'saved', document: structuredClone(result.value.document) };
+      confirmedOriginal = exactOperation(result.value.operation, item.operation) ? review : null;
       rememberSavedCv(review);
       say('Document saved on this device. Nothing was sent.');
       render('review-heading');
@@ -2177,6 +2301,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (settled) {
       rememberLetter(settled);
       review = structuredClone(settled);
+      if (custody === 'verified' && result?.status === 'editable') confirmedOriginal = review;
       if (settled.document) check.message = `The saved file is confirmed. ${materialFileIdentity(settled.document)}`;
       else check.message = letterFileHold(settled, retained.document, earlierRecordedFile(settled)) ?? check.message;
       currentControl.setAttribute('aria-disabled', 'true');
@@ -2231,6 +2356,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (result.outcome === 'saved' && sameOperation(result.operation, item.operation) && validDocument(result.document, item)) {
       pending = null;
       review = { ...item, state: 'saved', document: structuredClone(result.document) };
+      confirmedOriginal = exactOperation(result.operation, item.operation) ? review : null;
       rememberSavedCv(review);
       say('Document saved on this device. Nothing was sent.'); render('review-heading');
     } else {
@@ -2243,6 +2369,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       lookupKey?.abort(); retireSourceRead(); textInteraction?.dispose();
       if (host && host !== target && preparationHeader?.section.parentElement === host) host.replaceChildren();
       retirePreparationHeader();
+      confirmedOriginal = null;
       host = target; textInteraction = observeReviewText(target); render('heading', true, undefined, true);
       if (!pending && !busy && !checking) void load();
       void probeDraft(false, true);

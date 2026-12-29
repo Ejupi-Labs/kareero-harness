@@ -18,6 +18,8 @@ mod fault_controls;
 mod ordered_content;
 #[path = "../src/saved_cv_inspection/plain_content.rs"]
 mod plain_content;
+#[path = "../src/saved_cv_inspection/role_evidence.rs"]
+mod role_evidence;
 #[path = "../src/saved_cv_inspection/saved_file.rs"]
 mod saved_file;
 #[path = "../src/saved_cv_inspection/tests/saved_file.rs"]

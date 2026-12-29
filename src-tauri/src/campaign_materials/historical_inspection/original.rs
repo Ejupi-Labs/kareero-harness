@@ -1,8 +1,9 @@
 //! A fresh legacy Start must exclude an older writer through the custody commit.
 use super::*;
-use crate::saved_cv_inspection::contract::ReservationResult;
-use rusqlite::{Connection, ffi};
-use std::{fs, mem::MaybeUninit, os::fd::RawFd};
+use crate::{
+    career_document_db::{original_handle, reserved_byte_held},
+    saved_cv_inspection::contract::ReservationResult,
+};
 
 impl OriginalMaterials {
     /// All other source reads are complete. The caller owns the inspection lock.
@@ -132,73 +133,6 @@ impl OriginalMaterials {
             Uncertain
         }
     }
-}
-
-fn original_handle(db: &Connection) -> bool {
-    let mut moved: std::ffi::c_int = -1;
-    // SQLite owns the main file for this entire borrow. The control writes one int.
-    let rc = unsafe {
-        ffi::sqlite3_file_control(
-            db.handle(),
-            c"main".as_ptr(),
-            ffi::SQLITE_FCNTL_HAS_MOVED,
-            std::ptr::addr_of_mut!(moved).cast(),
-        )
-    };
-    rc == ffi::SQLITE_OK && moved == 0
-}
-
-/// SQLite's Unix VFS owns a process lock on the byte following PENDING_BYTE.
-/// The device printed for a lock can differ from a subvolume's file device.
-/// Ask the kernel about the exact file directly, without acquiring a lock.
-fn reserved_byte_held(identity: (u64, u64)) -> bool {
-    const RESERVED_BYTE: libc::off_t = 0x4000_0001;
-    // The descriptor number is observed, never borrowed as a Rust file or closed.
-    // A descriptor disappearing or changing files during a check invalidates that check.
-    let same_original = |fd: RawFd| {
-        let mut metadata = MaybeUninit::<libc::stat>::uninit();
-        // SAFETY: fstat checks the numeric descriptor and initializes this record on success.
-        if unsafe { libc::fstat(fd, metadata.as_mut_ptr()) } != 0 {
-            return false;
-        }
-        // SAFETY: the successful fstat above initialized the metadata.
-        let metadata = unsafe { metadata.assume_init() };
-        let inode = metadata.st_ino;
-        // Some 32-bit Linux ABIs expose a narrower ino_t.
-        #[cfg(target_pointer_width = "32")]
-        let inode = u64::from(inode);
-        (metadata.st_dev, inode) == identity
-    };
-    let Ok(entries) = fs::read_dir("/proc/self/fd") else {
-        return false;
-    };
-    for entry in entries.take(4096).flatten() {
-        let Some(fd) = entry.file_name().to_str().and_then(|s| s.parse().ok()) else {
-            continue;
-        };
-        if !same_original(fd) {
-            continue;
-        }
-        // An OFD conflict query sees even our own POSIX lock. F_GETLK would
-        // ignore it. The first matching descriptor must pass every check.
-        // SAFETY: Linux flock consists of integer fields. Input l_pid must be zero.
-        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-        lock.l_type = libc::F_WRLCK as _;
-        lock.l_whence = libc::SEEK_SET as _;
-        lock.l_start = RESERVED_BYTE;
-        lock.l_len = 1;
-        // SAFETY: the kernel checks fd and writes only the supplied flock.
-        let rc = unsafe { libc::fcntl(fd, libc::F_OFD_GETLK, &mut lock) };
-        return same_original(fd)
-            && rc == 0
-            && i32::from(lock.l_type) == libc::F_WRLCK
-            && i32::from(lock.l_whence) == libc::SEEK_SET
-            && lock.l_start == RESERVED_BYTE
-            && lock.l_len == 1
-            && lock.l_pid > 0
-            && lock.l_pid as u32 == std::process::id();
-    }
-    false
 }
 
 #[cfg(test)]
