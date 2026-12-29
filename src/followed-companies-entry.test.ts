@@ -4985,3 +4985,16 @@ it.each(['not_saved', 'stale', 'document_changed', 'excluded', 'policy_unavailab
     action('back-from-followed-companies').click();
     expect(discarded.isConnected).toBe(false);
   });
+
+it.each(['changed', 'unavailable', 'wrong_publisher'] as const)(
+  'explains why the private note is not offered at source %s', async checkStatus => {
+    enableCompanyNotes();
+    const call = vi.fn<Invoke>(async command => {
+      if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+      if (command === 'read_followed_company') return { ...beforeOfficialCheck, checkStatus };
+      return nativeCompanyRoute(command);
+    });
+    await openCompanyDetail(call, railCompany, false);
+    await vi.waitFor(() => expect(root.querySelector('[data-company-note-held]')?.textContent)
+      .toContain('only while its official source is confirmed. A note you saved is kept.'));
+  });

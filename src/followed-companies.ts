@@ -699,6 +699,13 @@ export function mountFollowedCompanies(
       }
       const notePort = companyNote ?? exclusionPort?.privateExperience;
       let resetNote: (() => void) | undefined;
+      if (notePort && !verified) {
+        const held = doc.createElement('p');
+        held.className = 'hint';
+        held.dataset.companyNoteHeld = '';
+        held.textContent = 'Private notes for this company open only while its official source is confirmed. A note you saved is kept.';
+        find('reason').closest('.company-reason')!.after(held);
+      }
       if (notePort && verified) {
         const noteRoot = doc.createElement('div');
         noteRoot.className = 'company-private-note';
