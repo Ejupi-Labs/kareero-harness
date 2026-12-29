@@ -790,7 +790,7 @@ mod tests {
         for hot in [false, true] {
             let (_root, profile, entry) = interrupted_library(hot);
             let id = entry.id.clone();
-            assert_eq!(listed(&profile), [id.clone()]);
+            assert_eq!(listed(&profile), std::slice::from_ref(&id));
             // SQLite ignores a journal that is not hot and leaves it for the next write.
             assert_eq!(journal_path(&profile).exists(), !hot);
             assert!(matches!(open(&profile, entry), Reply::Opened { .. }));
