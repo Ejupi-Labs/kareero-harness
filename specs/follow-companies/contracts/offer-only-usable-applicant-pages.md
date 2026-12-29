@@ -24,6 +24,10 @@ Both messages come with **Open Career profile setup**. It opens the place in Car
 
 The records which let a person keep private company notes and report applications sent elsewhere are issued only while a profile is being confirmed. A profile confirmed by an earlier version has none, and they cannot be issued later. When a private note or this history cannot be read, the page also says that such a profile cannot use it yet and that nothing saved is removed. Checked by renderer tests.
 
+## After a stop during a first save
+
+Kareero keeps a partial first save and does not rebuild it, so a stop during the first follow, the first private note or the first report can leave that record unavailable in this version. The page does not know which cause made a record unavailable, so it names this one as a possibility. When followed companies, a private note or this history cannot be read, the page says that it can stay unavailable after such a stop and that nothing saved is removed. Checked by renderer tests.
+
 ## Acceptance
 
 1. Without the marker the four entries are absent. Checked by a renderer test.

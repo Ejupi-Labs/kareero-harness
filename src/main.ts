@@ -40,7 +40,7 @@ import { matchPersonalHistoryReply, mountPersonalHistoryReply } from './personal
 import type { HistoryReplyHandoff } from './campaign-history-replies';
 import { mountVerifiedOpeningHistory, type OriginalAssessment } from './verified-opening-assessment';
 import { mountVerifiedOpenings, verifiedOpeningActivationKey, type VerifiedOpeningReader } from './verified-openings';
-import { companyEntryUnavailable, companyOpeningStatus, companyRecordsUnavailable, mountFollowedCompaniesArrival, retainFollowedCompaniesOpener, type FollowedCompaniesOpener } from './followed-companies-arrival';
+import { companyEntryUnavailable, companyOpeningStatus, companyRecordsUnavailable, mountFollowedCompaniesArrival, retainFollowedCompaniesOpener, stoppedFirstFollowNotice, type FollowedCompaniesOpener } from './followed-companies-arrival';
 import { createFollowedCompaniesNative } from './native-followed-companies';
 import { mountFollowedCompanies } from './followed-companies';
 import { createOpenApplicationNative } from './open-application-native';
@@ -1163,10 +1163,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         () => restoreFocus('followed-companies-heading'), opener);
       companyArrival = arrival;
       companyArrivalPage = page;
-      function showStatus(status: string) {
+      function showStatus(status: string, more?: () => void) {
         if (disposed || route !== page) return;
         page.status = status;
-        arrival.settle(status);
+        arrival.settle(status, more);
       }
       let retired = false;
       let entryHeld = false;
@@ -1217,7 +1217,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       void native.readShelf().then(result => {
         if (!currentCompanyVisit()) return;
         if (!result) { holdEntry(); return; }
-        if (result.status === 'unavailable') { showStatus(companyRecordsUnavailable); return; }
+        if (result.status === 'unavailable') {
+          showStatus(companyRecordsUnavailable, () => {
+            const notice = doc.createElement('p');
+            notice.textContent = stoppedFirstFollowNotice;
+            content.querySelector('[data-followed-companies-workspace]')?.append(notice);
+          });
+          return;
+        }
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
         if (workspace && currentCompanyVisit()) {
           companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit,

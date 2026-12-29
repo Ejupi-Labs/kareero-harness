@@ -107,6 +107,8 @@ it('opens and returns to a fresh Direct parent without a second saved-goal open'
   await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
   expect(document.activeElement).toBe(back);
   expect(root.querySelector('main')?.textContent).not.toContain('No followed companies');
+  await vi.waitFor(() => expect(root.querySelector('[data-followed-companies-workspace]')?.textContent)
+    .toContain('If Kareero was closed during your first follow, followed companies can stay unavailable in this version.'));
 
   back.click();
   expect(document.activeElement).toBe(action('open-followed-companies'));
@@ -5058,4 +5060,6 @@ it('says which profile cannot keep private notes when a note is unavailable', as
   pressPrivateNote('Open private note');
   await vi.waitFor(() => expect(root.querySelector('.private-experience')!.textContent)
     .toContain('A Career profile confirmed with an earlier Kareero version cannot keep private notes yet.'));
+  expect(root.querySelector('.private-experience')!.textContent)
+    .toContain('closed while your first note was being saved, private notes can also stay unavailable');
 });

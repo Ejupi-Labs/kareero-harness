@@ -3,6 +3,7 @@ import { verifiedOpeningActivationKey } from './verified-openings';
 export const companyOpeningStatus = 'Opening followed companies…';
 export const companyRecordsUnavailable = 'Saved company records are unavailable.';
 export const companyEntryUnavailable = 'Followed companies are unavailable for this goal.';
+export const stoppedFirstFollowNotice = 'If Kareero was closed during your first follow, followed companies can stay unavailable in this version. Nothing saved is removed.';
 
 export type FollowedCompaniesOpener = { control: HTMLButtonElement; wrapper: HTMLElement };
 
@@ -49,6 +50,7 @@ export function mountFollowedCompaniesArrival(host: HTMLElement, owned: boolean,
   let awaitingBack: number | undefined;
   let reservedStatus = false;
   let pendingAnswer: string | undefined;
+  let afterArrival: (() => void) | undefined;
   const shelf = heading.closest('.followed-companies');
   function publishReadiness() {
     // Let this input finish moving focus or retiring the old opener before
@@ -58,6 +60,8 @@ export function mountFollowedCompaniesArrival(host: HTMLElement, owned: boolean,
           awaitingBack === undefined && pendingAnswer === undefined && !previousStatus &&
           !opener?.control.isConnected) {
         shelf?.removeAttribute('aria-busy');
+        afterArrival?.();
+        afterArrival = undefined;
       }
     });
   }
@@ -418,9 +422,11 @@ export function mountFollowedCompaniesArrival(host: HTMLElement, owned: boolean,
   }, { signal });
   return {
     pointerActive: (target: Element) => press !== undefined || awaitingBack !== undefined && target === back,
-    settle(message: string) {
+    /** `more` adds page content once no held press or selection can be disturbed by it. */
+    settle(message: string, more?: () => void) {
       if (settled || signal.aborted) return;
       settled = true;
+      afterArrival = more;
       if (owns()) {
         releaseStatusHeight();
         // The focused description is the sole terminal announcement.

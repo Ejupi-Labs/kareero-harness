@@ -695,6 +695,7 @@ it('holds ordinary reporting when its native supplier is missing or the child re
     f.historyAction(0).click();
     await vi.waitFor(() => expect(f.host.textContent).toContain('Application history unavailable'));
     expect(f.host.textContent).toContain('A Career profile confirmed with an earlier Kareero version cannot open this history yet.');
+    expect(f.host.textContent).toContain('closed while your first report was being saved, this history can also stay unavailable');
     expect(f.control('Record a prior application')).toBeUndefined();
     expect(f.local.save).not.toHaveBeenCalled();
     expect(f.offer).not.toHaveBeenCalled();

@@ -477,7 +477,9 @@ export function mountPriorApplicationHistory(
         : 'Application history unavailable';
         if (!after && entry) {
           const earlier = doc.createElement('p');
-          earlier.textContent = 'A Career profile confirmed with an earlier Kareero version cannot open this history yet. Nothing saved is removed.';
+          earlier.textContent = 'A Career profile confirmed with an earlier Kareero version cannot open this history yet. '
+            + 'If Kareero was closed while your first report was being saved, this history can also stay unavailable in this version. '
+            + 'Nothing saved is removed.';
           message.after(earlier);
         }
         if (after) more.removeAttribute('aria-disabled');

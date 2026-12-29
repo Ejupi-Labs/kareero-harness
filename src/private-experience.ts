@@ -337,7 +337,9 @@ export function mountPrivateExperience(options: {
     }
     if (actions.childElementCount && !actions.parentElement && !discard) content.append(actions);
     if (outcome === noteUnavailable) content.append(paragraph(
-      'A Career profile confirmed with an earlier Kareero version cannot keep private notes yet. Nothing saved is removed.'));
+      'A Career profile confirmed with an earlier Kareero version cannot keep private notes yet. '
+        + 'If Kareero was closed while your first note was being saved, private notes can also stay unavailable in this version. '
+        + 'Nothing saved is removed.'));
 
     let preferred: HTMLButtonElement | undefined;
     activationControls.clear();
