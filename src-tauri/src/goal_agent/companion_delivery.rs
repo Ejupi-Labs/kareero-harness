@@ -23,6 +23,8 @@ pub struct Error {
     code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    letter_version: Option<Uuid>,
 }
 
 impl Error {
@@ -41,6 +43,7 @@ impl From<AgentError> for Error {
         Self {
             code: error.code,
             revision: error.revision,
+            letter_version: error.letter_version,
         }
     }
 }

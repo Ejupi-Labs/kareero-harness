@@ -443,6 +443,13 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     busy = false;
     const owned = owns(), preserve = preservePassage(owned);
     if (reply?.visit === currentVisit && reply.kind === 'unavailable') { unavailable(); return; }
+    if (!checking && reply?.visit === currentVisit && reply.kind === 'busy' && sameChange(reply.change, change)) {
+      // The review stays as it was, with the typed wording behind "Back to edit".
+      pending = null;
+      for (const action of body.querySelectorAll('button')) action.removeAttribute('aria-disabled');
+      status.textContent = 'Kareero is busy with another operation. Nothing was saved. You can try again.';
+      return;
+    }
     if (reply?.visit === currentVisit && reply.kind === 'conflict' && sameChange(reply.change, change)) {
       status.textContent = 'The saved direction changed.';
       showConflict(owned, preserve); return;

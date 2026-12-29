@@ -16,7 +16,7 @@ export type WritingReceipt = { change: DirectionChange; revision: DirectionRevis
 
 type WritingAction = WritingCommandTarget['action'];
 export type WritingCommandReply =
-  | { action: WritingAction; kind: 'unavailable' }
+  | { action: WritingAction; kind: 'unavailable' | 'busy' }
   | { action: 'document'; kind: 'available'; document: string }
   | { action: 'open' | 'set_up' | 'finish_save'; kind: 'available'; visit: string; applicantLabel: string; snapshot: NativeDirectionSnapshot }
   | { action: 'open'; kind: 'not_set_up' | 'interrupted' }
@@ -271,12 +271,12 @@ export function readWritingCommandReply(request: WritingCommandRequest, value: u
   const { reply, common } = correlated;
   const target = request.target;
   const action = target.action;
-  if (reply.kind === 'unavailable') {
+  if (reply.kind === 'unavailable' || reply.kind === 'busy') {
     if ('change' in target) {
       const change = readWritingChange(reply.change);
       if (!exact(reply, [...common, 'change']) || !change || !sameWritingChange(change, target.change)) return null;
     } else if (!exact(reply, common)) return null;
-    return { action, kind: 'unavailable' };
+    return { action, kind: reply.kind };
   }
   switch (action) {
     case 'document':

@@ -529,15 +529,19 @@ fn release(held: &HeldSavedGoal<'_>, prepared: Prepared, attempted: &Cell<bool>)
     }
 }
 
-fn workspace_digest(root: &File, owner: Owner) -> Result<String> {
+fn current_root(root: &File) -> Result<personal_store::RootNumbers> {
     let metadata = root.metadata().map_err(|_| Error::StoreUnavailable)?;
+    Ok(personal_store::root_numbers(&metadata))
+}
+
+fn workspace_digest(owner: Owner, (device, inode): personal_store::RootNumbers) -> Result<String> {
     digest(&(
         DECISION,
         "personal-writing-root",
         owner.applicant,
         owner.enrollment,
-        metadata.dev(),
-        metadata.ino(),
+        device,
+        inode,
     ))
 }
 
@@ -566,13 +570,19 @@ fn evaluate(
     .map_err(|_| Error::ReviewUnavailable)
 }
 
-fn validate_receipt(receipt: &Receipt, owner: Owner, workspace: &str) -> Result<()> {
+/// `recorded` names the writing folder as the receipt's own file recorded it.
+/// The caller has matched it with the held folder.
+fn validate_receipt(
+    receipt: &Receipt,
+    owner: Owner,
+    recorded: personal_store::RootNumbers,
+) -> Result<()> {
     let row = &receipt.decision;
     let personal = row.personal.as_ref().ok_or(Error::StoreUnavailable)?;
     let criteria = &row.assessment.plan;
     valid_original(owner, &row.request).map_err(|_| Error::StoreUnavailable)?;
     if row.kind != DECISION
-        || row.workspace_digest != workspace
+        || row.workspace_digest != workspace_digest(owner, recorded)?
         || row.goal_id != owner.goal
         || row.actor != Actor::Person
         || digest(row)? != receipt.digest
@@ -601,13 +611,12 @@ fn check(
     let root = held
         .assessment_root()
         .map_err(|_| Error::ReviewUnavailable)?;
-    let workspace = workspace_digest(root, owner)?;
     personal_store::check(
         root,
         owner.scope(),
         original,
         || held.check_current().map_err(|_| Error::ReviewUnavailable),
-        |receipt| validate_receipt(receipt, owner, &workspace),
+        |receipt, recorded| validate_receipt(receipt, owner, recorded),
     )
 }
 
@@ -650,7 +659,7 @@ fn publish_review(
     let root = held
         .assessment_root()
         .map_err(|_| Error::ReviewUnavailable)?;
-    let workspace = workspace_digest(root, owner)?;
+    let workspace = workspace_digest(owner, current_root(root)?)?;
     #[cfg(feature = "protected-employer-discovery")]
     let access = {
         // Another process may have won between the passive check and this
@@ -661,7 +670,7 @@ fn publish_review(
             owner.scope(),
             &original,
             || held.check_current().map_err(|_| Error::ReviewUnavailable),
-            |receipt| validate_receipt(receipt, owner, &workspace),
+            |receipt, recorded| validate_receipt(receipt, owner, recorded),
         )? {
             return Ok(receipt);
         }
@@ -737,7 +746,7 @@ fn publish_review(
                         receipt,
                         at,
                         current,
-                        |receipt| validate_receipt(receipt, owner, &workspace),
+                        |receipt, recorded| validate_receipt(receipt, owner, recorded),
                     );
                     #[cfg(not(feature = "protected-employer-discovery"))]
                     let result = personal_store::publish(
@@ -746,7 +755,7 @@ fn publish_review(
                         receipt,
                         at,
                         current,
-                        |receipt| validate_receipt(receipt, owner, &workspace),
+                        |receipt, recorded| validate_receipt(receipt, owner, recorded),
                     );
                     if result.is_ok()
                         || result
@@ -778,7 +787,7 @@ fn history(
     let root = held
         .assessment_root()
         .map_err(|_| Error::ReviewUnavailable)?;
-    let workspace = workspace_digest(root, owner)?;
+    let workspace = workspace_digest(owner, current_root(root)?)?;
     let seal = |after| proof_key(&(HISTORY_KIND, &workspace, owner, after));
     let after = match cursor {
         Some(cursor) if valid_key(&cursor.seal) && cursor.seal == seal(cursor.after)? => {
@@ -792,7 +801,7 @@ fn history(
         owner.scope(),
         after,
         || held.check_current().map_err(|_| Error::ReviewUnavailable),
-        |receipt| validate_receipt(receipt, owner, &workspace),
+        |receipt, recorded| validate_receipt(receipt, owner, recorded),
     )?;
     let rows = page
         .rows

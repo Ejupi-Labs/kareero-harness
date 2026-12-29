@@ -1,6 +1,7 @@
 import { appendLocalLetterBody } from './campaign-local-letter';
 import { sameValue } from './campaign-cv-draft';
 import { letterSlots, type LetterRevision, type LetterSlot } from './campaign-letter-draft';
+import { personalLetterNotice } from './personal-letter-delivery';
 import type { FileSave, LetterFileService, ReviewedLetterFile } from './campaign-letter-file';
 
 export function letterFilePanel(doc: Document, service: LetterFileService, makeId: () => string,
@@ -27,7 +28,13 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
   save.onclick = () => { void submit(); };
   panel.hidden = true;
   save.hidden = true;
-  panel.append(review, detail, save, message, eligibility);
+  panel.append(review, detail);
+  if (service.hasLocalLetter) {
+    const notice = doc.createElement('p');
+    notice.textContent = personalLetterNotice;
+    panel.append(notice);
+  }
+  panel.append(save, message, eligibility);
   let current: LetterRevision | undefined, presented: ReviewedLetterFile | undefined;
   let ready = false, busy = false, readVersion = 0;
   const submitted = new Set<string>();

@@ -10,18 +10,29 @@ pub(crate) struct AgentError {
     pub code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
+    /// The saved letter version a refusal is about.
+    #[serde(rename = "letterVersion", skip_serializing_if = "Option::is_none")]
+    pub letter_version: Option<uuid::Uuid>,
 }
 impl AgentError {
     pub(super) fn new(code: &'static str) -> Self {
         Self {
             code,
             revision: None,
+            letter_version: None,
+        }
+    }
+    pub(super) fn personal_letter(file_version_id: &str) -> Self {
+        Self {
+            letter_version: uuid::Uuid::parse_str(file_version_id).ok(),
+            ..Self::new("personal_letter_not_delivered")
         }
     }
     pub(super) fn stale(revision: u64) -> Self {
         Self {
             code: "stale_revision",
             revision: Some(revision),
+            letter_version: None,
         }
     }
 }

@@ -15,6 +15,8 @@ fn an_exact_personal_save_receipt_cannot_be_read_unqualified() {
     let direction = owner::save_short(&applicant);
     let mut application = fixture.request.clone();
     application.operation_id = Some(Uuid::new_v4());
+    // The shared fixture writes in English, which a saved direction never covers.
+    application.language = "it".into();
     let expected = prepared_letter::expected(config, root, &application).unwrap();
     let review = prepared_letter::prepare(
         &Reviews::default(),
@@ -127,4 +129,44 @@ fn an_exact_personal_save_receipt_cannot_be_read_unqualified() {
     .unwrap();
 
     assert_eq!(fs::read(catalogue).unwrap(), frozen);
+}
+
+#[test]
+fn a_saved_personal_letter_is_named_and_refused_for_sending() {
+    let Some(applicant) = owner::initialized() else {
+        return;
+    };
+    let (config, root) = (&applicant.config, &applicant.root);
+    let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
+    owner::save_short(&applicant);
+    let mut application = fixture.request.clone();
+    application.operation_id = Some(Uuid::new_v4());
+    application.language = "it".into();
+    let expected = prepared_letter::expected(config, root, &application).unwrap();
+    let reviews = Reviews::default();
+    let operation =
+        prepared_letter::prepare(&reviews, config, root, &application, &expected.intent)
+            .unwrap()
+            .operation;
+    prepared_letter::present(&reviews, config, root, &operation).unwrap();
+    let document = prepared_letter::save(&reviews, config, root, &operation).unwrap();
+
+    assert!(crate::campaign_materials::is_personal_letter_document(
+        root,
+        &document.file_version_id,
+        &document.content_digest
+    ));
+    let files = crate::career_documents::DocumentStore::new(root)
+        .read_verified_members(&[crate::career_documents::DocumentMember {
+            file_version_id: document.file_version_id.clone(),
+            filename: document.filename.clone(),
+            content_digest: document.content_digest.clone(),
+        }])
+        .unwrap();
+    let refused = crate::goal_agent::material_claim_refusal(root, &files).unwrap();
+    assert_eq!(refused.code, "personal_letter_not_delivered");
+    assert_eq!(
+        refused.letter_version.map(|id| id.to_string()),
+        Some(document.file_version_id)
+    );
 }

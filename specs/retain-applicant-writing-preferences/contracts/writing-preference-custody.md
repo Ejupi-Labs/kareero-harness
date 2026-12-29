@@ -61,3 +61,7 @@ The adapter receives the binding before asynchronous work begins. A later native
 Retain the exact opaque visit retirement used for an issued visit. If an available reply nevertheless arrives after departure, keep the old view disposed and retire the returned visit exactly once at the mounted boundary. The adapter must make retirement of the same attempt and issued visit safe when an earlier cancellation has already reached it. An unavailable or failed open supplies no visit to retire. The cancelled attempt confers no authority, and its reply cannot populate another view, move later focus, restart a request or trigger a write.
 
 This increment establishes the mounted lifetime and paired-capability contract using synthetic access. Native command and permission implementation, persistent storage, installed acceptance and the use of preferences in future letter preparation remain under their existing separately reviewed tasks.
+
+## Another operation holds the storage
+
+A lock declined before the writing storage was opened proves that nothing was read or changed. Native replies `busy`, without personal data, and keeps the pane. When a save or withdrawal is answered `busy`, the screen keeps the reviewed wording, says that nothing was saved and offers the same action again. Every attempt verifies the applicant again. When the applicant cannot be verified the reply stays `unavailable` and the screen clears personal text.

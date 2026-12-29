@@ -14,6 +14,14 @@ mod history_storage;
 pub(crate) mod mail_calibration;
 mod material_claim;
 pub(crate) use types::AgentError;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn material_claim_refusal(
+    root: &std::path::Path,
+    files: &[crate::career_documents::VerifiedMember],
+) -> Option<AgentError> {
+    material_claim::MaterialClaim::from_files(root, files).err()
+}
 mod providers;
 mod store;
 #[cfg(test)]

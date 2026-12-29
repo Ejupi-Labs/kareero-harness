@@ -69,9 +69,9 @@ type MutationIdentity = { goalId: string; requestId: string; expectedRevision: n
 const refusals = [
   'stale_revision', 'request_conflict', 'validation', 'application_not_found', 'duplicate_application',
   'goal_not_found', 'vacancy_not_found', 'manual_listing_read_only', 'invalid_state', 'model_unavailable', 'connection_unavailable',
-  'application_email_unverified', 'unsupported_mail_attachments',
+  'application_email_unverified', 'unsupported_mail_attachments', 'personal_letter_not_delivered',
 ] as const;
-export type AgentResult = { ok: true; value: AgentSnapshot } | { ok: false; code: typeof refusals[number] | 'unavailable' | 'unconfirmed' };
+export type AgentResult = { ok: true; value: AgentSnapshot } | { ok: false; code: typeof refusals[number] | 'unavailable' | 'unconfirmed'; letterVersion?: string };
 export type AgentAdapter = ReturnType<typeof createAgentAdapter>;
 
 type Obj = Record<string, unknown>;
@@ -191,6 +191,9 @@ export function createAgentAdapter(call: Invoke = invoke) {
     } catch (error) {
       if (object(error)) {
         const { code } = error;
+        if (code === 'personal_letter_not_delivered') {
+          return { ok: false, code, ...(isGoalId(error.letterVersion) ? { letterVersion: error.letterVersion } : {}) };
+        }
         if (oneOf(code, refusals)) return { ok: false, code };
         if (code === 'store_unavailable' && searching) {
           return { ok: false, code: 'unavailable' };

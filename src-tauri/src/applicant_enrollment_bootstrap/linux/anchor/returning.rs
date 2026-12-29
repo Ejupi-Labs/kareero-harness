@@ -129,9 +129,7 @@ pub(super) fn with_account_control<T>(
     }
     // The original or any qualified writer using this account route excludes
     // the reader while changing the control, pair or selection.
-    if unsafe { libc::flock(path.last().as_raw_fd(), account_lock | libc::LOCK_NB) } != 0 {
-        return Err(Unconfirmed);
-    }
+    crate::applicant_enrollment_bootstrap::linux::lock_without_waiting(path.last(), account_lock)?;
     let directory = open_child(path.last(), CONTROL_DIRECTORY, DIRECTORY)?;
     require_owner_only(&directory, true)?;
     path.push(CONTROL_DIRECTORY.to_owned(), directory);

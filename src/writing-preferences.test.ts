@@ -1071,3 +1071,41 @@ describe('a save that stopped', () => {
     wire.clean();
   });
 });
+
+it('keeps the reviewed wording and offers the save again when another operation holds the storage', async () => {
+  const wire = writingWire();
+  const submitted = literal('commit_create').request.target;
+  if (submitted.action !== 'commit') throw new Error('Expected the literal save');
+  wire.queue('document', 'open_genesis',
+    { name: 'commit_unconfirmed', reply: reply => ({ ...reply, kind: 'busy' }) }, 'commit_create');
+  let nextId = 0, operations = 0;
+  const adapter = createWritingPreferenceAdapter(wire.invoke, () => `90000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}`);
+  const panel = document.body.appendChild(document.createElement('main'));
+  const view = mount(panel, { origin: 'letter', adapter, onReturn: vi.fn(), onCareerProfile: vi.fn(),
+    makeOperationId: () => { operations++; return submitted.change.operation; } });
+  disposers.push(view.dispose);
+  const click = (label: string) => [...panel.querySelectorAll('button')].find(node => node.textContent === label)!.click();
+  await flush();
+  click('Add a writing preference');
+  const field = panel.querySelector('textarea')!;
+  field.value = submitted.change.text;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  for (const box of panel.querySelectorAll<HTMLInputElement>('input[type=checkbox]')) {
+    if ((submitted.change.languages as readonly string[]).includes(box.value)) box.click();
+  }
+  click('Review direction');
+  click('Save direction');
+  await flush();
+  expect(panel.querySelector('[role=status]')!.textContent).toBe('Kareero is busy with another operation. Nothing was saved. You can try again.');
+  expect(panel.querySelector('.writing-preferences-wording')!.textContent).toBe(submitted.change.text);
+  expect(panel.textContent).not.toContain('Career profile to review');
+  expect(wire.requests.map(request => request.target.action)).not.toContain('retire_visit');
+  click('Back to edit');
+  expect(panel.querySelector('textarea')!.value).toBe(submitted.change.text);
+  click('Review direction');
+  click('Save direction');
+  await flush();
+  expect(operations).toBe(2);
+  expect(panel.querySelector('[role=status]')!.textContent).toBe('Save direction: original change confirmed.');
+  wire.clean();
+});

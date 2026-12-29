@@ -1,5 +1,6 @@
 //! Immutable personal receipts in the writing directory lent by the enrollment owner.
 use super::{AssessInput, Error, Receipt, Result, digest, wire};
+use crate::recorded_object::RecordedObject;
 #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
 use crate::saved_goal_entries::HeldAssessmentPublication;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -54,7 +55,7 @@ pub(super) fn check(
     scope: Scope,
     input: &AssessInput,
     current: impl Fn() -> Result<()>,
-    validate: impl Fn(&Receipt) -> Result<()>,
+    validate: impl Fn(&Receipt, RootNumbers) -> Result<()>,
 ) -> Result<Option<Receipt>> {
     let request = wire(input)?;
     Store::new(root, scope, false, current)?.check_receipt(input, &request, validate)
@@ -67,7 +68,7 @@ pub(super) fn check_held(
     scope: Scope,
     input: &AssessInput,
     current: impl Fn() -> Result<()>,
-    validate: impl Fn(&Receipt) -> Result<()>,
+    validate: impl Fn(&Receipt, RootNumbers) -> Result<()>,
 ) -> Result<Option<Receipt>> {
     let request = wire(input)?;
     Store::from_held(root, grant, scope, false, current)?.check_receipt(input, &request, validate)
@@ -80,7 +81,7 @@ pub(super) fn publish(
     receipt: Receipt,
     assessed_at: i64,
     current: impl Fn() -> Result<()>,
-    validate: impl Fn(&Receipt) -> Result<()>,
+    validate: impl Fn(&Receipt, RootNumbers) -> Result<()>,
 ) -> Result<Receipt> {
     Store::new(root, scope, true, current)?.publish_receipt(receipt, assessed_at, validate)
 }
@@ -93,7 +94,7 @@ pub(super) fn publish_held(
     receipt: Receipt,
     assessed_at: i64,
     current: impl Fn() -> Result<()>,
-    validate: impl Fn(&Receipt) -> Result<()>,
+    validate: impl Fn(&Receipt, RootNumbers) -> Result<()>,
 ) -> Result<Receipt> {
     Store::from_held(root, grant, scope, true, current)?.publish_receipt(
         receipt,
@@ -107,11 +108,15 @@ pub(super) fn history(
     scope: Scope,
     after: Option<Uuid>,
     current: impl Fn() -> Result<()>,
-    validate: impl Fn(&Receipt) -> Result<()>,
+    validate: impl Fn(&Receipt, RootNumbers) -> Result<()>,
 ) -> Result<Page> {
-    Store::new(root, scope, false, current)?.history(after, &|receipt, operation, assessed_at| {
-        verify_receipt(receipt, scope, operation, assessed_at, &validate)
-    })
+    Store::new(root, scope, false, current)?.history(
+        after,
+        &|receipt, operation, assessed_at, recorded| {
+            verify_receipt(receipt, scope, operation, assessed_at)?;
+            validate(receipt, recorded)
+        },
+    )
 }
 
 fn verify_receipt(
@@ -119,7 +124,6 @@ fn verify_receipt(
     scope: Scope,
     operation: Uuid,
     assessed_at: i64,
-    validate: &impl Fn(&Receipt) -> Result<()>,
 ) -> Result<()> {
     if receipt.decision.goal_id != scope.goal
         || receipt.decision.request.review.operation_id != operation
@@ -127,7 +131,7 @@ fn verify_receipt(
     {
         return Err(Error::StoreUnavailable);
     }
-    validate(receipt)
+    Ok(())
 }
 
 // Persist the physical inode with its birth time on filesystems that provide
@@ -141,11 +145,29 @@ struct Identity {
     birth: Option<(u64, u32)>,
 }
 
+/// The writing folder's device and inode numbers, which a receipt's workspace
+/// digest covers. A record is compared with the numbers it was written with.
+pub(super) type RootNumbers = (u64, u64);
+
+pub(super) fn root_numbers(meta: &Metadata) -> RootNumbers {
+    let root = Identity::of(meta);
+    (root.device, root.inode)
+}
+
+impl RecordedObject for Identity {
+    fn is_same_object(&self, other: &Self) -> bool {
+        (self.principal, self.inode, self.birth) == (other.principal, other.inode, other.birth)
+    }
+}
+
 impl Identity {
     fn of(meta: &Metadata) -> Self {
+        let device = meta.dev();
+        #[cfg(test)]
+        let device = crate::recorded_object::renumbered_disk::device(device);
         Self {
             principal: meta.uid(),
-            device: meta.dev(),
+            device,
             inode: meta.ino(),
             birth: meta
                 .created()
@@ -372,12 +394,13 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
         &self,
         input: &AssessInput,
         request: &str,
-        validate: impl Fn(&Receipt) -> Result<()>,
+        validate: impl Fn(&Receipt, RootNumbers) -> Result<()>,
     ) -> Result<Option<Receipt>> {
         self.check(
             input.review.operation_id,
-            &|receipt, operation, assessed_at| {
-                verify_receipt(receipt, self.scope, operation, assessed_at, &validate)
+            &|receipt, operation, assessed_at, recorded| {
+                verify_receipt(receipt, self.scope, operation, assessed_at)?;
+                validate(receipt, recorded)
             },
             |receipt| Ok(wire(&receipt.decision.request)? == request),
         )
@@ -387,14 +410,15 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
         &self,
         receipt: Receipt,
         assessed_at: i64,
-        validate: impl Fn(&Receipt) -> Result<()>,
+        validate: impl Fn(&Receipt, RootNumbers) -> Result<()>,
     ) -> Result<Receipt> {
         self.publish(
             receipt.decision.request.review.operation_id,
             receipt,
             assessed_at,
-            &|receipt, operation, time| {
-                verify_receipt(receipt, self.scope, operation, time, &validate)
+            &|receipt, operation, time, recorded| {
+                verify_receipt(receipt, self.scope, operation, time)?;
+                validate(receipt, recorded)
             },
             |first, second| Ok(wire(&first.decision.request)? == wire(&second.decision.request)?),
         )
@@ -432,7 +456,7 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
     fn read<T: DeserializeOwned + Serialize>(
         &self,
         operation: Uuid,
-        validate: &impl Fn(&T, Uuid, i64) -> Result<()>,
+        validate: &impl Fn(&T, Uuid, i64, RootNumbers) -> Result<()>,
     ) -> Result<Option<Loaded<T>>> {
         let Some(named) = self.named(operation)? else {
             return Ok(None);
@@ -458,16 +482,22 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
             serde_json::from_slice(&raw).map_err(|_| Error::StoreUnavailable)?;
         if record.body.version != VERSION
             || record.body.scope != self.scope
-            || record.body.root != self.identity
-            || record.body.file != snapshot.identity
+            || !record.body.root.is_same_object(&self.identity)
+            || !record.body.file.is_same_object(&snapshot.identity)
             || record.body.operation != operation
             || digest(&record.body)? != record.digest
             || wire(&record)?.as_bytes() != raw.as_slice()
         {
             return Err(Error::StoreUnavailable);
         }
-        validate(&record.body.payload, operation, record.body.assessed_at)
-            .map_err(|_| Error::StoreUnavailable)?;
+        let recorded = (record.body.root.device, record.body.root.inode);
+        validate(
+            &record.body.payload,
+            operation,
+            record.body.assessed_at,
+            recorded,
+        )
+        .map_err(|_| Error::StoreUnavailable)?;
         Ok(Some(Loaded {
             payload: record.body.payload,
             digest: record.digest,
@@ -490,7 +520,7 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
     fn check<T: DeserializeOwned + Serialize>(
         &self,
         operation: Uuid,
-        validate: &impl Fn(&T, Uuid, i64) -> Result<()>,
+        validate: &impl Fn(&T, Uuid, i64, RootNumbers) -> Result<()>,
         same: impl Fn(&T) -> Result<bool>,
     ) -> Result<Option<T>> {
         let found = self.read(operation, validate)?;
@@ -551,7 +581,7 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
 
     fn load_scope<T: DeserializeOwned + Serialize>(
         &self,
-        validate: &impl Fn(&T, Uuid, i64) -> Result<()>,
+        validate: &impl Fn(&T, Uuid, i64, RootNumbers) -> Result<()>,
     ) -> Result<(Entries<T>, usize)> {
         let operations = self.operations(false)?;
         let mut bytes = 0;
@@ -588,7 +618,7 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
     fn history<T: DeserializeOwned + Serialize>(
         &self,
         after: Option<Uuid>,
-        validate: &impl Fn(&T, Uuid, i64) -> Result<()>,
+        validate: &impl Fn(&T, Uuid, i64, RootNumbers) -> Result<()>,
     ) -> Result<Batch<T>> {
         let (rows, _) = self.load_scope(validate)?;
         self.confirm_scope(&rows, false)?;
@@ -628,7 +658,7 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
         operation: Uuid,
         payload: T,
         assessed_at: i64,
-        validate: &impl Fn(&T, Uuid, i64) -> Result<()>,
+        validate: &impl Fn(&T, Uuid, i64, RootNumbers) -> Result<()>,
         same: impl Fn(&T, &T) -> Result<bool>,
     ) -> Result<T> {
         self.publish_with_sync(
@@ -646,7 +676,7 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
         operation: Uuid,
         payload: T,
         assessed_at: i64,
-        validate: &impl Fn(&T, Uuid, i64) -> Result<()>,
+        validate: &impl Fn(&T, Uuid, i64, RootNumbers) -> Result<()>,
         same: impl Fn(&T, &T) -> Result<bool>,
         sync: impl Fn(&File) -> io::Result<()>,
     ) -> Result<T> {
@@ -658,7 +688,8 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
         {
             return Ok(original);
         }
-        validate(&payload, operation, assessed_at)?;
+        let root = (self.identity.device, self.identity.inode);
+        validate(&payload, operation, assessed_at, root)?;
         let (mut rows, used) = self.load_scope(validate)?;
         if rows.len() >= MAX_SCOPE_RECORDS {
             return Err(Error::ReviewUnavailable);

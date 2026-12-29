@@ -1282,9 +1282,7 @@ fn lend_writing_owner<T>(
         WritingAccess::Read => libc::LOCK_SH,
         WritingAccess::Write => libc::LOCK_EX,
     };
-    if unsafe { libc::flock(directory.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
-        return Err(Unconfirmed);
-    }
+    crate::applicant_enrollment_bootstrap::linux::lock_without_waiting(&directory, mode)?;
     let held = HeldWritingOwner {
         profile: first.profile,
         directory: &directory,
@@ -1555,9 +1553,7 @@ impl<'a> PreparedRegistryRead<'a> {
             RegistryAccess::Passive => libc::LOCK_SH,
             RegistryAccess::ExistingCompany | RegistryAccess::FollowCompany => libc::LOCK_EX,
         };
-        if unsafe { libc::flock(control_log.as_raw_fd(), lock | libc::LOCK_NB) } != 0 {
-            return Err(Unconfirmed);
-        }
+        crate::applicant_enrollment_bootstrap::linux::lock_without_waiting(&control_log, lock)?;
         outer.original.origin.control.rejoin(&control_log, false)?;
         let continuity = OriginalContinuity::new()?;
         continuity.observe(&control_log, !writable)?;

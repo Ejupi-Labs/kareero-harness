@@ -12,3 +12,11 @@ Tests change only the device numbers in a recorded claim and recompute its diges
 2. A copied or replaced Materials or Documents store, another profile's copy, another inode, a changed token and a changed content digest stay refused.
 
 A restored or moved profile has new inodes and stays refused.
+
+## Kareero does not send a personal letter
+
+A letter prepared from a saved writing direction is verified with the applicant who wrote it. Email delivery, delegated sending and the application companion do not have that verification, so they refuse a packet which contains such a letter. Nothing is sent, placed or recorded as an application.
+
+Say so before the person relies on it: where the letter is reviewed for saving, and on the packet screen beside the file when choosing documents and beside the member of a listed packet. The notice says that Kareero cannot send the letter and that the person can copy its wording into their own email or the employer's website, or prepare a packet without it.
+
+A later refusal carries the code `personal_letter_not_delivered` and the letter's file version. The screen names the file and version and repeats what to do instead. Every other letter, and a packet without a personal letter, behaves as before.

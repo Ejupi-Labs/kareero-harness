@@ -229,6 +229,34 @@ pub(crate) enum Origin {
 }
 
 /// A separate origin lookup never upgrades an unobserved record into an import claim.
+/// A saved letter drafted from a writing direction, which Kareero cannot send.
+pub(crate) fn is_personal_letter_document(
+    root: &Path,
+    file_version_id: &str,
+    content_digest: &str,
+) -> bool {
+    let Ok((
+        _,
+        career_documents::DocumentOrigin::Generated {
+            review_operation,
+            review_digest,
+        },
+    )) = DocumentStore::new(root).document_operation(file_version_id, content_digest)
+    else {
+        return false;
+    };
+    Uuid::parse_str(&review_operation).is_ok_and(|operation_id| {
+        prepared_letter::is_local_original(
+            root,
+            &Operation {
+                operation_id,
+                review_digest,
+            },
+        )
+        .unwrap_or(false)
+    })
+}
+
 pub(crate) fn document_origin(
     root: &Path,
     file_version_id: &str,

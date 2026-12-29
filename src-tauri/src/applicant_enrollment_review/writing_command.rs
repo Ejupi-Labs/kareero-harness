@@ -12,6 +12,7 @@ use crate::applicant_enrollment_bootstrap::linux::{
             WritingStoreState,
         },
     },
+    take_lock_contention,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use std::{path::Path, sync::Arc};
@@ -580,6 +581,11 @@ enum ReplyOutcome {
         #[serde(skip_serializing_if = "Option::is_none")]
         change: Option<WritingChange>,
     },
+    /// Another operation holds the storage. Nothing was read or changed.
+    Busy {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        change: Option<WritingChange>,
+    },
     Retired,
     /// Explicit setup can create the missing store.
     NotSetUp,
@@ -1047,12 +1053,15 @@ impl WritingWork {
             return Err(Unconfirmed);
         }
         let mut authority_lost = false;
+        let mut entered = false;
+        take_lock_contention();
         let pending = owner.use_protected_writing(
             config,
             workspace,
             self.visit,
             self.input.target.access(),
             |held| {
+                entered = true;
                 let authority = self
                     .authority
                     .clone()
@@ -1078,6 +1087,9 @@ impl WritingWork {
                 Ok((prepared, authority))
             },
         );
+        // Only a lock declined before the store was opened proves that nothing
+        // happened; every later failure stays unconfirmed or unavailable.
+        let busy = take_lock_contention() && !entered;
         let before_release = observe(CommandPoint::BeforeRelease);
         let released = owner.deliver_protected_writing_with(
             config,
@@ -1113,6 +1125,14 @@ impl WritingWork {
         {
             owner.leave_writing_visit(self.visit);
             return Err(Unconfirmed);
+        }
+        if busy {
+            if self.authority.is_none() {
+                owner.leave_writing_visit(self.visit);
+            }
+            return Ok(ReplyOutcome::Busy {
+                change: self.input.target.change().cloned(),
+            });
         }
         let (released, authority) = released.ok_or(Unconfirmed)?;
         let observation = match released {
