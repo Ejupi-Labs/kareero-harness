@@ -14,6 +14,7 @@ import { createVacancyAdapter } from './vacancy-reads';
 import { mountVacancySearch } from './vacancy-search';
 import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
 import { browserAssessmentId, type BrowserListing } from './browser-listings';
+import type { PacketDepartureRequest, RegisterGoalPacket } from './application-packet';
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 
@@ -465,5 +466,115 @@ describe('Assessment of a saved posting', () => {
     expect(s.el.textContent).toContain('Saved evidence from');
     expect(local.mock.calls.map(([c]) => c)).toEqual(['list_goal_vacancies', 'get_goal_vacancy']);
     expect(s.calls.mock.calls.every(([c]) => !c.includes('confirm_vacancy_read'))).toBe(true);
+  });
+
+  function typeInto(root: HTMLElement, name: string, value: string) {
+    const field = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name=${name}]`)!;
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    return field;
+  }
+  const warning = (root: HTMLElement) =>
+    document.getElementById(action(root, 'Keep editing').getAttribute('aria-describedby')!)!.textContent;
+
+  it('asks before Back to vacancy discards a typed excerpt, and only then', async () => {
+    const s = setup();
+    s.mount.dispose();
+    const back = vi.fn();
+    mounted.push(mountVacancyAssessment(s.el, scope, back, s.api).dispose);
+    await flush();
+    action(s.el, 'Back to vacancy').click();
+    expect(back).toHaveBeenCalledTimes(1);
+    const quote = typeInto(s.el, 'payQuote', 'Gross allowance CHF 2,000 per month.');
+    action(s.el, 'Back to vacancy').focus();
+    action(s.el, 'Back to vacancy').click();
+    expect(document.activeElement).toBe(action(s.el, 'Keep editing'));
+    expect(warning(s.el)).toBe(
+      'Going back to the vacancy will discard what you typed in the assessment of Research internship.');
+    action(s.el, 'Keep editing').click();
+    expect(document.activeElement).toBe(action(s.el, 'Back to vacancy'));
+    expect(quote.value).toBe('Gross allowance CHF 2,000 per month.');
+    action(s.el, 'Back to vacancy').click();
+    typeInto(s.el, 'payQuote', 'Gross allowance');
+    expect(s.el.querySelector('.packet-confirm')).toBeNull();
+    action(s.el, 'Back to vacancy').click();
+    action(s.el, 'Discard edits and go back').click();
+    expect(back).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps typed entries while a saved assessment is read, and leaves a saved one at once', async () => {
+    const s = setup();
+    s.mount.dispose();
+    const back = vi.fn();
+    const earlier: Assessment = { request: { operationId: 'earlier', interpretedAt: when,
+      draft: { selection: choice.selection, criteria: { placement: null, pay: null, office: null } } }, preview, savedAt: when };
+    mounted.push(mountVacancyAssessment(s.el, scope, back,
+      { ...s.api, history: async () => [earlier] }).dispose);
+    await flush();
+    s.el.querySelector<HTMLInputElement>('[name=wantPay]')!.click();
+    typeInto(s.el, 'minimum', '2400');
+    action(s.el, 'Open assessment from ' + when).click();
+    action(s.el, 'Back to assessments').click();
+    await flush();
+    expect(s.el.querySelector<HTMLInputElement>('[name=minimum]')!.value).toBe('2400');
+    s.el.querySelector('form')!.requestSubmit();
+    await flush();
+    action(s.el, 'Save assessment').click();
+    await flush();
+    expect(s.el.textContent).toContain('Assessment saved');
+    action(s.el, 'Back to vacancy').click();
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['Panta vacancy', 'browser listing'])('takes part in the goal exits from a saved %s', async place => {
+    const s = setup();
+    s.mount.dispose();
+    invoke.mockImplementation(s.calls);
+    let request: PacketDepartureRequest | undefined;
+    const dispose = vi.fn();
+    const register: RegisterGoalPacket = next => { request = next; return { changed() {}, dispose }; };
+    if (place === 'Panta vacancy') {
+      const kept = { ...scope, provider: 'Panta', observedAt: when, lastCheckedAt: when, state: 'observed',
+        previousObservation: null, lastCheckErrorCode: null, lead: { listingId: 'listing-12',
+          title: source.listingTitle, employer: null, locationClass: 'physical_ch', locationText: 'Basel',
+          employmentType: 'internship', activeInIndex: true, sources: [posting], matchedLocation: null,
+          jobOpenKey: null, jobUrl: null, countries: [] } };
+      const local = async (cmd: string) =>
+        cmd === 'list_goal_vacancies' ? { vacancies: [kept] } : cmd === 'get_goal_vacancy' ? kept : undefined;
+      const view = mountVacancySearch(s.el, scope.goalId, createVacancyAdapter(local),
+        undefined, undefined, undefined, undefined, register);
+      mounted.push(view.dispose);
+      await flush();
+      s.el.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
+      action(s.el, 'Open ' + source.listingTitle).click();
+      await flush();
+    } else {
+      const listing: BrowserListing = { operationId: '123e4567-e89b-42d3-a456-426614174000',
+        payloadSha256: 'b'.repeat(64), commitReceiptId: '223e4567-e89b-42d3-a456-426614174000',
+        payload: { schemaVersion: 1, source: { kind: 'linkedin', origin: 'https://www.linkedin.com',
+          originalUrl: 'https://www.linkedin.com/jobs/view/12', listingId: '12' }, observedAt: when,
+          title: source.listingTitle, employer: null, excerpt: null } };
+      const inbox = { pending: async () => null, forGoal: async () => [listing], assign: async () => {} };
+      const view = mountGoalBrowserListings(s.el, scope.goalId, inbox, () => {}, s.el, undefined, undefined,
+        undefined, register);
+      mounted.push(view.dispose);
+      await flush();
+      s.el.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
+      // The shared fixture posting carries the saved vacancy identity, not the browser one.
+      invoke.mockImplementation(async (cmd: string) => cmd === 'list_vacancy_assessments' ? []
+        : [{ ...choice, selection: { ...choice.selection, vacancyId: browserAssessmentId(listing) },
+          source: { ...source, vacancyId: browserAssessmentId(listing) } }]);
+    }
+    action(s.el, 'Assess for this goal').click();
+    await flush();
+    const signal = new AbortController().signal;
+    expect(request!(signal, null)).not.toBeInstanceOf(Promise);
+    s.el.querySelector<HTMLInputElement>('[name=wantPay]')!.click();
+    typeInto(s.el, 'minimum', '2400');
+    const answer = request!(signal, null) as Promise<unknown>;
+    expect(warning(s.el)).toBe(
+      'Leaving this goal will discard what you typed in the assessment of Research internship.');
+    action(s.el, 'Keep editing').click();
+    expect(await answer).toBe(false);
   });
 });
