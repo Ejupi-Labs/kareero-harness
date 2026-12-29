@@ -1738,7 +1738,7 @@ describe('goal agent session through the normal desktop shell', () => {
       .toEqual(Array.from({ length: 2 }, () => ({ version: 1, action: 'list', goalId })));
   });
 
-  it.each(['campaign', 'Panta'] as const)('moves an exact saved %s packet into the ordinary Gmail review without sending', async scope => {
+  it.each([['campaign', false], ['Panta', false], ['campaign', true]] as const)('moves an exact saved %s packet into the ordinary Gmail review without sending (personal letter refused: %s)', async (scope, refused) => {
     const campaign = scope === 'campaign';
     const localContextId = '123e4567-e89b-42d3-a456-426614174006';
     const officialIdentity = { authority: 'greenhouse', tenant: 'example-bakery', postingId: '42' };
@@ -1782,6 +1782,7 @@ describe('goal agent session through the normal desktop shell', () => {
         recipient: 'hiring@example.org', subject: 'Application', body: 'Synthetic application',
         ...(campaign ? { campaignPacket: packet } : { pantaPacket: packet }),
       } } });
+      if (refused) return Promise.reject({ code: 'personal_letter_not_delivered', letterVersion: laterId });
       const application = applicant('review');
       application.review.campaignMail = { packet, verificationId: observation.verificationId,
         sourceUrl: 'https://boards.greenhouse.io/example-bakery/jobs/42', evidenceDigest: 'a'.repeat(64),
@@ -1819,6 +1820,12 @@ describe('goal agent session through the normal desktop shell', () => {
     edit(view.root, 'agent-subject', 'Application');
     edit(view.root, 'agent-message', 'Synthetic application');
     view.button('Review application').click(); await flush();
+    if (refused) {
+      expect(view.root.textContent).toContain(`Cover letter.docx, version ${laterId}, is a personal letter, which Kareero cannot send yet. Nothing was sent.`);
+      expect((view.root.querySelector('#agent-message') as HTMLTextAreaElement).value).toBe('Synthetic application');
+      expect(native.mock.calls.some(([name]) => name.includes('send'))).toBe(false);
+      return;
+    }
     expect(view.root.textContent).toContain('To apply, send your CV to hiring@example.org.');
     expect(view.root.textContent).toContain('original.pdf');
     expect(native.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(1);

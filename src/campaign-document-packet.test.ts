@@ -20,10 +20,11 @@ function button(key: string) { const result = root.querySelector<HTMLButtonEleme
 function setup(
   onReviewEmail?: (packet: PacketReceipt) => void,
   savedCv?: Parameters<typeof createCampaignPacket>[0]['savedCv'],
+  stored: { documents?: SavedDocument[]; packets?: PacketReceipt[] } = {},
 ) {
   const service: CampaignPacketService = {
-    documents: vi.fn().mockResolvedValue(available({ documents: [file], nextBefore: null })),
-    list: vi.fn().mockResolvedValue(available({ packets: [], nextBefore: null })),
+    documents: vi.fn().mockResolvedValue(available({ documents: stored.documents ?? [file], nextBefore: null })),
+    list: vi.fn().mockResolvedValue(available({ packets: stored.packets ?? [], nextBefore: null })),
     review: vi.fn().mockResolvedValue(available(receipt())),
     present: vi.fn().mockResolvedValue(available(receipt())),
     save: vi.fn().mockResolvedValue(available(receipt('saved'))),
@@ -36,6 +37,23 @@ beforeEach(() => { root = document.createElement('main'); document.body.append(r
 afterEach(() => { controller?.dispose(); document.body.replaceChildren(); vi.useRealTimers(); });
 
 describe('campaign document packet', () => {
+  it('says beside a personal letter that Kareero cannot send it, when choosing it and in the saved packet', async () => {
+    const letter = { ...file, fileVersionId: id(30), filename: 'Cover letter.docx', format: 'docx' as const, origin: 'generated', personalLetter: true };
+    const letterMember: PacketMember = { role: 'cover_letter', fileVersionId: letter.fileVersionId, filename: letter.filename, contentDigest: letter.contentDigest };
+    const saved = receipt('saved'); saved.binding.members = [member, letterMember];
+    const { service } = setup(undefined, undefined, { documents: [file, letter], packets: [saved] });
+    vi.mocked(service.present).mockResolvedValue(available(saved));
+    await flush();
+    const rows = [...root.querySelectorAll('.packet-file')].map(row => row.textContent);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).not.toContain('Kareero cannot send');
+    expect(rows[1]).toContain('Personal letter: Kareero cannot send it yet.');
+    root.querySelector<HTMLButtonElement>('[data-packet-focus^="open-"]')!.click(); await flush();
+    const noticed = [...root.querySelectorAll('li, [role="listitem"]')].filter(item => item.textContent?.includes('Kareero cannot send it yet'));
+    expect(noticed).toHaveLength(1);
+    expect(noticed[0].textContent).toContain(letter.fileVersionId);
+  });
+
   it.each(['ordinary', 'local'] as const)('keeps the saved CV caption apart from its reader after an %s review', async kind => {
     const read = vi.fn(), compare = vi.fn(), onReviewEmail = vi.fn();
     const { service } = setup(onReviewEmail, { read, compare });

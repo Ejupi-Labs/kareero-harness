@@ -1,4 +1,5 @@
 import { createAssessmentAdapter } from './local-assessments';
+import { personalLetterRefusal } from './personal-letter-delivery';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import { mountApplicationPacket, mountEnteredApplication, preventRepeatedPacketOpen, type ApplicationProfile, type PacketDepartureApproval, type PersonalPacketWord, type RegisterGoalPacket } from './application-packet';
 import './agent-session.css';
@@ -178,9 +179,13 @@ const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   connection_unavailable: 'The connection is unavailable. Open Connections to check it.',
   application_email_unverified: 'This address is not evidenced as an application destination on the saved publication.',
   unsupported_mail_attachments: 'This packet exceeds the Gmail attachment limits or contains an unsupported filename.',
+  personal_letter_not_delivered: personalLetterRefusal(),
   unavailable: 'Kareero could not check the saved session. Check again or return to the goal.',
   unconfirmed: 'Kareero could not confirm this action. Check the saved session before continuing.',
 };
+
+const refusalText = (result: Exclude<AgentResult, { ok: true }>) =>
+  result.code === 'personal_letter_not_delivered' ? personalLetterRefusal(result.letterVersion) : failure[result.code];
 
 export function mountAgentSession(host: HTMLElement, options: Options) {
   const { goal, adapter, view } = options;
@@ -1199,7 +1204,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     } else {
       if (result.ok && result.value.goalId === goal.id) apply(result.value);
       if (!result.ok && !['unconfirmed', 'stale_revision', 'request_conflict'].includes(result.code)) {
-        stopCaptured(failure[result.code]); return;
+        stopCaptured(refusalText(result)); return;
       }
       current = false;
       captured.busy = false;
@@ -1260,7 +1265,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
     captured.busy = false;
     if (!result.ok && !['unconfirmed', 'stale_revision', 'request_conflict'].includes(result.code)) {
-      capturedNotice(failure[result.code]);
+      capturedNotice(refusalText(result));
       captured.attempt = undefined;
       draw(); return;
     }
@@ -1518,7 +1523,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (sending && ['stale_revision', 'validation', 'application_not_found'].includes(code)) {
         writeFence(sending, null);
       }
-      setStatus(failure[code]);
+      setStatus(result.ok ? failure.unconfirmed : refusalText(result));
     }
     const active = doc.activeElement;
     const stillOwnsFocus = initiating && active instanceof HTMLElement && active.dataset.agentFocus === initiating;
