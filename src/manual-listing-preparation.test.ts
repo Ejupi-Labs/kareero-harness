@@ -459,6 +459,44 @@ it('opens an assessment only on explicit shelf action and returns to the same co
   expect(host.textContent).toContain(listing.title);
   mounted.dispose();
 });
+it.each(['today', 'settings'])('asks before %s discards an excerpt typed on the open goal', async exit => {
+  const host = root();
+  const goal = { id: goalId, title: source.goalTitle, aim: null, createdAt: '2026-12-01T10:20:30.000000Z' };
+  const adapter = createGoalAdapter(async command => command === 'get_today' ? { recentGoal: goal } : goal);
+  invoke.mockImplementation(async (command: string) => {
+    if (command === 'list_assessment_postings') return [choice];
+    if (command === 'list_vacancy_assessments') return [];
+    throw new Error('Unavailable on this device');
+  });
+  const mounted = mountApp(host, { adapter, entrance: false,
+    manualListingsAdapter: createManualListings(async () => ({ listings: [listing], nextAfterListingId: null })) });
+  try {
+    await settle();
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    await settle();
+    const group = host.querySelector<HTMLElement>('.manual-shelf .saved-group')!;
+    group.querySelector<HTMLButtonElement>(':scope > button')!.click();
+    button(group, 'Assess for this goal').click();
+    await settle();
+    group.querySelector<HTMLInputElement>('[name=wantPlacement]')!.click();
+    const quote = group.querySelector<HTMLTextAreaElement>('[name=placementQuote]')!;
+    quote.value = 'Three office days';
+    quote.dispatchEvent(new Event('input', { bubbles: true }));
+    const leave = () => {
+      const control = [...host.querySelectorAll<HTMLButtonElement>(`[data-action="${exit}"]`)].at(-1)!;
+      control.focus();
+      control.click();
+    };
+    leave();
+    button(group, 'Keep editing').click();
+    await settle();
+    expect(quote.isConnected && quote.value).toBe('Three office days');
+    leave();
+    button(group, 'Discard edits and continue').click();
+    await settle();
+    expect(quote.isConnected).toBe(false);
+  } finally { mounted.dispose(); }
+});
 it('identifies same-title saved listings before long excerpts and returns from each editor to its own action', async () => {
   const host = root();
   const original = { ...listing, employer: 'Water Research', excerpt: Array(150).fill('A complete observation.').join('\n') };

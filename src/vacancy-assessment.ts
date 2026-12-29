@@ -1,4 +1,6 @@
 import { manualPreparationEvidence } from './manual-preparation-evidence';
+import type { PacketDepartureApproval, PacketDepartureRequest, RegisterGoalPacket } from './application-packet';
+import { focusWithoutMovingReadingPosition, revealWorkspaceControl } from './workspace-focus';
 import {
   createAssessmentAdapter,
   AssessmentError,
@@ -17,6 +19,7 @@ export function mountVacancyAssessment(
   scope: AssessmentScope,
   onBack: () => void,
   api: AssessmentAdapter = createAssessmentAdapter(),
+  goalOwner?: { register: RegisterGoalPacket; reveal?: () => void; backTo?: string },
 ) {
   const d = host.ownerDocument;
   const panel = d.createElement('section');
@@ -37,6 +40,104 @@ export function mountVacancyAssessment(
     historyError = false,
     readyToResend = false;
   const storageKey = 'kareero.assessment.pending.' + scope.goalId + '.' + scope.vacancyId;
+  let untypedForm = '',
+    nextQuestion = 0,
+    cancelQuestion: (() => void) | undefined;
+  const registration = goalOwner?.register(approveDeparture);
+
+  function typed(f: HTMLFormElement) {
+    const fields = f.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[type="text"], textarea');
+    return JSON.stringify([...fields].map((n) => n.value.trim()));
+  }
+  // A save request retained on this device keeps the reviewed entries.
+  function unsaved() {
+    return !attempt && !!form && typed(form) !== untypedForm;
+  }
+  // Typing or moving to another view answers an open question.
+  function answerQuestion() {
+    if (!cancelQuestion) return;
+    registration?.changed();
+    cancelQuestion?.();
+  }
+  function ask(
+    signal: AbortSignal,
+    opener: HTMLElement | null,
+    departure: string,
+    discardLabel: string,
+    decide: (approval: PacketDepartureApproval | false) => void,
+  ) {
+    cancelQuestion?.();
+    goalOwner?.reveal?.();
+    const entries = typed(form!);
+    const current = () => !signal.aborted && live && panel.isConnected && !!form && typed(form) === entries;
+    const group = el('div', undefined, 'packet-confirm');
+    const finish = (approval: PacketDepartureApproval | false) => {
+      if (cancelQuestion !== cancel) return;
+      cancelQuestion = undefined;
+      signal.removeEventListener('abort', cancel);
+      group.remove();
+      decide(approval);
+    };
+    const cancel = () => finish(false);
+    const hidden = '[hidden], [inert], [aria-hidden="true"], details:not([open])';
+    const eligible = () => current() && panel.contains(group) && !d.hidden && !group.closest(hidden);
+    const returnTo = () => {
+      const target =
+        opener?.isConnected && !opener.closest(hidden) ? opener : panel.querySelector<HTMLElement>('h2')!;
+      focusWithoutMovingReadingPosition(target);
+      return target;
+    };
+    const keep = button('Keep editing', () => {
+      if (!eligible()) return cancel();
+      const ownedFocus = group.contains(d.activeElement);
+      cancel();
+      if (ownedFocus) revealWorkspaceControl(returnTo());
+    });
+    const discard = button(discardLabel, () => {
+      if (!eligible()) return cancel();
+      // The exit that was chosen continues with the focus it had.
+      if (opener && panel.contains(opener)) returnTo();
+      finish({ current });
+    });
+    const warning = el(
+      'p',
+      departure + ' will discard what you typed in the assessment of ' + picked!.source.listingTitle + '.',
+    );
+    warning.id = 'assessment-departure-' + scope.vacancyId + '-' + ++nextQuestion;
+    for (const control of [keep, discard]) {
+      control.setAttribute('data-packet-decision', '');
+      control.setAttribute('data-packet-departure', '');
+      control.setAttribute('aria-describedby', warning.id);
+      control.addEventListener('keydown', (event) => {
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+      });
+    }
+    group.append(warning, keep, discard);
+    cancelQuestion = cancel;
+    signal.addEventListener('abort', cancel, { once: true });
+    if (opener && panel.contains(opener)) (opener.closest('.actions') ?? opener).after(group);
+    else panel.append(group);
+    focusWithoutMovingReadingPosition(keep);
+    if (!eligible() || d.activeElement !== keep) return cancel();
+    revealWorkspaceControl(keep, group);
+  }
+  // Exits that leave this form through the shared departure of the goal.
+  function approveDeparture(signal: AbortSignal, opener: HTMLElement | null): ReturnType<PacketDepartureRequest> {
+    if (signal.aborted) return false;
+    if (!panel.isConnected) return { current: () => !signal.aborted };
+    if (!unsaved()) return { current: () => !signal.aborted && !unsaved() };
+    const departure =
+      opener?.dataset.returnsTo === 'agent-session' ? 'Going back to the agent session' : 'Leaving this goal';
+    return new Promise((resolve) => ask(signal, opener, departure, 'Discard edits and continue', resolve));
+  }
+  // Exits that only close this form ask the same question.
+  function requestLeave(from: HTMLElement, leave: () => void, destination = goalOwner?.backTo ?? 'the vacancy') {
+    if (!unsaved()) return leave();
+    answerQuestion();
+    ask(new AbortController().signal, from, 'Going back to ' + destination, 'Discard edits and go back', (approval) => {
+      if (approval && approval.current()) leave();
+    });
+  }
 
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, cls?: string) {
     const n = d.createElement(tag);
@@ -50,12 +151,17 @@ export function mountVacancyAssessment(
     b.onclick = fn;
     return b;
   }
+  function backButton() {
+    const b: HTMLButtonElement = button('Back to vacancy', () => requestLeave(b, onBack));
+    return b;
+  }
   function row(...children: HTMLElement[]) {
     const n = el('div', undefined, 'actions');
     n.append(...children);
     return n;
   }
   function title(label: string) {
+    answerQuestion();
     const h = el('h2', label);
     h.tabIndex = -1;
     panel.replaceChildren(h);
@@ -219,8 +325,9 @@ export function mountVacancyAssessment(
             el('p', 'Saved on this device ' + item.savedAt, 'supporting'),
             findingList(item.preview),
             row(
-              button('Back to assessments', () => void start()),
-              button('Back to vacancy', onBack),
+              // Typed entries stay in the form while a saved assessment is read.
+              button('Back to assessments', () => (unsaved() ? editor(true) : void start())),
+              backButton(),
             ),
           );
         });
@@ -245,7 +352,7 @@ export function mountVacancyAssessment(
       panel.append(
         el('p', 'Kareero could not read the pending save on this device.'),
         historyPanel(),
-        button('Back to vacancy', onBack),
+        backButton(),
       );
       return;
     }
@@ -259,7 +366,7 @@ export function mountVacancyAssessment(
         historyPanel(),
         row(
           button('Try opening the posting again', () => void start()),
-          button('Back to vacancy', onBack),
+          backButton(),
         ),
       );
       return;
@@ -419,9 +526,11 @@ export function mountVacancyAssessment(
         'By reviewing, you confirm that the excerpts and interpretations you entered describe this selected posting.',
         'supporting',
       ),
-      row(submit, button('Back to vacancy', onBack)),
+      row(submit, backButton()),
     );
+    untypedForm = typed(f);
     f.oninput = () => {
+      answerQuestion();
       if (busy) {
         sequence++;
         busy = false;
@@ -429,11 +538,13 @@ export function mountVacancyAssessment(
     };
     f.onsubmit = (e) => {
       e.preventDefault();
+      answerQuestion();
       void compare(f, choice);
     };
     return f;
   }
   function editor(moveFocus: boolean) {
+    answerQuestion();
     if (moveFocus) title('Assess for this goal');
     else panel.replaceChildren(el('h2', 'Assess for this goal'));
     const options = el('select');
@@ -485,7 +596,7 @@ export function mountVacancyAssessment(
       panel.append(provenance(picked.source));
       form ??= makeForm(picked);
       panel.append(form);
-    } else panel.append(button('Back to vacancy', onBack));
+    } else panel.append(backButton());
     panel.append(historyPanel());
   }
   async function compare(f: HTMLFormElement, choice: PostingChoice) {
@@ -574,7 +685,7 @@ export function mountVacancyAssessment(
         row(
           button('Save assessment', () => void saveNew(), true),
           button('Edit criteria', () => editor(true)),
-          button('Back to vacancy', onBack),
+          backButton(),
         ),
       );
     } catch (e) {
@@ -594,7 +705,7 @@ export function mountVacancyAssessment(
           () => (readyToResend ? void persist() : void checkSaved()),
           true,
         ),
-        button('Back to vacancy', onBack),
+        backButton(),
       ),
       historyPanel(),
     );
@@ -627,12 +738,13 @@ export function mountVacancyAssessment(
     clearPending(a.request);
     attempt = null;
     readyToResend = false;
+    form = null;
     title('Assessment saved');
     panel.append(
       el('p', 'Saved on this device ' + a.savedAt, 'supporting'),
       findingList(a.preview),
       row(
-        button('Back to vacancy', onBack),
+        backButton(),
         button('Assess again', () => void start()),
       ),
     );
@@ -692,7 +804,11 @@ export function mountVacancyAssessment(
   }
   void start();
   return {
+    requestLeave,
+    interruptGoalDeparture: answerQuestion,
     dispose() {
+      cancelQuestion?.();
+      registration?.dispose();
       live = false;
       sequence++;
       host.replaceChildren();

@@ -34,6 +34,12 @@ The question names where the chosen exit goes. **Back to agent session** says th
 
 Verify with a Panta listing on an Agent page: each Back exit with and without typed answers, keep and discard, with no save made.
 
+## Excerpts and interpretations typed into an assessment
+
+**Assess for this goal** holds what was typed until a save: excerpts, amounts and day counts. Its **Back to vacancy**, the **Back to saved results** above a listing in an Agent session, **Back to agent session**, Settings, Today and the goal's other exits follow the same rule, wherever the form was opened. The question names the destination and the listing. With nothing typed, after a save, or while a reviewed save request is retained on this device for checking, the exit leaves at once. **Back to assessments** from a saved assessment returns to the typed entries.
+
+Verify each place that opens the form, each exit with and without typed text, keep and discard.
+
 ## Not covered
 
 The cover letter editor keeps its own behaviour.

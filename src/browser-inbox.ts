@@ -368,7 +368,8 @@ export function mountGoalBrowserListings(
       assessment = kind === 'packet'
         ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle },
           mail, returnReview, profile, undefined, registerPacket && { register: registerPacket, reveal: () => setExpanded(true) })
-        : mountVacancyAssessment(review, scope, back);
+        : mountVacancyAssessment(review, scope, back, undefined,
+          registerPacket && { register: registerPacket, reveal: () => setExpanded(true) });
     };
     if (resuming && exactCapture(resuming.item, item)) {
       const selected = resuming.review;

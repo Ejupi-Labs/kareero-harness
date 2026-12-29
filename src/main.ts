@@ -1144,7 +1144,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           || captured.vacancy.id !== scope.vacancyId) return;
       back(undefined, { origin: 'agent', review, vacancy: captured.vacancy });
     });
-    if (tool.kind === 'assessment') return mountVacancyAssessment(child, scope, () => back());
+    if (tool.kind === 'assessment') {
+      // The form may hold typed excerpts, so this exit asks like the others.
+      returnFromTool = () => leaveCurrentGoal(() => back(), backControl);
+      return mountVacancyAssessment(child, scope, () => back(), undefined,
+        { register: registerPacket, backTo: 'the agent session' });
+    }
     const packet = mountApplicationPacket(child, scope, () => back(), undefined, item => {
       if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
         back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });

@@ -212,7 +212,7 @@ export function mountVacancySearch(
   let loading = false;
   let busy = '';
   let note = '';
-  let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
+  let assessment: { dispose(): void } | null = null;
   let advancement: ReturnType<typeof mountPantaAdvance> | null = null;
   let termProposals: ReturnType<typeof mountRoleProposals> | null = null;
   let savedCriteria: ReturnType<typeof mountSavedPantaCriteria> | null = null;
@@ -1001,7 +1001,8 @@ export function mountVacancySearch(
         if (!saved) return;
         const scope={goalId,vacancyId:saved.vacancyId};
         const place=el('div'); body.replaceChildren(place); status.textContent='';
-        assessment=mountVacancyAssessment(place,scope,()=>go('saved'));
+        assessment=mountVacancyAssessment(place,scope,()=>go('saved'),undefined,
+          registerPacket && { register: registerPacket });
       },true),action('Prepare application packet', () => {
         if(!saved)return;
         const place=el('div');body.replaceChildren(place);status.textContent='';

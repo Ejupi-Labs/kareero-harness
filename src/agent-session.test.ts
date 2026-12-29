@@ -1702,6 +1702,47 @@ describe('agent review through the existing Panta flow', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it.each(['Back to agent session', 'Back to vacancy', 'settings', 'today'])(
+    'asks before %s discards what was typed into an assessment above an agent session', async exit => {
+    const native = vi.fn<Call>(async command => {
+      if (command === 'list_assessment_postings') return structuredClone(packetContext.postings);
+      if (command === 'list_vacancy_assessments') return [];
+      throw new Error('Unexpected request');
+    });
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: native });
+    const selected = withApplication('review', 1);
+    const view = setup(async () => selected);
+    const leave = () => {
+      const control = exit === 'settings' || exit === 'today' ? view.action(exit) : view.button(exit);
+      control.focus();
+      control.click();
+      return control;
+    };
+    try {
+      await view.open();
+      view.button('Open listing assessment').click();
+      await flush();
+      view.root.querySelector<HTMLInputElement>('[name=wantPay]')!.click();
+      const minimum = view.root.querySelector<HTMLInputElement>('[name=minimum]')!;
+      minimum.value = '2400';
+      minimum.dispatchEvent(new Event('input', { bubbles: true }));
+      const control = leave();
+      const keep = view.button('Keep editing');
+      expect(document.activeElement).toBe(keep);
+      expect(document.getElementById(keep.getAttribute('aria-describedby')!)?.textContent).toBe(
+        (exit.startsWith('Back') ? 'Going back to the agent session' : 'Leaving this goal')
+        + ' will discard what you typed in the assessment of ' + vacancy.title + '.');
+      keep.click();
+      await flush();
+      expect(document.activeElement).toBe(control);
+      expect(minimum.isConnected && minimum.value).toBe('2400');
+      leave();
+      view.button(exit === 'Back to vacancy' ? 'Discard edits and go back' : 'Discard edits and continue').click();
+      await flush();
+      expect(minimum.isConnected).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('asks before Back to agent session discards answers opened from the Panta search', async () => {
     localPackets();
     const provider = vi.fn<Call>(async name => {
@@ -2124,6 +2165,41 @@ describe('inspecting local saved vacancies from the current session', () => {
     return { ...view, native, state, forGoal, pending, assign };
   }
 
+  it.each(['Back to saved results', 'Back to vacancy', 'Back to goal', 'settings'])(
+    'asks before %s discards an excerpt typed for a listing inside the agent session', async exit => {
+    const manualScope = { goalId, vacancyId: manualVacancy.id };
+    const posting = { selection: { ...manualScope, postingIndex: null, revision: 'a'.repeat(64) },
+      source: { ...manualScope, goalTitle: earlier.title, listingId: manualId, listingTitle: manualVacancy.title,
+        provider: 'Manual', postingIndex: null, source: null, observedAt: at, lastCheckedAt: null,
+        referenceState: 'entered', advertisedType: null, manualObservation: manualEvidence } };
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn<Call>(async command => {
+      if (command === 'list_assessment_postings') return [posting];
+      if (command === 'list_vacancy_assessments') return [];
+      throw new Error('Unexpected request');
+    }) });
+    try {
+      const view = await opened();
+      view.button('View saved listing').click();
+      await flush();
+      view.button('Assess for this goal').click();
+      await flush();
+      view.root.querySelector<HTMLInputElement>('[name=wantPlacement]')!.click();
+      const quote = view.root.querySelector<HTMLTextAreaElement>('[name=placementQuote]')!;
+      quote.value = 'Works outside';
+      quote.dispatchEvent(new Event('input', { bubbles: true }));
+      const leave = () => (exit === 'settings' ? view.action(exit) : view.button(exit)).click();
+      leave();
+      view.button('Keep editing').click();
+      await flush();
+      expect(quote.isConnected && quote.value).toBe('Works outside');
+      leave();
+      view.button(exit.startsWith('Back to s') || exit === 'Back to vacancy'
+        ? 'Discard edits and go back' : 'Discard edits and continue').click();
+      await flush();
+      expect(quote.isConnected).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it.each(['browser', 'manual'] as const)('places the personal %s document action beside the verified title before evidence', async kind => {
     const view = await opened();
     const pending = deferred();
@@ -2401,7 +2477,7 @@ describe('inspecting local saved vacancies from the current session', () => {
   it('opens the exact linked Browser assessment as a separate personal action and retires it when the session closes', async () => {
     const view = await opened();
     const retire = vi.fn();
-    const install = vi.spyOn(vacancyAssessment, 'mountVacancyAssessment').mockImplementation(() => ({ dispose: retire }));
+    const install = vi.spyOn(vacancyAssessment, 'mountVacancyAssessment').mockImplementation(() => ({ dispose: retire, requestLeave: vi.fn(), interruptGoalDeparture: vi.fn() }));
     try {
       view.button('View browser listing').click(); await flush();
       const assess = view.button('Assess for this goal');
