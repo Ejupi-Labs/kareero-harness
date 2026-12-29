@@ -321,7 +321,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   };
   let vacancies: ReturnType<typeof mountVacancySearch> | null = null;
   let campaignShortlist: Mounted | null = null;
-  let priorHistory: Mounted | null = null;
+  let priorHistory: ReturnType<typeof mountPriorApplicationHistory> | null = null;
   let historyReply: ReturnType<typeof mountPersonalHistoryReply> | null = null;
   let schedule: ReturnType<typeof mountLocalSearchSchedule> | null = null;
   const inboxApi = options.inboxAdapter ?? createBrowserInbox();
@@ -567,7 +567,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (route.kind === 'prior-application-history') {
       const page = route;
       priorHistory ??= mountPriorApplicationHistory(content, page.posting.reference, page.child, (restorePosting?: boolean) => {
-        if (route !== page) return;
+        if (route !== page || !mayLeavePrivateExperience()) return;
         const entry = page.child?.returnToParent(restorePosting === true ? true : undefined);
         if (page.child && !entry) {
           // A withdrawn child cannot return its parent. Reopen through the saved goal.
@@ -1005,6 +1005,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function mayLeavePrivateExperience() {
     if (route.kind === 'followed-companies') return companyWorkspace?.mayLeave() ?? true;
     if (route === exclusionsGoal) return exclusionsWorkspace?.mayLeave() ?? true;
+    if (route.kind === 'prior-application-history') return priorHistory?.mayLeave() ?? true;
     return true;
   }
 

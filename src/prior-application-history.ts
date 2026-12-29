@@ -386,12 +386,13 @@ export function mountPriorApplicationHistory(
     if (restoreBack) leave.focus({ preventScroll: true });
   }
 
+  let personalView: ReturnType<typeof mountPersonalReportHistory> | undefined;
   function showPage(page: HistoryPage | PersonalReports, after: string | null) {
     loading = false;
     if ('originals' in page) {
       if (entry) {
         leave.onclick = () => back(true);
-        mountPersonalReportHistory(section, title, leave, posting, entry, personal, personalReportChanges(call, posting),
+        personalView = mountPersonalReportHistory(section, title, leave, posting, entry, personal, personalReportChanges(call, posting),
           personalReportResponses(call, posting), page, lifetime.signal, currentPosting, campaignEmailHistory ? {
             read: async child => checkedCampaignEmail(await call('read_prior_campaign_email', { input: { entry: child } }), posting),
             readReplies: async (child, reference) => checkedCampaignHistoryReplies(
@@ -481,5 +482,8 @@ export function mountPriorApplicationHistory(
     }
   }
   void readPage(null);
-  return { dispose() { live = false; lifetime.abort(); entry?.close(); } };
+  return {
+    mayLeave: () => personalView?.mayLeave() ?? true,
+    dispose() { live = false; lifetime.abort(); entry?.close(); },
+  };
 }

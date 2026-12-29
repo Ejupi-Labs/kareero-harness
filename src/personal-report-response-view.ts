@@ -19,7 +19,7 @@ type Host = {
   announce(text: string, screenOnly?: boolean): void;
   used: Set<string>;
 };
-type Visit = { card: Card; invoking: HTMLButtonElement; panel: HTMLElement; heading: HTMLElement };
+type Visit = { card: Card; invoking: HTMLButtonElement; panel: HTMLElement; heading: HTMLElement; mayLeave?: () => boolean };
 
 /** A visit owns one form or disclosure and stays attached to its original Save. */
 export function personalReportResponseView(options: Host) {
@@ -64,7 +64,7 @@ export function personalReportResponseView(options: Host) {
     const heading = make('h4', `${caption} · Save ${card.original.saveNumber}`);
     heading.id = 'personal-response-' + card.report.reportId;
     heading.tabIndex = -1; panel.setAttribute('aria-labelledby', heading.id);
-    const owner = { card, invoking, panel, heading };
+    const owner: Visit = { card, invoking, panel, heading };
     const takeFocus = doc.activeElement === invoking && !options.selectionIn([section]);
     panel.append(heading); card.panel.append(panel); visit = owner;
     options.changed();
@@ -159,7 +159,17 @@ export function personalReportResponseView(options: Host) {
     const latest = button('Read latest report', () => { void prepare(true); });
     const cancel = button('Cancel', () => close(owner));
     actions.append(save, check, latest, cancel);
-    form.append(details, ownership, responseLabel, receivedLabel, noteLabel, notice, actions); owner.panel.append(form);
+    const leaving = make('section'); leaving.hidden = true;
+    const leavingHeading = make('h5', 'Leave this response?'); leavingHeading.tabIndex = -1;
+    leavingHeading.id = 'personal-response-leave-' + card.report.reportId;
+    leaving.setAttribute('aria-labelledby', leavingHeading.id);
+    const leavingCopy = make('p');
+    const keep = button('Keep editing', () => { leaving.hidden = true; (response.disabled ? heading : response).focus(); });
+    const discard = button('Discard response', () => close(owner));
+    const leavingActions = make('div', '', 'actions form-actions'); leavingActions.append(keep, discard);
+    leaving.append(leavingHeading, leavingCopy, leavingActions);
+    form.append(details, ownership, responseLabel, receivedLabel, noteLabel, notice, actions, leaving); owner.panel.append(form);
+    const heading = owner.heading;
     let phase: 'preparing' | 'ready' | 'held' | 'waiting' | 'uncertain' | 'confirmed' = 'preparing';
     let offer: ReportResponseOffer | null = null;
     let previous = structuredClone(card.report);
@@ -199,6 +209,15 @@ export function personalReportResponseView(options: Host) {
       unresolved = frozen && phase !== 'confirmed';
     }
     function hold(message: string) { offer = null; phase = 'held'; sync(); say(message); }
+    owner.mayLeave = () => {
+      if (phase === 'confirmed' || !(response.value || received.value || note.value)) return true;
+      leavingCopy.textContent = phase === 'waiting' || phase === 'uncertain'
+        ? 'This ends Check for this attempt. A response already saved stays in View responses.'
+        : 'Your response, date and private note have not been saved.';
+      leaving.hidden = false;
+      leavingHeading.focus();
+      return false;
+    };
     function updateChoice() {
       sync();
       if (phase === 'ready') say(dayProblem() || (note.value && !validResponseChoice({ ...choice(), response: 'reply', receivedOn: null })
@@ -305,5 +324,5 @@ export function personalReportResponseView(options: Host) {
     }
     void prepare(false);
   }
-  return { active: () => visit !== null, unresolved: () => unresolved, record, read };
+  return { active: () => visit !== null, unresolved: () => unresolved, record, read, mayLeave: () => visit?.mayLeave?.() ?? true };
 }

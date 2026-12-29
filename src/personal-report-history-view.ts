@@ -1135,4 +1135,5 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     }
     notice.textContent = '';
   }
+  return { mayLeave: responses.mayLeave };
 }

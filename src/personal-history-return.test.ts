@@ -37,9 +37,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function native(reply: Promise<unknown>, mode: 'personal' | 'combined' | 'unavailable' = 'personal') {
+type Override = (name: string, args?: Record<string, unknown>) => unknown;
+
+function native(reply: Promise<unknown>, mode: 'personal' | 'combined' | 'unavailable' = 'personal', override?: Override) {
   const operations = vi.fn<Invoke>(async (name, args) => {
     const input = args?.input as { entry: string; row?: { campaignId: string; assessmentId: string } };
+    const replaced = override?.(name, args);
+    if (replaced !== undefined) return replaced;
     if (name === 'open_saved_goal_entry') return { goal, entry: parent };
     if (name === 'enter_prior_application_history' && input.entry === parent
         && input.row?.campaignId === campaignId && input.row.assessmentId === assessmentId) return child;
@@ -59,8 +63,8 @@ function native(reply: Promise<unknown>, mode: 'personal' | 'combined' | 'unavai
 }
 
 async function mounted(reply: Promise<unknown>, mode?: 'combined' | 'unavailable',
-  fresh: Promise<CampaignShortlist> = Promise.resolve(shortlist)) {
-  const call = native(reply, mode);
+  fresh: Promise<CampaignShortlist> = Promise.resolve(shortlist), override?: Override) {
+  const call = native(reply, mode, override);
   const adapter: GoalAdapter = {
     today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
     listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
@@ -257,3 +261,43 @@ it('retires an object issued after transfer timeout while suppressing the privat
   expect(call).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: restored } });
   expect(call.mock.calls.filter(([name]) => name === command || name === ordinary)).toHaveLength(1);
 });
+
+const applied = { reportId: id(10), origin: 'applicant_reported', revision: 1, savedAt: '2026-03-01T10:00:00Z',
+  changedAt: '2026-03-01T10:00:00Z', withdrawn: false, reportedChannel: 'email', applicationDate: '2024-02-29' };
+const appliedOriginal = { reportedChannel: applied.reportedChannel, applicationDate: applied.applicationDate,
+  requestId: id(11), saveNumber: 1, state: 'committed_original',
+  receipt: { kind: 'committed_original', posting: reference, requestId: id(11), report: applied } };
+
+it.each(['back', 'today', 'settings'] as const)(
+  'asks before an unsaved employer response is lost through %s', async exit => {
+    const view = await mounted(deferred<unknown>().promise, undefined, undefined, (name, args) => {
+      if (name === 'read_personal_application_reports') return { kind: 'available', posting: reference,
+        reports: [applied], originals: [appliedOriginal], newReport: 'offered' };
+      const input = args?.input as { identity: unknown; expectedRevision: number };
+      if (name === 'offer_prior_application_report_response') return { posting: reference, identity: input.identity,
+        expectedRevision: input.expectedRevision, expectedSequence: 0, requestId: id(12) };
+    });
+    const button = (label: string) => [...view.host.querySelectorAll<HTMLButtonElement>('button')]
+      .find(node => node.textContent === label && !node.closest('[hidden]'))!;
+    await vi.waitFor(() => expect(button('Record a response')).toBeTruthy());
+    button('Record a response').click();
+    await vi.waitFor(() => expect(view.host.querySelector('textarea')).toBeTruthy());
+    await vi.waitFor(() => expect(view.host.querySelector('form[aria-busy]')).toBeNull());
+    const note = view.host.querySelector('textarea')!;
+    note.value = 'Prepare a short site survey plan.';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    const leave = () => exit === 'back' ? view.back()!.click()
+      : exit === 'today' ? view.today().click()
+        : view.host.querySelector<HTMLButtonElement>('[data-action="settings"]')!.click();
+    leave();
+    expect(note.isConnected).toBe(true);
+    expect(document.activeElement?.textContent).toBe('Leave this response?');
+    button('Keep editing').click();
+    expect(note.value).toBe('Prepare a short site survey plan.');
+    leave();
+    button('Discard response').click();
+    expect(note.isConnected).toBe(false);
+    leave();
+    await vi.waitFor(() => expect(view.host.textContent).not.toContain('Reported by you'));
+    expect(view.call.mock.calls.some(([name]) => name === 'save_prior_application_report_response')).toBe(false);
+  });
