@@ -1231,7 +1231,11 @@ describe('document review history from the goal detail', () => {
       action('open-material-history').click(); await flush();
       const find = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes(label))!;
       if (launch === 0) {
-        find(operation.operationId).click();
+        const reference = `Review ID ${operation.operationId}`;
+        const choices = [...root.querySelectorAll<HTMLButtonElement>('.document-history > ul > li > button')]
+          .filter(button => button.parentElement!.textContent?.includes(reference));
+        expect(choices).toHaveLength(1);
+        choices[0].click();
       } else {
         const form = root.querySelector<HTMLFormElement>('section form')!;
         form.querySelector('input')!.value = operation.operationId;

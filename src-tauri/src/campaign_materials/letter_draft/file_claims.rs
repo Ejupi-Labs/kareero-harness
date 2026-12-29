@@ -4,7 +4,7 @@ use super::{
     read_revision, storage_schema, valid_id, validate_operation, with_current,
 };
 use crate::{
-    campaign_materials::{self, draft_order, filename},
+    campaign_materials::{self, Stored, draft_order, filename},
     career_document_db::{self, StoreKind},
     career_documents::{
         ClaimDestination, DocumentStore, GeneratedFileBinding, GeneratedFileCustody, StoredDocument,
@@ -97,6 +97,8 @@ struct Claim {
     bytes: Vec<u8>,
     executor: Option<Execution>,
     receipt: Option<StoredDocument>,
+    revision: Revision,
+    original: Stored,
 }
 
 /// A generated origin used by a letter file cannot later be claimed by a generic or CV operation.
@@ -203,6 +205,8 @@ fn read_claim(
         bytes,
         executor,
         receipt,
+        revision,
+        original: retained,
     }))
 }
 
@@ -219,7 +223,14 @@ impl Claim {
         })
     }
 
-    fn custody(&self, root: &Path) -> Result<GeneratedFileCustody, Error> {
+    fn with_custody(
+        &self,
+        root: &Path,
+        inspect: impl FnOnce(
+            &DocumentStore,
+            GeneratedFileBinding<'_>,
+        ) -> Result<GeneratedFileCustody, crate::vacancies::VacancyError>,
+    ) -> Result<GeneratedFileCustody, Error> {
         let docs = DocumentStore::new(root);
         let before = docs.identity().map_err(|_| Error::StoreUnavailable)?;
         if self
@@ -237,13 +248,17 @@ impl Claim {
         let result = if before.is_none() {
             GeneratedFileCustody::Pending
         } else {
-            self.with_binding(|binding| docs.read_generated_file(binding))
+            self.with_binding(|binding| inspect(&docs, binding))
                 .map_err(|_| Error::StoreUnavailable)?
         };
         if docs.identity().map_err(|_| Error::StoreUnavailable)? != before {
             return Err(Error::StoreUnavailable);
         }
         Ok(result)
+    }
+
+    fn custody(&self, root: &Path) -> Result<GeneratedFileCustody, Error> {
+        self.with_custody(root, DocumentStore::read_generated_file)
     }
 
     fn status(&self, root: &Path) -> FileStatus {
@@ -320,6 +335,222 @@ fn write_before_commit<T>(
     tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
     bound.recheck().map_err(|_| Error::WriteOutcomeUnknown)?;
     Ok(result)
+}
+
+/// A packet supplies independently verified scope, never a renderer-supplied claim.
+pub(crate) struct PacketLetterScope<'a> {
+    pub campaign: Uuid,
+    pub assessment: Uuid,
+    pub selection: &'a crate::vacancy_assessment::Selection,
+    pub source: &'a crate::vacancy_assessment::EvidenceSource,
+    pub publication: &'a crate::vacancy_assessment::matching::ObservationVersion,
+}
+
+impl PacketLetterScope<'_> {
+    fn matches(&self, request: &FileRequest) -> bool {
+        request.anchor.assessment == self.assessment
+            && request.anchor.selection == *self.selection
+            && matches!(request.anchor.vacancy, crate::campaign_materials::standalone_letter::Vacancy::Campaign {
+                campaign_id
+            } if campaign_id == self.campaign)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PacketLetterPin {
+    pub original: Operation,
+    pub revision_id: Uuid,
+    pub ordinal: u32,
+    pub origin: Operation,
+    pub document: StoredDocument,
+}
+
+impl PacketLetterPin {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        validate_operation(&self.original)?;
+        validate_operation(&self.origin)?;
+        if !valid_id(self.revision_id)
+            || self.ordinal == 0
+            || !crate::career_documents::valid_uuid(&self.document.file_version_id)
+            || !crate::career_documents::valid_digest(&self.document.content_digest)
+            || self.document.filename != filename(&Kind::Letter)
+            || self.document.format != "docx"
+            || self.document.interpretation != "document"
+            || self.document.parent_version_id.is_some()
+            || !(1..=campaign_materials::DOCX_LIMIT as u32).contains(&self.document.byte_length)
+        {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct PacketLetter {
+    pub pin: PacketLetterPin,
+    pub available: bool,
+    pub file: Option<super::file::ReviewedFile>,
+}
+
+const SCAN_LIMIT: usize = 128;
+
+fn decode_discovered(row: &rusqlite::Row<'_>, store: Witness) -> Result<FileRequest, Error> {
+    let text = |index: usize| {
+        row.get::<_, String>(index)
+            .map_err(|_| Error::StoreUnavailable)
+    };
+    let id = text(0)?;
+    let original = text(1)?;
+    let revision = text(2)?;
+    let raw = text(3)?;
+    let hash = text(4)?;
+    let goal = text(5)?;
+    let frozen: Frozen = serde_json::from_str(&raw).map_err(|_| Error::StoreUnavailable)?;
+    let request = &frozen.request;
+    request.validate()?;
+    if !frozen.materials.is_same_object(&store)
+        || request.request_id.to_string() != id
+        || request.anchor.original.operation_id.to_string() != original
+        || request.revision_id.to_string() != revision
+        || request.anchor.selection.goal_id != goal
+        || evidence_digest(&frozen).map_err(|_| Error::StoreUnavailable)? != hash
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(frozen.request)
+}
+
+// Walk a bounded primary-key prefix. The goal join checks that a frozen
+// request cannot hide a local original by merely naming a different goal.
+pub(crate) fn packet_candidates(
+    root: &Path,
+    scope: &PacketLetterScope<'_>,
+    selected: Option<Uuid>,
+) -> Result<(Vec<FileRequest>, bool), Error> {
+    let mut bound = campaign_materials::store(root, false)?.ok_or(Error::StoreUnavailable)?;
+    let tx = bound
+        .db
+        .transaction()
+        .map_err(|_| Error::StoreUnavailable)?;
+    let result = if storage_schema::recognize(&tx)?.has_letter_files() {
+        let witness = bound
+            .witness
+            .witness()
+            .map_err(|_| Error::StoreUnavailable)?;
+        scan_packet_candidates(&tx, witness, scope, selected)?
+    } else {
+        (Vec::new(), false)
+    };
+    career_document_db::check_read_snapshot(&bound.witness, root, bound.leaf)
+        .map_err(|_| Error::StoreUnavailable)?;
+    tx.commit().map_err(|_| Error::StoreUnavailable)?;
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok(result)
+}
+
+fn scan_packet_candidates(
+    db: &Connection,
+    witness: Witness,
+    scope: &PacketLetterScope<'_>,
+    selected: Option<Uuid>,
+) -> Result<(Vec<FileRequest>, bool), Error> {
+    let columns = "SELECT
+            CASE WHEN length(CAST(f.request AS BLOB))=36 THEN f.request END,
+            CASE WHEN length(CAST(f.original AS BLOB))=36 THEN f.original END,
+            CASE WHEN length(CAST(f.revision AS BLOB))=36 THEN f.revision END,
+            CASE WHEN length(CAST(f.frozen AS BLOB))<=65536 THEN f.frozen END,
+            CASE WHEN length(CAST(f.binding_digest AS BLOB))=64 THEN f.binding_digest END,
+            CASE WHEN length(CAST(m.goal AS BLOB))=36 THEN m.goal END
+            FROM letter_file_claims f LEFT JOIN material_reviews m ON m.operation=f.original";
+    let sql = match selected {
+        Some(_) => format!("{columns} WHERE f.request=?1"),
+        None => format!("{columns} ORDER BY f.request LIMIT ?1"),
+    };
+    let mut statement = db.prepare(&sql).map_err(|_| Error::StoreUnavailable)?;
+    let mut rows = match selected {
+        Some(id) => statement.query([id.to_string()]),
+        None => statement.query([(SCAN_LIMIT + 1) as i64]),
+    }
+    .map_err(|_| Error::StoreUnavailable)?;
+    let mut matches = Vec::new();
+    let mut incomplete = false;
+    let mut seen = 0;
+    while let Some(row) = rows.next().map_err(|_| Error::StoreUnavailable)? {
+        if seen == SCAN_LIMIT {
+            incomplete = true;
+            break;
+        }
+        seen += 1;
+        match decode_discovered(row, witness) {
+            Ok(request) if scope.matches(&request) => matches.push(request),
+            Ok(_) => {}
+            Err(_) => incomplete = true,
+        }
+    }
+    Ok((matches, incomplete))
+}
+
+pub(crate) fn read_packet_letter(
+    root: &Path,
+    scope: &PacketLetterScope<'_>,
+    request: &FileRequest,
+    open: bool,
+) -> Result<Option<PacketLetter>, Error> {
+    if !scope.matches(request) {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(draft_order::read_with_store(root, |db, store| {
+        let witness = store.witness().map_err(|_| Error::StoreUnavailable)?;
+        let claim = read_claim(db, witness, request)?.ok_or(Error::ReviewUnavailable)?;
+        let original = &claim.original.draft;
+        let evidence: crate::vacancy_assessment::matching::Eligibility =
+            serde_json::from_value(original.eligibility.clone())
+                .map_err(|_| Error::StoreUnavailable)?;
+        if original.source != *scope.source
+            || evidence.assessment_id != scope.assessment
+            || evidence.goal_id.to_string() != scope.selection.goal_id
+            || evidence.observation_revision != *scope.publication
+            || evidence.vacancy_source_identity != scope.publication.identity
+        {
+            return Err(Error::ReviewUnavailable);
+        }
+        let Some(document) = claim.receipt.as_ref() else {
+            return Ok(None);
+        };
+        if document.duplicate_of.as_ref().is_some_and(|version| {
+            version == &document.file_version_id || !crate::career_documents::valid_uuid(version)
+        }) {
+            return Err(Error::StoreUnavailable);
+        }
+        let pin = PacketLetterPin {
+            original: request.anchor.original.clone(),
+            revision_id: request.revision_id,
+            ordinal: claim.revision.ordinal,
+            origin: request.origin(),
+            document: document.clone(),
+        };
+        let available = match claim.with_custody(root, |docs, binding| {
+            docs.read_recorded_letter_file(binding, document)
+        })? {
+            GeneratedFileCustody::Verified(_) => true,
+            GeneratedFileCustody::Unavailable(_, _) => false,
+            GeneratedFileCustody::Pending => return Err(Error::ReviewUnavailable),
+        };
+        let projection = super::file::retained_projection(
+            request,
+            &claim.original.draft,
+            claim.revision,
+            claim.frozen.byte_length,
+            &claim.frozen.content_digest,
+        )?;
+        let file = (open && available).then_some(projection);
+        Ok(Some(PacketLetter {
+            pin,
+            available,
+            file,
+        }))
+    })?
+    .flatten())
 }
 
 pub(crate) fn check(root: &Path, request: &FileRequest) -> Result<Option<FileStatus>, Error> {

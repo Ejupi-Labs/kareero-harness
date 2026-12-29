@@ -205,7 +205,7 @@ async function setup({ source, kind }: typeof paths[number], selected: 'original
   }
   await flush();
   const open = async (operationId = id) => click(history
-    ? [...host.querySelectorAll<HTMLButtonElement>('ul > li > button')].find(b => b.textContent?.includes(operationId))
+    ? [...host.querySelectorAll<HTMLButtonElement>('ul > li > button')].find(b => b.parentElement!.textContent?.includes(operationId))
     : host.querySelector<HTMLButtonElement>(`[data-material-focus="open-${operationId}"]`) ?? undefined);
   const refresh = () => click(button(host, history ? 'Refresh history' : 'Refresh saved drafts'));
   const active = () => button(host, inspect);
@@ -4982,7 +4982,7 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
       await click(host.querySelector<HTMLButtonElement>('[data-action="open-material-history"]') ?? undefined);
     }
     const row = [...host.querySelectorAll<HTMLButtonElement>('[data-review-binding]')]
-      .find(button => button.textContent?.includes(earlier.document!.fileVersionId));
+      .find(button => button.parentElement!.textContent?.includes(earlier.document!.fileVersionId));
     await click(row);
   }
   async function inspectEarlier() {
@@ -5444,7 +5444,7 @@ it.each(['return', 'another receipt'] as const)('discards a late saved Word sour
     expect(document.activeElement).toBe(origin);
   } else {
     await click([...host.querySelectorAll<HTMLButtonElement>('[data-review-binding]')]
-      .find(row => row.textContent?.includes(peer.document!.fileVersionId)));
+      .find(row => row.parentElement!.textContent?.includes(peer.document!.fileVersionId)));
     await click(button(host, inspect));
     expect(button(host, viewSavedPages)).not.toBe(origin);
   }
@@ -5570,7 +5570,7 @@ it.each(['cancel', 'different review', 'later input', 'later scroll'] as const)(
     if (movement === 'cancel') await click(control);
     if (movement === 'different review') {
       await click([...host.querySelectorAll<HTMLButtonElement>('[data-review-binding]')]
-        .find(row => row.textContent?.includes(view.peer.document!.fileVersionId)));
+        .find(row => row.parentElement!.textContent?.includes(view.peer.document!.fileVersionId)));
     }
     if (movement === 'later input') {
       input.focus(); input.value = 'Reading another file'; input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -5778,7 +5778,7 @@ it.each(['later input', 'later scroll', 'different History review', 'departure']
       document.documentElement.scrollTop = 0; document.dispatchEvent(new Event('scroll'));
     } else if (movement === 'different History review') {
       await click([...view.host.querySelectorAll<HTMLButtonElement>('[data-review-binding]')]
-        .find(button => button.textContent?.includes(view.peer.document!.fileVersionId)));
+        .find(button => button.parentElement!.textContent?.includes(view.peer.document!.fileVersionId)));
     } else await click(button(view.host, 'Back to goal'));
     const focus = document.activeElement;
     pending.deliver(view.current); await flush();

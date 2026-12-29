@@ -58,6 +58,7 @@ type ReaderOptions = {
   current: () => boolean;
   checkpoint: (retainsSelection?: () => boolean) => (() => boolean) | undefined;
   continues?: (event: KeyboardEvent) => boolean;
+  onSuspend?(): void;
   onBack: () => void;
   deadlineMs?: number;
 };
@@ -386,6 +387,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
         reader: panel, surface: options.surface, check, receipt: result, current: stillHere, position,
         suspended: () => !owner.signal.aborted && original === confirmed && inspectionAction === check &&
           options.receiptCurrent(panel),
+        onSuspend: options.onSuspend,
         onClose() {
           receiptView = undefined;
           forgetReceipt();

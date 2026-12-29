@@ -12,7 +12,8 @@ import { attachSavedCvPair } from './saved-cv-pair-view';
 import { attachSavedFileReader } from './saved-graphical-contents';
 import { resumeGraphicalDraft } from './graphical-cv-history-editor';
 import './goal-graphical-history.css';
-import { bindingForReview, exactOperation, sameValue, validDraftView, validOrderCheck, validOrderPage, type CvDraftWorkspace, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
+import { paintHistoryChoice, referenceCues, shortJobTitle } from './history-choice';
+import { bindingForReview, exactOperation, sameGroups, sameOrder, sameValue, validDraftView, validOrderCheck, validOrderPage, type CvDraftWorkspace, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
 import { observeReviewText } from './review-text-interaction';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { SavedCvReceipts } from './saved-cv-receipt';
@@ -48,6 +49,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   reviewMessage.setAttribute('role', 'status');
   const list = doc.createElement('ul'), detail = doc.createElement('section');
   const rows = new Map<string, MaterialReview>();
+  const cues = referenceCues();
+  // The first review shown with each file version. Another one adds its own review label.
+  const fileOwners = new Map<string, string>();
   const graphRows = new Map<string, GraphicalItem>();
   let deferredItems: readonly DocumentHistoryItem[] = [];
   let openedGraphical: { review: GraphicalReview; view: ReturnType<typeof graphicalHistoryDetail>; held: boolean;
@@ -222,7 +226,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   function revealHistoryFocus(target: HTMLElement) {
     if (target !== activeElement() || !doc.getSelection()?.isCollapsed) return;
     const context = target === idField ? (validation.textContent ? field : label)
-      : target === displayed?.title ? target.nextElementSibling as HTMLElement : null;
+      : target === displayed?.title || list.contains(target) ? target.nextElementSibling as HTMLElement : null;
     const view = doc.defaultView;
     if (!view) return;
     const box = target.getBoundingClientRect();
@@ -361,7 +365,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   function choiceIdentity(row: MaterialReview) {
     const source = row.draft.source.officialSource;
     const kind = row.draft.request.kind === 'letter' ? 'Cover letter' : 'CV variant';
-    return { binding: reviewBinding(row), title: `${kind} · ${row.draft.source.listingTitle}`,
+    return { binding: reviewBinding(row), kind, title: row.draft.source.listingTitle,
       source: `Source ${source.authority} / ${source.tenant} / ${source.postingId}` };
   }
 
@@ -402,16 +406,31 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (displayed?.review.operation.operationId === id) displayed.status.textContent = refusal;
   }
 
+  function savedSectionOrder(row: MaterialReview): 'original' | 'different' | undefined {
+    const membership = row.draft.sectionMembership;
+    if (row.draft.request.kind !== 'cv' || row.state !== 'saved' || !row.document || !membership ||
+        !row.membershipRoot || !validHistoricalMaterial(row, goalId) || !membership.original.length ||
+        membership.omitted.length || !sameGroups(membership.original, membership.included)) return;
+    return sameOrder(membership.original, membership.included) ? 'original' : 'different';
+  }
+
   function reviewChoice(row: MaterialReview | UnavailableSectionReview) {
     const id = row.operation.operationId, original = recordedChoices.get(id);
     const knownLetter = knownLetterFiles.get(id), exactLetter = letterChoices.get(id);
     const last = receipts.last(id);
+    const heldChoice = (identity: ReturnType<typeof choiceIdentity>, state: string, compactState: string,
+      file: SavedDocument | null | undefined, referenceLabel: string) =>
+      ({ id, ...identity, state: `${state} · Check this review`, compactState, held: true, file, referenceLabel, order: undefined });
     if (!('draft' in row)) {
-      return { id, ...(original ?? { binding: reviewBinding(row), title: 'CV section review unavailable', source: '' }),
-        state: last ? `CV section review unavailable · ${unconfirmedCvFile(last)} · Check this review` : 'Check this review' };
+      const unknown = { binding: reviewBinding(row), kind: 'CV variant', title: '', source: '' };
+      return { id, ...(original ?? unknown), compactState: 'CV section review unavailable', held: true,
+        state: last ? `CV section review unavailable · ${unconfirmedCvFile(last)} · Check this review` : 'Check this review',
+        file: last, referenceLabel: 'Last confirmed file version', order: undefined };
     }
     if (heldFiles.has(id) || receipts.held(id) || last && original && !sameValue(original, choiceIdentity(row))) {
-      return { id, ...(original ?? choiceIdentity(row)), state: `${unconfirmedCvFile(last, receipts.recorded(row))} · Check this review` };
+      const recorded = receipts.recorded(row);
+      return heldChoice(original ?? choiceIdentity(row), unconfirmedCvFile(last, recorded), 'Unconfirmed', last ?? recorded,
+        last ? 'Last confirmed file version' : 'Unconfirmed recorded file version');
     }
     const exact = exactLetter?.review;
     const evidence = exact?.letterFileCustody || exact?.document ? exact : row;
@@ -421,41 +440,58 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       original && !sameValue(original, choiceIdentity(evidence)) ||
       !agreesWithLetterFile(evidence, letterFile ?? recorded));
     if (hold || conflict) {
-      const identity = original ?? (exact && choiceIdentity(exact)) ??
-        (conflict ? { binding: reviewBinding(row), title: 'Cover letter', source: '' } : choiceIdentity(row));
-      return { id, ...identity, state: `${hold ?? letterRefusal(letterFile, recorded)} · Check this review` };
+      const identity = original ?? (exact && choiceIdentity(exact)) ?? (conflict
+        ? { binding: reviewBinding(row), kind: 'Cover letter', title: '', source: '' } : choiceIdentity(row));
+      return heldChoice(identity, hold ?? letterRefusal(letterFile, recorded), 'Unconfirmed', letterFile ?? recorded,
+        letterFile ? 'Last confirmed file version' : 'Unconfirmed recorded file version');
     }
-    return { id, ...choiceIdentity(evidence), state: evidence.document ? 'File recorded'
-      : evidence.state === 'save_pending' ? 'Save pending' : 'Review only', file: evidence.document };
+    const state = evidence.document ? 'File recorded' : evidence.state === 'save_pending' ? 'Save pending' : 'Review only';
+    // Only the file which this receipt currently attributes to the review carries an order comparison.
+    const order = last && sameValue(last, evidence.document) ? savedSectionOrder(evidence) : undefined;
+    return { id, ...choiceIdentity(evidence), state, compactState: state, held: false, file: evidence.document,
+      referenceLabel: 'File version', order };
   }
 
   function paintChoice(control: HTMLButtonElement, row: MaterialReview | UnavailableSectionReview) {
-    const choice = reviewChoice(row);
-    const file: SavedDocument | null | undefined = 'file' in choice ? choice.file : undefined;
-    const fileVersion = file ? `${file.filename} · File version ${file.fileVersionId}` : '';
-    const references = [choice.source, `Review ID ${choice.id}`].filter(Boolean).join(' · ');
-    const values = [choice.title, choice.state, fileVersion, references];
-    const name = values.filter(Boolean).join(' · ');
-    if (!control.children.length) {
-      const summary = doc.createElement('span'), status = doc.createElement('span'), version = doc.createElement('span');
-      const refs = doc.createElement('span');
-      summary.className = 'review-choice-summary'; status.className = 'review-choice-state';
-      version.className = 'review-choice-file'; refs.className = 'review-reference';
-      summary.append(status, version); control.append(summary, refs);
+    const choice = reviewChoice(row), file = choice.file;
+    const action = choice.held ? 'Check this review'
+      : choice.kind === 'Cover letter' ? 'Open cover letter review' : 'Open CV review';
+    const job = choice.title ? shortJobTitle(choice.title)
+      : 'draft' in row ? 'Job title unavailable' : '';
+    const order = choice.order === 'original' ? 'Original section order'
+      : choice.order === 'different' ? 'Different section order' : '';
+    const reviewCue = () => cues.label('Review', choice.id);
+    let version = reviewCue();
+    if (file) {
+      version = cues.label(choice.referenceLabel === 'File version' ? 'Version' : choice.referenceLabel, file.fileVersionId);
+      const owner = fileOwners.get(file.fileVersionId) ?? choice.id;
+      fileOwners.set(file.fileVersionId, owner);
+      if (owner !== choice.id) version += ` · ${reviewCue()}`;
     }
-    const [summary, refs] = control.children;
-    const [status, version] = summary.children;
-    const title = control.firstChild as Text;
-    if (title.data !== `${choice.title} `) title.data = `${choice.title} `;
-    if (status.textContent !== `${choice.state} `) status.textContent = `${choice.state} `;
-    if (version.textContent !== (fileVersion ? `${fileVersion} ` : '')) version.textContent = fileVersion ? `${fileVersion} ` : '';
-    if (refs.textContent !== references) refs.textContent = references;
-    if (control.getAttribute('aria-label') !== name) control.setAttribute('aria-label', name);
-    control.dataset.reviewBinding = choice.binding;
+    const label = [action, choice.held && choice.kind === 'Cover letter' ? choice.kind : '', job,
+      choice.compactState, order, version].filter(Boolean).join(' · ');
+    const reviewReference = `Review ID ${choice.id}`;
+    const stated = choice.held ? choice.state.replace(/(^| · )Check this review$/, '') : '';
+    const warning = stated === choice.compactState ? '' : stated;
+    paintHistoryChoice(control, {
+      binding: choice.binding, label,
+      // A warning is part of the name, so the action never sounds like an ordinary recorded file.
+      name: [label, file?.filename, warning, choice.held ? choice.source : ''].filter(Boolean).join(' · '),
+      reference: file ? `${choice.referenceLabel} ${file.fileVersionId}` : reviewReference,
+      reviewReference: file ? reviewReference : '',
+      title: choice.title && `${choice.kind} · ${choice.title}`, filename: file?.filename ?? '', source: choice.source,
+      reason: choice.held ? choice.state : '',
+      order: choice.order === 'original' ? 'The sections appear in the same order as in the original CV.'
+        : choice.order === 'different' ? 'The same sections appear in a different order from the original CV.' : '',
+    }, paint => {
+      // A new row has nothing to protect. An existing one keeps selected or pressed lines until released.
+      if (control.isConnected) updateLetterText(control.parentElement!, () => control.isConnected, paint);
+      else paint();
+    });
   }
 
   function paintLetterChoice(control: HTMLButtonElement, row: MaterialReview, current: () => boolean) {
-    updateLetterText(control, () => current() && rows.get(row.operation.operationId) === row, () => paintChoice(control, row));
+    updateLetterText(control.parentElement!, () => current() && rows.get(row.operation.operationId) === row, () => paintChoice(control, row));
   }
 
   function updateLetterText(target: HTMLElement, current: () => boolean, update: () => void) {
@@ -767,6 +803,12 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         let retained: HTMLLIElement | undefined;
         if (before === null) { rows.clear(); unavailable.clear(); heldFiles.clear(); graphRows.clear(); }
         for (const observed of items) {
+          cues.note(historyPosition(observed));
+          const listed = isGraphicalItem(observed) ? ('graphical' in observed ? observed.graphical : null)
+            : 'review' in observed ? observed.review : null;
+          if (listed?.document) cues.note(listed.document.fileVersionId);
+        }
+        for (const observed of items) {
           // A receipt can finish opening while the page waits for a text selection.
           checkGraphicalIdentity(observed);
           if (isGraphicalItem(observed)) {
@@ -774,15 +816,15 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
             graphRows.set(id, observed);
             if (reader && focusedReview === graphicalRowKey(observed) && reader.parentElement instanceof HTMLLIElement) {
               retained = reader.parentElement;
-              paintGraphicalChoice(reader, observed);
+              paintGraphicalChoice(reader, observed, cues);
               elements.push(retained);
             } else {
               const control = button('', () => {
                 if (list.contains(control) && !control.hasAttribute('aria-disabled')) void open(id, control);
               });
-              paintGraphicalChoice(control, observed);
               const element = doc.createElement('li');
               element.append(control); elements.push(element);
+              paintGraphicalChoice(control, observed, cues);
             }
             continue;
           }
@@ -818,9 +860,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
             elements.push(retained);
           } else {
             const control = button('', () => { if (list.contains(control)) void open(id, control, rows.get(id)); });
-            paintChoice(control, row);
             const element = doc.createElement('li');
             element.append(control); elements.push(element);
+            paintChoice(control, row);
           }
         }
         if (before) list.append(...elements);
@@ -994,7 +1036,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (graphRows.has(id)) {
       graphRows.set(id, visible);
       const control = rowControl(id);
-      if (control) paintGraphicalChoice(control, visible);
+      if (control) paintGraphicalChoice(control, visible, cues);
     }
     displayedReview = ticket;
     cvDetail = undefined; displayed = null;

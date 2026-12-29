@@ -96,7 +96,7 @@ pub(crate) enum Reply {
     },
 }
 
-fn fits(value: &impl Serialize, limit: usize) -> bool {
+pub(super) fn fits(value: &impl Serialize, limit: usize) -> bool {
     let mut buffer = vec![0; limit];
     serde_json::to_writer(buffer.as_mut_slice(), value).is_ok()
 }
@@ -115,7 +115,10 @@ impl Reply {
     }
 }
 
-fn input<T: DeserializeOwned + Serialize>(window: &str, envelope: &Value) -> Result<T, Reason> {
+pub(super) fn input<T: DeserializeOwned + Serialize>(
+    window: &str,
+    envelope: &Value,
+) -> Result<T, Reason> {
     if window != "main" {
         return Err(Reason::WorkspaceUnavailable);
     }
@@ -148,7 +151,24 @@ impl Reference {
         Ok(())
     }
 
-    fn resolve(&self, root: &Path) -> Result<Original, Reason> {
+    pub(super) fn single_cv_packet(&self, root: &Path) -> Result<&Receipt, Reason> {
+        self.validate()?;
+        let packet = self.resolve_packet(root)?;
+        match packet.members() {
+            [member] if self.member_index == 0 && member.role == Role::Cv => {}
+            _ => return Err(Reason::UnsupportedOriginal),
+        }
+        let members =
+            verified_members(root, packet.members()).map_err(|_| Reason::FileUnconfirmed)?;
+        if packet.binding.local_preparation.is_some()
+            || !matches!(members.as_slice(), [file] if file.origin == career_documents::DocumentOrigin::Provided)
+        {
+            self.resolve(root)?;
+        }
+        Ok(packet)
+    }
+
+    fn resolve_packet(&self, root: &Path) -> Result<&Receipt, Reason> {
         let packet = check(root, &self.packet.operation)
             .map_err(|_| Reason::PacketUnconfirmed)?
             .ok_or(Reason::PacketUnconfirmed)?;
@@ -164,6 +184,11 @@ impl Reference {
         {
             return Err(Reason::PacketUnconfirmed);
         }
+        Ok(&self.packet)
+    }
+
+    fn resolve(&self, root: &Path) -> Result<Original, Reason> {
+        let binding = &self.resolve_packet(root)?.binding;
         let member = binding
             .members
             .get(self.member_index)

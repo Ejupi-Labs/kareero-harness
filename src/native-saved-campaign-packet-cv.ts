@@ -133,6 +133,8 @@ function validReference(reference: unknown): reference is SavedPacketCvReference
     validGoalReceipt(reference.packet as unknown as PacketReceipt, reference.entry.goalId);
 }
 
+export { bounded as boundedSavedPacketWire, validReference as validSavedPacketCvReference };
+
 function validOriginal(value: unknown, reference: SavedPacketCvReference): value is SavedPacketCvReview {
   if (!keys(value, 'operation', 'contentDigest', 'state', 'document', 'draft') || value.state !== 'saved' ||
       !keys(value.operation, 'operationId', 'reviewDigest') || !keys(value.document, ...documentFields) ||

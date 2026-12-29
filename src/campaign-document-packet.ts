@@ -5,6 +5,7 @@ import { focusWorkspaceControl } from './workspace-focus';
 import { watchPacketReading } from './campaign-packet-reading';
 import { exactSavedPacketValue, type SavedPacketCvReference, type SavedPacketCvService } from './native-saved-campaign-packet-cv';
 import { mountSavedPacketCvReader, watchSavedPacketCvPress } from './saved-campaign-packet-cv';
+import { savedPacketLettersPanel, type createNativeSavedPacketLetters } from './saved-campaign-packet-letters';
 
 export type PacketRole = 'cv' | 'cover_letter' | 'other';
 export type PacketMember = { role: PacketRole; fileVersionId: string; filename: string; contentDigest: string };
@@ -40,6 +41,7 @@ type Options = {
   context: PacketContext;
   service: CampaignPacketService;
   savedCv?: SavedPacketCvService;
+  savedLetters?: ReturnType<typeof createNativeSavedPacketLetters>;
   onBack: () => void;
   onPrepareMaterial?: (refuse: (message: string) => void, currentEntry: () => boolean) => void;
   onReviewEmail?: (packet: PacketReceipt) => void;
@@ -152,6 +154,7 @@ export function createCampaignPacket(options: Options) {
   let reading: ReturnType<typeof watchPacketReading> | undefined;
   let readerPress: ReturnType<typeof watchSavedPacketCvPress> | undefined;
   let cvReader: ReturnType<typeof mountSavedPacketCvReader> | undefined;
+  let letterReader: ReturnType<typeof savedPacketLettersPanel> | undefined;
   let readerNotice = '';
   let retireEntryName: (() => void) | undefined;
   let awaitingRelease = false;
@@ -274,6 +277,9 @@ export function createCampaignPacket(options: Options) {
       exactSavedPacketValue(review, reference.packet) && review.binding.members[memberIndex]?.role === 'cv';
     const reader = mountSavedPacketCvReader({ slot, opener, reference, service: options.savedCv!, current, surface, receiptCurrent,
       checkpoint: retainsSelection => reading?.checkpoint(retainsSelection), continues: readerPress?.continues, deadlineMs: options.deadlineMs,
+      onSuspend() {
+        if (letterReader && surface.contains(letterReader.panel)) letterReader.retirePending();
+      },
       onBack() {
         if (cvReader !== reader) return;
         const canReturn = current();
@@ -326,6 +332,10 @@ export function createCampaignPacket(options: Options) {
         readerNotice = `The saved CV reader was closed. To read ${member.filename} · Version ${member.fileVersionId} again, open saved packet ${reference.packet.operation.packetVersionId}.`;
       }
       retireCvReader();
+    }
+    if (letterReader) {
+      if (letterReader.panel.contains(doc.activeElement)) previous = 'find-saved-letters';
+      letterReader.dispose(); letterReader = undefined;
     }
     const scroll = passive ? captureDocumentScroll(doc) : undefined;
     // A retired radio must not affect its replacement's native group if reinserted.
@@ -418,6 +428,17 @@ export function createCampaignPacket(options: Options) {
         list.append(item);
       }
       card.append(list);
+      if (options.savedLetters && context.campaignId && review.state === 'saved' && scoped(review) &&
+          review.binding.members.length === 1 && review.binding.members[0].role === 'cv' && canReadSavedCv(review)) {
+        const reference: SavedPacketCvReference = { packet: structuredClone(review), memberIndex: 0,
+          entry: { goalId: context.selection.goalId, campaignId: context.campaignId, vacancyId: context.selection.vacancyId } };
+        const reader = savedPacketLettersPanel(doc, prefix + 'saved-letters', reference, options.savedLetters,
+          (): boolean => letterReader === reader && !awaitingRelease && !!review && exactSavedPacketValue(review, reference.packet) &&
+            scoped(review) && canReadSavedCv(review), () => reading?.checkpoint());
+        reader.finder.dataset.packetFocus = 'find-saved-letters';
+        letterReader = reader;
+        card.append(reader.panel);
+      }
       const note = doc.createElement('p');
       note.textContent = canReadSavedCv(review) && review.binding.members.some(member => member.role === 'cv')
         ? 'To see the original Word paragraphs, choose Read saved CV, then Compare saved text. This comparison does not verify claims or send files.'
@@ -911,6 +932,7 @@ export function createCampaignPacket(options: Options) {
     generation++; listGeneration++;
     locator = undefined;
     retireCvReader(); readerNotice = '';
+    letterReader?.dispose(); letterReader = undefined;
     reading?.dispose(); reading = undefined;
     readerPress?.dispose(); readerPress = undefined;
     if (working && pending) status = pending.kind === 'save' ? 'The save is not confirmed. Check this same save.'

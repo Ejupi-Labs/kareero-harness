@@ -589,6 +589,14 @@ fn saved_cv_binding_has_one_local_main_read_permission() {
 }
 
 #[test]
+fn saved_packet_letters_has_one_local_main_read_permission() {
+    let permission = "allow-read-saved-campaign-packet-letters";
+    let command = "read_saved_campaign_packet_letters";
+    assert_local_presentation_command(permission, command);
+    assert_eq!(HOST.matches(command).count(), 1);
+}
+
+#[test]
 fn saved_cv_text_comparison_has_one_local_main_read_permission() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-compare-saved-campaign-cv-text";

@@ -1397,6 +1397,32 @@ class KeyboardEvidence(unittest.TestCase):
         self.assertEqual(len(matching), 1)
         self.assertFalse(matching[0].kwargs.get('reverse', False))
 
+    def test_cold_history_finds_the_named_row_by_the_full_review_reference_beside_it(self):
+        version, review = '00000000-0000-4000-8000-000000000010', '00000000-0000-4000-8000-000000000011'
+        document = SimpleNamespace(version=version, operation=review, digest='a' * 64)
+        name = f'Open CV review · {cv.ROLE} · File recorded · Version ending 0010 · CV variant.docx'
+        lines = [f'File version {version}', f'Review ID {review}', f'CV variant · {cv.ROLE}',
+                 'Filename CV variant.docx', 'Source greenhouse / synthetic / 42']
+
+        def history_row(key, name=name, lines=lines):
+            return [row(key, None, 'list item'), row(key + '-open', key, 'push button', name),
+                    *(row(f'{key}-{index}', key, 'paragraph', text=line) for index, line in enumerate(lines))]
+
+        actor, workspace = Mock(), Mock()
+        workspace.snapshot.return_value = 'same native originals'
+        with patch.object(cv, 'open_goal'), patch.object(cv, 'inspect_and_compare'), \
+                patch.object(cv, 'compare_current_draft'), patch.object(cv, 'check_record'):
+            cv.cold_history(actor, workspace, SimpleNamespace(document=document), Mock())
+        selector = next(call.kwargs['selector'] for call in actor.activate.call_args_list if 'selector' in call.kwargs)
+        rows = history_row('other', name.replace('0010', '0015'),
+                           [line.replace(review, version) for line in lines]) + history_row('exact')
+        self.assertEqual([item['id'] for item in selector(rows)], ['exact-open'])
+        for position in range(len(lines)):
+            changed = [*lines[:position], lines[position] + '0', *lines[position + 1:]]
+            self.assertEqual(selector(history_row('changed', lines=changed) + history_row('beside', 'Another')), [])
+        with self.assertRaises(cv.WindowFailure):
+            selector(history_row('first') + history_row('second'))
+
     def test_draft_entry_refusal_survives_timeout_and_preserves_a_real_window_failure(self):
         journey = cv.Journey(Mock(), Mock())
         reason = 'campaign-draft-material-arrival'
