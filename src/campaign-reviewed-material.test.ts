@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { personalLetterNotice } from './personal-letter-delivery';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCampaignReviewedMaterial, type LetterRead, type MaterialRequest, type MaterialReview, type MaterialService } from './campaign-reviewed-material';
 import type { CvDraftService, DraftView, Result } from './campaign-cv-draft';
@@ -1834,6 +1835,20 @@ describe('deliberate local Campaign letter preparation', () => {
         expect(app.root.textContent).toContain('Vi sottopongo la mia candidatura.');
       } finally { app.view.dispose(); }
     });
+
+  it('says that Kareero cannot send an untouched personal letter where saving it is offered', async () => {
+    const app = await localSetup();
+    try {
+      await flush();
+      expect(app.root.textContent).not.toContain(personalLetterNotice);
+      app.control('check-local-letter').click(); await flush();
+      app.control('prepare-local-letter').click(); await flush();
+      expect(app.control('save').textContent).toBe('Save this document');
+      const notice = [...app.root.querySelectorAll('p')].filter(line => line.textContent === personalLetterNotice);
+      expect(notice).toHaveLength(1);
+      expect(notice[0].compareDocumentPosition(app.control('save')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    } finally { app.view.dispose(); }
+  });
 
   function retainedLocalLetter() {
     const original = localValue({ ...context, operationId: operation.operationId, kind: 'letter', language: 'it',
