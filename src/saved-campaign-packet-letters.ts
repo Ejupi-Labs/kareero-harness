@@ -242,8 +242,9 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
     }
     authored('closing');
     paragraph(detail, `${file.filename} · ${file.byteLength} bytes · SHA-256 ${file.contentDigest}`);
-    status.textContent = '';
     detail.hidden = false;
+    // Focus on the opened title says what opened. A person who moved on hears where it is instead.
+    status.textContent = move ? '' : `The saved letter is open below this list: ${title.textContent}.`;
     if (move) { list.hidden = true; focusWorkspaceControl(title); }
   }
   const finder = action('Find saved letters', trigger => void find(trigger));

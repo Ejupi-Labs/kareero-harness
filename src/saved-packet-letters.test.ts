@@ -279,6 +279,31 @@ it.each((['list', 'open'] as const).flatMap(phase => (['hidden', 'detached'] as 
     expectNoEffects(view);
   });
 
+it('says where the letter opened when the person moved on while it was being checked', async () => {
+  const data = fixture('ordinary');
+  let release!: (reply: unknown) => void;
+  const reader = vi.fn<Invoke>().mockResolvedValueOnce(data.listed)
+    .mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+  const view = await enter('Direct', data, reader);
+  await view.click(view.button(label));
+  await view.click(opens(view.host)[0]);
+  const next = view.button('Review application channels')!;
+  next.focus();
+  release(data.opened(0));
+  await flush();
+
+  const { pin, file } = data.letters[0];
+  const status = view.button(label)!.parentElement!.querySelector('[role="status"]')!;
+  expect(status.textContent).toBe(
+    `The saved letter is open below this list: ${file.filename} · Revision 1 · Version ${pin.document.fileVersionId}.`);
+  expect(document.activeElement).toBe(next);
+  expect(opens(view.host)).toHaveLength(2);
+  const wording = [...view.host.querySelectorAll('p')].find(node => node.textContent === file.contents.revision.wording.opening)!;
+  expect(wording.closest('[hidden], [inert]')).toBeNull();
+  expect(opens(view.host)[0].compareDocumentPosition(wording) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expectNoEffects(view);
+});
+
 async function openMounted(data: ReturnType<typeof fixture>, opened: ReturnType<ReturnType<typeof fixture>['opened']>) {
   const list = { ...data.listed, items: [data.listed.items[0]] };
   const reader = vi.fn<Invoke>().mockResolvedValueOnce(list).mockResolvedValueOnce(opened);
