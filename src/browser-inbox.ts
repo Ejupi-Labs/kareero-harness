@@ -153,11 +153,24 @@ export function mountBrowserInbox(
     return assignments.filter(choice => sessionGoalId === undefined || choice.goal.id === sessionGoalId);
   }
 
-  function unreadableMessage(label: string) {
-    return unconfirmedMessage(label) + (sessionGoalId === undefined
-      ? ' The listings of the goal you chose cannot be read, so this listing may already be linked to it.'
+  // Why a link stays unconfirmed when the goal cannot be read. It describes the button and is not part of its name.
+  function unreadableExplanation(of: HTMLButtonElement) {
+    return { of, text: (sessionGoalId === undefined
+      ? 'The listings of the goal you chose cannot be read, so this listing may already be linked to it.'
         + ' Another goal is not offered until they can be read.'
-      : ' The listings of the goal you chose cannot be read.') + ' Try Check assignment again later. ' + heldMessage;
+      : 'The listings of the goal you chose cannot be read.') + ' Try Check assignment again later. ' + heldMessage };
+  }
+
+  function newestFirst(listing: BrowserListing) {
+    return offeredChoices().filter(other => sharesIdentity(other.item, listing)).reverse();
+  }
+
+  // A later choice may have taken the listing an earlier one still names, or the reverse.
+  async function otherHolder(choice: BrowserAssignment) {
+    for (const other of newestFirst(choice.item)) {
+      if (!live) return;
+      if (other !== choice && await readLink(other).catch(() => 'unknown' as const) === 'linked') return other;
+    }
   }
 
   // Reads only. 'absent' means the chosen goal does not hold this listing.
@@ -274,13 +287,14 @@ export function mountBrowserInbox(
       const { goal, label } = choice;
       type Finish = ReturnType<typeof screen.afterAssignment>;
 
-      function done(finish: Finish) {
-        const confirmed = linkedMessage(label);
-        finish(exit, confirmed, { prepare: preparationAction(goal, confirmed), shown: () => retireListing(item) });
+      function done(finish: Finish, holder = choice) {
+        const confirmed = linkedMessage(holder.label);
+        finish(exit, confirmed, { prepare: preparationAction(holder.goal, confirmed), shown: () => retireListing(item) });
       }
-      function uncertain(finish: Finish, message = unconfirmedMessage(label)) {
+      function uncertain(finish: Finish, message = unconfirmedMessage(label), unreadable = false) {
         const verify = nextAction('Check assignment', check);
-        finish(verify, message, { others: otherReviews(choice) });
+        finish(verify, message, { others: otherReviews(choice),
+          explanation: unreadable ? unreadableExplanation(verify) : undefined });
       }
       // The store gives a listing one goal. A refusal here means an earlier choice took it.
       function refused(finish: Finish, taken: BrowserAssignment[]) {
@@ -322,15 +336,20 @@ export function mountBrowserInbox(
         const finish = screen.afterAssignment();
         present('Checking the selected goal…');
         try {
-          const read = await readLink(choice).catch(() => 'unknown' as const);
+          const read = await readLink(choice).catch(() => 'unreadable' as const);
           if (!live) return;
           if (read === 'linked') { done(finish); return; }
+          const holder = await otherHolder(choice);
+          if (!live) return;
+          if (holder) { done(finish, holder); return; }
           const waiting = await api.pending().catch(() => undefined);
           if (!live) return;
           const valid = waiting && validBrowserListing(waiting) ? waiting : null;
           if (waiting !== undefined) anotherWaiting = Boolean(valid) && !sharesIdentity(valid!, item);
-          if (read === 'unknown') uncertain(finish, unreadableMessage(label));
-          else if (valid && exactCapture(valid, item)) stillWaiting(finish);
+          // The store keeps a listing waiting only while it has no goal, so an exact
+          // waiting listing is not linked even when the goal could not be read.
+          if (read !== 'unknown' && valid && exactCapture(valid, item)) stillWaiting(finish);
+          else if (read !== 'absent') uncertain(finish, unconfirmedMessage(label), true);
           else if (waiting === undefined) {
             uncertain(finish, unconfirmedMessage(label) + ' The browser inbox cannot be read. ' + heldMessage);
           } else uncertain(finish);
@@ -380,9 +399,10 @@ export function mountBrowserInbox(
     }
     if (earlier) {
       const verify = nextAction('Check assignment', assignment(earlier.choice).check);
-      const message = earlier.read === 'unknown' ? unreadableMessage(earlier.choice.label)
-        : unconfirmedMessage(earlier.choice.label);
-      finish(title, message, { item: observation, controls: [verify, ...otherReviews(earlier.choice)] }, verify);
+      finish(title, unconfirmedMessage(earlier.choice.label), {
+        item: observation, controls: [verify, ...otherReviews(earlier.choice)],
+        explanation: earlier.read === 'unknown' ? unreadableExplanation(verify) : undefined,
+      }, verify);
       return;
     }
 
@@ -410,7 +430,6 @@ export function mountBrowserInbox(
       const offered = offeredChoices();
       const tied = item ? choicesFor(item) : [];
       const forWaiting = tied.filter(choice => offered.includes(choice)).at(-1) ?? tied.at(-1);
-      const newestFirst = (listing: BrowserListing) => offered.filter(other => sharesIdentity(other.item, listing)).reverse();
       let choice = after !== undefined ? offered[after ? (offered.indexOf(after) + 1) % offered.length : 0]
         : forWaiting || (skipEarlier || !offered.length ? undefined : newestFirst(offered[0].item)[0]);
       if (!choice) {
@@ -420,14 +439,9 @@ export function mountBrowserInbox(
       }
       if (!offered.includes(choice)) { review(choice.item, finish, 'another goal'); return; }
       let read = await readLink(choice).catch(() => 'unknown' as const);
-      // A later choice may have taken the listing an earlier one still names, or the reverse.
       if (after === undefined && read !== 'linked') {
-        for (const other of newestFirst(choice.item)) {
-          if (!live || other === choice || await readLink(other).catch(() => 'unknown' as const) !== 'linked') continue;
-          choice = other;
-          read = 'linked';
-          break;
-        }
+        const holder = await otherHolder(choice);
+        if (holder) { choice = holder; read = 'linked'; }
       }
       if (!live) return;
       review(choice.item, finish, { choice, read, anotherWaiting: Boolean(item) && !sharesIdentity(choice.item, item!) });

@@ -12,12 +12,16 @@ type Review = {
   controls?: HTMLElement[];
   content?: HTMLElement[];
   exit?: false | { label: string; primary?: boolean };
+  explanation?: Explanation;
 };
+/** Visible text that describes a control without becoming part of its name. */
+type Explanation = { of: HTMLButtonElement; text: string };
 
 export type ManualResult = (title: string, message: string, view: Review, next: HTMLButtonElement) => void;
 
 let assignmentNumber = 0;
 let inboxHeadingNumber = 0;
+let explanationNumber = 0;
 const inboxProgressDelay = 250;
 const unavailableControl = '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled';
 
@@ -64,6 +68,10 @@ export function listingDecision(
   status.setAttribute('role', 'status');
   status.setAttribute('aria-atomic', 'true');
   status.className = 'listing-status';
+  const explanation = doc.createElement('p');
+  explanation.className = 'listing-explanation';
+  explanation.id = 'listing-explanation-' + ++explanationNumber;
+  let described: HTMLButtonElement | undefined;
   const controls = doc.createElement('div');
   controls.className = 'actions listing-controls';
   const content = doc.createElement('div');
@@ -198,7 +206,17 @@ export function listingDecision(
   let readingGoals: AbortController | undefined;
   let readingDestination: AbortController | undefined;
   let readingInbox: AbortController | undefined;
+  function explain({ of, text }: Explanation) {
+    explanation.textContent = text;
+    status.after(explanation);
+    of.setAttribute('aria-describedby', explanation.id);
+    described = of;
+  }
+
   function clearAssignment(liveStatus = true) {
+    described?.removeAttribute('aria-describedby');
+    described = undefined;
+    explanation.remove();
     if (decision.dataset.focusFrom) {
       if (heading.id === decision.dataset.focusFrom) heading.removeAttribute('id');
       delete decision.dataset.focusFrom;
@@ -252,6 +270,7 @@ export function listingDecision(
     if (title.textContent !== (item?.title ?? '')) title.textContent = item?.title ?? '';
     if (source.textContent !== (item?.source ?? '')) source.textContent = item?.source ?? '';
     report(message, continuation, undefined, !inboxRead);
+    if (view.explanation) explain(view.explanation);
     if (continuation) status.dataset.focusIdentity = '';
     if (kind === 'manual-listings' && continuation && view.verifiedAssignment) {
       heading.id = continuation.id + '-heading';
@@ -470,13 +489,16 @@ export function listingDecision(
     const finish = whenStatusFree(controller, leave);
     // `shown` runs only once the message is on screen, which a selection can delay.
     return (target: HTMLButtonElement, message: string,
-      { prepare, others = [], shown }: { prepare?: HTMLButtonElement; others?: HTMLButtonElement[]; shown?: () => void } = {},
+      { prepare, others = [], explanation: why, shown }: {
+        prepare?: HTMLButtonElement; others?: HTMLButtonElement[]; explanation?: Explanation; shown?: () => void;
+      } = {},
     ) => finish(() => {
       pending = undefined;
       const destination = target === back ? back : controls;
       const transfer = waiting() && controls.contains(destination)
         && !destination.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
       report(message, transfer ? target : undefined);
+      if (why) explain(why);
       if (target !== back) {
         controls.prepend(target);
         target.after(...others);
