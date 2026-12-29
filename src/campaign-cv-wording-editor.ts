@@ -42,14 +42,24 @@ export function focusWordingControl(control: HTMLElement) {
   }
 }
 
-const openEditors = new WeakMap<Element, (next: () => void) => void>();
+type OpenEditor = { requestLeave(next: () => void): void; close(): void };
+const openEditors = new WeakMap<Element, OpenEditor>();
+
+function openEditor(within: Element) {
+  const panel = within.querySelector('.campaign-cv-wording');
+  return panel ? openEditors.get(panel) : undefined;
+}
 
 /** Run `next` once the wording editor shown inside `within`, if any, allows it to be removed. */
 export function leaveOpenWording(within: Element, next: () => void) {
-  const panel = within.querySelector('.campaign-cv-wording');
-  const requestLeave = panel && openEditors.get(panel);
-  if (requestLeave) requestLeave(next);
+  const editor = openEditor(within);
+  if (editor) editor.requestLeave(next);
   else next();
+}
+
+/** Return the editor inside `within` to its draft. Only for a departure `leaveOpenWording` has allowed. */
+export function closeOpenWording(within: Element) {
+  openEditor(within)?.close();
 }
 
 export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options) {
@@ -1379,7 +1389,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   if (source) focusProposal();
   else if (lookupScope) focusWorkspaceControl(checkButton, actions);
   else focusWordingControl(checkButton);
-  openEditors.set(panel, requestLeave);
+  openEditors.set(panel, { requestLeave, close: returnToDraft });
   return { requestLeave, departure, dispose() {
     openEditors.delete(panel);
     disposed = true; pendingPublication = undefined; comparisonPublication = undefined; clearedPublisher = undefined;

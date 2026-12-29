@@ -18,9 +18,11 @@ The covered exits include Today, Settings, the goal's own actions, the Back acti
 
 Discarding takes effect only when the departure happens. If another check refuses the departure, or the wording changes while a check is waiting, the editor and its words remain.
 
-## A replaced list releases its editor
+## A covered application releases its wording editor
 
-A retained candidate list can sit above a shortlist whose open row holds the editor. Opening a candidate answers for that editor first, then closes it and returns the shortlist to its list. Later exits, including Today and Settings, leave as they would if no editor had been opened.
+A retained candidate list can sit above a shortlist whose open row holds the editor. Opening a candidate answers for that editor first, then closes only the editor, back to its draft. Later exits, including Today and Settings, leave as they would if no editor had been opened.
+
+The covered application itself stays. Returning from the candidate shows it again with an unsaved cover letter, the choices for a new document and everything else it held, and its own Back action returns to the shortlist.
 
 ## Not covered
 

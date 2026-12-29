@@ -204,9 +204,12 @@ it.each(['typed wording', 'an untouched editor'] as const)(
     expect(written.isConnected).toBe(false);
 
     await press(named('Back to document preparation')[0]);
-    // The shortlist is a list again, not the editor that was replaced.
-    expect(named('Prepare application')).toHaveLength(2);
+    // The application covered by the candidate is back on its draft, without the editor.
+    expect(named('Prepare application')).toHaveLength(1);
+    expect(document.querySelector('[data-test-editor]')).toBeTruthy();
     expect(field()).toBeNull();
+    await press(named('Back to document preparation')[0]);
+    expect(named('Prepare application')).toHaveLength(2);
     await press(named('Prepare application')[0]);
     await press(named('Settings')[0]);
     expect(document.querySelector('[data-focus="settings-heading"]')).toBeTruthy();

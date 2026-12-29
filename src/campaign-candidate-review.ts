@@ -1,5 +1,5 @@
 import { rowPacketNavigation, type RowPacketMount } from './campaign-packet-row';
-import { leaveOpenWording } from './campaign-cv-wording-editor';
+import { closeOpenWording, leaveOpenWording } from './campaign-cv-wording-editor';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { recordedReply, recordedScope, type CandidateAction, type CandidateScope, type CandidateState,
   type DiscoveryConnection, type OnlineDiscovery } from './local-online-discovery';
@@ -46,8 +46,9 @@ export function mountCandidateReview(host: HTMLElement, scope: CandidateScope, s
   const section = doc.createElement('section'), heading = doc.createElement('h2'), notice = doc.createElement('p'), content = doc.createElement('div');
   heading.textContent = 'Retained candidates'; heading.tabIndex = -1; notice.setAttribute('role', 'status');
   const navigation = rowPacketNavigation(host, section, openPacket && ((panel, row, back) => {
-    // The shortlist below can hold its own open row, which this one replaces.
-    shortlist?.closeRow();
+    // A row left open in the shortlist below stays as it was. Its wording editor, already
+    // answered for, must not go on refusing later exits from out of sight.
+    closeOpenWording(content);
     return openPacket(panel, row, back);
   }));
   let live = true, busy = false, mustCheck = false;
