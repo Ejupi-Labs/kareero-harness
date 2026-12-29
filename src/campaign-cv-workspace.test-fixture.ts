@@ -29,9 +29,25 @@ export async function leaveDirtyWording(root: HTMLElement, destination: 'Today' 
     expect(field.value).toBe(proposal);
     expect([field.selectionStart, field.selectionEnd]).toEqual([3, 11]);
   }
+  // Returning to the same spelling does not renew an earlier decision.
+  activate(label(root, destination)); await tick();
+  const previous = label(root, 'Discard unsaved wording');
+  for (const value of [proposal + ' revised', proposal]) {
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  activate(previous); await tick();
+  expect(root.querySelector('#campaign-cv-wording-proposal')).toBe(field);
+  expect(field.value).toBe(proposal);
+
   activate(label(root, destination)); await tick();
   expect(field.isConnected).toBe(true);
-  activate(label(root, 'Discard unsaved wording')); await tick();
+  const discard = label(root, 'Discard unsaved wording');
+  expect(discard).not.toBe(previous);
+  // A native selection notification can follow the move to the prompt.
+  field.ownerDocument.dispatchEvent(new Event('selectionchange'));
+  expect(document.activeElement).toBe(label(root, 'Keep editing'));
+  activate(discard); await tick();
   expect(root.querySelector('#campaign-cv-wording-proposal')).toBeNull();
   if (destination === 'Document review history') expect(label(root, 'Back to goal')).toBeTruthy();
   else expect(root.querySelector(`[data-action="${destination.toLowerCase()}"]`)?.getAttribute('aria-current')).toBe('page');
