@@ -187,3 +187,29 @@ fn mixed_history_names_future_versions_and_holds_damaged_graphical_metadata() {
         json!({"reviews":expected,"nextBefore":null})
     );
 }
+
+#[test]
+fn photo_ownership_of_another_position_does_not_hide_a_damaged_legacy_row() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let goal = Uuid::new_v4();
+    {
+        let mut bound = graphical_store(root);
+        let tx = bound.db.transaction().unwrap();
+        storage_schema::enable_photo_choices(&tx).unwrap();
+        legacy_row(&tx, goal, position(2));
+        legacy_row(&tx, goal, position(1));
+        tx.execute(
+            "INSERT INTO cv_photo_edits VALUES (?1,'other-draft',1,'generation','digest','{}')",
+            [position(2).to_string()],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let before = std::fs::read(root.join(FILE)).unwrap();
+    assert!(matches!(
+        Reviews::default().mixed_catalogue(None, root, goal, None),
+        Err(Error::StoreUnavailable)
+    ));
+    assert_eq!(std::fs::read(root.join(FILE)).unwrap(), before);
+}
