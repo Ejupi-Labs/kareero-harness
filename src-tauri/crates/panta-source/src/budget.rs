@@ -58,12 +58,16 @@ pub(crate) struct Budget {
     binding: [u8; 32],
     #[cfg(test)]
     pub(crate) before_reservation_commit: Option<fn(&Connection)>,
+    /// Set once a reservation reaches its commit, whose failure leaves the charge unknown.
+    pub(crate) commit_started: bool,
 }
 
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) struct PreviewBudget {
     profile: PathBuf,
     original_binding: Option<[u8; 32]>,
+    /// A failed opening found a provider entry, so this connection may no longer create one.
+    found_provider_entry: bool,
     #[cfg(target_os = "linux")]
     root: std::sync::Arc<budget_file::linux::ReviewRoot>,
     #[cfg(windows)]
@@ -88,12 +92,18 @@ impl PreviewBudget {
         Ok(Self {
             profile: profile.to_owned(),
             original_binding,
+            found_provider_entry: false,
             root,
         })
     }
 
     pub(crate) fn has_history(&self) -> bool {
         self.original_binding.is_some()
+    }
+
+    pub(crate) fn remember_provider_entry(&mut self) {
+        self.found_provider_entry |=
+            fs::symlink_metadata(self.profile.join("swiss-listing-access")).is_ok();
     }
 
     #[cfg(target_os = "linux")]
@@ -125,7 +135,10 @@ impl PreviewBudget {
     ) -> Result<Budget, AccessError> {
         let opened = self.root.open(
             &self.profile,
-            self.original_binding,
+            budget_file::linux::ReviewedHistory {
+                binding: self.original_binding,
+                may_create: !self.found_provider_entry,
+            },
             before_use,
             after_creation,
             after_stage,
@@ -148,7 +161,9 @@ impl PreviewBudget {
     pub(crate) fn open(&self, before_use: impl FnOnce()) -> Result<Budget, AccessError> {
         let guard = self.root.guard(&self.profile)?;
         let original = budget_file::binding(&guard.path)?;
-        if self.original_binding.is_some() && self.original_binding != original {
+        if (self.original_binding.is_some() && self.original_binding != original)
+            || (self.found_provider_entry && original.is_none())
+        {
             return Err(AccessError::LocalStateUnavailable);
         }
         let held = original.map(|_| guard.hold_history()).transpose()?;
@@ -570,6 +585,7 @@ impl Budget {
             ordinary_origin: None,
             profile: profile.to_owned(),
             binding,
+            commit_started: false,
             #[cfg(test)]
             before_reservation_commit: None,
         })
@@ -673,6 +689,7 @@ impl Budget {
         now: i64,
         retained: Option<&RetainedAdmission>,
     ) -> Result<(), AccessError> {
+        self.commit_started = false;
         #[cfg(windows)]
         let _ordinary_history = self.hold_ordinary_history()?;
         #[cfg(target_os = "linux")]
@@ -732,6 +749,7 @@ impl Budget {
         custody.verify(&tx, true)?;
         #[cfg(target_os = "linux")]
         Self::verify_ordinary_root(self.ordinary_root.as_deref(), &self.profile, self.binding)?;
+        self.commit_started = true;
         tx.commit()?;
         Ok(())
     }

@@ -24,6 +24,22 @@ A retained candidate list can sit above a shortlist whose open row holds the edi
 
 The covered application itself stays. Returning from the candidate shows it again with an unsaved cover letter, the choices for a new document and everything else it held, and its own Back action returns to the shortlist. This also holds where saved materials keep their retained navigation.
 
+## Answers typed into an application
+
+Answers typed into an application for a saved listing follow the same rule, whether the listing came from Panta, from the browser or was entered by hand. **Back to listing** and, on an Agent page, **Back to agent session** never discard them silently. This also holds when the application was opened from a Panta search on that page. With nothing typed, or nothing left unsaved, the exit leaves at once.
+
+The question puts focus on **Keep editing** and is announced with the reason for it. **Keep editing** leaves every answer in place and returns to the exit that was chosen. Only discarding leaves.
+
+The question names where the chosen exit goes. **Back to agent session** says that the person is going back to the agent session, also above a Panta search, where the session and its goal remain. It says that the person is leaving the goal only for an exit that does leave it, such as Settings, Today or the browser inbox of the goal page. Any other exit stays in the goal and is named by its label, such as **Back to goal** or **Open Panta search**.
+
+Verify with a Panta listing on an Agent page: each Back exit with and without typed answers, keep and discard, with no save made.
+
+## Excerpts and interpretations typed into an assessment
+
+**Assess for this goal** holds what was typed until a save: excerpts, amounts and day counts. Its **Back to vacancy**, the **Back to saved results** above a listing in an Agent session, **Back to agent session**, Settings, Today and the goal's other exits follow the same rule, wherever the form was opened. The question names the destination and the listing. With nothing typed, after a save, or while a reviewed save request is retained on this device for checking, the exit leaves at once. **Back to assessments** from a saved assessment returns to the typed entries.
+
+Verify each place that opens the form, each exit with and without typed text, keep and discard.
+
 ## Not covered
 
 The cover letter editor keeps its own behaviour.

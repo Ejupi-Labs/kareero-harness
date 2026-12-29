@@ -792,7 +792,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function leaveCurrentGoal(enter: () => void,
     opener = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null,
-    authority?: { signal: AbortSignal; current(): boolean; verify(): Promise<boolean> }) {
+    authority?: { signal: AbortSignal; current(): boolean; verify(): Promise<boolean> },
+    leavesGoal = false) {
     for (const press of goalDepartureKeys.values()) {
       if (press.start.target === opener && !press.start.defaultPrevented) press.departure = true;
     }
@@ -823,7 +824,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     function checkPackets(index = 0): boolean | Promise<boolean> {
       for (; index < requests.length; index++) {
         if (!current()) return false;
-        const approval = requests[index](attempt.lifetime.signal, opener);
+        const approval = requests[index](attempt.lifetime.signal, opener, leavesGoal);
         if (!approval) return false;
         if (approval instanceof Promise) return approval.then(answer => {
           if (!answer || !current() || !answer.current()) return false;
@@ -887,7 +888,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       refreshAfterToday = false;
       route = { kind, from: previous.kind === 'detail' ? rememberOpenSources(previous) : null };
       render();
-    }, opener);
+    }, opener, undefined, true);
   }
 
   function leaveListingRoute(exit?: HTMLButtonElement) {
@@ -1122,9 +1123,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     panel.append(child);
     content.replaceChildren(panel);
     const backControl = panel.querySelector<HTMLButtonElement>('[data-action="back-agent-tool"]')!;
+    // A question about unsaved work names this exit's destination: the session of the same goal.
+    backControl.dataset.returnsTo = 'agent-session';
     let returnFromTool = () => back();
     backControl.addEventListener('click', () => returnFromTool());
     backControl.focus();
+    // An application opened inside the search may hold typed answers, so this exit asks like the others.
+    if (tool.kind === 'panta') returnFromTool = () => leaveCurrentGoal(() => back(), backControl);
     if (tool.kind === 'panta') return mountVacancySearch(child, from.goal.id, options.vacancyAdapter, {
       initial: 'brief',
       onUseSaved: item => {
@@ -1140,7 +1145,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           || captured.vacancy.id !== scope.vacancyId) return;
       back(undefined, { origin: 'agent', review, vacancy: captured.vacancy });
     });
-    if (tool.kind === 'assessment') return mountVacancyAssessment(child, scope, () => back());
+    if (tool.kind === 'assessment') {
+      // The form may hold typed excerpts, so this exit asks like the others.
+      returnFromTool = () => leaveCurrentGoal(() => back(), backControl);
+      return mountVacancyAssessment(child, scope, () => back(), undefined,
+        { register: registerPacket, backTo: 'the agent session' });
+    }
     const packet = mountApplicationPacket(child, scope, () => back(), undefined, item => {
       if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
         back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
@@ -1179,7 +1189,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const entry = from.kind === 'agent' || from.kind === 'agent-tool' ? from.entry?.move('suspend_person_agent_view') : undefined;
       route = { kind, from: from.kind === 'prior-application-history' || from.kind === 'goal-material-history' ? from.from : from, focus: from.kind === 'goal-material-history' ? 'open-material-history' : focus, entry, direct: kind === 'connections' };
       render('settings-heading');
-    }, opener);
+    }, opener, undefined, true);
   }
 
   function leaveSettings() {
@@ -1213,7 +1223,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function goToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav', opener?: HTMLButtonElement) {
-    leaveCurrentGoal(() => showToday(origin), opener);
+    leaveCurrentGoal(() => showToday(origin), opener, undefined, true);
   }
 
   function showToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav' | 'directions' | 'inbox' | 'listings' | 'applications' | 'campaign-activity') {

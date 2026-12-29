@@ -199,6 +199,8 @@ struct Pending {
 /// provider hold are shared by all sessions using the same existing local profile.
 pub struct PantaAccess {
     current: Mutex<Option<Pending>>,
+    /// The latest confirmation that stopped before any charge or handoff.
+    uncharged: Mutex<Option<Uuid>>,
     budget: Arc<Mutex<BudgetState>>,
     #[cfg(target_os = "linux")]
     review_origin: Option<(
@@ -221,8 +223,6 @@ enum BudgetState {
         before_open: Option<Box<dyn FnOnce() + Send + Sync>>,
     },
     Ready(Budget),
-    #[cfg(any(target_os = "linux", windows))]
-    Unavailable,
 }
 
 impl BudgetState {
@@ -242,9 +242,14 @@ impl BudgetState {
                     before_open();
                 }
             });
-            // An uncertain opening cannot give this connection another chance at first use.
-            *self = Self::Unavailable;
-            *self = Self::Ready(opened?);
+            // Nothing has been charged yet, so a later confirmation may open again.
+            match opened {
+                Ok(budget) => *self = Self::Ready(budget),
+                Err(error) => {
+                    original.remember_provider_entry();
+                    return Err(error);
+                }
+            }
         }
         self.ready()
     }
@@ -300,6 +305,7 @@ impl PantaAccess {
         let client = transport::client().map_err(|_| AccessError::TransportInitializationFailed)?;
         Ok(Self {
             current: Mutex::new(None),
+            uncharged: Mutex::new(None),
             budget: Arc::new(Mutex::new(budget()?)),
             #[cfg(any(target_os = "linux", windows))]
             review_origin: None,
@@ -361,6 +367,14 @@ impl PantaAccess {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// True only when it is certain that the failed confirmation of this consent sent
+    /// nothing and used no allowance. False says nothing either way.
+    pub fn refused_before_charge(&self, consent_id: Uuid) -> bool {
+        self.uncharged
+            .lock()
+            .is_ok_and(|uncharged| *uncharged == Some(consent_id))
     }
 
     /// Call only from the user's deliberate confirmation of the displayed preview.
@@ -443,17 +457,28 @@ impl PantaAccess {
         };
         let request = pending.operation;
         let key: [u8; 32] = Sha256::digest(request.url.as_str().as_bytes()).into();
-        self.budget
-            .lock()
-            .map_err(|_| AccessError::LocalStateUnavailable)?
-            .for_confirmation()?
-            .reserve(
-                consent_id,
-                request.brief,
-                &key,
-                pending.attempt,
-                millis(clock()),
-            )?;
+        // The flag tells whether this refusal certainly left the allowance untouched.
+        let admission = match self.budget.lock() {
+            Ok(mut state) => match state.for_confirmation() {
+                Ok(budget) => budget
+                    .reserve(
+                        consent_id,
+                        request.brief,
+                        &key,
+                        pending.attempt,
+                        millis(clock()),
+                    )
+                    .map_err(|error| (error, !budget.commit_started)),
+                Err(error) => Err((error, true)),
+            },
+            Err(_) => Err((AccessError::LocalStateUnavailable, true)),
+        };
+        if let Err((error, uncharged)) = admission {
+            if uncharged && let Ok(mut latest) = self.uncharged.lock() {
+                *latest = Some(consent_id);
+            }
+            return Err(error);
+        }
         let budget = Arc::clone(&self.budget);
         // Once admitted, settlement is owned by this task even if the UI drops
         // its waiter. Across abrupt process exit the persisted in-flight row

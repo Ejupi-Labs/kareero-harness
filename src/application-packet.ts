@@ -1,4 +1,5 @@
 import { enteredPacketRecovery } from './entered-packet-recovery';
+import { departureWording } from './departure-wording';
 import { manualPreparationEvidence } from './manual-preparation-evidence';
 import { mountApplicationSend } from './application-send';
 import {
@@ -70,7 +71,7 @@ export function preventRepeatedPacketOpen(event: KeyboardEvent) {
 }
 
 export type PacketDepartureApproval = { current(): boolean };
-export type PacketDepartureRequest = (signal: AbortSignal, opener: HTMLElement | null) =>
+export type PacketDepartureRequest = (signal: AbortSignal, opener: HTMLElement | null, leavesGoal?: boolean) =>
   PacketDepartureApproval | false | Promise<PacketDepartureApproval | false>;
 export type RegisterGoalPacket = (request: PacketDepartureRequest) => { changed(): void; dispose(): void };
 
@@ -1560,7 +1561,7 @@ export function mountApplicationPacket(
   function hasUncoveredDraft() {
     return retainedManualDraft !== null || (changed && (!pending || (manual && pendingDraftRevision !== draftRevision)));
   }
-  function approveGoalDeparture(signal: AbortSignal, opener: HTMLElement | null): ReturnType<PacketDepartureRequest> {
+  function approveGoalDeparture(signal: AbortSignal, opener: HTMLElement | null, leavesGoal = true): ReturnType<PacketDepartureRequest> {
     if (signal.aborted || !alive || !host.isConnected) return false;
     if (!safeGoalDeparture()) {
       goalOwner?.reveal?.();
@@ -1621,7 +1622,7 @@ export function mountApplicationPacket(
         if (eligible()) finish({ current });
         else cancel();
       }, false, true);
-      const warning = el('p', 'Leaving this goal will discard your unsaved edits for ' + title + '.');
+      const warning = el('p', departureWording(opener, leavesGoal) + ' will discard your unsaved edits for ' + title + '.');
       warning.id = 'packet-goal-departure-' + ++nextPacketLabel;
       for (const control of [keep, discard]) {
         control.setAttribute('data-packet-decision', '');
@@ -1644,7 +1645,7 @@ export function mountApplicationPacket(
   function requestBack(from: HTMLButtonElement) {
     if (!alive || !host.isConnected || !from.isConnected) return;
     if (manual && !visibleManualPacket(from)) return;
-    if (!localListing || !hasUncoveredDraft()) {
+    if (!hasUncoveredDraft()) {
       leaveListing();
       return;
     }
@@ -1683,11 +1684,11 @@ export function mountApplicationPacket(
     }, false, departure);
     const discard = button('Discard edits and ' + choice, () => { if (close(!manualDeparture)) run(); }, false, departure);
     const warning = departure
-      ? 'Going back to ' + (entry?.origin === 'agent' ? 'the agent session' : 'the listing') + ' will discard your unsaved edits.'
+      ? 'Going back to ' + (entry?.origin === 'agent' || outerBack ? 'the agent session' : 'the listing') + ' will discard your unsaved edits.'
       : 'Your edits have not been saved. Changing versions will discard them.';
     const explanation = el('p', warning);
-    if (manualDeparture) {
-      explanation.id = 'manual-packet-back-warning-' + ++nextPacketLabel;
+    if (departure) {
+      explanation.id = 'packet-back-warning-' + ++nextPacketLabel;
       keep.setAttribute('aria-describedby', explanation.id);
       discard.setAttribute('aria-describedby', explanation.id);
     }
