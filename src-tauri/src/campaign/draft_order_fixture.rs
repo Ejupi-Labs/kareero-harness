@@ -753,15 +753,7 @@ async fn retained_panta_for_posting_with_content(
     posting: &str,
     content: &str,
 ) -> Adoption {
-    retained_panta_with_lifetime(
-        root,
-        goal,
-        posting,
-        content,
-        DEFAULT_SOURCE_LIFETIME,
-        None,
-    )
-    .await
+    retained_panta_with_lifetime(root, goal, posting, content, DEFAULT_SOURCE_LIFETIME, None).await
 }
 
 #[cfg(target_os = "linux")]

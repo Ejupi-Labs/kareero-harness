@@ -28,10 +28,12 @@ fn statement(config: &Path, location: &Path) -> Option<MissingStorage> {
         .enter_writing_visit(owner.writing_document().unwrap())
         .unwrap();
     let mut found = None;
-    drop(owner.use_protected_writing(config, location, visit, WritingAccess::Read, |held| {
-        found = missing_storage(held).ok();
-        Ok(())
-    }));
+    drop(
+        owner.use_protected_writing(config, location, visit, WritingAccess::Read, |held| {
+            found = missing_storage(held).ok();
+            Ok(())
+        }),
+    );
     found
 }
 
@@ -89,17 +91,14 @@ fn truncate(path: &Path, length: usize) {
 
 fn interrupt_setup(config: &Path, location: &Path, point: StorePoint) {
     let mut reached = false;
-    let result = Candidate::new(config, location).run_with(
-        WritingAccess::Write,
-        Request::SetUp,
-        |at| {
+    let result =
+        Candidate::new(config, location).run_with(WritingAccess::Write, Request::SetUp, |at| {
             if at == point {
                 reached = true;
                 return Err(Unconfirmed);
             }
             Ok(())
-        },
-    );
+        });
     assert!(reached);
     assert_eq!(result, (true, StoreResult::Unavailable));
 }
@@ -231,19 +230,19 @@ fn a_second_setup_during_creation_changes_nothing() {
         return;
     };
     let mut competed = 0;
-    let first = Candidate::new(&config, &location).run_with(
-        WritingAccess::Write,
-        Request::SetUp,
-        |at| {
+    let first =
+        Candidate::new(&config, &location).run_with(WritingAccess::Write, Request::SetUp, |at| {
             if at != StorePoint::ReadOriginalClosed {
                 competed += 1;
                 let before = snapshot(&config, &location);
-                assert_eq!(set_up(&config, &location), (false, StoreResult::Unavailable));
+                assert_eq!(
+                    set_up(&config, &location),
+                    (false, StoreResult::Unavailable)
+                );
                 assert_eq!(snapshot(&config, &location), before);
             }
             Ok(())
-        },
-    );
+        });
     assert_eq!(competed, 3);
     assert_eq!(first, (true, StoreResult::Empty));
     assert_sets_up(&config, &location, &receipt);

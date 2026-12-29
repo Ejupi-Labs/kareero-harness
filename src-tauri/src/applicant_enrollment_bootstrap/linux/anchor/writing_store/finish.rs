@@ -31,7 +31,10 @@ fn remaining(
 ) -> Result<Remaining, Unconfirmed> {
     let now = ledger.fingerprint(scope).map_err(|_| Unconfirmed)?;
     let unchanged = now == last.ledger;
-    if matches!(last.phase, Phase::Genesis | Phase::Settled | Phase::Conflict) {
+    if matches!(
+        last.phase,
+        Phase::Genesis | Phase::Settled | Phase::Conflict
+    ) {
         return unchanged.then_some(Remaining::Nothing).ok_or(Unconfirmed);
     }
     if unchanged && last.phase == Phase::IntentStarted {

@@ -15,16 +15,15 @@ const STOPS: [DirectionPoint; 5] = [
 
 fn stop_at(fixture: &DirectionFixture, intent: &Intent, stop: DirectionPoint) {
     let mut reached = false;
-    let result = fixture.candidate().run_with(
-        DirectionRequest::Commit(intent.clone()),
-        |point| {
+    let result = fixture
+        .candidate()
+        .run_with(DirectionRequest::Commit(intent.clone()), |point| {
             if point == stop {
                 reached = true;
                 return Err(Unconfirmed);
             }
             Ok(())
-        },
-    );
+        });
     assert!(reached);
     assert_eq!(result, (true, DirectionOutcome::Unavailable));
 }
@@ -54,10 +53,7 @@ fn finish(fixture: &DirectionFixture) -> (bool, DirectionOutcome) {
 
 /// Opening and describing the stopped store leave every byte where it was.
 fn assert_interrupted(fixture: &DirectionFixture) {
-    fixture.no_change(
-        || fixture.candidate().open(),
-        DirectionOutcome::Unavailable,
-    );
+    fixture.no_change(|| fixture.candidate().open(), DirectionOutcome::Unavailable);
     let before = fixture.snapshot();
     assert_eq!(statement(fixture), Some(MissingStorage::Interrupted));
     assert_eq!(fixture.snapshot(), before);
@@ -101,7 +97,10 @@ fn finishes_first_save(stop: DirectionPoint) {
     let before = fixture.snapshot();
     let read = fixture.candidate();
     let computation = read.compute(WritingAccess::Read, DirectionRequest::Finish, |_| Ok(()));
-    assert_eq!(read.release(computation), (true, DirectionOutcome::Unavailable));
+    assert_eq!(
+        read.release(computation),
+        (true, DirectionOutcome::Unavailable)
+    );
     assert_eq!(fixture.snapshot(), before);
 
     let (entered, outcome) = finish(&fixture);
@@ -389,7 +388,9 @@ fn finishing_refuses_a_database_that_the_history_does_not_describe() {
     let intent = Intent::withdraw(Uuid::new_v4(), &first.revision);
     stop_at(&fixture, &intent, DirectionPoint::SuccessorStarted);
     for (path, bytes) in [&fixture.paths.main, &fixture.paths.journal]
-        .into_iter().zip(genesis) {
+        .into_iter()
+        .zip(genesis)
+    {
         fs::write(path, bytes).unwrap();
     }
     assert_refused(&fixture);

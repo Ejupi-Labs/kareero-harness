@@ -178,8 +178,9 @@ fn exact_graphical_review_save_and_cold_read_keep_plain_and_equal_byte_siblings_
             let verified = readback(root, goal_id, &review.operation);
             assert_eq!(verified.document, Some(file.clone()));
             let history = Reviews::default();
-            let page = serde_json::to_value(history.mixed_catalogue(None, root, goal_id, None).unwrap())
-                .unwrap();
+            let page =
+                serde_json::to_value(history.mixed_catalogue(None, root, goal_id, None).unwrap())
+                    .unwrap();
             let rows = page["reviews"].as_array().unwrap();
             let graphical = rows
                 .iter()

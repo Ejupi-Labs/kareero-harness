@@ -72,9 +72,7 @@ pub(super) fn set_up(
 
 /// What to say when the current applicant's store does not open. This reads
 /// only. An error means that no statement about the storage can be made now.
-pub(crate) fn missing_storage(
-    owner: &HeldWritingOwner<'_>,
-) -> Result<MissingStorage, Unconfirmed> {
+pub(crate) fn missing_storage(owner: &HeldWritingOwner<'_>) -> Result<MissingStorage, Unconfirmed> {
     if !owner.current() || read_ready(owner, Query::Open, &mut |_| Ok(())).is_ok() {
         return Err(Unconfirmed);
     }
@@ -106,11 +104,9 @@ fn unfinished(owner: &HeldWritingOwner<'_>) -> Result<Unfinished, Unconfirmed> {
     let reserved = record_line(&reservation)?;
     found.record = Some((record, reserved.len().min(recorded.len()) as u64));
     if recorded.len() < reserved.len() {
-        return (reserved.starts_with(&recorded)
-            && found.history.is_none()
-            && directory.is_none())
-        .then_some(found)
-        .ok_or(Unconfirmed);
+        return (reserved.starts_with(&recorded) && found.history.is_none() && directory.is_none())
+            .then_some(found)
+            .ok_or(Unconfirmed);
     }
     let completion = recorded
         .strip_prefix(reserved.as_slice())
@@ -135,14 +131,12 @@ fn unfinished(owner: &HeldWritingOwner<'_>) -> Result<Unfinished, Unconfirmed> {
     found.main = Found::under(&held, MAIN, false)?;
     found.journal = Found::under(&held, JOURNAL, false)?;
     let identity = match (&found.main, &found.journal, &found.history) {
-        (Some(main), Some(journal), Some(history)) => {
-            Some(reservation.complete(StoreObjects {
-                namespace: &directory.witness,
-                main: &main.witness,
-                journal: &journal.witness,
-                history: &history.witness,
-            })?)
-        }
+        (Some(main), Some(journal), Some(history)) => Some(reservation.complete(StoreObjects {
+            namespace: &directory.witness,
+            main: &main.witness,
+            journal: &journal.witness,
+            history: &history.witness,
+        })?),
         _ => None,
     };
     if !completion.is_empty()

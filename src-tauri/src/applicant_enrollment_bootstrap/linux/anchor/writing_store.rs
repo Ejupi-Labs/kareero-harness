@@ -15,6 +15,7 @@ mod finish;
 mod history;
 mod schema;
 mod setup;
+use direction::OperationOutcome;
 pub(crate) use direction::{
     DirectionAction, DirectionContent, DirectionIntent, DirectionRevision, DirectionRevisionState,
     WritingStoreObservation, WritingStoreSnapshot, WritingStoreState,
@@ -22,7 +23,6 @@ pub(crate) use direction::{
 #[cfg(test)]
 pub(crate) use direction::{DirectionActor, DirectionReceipt};
 use direction::{Ledger, Query};
-use direction::OperationOutcome;
 use history::{HistoryWitness, LastEntry, Phase};
 pub(crate) use setup::{MissingStorage, missing_storage};
 

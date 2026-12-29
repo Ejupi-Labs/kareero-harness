@@ -515,12 +515,13 @@ fn a_confirmed_applicant_sets_up_missing_storage_and_keeps_what_is_saved() {
     assert_eq!(snapshot(&config, &location), before);
 
     // An interrupted setup is unconfirmed and can be asked for again.
-    let reply = candidate.ask_with(Attempt::new(2).target("set_up", document), |point| {
-        match point {
+    let reply = candidate.ask_with(
+        Attempt::new(2).target("set_up", document),
+        |point| match point {
             CommandPoint::Store(WritingStorePoint::PairDurable) => Err(Unconfirmed),
             _ => Ok(()),
-        }
-    });
+        },
+    );
     assert_eq!(reply["kind"], "unavailable");
     let reply = candidate.ask(Attempt::new(3).target("set_up", document));
     assert_eq!(reply["kind"], "available");

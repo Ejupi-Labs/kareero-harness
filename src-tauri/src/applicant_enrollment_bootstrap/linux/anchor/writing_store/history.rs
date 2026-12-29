@@ -61,7 +61,9 @@ fn last_entry(bytes: &[u8], scope: &[u8; 32]) -> Result<LastEntry, Unconfirmed> 
         fixed.extend(digest(&last.encode()));
         // The phase is the second byte and varies between possible entries.
         let version = part[..1] == fixed[..1];
-        let phase = part.get(1).is_none_or(|value| Phase::decode(*value).is_ok());
+        let phase = part
+            .get(1)
+            .is_none_or(|value| Phase::decode(*value).is_ok());
         let rest = part.get(2..).unwrap_or_default();
         let shared = rest.len().min(fixed.len() - 1);
         if !version || !phase || rest[..shared] != fixed[1..1 + shared] {

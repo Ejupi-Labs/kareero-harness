@@ -241,7 +241,6 @@ fn registered_main_commands_have_bundled_permissions() {
 
 #[test]
 fn word_copy_has_exactly_the_local_linux_main_window_commands() {
-
     let (capabilities, manifests) = compiled_acl();
     let capability = &capabilities[WORD_COPY_CAPABILITY];
     assert_eq!(capability["identifier"], WORD_COPY_CAPABILITY);
