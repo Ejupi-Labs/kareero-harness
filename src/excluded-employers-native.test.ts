@@ -545,3 +545,16 @@ it('refuses history and extra selectors in the ordinary note adapter', async () 
   expect(await port.remove(editor, new AbortController().signal)).toEqual({ status: 'unavailable' });
   expect(call).toHaveBeenCalledTimes(1);
 });
+
+it('passes on that an expired note editor wrote nothing and retires it', async () => {
+  const editor = handle(70);
+  const call = vi.fn<Invoke>()
+    .mockResolvedValueOnce({ status: 'ready', editor, text: null })
+    .mockResolvedValue({ status: 'expired' });
+  const port = createCompanyNotePort(call, work => work(companyEntry), document, vi.fn());
+  const view = new AbortController().signal;
+  await port.open({ kind: 'company', evidence }, view);
+  expect(await port.save(editor, 'Synthetic experience', view)).toEqual({ status: 'expired' });
+  expect(await port.check(editor, view)).toEqual({ status: 'unavailable' });
+  expect(call).toHaveBeenCalledTimes(2);
+});

@@ -28,6 +28,14 @@ use selectors::{OwnerLabel, Views};
 #[derive(Default)]
 pub(super) struct DecisionViews(RefCell<Views>, RefCell<experience::Editors>);
 
+#[cfg(test)]
+impl DecisionViews {
+    /// Let every open note editor reach the end of its time.
+    pub(super) fn lapse_note_editors(&self) {
+        self.1.borrow_mut().lapse();
+    }
+}
+
 enum VisitAction {
     Decision(Action),
     Note(experience::NoteAction),

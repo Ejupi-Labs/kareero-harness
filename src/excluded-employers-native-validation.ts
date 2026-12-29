@@ -194,7 +194,7 @@ export function isPrivateNoteResult(value: unknown): value is NoteResult {
       && (value.text === null || isPrivateNoteText(value.text));
   }
   return exact(value, ['status']) && (value.status === 'unavailable' || value.status === 'invalid'
-    || value.status === 'conflict' || value.status === 'not-confirmed');
+    || value.status === 'conflict' || value.status === 'expired' || value.status === 'not-confirmed');
 }
 
 export function isOutcome(value: unknown): value is ExclusionOutcome {

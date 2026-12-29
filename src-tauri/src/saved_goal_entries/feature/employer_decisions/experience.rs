@@ -130,6 +130,27 @@ struct Editor {
 #[derive(Default)]
 pub(super) struct Editors(VecDeque<Editor>);
 
+impl Editors {
+    /// A change whose editor ran out of time is refused while its key is still
+    /// unused, so it is known that nothing was written.
+    fn lapsed(&self, action: &NoteAction, now: Instant) -> bool {
+        let (NoteAction::Save { editor, .. } | NoteAction::Remove { editor, .. }) = action else {
+            return false;
+        };
+        self.0.iter().any(|held| {
+            held.expires <= now
+                && held.editing.key == *editor
+                && held.target.location() == action.location()
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn lapse(&mut self) {
+        let now = Instant::now();
+        self.0.iter_mut().for_each(|held| held.expires = now);
+    }
+}
+
 fn ready(editor: Uuid, current: Current) -> Value {
     json!({"status":"ready","editor":editor,"text":current.text})
 }
@@ -228,8 +249,11 @@ impl NoteVisit<'_> {
         review: Option<SavedEmployerReview>,
     ) -> Result<Value, Unavailable> {
         let mut state = self.views.1.try_borrow_mut().map_err(|_| Unavailable)?;
-        let editors = &mut state.0;
         let now = Instant::now();
+        if state.lapsed(&action, now) {
+            return Ok(json!({"status":"expired"}));
+        }
+        let editors = &mut state.0;
         editors.retain(|editor| editor.expires > now);
         let location = action.location();
         let key = match action {

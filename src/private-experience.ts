@@ -5,7 +5,7 @@ const noteUnavailable = 'The private note is unavailable.';
 
 export type NoteTarget = { kind: 'company', evidence: string } | { kind: 'history', note: string };
 export type OpenNote = { status: 'ready', editor: string, text: string | null };
-export type NoteResult = OpenNote | { status: 'conflict' | 'not-confirmed' | 'unavailable' | 'invalid' };
+export type NoteResult = OpenNote | { status: 'conflict' | 'expired' | 'not-confirmed' | 'unavailable' | 'invalid' };
 export interface PrivateExperiencePort {
   open(target: NoteTarget, signal: AbortSignal): Promise<NoteResult>;
   save(editor: string, text: string, signal: AbortSignal): Promise<NoteResult>;
@@ -459,6 +459,13 @@ export function mountPrivateExperience(options: {
       pending = null;
       view = 'reload';
       outcome = 'The private note changed. Read the current note before making another change.';
+    } else if (reply.status === 'expired' && (action === 'save' || action === 'remove')) {
+      // Nothing was written. A new editor is needed, and the draft stays.
+      note = null;
+      pending = null;
+      view = 'reload';
+      outcome = 'This note was open too long, so it was not ' + (action === 'save' ? 'saved' : 'removed')
+        + '. Read the current note before trying again.';
     } else if (reply.status === 'invalid' && action === 'save') {
       outcome = 'The note could not be saved. Check its length and use plain text.';
     } else if ((reply.status === 'not-confirmed' || action === 'check') && action !== 'open') {

@@ -335,3 +335,28 @@ test.each(['not-confirmed', 'unavailable'] as const)(
     find('Leave without checking').click();
     expect(root.textContent).not.toContain('Synthetic experience');
   });
+
+test('says an expired editor saved nothing and keeps the draft for a new editor', async () => {
+  const save = vi.fn<PrivateExperiencePort['save']>().mockResolvedValue({ status: 'expired' });
+  const { root, port } = mount({
+    save,
+    open: vi.fn<PrivateExperiencePort['open']>()
+      .mockResolvedValueOnce(ready('first', null))
+      .mockResolvedValue(ready('fresh', null)),
+  });
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  typeNote('Synthetic experience');
+  find('Save note').click();
+  await settle();
+  expect(root.querySelector('[role=status]')?.textContent).toBe(
+    'This note was open too long, so it was not saved. Read the current note before trying again.');
+  expect(root.querySelector('.private-experience-written')?.textContent).toBe('Synthetic experience');
+  find('Read current note').click();
+  await settle();
+  expect(document.querySelector('textarea')?.value).toBe('Synthetic experience');
+  find('Save note').click();
+  await settle();
+  expect(port.save).toHaveBeenLastCalledWith('fresh', 'Synthetic experience', expect.any(AbortSignal));
+});

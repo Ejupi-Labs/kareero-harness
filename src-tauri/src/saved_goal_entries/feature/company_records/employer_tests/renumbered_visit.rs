@@ -67,6 +67,25 @@ impl Company<'_> {
         assert_eq!(saved["status"], "recorded");
     }
 
+    fn lapsed_editor_saves_nothing(&self) {
+        for (action, text) in [("save", Some(SECOND_NOTE)), ("remove", None)] {
+            let mut change = json!({"editor":self.note()["editor"]});
+            if let Some(text) = text {
+                change["text"] = json!(text);
+            }
+            self.entries
+                .with_company_visit(self.caller, self.entry, |visit| {
+                    visit.employer_decisions.lapse_note_editors();
+                    Ok(())
+                })
+                .unwrap();
+            let request = json!({"entry":self.entry,"action":action,"location":"company"});
+            let reply = self.call(COMPANY_NOTE, request, change);
+            assert_eq!(reply, json!({"status":"expired"}));
+        }
+        assert_eq!(self.note()["text"], NOTE);
+    }
+
     fn drafts(&self) -> Vec<Value> {
         let history = self.visit(DRAFT_COMMAND, "history", json!({"before":null}));
         assert_eq!(history["status"], "history");
@@ -199,6 +218,8 @@ impl Entries {
             .unwrap();
         with_company(profile, issuer, goal, follow, |mut company| {
             company.save_note(NOTE);
+            company.read_again();
+            company.lapsed_editor_saves_nothing();
             save_priorities(&mut company, "Remote work");
             save_draft(&mut company, INTRODUCTION);
             company.read_again();
