@@ -480,8 +480,8 @@ export function listingDecision(
       if (target !== back) {
         controls.prepend(target);
         target.after(...others);
-        displayed = [...displayed, ...others];
-      }
+      } else controls.prepend(...others);
+      displayed = [...displayed, ...others];
       if (prepare && target === back && controls.contains(back)) {
         displayed = [prepare, ...displayed];
         controls.prepend(prepare);
@@ -948,7 +948,9 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
       }
       const target = items.length ? selector : cursor ? next : back;
       focus(target, items.length ? undefined : cursor ? 'Load more saved goals to continue.' :
-        exclude ? 'No other saved goals are available.' :
+        exclude ? 'No other saved goals are available.' + (kind === 'browser'
+          ? ' This listing is still waiting. To choose another goal, create one in Today, then return here and check the assignment.'
+          : '') :
         'Create a goal in Today, then return here. This listing will stay unassigned.');
       if (target && losingMore && (doc.activeElement === next || doc.activeElement === doc.body)) {
         focusWithoutMovingReadingPosition(target);

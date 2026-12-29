@@ -155,8 +155,9 @@ export function mountBrowserInbox(
 
   function unreadableMessage(label: string) {
     return unconfirmedMessage(label) + (sessionGoalId === undefined
-      ? ' Another goal is not offered because the listings linked to that goal cannot be read, so it may already be there. '
-      : ' The listings linked to that goal cannot be read. ') + heldMessage;
+      ? ' The listings of the goal you chose cannot be read, so this listing may already be linked to it.'
+        + ' Another goal is not offered until they can be read.'
+      : ' The listings of the goal you chose cannot be read.') + ' Try Check assignment again later. ' + heldMessage;
   }
 
   // Reads only. 'absent' means the chosen goal does not hold this listing.
@@ -255,7 +256,7 @@ export function mountBrowserInbox(
         reviews.push(skip);
       }
       if (offeredChoices().some(other => other !== choice)) {
-        const next = screen.action('Review the next unconfirmed link', () => void load(next, false, choice));
+        const next = screen.action('Review the next unconfirmed link', () => void load(next, false, choice ?? null));
         reviews.push(next);
       }
       return reviews;
@@ -283,12 +284,23 @@ export function mountBrowserInbox(
       }
       // The store gives a listing one goal. A refusal here means an earlier choice took it.
       function refused(finish: Finish, taken: BrowserAssignment[]) {
+        if (sessionGoalId !== undefined) {
+          // Every other kept choice is for another goal, which this session neither names nor checks.
+          finish(exit, 'This listing is already linked to another goal, so it was not linked to ' + label
+            + '. Open Browser inbox from Today to check it.', { others: otherReviews(undefined) });
+          return;
+        }
         const verify = nextAction('Check assignment', assignment(taken[0]).check);
         const where = taken.length === 1 ? taken[0].label : 'a goal you chose earlier';
         finish(verify, 'This listing is already linked to ' + where + ', so it was not linked to ' + label
           + '. Check the assignment to confirm it.', { others: otherReviews(taken[0]) });
       }
       function stillWaiting(finish: Finish) {
+        if (sessionGoalId !== undefined && choicesFor(item).some(other => other.goal.id !== sessionGoalId)) {
+          uncertain(finish, 'This listing is still waiting. It has an unconfirmed link to another goal.'
+            + ' Open Browser inbox from Today to check it.');
+          return;
+        }
         const retry = nextAction('Retry linking to ' + label, assign);
         const others = otherReviews(choice);
         const elsewhere = sessionGoalId === undefined;
@@ -382,7 +394,8 @@ export function mountBrowserInbox(
     }, choose, defer);
   }
 
-  async function load(action?: HTMLButtonElement, skipEarlier = false, after?: BrowserAssignment) {
+  // `after` is the choice on screen, or null when the screen shows none of the offered choices.
+  async function load(action?: HTMLButtonElement, skipEarlier = false, after?: BrowserAssignment | null) {
     if (!live || busy) return;
     busy = true;
     const finish = screen.beginInboxRead('Checking the browser inbox on this device…', action);
@@ -397,16 +410,25 @@ export function mountBrowserInbox(
       const offered = offeredChoices();
       const tied = item ? choicesFor(item) : [];
       const forWaiting = tied.filter(choice => offered.includes(choice)).at(-1) ?? tied.at(-1);
-      // `after` names the choice on screen, so each one kept is reached in turn.
-      const choice = after ? offered[(offered.indexOf(after) + 1) % offered.length]
-        : forWaiting || (skipEarlier ? undefined : offered[0]);
+      const newestFirst = (listing: BrowserListing) => offered.filter(other => sharesIdentity(other.item, listing)).reverse();
+      let choice = after !== undefined ? offered[after ? (offered.indexOf(after) + 1) % offered.length : 0]
+        : forWaiting || (skipEarlier || !offered.length ? undefined : newestFirst(offered[0].item)[0]);
       if (!choice) {
         if (item) review(item, finish);
         else empty('No browser listing is waiting for review.');
         return;
       }
       if (!offered.includes(choice)) { review(choice.item, finish, 'another goal'); return; }
-      const read = await readLink(choice).catch(() => 'unknown' as const);
+      let read = await readLink(choice).catch(() => 'unknown' as const);
+      // A later choice may have taken the listing an earlier one still names, or the reverse.
+      if (after === undefined && read !== 'linked') {
+        for (const other of newestFirst(choice.item)) {
+          if (!live || other === choice || await readLink(other).catch(() => 'unknown' as const) !== 'linked') continue;
+          choice = other;
+          read = 'linked';
+          break;
+        }
+      }
       if (!live) return;
       review(choice.item, finish, { choice, read, anotherWaiting: Boolean(item) && !sharesIdentity(choice.item, item!) });
     } catch {

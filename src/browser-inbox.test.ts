@@ -369,7 +369,7 @@ describe('reviewing a listing received from the browser', () => {
   const newer: BrowserListing = { ...listing, operationId: '00000000-0000-4000-8000-000000000005',
     commitReceiptId: '00000000-0000-4000-8000-000000000006', payload: { ...listing.payload, title: 'A newer role' } };
 
-  function kept(assignments: BrowserAssignment[] = [], session?: string) {
+  function kept(assignments: BrowserAssignment[] = [], session?: string, saved = [second, first]) {
     const host = document.body.appendChild(document.createElement('main'));
     const store = { waiting: listing as BrowserListing | null };
     const pending = vi.fn(async () => store.waiting);
@@ -377,7 +377,7 @@ describe('reviewing a listing received from the browser', () => {
     const forGoal = vi.fn(async (_goal: string): Promise<BrowserListing[]> => []);
     const goals = session
       ? { sessionGoalId: session, get: vi.fn() }
-      : { listSavedGoals: async () => ({ ok: true as const, value: { goals: [second, first], nextGoalId: null } }) };
+      : { listSavedGoals: async () => ({ ok: true as const, value: { goals: saved, nextGoalId: null } }) };
     const buttons = () => [...host.querySelectorAll('button')];
     const labels = () => buttons().map(node => node.textContent);
     const click = async (label: string) => {
@@ -435,7 +435,8 @@ describe('reviewing a listing received from the browser', () => {
     await view.open();
     for (const step of ['on return', 'after a check']) {
       if (step === 'after a check') await view.click('Check assignment');
-      expect(view.host.textContent).toContain('cannot be read');
+      expect(view.host.textContent).toContain('listings of the goal you chose cannot be read');
+      expect(view.host.textContent).toContain('Try Check assignment again later');
       expect(view.host.textContent).toContain('still held safely on this device');
       expect(view.host.textContent?.includes('Another goal is not offered')).toBe(session === undefined);
       expect(view.labels()).toEqual(['Check assignment', 'Back']);
@@ -502,6 +503,52 @@ describe('reviewing a listing received from the browser', () => {
     expect(view.host.textContent).toContain('Linked to ' + first.title);
     expect(view.assignments).toEqual([]);
     panel.dispose();
+  });
+
+  it('reaches the Agent session choice from the screen about another goal', async () => {
+    const own: BrowserListing = { ...newer, operationId: '00000000-0000-4000-8000-000000000007',
+      commitReceiptId: '00000000-0000-4000-8000-000000000008', payload: { ...newer.payload, title: 'The session role' } };
+    const view = kept([tiedTo(second, own), tiedTo(first)], second.id);
+    await view.open();
+    expect(view.host.textContent).toContain('unconfirmed link to another goal');
+    await view.click('Review the next unconfirmed link');
+    expect(view.host.textContent).toContain('The session role');
+    expect(view.host.textContent).toContain(second.title + ' ' + second.id);
+  });
+
+  it('neither names nor checks the other goal when an Agent retry is refused', async () => {
+    const view = kept([tiedTo(second)], second.id);
+    await view.open(); await view.click('Check assignment');
+    view.assignments.push(tiedTo(first));
+    view.assign.mockRejectedValueOnce('stale_item');
+    await view.click('Retry linking to ' + second.title + ' ' + second.id);
+    expect(view.host.textContent).toContain('already linked to another goal, so it was not linked to ' + second.title);
+    expect(view.host.textContent).not.toContain(first.id);
+    expect(view.labels()).toEqual(['Back']);
+    expect(view.assignments.map(choice => choice.goal.id)).toEqual([first.id]);
+  });
+
+  it('offers no Agent retry while the listing has an unconfirmed link to another goal', async () => {
+    const view = kept([tiedTo(first), tiedTo(second)], second.id);
+    await view.open(); await view.click('Check assignment');
+    expect(view.host.textContent).toContain('still waiting. It has an unconfirmed link to another goal');
+    expect(view.host.textContent).not.toContain(first.id);
+    expect(view.labels()).toEqual(['Check assignment', 'Back']);
+  });
+
+  it.each([first, second])('returns to the confirmation whichever of two choices holds the listing, $id', async holder => {
+    const view = kept([tiedTo(first), tiedTo(second)]);
+    view.store.waiting = null;
+    view.forGoal.mockImplementation(async id => id === holder.id ? [listing] : []);
+    await view.open();
+    expect(view.host.textContent).toContain('Linked to ' + holder.title + ' ' + holder.id);
+    expect(view.assignments).toEqual([]);
+  });
+
+  it('says the listing is still waiting when no other goal is saved', async () => {
+    const view = kept([tiedTo(first)], undefined, [first]);
+    await view.open(); await view.click('Check assignment'); await view.click('Choose another goal');
+    expect(view.host.textContent).toContain('This listing is still waiting. To choose another goal, create one in Today');
   });
 
   it.each([first, second])('offers in an Agent session only a choice made for its goal $id', async session => {
