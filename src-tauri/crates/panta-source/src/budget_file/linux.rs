@@ -289,13 +289,14 @@ impl ReviewRoot {
         &self,
         profile: &Path,
         expected: Option<[u8; 32]>,
+        may_create: bool,
         before_use: impl FnOnce(),
         after_creation: impl FnOnce(&CStr, &OwnedFd),
         after_stage: impl FnOnce(&CStr),
         after_leaf: impl FnOnce(),
     ) -> Result<OrdinaryOpening, AccessError> {
         let prior = super::binding(profile)?;
-        if expected.is_some() && prior != expected {
+        if (expected.is_some() && prior != expected) || (!may_create && prior.is_none()) {
             return Err(UNAVAILABLE);
         }
         self.verify(profile)?;

@@ -221,8 +221,6 @@ enum BudgetState {
         before_open: Option<Box<dyn FnOnce() + Send + Sync>>,
     },
     Ready(Budget),
-    #[cfg(any(target_os = "linux", windows))]
-    Unavailable,
 }
 
 impl BudgetState {
@@ -242,9 +240,14 @@ impl BudgetState {
                     before_open();
                 }
             });
-            // An uncertain opening cannot give this connection another chance at first use.
-            *self = Self::Unavailable;
-            *self = Self::Ready(opened?);
+            // Nothing has been charged yet, so a later confirmation may open again.
+            match opened {
+                Ok(budget) => *self = Self::Ready(budget),
+                Err(error) => {
+                    original.remember_provider_entry();
+                    return Err(error);
+                }
+            }
         }
         self.ready()
     }
