@@ -432,7 +432,7 @@ pub(crate) fn packet_candidates(
         .db
         .transaction()
         .map_err(|_| Error::StoreUnavailable)?;
-    let result = if storage_schema::recognize(&tx)? == storage_schema::Catalogue::AuthoredFiles {
+    let result = if storage_schema::recognize(&tx)?.has_letter_files() {
         let witness = bound
             .witness
             .witness()

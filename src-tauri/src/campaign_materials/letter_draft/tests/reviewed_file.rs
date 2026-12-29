@@ -1595,3 +1595,46 @@ fn saved_packet_letter_lists_and_opens_after_a_restart_gives_the_disk_another_nu
     );
     assert_eq!(store_bytes(root), before);
 }
+
+#[test]
+fn saved_packet_letter_lists_and_opens_after_a_later_materials_layout() {
+    for enable in [
+        storage_schema::enable_graphical_cvs,
+        storage_schema::enable_photo_choices,
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path();
+        let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
+        let reference = provided_packet(root, &fixture);
+        let anchor = anchor(&fixture, fixture.originals[0].0.clone());
+        let (_, pin, file) =
+            save_packet_separate_letter(root, &anchor, "Wording saved before the CV change.");
+        {
+            let mut db = Connection::open(root.join(crate::campaign_materials::FILE)).unwrap();
+            let tx = db.transaction().unwrap();
+            enable(&tx).unwrap();
+            tx.commit().unwrap();
+        }
+        let before = store_bytes(root);
+        assert_eq!(
+            packet_letter_read(
+                root,
+                "main",
+                &json!({"input":{"action":"list", "reference":reference}})
+            ),
+            json!({
+                "state":"listed", "reference":reference,
+                "items":[{"status":"saved", "pin":pin}], "incomplete":false
+            })
+        );
+        assert_eq!(
+            packet_letter_read(
+                root,
+                "main",
+                &json!({"input":{"action":"open", "reference":reference, "pin":pin}})
+            ),
+            json!({"state":"opened", "reference":reference, "pin":pin, "file":file})
+        );
+        assert_eq!(store_bytes(root), before);
+    }
+}
