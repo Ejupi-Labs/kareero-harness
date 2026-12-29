@@ -554,7 +554,7 @@ where
         .is_ok()
     };
     let outcome = if dispatchable {
-        Some(reader(route(&target)?).await)
+        Some(reader(route(&target)?).await.without_reported_page())
     } else {
         None
     };

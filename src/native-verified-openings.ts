@@ -12,7 +12,7 @@ type Page = Awaited<ReturnType<VerifiedOpeningReader['search']>>;
 type Preview = Awaited<ReturnType<VerifiedOpeningReader['preview']>>;
 const digest = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
 function reason(value: unknown): value is Page['unavailableSources'][number] {
-  return ['newer_verified', 'expired', 'refresh_inconclusive', 'provenance_unavailable'].some(item => item === value);
+  return ['newer_verified', 'expired', 'refresh_inconclusive', 'provenance_unavailable', 'employer_unconfirmed'].some(item => item === value);
 }
 function publication(value: unknown): value is ObservationVersion & Record<string, unknown> {
   if (!object(value) || !object(value.identity)) return false;
@@ -37,8 +37,9 @@ function page(value: unknown): value is Page {
 }
 function preview(value: unknown): value is Preview {
   if (!object(value)) return false;
-  if (value.status === 'held') return reason(value.reason) && (value.citation === undefined
-    || (publication(value.citation) && typeof value.citation.text === 'string'));
+  if (value.status === 'held') return reason(value.reason)
+    && (value.reason !== 'employer_unconfirmed' || Object.keys(value).every(key => key === 'status' || key === 'reason' || key === 'citation'))
+    && (value.citation === undefined || (publication(value.citation) && typeof value.citation.text === 'string'));
   return value.status === 'available' && opening(value.opening) && publication(value.observation)
     && typeof value.observation.title === 'string' && typeof value.observation.text === 'string';
 }

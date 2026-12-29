@@ -1,6 +1,10 @@
 //! An accepted Campaign message and personal report remain independently attributable.
 use super::super::report_changes::{offer_change, review_changes, save_change};
 use super::*;
+#[cfg(feature = "protected-employer-discovery")]
+use crate::applicant_enrollment_bootstrap::linux::{
+    ObjectWitness, company_lifecycle::ShelfAttestation,
+};
 use crate::{
     applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
     prior_application_history::{ReportChangeRequest, ReportRequest},
@@ -9,6 +13,10 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::MetadataExt;
+
+mod follow_inventory_tests;
+#[cfg(feature = "protected-employer-discovery")]
+mod publishing_employer;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -187,8 +195,10 @@ impl MailVisit {
     }
 }
 
-pub(super) fn native_state(profile: &Path, config: &Path) -> String {
-    fn collect(current: &Path, key: &str, state: &mut BTreeMap<String, (u64, u64, u32, String)>) {
+type NativeRecords = BTreeMap<String, (u64, u64, u32, String)>;
+
+fn records(profile: &Path, config: &Path) -> NativeRecords {
+    fn collect(current: &Path, key: &str, state: &mut NativeRecords) {
         let info = fs::symlink_metadata(current).expect("native evidence metadata");
         let body = if info.is_dir() {
             for entry in fs::read_dir(current).expect("native evidence tree") {
@@ -217,13 +227,216 @@ pub(super) fn native_state(profile: &Path, config: &Path) -> String {
     let mut state = BTreeMap::new();
     collect(profile, "profile", &mut state);
     collect(config, "config", &mut state);
-    format!("{:x}", Sha256::digest(serde_json::to_vec(&state).unwrap()))
+    state
+}
+
+pub(super) fn native_state(profile: &Path, config: &Path) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&records(profile, config)).unwrap())
+    )
+}
+
+fn simple_original_id(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix).is_some_and(|id| {
+        Uuid::parse_str(id)
+            .is_ok_and(|parsed| !parsed.is_nil() && parsed.simple().to_string() == id)
+    })
+}
+
+fn original_writing_root(inventory: &NativeRecords) -> Option<&str> {
+    let mut reports = inventory
+        .keys()
+        .filter_map(|key| key.strip_suffix("/prior-application-reports.sqlite3"));
+    let writing_root = reports.next()?;
+    let (registry_root, writing) = writing_root.rsplit_once('/')?;
+    let registry = registry_root.strip_prefix("profile/")?;
+    if reports.next().is_some()
+        || !simple_original_id(registry, "applicant-registry-")
+        || !simple_original_id(writing, "applicant-writing-")
+        || [registry_root, writing_root].iter().any(|key| {
+            inventory
+                .get(*key)
+                .is_none_or(|entry| entry.2 != (libc::S_IFDIR | 0o700))
+        })
+    {
+        return None;
+    }
+    let main = inventory.get(&format!("{writing_root}/prior-application-reports.sqlite3"))?;
+    let journal = inventory.get(&format!(
+        "{writing_root}/prior-application-reports.sqlite3-journal"
+    ))?;
+    (main.2 == (libc::S_IFREG | 0o600)
+        && journal.2 == (libc::S_IFREG | 0o600)
+        && (main.0, main.1) != (journal.0, journal.1))
+        .then_some(writing_root)
+}
+
+// Only the enrolled registry, preparation log and employer decision files
+// may change. The Follow pair is separately admitted once, then retained here.
+#[cfg(feature = "protected-employer-discovery")]
+fn application_records(mut original: NativeRecords, writing_root: &str) -> NativeRecords {
+    assert!(
+        original_writing_root(&original) == Some(writing_root),
+        "original report writing root changed"
+    );
+    let (registry_root, _) = writing_root.rsplit_once('/').unwrap();
+    let registry_main = format!("{registry_root}/applicant-registry.sqlite3");
+    let registry_journal = format!("{registry_main}-journal");
+    let decisions_main = format!("{writing_root}/employer-exclusions.sqlite3");
+    let decisions_journal = format!("{decisions_main}-journal");
+    original.retain(|name, _| {
+        let registration = name == "config/applicant-enrollment/applicant-preparation.log"
+            || name == &registry_main
+            || name == &registry_journal;
+        let decision = matches!(
+            name.as_str(),
+            "config/applicant-enrollment/employer-exclusions.owner"
+                | "config/applicant-enrollment/employer-exclusions.spent"
+                | "config/applicant-enrollment/employer-exclusions.requests"
+        ) || name == &decisions_main
+            || name == &decisions_journal;
+        !registration && !decision
+    });
+    assert!(original.contains_key("profile/goal-agent.sqlite3"));
+    assert!(original.contains_key("config/applicant-enrollment/prior-application-reports.owner"));
+    original
+}
+
+fn first_follow_inventory(
+    before: &NativeRecords,
+    after: &NativeRecords,
+    writing_root: &str,
+) -> bool {
+    let expected_root = format!("{writing_root}/");
+    if original_writing_root(before) != Some(writing_root)
+        || before.keys().any(|key| {
+            key.strip_prefix(expected_root.as_str())
+                .is_some_and(|leaf| leaf.starts_with("followed-companies"))
+        })
+        || before
+            .iter()
+            .any(|(key, value)| after.get(key) != Some(value))
+    {
+        return false;
+    }
+    let added: Vec<_> = after
+        .iter()
+        .filter(|(key, _)| !before.contains_key(*key))
+        .collect();
+    let [(directory, folder), (main, database), (journal, peer)] = added.as_slice() else {
+        return false;
+    };
+    let expected_main = format!("{directory}/followed-companies.sqlite3");
+    let expected_journal = format!("{expected_main}-journal");
+    if !directory
+        .strip_prefix(expected_root.as_str())
+        .is_some_and(|leaf| simple_original_id(leaf, "followed-companies-"))
+        || main.as_str() != expected_main.as_str()
+        || journal.as_str() != expected_journal.as_str()
+        || folder.2 != (libc::S_IFDIR | 0o700)
+        || database.2 != (libc::S_IFREG | 0o600)
+        || peer.2 != (libc::S_IFREG | 0o600)
+    {
+        return false;
+    }
+    let device = before[writing_root].0;
+    let originals: std::collections::BTreeSet<_> =
+        before.values().map(|entry| (entry.0, entry.1)).collect();
+    let new: std::collections::BTreeSet<_> = [folder, database, peer]
+        .into_iter()
+        .map(|entry| (entry.0, entry.1))
+        .collect();
+    new.len() == 3 && new.is_disjoint(&originals) && new.iter().all(|(dev, _)| *dev == device)
+}
+
+fn second_follow_inventory(
+    before: &NativeRecords,
+    after: &NativeRecords,
+    writing_root: &str,
+) -> bool {
+    if original_writing_root(before) != Some(writing_root) || before.len() != after.len() {
+        return false;
+    }
+    let prefix = format!("{writing_root}/");
+    let mut mains = before.keys().filter(|name| {
+        name.strip_prefix(prefix.as_str())
+            .and_then(|leaf| leaf.strip_suffix("/followed-companies.sqlite3"))
+            .is_some_and(|namespace| simple_original_id(namespace, "followed-companies-"))
+    });
+    let Some(main) = mains.next() else {
+        return false;
+    };
+    let journal = format!("{main}-journal");
+    if mains.next().is_some()
+        || !before.contains_key(&journal)
+        || before.get(main) == after.get(main)
+    {
+        return false;
+    }
+    before.iter().all(|(name, original)| {
+        after.get(name).is_some_and(|current| {
+            if name == main || name == &journal {
+                (current.0, current.1, current.2) == (original.0, original.1, original.2)
+            } else {
+                current == original
+            }
+        })
+    })
+}
+
+#[cfg(feature = "protected-employer-discovery")]
+fn check_follow_root(
+    authority: &FirstApplicantAuthority,
+    profile: &Path,
+    goal: Uuid,
+    applicant: ApplicantSelection,
+    inventory: &NativeRecords,
+    writing_root: &str,
+    followed: bool,
+) {
+    let original = &inventory[writing_root];
+    let location = profile.join(writing_root.strip_prefix("profile/").unwrap());
+    authority
+        .with_purpose_hold(ApplicantPurpose::CompanyShelf, profile, goal, &mut |held| {
+            let root = held.company_writing_root().ok_or(Unavailable)?;
+            let metadata = root.directory.metadata().map_err(|_| Unavailable)?;
+            if held.selection()? != applicant
+                || root.location != location
+                || (metadata.dev(), metadata.ino(), metadata.mode())
+                    != (original.0, original.1, original.2)
+                || ObjectWitness::original(root.directory, true).ok().as_ref()
+                    != Some(root.original)
+                || !matches!(
+                    (&root.attestation, followed),
+                    (
+                        ShelfAttestation::Unextended | ShelfAttestation::NeverUsed { .. },
+                        false
+                    ) | (ShelfAttestation::Ready(_), true)
+                )
+                || !root.review_continuity.current()
+            {
+                return Err(Unavailable);
+            }
+            Ok(())
+        })
+        .expect("the original enrolled writing root and its company lifecycle");
 }
 
 pub(crate) fn write_accepted_campaign_mail(
     profile: &Path,
     config: &Path,
+    restore_employer: bool,
 ) -> AcceptedCampaignMailEvidence {
+    #[cfg(not(feature = "protected-employer-discovery"))]
+    assert!(!restore_employer);
+    #[cfg(feature = "protected-employer-discovery")]
+    let (goal, [original, namesake], attempt) = if restore_employer {
+        publishing_employer::save_accepted_publication(profile)
+    } else {
+        crate::campaign::save_accepted_report_email_occurrences(profile)
+    };
+    #[cfg(not(feature = "protected-employer-discovery"))]
     let (goal, [original, namesake], attempt) =
         crate::campaign::save_accepted_report_email_occurrences(profile);
     assert!(
@@ -285,11 +498,128 @@ pub(crate) fn write_accepted_campaign_mail(
         unrelated_report_state(profile, config) == unchanged_by_reporting,
         "personal withdrawal changed other native records"
     );
-    let state_digest = native_state(profile, config);
+    let before_namesake = native_state(profile, config);
     visit.assert_accepted(posting, attempt);
-    visit.assert_replies(posting, attempt, expected);
+    visit.assert_replies(posting, attempt, expected.clone());
+    #[cfg(feature = "protected-employer-discovery")]
+    let applicant = restore_employer.then(|| {
+        visit
+            .entries
+            .get(&visit.caller, visit.child)
+            .unwrap()
+            .applicant
+            .expect("the original History selection")
+    });
     visit.assert_namesake(namesake, posting);
-    assert!(native_state(profile, config) == state_digest);
+    assert!(native_state(profile, config) == before_namesake);
+    drop(visit);
+
+    #[cfg(feature = "protected-employer-discovery")]
+    if let Some(applicant) = applicant {
+        let authority = FirstApplicantAuthority::new(config.to_path_buf());
+        let before = records(profile, config);
+        let writing_root = original_writing_root(&before)
+            .expect("the original report pair identifies one enrolled writing root")
+            .to_owned();
+        check_follow_root(
+            &authority,
+            profile,
+            goal,
+            applicant,
+            &before,
+            &writing_root,
+            false,
+        );
+        let application = application_records(before, &writing_root);
+        let selected = publishing_employer::follow(profile, config, &authority, goal, true);
+        let followed = records(profile, config);
+        let first = application_records(followed.clone(), &writing_root);
+        assert!(
+            first_follow_inventory(&application, &first, &writing_root),
+            "first company follow changed the original files or added an unexpected file"
+        );
+        check_follow_root(
+            &authority,
+            profile,
+            goal,
+            applicant,
+            &followed,
+            &writing_root,
+            true,
+        );
+        let other = publishing_employer::follow(profile, config, &authority, goal, false);
+        let second = records(profile, config);
+        check_follow_root(
+            &authority,
+            profile,
+            goal,
+            applicant,
+            &second,
+            &writing_root,
+            true,
+        );
+        assert!(
+            second_follow_inventory(&followed, &second, &writing_root),
+            "the second follow must append to only the same held company pair"
+        );
+        let application_with_companies = application_records(second, &writing_root);
+        let follows = [selected, other];
+        let rows = [original, namesake];
+        let check_publishers = |excluded| {
+            let before = native_state(profile, config);
+            let publishers = publishing_employer::verify(profile, config, goal, rows, excluded);
+            publishing_employer::assert_followed(publishers, follows);
+            assert!(native_state(profile, config) == before);
+            publishers
+        };
+        check_publishers(false);
+        let confirm_original = |excluded| {
+            assert!(
+                application_records(records(profile, config), &writing_root)
+                    == application_with_companies,
+                "company decision changed an original application record"
+            );
+            let before = native_state(profile, config);
+            check_publishers(excluded);
+            let returned = MailVisit::open(profile, config, goal, original);
+            assert!(
+                returned
+                    .entries
+                    .get(&returned.caller, returned.child)
+                    .unwrap()
+                    .applicant
+                    == Some(applicant),
+                "the original History selection changed"
+            );
+            let saved = returned.personal(returned.child, read_personal_report);
+            assert!(
+                saved["posting"] == *posting && saved["reports"] == json!([withdrawn["report"]])
+            );
+            returned.assert_accepted(posting, attempt);
+            returned.assert_replies(posting, attempt, expected.clone());
+            returned.assert_namesake(namesake, posting);
+            assert!(native_state(profile, config) == before);
+        };
+        Entries::restore_employer_under_original_goal(
+            profile,
+            &authority,
+            follows,
+            publishing_employer::SELECTED_CUE,
+            confirm_original,
+        );
+        Entries::verify_returned_employer(
+            profile,
+            &authority,
+            goal,
+            check_publishers(false),
+            publishing_employer::SELECTED_CUE,
+        );
+        assert!(
+            application_records(records(profile, config), &writing_root)
+                == application_with_companies
+        );
+    }
+    let state_digest = native_state(profile, config);
     AcceptedCampaignMailEvidence {
         goal,
         campaign: original.campaign_id,
@@ -307,7 +637,10 @@ pub(crate) fn read_accepted_campaign_mail(
     profile: &Path,
     config: &Path,
     evidence: &AcceptedCampaignMailEvidence,
+    restored_employer: bool,
 ) {
+    #[cfg(not(feature = "protected-employer-discovery"))]
+    assert!(!restored_employer);
     let ids = [
         evidence.goal,
         evidence.campaign,
@@ -326,6 +659,24 @@ pub(crate) fn read_accepted_campaign_mail(
         native_state(profile, config) == evidence.state_digest,
         "original records changed before cold read"
     );
+    #[cfg(feature = "protected-employer-discovery")]
+    if restored_employer {
+        let issuer = FirstApplicantAuthority::new(config.to_path_buf());
+        let rows =
+            [evidence.assessment, evidence.namesake_assessment].map(|assessment_id| ShortlistRow {
+                campaign_id: evidence.campaign,
+                assessment_id,
+            });
+        let publishers = publishing_employer::verify(profile, config, evidence.goal, rows, false);
+        Entries::verify_returned_employer(
+            profile,
+            &issuer,
+            evidence.goal,
+            publishers,
+            publishing_employer::SELECTED_CUE,
+        );
+        assert!(native_state(profile, config) == evidence.state_digest);
+    }
     let visit = MailVisit::open(
         profile,
         config,
@@ -353,10 +704,12 @@ pub(crate) fn read_accepted_campaign_mail(
                 && chain["changeAllowed"] == false
                 && first["requestId"] == json!(evidence.report_request)
                 && first["action"] == "recorded"
+                && first["report"]["revision"] == 1
                 && first["report"]["reportedChannel"] == "employer_website"
                 && last["requestId"] == json!(evidence.withdrawal_request)
                 && last["report"]["reportId"] == json!(evidence.report_id)
                 && last["action"] == "withdrawn"
+                && last["report"]["revision"] == 2
                 && last["report"]["withdrawn"] == true
                 && chain["current"] == last["report"]
         );

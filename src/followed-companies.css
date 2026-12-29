@@ -66,3 +66,103 @@
 .company-source-check .hint { margin-block-start: .65rem; }
 .company-source-notice:not(:empty) { margin-block-start: 1rem; }
 .company-source-notice { overflow-wrap: anywhere; }
+
+.company-pane .company-open-application {
+  margin-block-start: 1.25rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--border);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.company-open-application h3, .company-open-application h4, .company-open-application h5 { margin-block: 0 .45rem; }
+.company-open-application .open-application-context { margin-block-end: .8rem; }
+.company-open-application label { display: block; margin-block: .9rem .35rem; font-weight: 600; }
+.company-open-application select, .company-open-application textarea { inline-size: 100%; min-inline-size: 0; }
+.company-open-application select { max-inline-size: 100%; }
+.company-open-application .open-application-selected-cv { overflow-wrap: anywhere; margin-block: .35rem 0; }
+.company-open-application textarea { display: block; resize: vertical; }
+.company-open-application .actions { margin-block: .85rem 0; }
+.company-open-application [aria-invalid="true"] { border-color: var(--danger, var(--ink)); }
+.company-open-application .open-application-introduction {
+  padding: .8rem 1rem;
+  margin-block: .75rem;
+  border-inline-start: 2px solid var(--border);
+  background: var(--surface);
+}
+.company-open-application [data-open-discard], .company-open-application [data-open-history] > li + li {
+  border-block-start: 1px solid var(--border);
+  margin-block-start: .9rem;
+  padding-block-start: .85rem;
+}
+.company-open-application [data-open-history] { padding-inline-start: 1.35rem; }
+.company-open-application .open-application-status { margin: 0; }
+.company-open-application .open-application-status:not(:empty) {
+  margin-block: .6rem .9rem;
+  padding-inline-start: .7rem;
+  border-inline-start: .2rem solid var(--focus);
+  max-inline-size: 65ch;
+  overflow-wrap: anywhere;
+}
+.company-open-application [tabindex="-1"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+
+.company-open-application [data-open-history] > li > .button {
+  max-inline-size: 100%;
+  margin-block: .1rem .45rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.personal-application { max-inline-size: 68ch; min-inline-size: 0; }
+.personal-application .supporting { margin-block: 0; }
+.personal-application-revision { font-weight: 600; margin-block: .2rem .55rem; }
+.personal-application .company-disclosure { margin-block: .75rem; }
+.personal-application-work, .personal-application-leave {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 1rem;
+  margin-block-start: 1rem;
+  min-inline-size: 0;
+}
+.personal-application-work > p { margin-block: .65rem; }
+.personal-application-events { margin-block: .8rem; padding: 0; list-style: none; }
+.personal-application-events > li {
+  display: grid;
+  gap: .15rem;
+  padding: .5rem .85rem;
+  border-inline-start: .2rem solid var(--action);
+}
+.personal-application-events > li + li { margin-block-start: .35rem; }
+.personal-application details .personal-application-events > li { border-color: var(--border); }
+.personal-application input[type="date"] {
+  display: block;
+  max-inline-size: 100%;
+  inline-size: 17rem;
+  min-inline-size: 0;
+  margin-block-start: .4rem;
+  min-block-size: 2.75rem;
+  color-scheme: inherit;
+}
+.company-open-application .personal-application-unknown {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  min-block-size: 2.75rem;
+  font-weight: 400;
+  margin: 0;
+  cursor: pointer;
+}
+.personal-application-unknown input {
+  flex: none;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--action);
+}
+.personal-application-error:empty { display: none; }
+.personal-application-error { color: var(--danger, var(--ink)); }
+.personal-application .actions { flex-wrap: wrap; row-gap: .7rem; }
+.personal-application .button { white-space: normal; max-inline-size: 100%; }
+@media (max-width: 32rem) {
+  .personal-application .actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .personal-application .button { inline-size: 100%; margin: 0; }
+}

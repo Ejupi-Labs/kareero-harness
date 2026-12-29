@@ -25,6 +25,8 @@ pub mod career_documents;
 pub mod career_history;
 pub mod career_history_drafts;
 mod companion_delivery_commands;
+#[cfg(target_os = "linux")]
+mod company_priorities;
 mod controlled_portal;
 mod cv_order_feedback;
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
@@ -534,7 +536,9 @@ pub fn run() {
                         }}
                         for (const name of ["__KAREERO_SAVED_MODEL_CHECK__", "__KAREERO_SAVED_PANTA_CRITERIA__",
                             "__KAREERO_COMPANY_SOURCE_CHECK__", "__KAREERO_COMPANY_WEBSITE__",
-                            "__KAREERO_CAMPAIGN_EMAIL_HISTORY__", "__KAREERO_WRITING_PREFERENCES__"]) {{
+                            "__KAREERO_CAMPAIGN_EMAIL_HISTORY__", "__KAREERO_WRITING_PREFERENCES__",
+                            "__KAREERO_COMPANY_PRIORITIES__", "__KAREERO_OPEN_APPLICATION__",
+                            "__KAREERO_PRIVATE_COMPANY_NOTE__"]) {{
                             Object.defineProperty(window, name, {{
                                 value: 1,
                                 writable: false,
@@ -773,6 +777,14 @@ pub fn run() {
             saved_goal_entries::open_company_source_website,
             #[cfg(target_os = "linux")]
             saved_goal_entries::retire_company_evidence,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::visit_open_application,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::visit_my_application_history,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::visit_company_priorities,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::visit_company_note,
             saved_goal_entries::return_from_followed_companies,
             retained_entries::list_retained_panta_collections,
             saved_goal_entries::panta_criteria::read_panta_search_criteria,

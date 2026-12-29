@@ -5,7 +5,7 @@ import { verifiedOpeningFocus } from './verified-opening-focus';
 import type { PublicationIdentity } from './campaign-packet-row';
 import { matchesSelectedObservation, matchesSelectedSource, type ObservationVersion, type VerifiedSource } from './verified-opening-observation';
 
-type SourceHold = 'newer_verified' | 'expired' | 'refresh_inconclusive' | 'provenance_unavailable';
+type SourceHold = 'newer_verified' | 'expired' | 'refresh_inconclusive' | 'provenance_unavailable' | 'employer_unconfirmed';
 export type VerifiedOpening = ObservationVersion & {
   reference: string; title: string; employer: string | null; originGoalLabel: string | null;
 };
@@ -40,14 +40,19 @@ const holds: Record<SourceHold, string> = {
   expired: 'The original verification has expired.',
   refresh_inconclusive: 'The latest source check was inconclusive.',
   provenance_unavailable: 'The original verification could not be confirmed.',
+  employer_unconfirmed: 'This opening’s employer could not be confirmed.',
 };
 
-const withheldReasons: Record<SourceHold, string> = {
+const withheldReasons: Record<Exclude<SourceHold, 'employer_unconfirmed'>, string> = {
   newer_verified: 'a newer revision was verified.',
   expired: 'their verification expired.',
   refresh_inconclusive: 'the latest source check was inconclusive.',
   provenance_unavailable: 'their original verification could not be confirmed.',
 };
+const employerHold = 'Some matching employers need confirmation. Their openings are withheld from these results.';
+const companyGuidance = 'Open Followed companies from your saved goal to review company evidence.';
+
+type OpeningVisit = { terms?: string; reviewCompanies?: (terms: string) => void };
 
 function observed(seconds: number) {
   return new Date(seconds * 1000).toISOString().replace('T', ' ').replace('.000Z', ' UTC');
@@ -70,7 +75,7 @@ export function verifiedOpeningActivationKey(event: KeyboardEvent) {
 
 export function mountVerifiedOpenings(
   host: HTMLElement, goal: Goal, reader: VerifiedOpeningReader | undefined, backLabel: string, back: () => void,
-  pending = new Map<string, OriginalAssessment>(), entryKey?: string,
+  pending = new Map<string, OriginalAssessment>(), entryKey?: string, visit?: OpeningVisit,
 ) {
   const doc = host.ownerDocument;
   const focus = verifiedOpeningFocus(doc);
@@ -115,6 +120,7 @@ export function mountVerifiedOpenings(
   input.type = 'text';
   input.inputMode = 'search';
   input.maxLength = 512;
+  input.value = visit?.terms ?? '';
   const submit = element('button', 'Search verified openings');
   submit.className = 'button button-primary';
   submit.type = 'submit';
@@ -155,6 +161,7 @@ export function mountVerifiedOpenings(
   }
   let resultStatus = statusElement();
   let emptyAction: HTMLButtonElement | undefined;
+  let companyReview: HTMLButtonElement | undefined;
   answerGroup.append(resultsHeading, resultStatus);
   results.append(answerGroup, list, more);
   searchView.append(search, results);
@@ -173,6 +180,7 @@ export function mountVerifiedOpenings(
   let terms = '';
   let pageCursor: Cursor | null = null;
   let next: Cursor | null = null;
+  let visibleEmployerHold = false;
   let busy = false;
   let retainedRows: OpeningRow[] | undefined;
   let cancelPreparation: (() => void) | undefined;
@@ -299,9 +307,31 @@ export function mountVerifiedOpenings(
     emptyAction?.remove();
     emptyAction = undefined;
   }
+  function clearCompanyReview() {
+    companyReview?.remove();
+    companyReview = undefined;
+  }
+  function offerCompanyReview(container: HTMLElement, ticket: number, before?: HTMLElement) {
+    const review = visit?.reviewCompanies;
+    if (!review) return;
+    const control = button('Review followed companies', () => {
+      if (current(ticket) && companyReview === control && control.isConnected && container.contains(control) && input.value === terms) {
+        review(terms);
+      }
+    });
+    control.dataset.reviewFollowedCompanies = '';
+    control.addEventListener('focus', () => {
+      if (current(ticket) && companyReview === control && pointerButton !== control && doc.hasFocus() && !doc.hidden && doc.activeElement === control) {
+        revealWorkspaceControl(control, container);
+      }
+    });
+    companyReview = control;
+    container.insertBefore(control, before ?? null);
+  }
   function resultOutcome(message: string, destination?: HTMLElement, activation?: string, ticket = version, emptyQuery?: string, finalHeading = false, freshStatus = false, firstHeading = false) {
     clearDescriptions();
     clearEmptyAction();
+    clearCompanyReview();
     const live = destination ? 'off' : 'polite';
     const waitsForRelease = !!activation && heldKey === activation;
     if (emptyQuery !== undefined) {
@@ -370,6 +400,7 @@ export function mountVerifiedOpenings(
   function resetResult(message: string, live = true) {
     clearDescriptions();
     clearEmptyAction();
+    clearCompanyReview();
     resultStatus.setAttribute('aria-live', live ? 'polite' : 'off');
     resultStatus.textContent = message;
   }
@@ -377,7 +408,7 @@ export function mountVerifiedOpenings(
     if (!alive || retired) return;
     const active = doc.activeElement;
     const hadFocus = doc.hasFocus();
-    const losesFocus = list.contains(active) || previewView.contains(active) || active === more || active === submit || active === emptyAction;
+    const losesFocus = list.contains(active) || previewView.contains(active) || active === more || active === submit || active === emptyAction || active === companyReview;
     retired = true;
     disposeAssessment?.(); disposeAssessment = undefined;
     firstPending = false;
@@ -506,6 +537,7 @@ export function mountVerifiedOpenings(
     busy = true;
     if (!continuing) {
       restartFromNext = false;
+      visibleEmployerHold = false;
       more.textContent = 'Next page of verified openings';
       submit.textContent = 'Search verified openings';
       next = null;
@@ -535,14 +567,19 @@ export function mountVerifiedOpenings(
       }
       return new Promise<void>(finish => { deferredPageRelease = { key: activation, finish }; });
     }
-    const settle = (message: string, ownsReading = ownsResult(), emptyQuery?: string, finalContinuation = false, nonempty = false) => {
+    function settle(message: string, options: {
+      ownsReading?: boolean; emptyQuery?: string; finalContinuation?: boolean; nonempty?: boolean; employerUnconfirmed?: boolean;
+    } = {}) {
+      const { ownsReading = ownsResult(), emptyQuery, finalContinuation, nonempty, employerUnconfirmed } = options;
       const active = doc.activeElement;
       const handoff = ownsReading && (initial && active === doc.body || submittedFrom === active || (continuing && !next && active === more));
       const destination = handoff ? initial ? heading : resultsHeading : undefined;
       firstPending = false;
-      resultOutcome(message, destination, activation, ticket, emptyQuery, finalContinuation && handoff && active === more, returningTo !== undefined,
+      const answer = employerUnconfirmed ? [message, employerHold, !visit?.reviewCompanies && companyGuidance].filter(Boolean).join(' ') : message;
+      resultOutcome(answer, destination, activation, ticket, emptyQuery, finalContinuation && handoff && active === more, returningTo !== undefined,
         initial && handoff && nonempty);
-    };
+      if (employerUnconfirmed) offerCompanyReview(answerGroup, ticket);
+    }
     try {
       if (!reader) throw new VerifiedOpeningEntryUnavailable();
       const page = await reader.search({ terms: requestedTerms, continuation });
@@ -551,7 +588,7 @@ export function mountVerifiedOpenings(
       if (pageRelease) await pageRelease;
       if (!current(ticket)) return;
       if (continuing && laterReading()) {
-        settle('Current page retained. Choose Next page of verified openings to continue.');
+        settle('Current page retained. Choose Next page of verified openings to continue.', { employerUnconfirmed: visibleEmployerHold });
         return;
       }
       const preparation = prepareRows(page.openings, ticket);
@@ -559,7 +596,7 @@ export function mountVerifiedOpenings(
       if (!current(ticket)) return;
       if (!rows) throw new Error('Verified openings could not be prepared');
       if (continuing && laterReading()) {
-        settle('Current page retained. Choose Next page of verified openings to continue.');
+        settle('Current page retained. Choose Next page of verified openings to continue.', { employerUnconfirmed: visibleEmployerHold });
         return;
       }
       const ownsReading = ownsResult();
@@ -567,9 +604,12 @@ export function mountVerifiedOpenings(
       pageCursor = continuation;
       publishRows(rows, page.openings);
       next = page.next;
+      visibleEmployerHold = page.unavailableSources.includes('employer_unconfirmed');
+      const otherHolds = page.unavailableSources.filter(reason => reason !== 'employer_unconfirmed');
       const summary = page.openings.length === 1 ? 'Showing 1 opening, number ' + (offset + 1) + '.'
         : page.openings.length ? 'Showing ' + page.openings.length + ' openings, numbers ' + (offset + 1) + ' to ' + (offset + page.openings.length) + '.'
-        : page.unavailableSources.length ? 'No current openings could be shown. Some sources are unavailable.'
+        : visibleEmployerHold ? (otherHolds.length ? 'Some sources are unavailable.' : '')
+          : otherHolds.length ? 'No current openings could be shown. Some sources are unavailable.'
           : 'No verified openings match this search.';
       const missing = returningTo && !page.openings.some(row => row.reference === returningTo);
       const emptyQuery = explicitSearch && continuation === null && !returningTo && !continuing
@@ -577,29 +617,49 @@ export function mountVerifiedOpenings(
         && page.unavailableSources.length === 0 && page.next === null ? requestedTerms : undefined;
       const withheld = page.openings.length ? 'Some other stored postings were withheld because ' : 'Some stored postings were withheld because ';
       settle([missing ? 'Your selected opening is no longer available on this page.' : '', summary,
-        ...new Set(page.unavailableSources.map(reason => withheld + withheldReasons[reason]))].filter(Boolean).join(' '), ownsReading, emptyQuery,
-        continuing && continuation !== null && !returningTo && page.next === null && page.openings.length > 0, page.openings.length > 0);
+        ...new Set(otherHolds.map(reason => withheld + withheldReasons[reason]))].filter(Boolean).join(' '), {
+        ownsReading, emptyQuery,
+        finalContinuation: continuing && continuation !== null && !returningTo && page.next === null && page.openings.length > 0,
+        nonempty: page.openings.length > 0, employerUnconfirmed: visibleEmployerHold,
+      });
     } catch (error) {
       if (error instanceof VerifiedOpeningEntryUnavailable) { retireEntry(initial && current(ticket) && ownsResult() && doc.activeElement === doc.body); return; }
       if (!current(ticket)) return;
       if (continuing) {
+        const withdraw = error === 'stale_revision' || error === 'review_unavailable';
+        if (withdraw) {
+          // Keep the focused node and any selected text. Remove the action's
+          // live binding before waiting for a held activation key to come up.
+          retainedRows = undefined;
+          visibleEmployerHold = false;
+          for (const review of list.querySelectorAll<HTMLButtonElement>('button[data-reference]')) {
+            review.setAttribute('aria-disabled', 'true');
+            review.setAttribute('aria-describedby', resultStatus.id);
+          }
+        }
+        const restart = withdraw
+          ? 'The next page could not be read. Review is unavailable until you restart the search.'
+          : 'The next page could not be read. Restart search to check the current results.';
         const pageRelease = waitForPageRelease('The next page could not be read. Release the activation key to continue.');
         if (pageRelease) await pageRelease;
         if (!current(ticket)) return;
         const preserveReading = laterReading();
         if (preserveReading && error !== 'stale_revision') {
-          settle('The next page could not be read. Retry Next or search again.');
+          // A busy reader cannot admit an old review or prove the cursor
+          // stale. Let the next deliberate request validate that same cursor.
+          const hold = withdraw ? ' Review is unavailable until current results arrive.' : '';
+          settle('The next page could not be read. Retry Next or search again.' + hold, { employerUnconfirmed: visibleEmployerHold });
           return;
         }
         if (preserveReading && (heldContinuation || doc.activeElement === more)) {
           restartFromNext = true;
           more.textContent = 'Restart search from first page';
-          settle('The next page could not be read. Restart search to check the current results.');
+          settle(restart);
           return;
         }
         next = null;
         submit.textContent = 'Restart search';
-        settle('The next page could not be read. Restart search to check the current results.');
+        settle(restart);
       } else {
         next = null;
         retainedRows = undefined;
@@ -626,6 +686,7 @@ export function mountVerifiedOpenings(
     cancelArrival();
     clearDescriptions();
     clearEmptyAction();
+    clearCompanyReview();
     if (resultStatus.parentElement !== answerGroup) resultsHeading.after(resultStatus);
     const ticket = ++version;
     previewing = true;
@@ -655,18 +716,24 @@ export function mountVerifiedOpenings(
       const preview = await reader.preview({ reference: opening.reference });
       if (!current(ticket)) return;
       if (preview.status === 'held') {
-        const original = originalForSelectedRow();
         status.textContent = holds[preview.reason];
         if (preview.citation && matchesSelectedObservation(preview.citation, opening)) {
           showCitation(preview.citation, evidence);
         }
+        if (preview.reason === 'employer_unconfirmed') {
+          if (!visit?.reviewCompanies) status.textContent += ' ' + companyGuidance;
+          offerCompanyReview(previewView, ticket, returnToResults);
+          return;
+        }
+        const original = originalForSelectedRow();
         if (original) showAssessment(original.source, false);
         return;
       }
       const exact = preview.opening;
       const source = preview.observation;
-      if (exact.reference !== opening.reference || exact.employer !== opening.employer || !matchesSelectedObservation(exact, opening)
-        || !matchesSelectedObservation(source, opening) || source.title !== opening.title) throw new Error('Different verified opening');
+      if (!sameOrderedOpening(exact, opening) || !matchesSelectedObservation(source, opening) || source.title !== opening.title) {
+        throw new Error('Different verified opening');
+      }
       const previous = originals.get(opening.reference) ?? pending.get(opening.reference);
       if (previous) {
         if (!matchesSelectedSource(source, previous.source)) throw new Error('Different original source');
@@ -771,6 +838,7 @@ export function mountVerifiedOpenings(
     cancelArrival();
     clearDescriptions();
     clearEmptyAction();
+    clearCompanyReview();
     focus.cancel();
     reading.dispose();
     resultStatus.setAttribute('aria-live', 'off');

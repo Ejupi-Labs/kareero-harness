@@ -1,0 +1,19 @@
+# Implementation plan
+
+## Boundaries
+
+Start in the existing Direct saved-goal company detail. Keep the current company shelf, original Follow, source checks and personal documents as the authorities. A private draft is scoped to one saved association and one original applicant. Reuse the enterprise identity established by [following the company](../follow-companies/contracts/followed-company.md) and the existing [employer decisions](../exclude-employer/spec.md). Keep [personal materials](../career-campaign-documents/spec.md) read only. A draft cannot be used as approval, delivery, an opening or a claim that the person applied.
+
+## Native implementation
+
+- Add one narrow Linux main-window command with a strict discriminated request and finite replies. Use the existing saved-goal child, live caller, selection generation and opaque detail evidence. Retire that evidence on departure. No general SQL, filesystem access, renderer-supplied employer identity, arbitrary destination, file path, byte access or new web permission.
+- Resolve a current company through the existing native review. Confirm the unique verified identity and exact current observation, including the saved unsolicited channel. Never derive the destination by looking for a string that resembles an address. Inspect current native decisions for both scopes under existing ownership. Neither a note nor a one-goal clearance overrides the all-goals decision. Refuse on unresolved authority. Do not equate lack of a contact mandate with a missing invitation. This feature cannot send.
+- Reuse the positively owned Ready company pair. An optional exact strict table created with the first revision in one transaction keeps existing accounts eligible without inferring first use from a missing witness or consuming a report or experience store. Prior strict readers may hold the upgraded company shelf. Warn before Save and preserve the original pair and journal. Verify subsequent Follow, source checks, original history and both supported company schemas. An interrupted or unrecognized store is held without repair or fallback.
+- Hold the original applicant, saved-goal entry, Follow and decision owner through the operation. Use existing acquisition order and nonblocking custody. Retain the selected source's exact native identity through the write. Check the original company rows again inside the prepared transaction. Avoid nested access to the same pager or reacquisition of the writing-directory lock. Release locks before waiting for a user. Recheck before disclosure. History needs continued ownership of the exact association, independent of present eligibility to prepare.
+- Bind document reads to the held applicant's original profile. Offer existing provided PDF and DOCX versions only. Resolve the choice again at Save against the exact named version and verified contents. No use of the most recent filename, other profile, generated file, sample, packet, unverified cache or imported non-CV by inference. The person identifies a provided document as their CV by selecting it.
+
+## Interaction and checks
+
+Use a focused, labelled composer within the company visit, with one review and one local action. Keep the destination and file visible in review. Render user and source text literally. No automatic navigation, contact link, automatic file selection or prefilled private text. Keep a dirty edit until a deliberate exit or loss of authority. Retire work and remove private content on a superseding visit. Ensure late completions cannot move focus into a different view. Use bounded feedback, accessible progress and recovery, keyboard focus return, fluid controls and readable text at double size.
+
+Implement in the [task order](tasks.md). Obtain independent review of the contract before implementation and verify the assembled revision against the [walkthrough](quickstart.md) before promotion. Measure desktop and installed results separately.

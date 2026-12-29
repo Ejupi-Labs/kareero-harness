@@ -1,6 +1,9 @@
 //! A person-operated assessment with one volatile review per current native child.
 use super::super::super::public_opening_request::Personal;
-use super::super::{entry::PinnedAssessmentSource, positive_age};
+use super::super::{
+    entry::{AssessmentAccess, PinnedAssessmentSource},
+    positive_age,
+};
 use super::*;
 use crate::{
     profile_facts::ProfileFact,
@@ -79,6 +82,7 @@ struct LiveVisit {
     ticket: Option<Uuid>,
     offered: Option<OfferedFacts>,
     review: Option<LiveReview>,
+    publishing: Option<AssessInput>,
 }
 
 impl LiveVisit {
@@ -88,6 +92,7 @@ impl LiveVisit {
             ticket: None,
             offered: None,
             review: None,
+            publishing: None,
         }
     }
 
@@ -95,6 +100,7 @@ impl LiveVisit {
         let ticket = Uuid::new_v4();
         self.ticket = Some(ticket);
         self.review = None;
+        self.publishing = None;
         if fresh_facts {
             self.offered = None;
         }
@@ -383,8 +389,13 @@ fn prepare(held: &HeldSavedGoal<'_>, request: Personal) -> Result<Prepared> {
         Personal::Retire { original } => {
             valid_original(owner, &original)?;
             visit(owner, |visit| {
-                if visit.matching_review(&original)? {
+                let in_flight = match &visit.publishing {
+                    Some(pending) => wire(pending)? == wire(&original)?,
+                    None => false,
+                };
+                if in_flight || visit.matching_review(&original)? {
                     visit.review = None;
+                    visit.publishing = None;
                     visit.ticket = None;
                 }
                 Ok(())
@@ -425,26 +436,30 @@ fn release(held: &HeldSavedGoal<'_>, prepared: Prepared, attempted: &Cell<bool>)
             offered,
             ..
         } => source
-            .with_current(held, campaign::now(), |check_source| {
-                personal_facts::with_current(held, |facts, check_facts, _| {
-                    if facts != offered.facts.as_slice() || !offered.original.current() {
-                        return Err(Error::StaleEvidence);
-                    }
-                    let response = wire(&offered.facts)?;
-                    check_source().map_err(|_| Error::ReviewUnavailable)?;
-                    check_facts()?;
-                    held.check_current().map_err(|_| Error::ReviewUnavailable)?;
-                    visit(owner, |visit| {
-                        visit.require_ticket(ticket)?;
-                        if !source.current() || !offered.original.current() {
+            .with_current(
+                AssessmentAccess::Visit(held),
+                campaign::now(),
+                |check_source| {
+                    personal_facts::with_current(held, |facts, check_facts, _| {
+                        if facts != offered.facts.as_slice() || !offered.original.current() {
                             return Err(Error::StaleEvidence);
                         }
-                        visit.offered = Some(offered);
-                        Ok(())
-                    })?;
-                    Ok(response)
-                })
-            })
+                        let response = wire(&offered.facts)?;
+                        check_source().map_err(|_| Error::ReviewUnavailable)?;
+                        check_facts()?;
+                        held.check_current().map_err(|_| Error::ReviewUnavailable)?;
+                        visit(owner, |visit| {
+                            visit.require_ticket(ticket)?;
+                            if !source.current() || !offered.original.current() {
+                                return Err(Error::StaleEvidence);
+                            }
+                            visit.offered = Some(offered);
+                            Ok(())
+                        })?;
+                        Ok(response)
+                    })
+                },
+            )
             .map_err(|_| Error::ReviewUnavailable)?,
         Prepared::Review { ticket, review, .. } => {
             let response = wire(&PreparedReview {
@@ -458,24 +473,30 @@ fn release(held: &HeldSavedGoal<'_>, prepared: Prepared, attempted: &Cell<bool>)
             })?;
             review
                 .source
-                .with_current(held, campaign::now(), |check_source| {
-                    with_selected(
-                        held,
-                        &review.criteria,
-                        &review.facts,
-                        review.original_facts.as_ref(),
-                        |check_facts| {
-                            check_source().map_err(|_| Error::ReviewUnavailable)?;
-                            check_facts()?;
-                            held.check_current().map_err(|_| Error::ReviewUnavailable)?;
-                            if !positive_age(campaign::now(), review.source.observation.observed_at)
-                            {
-                                return Err(Error::StaleEvidence);
-                            }
-                            Ok(())
-                        },
-                    )
-                })
+                .with_current(
+                    AssessmentAccess::Visit(held),
+                    campaign::now(),
+                    |check_source| {
+                        with_selected(
+                            held,
+                            &review.criteria,
+                            &review.facts,
+                            review.original_facts.as_ref(),
+                            |check_facts| {
+                                check_source().map_err(|_| Error::ReviewUnavailable)?;
+                                check_facts()?;
+                                held.check_current().map_err(|_| Error::ReviewUnavailable)?;
+                                if !positive_age(
+                                    campaign::now(),
+                                    review.source.observation.observed_at,
+                                ) {
+                                    return Err(Error::StaleEvidence);
+                                }
+                                Ok(())
+                            },
+                        )
+                    },
+                )
                 .map_err(|_| Error::ReviewUnavailable)??;
             visit(owner, |visit| {
                 visit.require_ticket(ticket)?;
@@ -600,20 +621,66 @@ fn assess(
     if let Some(receipt) = check(held, owner, &original)? {
         return Ok(receipt);
     }
-    let review = visit(owner, |visit| {
-        if !visit.matching_review(&original)? {
-            return Err(Error::StaleRevision);
-        }
-        visit.review.take().ok_or(Error::StaleRevision)
-    })?;
+    let published = Cell::new(false);
+    #[cfg(feature = "protected-employer-discovery")]
+    let outcome = held
+        .with_assessment_publication(|grant| {
+            Ok(publish_review(
+                held, owner, original, attempted, &published, grant,
+            ))
+        })
+        .unwrap_or(Err(Error::ReviewUnavailable));
+    #[cfg(not(feature = "protected-employer-discovery"))]
+    let outcome = publish_review(held, owner, original, attempted, &published);
+    if published.get() && outcome.is_err() {
+        return Err(Error::WriteOutcomeUnknown);
+    }
+    outcome
+}
+
+fn publish_review(
+    held: &HeldSavedGoal<'_>,
+    owner: Owner,
+    original: AssessInput,
+    attempted: &Cell<bool>,
+    published: &Cell<bool>,
+    #[cfg(feature = "protected-employer-discovery")]
+    grant: &crate::saved_goal_entries::HeldAssessmentPublication<'_>,
+) -> Result<Receipt> {
     let root = held
         .assessment_root()
         .map_err(|_| Error::ReviewUnavailable)?;
     let workspace = workspace_digest(root, owner)?;
-    let published = Cell::new(false);
+    #[cfg(feature = "protected-employer-discovery")]
+    let access = {
+        // Another process may have won between the passive check and this
+        // lock. Its exact original takes precedence over all fresh evidence.
+        if let Some(receipt) = personal_store::check_held(
+            root,
+            grant,
+            owner.scope(),
+            &original,
+            || held.check_current().map_err(|_| Error::ReviewUnavailable),
+            |receipt| validate_receipt(receipt, owner, &workspace),
+        )? {
+            return Ok(receipt);
+        }
+        AssessmentAccess::Publication(held, grant)
+    };
+    #[cfg(not(feature = "protected-employer-discovery"))]
+    let access = AssessmentAccess::Visit(held);
+    let (ticket, review) = visit(owner, |visit| {
+        if !visit.matching_review(&original)? {
+            return Err(Error::StaleRevision);
+        }
+        let ticket = visit.ticket.ok_or(Error::StaleRevision)?;
+        let review = visit.review.take().ok_or(Error::StaleRevision)?;
+        visit.publishing = Some(original.clone());
+        Ok((ticket, review))
+    })?;
     let result = review
         .source
-        .with_current(held, campaign::now(), |check_source| {
+        .with_current(access, campaign::now(), |check_source| {
             with_selected(
                 held,
                 &review.criteria,
@@ -624,12 +691,12 @@ fn assess(
                     let observation = &review.source.observation;
                     let current = || {
                         held.check_current().map_err(|_| Error::ReviewUnavailable)?;
-                        check_source().map_err(|_| Error::ReviewUnavailable)?;
                         check_facts()?;
+                        visit(owner, |visit| visit.require_ticket(ticket))?;
                         if !positive_age(campaign::now(), observation.observed_at) {
                             return Err(Error::StaleEvidence);
                         }
-                        Ok(())
+                        check_source().map_err(|_| Error::ReviewUnavailable)
                     };
                     current()?;
                     if !positive_age(at, observation.observed_at) {
@@ -662,6 +729,17 @@ fn assess(
                         return Err(Error::ReviewUnavailable);
                     }
                     attempted.set(true);
+                    #[cfg(feature = "protected-employer-discovery")]
+                    let result = personal_store::publish_held(
+                        root,
+                        grant,
+                        owner.scope(),
+                        receipt,
+                        at,
+                        current,
+                        |receipt| validate_receipt(receipt, owner, &workspace),
+                    );
+                    #[cfg(not(feature = "protected-employer-discovery"))]
                     let result = personal_store::publish(
                         root,
                         owner.scope(),
@@ -681,14 +759,15 @@ fn assess(
                 },
             )
         });
-    let outcome = match result {
-        Ok(outcome) => outcome,
-        Err(_) => Err(Error::ReviewUnavailable),
-    };
-    if published.get() && outcome.is_err() {
-        return Err(Error::WriteOutcomeUnknown);
-    }
-    outcome
+    // Never discard a later review that superseded this in-flight ticket.
+    visit(owner, |visit| {
+        if visit.ticket == Some(ticket) {
+            visit.publishing = None;
+            visit.ticket = None;
+        }
+        Ok(())
+    })?;
+    result.unwrap_or(Err(Error::ReviewUnavailable))
 }
 
 fn history(
@@ -756,7 +835,11 @@ pub(crate) async fn dispatch(
     let feature = SavedGoalFeature::VerifiedOpenings;
     let purpose = match &request {
         Personal::Facts { .. } => ApplicantPurpose::OpeningFacts,
-        Personal::Review { .. } | Personal::Retire { .. } => ApplicantPurpose::OpeningReview,
+        Personal::Review { .. } => ApplicantPurpose::OpeningReview,
+        #[cfg(feature = "protected-employer-discovery")]
+        Personal::Retire { .. } => ApplicantPurpose::OpeningRetire,
+        #[cfg(not(feature = "protected-employer-discovery"))]
+        Personal::Retire { .. } => ApplicantPurpose::OpeningReview,
         Personal::Assess { .. } => ApplicantPurpose::OpeningCommit,
         Personal::Check { .. } | Personal::History { .. } => ApplicantPurpose::OpeningHistory,
     };

@@ -11,9 +11,11 @@ use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 mod source_check;
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) use source_check::{DiscoveryCompany, read_discovery_companies};
 pub(crate) use source_check::{
-    SourceCheckCut, SourceCheckResponse, SourceEvidence, apply_source_check,
-    require_source_evidence,
+    SourceCheckCut, SourceCheckResponse, SourceEvidence, VerifiedEmployerEvidence,
+    apply_source_check, read_verified_employer, require_source_evidence,
 };
 
 const HISTORY_PAGE_SIZE: usize = 20;
@@ -90,6 +92,10 @@ impl CompanyObservation {
     pub(crate) fn observation(&self) -> &ReviewedObservation {
         &self.observation
     }
+
+    pub(in super::super) fn evidence_digest(&self) -> [u8; 32] {
+        self.evidence
+    }
 }
 
 pub(crate) fn saved_companies(
@@ -115,6 +121,37 @@ pub(crate) fn saved_companies(
         });
     }
     Ok(companies)
+}
+
+/// One admitted projection for the complete current goal. No private reason,
+/// document, exclusion or application content is included in this result.
+pub(in super::super) fn sources_for_review(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    goal: Uuid,
+) -> Result<Vec<(projection::ScopedAssociation, SourceEvidence)>> {
+    if goal.is_nil() {
+        return Err(PrivateStoreUnavailable);
+    }
+    projection::read_scope(rows, ready, goal)?
+        .into_iter()
+        .map(|linked| {
+            let (original, first_save) =
+                verify_winner(rows, ready, goal, linked.company, linked.id)?;
+            let saved = SavedCompany {
+                scope: ready.scope,
+                label: linked.label.clone(),
+                original: ColdReceipt {
+                    receipt: original.receipt,
+                    intent: original.intent,
+                    first_save,
+                },
+            };
+            let observed = read_observation(rows, ready, goal, &linked, linked.current)?;
+            let status = CompanyCheckStatus::from_record(&linked.status)?;
+            Ok((linked, SourceEvidence::new(&saved, observed, status)))
+        })
+        .collect()
 }
 
 pub(crate) fn read_company(
@@ -163,7 +200,7 @@ pub(crate) fn read_company_history(
     history_page(rows, ready, goal, &linked, after)
 }
 
-fn current_row(
+pub(in super::super) fn current_row(
     rows: &PreparedRows<'_>,
     ready: &ReadyShelf,
     goal: Uuid,
@@ -189,7 +226,7 @@ fn current_row(
     Ok(linked)
 }
 
-fn read_observation(
+pub(in super::super) fn read_observation(
     rows: &PreparedRows<'_>,
     ready: &ReadyShelf,
     goal: Uuid,

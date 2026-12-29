@@ -2,6 +2,12 @@ import { escapeHtml } from './workspace-controls';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import { focusWorkspaceControl } from './workspace-focus';
+import { mountCompanyPriorities } from './company-priorities';
+import type { createCompanyPrioritiesNative } from './company-priorities-native';
+import { mountOpenApplication } from './open-application';
+import type { OpenApplicationNative } from './open-application-native';
+import { mountSavedEmployerExclusion, type SavedEmployerExclusionPort } from './excluded-employers';
+import { mountPrivateExperience, type PrivateExperiencePort } from './private-experience';
 import {
   companyText, officialPageUrl, type CompanyDetails, type CompanyFollowResult,
   type CompanyReview, type CompanyShelf, type CompanySource, type CompanySourceCheck,
@@ -65,11 +71,11 @@ function currentPage(source: CompanySource, website: { identity: string; status:
 }
 
 function sourceEvidence(source: CompanySource, title: string, preview = false,
-  website?: { identity: string; status: CompanyDetails['checkStatus'] }) {
+  website?: { identity: string; status: CompanyDetails['checkStatus'] }, heading: 'h3' | 'h5' | 'h6' = 'h3') {
   const { channel } = source;
   const observed = new Date(source.observedAt * 1000);
   return `<section class="company-evidence">
-    <h3>${escapeHtml(title)}</h3>
+    <${heading}>${escapeHtml(title)}</${heading}>
     <dl class="company-source-facts">
       <div><dt>Publisher</dt><dd>${escapeHtml(source.publisher)}</dd></div>
       <div><dt>Observed</dt><dd${website ? ' id="company-source-observed"' : ''}><time datetime="${escapeHtml(observed.toISOString())}">${escapeHtml(dateFormat.format(observed))}</time></dd></div>
@@ -116,12 +122,27 @@ export function mountFollowedCompanies(
   native: FollowedCompaniesNative,
   goalTitle: string,
   current: () => boolean,
+  exclusionPort?: SavedEmployerExclusionPort,
+  openApplicationPort?: OpenApplicationNative,
+  companyNote?: PrivateExperiencePort,
+  priorities?: { create: ReturnType<typeof createCompanyPrioritiesNative>; goalDetail: string },
 ) {
   const doc = host.ownerDocument;
   const view = doc.defaultView!;
   let companies = initial.status === 'available' ? initial.companies : [];
   let pane: AbortController | undefined;
   let disposed = false;
+  let privateNote: ReturnType<typeof mountPrivateExperience> | undefined;
+  let openApplication: ReturnType<typeof mountOpenApplication> | undefined;
+  let priorityVisit: { panel: ReturnType<typeof mountCompanyPriorities>; back: () => void } | undefined;
+
+  function mayLeave() {
+    if (priorityVisit && !priorityVisit.panel.mayLeave()) {
+      priorityVisit.panel.leave(priorityVisit.back);
+      return false;
+    }
+    return (openApplication?.mayLeave() ?? true) && (privateNote?.mayLeave() ?? true);
+  }
 
   function begin(markup: string) {
     pane?.abort();
@@ -142,10 +163,10 @@ export function mountFollowedCompanies(
     return host.querySelector<HTMLButtonElement>(`[data-company-action="${action}"]`)!;
   }
 
-  function listen(action: string, signal: AbortSignal, run: (button: HTMLButtonElement) => void) {
+  function listen(action: string, signal: AbortSignal, run: (button: HTMLButtonElement, event: MouseEvent) => void) {
     const button = control(action);
-    button.addEventListener('click', () => {
-      if (button.getAttribute('aria-disabled') !== 'true') run(button);
+    button.addEventListener('click', event => {
+      if (button.getAttribute('aria-disabled') !== 'true') run(button, event);
     }, { signal });
     return button;
   }
@@ -156,20 +177,32 @@ export function mountFollowedCompanies(
   }
 
   function protectActivationKeys(controls: ReadonlySet<EventTarget>, signal: AbortSignal, blockDisabled = false) {
-    let activation: { key: string; control: EventTarget } | undefined;
+    let activation: { key: string; control: EventTarget; enter: boolean; editorAction?: boolean } | undefined;
+    let replacement: HTMLTextAreaElement | undefined;
     const blockedKeys = new Set<string>();
     doc.addEventListener('keydown', event => {
       const key = verifiedOpeningActivationKey(event);
-      if (!key || !event.target || !controls.has(event.target)) return;
+      if (!key || !event.target) return;
+      if (replacement && event.repeat && event.key === 'Enter' && key === activation?.key && event.target === replacement
+        && replacement.isConnected && doc.activeElement === replacement) {
+        event.preventDefault();
+        return;
+      }
+      if (!controls.has(event.target)) return;
       if (event.repeat || activation || blockedKeys.has(key)
         || (blockDisabled && (event.target as HTMLButtonElement).getAttribute('aria-disabled') === 'true')) {
         if (activation?.key !== key) blockedKeys.add(key);
         event.preventDefault();
       } else if (!event.defaultPrevented) {
-        activation = { key, control: event.target };
+        activation = { key, control: event.target, enter: event.key === 'Enter' };
       }
     }, { signal, capture: true });
     doc.addEventListener('keyup', event => {
+      if (event.isComposing && activation?.editorAction && event.code === activation.key) {
+        activation = undefined;
+        replacement = undefined;
+        return;
+      }
       const key = verifiedOpeningActivationKey(event);
       if (!key) return;
       if (blockedKeys.delete(key)) event.preventDefault();
@@ -177,14 +210,33 @@ export function mountFollowedCompanies(
         // A release belongs to the control that received the press.
         if (event.target !== activation.control) event.preventDefault();
         activation = undefined;
+        replacement = undefined;
       }
     }, { signal, capture: true });
-    const releaseKeys = () => { activation = undefined; blockedKeys.clear(); };
+    doc.addEventListener('focusout', event => {
+      if (event.target === replacement) replacement = undefined;
+    }, { signal, capture: true });
+    const releaseKeys = () => {
+      activation = undefined;
+      replacement = undefined;
+      blockedKeys.clear();
+    };
     view.addEventListener('blur', releaseKeys, { signal });
     doc.addEventListener('visibilitychange', () => { if (doc.hidden) releaseKeys(); }, { signal });
+    return (opener: HTMLButtonElement, event: MouseEvent) => {
+      const press = activation;
+      if (event.detail !== 0 || event.defaultPrevented || press?.control !== opener || !press.enter) return;
+      press.editorAction = true;
+      return (field: HTMLTextAreaElement) => {
+        if (signal.aborted || event.defaultPrevented || activation !== press || doc.activeElement !== field) return;
+        replacement = field;
+      };
+    };
   }
 
-  function focusLease(trigger: HTMLElement, paneSignal: AbortSignal, ignoreBlockedRepeat = false) {
+  function focusLease(
+    trigger: HTMLElement, paneSignal: AbortSignal, ignoreBlockedRepeat = false, duringFocusIn = false,
+  ) {
     const temporary = new AbortController();
     const { signal } = temporary;
     const left = view.scrollX, top = view.scrollY;
@@ -196,11 +248,23 @@ export function mountFollowedCompanies(
       selection?.rangeCount, selection?.isCollapsed,
     ] as const;
     const selection = doc.getSelection();
-    const startingSelection = selectionPosition(selection);
+    let startingSelection = selectionPosition(selection);
     const sameSelection = () => selectionPosition(doc.getSelection())
       .every((value, index) => value === startingSelection[index]);
     let owns = doc.activeElement === trigger && doc.hasFocus() && selection?.isCollapsed !== false;
     const retire = () => { owns = false; };
+    if (duringFocusIn && trigger instanceof HTMLButtonElement) {
+      // A browser can move the collapsed caret onto a button just after
+      // focusin. Accept only that move in this turn, keeping the scroll,
+      // selection and input listeners active throughout the transfer.
+      queueMicrotask(() => {
+        if (!owns || signal.aborted || doc.activeElement !== trigger || !sameScroll()) return;
+        const caret = doc.getSelection();
+        if (caret?.isCollapsed && caret.rangeCount === 1 && caret.anchorNode === trigger && caret.anchorOffset === 0) {
+          startingSelection = selectionPosition(caret);
+        }
+      });
+    }
     for (const event of ['focusin', 'pointerdown', 'visibilitychange']) {
       doc.addEventListener(event, retire, { signal });
     }
@@ -387,7 +451,7 @@ export function mountFollowedCompanies(
       update();
     }
 
-    async function save(trigger: HTMLButtonElement, action: FollowAction) {
+    async function save(trigger: HTMLButtonElement, action: FollowAction, event?: MouseEvent) {
       if (!active() || !reviewed || busy || committed) return;
       const choice = retryChoice;
       if (action === 'submit') {
@@ -396,6 +460,7 @@ export function mountFollowedCompanies(
           reason.setAttribute('aria-invalid', 'true');
           announce('Enter a reason of up to 4,096 bytes.');
           reason.focus();
+          if (event) captureFollowActivation(trigger, event)?.(reason);
           return;
         }
         frozenReason = reason.value;
@@ -448,7 +513,7 @@ export function mountFollowedCompanies(
     }
 
     const lookup = listen('lookup', signal, lookupSource);
-    const submit = listen('submit', signal, trigger => { void save(trigger, 'submit'); });
+    const submit = listen('submit', signal, (trigger, event) => { void save(trigger, 'submit', event); });
     const check = listen('check', signal, trigger => { void save(trigger, 'check'); });
     const retry = listen('retry', signal, trigger => { void save(trigger, 'retry'); });
     const showSaved = listen('view', signal, () => {
@@ -479,23 +544,25 @@ export function mountFollowedCompanies(
       if (reviewed && !committed) void native.retire(reviewed.review);
     }, { once: true });
 
-    protectActivationKeys(new Set([submit, check, retry]), signal);
+    const captureFollowActivation = protectActivationKeys(new Set([submit, check, retry]), signal);
     update();
     url.focus();
   }
 
   function openCompany(company: CompanySummary, outcome?: string) {
     const { active, signal } = begin(`
-      <section class="company-pane" aria-labelledby="company-detail-heading">
+      <section class="company-pane" aria-label="Saved company details" aria-busy="true">
         <h2 id="company-detail-heading" tabindex="-1" aria-label="${escapeHtml(companyIdentity(company))}">${escapeHtml(company.name)}</h2>
         <p class="company-row-identity">${companyLabel(company)}</p>
         ${outcome ? `<p class="success">${escapeHtml(outcome)}</p>` : ''}
         <p data-company-note role="status" aria-live="polite" aria-atomic="true">Reading saved company evidence…</p>
         <div class="actions">${companyButton('Go back to the list', 'back')}</div>
         <div data-company-detail></div>
+        ${exclusionPort ? '<div data-company-exclusion-review></div>' : ''}
         <p class="company-source-notice" data-company-source-note role="status" aria-live="polite" aria-atomic="true"></p>
-      </section>`);
-    listen('back', signal, () => returnToList(company));
+      </section>
+      ${priorities ? '<div data-company-priority-visit hidden></div>' : ''}`);
+    listen('back', signal, () => { if (mayLeave()) returnToList(company); });
     host.querySelector<HTMLElement>('#company-detail-heading')!.focus();
     const note = find('note');
     const detail = find('detail');
@@ -503,11 +570,22 @@ export function mountFollowedCompanies(
     const identity = companyIdentity(company);
     // Keep ownership of a held press when a local reread replaces the buttons.
     const sourceActions = new Set<EventTarget>();
-    if (native.officialCompanyChecks || native.officialCompanyWebsites) protectActivationKeys(sourceActions, signal, true);
+    if (priorities || native.officialCompanyChecks || native.officialCompanyWebsites || openApplicationPort) {
+      protectActivationKeys(sourceActions, signal, true);
+    }
     let rendered: AbortController | undefined;
     let activeEvidence: string | null = null;
+    let exclusion: ReturnType<typeof mountSavedEmployerExclusion> | undefined;
+
+    function retireExclusion() {
+      exclusion?.dispose();
+      exclusion = undefined;
+    }
 
     function retireEvidence() {
+      retireExclusion();
+      privateNote?.dispose();
+      privateNote = undefined;
       if (activeEvidence === null) return;
       const evidence = activeEvidence;
       activeEvidence = null;
@@ -523,19 +601,21 @@ export function mountFollowedCompanies(
       let result: CompanyDetails | null;
       try { result = await native.read(company.company); }
       catch { return null; }
-      if (result && (!active() || !sameLabel(result.company, company))) {
+      if (result && (!active() || result.company.company !== company.company || !sameLabel(result.company, company))) {
         void native.retireEvidence(company.company, result.evidence);
         return null;
       }
       return result;
     }
 
-    function showDetail(value: CompanyDetails, historyOpen = false) {
+    function showDetail(value: CompanyDetails, historyOpen = false, priorityOpener?: HTMLButtonElement) {
       rendered?.abort();
       rendered = new AbortController();
       const detailSignal = rendered.signal;
       const stillReading = () => active() && !detailSignal.aborted;
-      const admits = () => stillReading() && activeEvidence === value.evidence;
+      const sameEvidence = () => stillReading() && activeEvidence === value.evidence;
+      let sourceRetired = false, sourceReadPending = false;
+      const admits = () => sameEvidence() && !sourceRetired;
       activeEvidence = value.evidence;
       sourceActions.clear();
       const historicalOriginal = evidenceChanged(value.original, value.current);
@@ -546,12 +626,15 @@ export function mountFollowedCompanies(
       note.textContent = '';
       detail.innerHTML = `
         <section class="company-reason"><h3>Why you follow</h3><p class="company-exact-text" data-company-reason>${escapeHtml(value.reason)}</p></section>
+        ${openApplicationPort ? '<section class="company-open-application" data-open-application aria-labelledby="open-application-heading"></section>' : ''}
         <div data-company-current-source>
           <p class="company-source-state" id="company-source-disposition">${escapeHtml(statusCopy[value.checkStatus])}</p>
           ${lastSuccess ? '<p class="supporting">Last successful observation</p>' : ''}
           ${sourceEvidence(value.current, 'Official source', false, native.officialCompanyWebsites
             ? { identity, status: value.checkStatus } : undefined)}
+          ${priorities ? `<div class="actions">${companyButton('Priorities for this goal', 'open-priorities')}</div>` : ''}
         </div>
+        ${openApplicationPort ? `<div class="actions">${companyButton('Read saved company evidence', 'read-after-draft', false, 'hidden')}</div>` : ''}
 
         ${historicalOriginal || value.history.length || value.more ? `<details class="company-disclosure company-history" data-company-history${historyOpen ? ' open' : ''}>
           <summary>Earlier observations</summary>
@@ -571,7 +654,43 @@ export function mountFollowedCompanies(
             ${companyButton('View saved result', 'read-saved', false, 'hidden')}
           </div>
           <p data-company-kept-source class="hint" hidden></p>
-        </div>`;
+        </div>
+        ${exclusionPort ? '<div data-company-exclusion-action></div>' : ''}`;
+
+      if (priorityOpener) control('open-priorities').replaceWith(priorityOpener);
+      const verified = value.checkStatus === 'confirmed' || value.checkStatus === 'unchanged';
+      if (exclusionPort && verified) {
+        exclusion = mountSavedEmployerExclusion({
+          opener: find('exclusion-action'), panel: find('exclusion-review'), source: detail,
+          evidence: value.evidence, port: exclusionPort, current: admits,
+        });
+        detailSignal.addEventListener('abort', retireExclusion, { once: true });
+      }
+      const notePort = companyNote ?? exclusionPort?.privateExperience;
+      let resetNote: (() => void) | undefined;
+      if (notePort && verified) {
+        const noteRoot = doc.createElement('div');
+        noteRoot.className = 'company-private-note';
+        find('reason').closest('.company-reason')!.after(noteRoot);
+        let openedNote: ReturnType<typeof mountPrivateExperience> | undefined;
+        resetNote = () => {
+          openedNote?.dispose();
+          openedNote = mountPrivateExperience({
+            root: noteRoot, target: { kind: 'company', evidence: value.evidence },
+            employer: identity, port: notePort, current: admits,
+            ordinary: companyNote ? {
+              captureFocus: (trigger, duringFocusIn) => focusLease(trigger, detailSignal, true, duringFocusIn),
+              protectActivation: (controls, noteSignal) => protectActivationKeys(controls, noteSignal, true),
+            } : undefined,
+          });
+          privateNote = openedNote;
+        };
+        resetNote();
+        detailSignal.addEventListener('abort', () => {
+          openedNote?.dispose();
+          if (privateNote === openedNote) privateNote = undefined;
+        }, { once: true });
+      }
 
       let resolution: CompanySourceCheck | undefined;
       let refreshing = false;
@@ -601,6 +720,9 @@ export function mountFollowedCompanies(
         keptSource.textContent = result.status === 'unavailable' || result.status === 'wrong_publisher'
           ? 'The dated evidence still shown is the last successful observation.'
           : 'The dated evidence still shown is from before this check.';
+        if (openApplication) {
+          keptSource.textContent += ` Use “${readSaved.textContent}” before preparing a new application.`;
+        }
         if (paging.kind === 'retained' && historyNote) {
           historyNote.textContent = `Use ${readSaved.textContent} to continue loading earlier observations.`;
         }
@@ -615,9 +737,11 @@ export function mountFollowedCompanies(
       }
 
       async function reread(focus: ReturnType<typeof focusLease>, button: HTMLButtonElement,
-        attempted: CompanySourceCheck | 'website', deliberate = false) {
+        attempted: CompanySourceCheck | 'website' | 'saved-draft', deliberate = false) {
+        if (!mayLeave()) { focus.release(); return; }
         refreshing = true;
         disable(button, true);
+        if (attempted === 'saved-draft') note.textContent = 'Reading saved company evidence…';
         retainHistory();
         retireEvidence();
         const latest = await readDetail();
@@ -628,11 +752,16 @@ export function mountFollowedCompanies(
           return;
         }
         refreshing = false;
-        const matchingStatus = attempted === 'website' || attempted.status === 'unconfirmed'
+        const matchingStatus = attempted === 'website' || attempted === 'saved-draft' || attempted.status === 'unconfirmed'
           || latest?.checkStatus === attempted.status;
         if (!latest || latest.evidence === value.evidence || !matchingStatus || !canUpdate) {
           if (latest) void native.retireEvidence(company.company, latest.evidence);
-          if (attempted === 'website') {
+          if (attempted === 'saved-draft') {
+            note.textContent = latest && latest.evidence !== value.evidence
+              ? 'The dated evidence is still shown. Read it again when you’re ready.'
+              : 'Could not read the saved company evidence. You can try reading it again.';
+            disable(button, false);
+          } else if (attempted === 'website') {
             if (websiteNotice) websiteNotice.textContent = latest && latest.evidence !== value.evidence
               ? 'The dated evidence is still shown. Read it again when you’re ready.'
               : 'Could not read the saved evidence. You can try reading it again.';
@@ -649,13 +778,14 @@ export function mountFollowedCompanies(
           if (canUpdate) button.focus({ preventScroll: true });
           return;
         }
-        if (attempted !== 'website') {
+        if (attempted !== 'website' && attempted !== 'saved-draft') {
           sourceNotice.textContent = attempted.status === 'unconfirmed'
             ? `Showing saved evidence for ${identity}. The earlier check remains unconfirmed.`
             : `${sourceCheckCopy[attempted.status]} ${identity}.`;
         }
         const wasHistoryOpen = history?.open ?? false;
         showDetail(latest, wasHistoryOpen);
+        if (attempted === 'saved-draft') note.textContent = `Saved company evidence refreshed for ${identity}.`;
         if (attempted === 'website') {
           const destination = detail.querySelector<HTMLButtonElement>('[data-company-action="open-source"]')
             ?? detail.querySelector<HTMLElement>('#company-current-page');
@@ -665,14 +795,28 @@ export function mountFollowedCompanies(
           const more = earlier?.querySelector<HTMLButtonElement>('[data-company-action="history"]:not([hidden])');
           const destination = more ?? earlier?.querySelector<HTMLElement>('summary')
             ?? host.querySelector<HTMLElement>('#company-detail-heading');
-          destination?.focus({ preventScroll: true });
+          if (attempted === 'saved-draft' && !wasHistoryOpen && destination) {
+            focusWorkspaceControl(destination, note);
+          } else {
+            destination?.focus({ preventScroll: true });
+          }
         } else {
           control('check-official').focus({ preventScroll: true });
         }
       }
 
+      function setSourceReadPending(pending: boolean) {
+        sourceReadPending = pending;
+        if (priorities) disable(control('open-priorities'), pending || !admits());
+        openApplication?.refreshAvailability();
+      }
+
       const checkOfficial = listen('check-official', detailSignal, trigger => {
-        if (!native.officialCompanyChecks || !admits()) return;
+        if (!native.officialCompanyChecks || !admits() || openApplication?.busy() || !mayLeave()) return;
+        setSourceReadPending(true);
+        retireExclusion();
+        privateNote?.dispose();
+        privateNote = undefined;
         disable(trigger, true);
         if (website) disable(website, true);
         const focus = focusLease(trigger, detailSignal, true);
@@ -704,7 +848,8 @@ export function mountFollowedCompanies(
           void reread(focusLease(trigger, detailSignal, true), trigger, 'website');
         });
         listen('open-source', detailSignal, trigger => {
-          if (!admits()) return;
+          if (!admits() || openApplication?.busy() || !mayLeave()) return;
+          setSourceReadPending(true);
           disable(trigger, true);
           disable(checkOfficial, true);
           websiteNotice.textContent = 'Opening the saved page…';
@@ -716,12 +861,169 @@ export function mountFollowedCompanies(
               offerWebsiteRead(readWebsite);
               return;
             }
+            setSourceReadPending(false);
             disable(trigger, false);
             disable(checkOfficial, false);
           });
         });
         sourceActions.add(website);
         sourceActions.add(readWebsite);
+      }
+      if (openApplicationPort) {
+        const refreshAfterSave = listen('read-after-draft', detailSignal, trigger => {
+          if (!sourceRetired || refreshing) return;
+          void reread(focusLease(trigger, detailSignal, true), trigger, 'saved-draft', true);
+        });
+        sourceActions.add(refreshAfterSave);
+        const opened = mountOpenApplication({
+          root: detail.querySelector<HTMLElement>('[data-open-application]')!,
+          goal: goalTitle, identity, evidence: value.evidence, source: value.current, signal: detailSignal,
+          initiallyHeld: lastSuccess ? 'unverified' : value.current.channel === null ? 'no_channel' : undefined,
+          current: sameEvidence, canPrepare: () => admits() && !sourceReadPending, port: openApplicationPort,
+          showSource: (source, historical) => sourceEvidence(source, 'Official application instructions', true,
+            undefined, historical ? 'h6' : 'h5'),
+          focusLease: target => focusLease(target, detailSignal, true),
+          protect: controls => protectActivationKeys(controls, detailSignal, true),
+          onPrepare() {
+            if (privateNote?.mayLeave() === false) return false;
+            resetNote?.();
+            return true;
+          },
+          onSave(reason) {
+            // A second personal outcome can use a freshly read historical draft.
+            // Live source actions and new drafts still need a new company read.
+            if (reason === 'personal-record' && sourceRetired) {
+              return sameEvidence() && !refreshing && !sourceReadPending && !privateNote;
+            }
+            if (!admits() || sourceReadPending || privateNote?.mayLeave() === false) return false;
+            sourceRetired = true;
+            retireExclusion();
+            privateNote?.dispose();
+            privateNote = undefined;
+            retainHistory();
+            disable(checkOfficial, true);
+            if (website) disable(website, true);
+            if (priorities) disable(control('open-priorities'), true);
+            refreshAfterSave.hidden = false;
+            return true;
+          },
+        });
+        openApplication = opened;
+        detailSignal.addEventListener('abort', () => {
+          if (openApplication === opened) openApplication = undefined;
+        }, { once: true });
+      }
+      if (priorities) {
+        const owner = note.closest<HTMLElement>('.company-pane')!;
+        const visitHost = find('priority-visit');
+        const opener = listen('open-priorities', detailSignal, trigger => {
+          if (priorityVisit || !admits() || sourceReadPending || openApplication?.busy() || !mayLeave()) return;
+          const scroll = captureDocumentScroll(doc);
+          const priorityCurrent = () => admits() && !visitHost.hidden && visitHost.isConnected;
+          const api = priorities.create(value.evidence, priorityCurrent);
+          let submitted = false;
+
+          async function refreshAfterPrioritySave(restoreFocus: boolean) {
+            const invalidated = rendered;
+            const historyWasOpen = detail.querySelector<HTMLDetailsElement>('[data-company-history]')?.open ?? false;
+            const heading = host.querySelector<HTMLElement>('#company-detail-heading')!;
+            const retry = doc.createElement('button');
+            retry.type = 'button';
+            retry.className = 'button button-secondary';
+            retry.textContent = 'Read saved company evidence again';
+            retry.hidden = true;
+            sourceNotice.after(retry);
+
+            // The comparison write can invalidate the physical evidence
+            // witness even when its outcome could not be acknowledged.
+            detail.hidden = true;
+            retireEvidence();
+            invalidated?.abort();
+            if (restoreFocus) heading.focus({ preventScroll: true });
+
+            async function refresh(lease?: ReturnType<typeof focusLease>) {
+              retry.hidden = true;
+              owner.setAttribute('aria-busy', 'true');
+              sourceNotice.textContent = 'Reading fresh evidence for ' + identity + '…';
+              const latest = await readDetail();
+              const restore = lease?.owns();
+              lease?.release();
+              if (!active() || rendered !== invalidated) {
+                if (latest) void native.retireEvidence(company.company, latest.evidence);
+                return;
+              }
+              owner.removeAttribute('aria-busy');
+              if (!latest || latest.evidence === value.evidence) {
+                if (latest) void native.retireEvidence(company.company, latest.evidence);
+                sourceNotice.textContent = 'Could not read fresh evidence for ' + identity + '. Try reading it again.';
+                retry.hidden = false;
+                if (restore) retry.focus({ preventScroll: true });
+                return;
+              }
+              sourceNotice.textContent = '';
+              retry.remove();
+              showDetail(latest, historyWasOpen, trigger);
+              detail.hidden = false;
+              note.textContent = 'Saved details for ' + identity + '.';
+              if (restore) {
+                trigger.focus({ preventScroll: true });
+                scroll.restore();
+              }
+            }
+
+            retry.addEventListener('click', () => {
+              if (retry.hidden || !active() || rendered !== invalidated) return;
+              const move = doc.activeElement === retry;
+              if (move) heading.focus({ preventScroll: true });
+              void refresh(move ? focusLease(heading, signal, true) : undefined);
+            }, { signal });
+            await refresh(restoreFocus ? focusLease(heading, signal, true) : undefined);
+          }
+
+          function back() {
+            if (!priorityCurrent()) return;
+            const restore = !doc.hidden && doc.hasFocus() && visitHost.contains(doc.activeElement) &&
+              doc.getSelection()?.isCollapsed !== false;
+            priorityVisit?.panel.dispose();
+            priorityVisit = undefined;
+            visitHost.hidden = true;
+            owner.hidden = false;
+            if (submitted) {
+              void refreshAfterPrioritySave(restore);
+            } else if (restore && trigger.isConnected) {
+              trigger.focus({ preventScroll: true });
+              scroll.restore();
+            }
+          }
+          visitHost.hidden = false;
+          owner.hidden = true;
+          const panel = mountCompanyPriorities({
+            host: visitHost,
+            api: {
+              ...api,
+              async read() {
+                const state = await api.read();
+                if (state.pendingRequestId) submitted = true;
+                return state;
+              },
+              save(requestId) {
+                submitted = true;
+                return api.save(requestId);
+              },
+            },
+            current: priorityCurrent,
+            onBack: back, goalTitle, goalDetail: priorities.goalDetail,
+            company: identity, authority: value.original.sourceUrl,
+          });
+          priorityVisit = { panel, back };
+        });
+        sourceActions.add(opener);
+        detailSignal.addEventListener('abort', () => {
+          priorityVisit?.panel.dispose();
+          priorityVisit = undefined;
+          visitHost.hidden = true;
+          owner.hidden = false;
+        }, { once: true });
       }
       listen('check-saved', detailSignal, trigger => {
         disable(trigger, true);
@@ -770,10 +1072,11 @@ export function mountFollowedCompanies(
     void readDetail().then(value => {
       if (!active()) return;
       if (value) showDetail(value);
-      else note.textContent = 'The saved company evidence is unavailable.';
+      note.closest('.company-pane')?.removeAttribute('aria-busy');
+      note.textContent = value ? `Saved details for ${identity}.` : 'The saved company evidence is unavailable.';
     });
   }
 
   returnToList();
-  return { dispose() { disposed = true; pane?.abort(); host.replaceChildren(); } };
+  return { mayLeave, dispose() { disposed = true; pane?.abort(); host.replaceChildren(); } };
 }

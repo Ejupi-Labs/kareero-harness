@@ -1,8 +1,8 @@
 //! Passive workspace-owned search and exact preview of verified public openings.
 use super::public_opening_request::{Continuation, Preview, Search};
 use super::{
-    Error, Evidence, PRODUCER_KEY, ProducerRoute, Receipt, Result, State, database_error, digest,
-    greenhouse_approval_matches, greenhouse_target_matches, stored, stored_producer,
+    Error, Evidence, MAX_PRODUCER_BYTES, PRODUCER_KEY, ProducerRoute, Receipt, Result,
+    database_error, digest, employer_opening, greenhouse_approval_matches, stored, stored_producer,
 };
 #[cfg(test)]
 use crate::{
@@ -30,9 +30,26 @@ use uuid::Uuid;
 pub(crate) mod assessment;
 #[path = "public_opening_case_fold.rs"]
 mod case_fold;
+#[path = "public_opening_employer.rs"]
+mod employer_search;
+use employer_search::{Admission, Discovery};
+#[cfg(test)]
+use employer_search::{EmployerDecisions, EmployerMatch};
+#[cfg(test)]
+#[path = "public_opening_employer_search_tests.rs"]
+pub(crate) mod employer_search_tests;
+#[cfg(test)]
+#[path = "public_opening_employer_settlement_tests.rs"]
+mod employer_settlement_tests;
 #[cfg(target_os = "linux")]
 #[path = "public_opening_entry.rs"]
 pub(crate) mod entry;
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+#[path = "public_opening_reviewed_application.rs"]
+pub(crate) mod reviewed_application;
+#[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
+#[path = "public_opening_reviewed_application_tests.rs"]
+mod reviewed_application_tests;
 
 const PAGE_SIZE: usize = 20;
 const MAX_QUERY_BYTES: usize = 512;
@@ -41,7 +58,6 @@ const MAX_SCAN_BYTES: i64 = 24 * 1024 * 1024;
 const MAX_ATTEMPTS: i64 = 256;
 const MAX_PUBLICATION_SLOTS: usize = 512;
 const MAX_PLAN_BYTES: i64 = 16 * 1024;
-const MAX_PRODUCER_BYTES: i64 = 16 * 1024;
 const MAX_PUBLIC_AGE_SECONDS: i64 = 86_400;
 const ORDER_SCOPE: &str = "greenhouse-public-opening/title-employer-identity-v1";
 
@@ -89,6 +105,7 @@ pub(crate) enum SourceHold {
     Expired,
     RefreshInconclusive,
     ProvenanceUnavailable,
+    EmployerUnconfirmed,
 }
 
 #[derive(Serialize)]
@@ -152,6 +169,7 @@ struct Positive {
     origin: Origin,
     current_campaign: bool,
     observation: OfficialObservation,
+    employer_page: Option<employer_opening::CheckedReversePage>,
 }
 
 #[derive(Default)]
@@ -169,6 +187,7 @@ struct Listing {
 }
 
 struct Snapshot {
+    discovery_binding: Option<String>,
     root: Witness,
     destination: Goal,
     listings: Vec<Listing>,
@@ -220,13 +239,13 @@ fn identity_of(value: &Value) -> Option<OpeningIdentity> {
     provider_connections::greenhouse::publication_identity(value.as_str()?)
 }
 
-fn observation_matches(
+fn verified_receipt(
     evidence: &Evidence,
     candidate: &Value,
     campaign: Uuid,
     operation: Uuid,
     producer: &super::PublicationProducer,
-) -> Result<Option<OfficialObservation>> {
+) -> Result<Option<Receipt>> {
     let receipt: Receipt =
         serde_json::from_value(candidate.clone()).map_err(|_| Error::StoreUnavailable)?;
     if evidence.prior_response_rejection().is_some()
@@ -236,30 +255,11 @@ fn observation_matches(
             .any(|lead| lead.source_url == receipt.source_url)
         || !producer.matches_receipt(campaign, operation, &receipt, ProducerRoute::Greenhouse)?
         || !greenhouse_approval_matches(&receipt.source_url, &receipt.approval)?
+        || receipt.complete_greenhouse_observation().is_none()
     {
         return Ok(None);
     }
-    let receipt = &receipt;
-    let Receipt {
-        state: State::Verified,
-        posting: Some(posting),
-        observation: Some(observation),
-        official_api: None,
-        generic_posting: None,
-        generic_channels: None,
-        ..
-    } = receipt
-    else {
-        return Ok(None);
-    };
-    if !greenhouse_target_matches(posting, &receipt.source_url)
-        || !posting.agrees_with(observation, receipt, "greenhouse")
-        || !observation.text_complete
-        || observation.transport.is_some()
-    {
-        return Ok(None);
-    }
-    Ok(Some(observation.clone()))
+    Ok(Some(receipt))
 }
 
 struct ReadBudget {
@@ -391,8 +391,9 @@ fn campaign_revisions(
 }
 
 struct ProducerRow {
-    raw: Value,
+    raw: String,
     digest: String,
+    source_identity: Option<OpeningIdentity>,
 }
 
 fn publication_groups(tx: &Connection) -> Result<BTreeMap<OpeningIdentity, Publications>> {
@@ -431,11 +432,13 @@ fn publication_groups(tx: &Connection) -> Result<BTreeMap<OpeningIdentity, Publi
         let (digest, raw): (String, String) = load
             .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(database_error)?;
+        let value: Value = stored(&raw)?;
         producers.insert(
             (operation, position),
             ProducerRow {
-                raw: stored(&raw)?,
+                raw,
                 digest,
+                source_identity: identity_of(&value["sourceUrl"]),
             },
         );
     }
@@ -535,7 +538,7 @@ fn add_publication(
     let receipt_mirror = identity_of(&candidate["observation"]["sourceUrl"]);
     let retained_source = producer_row
         .as_ref()
-        .and_then(|row| identity_of(&row.raw["sourceUrl"]));
+        .and_then(|row| row.source_identity.clone());
     let Some(identity) = retained_source
         .as_ref()
         .or(receipt_source.as_ref())
@@ -579,13 +582,32 @@ fn add_publication(
         group.incomplete = true;
         return Ok(());
     }
-    let Ok(Some(observation)) = observation_matches(
+    let Ok(Some(receipt)) = verified_receipt(
         evidence,
         candidate,
         attempt.campaign,
         attempt.operation,
         &producer,
     ) else {
+        group.incomplete = true;
+        return Ok(());
+    };
+    let current_campaign = attempt.revision == current_revision;
+    let employer_page = if current_campaign {
+        employer_opening::checked(
+            employer_opening::ProducerSlot {
+                campaign: attempt.campaign,
+                operation: attempt.operation,
+                revision: attempt.revision,
+                position,
+            },
+            &producer,
+            &receipt,
+        )
+    } else {
+        None
+    };
+    let Some(observation) = receipt.observation else {
         group.incomplete = true;
         return Ok(());
     };
@@ -605,8 +627,9 @@ fn add_publication(
             position,
             producer_digest: producer_row.digest.clone(),
         },
-        current_campaign: attempt.revision == current_revision,
+        current_campaign,
         observation,
+        employer_page,
     });
     Ok(())
 }
@@ -661,6 +684,17 @@ fn snapshot(
     now: i64,
     permitted_label: Option<&Goal>,
 ) -> Result<Option<Snapshot>> {
+    snapshot_for_search(root, goal_id, now, permitted_label, None)
+}
+
+#[cfg(test)]
+fn snapshot_for_search(
+    root: &Path,
+    goal_id: Uuid,
+    now: i64,
+    permitted_label: Option<&Goal>,
+    discovery: Option<Discovery<'_>>,
+) -> Result<Option<Snapshot>> {
     super::super::ids(1, &[goal_id])?;
     let goals = GoalStore::new(root);
     let leaf = super::super::FILE;
@@ -685,7 +719,14 @@ fn snapshot(
     goals.with_draft_goal(
         &goal_id.to_string(),
         |destination| {
-            let result = project_snapshot(&tx, bound_root, destination, now, permitted_label)?;
+            let result = project_snapshot(
+                &tx,
+                bound_root,
+                destination,
+                now,
+                permitted_label,
+                discovery,
+            )?;
             check_read_snapshot(&witness, root, leaf).map_err(|_| Error::StoreUnavailable)?;
             Ok(Some(result))
         },
@@ -699,12 +740,49 @@ fn project_snapshot(
     destination: Goal,
     now: i64,
     permitted_label: Option<&Goal>,
+    discovery: Option<Discovery<'_>>,
 ) -> Result<Snapshot> {
+    project_groups(
+        &publication_groups(db)?,
+        bound_root,
+        destination,
+        now,
+        permitted_label,
+        discovery,
+    )
+}
+
+// Fresh personal admission keeps these already read publications alive through
+// the last custody check. Re-evaluating the clock must not reopen the pager.
+fn project_groups(
+    groups: &BTreeMap<OpeningIdentity, Publications>,
+    bound_root: Witness,
+    destination: Goal,
+    now: i64,
+    permitted_label: Option<&Goal>,
+    discovery: Option<Discovery<'_>>,
+) -> Result<Snapshot> {
+    let protection = discovery
+        .map(|held| held.qualify(&destination, groups, now))
+        .transpose()?;
     let mut listings = Vec::new();
     let mut held = BTreeMap::new();
     let mut unattributed = BTreeSet::new();
-    for group in publication_groups(db)?.into_values() {
-        let current = latest_eligible(&group, now);
+    for (identity, group) in groups {
+        let admission = protection
+            .as_ref()
+            .map(|protected| {
+                protected
+                    .outcomes
+                    .get(identity)
+                    .copied()
+                    .ok_or(Error::ReviewUnavailable)
+            })
+            .transpose()?;
+        if matches!(admission, Some(Admission::Matched(employer)) if employer.excluded) {
+            continue;
+        }
+        let current = latest_eligible(group, now);
         if group.verified.is_empty() {
             unattributed.insert(SourceHold::ProvenanceUnavailable);
         }
@@ -712,9 +790,14 @@ fn project_snapshot(
             origin,
             current_campaign,
             observation,
+            ..
         } in group.verified.iter()
         {
-            let reference = opening_reference(bound_root, &destination.id, origin, observation)?;
+            let original = opening_reference(bound_root, &destination.id, origin, observation)?;
+            let reference = match &protection {
+                Some(held) => proof_key(&("protected-preview-v1", original, &held.binding))?,
+                None => original,
+            };
             let reason = match current {
                 Ok(representative)
                     if observation.observed_at < representative.observation.observed_at =>
@@ -722,6 +805,9 @@ fn project_snapshot(
                     Some(SourceHold::NewerVerified)
                 }
                 Ok(_) if !current_campaign => Some(SourceHold::RefreshInconclusive),
+                Ok(_) if matches!(admission, Some(Admission::Unconfirmed)) => {
+                    Some(SourceHold::EmployerUnconfirmed)
+                }
                 Ok(_) => None,
                 Err(reason) => Some(reason),
             };
@@ -771,6 +857,7 @@ fn project_snapshot(
         )
     });
     Ok(Snapshot {
+        discovery_binding: protection.map(|held| held.binding),
         root: bound_root,
         destination,
         listings,
@@ -887,6 +974,10 @@ fn page_from_snapshot(
             .map(|row| (&row.opening, &row.proof))
             .collect::<Vec<_>>(),
     )?;
+    let generation = match &snapshot.discovery_binding {
+        Some(binding) => digest(&("protected-cursor-v1", generation, binding))?,
+        None => generation,
+    };
     let seal = |offset| {
         proof_key(&(
             ORDER_SCOPE,

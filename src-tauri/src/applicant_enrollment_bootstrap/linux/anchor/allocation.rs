@@ -2,7 +2,7 @@
 //! parent. The independent account control retains the reservation and original
 //! child witness across restarts. A directory name can never recover a child.
 use super::super::company_lifecycle::{
-    CompanyContext, ExistingPreparation, complete_digest, read_existing_preparation,
+    CompanyContext, ExistingPreparation, read_existing_preparation,
 };
 use super::super::registry::{OriginalRegistryPair, RecordedPair};
 use super::*;
@@ -18,6 +18,7 @@ use std::os::unix::fs::OpenOptionsExt;
 mod company_writer;
 #[cfg(test)]
 pub(crate) use company_writer::write_company_follow;
+pub(crate) use company_writer::{ApplicationHistoryWrite, DraftWrite, PriorityWrite};
 pub(crate) use company_writer::{with_original_company_writer, with_original_source_writer};
 
 const REGISTRY_SIDECARS: &[&CStr] = &[
@@ -606,6 +607,45 @@ pub(super) enum DirectoryAccess {
     CompanyShelf,
     CompanyReview,
     CompanyFollowCheck,
+    OpenApplication,
+    CompanyPriorities,
+    SavedEmployerDecision,
+    EmployerDecisionHistory,
+    #[cfg(feature = "protected-employer-discovery")]
+    EmployerDiscovery,
+    #[cfg(feature = "protected-employer-discovery")]
+    CampaignApplication,
+    #[cfg(feature = "protected-employer-discovery")]
+    PersonalPublication,
+}
+
+impl DirectoryAccess {
+    pub(super) fn exclusion(self) -> bool {
+        matches!(
+            self,
+            Self::SavedEmployerDecision | Self::EmployerDecisionHistory
+        )
+    }
+
+    pub(super) fn exclusive_company(self) -> bool {
+        self.exclusion() || matches!(self, Self::OpenApplication | Self::CompanyPriorities)
+    }
+
+    fn reads_company(self) -> bool {
+        #[cfg(feature = "protected-employer-discovery")]
+        if matches!(self, Self::EmployerDiscovery | Self::CampaignApplication) {
+            return true;
+        }
+        matches!(
+            self,
+            Self::CompanyShelf
+                | Self::CompanyReview
+                | Self::CompanyFollowCheck
+                | Self::OpenApplication
+                | Self::CompanyPriorities
+                | Self::SavedEmployerDecision
+        )
+    }
 }
 
 fn company_owner_binding(
@@ -640,10 +680,13 @@ struct VerifiedFirstActive<'a> {
     root_name: String,
     receipt: EnrollmentReceipt,
     applicant_label: String,
+    workspace_code: String,
     current: &'a dyn Fn() -> bool,
     continuity: Arc<dyn ApplicantContinuity>,
     company_root: Option<CompanyWritingRoot<'a>>,
     company_owner: Option<super::super::company_consent::OwnerBinding>,
+    #[cfg(feature = "protected-employer-discovery")]
+    deferred_discovery: &'a crate::saved_goal_entries::DeferredDiscovery<'a>,
 }
 
 /// Keep the prepared-pair fence, writing directory, settlement and original
@@ -654,16 +697,35 @@ fn with_verified_first_active<T>(
     settlement: &settlement::HeldSettlement,
     ancestry: &OriginalContinuity,
     control_names: &AbsentReadNames,
-    company_access: bool,
+    access: DirectoryAccess,
     visit: impl FnOnce(VerifiedFirstActive<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
-    let read = PreparedRegistryRead::admit(outer)?;
+    // Close the registry snapshot before lending the selected goal. Retain the
+    // cooperating account, settlement and registry locks through the decision.
+    let exclusive = access.exclusive_company();
+    let _settlement_lock = exclusive.then(|| settlement.lock_exclusive()).transpose()?;
+    #[cfg(feature = "protected-employer-discovery")]
+    let _discovery_settlement_lock = matches!(
+        access,
+        DirectoryAccess::EmployerDiscovery
+            | DirectoryAccess::CampaignApplication
+            | DirectoryAccess::PersonalPublication
+    )
+    .then(|| settlement.lock_shared())
+    .transpose()?;
+    let read = if exclusive {
+        PreparedRegistryRead::admit_original(outer, RegistryAccess::ExistingCompany)?
+    } else {
+        PreparedRegistryRead::admit(outer)?
+    };
+    let _registry_lock = exclusive.then(|| lock_original(&read.main)).transpose()?;
+    let company_access = access.reads_company();
     let evidence = settlement.evidence();
     if read.preparation.prefix_digest != evidence.preparation_digest {
         return Err(Unconfirmed);
     }
     let pair = read.pair()?;
-    let company = company_access.then(|| {
+    let company_context = || {
         let (original_control_digest, settlement_digest) = settlement.company_original_digests();
         CompanyContext {
             lifecycle: read.preparation.lifecycle.as_ref(),
@@ -671,7 +733,7 @@ fn with_verified_first_active<T>(
             original_control_digest,
             settlement_digest,
         }
-    });
+    };
     let result = pair
         .read_returning_enrollment(
             &read,
@@ -679,7 +741,7 @@ fn with_verified_first_active<T>(
             evidence,
             |file| read.continuity.observe(file, false),
             true,
-            company,
+            company_access.then(company_context),
         )
         .map_err(|_| Unconfirmed)?;
     let root = pair.open_writing_root(evidence.writing_child, &evidence.writing_original)?;
@@ -722,7 +784,7 @@ fn with_verified_first_active<T>(
     let writing_name = super::super::registry::writing_child_name(evidence.writing_child)?
         .into_string()
         .map_err(|_| Unconfirmed)?;
-    let company_root = if company_access {
+    let company_root = |attestation| {
         // A later qualified company writer may change the registry contents
         // or close its writable descriptors. The review retains the originals'
         // physical identity, while Check independently qualifies current contents.
@@ -748,33 +810,58 @@ fn with_verified_first_active<T>(
         if !review_continuity.current() {
             return Err(Unconfirmed);
         }
-        Some(CompanyWritingRoot {
+        Ok(CompanyWritingRoot {
             directory: &root,
             location: workspace_location.join(&writing_name),
             original: &evidence.writing_original,
-            attestation: result.company,
+            attestation,
             review_continuity,
         })
-    } else {
-        None
     };
+    let company_root_at_selection = company_access
+        .then(|| company_root(result.company))
+        .transpose()?;
     let company_owner = company_access
         .then(|| company_owner_binding(settlement, &read))
         .transpose()?;
+    #[cfg(feature = "protected-employer-discovery")]
+    let deferred_discovery = |visit: &mut crate::saved_goal_entries::DeferredCompanyVisit<'_>| {
+        // The original receipt check has finished. The existing anchored
+        // registry can now qualify the company lifecycle for this same selection.
+        let current_company = pair
+            .read_returning_enrollment(
+                &read,
+                &outer.original.reviewed,
+                evidence,
+                |file| read.continuity.observe(file, false),
+                true,
+                Some(company_context()),
+            )
+            .map_err(|_| Unavailable)?;
+        if current_company.active != evidence.receipt || !current() {
+            return Err(Unavailable);
+        }
+        let company = company_root(current_company.company).map_err(|_| Unavailable)?;
+        let enrollment = company_owner_binding(settlement, &read).map_err(|_| Unavailable)?;
+        visit(&company, &enrollment)
+    };
     let held = VerifiedFirstActive {
         profile: profile.original_directory(),
         workspace: &read.allocated.child,
-        workspace_location,
+        workspace_location: workspace_location.clone(),
         workspace_original: &read.allocated.origin.workspace,
         root: &root,
         root_original: &evidence.writing_original,
-        root_name: writing_name,
+        root_name: writing_name.clone(),
         receipt: result.active,
         applicant_label: result.presentation.display_name,
+        workspace_code: result.presentation.workspace_code,
         current: &current,
         continuity,
-        company_root,
+        company_root: company_root_at_selection,
         company_owner,
+        #[cfg(feature = "protected-employer-discovery")]
+        deferred_discovery: &deferred_discovery,
     };
     if !current() {
         return Err(Unconfirmed);
@@ -798,7 +885,32 @@ pub(super) fn with_first_active(
         first: VerifiedFirstActive<'a>,
         assessment_root: Option<&'a File>,
         report_context: Option<WritingContext<'a>>,
+        exclusion_context: Option<WritingContext<'a>>,
+        draft_context: Option<WritingContext<'a>>,
+        priorities_context: Option<WritingContext<'a>>,
+        #[cfg(feature = "protected-employer-discovery")]
+        discovery_context: Option<WritingContext<'a>>,
+        #[cfg(feature = "protected-employer-discovery")]
+        application_context: Option<WritingContext<'a>>,
+        #[cfg(feature = "protected-employer-discovery")]
+        publication_context: Option<WritingContext<'a>>,
         company_review: bool,
+    }
+    #[cfg(feature = "protected-employer-discovery")]
+    impl FirstSelection<'_> {
+        fn lend_company_policy(
+            &self,
+            context: Option<WritingContext<'_>>,
+            visit: &mut crate::saved_goal_entries::DiscoveryOwnerVisit<'_>,
+        ) -> Result<(), Unavailable> {
+            let context = context.ok_or(Unavailable)?;
+            let company = self.first.company_root.as_ref().ok_or(Unavailable)?;
+            let binding = self.first.company_owner.as_ref().ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, WritingAccess::Read, |owner| {
+                visit(owner, company, binding).map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
     }
     impl HeldApplicantSelection for FirstSelection<'_> {
         fn original_profile(&self) -> &File {
@@ -840,23 +952,96 @@ pub(super) fn with_first_active(
             })
             .map_err(|_| Unavailable)
         }
+        fn with_open_application_owner(
+            &self,
+            access: WritingAccess,
+            visit: &mut dyn FnMut(&HeldWritingOwner<'_>) -> Result<(), Unavailable>,
+        ) -> Result<(), Unavailable> {
+            let context = self.draft_context.ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, access, |owner| {
+                visit(owner).map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
+        fn with_company_priorities_owner(
+            &self,
+            access: WritingAccess,
+            visit: &mut dyn FnMut(&HeldCompanyPrioritiesOwner<'_>) -> Result<(), Unavailable>,
+        ) -> Result<(), Unavailable> {
+            let context = self.priorities_context.ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, access, |owner| {
+                visit(&HeldCompanyPrioritiesOwner(owner)).map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
+        fn with_exclusion_owner(
+            &self,
+            access: WritingAccess,
+            visit: &mut dyn FnMut(&HeldWritingOwner<'_>) -> Result<(), Unavailable>,
+        ) -> Result<(), Unavailable> {
+            let context = self.exclusion_context.ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, access, |owner| {
+                visit(owner).map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
+        #[cfg(feature = "protected-employer-discovery")]
+        fn with_discovery_owner(
+            &self,
+            visit: &mut crate::saved_goal_entries::DiscoveryOwnerVisit<'_>,
+        ) -> Result<(), Unavailable> {
+            self.lend_company_policy(self.discovery_context, visit)
+        }
+        #[cfg(feature = "protected-employer-discovery")]
+        fn with_campaign_application_owner(
+            &self,
+            visit: &mut crate::saved_goal_entries::DiscoveryOwnerVisit<'_>,
+        ) -> Result<(), Unavailable> {
+            self.lend_company_policy(self.application_context, visit)
+        }
+        #[cfg(feature = "protected-employer-discovery")]
+        fn with_assessment_writer(
+            &self,
+            visit: &mut crate::saved_goal_entries::AssessmentPublicationVisit<'_>,
+        ) -> Result<(), Unavailable> {
+            let context = self.publication_context.ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, WritingAccess::Write, |owner| {
+                visit(AssessmentWritingOwner(owner), self.first.deferred_discovery)
+                    .map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
     }
     with_verified_first_active(
         outer,
         settlement,
         ancestry,
         control_names,
-        matches!(
-            access,
-            DirectoryAccess::CompanyShelf
-                | DirectoryAccess::CompanyReview
-                | DirectoryAccess::CompanyFollowCheck
-        ),
+        access,
         |first| {
+            let personal_directory = access == DirectoryAccess::PersonalDecision;
+            #[cfg(feature = "protected-employer-discovery")]
+            let personal_directory =
+                personal_directory || access == DirectoryAccess::PersonalPublication;
             let held = FirstSelection {
-                assessment_root: (access == DirectoryAccess::PersonalDecision)
-                    .then_some(first.root),
+                assessment_root: personal_directory.then_some(first.root),
                 report_context: (access == DirectoryAccess::PersonalReport)
+                    .then(|| WritingContext::new(outer, settlement)),
+                draft_context: (access == DirectoryAccess::OpenApplication)
+                    .then(|| WritingContext::new(outer, settlement)),
+                priorities_context: (access == DirectoryAccess::CompanyPriorities)
+                    .then(|| WritingContext::new(outer, settlement)),
+                exclusion_context: access
+                    .exclusion()
+                    .then(|| WritingContext::new(outer, settlement)),
+                #[cfg(feature = "protected-employer-discovery")]
+                discovery_context: (access == DirectoryAccess::EmployerDiscovery)
+                    .then(|| WritingContext::new(outer, settlement)),
+                #[cfg(feature = "protected-employer-discovery")]
+                application_context: (access == DirectoryAccess::CampaignApplication)
+                    .then(|| WritingContext::new(outer, settlement)),
+                #[cfg(feature = "protected-employer-discovery")]
+                publication_context: (access == DirectoryAccess::PersonalPublication)
                     .then(|| WritingContext::new(outer, settlement)),
                 company_review: matches!(
                     access,
@@ -909,6 +1094,7 @@ pub(crate) struct HeldWritingOwner<'a> {
     pub(crate) directory: &'a File,
     pub(crate) receipt: &'a EnrollmentReceipt,
     pub(super) applicant_label: &'a str,
+    workspace_code: &'a str,
     pub(crate) original: &'a ObjectWitness,
     pub(super) access: WritingAccess,
     pub(super) principal: u32,
@@ -923,7 +1109,60 @@ pub(crate) struct HeldWritingOwner<'a> {
     continuity: Arc<dyn ApplicantContinuity>,
 }
 
+/// Existing company-priority custody. Other writing purposes cannot issue it
+/// or recover the general-purpose owner from it.
+pub(crate) struct HeldCompanyPrioritiesOwner<'a>(&'a HeldWritingOwner<'a>);
+
+impl HeldCompanyPrioritiesOwner<'_> {
+    pub(crate) fn current(&self) -> bool {
+        self.0.current()
+    }
+
+    pub(crate) fn discovery_current(&self) -> bool {
+        self.0.discovery_current()
+    }
+
+    pub(crate) fn matches(
+        &self,
+        root: &CompanyWritingRoot<'_>,
+        applicant: Uuid,
+        enrollment: Uuid,
+        selection: Uuid,
+    ) -> bool {
+        self.same_root(root)
+            && self.0.receipt.applicant_id == applicant
+            && self.0.receipt.enrollment_generation == enrollment
+            && self.0.receipt.selection_generation == selection
+            && self.current()
+    }
+
+    fn same_root(&self, root: &CompanyWritingRoot<'_>) -> bool {
+        self.0.original == root.original
+            && self.0.workspace_location.join(&self.0.writing_name) == root.location
+            && ObjectWitness::original(root.directory, true).ok().as_ref() == Some(root.original)
+            && root.review_continuity.current()
+    }
+}
+
+/// Only the verified opening's publication lender can seal this writing loan.
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) struct AssessmentWritingOwner<'a>(&'a HeldWritingOwner<'a>);
+
+#[cfg(feature = "protected-employer-discovery")]
+impl<'a> AssessmentWritingOwner<'a> {
+    pub(crate) fn original(&self) -> &'a HeldWritingOwner<'a> {
+        self.0
+    }
+}
+
 impl HeldWritingOwner<'_> {
+    /// Names for review only. Neither display value can resolve an account.
+    pub(crate) fn review_labels(&self) -> Result<(&str, &str), Unavailable> {
+        self.current()
+            .then_some((self.workspace_code, self.applicant_label))
+            .ok_or(Unavailable)
+    }
+
     /// Bind one active document view to the already held profile, never to
     /// the naming path alone. This is not a reusable grant.
     pub(crate) fn profile_identity(&self) -> Option<(u64, u64)> {
@@ -945,6 +1184,36 @@ impl HeldWritingOwner<'_> {
                 .is_ok()
             && self.principal == unsafe { libc::geteuid() }
             && (self.current)()
+    }
+
+    /// Recheck the already held objects without rejoining their directories or pager.
+    pub(crate) fn discovery_current(&self) -> bool {
+        self.continuity.current()
+            && ObjectWitness::original(self.directory, true).ok().as_ref() == Some(self.original)
+            && self.principal == unsafe { libc::geteuid() }
+            && self.continuity.current()
+    }
+
+    pub(crate) fn discovery_reader(&self) -> Self {
+        Self {
+            profile: self.profile,
+            directory: self.directory,
+            receipt: self.receipt,
+            applicant_label: self.applicant_label,
+            workspace_code: self.workspace_code,
+            original: self.original,
+            access: WritingAccess::Read,
+            principal: self.principal,
+            workspace: self.workspace,
+            workspace_location: self.workspace_location.clone(),
+            writing_name: self.writing_name.clone(),
+            workspace_original: self.workspace_original,
+            control_parent: self.control_parent,
+            control_original: self.control_original,
+            settlement: self.settlement,
+            current: self.current,
+            continuity: self.continuity.clone(),
+        }
     }
 
     pub(crate) fn pending_owner(&self) -> PendingWritingOwner {
@@ -997,6 +1266,7 @@ fn lend_writing_owner<T>(
         directory: &directory,
         receipt: &first.receipt,
         applicant_label: &first.applicant_label,
+        workspace_code: &first.workspace_code,
         original: first.root_original,
         access,
         principal: context.principal,
@@ -1028,14 +1298,21 @@ pub(super) fn with_protected_writing<T>(
     access: WritingAccess,
     visit: impl FnOnce(&HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
-    with_verified_first_active(outer, settlement, ancestry, control_names, false, |first| {
-        lend_writing_owner(
-            &first,
-            WritingContext::new(outer, settlement),
-            access,
-            visit,
-        )
-    })
+    with_verified_first_active(
+        outer,
+        settlement,
+        ancestry,
+        control_names,
+        DirectoryAccess::None,
+        |first| {
+            lend_writing_owner(
+                &first,
+                WritingContext::new(outer, settlement),
+                access,
+                visit,
+            )
+        },
+    )
 }
 
 fn preparation_digest(log: &File) -> Result<[u8; 32], Unconfirmed> {
@@ -1145,7 +1422,7 @@ impl<'a, 'control> PreparedRegistryWrite<'a, 'control> {
     fn current(&self) -> bool {
         let outer = self.workspace.control;
         let verify_control = || -> Result<bool, Unconfirmed> {
-            let (current, publication) = recover(&outer.path, outer.review.as_ref())?;
+            let (current, publication, _) = recover(&outer.path, outer.review.as_ref())?;
             let mut original_log = self.control_log.try_clone()?;
             original_log.rewind()?;
             Ok(publication == outer.original
@@ -1357,8 +1634,8 @@ impl<'a> PreparedRegistryRead<'a> {
                 ORIGINAL,
                 libc::O_RDONLY | libc::O_NONBLOCK,
             )?;
-            let (_, publication, original_digest) =
-                read_published_control(&outer.path, &published)?;
+            let (_, publication, bytes) = read_published_control(&outer.path, &published)?;
+            let original_digest: [u8; 32] = Sha256::digest(&bytes).into();
             if publication != outer.original {
                 return Err(Unconfirmed);
             }
@@ -1409,12 +1686,9 @@ impl<'a> PreparedRegistryRead<'a> {
     fn current(&self) -> bool {
         let outer = self.allocated.control;
         let control_matches = || -> Result<bool, Unconfirmed> {
-            let (current, publication) = recover(&outer.path, outer.review.as_ref())?;
-            let mut original_log = self.control_log.try_clone()?;
-            original_log.rewind()?;
-            Ok(publication == outer.original
-                && same_object(&current, &self.control_log)?
-                && complete_digest(&mut original_log)? == self.preparation.complete_digest)
+            let current = outer.rejoin_publication()?;
+            Ok(same_object(&current, &self.control_log)?
+                && matches_original_bytes(&self.control_log, &self.preparation.complete_bytes))
         };
         self.consent.original_review_current()
             && self
@@ -1440,5 +1714,21 @@ impl<'a> PreparedRegistryRead<'a> {
 impl private_sqlite::PreparedPairCustody for PreparedRegistryRead<'_> {
     fn originals_current(&self, _: private_sqlite::PreparedPairUse) -> bool {
         self.current()
+    }
+}
+
+#[cfg(test)]
+mod company_priorities_access_tests {
+    use super::DirectoryAccess;
+
+    #[test]
+    fn a_priority_visit_holds_existing_company_custody_without_entering_the_exclusion_lane() {
+        let access = DirectoryAccess::CompanyPriorities;
+        assert!(access.exclusive_company());
+        assert!(access.reads_company());
+        assert!(!access.exclusion());
+        assert!(access != DirectoryAccess::OpenApplication);
+        assert!(access != DirectoryAccess::PersonalReport);
+        assert!(access != DirectoryAccess::CompanyReview);
     }
 }

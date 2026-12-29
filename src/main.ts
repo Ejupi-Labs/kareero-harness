@@ -43,6 +43,10 @@ import { mountVerifiedOpenings, verifiedOpeningActivationKey, type VerifiedOpeni
 import { companyEntryUnavailable, companyOpeningStatus, companyRecordsUnavailable, mountFollowedCompaniesArrival, retainFollowedCompaniesOpener, type FollowedCompaniesOpener } from './followed-companies-arrival';
 import { createFollowedCompaniesNative } from './native-followed-companies';
 import { mountFollowedCompanies } from './followed-companies';
+import { createOpenApplicationNative } from './open-application-native';
+import { createCompanyPrioritiesNative } from './company-priorities-native';
+import { createCompanyNotePort } from './private-experience-native';
+import { mountExcludedEmployers, type ExcludedEmployersPort, type SavedEmployerExclusionPort } from './excluded-employers';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { createApplicationFollowup } from './application-followup';
 import { createApplicationFollowupAdapter, type ApplicationFollowupAdapter } from './local-application-followup';
@@ -95,14 +99,16 @@ type HistoryReplyRoute = Omit<Parameters<typeof mountPersonalHistoryReply>[1], '
 type VerifiedChild = SavedGoalFeatureEntry<'verified_openings'>;
 type AgentToolRoute = { child?: VerifiedChild; documentPacket?: boolean; entry?: RetainedSearchEntry; kind: 'agent-tool'; from: AgentRoute; tool: AgentTool;
   historyBack?: HTMLButtonElement; historyBackPress?: ListingEnterPress };
+type VerifiedOpeningsRoute = { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean; searchTerms?: string };
 type FollowedCompaniesRoute = {
   kind: 'followed-companies';
   from: Detail;
   goal: Goal;
   child?: SavedGoalFeatureEntry<'followed_companies'>;
   status: string;
+  searchTerms?: string;
 };
-type WorkRoute = PriorHistoryRoute | HistoryReplyRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; entry?: RetainedSearchEntry; letter?: HistoryLetterEntry; graphical?: HistoryGraphicalEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | { kind: 'campaign-activity'; todayTop: number } | Detail | AgentRoute | AgentToolRoute;
+type WorkRoute = PriorHistoryRoute | HistoryReplyRoute | FollowedCompaniesRoute | VerifiedOpeningsRoute | { kind: 'goal-material-history'; from: Detail; entry?: RetainedSearchEntry; letter?: HistoryLetterEntry; graphical?: HistoryGraphicalEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | { kind: 'campaign-activity'; todayTop: number } | Detail | AgentRoute | AgentToolRoute;
 type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' } | { kind: 'vacancy-sources' } | { kind: 'writing-preferences' })
   & { from: WorkRoute; entry?: RetainedSearchEntry; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
@@ -114,6 +120,12 @@ type Options = {
   retainedInvoke?: Invoke;
   officialCompanyChecks?: boolean;
   officialCompanyWebsites?: boolean;
+  openApplicationInvoke?: Invoke;
+  companyPrioritiesInvoke?: Invoke;
+  employerExclusion?: {
+    forGoal(entry: RetainedSearchEntry): ExcludedEmployersPort | undefined;
+    forSavedCompany(entry: SavedGoalFeatureEntry<'followed_companies'>): SavedEmployerExclusionPort | undefined;
+  };
   profileAdapter?: ProfileAdapter;
   writingPreferences?: WritingPreferenceAdapter;
   writingPreferenceInvoke?: Invoke;
@@ -152,11 +164,19 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     __KAREERO_CAMPAIGN_EMAIL_HISTORY__?: unknown;
     __KAREERO_COMPANY_SOURCE_CHECK__?: unknown;
     __KAREERO_COMPANY_WEBSITE__?: unknown;
+    __KAREERO_OPEN_APPLICATION__?: unknown;
+    __KAREERO_COMPANY_PRIORITIES__?: unknown;
+    __KAREERO_PRIVATE_COMPANY_NOTE__?: unknown;
   }) | null;
   const officialCompanyChecks = options.officialCompanyChecks ??
     (hostWindow?.__KAREERO_COMPANY_SOURCE_CHECK__ === 1 && isTauri());
   const officialCompanyWebsites = options.officialCompanyWebsites ??
     (hostWindow?.__KAREERO_COMPANY_WEBSITE__ === 1 && isTauri());
+  const openApplicationInvoke = options.openApplicationInvoke ??
+    (hostWindow?.__KAREERO_OPEN_APPLICATION__ === 1 && isTauri() ? invoke : undefined);
+  const companyPrioritiesInvoke = options.companyPrioritiesInvoke ??
+    (hostWindow?.__KAREERO_COMPANY_PRIORITIES__ === 1 && isTauri() ? invoke : undefined);
+  const privateCompanyNotes = hostWindow?.__KAREERO_PRIVATE_COMPANY_NOTE__ === 1 && isTauri();
   const campaignEmailHistory = options.campaignEmailHistory ??
     (hostWindow?.__KAREERO_CAMPAIGN_EMAIL_HISTORY__ === 1 && isTauri());
   // The host marker advertises the command. Applicant authority is verified by native reads.
@@ -209,6 +229,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let companyArrival: ReturnType<typeof mountFollowedCompaniesArrival> | undefined;
   let companyArrivalPage: FollowedCompaniesRoute | undefined;
   let companyWorkspace: ReturnType<typeof mountFollowedCompanies> | undefined;
+  let exclusionsWorkspace: ReturnType<typeof mountExcludedEmployers> | undefined;
+  let exclusionsGoal: Detail | undefined;
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
@@ -383,7 +405,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function detailMarkup(view: Detail): string {
     const back = button('Back to Today', 'back-detail', { secondary: true, focus: 'back-detail' });
-    if (view.state === 'loading') return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Opening goal</h1><p class="supporting">Loading saved goal…</p>${back}</section>`;
+    if (view.state === 'loading') return `<section class="detail" aria-labelledby="saved-goal-heading" aria-busy="true"><h1 id="saved-goal-heading" tabindex="-1" data-focus="detail-heading">Opening goal</h1><p class="supporting">Loading saved goal…</p>${back}</section>`;
     if (view.state !== 'ready' || !view.goal) {
       const historyUnavailable = view.restoreHistoryAccess && view.state !== 'missing';
       const heading = historyUnavailable ? 'Application history unavailable' : 'Goal unavailable';
@@ -392,10 +414,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">${heading}</h1><div class="feedback"><p>${reason} Your saved work has not been changed.</p>${button('Try opening again', 'retry-detail', { focus: 'retry-detail' })}</div>${back}</section>`;
     }
     const { title, aim, createdAt } = view.goal;
-    return `<section class="goal-workspace">
+    return `<section class="goal-workspace" aria-labelledby="saved-goal-heading">
       <header class="goal-heading" data-focus-context>
         <div>
-          <h1 tabindex="-1" data-focus="detail-heading">${escapeHtml(title)}</h1>
+          <h1 id="saved-goal-heading" tabindex="-1" data-focus="detail-heading">${escapeHtml(title)}</h1>
           <p class="goal-date">Saved on this device · <time datetime="${escapeHtml(createdAt)}">${escapeHtml(savedTime(createdAt))}</time></p>
         </div>
         ${back}
@@ -417,6 +439,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           <div class="manual-shelf"></div>
           <div class="panta-shelf"></div>
         </div>
+        ${options.employerExclusion ? '<div data-excluded-employers></div>' : ''}
       </section>
       <div class="goal-task" data-focus-context>
         <div><h2>Add a listing</h2><p>Review a waiting browser listing or enter a posting yourself.</p></div>
@@ -432,6 +455,15 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       <section class="local-search-schedule"></section>
       <div class="goal-search-host"></div>
     </section>`;
+  }
+
+  function mountGoalExclusions(view: Detail) {
+    if (!options.employerExclusion || !view.entry || exclusionsGoal === view) return;
+    const host = content.querySelector<HTMLElement>('[data-excluded-employers]');
+    const port = host && options.employerExclusion.forGoal(view.entry);
+    if (!host || !port) return;
+    exclusionsGoal = view;
+    exclusionsWorkspace = mountExcludedEmployers(host, port, () => !disposed && route === view);
   }
 
   function updateNavigation() {
@@ -456,6 +488,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     companyArrivalPage = undefined;
     companyWorkspace?.dispose();
     companyWorkspace = undefined;
+    if (route !== exclusionsGoal) {
+      exclusionsWorkspace?.dispose();
+      exclusionsWorkspace = undefined;
+      exclusionsGoal = undefined;
+    }
     if (writingProfileReturn) {
       if (route.kind === 'profile') return;
       closeWritingProfile();
@@ -481,6 +518,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     const searchGoal = route.kind === 'detail' && route.state === 'ready' ? route.goal ?? null : null;
     if (searchGoal && searchGoal.id === mountedSearchGoal?.id && searchGoal.createdAt === mountedSearchGoal.createdAt) {
+      if (route.kind === 'detail') mountGoalExclusions(route);
       restoreFocus(focus);
       return;
     }
@@ -561,16 +599,19 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         };
         verifiedOpenings = page.history
           ? mountVerifiedOpeningHistory(content, page.goal, reader?.history ?? reader?.assessment, 'Back to goal', back)
-          : mountVerifiedOpenings(content, page.goal, reader, 'Back to goal', back, pendingAssessments(page.goal), verifiedEntryKey);
+          : mountVerifiedOpenings(content, page.goal, reader, 'Back to goal', back, pendingAssessments(page.goal), verifiedEntryKey, {
+            terms: page.searchTerms,
+            reviewCompanies: page.child ? terms => openFollowedCompanies(undefined, { page, terms }) : undefined,
+          });
       }
       return;
     }
     if (route.kind === 'followed-companies') {
-      const shelf = `<section class="detail followed-companies" aria-labelledby="followed-companies-heading" data-focus-context>
+      const shelf = `<section class="detail followed-companies" aria-labelledby="followed-companies-heading" aria-busy="${route.status === companyOpeningStatus}" data-focus-context>
         <h1 id="followed-companies-heading" tabindex="-1" data-focus="followed-companies-heading">Followed companies</h1>
         <p id="followed-companies-goal" class="followed-companies-goal">${escapeHtml(route.goal.title)}</p>
         <div id="followed-companies-answer" role="status" aria-live="off" aria-atomic="true"><p id="followed-companies-status" class="followed-companies-status">${escapeHtml(route.status)}</p></div>
-        <div class="actions">${button('Back to goal', 'back-from-followed-companies', { secondary: true })}</div>
+        <div class="actions">${button(route.searchTerms === undefined ? 'Back to goal' : 'Back to search results', 'back-from-followed-companies', { secondary: true })}</div>
         <div data-followed-companies-workspace></div>
       </section>`;
       if (companyOpener) {
@@ -809,6 +850,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const shortlist = place('.goal-shortlist');
       const origin = route;
       const returnedEntry = position.historyReturn && origin.kind === 'detail' ? origin.entry : undefined;
+      if (origin.kind === 'detail') mountGoalExclusions(origin);
       campaignShortlist = mountCampaignShortlist(shortlist, searchGoal.id, options.readCampaignShortlist,
         (panel, row, back) => {
           if (origin.kind !== 'detail') throw new Error('Goal detail unavailable');
@@ -935,6 +977,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     };
   }
 
+  function mayLeavePrivateExperience() {
+    if (route.kind === 'followed-companies') return companyWorkspace?.mayLeave() ?? true;
+    if (route === exclusionsGoal) return exclusionsWorkspace?.mayLeave() ?? true;
+    return true;
+  }
+
   function leaveCurrentGoal(enter: () => void,
     opener = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null,
     authority?: { signal: AbortSignal; current(): boolean; verify(): Promise<boolean> }) {
@@ -947,7 +995,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     cancelGoalDeparture();
-    if (route.kind === 'agent' && agentSession?.canLeave() === false
+    if (!mayLeavePrivateExperience()
+      || route.kind === 'agent' && agentSession?.canLeave() === false
       || route.kind === 'personal-history-reply' && historyReply?.canLeave() === false) return;
     if (authority?.signal.aborted) return;
     const attempt = { route, opener, lifetime: new AbortController() };
@@ -996,7 +1045,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (goalDeparture !== attempt) return;
       const canLeave = allowed && approvals.length === requests.length && (!wording || !!wordingApproval) && current()
         && (route.kind !== 'agent' || agentSession?.canLeave() !== false)
-        && (route.kind !== 'personal-history-reply' || historyReply?.canLeave() !== false);
+        && (route.kind !== 'personal-history-reply' || historyReply?.canLeave() !== false)
+        && mayLeavePrivateExperience();
       cancelGoalDeparture();
       if (canLeave) enter();
     };
@@ -1054,8 +1104,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
   }
 
-  function openFollowedCompanies(opener: HTMLButtonElement) {
-    const from = route;
+  function openFollowedCompanies(opener?: HTMLButtonElement, reopening?: { page: VerifiedOpeningsRoute; terms: string }) {
+    if (reopening && (route !== reopening.page || reopening.page.history)) return;
+    const from = reopening?.page.from ?? route;
     if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) return;
     const goal = from.goal;
     const active = doc.activeElement;
@@ -1065,10 +1116,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const owns = focusVersion === initialFocus && doc.activeElement === active && stillReading() &&
         !doc.hidden && doc.hasFocus();
       epoch++;
-      const child = from.entry?.openFeature('followed_companies');
+      const parent = reopening ? { ...from, entry: reopening.page.child?.returnToParent() } : rememberOpenSources(from);
+      const child = parent.entry?.openFeature('followed_companies');
       const heldStatus = companyEntryUnavailable;
       const page: FollowedCompaniesRoute = {
-        kind: 'followed-companies', from: rememberOpenSources(from), goal, child,
+        kind: 'followed-companies', from: parent, goal, child, searchTerms: reopening?.terms,
         status: child ? companyOpeningStatus : heldStatus,
       };
       const wrapper = active instanceof HTMLButtonElement && active.matches('[data-action="open-followed-companies"]')
@@ -1094,7 +1146,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       }
       let retired = false;
       const currentCompanyVisit = () => !disposed && route === page && !retired;
-      const native = createFollowedCompaniesNative(child, options.retainedInvoke, () => {
+      const retireVisit = () => {
         if (!currentCompanyVisit()) return;
         retired = true;
         if (!companyWorkspace) { showStatus(heldStatus); return; }
@@ -1103,6 +1155,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         companyWorkspace.dispose();
         companyWorkspace = undefined;
         page.status = heldStatus;
+        content.querySelector('.followed-companies')?.removeAttribute('aria-busy');
         const answer = content.querySelector<HTMLElement>('#followed-companies-answer');
         const status = content.querySelector<HTMLElement>('#followed-companies-status');
         answer?.setAttribute('role', 'status');
@@ -1111,26 +1164,43 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (restoreBack && !doc.hidden) {
           content.querySelector<HTMLButtonElement>('[data-action="back-from-followed-companies"]')?.focus();
         }
-      }, officialCompanyChecks, officialCompanyWebsites);
+      };
+      const native = createFollowedCompaniesNative(child, options.retainedInvoke, retireVisit,
+        officialCompanyChecks, officialCompanyWebsites, !!openApplicationInvoke);
+      const openApplication = openApplicationInvoke && createOpenApplicationNative(child, openApplicationInvoke, retireVisit);
+      const companyNote = privateCompanyNotes
+        ? createCompanyNotePort(options.retainedInvoke ?? invoke, work => child.useCurrent(work), doc, retireVisit)
+        : undefined;
+      const priorities = companyPrioritiesInvoke && {
+        create: createCompanyPrioritiesNative(child, companyPrioritiesInvoke, retireVisit),
+        goalDetail: [page.goal.aim, 'Saved on this device · ' + savedTime(page.goal.createdAt)].filter(Boolean).join(' · '),
+      };
       void native.readShelf().then(result => {
         if (!currentCompanyVisit()) return;
         if (!result) { showStatus(heldStatus); return; }
         if (result.status === 'unavailable') { showStatus(companyRecordsUnavailable); return; }
-        showStatus(result.status === 'available' ? 'Choose a company to view its saved evidence.'
-          : 'You can follow a company for this goal.');
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
         if (workspace && currentCompanyVisit()) {
-          companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit);
+          companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit,
+            options.employerExclusion?.forSavedCompany(child), openApplication, companyNote, priorities);
+          showStatus(result.status === 'available' ? 'Choose a company to view its saved evidence.'
+            : 'You can follow a company for this goal.');
         }
       }, () => showStatus(heldStatus));
     }, opener);
   }
 
   function returnFromFollowedCompanies() {
-    if (route.kind !== 'followed-companies') return;
-    const { from, child } = route;
+    if (route.kind !== 'followed-companies' || !mayLeavePrivateExperience()) return;
+    const { from, child, searchTerms, goal } = route;
     const entry = child ? child.returnToParent() : from.entry;
     epoch++;
+    if (searchTerms !== undefined) {
+      route = { kind: 'verified-openings', from: { ...from, entry }, goal, history: false, searchTerms,
+        child: entry?.openFeature('verified_openings') };
+      render();
+      return;
+    }
     route = { ...from, entry };
     render('open-followed-companies');
   }
@@ -1594,6 +1664,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function enterEditor(resume: boolean) {
+    if (!mayLeavePrivateExperience()) return;
     if (!resume) {
       if (draft) return;
       draft = { title: '', aim: '', id: null, attempt: null, uncertain: false, conflict: false, saving: false, saved: null, message: '', error: null, discardPrompt: false };
@@ -1611,6 +1682,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       resume?: CapturedAttachments;
       linked?: { goal: Goal; listing: BrowserListing };
     } = {}) {
+    if (!mayLeavePrivateExperience()) return;
     epoch++;
     const owner = epoch;
     refreshAfterToday = false;
@@ -1852,15 +1924,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           render();
         }
         break;
-      case 'compare-directions': epoch++; refreshAfterToday = false; route = {kind: 'directions'}; render(); break;
+      case 'compare-directions':
+        if (mayLeavePrivateExperience()) { epoch++; refreshAfterToday = false; route = {kind: 'directions'}; render(); }
+        break;
       case 'today': if (route.kind !== 'today') goToday('nav', target); break;
-      case 'open-profile': epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); break;
+      case 'open-profile':
+        if (mayLeavePrivateExperience()) { epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); }
+        break;
       case 'create': enterEditor(false); break;
       case 'resume': enterEditor(true); break;
       case 'back-editor': goToday('editor', target); break;
       case 'back-detail': goToday('detail', target); break;
       case 'retry-today': if (todayRead !== 'loading') void loadToday(); break;
-      case 'open-goal-draft': epoch++; route = { kind: 'goal-draft' }; render(); break;
+      case 'open-goal-draft':
+        if (mayLeavePrivateExperience()) { epoch++; route = { kind: 'goal-draft' }; render(); }
+        break;
       case 'open-recent': if (recent) void openGoal(recent.id, 'recent'); break;
       case 'open-confirmed': if (confirmed) void openGoal(confirmed.id, 'confirmed'); break;
       case 'open-saved': if (draft?.saved) void openGoal(draft.saved.id, 'saved'); break;
@@ -1976,10 +2054,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       verifiedEntryKey = verifiedOpeningActivationKey(event);
     }
     if (event.defaultPrevented || event.isComposing) return;
-    if (event.target instanceof HTMLButtonElement && event.target.matches('[data-action="open-followed-companies"]')) {
+    if (event.target instanceof HTMLButtonElement && event.target.matches('[data-action="open-followed-companies"], [data-review-followed-companies]')) {
       const key = verifiedOpeningActivationKey(event);
       if (key && event.repeat) { event.preventDefault(); return; }
       if (key) companyEntryKey = key;
+    }
+    if (route.kind === 'followed-companies' && route.searchTerms !== undefined && event.target instanceof HTMLButtonElement
+      && event.target.matches('[data-action="back-from-followed-companies"]')) {
+      const key = verifiedOpeningActivationKey(event);
+      if (key && event.repeat) { event.preventDefault(); return; }
+      if (key) verifiedEntryKey = key;
     }
     if (route.kind === 'agent-tool' && route.tool.kind === 'verified-opening-history') {
       const earlier = route.historyBackPress;
@@ -2123,6 +2207,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     mountedFollowedCompanies?.close();
     companyArrival?.dispose();
     companyWorkspace?.dispose();
+    exclusionsWorkspace?.dispose();
     epoch++;
     todaySequence++;
     vacancies?.dispose();

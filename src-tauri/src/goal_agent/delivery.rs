@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) mod protected_application;
+
 use super::material_claim::MaterialClaim;
 use super::{
     LiveOperations,
@@ -170,7 +173,7 @@ impl BatchMailClaim {
     #[cfg(target_os = "linux")]
     fn rolled_back(&self, db: &Connection, goal: &str, attempt: &str) -> Result<bool> {
         let version = store::verified_application_history_version(db)?;
-        let session = store::load(db, goal)?;
+        let session = store::load_ordinary_session(db, goal)?;
         let app = session
             .applications
             .iter()
@@ -208,7 +211,7 @@ impl BatchMailClaim {
         if attempt != self.attempt {
             return Err(unavailable());
         }
-        let session = store::load(db, goal)?;
+        let session = store::load_ordinary_session(db, goal)?;
         let app = session
             .applications
             .iter()

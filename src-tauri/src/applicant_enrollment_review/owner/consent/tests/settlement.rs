@@ -1287,5 +1287,6 @@ mod original_preparation;
 mod personal_opening;
 mod personal_opening_restart;
 mod personal_reports;
+mod protected_exclusions;
 mod writing_current_person;
 pub(crate) use writing_current_person::local_letter_test_owner;

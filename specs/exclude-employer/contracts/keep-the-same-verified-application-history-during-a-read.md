@@ -1,0 +1,15 @@
+# Reduce repeated work when I read a saved employer or change a decision
+
+Opening a company or saving an exclusion must not repeat all the work of decoding an unchanged enrollment each time SQLite touches a page. Keep every original applicant, authority, custody, absence, transaction, consent and final release check. Do not cache permission or allow a decision from a previous visit to authorize a later one.
+
+## Keep the exact originals
+
+When preparing a registry read, retain the bounded original publication and full lifecycle bytes that were read and validated under this visit. A subsequent current check still opens the original names, checks their objects and directories, absence of the staging name, version and live review, current account, continuity and the exact control descriptor. Compare the entire current contents of the publication and the held log to those validated bytes, including EOF. Do not rely on times, sizes, a prefix or a prior result. A replacement, unreadable content, added or missing byte, or different encoding does not match. Read from offset zero without moving the held writer's cursor. A short read, read failure or ambiguous comparison may never grant access. Keep the existing independent lifecycle digests, settlement comparisons, review checks, original object observations and append validation. Advance a writer's expected bytes only through its existing durable validated reread. Hold no new durable file, permission, identifier, or data outside the lifetime of the existing native owner.
+
+## Reuse one verified ledger during a passive read
+
+Within one database read transaction, pass the already validated complete exclusion ledger to the exact request and shelf projections. Use the same view that qualified the request history, completeness and current policy. Avoid a second equivalent load of the ledger. Preserve the request owner, bindings, currentness, pagination, name checks and transaction brackets. Do not reuse the ledger across reads, on write or after commit. Reacquire the original evidence for independent verification after a decision and on cold return.
+
+## Verify the change
+
+Exercise a same-size mutation, truncation, appended data, a change beyond the first buffer, an unreadable input and an unrelated current file position. Observe the actual enrollment checks with short, unchanged and extended bytes. Require strict review validation even when the publication is identical. Preserve the supported ordinary enrollment, settlement, extension and refusal controls. Verify passive projections use the same validated snapshot, reject mismatched or incomplete owners and still read independently after change or restart. Run the actual registered employer case with both children and the transaction proof on the same candidate. Compare published role durations with earlier runs, report any timeout or unknown component and give no performance credit for changing the time limit. Do not include private enrollment, employer or message data in measurements.

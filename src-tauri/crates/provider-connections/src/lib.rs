@@ -19,6 +19,7 @@ mod gmail_handoff_transport;
 pub mod greenhouse;
 pub mod job_posting;
 pub mod oauth;
+pub mod official_employer;
 mod official_get;
 pub mod source_text;
 pub mod sqlite_header;

@@ -1,0 +1,301 @@
+// @vitest-environment jsdom
+import { afterEach, expect, test, vi } from 'vitest';
+import { mountPrivateExperience, type NoteResult, type PrivateExperiencePort } from './private-experience';
+
+const ready = (editor: string, text: string | null): NoteResult => ({ status: 'ready', editor, text });
+const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
+const find = (label: string) => {
+  const button = [...document.querySelectorAll('button')].find(item => item.textContent === label);
+  if (!button) throw new Error('Missing button ' + label);
+  return button;
+};
+let cleanup: (() => void) | undefined;
+afterEach(() => {
+  cleanup?.();
+  document.body.replaceChildren();
+});
+
+function mount(
+  overrides: Partial<PrivateExperiencePort> = {},
+  current = () => true,
+  ordinary?: Parameters<typeof mountPrivateExperience>[0]['ordinary'],
+) {
+  const root = document.createElement('div');
+  document.body.append(root);
+  const port = {
+    open: vi.fn(async () => ready('first', null)),
+    save: vi.fn(async () => ready('second', 'Synthetic experience')),
+    remove: vi.fn(async () => ready('third', null)),
+    check: vi.fn(async () => ready('second', 'Synthetic experience')),
+    ...overrides,
+  };
+  const editor = mountPrivateExperience({
+    root, target: { kind: 'company', evidence: 'opaque' }, employer: 'Synthetic Rail', port, current, ordinary,
+  });
+  cleanup = editor.dispose;
+  return { root, port, editor };
+}
+
+function typeNote(text: string) {
+  const input = document.querySelector('textarea');
+  if (!input) throw new Error('Missing note editor');
+  input.value = text;
+  input.dispatchEvent(new Event('input'));
+  return input;
+}
+
+test('loads only on request, focuses the editor, and requires separate removal confirmation', async () => {
+  const { port, root } = mount();
+  expect(port.open).not.toHaveBeenCalled();
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  expect(document.activeElement).toBe(typeNote('Synthetic experience'));
+  find('Save note').click();
+  await settle();
+  expect(port.save).toHaveBeenCalledWith('first', 'Synthetic experience', expect.any(AbortSignal));
+  expect(root.querySelector('[role=status]')?.textContent).toBe('Private note saved.');
+  expect(document.activeElement).toBe(find('Edit note'));
+  find('Remove note').click();
+  expect(port.remove).not.toHaveBeenCalled();
+  find('Confirm removal').click();
+  await settle();
+  expect(port.remove).toHaveBeenCalledWith('second', expect.any(AbortSignal));
+  expect(root.textContent).not.toContain('Synthetic experience');
+  expect(document.activeElement).toBe(find('Add note'));
+});
+
+test('requires explicit discard before leaving and checks uncertainty without resending the note', async () => {
+  const save = vi.fn(async (): Promise<NoteResult> => ({ status: 'not-confirmed' }));
+  const { editor, port } = mount({ save });
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  typeNote('Synthetic experience');
+  expect(editor.mayLeave()).toBe(false);
+  find('Keep editing').click();
+  expect(document.querySelector('textarea')?.value).toBe('Synthetic experience');
+  find('Save note').click();
+  await settle();
+  find('Check').click();
+  await settle();
+  expect(port.check).toHaveBeenCalledWith('first', expect.any(AbortSignal));
+  expect(save).toHaveBeenCalledTimes(1);
+});
+
+test('requires a current owner before releasing a late reply', async () => {
+  let current = true;
+  let resolve!: (note: NoteResult) => void;
+  const { root } = mount({ open: () => new Promise(resolveNote => { resolve = resolveNote; }) }, () => current);
+  find('Open private note').click();
+  current = false;
+  resolve(ready('later', '<b>Private text</b>'));
+  await settle();
+  expect(root.textContent).not.toContain('Private text');
+  expect(root.querySelector('textarea,b')).toBeNull();
+});
+
+test.each([
+  { name: 'Add note', saved: null, height: 480, top: 222, fieldHeight: 144 },
+  { name: 'Edit note', saved: 'My first visit', height: 480, top: -30, fieldHeight: 144 },
+  { name: 'Edit note', saved: 'Long note', height: 260, top: -70, fieldHeight: 340 },
+])('reveals $name once with its original company and writing controls at $height px', async ({
+  name, saved, height, top, fieldHeight,
+}) => {
+  const { root, port } = mount({ open: async () => ready('first', saved) }, () => true, {
+    captureFocus: () => ({ owns: () => true, release: () => {} }),
+    protectActivation: () => {},
+  });
+  find('Open private note').click();
+  await settle();
+  const employer = root.querySelector('.private-experience-employer')!;
+  const privacy = employer.nextElementSibling!;
+  let offset = 300;
+  vi.stubGlobal('visualViewport', { offsetTop: 0, height });
+  vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => offset);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options: ScrollToOptions | number) => {
+    if (typeof options !== 'number') offset = options.top ?? offset;
+  });
+  const focus = vi.spyOn(HTMLTextAreaElement.prototype, 'focus');
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const rect = (y: number, h: number) => new DOMRect(30, top + 300 - offset + y, 360, h);
+    if (this === employer) return rect(0, 24);
+    if (this === privacy) return rect(32, 48);
+    if (this.matches('label')) return rect(88, 24);
+    if (this.matches('textarea')) return rect(118, fieldHeight);
+    if (this.matches('button, .private-experience-actions')) return rect(130 + fieldHeight, 36);
+    return rect(0, 0);
+  });
+  try {
+    find(name).click();
+    const field = root.querySelector('textarea')!;
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe(saved ?? '');
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(employer.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    expect(field.labels![0].getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    expect(field.getBoundingClientRect().top + 50).toBeLessThanOrEqual(height);
+    if (fieldHeight < height) {
+      expect(field.getBoundingClientRect().bottom + 6).toBeLessThanOrEqual(height);
+      for (const action of ['Save note', 'Cancel']) {
+        expect(find(action).getBoundingClientRect().bottom).toBeLessThanOrEqual(height);
+      }
+    }
+    expect(scroll).toHaveBeenCalledTimes(1);
+    offset += 80;
+    window.dispatchEvent(new Event('scroll'));
+    field.select();
+    find('Save note').focus();
+    await settle();
+    expect(document.activeElement).toBe(find('Save note'));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(port.save).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+test('retires ordinary note progress and ignores a pending save when the owner leaves', async () => {
+  let resolve!: (note: NoteResult) => void;
+  const save = vi.fn<PrivateExperiencePort['save']>(() => new Promise(done => { resolve = done; }));
+  const { root, editor } = mount({ save }, () => true, {
+    captureFocus: () => ({ owns: () => true, release: () => {} }),
+    protectActivation: () => {},
+  });
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  typeNote('Private text from the original owner');
+  const saveButton = find('Save note');
+  saveButton.focus();
+  saveButton.click();
+  const status = [...root.querySelectorAll('[role="status"],[aria-live="polite"]')]
+    .find(node => node.textContent === 'Saving private note…');
+  expect(status).toBeTruthy();
+  expect(editor.mayLeave()).toBe(false);
+  editor.dispose();
+  expect(status?.isConnected).toBe(false);
+  expect(status?.textContent).toBe('');
+  const successor = document.createElement('button');
+  successor.textContent = 'New company action';
+  root.append(successor);
+  successor.focus();
+  resolve(ready('second', 'Private text from the original owner'));
+  await settle();
+  expect(root.children).toHaveLength(1);
+  expect(root.textContent).toBe('New company action');
+  expect(document.activeElement).toBe(successor);
+  expect(save).toHaveBeenCalledTimes(1);
+});
+
+test('a later editor can read the winning note without giving up or resending its draft', async () => {
+  const open = vi.fn<PrivateExperiencePort['open']>()
+    .mockResolvedValueOnce(ready('first', null))
+    .mockResolvedValueOnce(ready('latest', '<b>Other note</b>'));
+  const save = vi.fn(async (): Promise<NoteResult> => ({ status: 'conflict' }));
+  const { root, editor } = mount({ open, save });
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  typeNote('My pending draft');
+  find('Save note').click();
+  await settle();
+  expect(root.querySelector('textarea')).toBeNull();
+  find('Read current note').click();
+  await settle();
+  expect(root.querySelector('textarea')?.value).toBe('My pending draft');
+  expect(root.textContent).toContain('<b>Other note</b>');
+  expect(root.querySelector('b')).toBeNull();
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(editor.mayLeave()).toBe(false);
+  find('Discard changes').click();
+  expect(editor.mayLeave()).toBe(true);
+});
+
+test('ignores a prior form and stale decisions after returning to a later edit', async () => {
+  const { editor, root, port } = mount();
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  const oldInput = typeNote('An earlier private draft');
+  const oldForm = oldInput.form!;
+  expect(editor.mayLeave()).toBe(false);
+  const oldKeep = find('Keep editing');
+  const oldDiscard = find('Discard changes');
+  oldKeep.click();
+  const current = typeNote('A later private draft');
+  expect(current).not.toBe(oldInput);
+  expect(editor.mayLeave()).toBe(false);
+  const currentKeep = find('Keep editing');
+  oldKeep.click();
+  oldDiscard.click();
+  expect(find('Keep editing')).toBe(currentKeep);
+  expect(root.querySelector('textarea')).toBeNull();
+  currentKeep.click();
+  oldInput.value = 'A detached draft that must not be used';
+  oldInput.dispatchEvent(new Event('input'));
+  oldForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+  expect(port.save).not.toHaveBeenCalled();
+  expect(root.querySelector('textarea')?.value).toBe('A later private draft');
+  find('Save note').click();
+  await settle();
+  expect(port.save).toHaveBeenCalledWith('first', 'A later private draft', expect.any(AbortSignal));
+  expect(port.save).toHaveBeenCalledTimes(1);
+});
+
+test('settles a held note in one busy replacement without taking later textarea selection as a focus lease', async () => {
+  let reply!: (result: NoteResult) => void;
+  const save = vi.fn<PrivateExperiencePort['save']>(() => new Promise(resolve => { reply = resolve; }));
+  const { root } = mount({ save }, () => true, {
+    captureFocus: () => ({ owns: () => true, release: () => {} }),
+    protectActivation: () => {},
+  });
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  const input = typeNote('A private note with a phrase to mark.');
+  const form = input.form!;
+  const panel = form.parentElement!;
+  const section = panel.closest('.private-experience')!;
+  const status = section.querySelector('.private-experience-status')!;
+  const progress = root.querySelector('.private-experience-progress')!;
+  input.focus();
+  input.setSelectionRange(2, 2);
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  expect(panel.getAttribute('aria-busy')).toBe('true');
+  expect(form.parentElement).toBe(panel);
+  expect(progress.textContent).toBe('Saving private note…');
+
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  input.setSelectionRange(4, 12, 'backward');
+  expect(selection.toString()).toBe('');
+  const mutations: MutationRecord[] = [];
+  const observer = new MutationObserver(records => mutations.push(...records));
+  observer.observe(section, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
+    attributeFilter: ['aria-busy'] });
+  try {
+    reply(ready('second', input.value));
+    await settle();
+    mutations.push(...observer.takeRecords());
+  } finally {
+    observer.disconnect();
+  }
+  const replacements = mutations.filter(record => record.target === panel && record.type === 'childList');
+  expect(replacements).toHaveLength(1);
+  expect([...replacements[0].removedNodes]).toEqual([form]);
+  expect([...replacements[0].addedNodes]).toEqual([...panel.childNodes]);
+  const publish = mutations.indexOf(replacements[0]);
+  const outcome = mutations.findIndex(record => record.target === status);
+  const release = mutations.findIndex(record => record.target === panel && record.attributeName === 'aria-busy');
+  expect(outcome).toBeGreaterThan(publish);
+  expect(release).toBeGreaterThan(outcome);
+  expect(section.querySelector('.private-experience-status')).toBe(status);
+  expect(root.querySelector('.private-experience-progress')).toBe(progress);
+  expect(status.textContent).toBe('Private note saved.');
+  expect(panel.getAttribute('aria-busy')).not.toBe('true');
+  expect(document.activeElement).not.toBe(find('Edit note'));
+  expect(save).toHaveBeenCalledTimes(1);
+});

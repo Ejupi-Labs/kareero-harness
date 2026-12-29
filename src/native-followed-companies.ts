@@ -88,7 +88,7 @@ function channel(value: unknown): boolean {
     && companyText(value.instructions, 16384) && companyText(value.excerpt, 16384));
 }
 
-function source(value: unknown): value is CompanySource {
+export function companySource(value: unknown): value is CompanySource {
   return record(value) && exact(value, [...summaryKeys, 'publisher', 'sourceUrl', 'finalUrl',
     'observedAt', 'publisherDate', 'excerpt', 'channel'])
     && label(value) && companyText(value.publisher, 256)
@@ -113,7 +113,7 @@ function shelf(value: unknown): value is CompanyShelf {
 
 function review(value: unknown): value is CompanyReview {
   return record(value) && exact(value, ['review', 'goal', 'firstUse', 'source'])
-    && isGoalId(value.review) && typeof value.goal === 'string' && typeof value.firstUse === 'boolean' && source(value.source);
+    && isGoalId(value.review) && typeof value.goal === 'string' && typeof value.firstUse === 'boolean' && companySource(value.source);
 }
 
 function outcome(value: unknown): value is CompanyFollowResult {
@@ -124,11 +124,11 @@ function outcome(value: unknown): value is CompanyFollowResult {
 
 function followCheck(value: unknown): value is CompanyFollowCheck {
   return outcome(value) || (record(value) && value.status === 'not_saved' && exact(value, ['status', 'retry'])
-    && (value.retry === null || canonicalHandle(value.retry)));
+    && (value.retry === null || canonicalCompanyHandle(value.retry)));
 }
 
 function historyFields(value: Record<string, unknown>): boolean {
-  return Array.isArray(value.history) && value.history.length <= 20 && value.history.every(source)
+  return Array.isArray(value.history) && value.history.length <= 20 && value.history.every(companySource)
     && (value.more === null || isGoalId(value.more));
 }
 
@@ -136,7 +136,7 @@ function history(value: unknown): value is CompanyHistory {
   return record(value) && exact(value, historyKeys) && historyFields(value);
 }
 
-function canonicalHandle(value: unknown): value is string {
+export function canonicalCompanyHandle(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
     && value !== '00000000-0000-0000-0000-000000000000';
 }
@@ -151,13 +151,13 @@ function sourceWebsiteOutcome(value: unknown): value is CompanySourceWebsite {
 
 function details(value: unknown): value is CompanyDetails {
   return record(value) && exact(value, ['company', 'evidence', 'reason', 'original', 'current', 'checkStatus', ...historyKeys])
-    && summary(value.company) && canonicalHandle(value.evidence) && companyText(value.reason, 4096) && source(value.original) && source(value.current)
+    && summary(value.company) && canonicalCompanyHandle(value.evidence) && companyText(value.reason, 4096) && companySource(value.original) && companySource(value.current)
     && checkStatuses.some(status => status === value.checkStatus) && historyFields(value);
 }
 
 export function createFollowedCompaniesNative(
   child: SavedGoalFeatureEntry<'followed_companies'>, call: Invoke = invoke, onOwnerLoss?: () => void,
-  officialCompanyChecks = false, officialCompanyWebsites = false,
+  officialCompanyChecks = false, officialCompanyWebsites = false, openApplications = false,
 ) {
   function request<T>(
     command: string, input: Record<string, unknown>, accept: (value: unknown) => value is T,
@@ -185,7 +185,7 @@ export function createFollowedCompaniesNative(
   }
 
   async function retireEvidence(company: string, evidence: string) {
-    if (!officialCompanyChecks && !officialCompanyWebsites) return;
+    if (!officialCompanyChecks && !officialCompanyWebsites && !openApplications) return;
     try {
       await request('retire_company_evidence', { company, evidence }, (value): value is null => value === null);
     } catch { /* The owning Direct entry can already have retired the evidence. */ }
@@ -207,7 +207,7 @@ export function createFollowedCompaniesNative(
     },
     submit: (reviewId: string, reason: string) => check('submit_company_follow', { review: reviewId, reason }),
     retry(reviewId: string, reason: string, retry: string) {
-      return canonicalHandle(retry) ? check('submit_company_follow', { review: reviewId, reason, retry })
+      return canonicalCompanyHandle(retry) ? check('submit_company_follow', { review: reviewId, reason, retry })
         : Promise.resolve(unconfirmed);
     },
     async checkReview(reviewId: string): Promise<CompanyFollowCheck> {
@@ -235,7 +235,7 @@ export function createFollowedCompaniesNative(
       }
     },
     async openSourceWebsite(company: string, evidence: string, admits: () => boolean): Promise<CompanySourceWebsite> {
-      if (!officialCompanyWebsites || !isGoalId(company) || !canonicalHandle(evidence)) return { status: 'unconfirmed' };
+      if (!officialCompanyWebsites || !isGoalId(company) || !canonicalCompanyHandle(evidence)) return { status: 'unconfirmed' };
       try {
         return await request('open_company_source_website', { company, evidence }, sourceWebsiteOutcome,
           nativeDeadlineMs, undefined, admits) ?? { status: 'unconfirmed' };

@@ -1,12 +1,14 @@
 """Physical input and read-only accessibility observation of an installed Linux window."""
 
 from contextlib import contextmanager
+import ctypes
 import os
 from pathlib import Path
 import re
 import signal
 import subprocess
 import time
+from typing import NamedTuple
 
 import pyatspi
 from gi.repository import GLib
@@ -16,6 +18,9 @@ from installed_applicant_check import CheckFailure, VISIBLE_TEXT_ROLES, confirma
 
 BUTTONS = ("push button", "button")
 ENTRIES = ("entry", "text")
+CHECKBOXES = ("check box",)
+WRITING_CONTROLS = BUTTONS + ENTRIES + CHECKBOXES
+WRITING_FOCUS = {"FOCUSED", "FOCUSABLE"}
 STATES = ("FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED", "CHECKED", "EDITABLE")
 ACCESS_ERRORS = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError)
 
@@ -72,24 +77,297 @@ def descendants_gone(observed):
     return True
 
 
-def get_text(node):
+class ProcessRecord(NamedTuple):
+    pid: int
+    generation: str
+    uid: int | None
+    parent: int
+    group: int
+    session: int
+    state: str
+
+
+def arm_child_subreaper():
+    libc = ctypes.CDLL(None, use_errno=True)
+    enabled = ctypes.c_int()
+    require(libc.prctl(36, 1, 0, 0, 0) == 0
+            and libc.prctl(37, ctypes.byref(enabled), 0, 0, 0) == 0
+            and enabled.value == 1, "session-start")
+
+
+class ProcessOwnerError(ValueError):
+    pass
+
+
+def process_record(pid, *, ancestry_only=False):
+    path = Path("/proc") / str(pid)
+    try:
+        directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            def read(name, limit):
+                fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=directory)
+                with os.fdopen(fd, "rb") as stream:
+                    data = stream.read(limit + 1)
+                if len(data) > limit:
+                    raise ValueError("process record")
+                return data
+
+            stat = read("stat", 8192)
+            fields = stat.rsplit(b")", 1)[1].split()
+            if (not stat.startswith(str(pid).encode("ascii") + b" (")
+                    or len(fields) < 20 or not fields[19].isdigit()):
+                raise ValueError("process record")
+            uid = None
+            if not ancestry_only:
+                owner = re.findall(rb"^Uid:[ 	]+([0-9]+)[ 	]+([0-9]+)[ 	]+([0-9]+)[ 	]+([0-9]+)$",
+                                   read("status", 65_536), flags=re.MULTILINE)
+                if len(owner) != 1:
+                    raise ProcessOwnerError("process owner")
+                uid = int(owner[0][1])
+                if any(int(value) != uid for value in owner[0]):
+                    raise ProcessOwnerError("process owner")
+            opened = os.fstat(directory)
+            named = path.stat()
+            if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+                raise ValueError("process generation")
+            return ProcessRecord(pid, fields[19].decode("ascii"), uid, int(fields[1]),
+                                 int(fields[2]), int(fields[3]), fields[0].decode("ascii"))
+        finally:
+            os.close(directory)
+    except (FileNotFoundError, ProcessLookupError):
+        # A disappearing read is absence only after the name is gone.
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return None
+        raise ValueError("process record") from None
+
+
+def ancestry_snapshot():
+    records = {}
+    seen = 0
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isascii() or not entry.name.isdecimal():
+            continue
+        seen += 1
+        if seen > 4096:
+            raise ValueError("process inventory")
+        row = process_record(int(entry.name), ancestry_only=True)
+        if row is not None:
+            records[row.pid] = row
+    return records
+
+
+def retirement_children(pid):
+    process = Path("/proc") / str(pid)
+    children = set()
+    try:
+        for thread in (process / "task").iterdir():
+            if not thread.name.isdecimal():
+                continue
+            try:
+                with (thread / "children").open("rb") as stream:
+                    data = stream.read(32_769)
+            except FileNotFoundError:
+                # A retired thread can race its directory entry. A named
+                # thread with unreadable child evidence remains unqualified.
+                try:
+                    thread.stat()
+                except FileNotFoundError:
+                    continue
+                raise ValueError("process children") from None
+            if len(data) > 32_768 or any(not item.isdigit() or int(item) <= 1 for item in data.split()):
+                raise ValueError("process children")
+            children.update(map(int, data.split()))
+            if len(children) > 2048:
+                raise ValueError("process children")
+    except FileNotFoundError:
+        if pid != os.getpid():
+            try:
+                process.stat()
+            except FileNotFoundError:
+                return children
+        raise ValueError("process children") from None
+    return children
+
+
+def retirement_exclusions():
+    try:
+        own_pid = os.getpid()
+        result = {}
+        for pid in retirement_children(own_pid):
+            row = process_record(pid)
+            if row:
+                require(row.parent == own_pid, "window-identity")
+                result[pid] = row.generation
+        return result
+    except (OSError, ValueError, IndexError):
+        raise CheckFailure("window-identity") from None
+
+
+class WindowRetirement:
+    reason = "window-close-adoption"
+
+    def __init__(self, leader, exclusions):
+        require(leader is not None and leader.group == leader.session == leader.pid
+                and leader.uid == os.geteuid() and leader.parent == os.getpid(), "window-identity")
+        self.leader = leader
+        self.exclusions = dict(exclusions)
+        self.tracked = {}
+        self.pending_wait = {}
+
+    def observe(self, reason="window-close-preclose"):
+        """Authenticate only the processes reached from the original leader."""
+        try:
+            root = process_record(self.leader.pid)
+            require(root is not None and root[:6] == self.leader[:6] and root.state != "Z", reason)
+            rows = ancestry_snapshot()
+            edges = {}
+            for row in rows.values():
+                edges.setdefault(row.parent, []).append(row)
+            def exact(before, after):
+                return before[:2] == after[:2] and before[3:6] == after[3:6]
+
+            saved_root = rows.get(root.pid)
+            require(saved_root is not None and exact(saved_root, root), reason)
+            frontier = [root]
+            seen = {root.pid}
+            while frontier:
+                parent = frontier.pop()
+                for candidate in edges.get(parent.pid, ()):
+                    child = process_record(candidate.pid)
+                    if child is None:
+                        continue
+                    require(exact(candidate, child) and child.uid == root.uid and child.pid not in seen
+                            and len(seen) < 2048 and child.pid not in self.exclusions, reason)
+                    prior = self.tracked.setdefault(child.pid, child.generation)
+                    require(prior == child.generation, reason)
+                    seen.add(child.pid)
+                    frontier.append(child)
+                survivor = process_record(parent.pid)
+                require(survivor is None or survivor[:6] == parent[:6], reason)
+            leader = process_record(root.pid)
+            require(leader is not None and leader[:6] == root[:6] and leader.state != "Z", reason)
+        except (OSError, ValueError, IndexError):
+            raise CheckFailure(reason) from None
+
+    def sweep(self, deadline):
+        """Reap only known exited children already adopted by this reader."""
+        try:
+            return self._sweep(deadline)
+        except (OSError, ValueError, IndexError):
+            raise CheckFailure(self.reason) from None
+
+    def _sweep(self, deadline):
+        own_pid = os.getpid()
+        require(self.leader.parent == own_pid and self.leader.uid == os.geteuid()
+                and process_record(self.leader.pid) is None, self.reason)
+        adopted = retirement_children(own_pid)
+        pending = []
+        for pid in sorted(adopted | self.tracked.keys() | self.pending_wait.keys()):
+            previous = self.pending_wait.get(pid)
+            if previous is not None:
+                require(pid in adopted and pid not in self.exclusions, "window-close-wait-pending")
+                row = self._wait_record(pid, "window-close-wait-pending")
+                require(row == previous, "window-close-wait-pending")
+                pending.append((row, True))
+                continue
+            try:
+                row = process_record(pid)
+            except ProcessOwnerError:
+                raise CheckFailure("window-close-adopted-owner") from None
+            if row is None:
+                continue
+            if pid in self.exclusions:
+                require(pid not in self.tracked and row.generation == self.exclusions[pid]
+                        and row.parent == own_pid, self.reason)
+                continue
+            require(row.uid == self.leader.uid, "window-close-adopted-owner")
+            if pid in adopted:
+                require(row.parent == own_pid and
+                        (pid in self.tracked or (row.group, row.session) == (self.leader.group, self.leader.session)),
+                        "window-close-adopted-unknown")
+                self.tracked.setdefault(pid, row.generation)
+            require(self.tracked.get(pid) == row.generation, self.reason)
+            pending.append((row, pid in adopted))
+
+        remaining = False
+        for row, is_adopted in pending:
+            if not is_adopted or row.state != "Z":
+                remaining = True
+                continue
+            # The direct child's zombie cannot recycle its PID while it is
+            # still ours to wait for. A deferred wait must preserve that record.
+            if time.monotonic() >= deadline:
+                require(row.pid not in self.pending_wait, "window-close-expiry")
+                remaining = True
+                continue
+            if not self._collect(row, deadline):
+                remaining = True
+        return not remaining
+
+    @staticmethod
+    def _wait_record(pid, reason):
+        try:
+            return process_record(pid)
+        except (OSError, ValueError, IndexError):
+            raise CheckFailure(reason) from None
+
+    def _collect(self, row, deadline):
+        reason = "window-close-wait-pending" if row.pid in self.pending_wait else "window-close-wait-identity"
+        require(self._wait_record(row.pid, reason) == row, reason)
+        if time.monotonic() >= deadline:
+            require(row.pid not in self.pending_wait, "window-close-expiry")
+            return False
+        try:
+            waited, status = os.waitpid(row.pid, os.WNOHANG)
+        except (OSError, ValueError):
+            raise CheckFailure("window-close-wait-failed") from None
+        require(time.monotonic() < deadline, "window-close-expiry")
+        require(type(waited) is int and type(status) is int, "window-close-wait-status")
+        if waited == status == 0:
+            reason = "window-close-wait-pending"
+            require(self._wait_record(row.pid, reason) == row, reason)
+            require(time.monotonic() < deadline, "window-close-expiry")
+            self.pending_wait[row.pid] = row
+            return False
+        require(waited == row.pid and 0 <= status <= 0xffff
+                and (os.WIFEXITED(status) or (status <= 0xff and os.WIFSIGNALED(status))),
+                "window-close-wait-status")
+        reason = "window-close-wait-present"
+        require(self._wait_record(row.pid, reason) is None, reason)
+        require(time.monotonic() < deadline, "window-close-expiry")
+        self.pending_wait.pop(row.pid, None)
+        return True
+
+
+def get_text(node, *, writing=False):
     try:
         text = node.queryText()
+    except NotImplementedError:
+        return ""
+    except ACCESS_ERRORS:
+        if writing:
+            raise
+        return ""
+    try:
         return normalize(text.getText(0, min(text.characterCount, 14000)))
     except ACCESS_ERRORS:
+        if writing:
+            raise
         return ""
 
 
-def related_text(node, depth=0):
+def related_text(node, depth=0, *, writing=False):
     if depth > 3:
         return ""
-    values = [node.name or "", get_text(node)]
+    values = [node.name or "", get_text(node, writing=writing)]
     for index in range(min(node.childCount, 16)):
-        values.append(related_text(node.getChildAtIndex(index), depth + 1))
+        values.append(related_text(node.getChildAtIndex(index), depth + 1, writing=writing))
     return normalize(" ".join(values))
 
 
-def relations(node, kind):
+def relations(node, kind, *, writing=False):
     values = []
     try:
         for relation in node.getRelationSet():
@@ -97,35 +375,104 @@ def relations(node, kind):
                 continue
             for index in range(min(relation.getNTargets(), 12)):
                 target = relation.getTarget(index)
-                values.append(related_text(target))
+                values.append(related_text(target, writing=writing))
     except ACCESS_ERRORS:
-        pass
+        if writing:
+            raise
     return normalize(" ".join(values))
 
 
-def describe(node):
-    state = node.getState()
+def _writing_label_text(node, depth=0):
+    if depth > 3:
+        return ()
+    node.clear_cache()
     role = node.getRoleName()
-    if role == "section" and node.childCount == 0:
-        role = "section-text"
-    result = {"name": normalize(node.name or ""), "role": role,
-              "text": get_text(node), "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
-    if not result["name"] and result["role"] in BUTTONS + ENTRIES + ("check box",):
-        result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY)
+    if depth and (role in BUTTONS + CHECKBOXES or
+                  (role in ENTRIES and node.getState().contains(pyatspi.STATE_EDITABLE))):
+        return ()
+    # WebKit may expose the same label as both text and an accessible name.
+    observed = [normalize(value.replace("\ufffc", ""))
+                for value in (node.name or "", get_text(node, writing=True))]
+    for index in range(min(node.childCount, 16)):
+        observed.extend(_writing_label_text(node.getChildAtIndex(index), depth + 1))
+    return tuple(dict.fromkeys(value for value in observed if value))
+
+
+def _writing_labels(node):
+    return tuple(_writing_label_text(relation.getTarget(index))
+                 for relation in node.getRelationSet() if relation.getRelationType() == pyatspi.RELATION_LABELLED_BY
+                 for index in range(min(relation.getNTargets(), 2)))
+
+
+def _writing_value(node):
+    text = node.queryText()
+    count = text.characterCount
+    return text.getText(0, count) if 0 <= count <= 14000 else None
+
+
+def describe(node, *, writing=False, strict=False, defer_relations_for=None, observe_read=None):
+    def reading(operation):
+        if observe_read is not None:
+            observe_read(operation)
+
+    strict_read = writing or strict
+    reading("state")
+    state = node.getState()
+    reading("role")
+    role = node.getRoleName()
+    if role == "section":
+        reading("children")
+        if node.childCount == 0:
+            role = "section-text"
+    reading("label")
+    native_name = node.name
+    name = normalize(native_name or "")
+    reading("content")
+    text = get_text(node, writing=strict_read)
+    reading("state")
+    result = {"name": name, "role": role, "text": text,
+              "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
+    if defer_relations_for is not None and isinstance(native_name, str):
+        result["observed_name"] = result["name"]
+    read_relations = defer_relations_for is None or not defer_relations_for(result)
+    if writing and (role in BUTTONS + CHECKBOXES
+                    or role in ENTRIES and {"EDITABLE", "FOCUSABLE"} & result["states"]
+                    or WRITING_FOCUS <= result["states"]):
+        result.update(native_name=result["name"], control_identity=node)
+        if read_relations:
+            result["labels"] = _writing_labels(node)
+        if role in ENTRIES and "EDITABLE" in result["states"]:
+            result["value"] = _writing_value(node)
+    elif read_relations and not writing and not result["name"] and result["role"] in WRITING_CONTROLS:
+        reading("label")
+        result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY, writing=strict_read)
     if result["role"] in VISIBLE_TEXT_ROLES or "FOCUSED" in result["states"]:
+        reading("geometry")
         try:
             rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
             result["rect"] = (rect.x, rect.y, rect.width, rect.height)
-        except ACCESS_ERRORS:
+        except NotImplementedError:
+            if writing and "control_identity" in result:
+                raise
             result["rect"] = None
-        try:
-            result["description"] = normalize((node.description or "") + " " + relations(node, pyatspi.RELATION_DESCRIBED_BY))
         except ACCESS_ERRORS:
+            if strict_read:
+                raise
+            result["rect"] = None
+        reading("label")
+        try:
+            description = node.description or ""
+            if read_relations:
+                description += " " + relations(node, pyatspi.RELATION_DESCRIBED_BY, writing=strict_read)
+            result["description"] = normalize(description)
+        except ACCESS_ERRORS:
+            if strict_read:
+                raise
             result["description"] = ""
     return result
 
 
-def accessibility(pid):
+def accessibility(pid, *, writing=False):
     records = []
     visited = 0
 
@@ -134,19 +481,36 @@ def accessibility(pid):
         visited += 1
         require(visited <= 1500 and depth <= 50, "accessibility-unavailable")
         try:
-            records.append(describe(node))
+            if writing:
+                node.clear_cache()
+            records.append(describe(node, writing=writing))
             for index in range(node.childCount):
                 walk(node.getChildAtIndex(index), depth + 1)
         except ACCESS_ERRORS:
+            if writing:
+                raise
             return
 
     try:
         desktop = pyatspi.Registry.getDesktop(0)
-        for index in range(desktop.childCount):
+        size = desktop.childCount
+        owned = []
+        if writing:
+            require(0 < size <= 1500, "accessibility-unavailable")
+        for index in range(size):
             child = desktop.getChildAtIndex(index)
             if belongs(child.get_process_id(), pid):
-                walk(child, 0)
+                if writing:
+                    owned.append(child)
+                else:
+                    walk(child, 0)
+        if writing:
+            require(len(owned) == 1, "accessibility-unavailable")
+            walk(owned[0], 0)
+            require(desktop.childCount == size and records, "accessibility-unavailable")
     except ACCESS_ERRORS:
+        if writing:
+            raise CheckFailure("accessibility-unavailable") from None
         return []
     return records
 
@@ -158,6 +522,53 @@ def blob(tree):
 def controls(tree, name, roles):
     return [node for node in tree if node["name"] == name and node["role"] in roles
             and {"ENABLED", "SENSITIVE"} <= node["states"]]
+
+
+def _writing_control(rows, name, roles, reason):
+    candidates = [row for row in rows if "native_name" in row
+                  and (row["native_name"] == name or any(name in label for label in row["labels"]))]
+    require(len(candidates) <= 1, reason)
+    if not candidates:
+        return None
+    node, = candidates
+    labels = node["labels"]
+    require(node["role"] in roles and node["native_name"] in ("", name)
+            and (not labels or labels == ((name,),)), reason)
+    required = {"VISIBLE", "SENSITIVE", "ENABLED", "FOCUSABLE"}
+    if roles == ENTRIES:
+        required.add("EDITABLE")
+    return node if required <= node["states"] else None
+
+
+def _writing_focus_owners(rows):
+    return [row for row in rows if WRITING_FOCUS <= row["states"]
+            and row["role"] not in ("document web", "scroll pane", "application", "frame")]
+
+
+def _writing_focused(rows, node):
+    focused = _writing_focus_owners(rows)
+    return len(focused) == 1 and focused[0] is node
+
+
+def _require_original_direction(rows, original, direction, reason):
+    field = _writing_control(rows, "Direction", ENTRIES, reason)
+    require(field is not None and field["control_identity"] == original["control_identity"]
+            and field.get("value") == direction, reason)
+
+
+def _writing_in_view(node, client):
+    rect = node.get("rect")
+    left, top, width, height = client
+    return (rect and rect[2] > 0 and rect[3] > 0 and {"VISIBLE", "SHOWING"} <= node["states"]
+            and left - 1 <= rect[0] and top - 1 <= rect[1] and rect[0] + rect[2] <= left + width + 1
+            and rect[1] + rect[3] <= top + height + 1)
+
+
+def _direction_review(node, rows, client, direction):
+    description = ("Synthetic writing applicant", direction, "Italian", "across goals")
+    visible = visible_text(rows, client)
+    return (all(value in visible for value in ("Review your direction", *description))
+            and all(value in node["description"] for value in description))
 
 
 def group_gone(pid):
@@ -220,6 +631,8 @@ class Desktop:
     @contextmanager
     def launch(self):
         require(self.launcher.resolve(strict=True) == self.image and sha(self.image.read_bytes()) == self.digest, "window-identity")
+        arm_child_subreaper()
+        exclusions = retirement_exclusions()
         process = subprocess.Popen([self.launcher], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         app = None
         try:
@@ -227,9 +640,15 @@ class Desktop:
             require((process.pid, generation) not in self.past_processes, "window-identity")
             self.past_processes.add((process.pid, generation))
             app = Window(process, generation, self.image, self.digest)
+            try:
+                leader = process_record(process.pid)
+            except (OSError, ValueError, IndexError):
+                raise CheckFailure("window-identity") from None
+            require(leader is not None and leader.generation == generation, "window-identity")
+            app.retirement = WindowRetirement(leader, exclusions)
             app.ready()
             yield app
-            require(app.closed, "window-close")
+            require(app.closed, "window-close-unclosed")
         finally:
             if not app or not app.closed:
                 force_group(process)
@@ -241,7 +660,9 @@ class Window:
         self.window = None
         self.viewport = None
         self.descendants = set()
+        self.retirement = None
         self.closed = False
+        self._reviewed_direction = None
 
     def identity(self):
         pid = self.process.pid
@@ -270,7 +691,7 @@ class Window:
                     else:
                         raise CheckFailure("window-identity")
                     self.wait(lambda tree: bool(controls(tree, "Today", BUTTONS)), "accessibility-unavailable", seconds=25)
-                    self.descendants.update(owned_descendants(self.process.pid))
+                    self.observe_retirement(ready=True)
                     rect = self.client()
                     require(rect[2] >= 600 and rect[3] >= 480, "window-identity")
                     self.viewport = {"width": rect[2], "height": rect[3]}
@@ -388,20 +809,130 @@ class Window:
         self.click("Writing preferences")
         self.texts("Applicant · " + applicant, state, reason="writing-unavailable")
 
+    def _writing_snapshot(self):
+        self.active()
+        rows = accessibility(self.process.pid, writing=True)
+        client = self.client()
+        self.active()
+        return rows, client
+
+    def _writing_focus(self, name, roles, reason):
+        deadline = time.monotonic() + 15
+        target = None
+        arrived = False
+        tabs = 0
+        while time.monotonic() < deadline:
+            rows, client = self._writing_snapshot()
+            require(time.monotonic() < deadline, reason)
+            node = _writing_control(rows, name, roles, reason)
+            if target is not None:
+                require(node is not None and node["control_identity"] == target, reason)
+            if node is not None:
+                target = node["control_identity"]
+                if "FOCUSED" in node["states"]:
+                    require(_writing_focused(rows, node), reason)
+                    arrived = True
+                    if _writing_in_view(node, client):
+                        return node
+                else:
+                    require(not arrived and tabs < 55 and len(_writing_focus_owners(rows)) <= 1, reason)
+                    self.key("Tab")
+                    tabs += 1
+            time.sleep(0.07)
+        raise CheckFailure(reason)
+
+    def _writing_readback(self, name, roles, target, reason, accepts, *, pending_reason=None, confirm_context=None):
+        deadline = time.monotonic() + 15
+        refusal = reason
+        while time.monotonic() < deadline:
+            rows, client = self._writing_snapshot()
+            require(time.monotonic() < deadline, refusal)
+            if confirm_context is not None:
+                confirm_context(rows)
+            node = _writing_control(rows, name, roles, reason)
+            require(node is not None and node["control_identity"] == target["control_identity"]
+                    and _writing_focused(rows, node), reason)
+            refusal = reason
+            if _writing_in_view(node, client):
+                if accepts(node, rows, client):
+                    return
+                refusal = pending_reason or reason
+            time.sleep(0.12)
+        raise CheckFailure(refusal)
+
+    def _focus_writing_italian(self, field, direction):
+        binding = "writing-italian-binding"
+        focus = "writing-italian-focus"
+        visibility = "writing-italian-visibility"
+        deadline = time.monotonic() + 15
+        pinned = None
+        tabbed_from = []
+        arrived = False
+        refusal = binding
+        while time.monotonic() < deadline:
+            rows, client = self._writing_snapshot()
+            require(time.monotonic() < deadline, refusal)
+            _require_original_direction(rows, field, direction, binding)
+            node = _writing_control(rows, "Italian", CHECKBOXES, binding)
+            if pinned is not None:
+                require(node is not None and node["control_identity"] == pinned, binding)
+            if node is not None:
+                pinned = node["control_identity"]
+                require(pinned is not None, binding)
+                require("CHECKED" not in node["states"], "review-association")
+                owners = _writing_focus_owners(rows)
+                require(len(owners) <= 1, focus)
+                owner = owners[0] if owners else None
+                refusal = focus
+                if owner is node:
+                    arrived = True
+                    if _writing_in_view(node, client):
+                        return node
+                    refusal = visibility
+                else:
+                    require(not arrived and "FOCUSED" not in node["states"], focus)
+                    identity = owner.get("control_identity") if owner is not None and "VISIBLE" in owner["states"] else None
+                    # A second key needs fresh evidence that the first key
+                    # reached a distinct native control.
+                    if identity is not None and identity not in tabbed_from:
+                        require(len(tabbed_from) < 55, focus)
+                        self.key("Tab")
+                        tabbed_from.append(identity)
+            time.sleep(0.07)
+        raise CheckFailure(refusal)
+
     def review_direction(self, direction):
-        self.click("Add a writing preference")
-        self.type("Direction", direction)
-        check = self.focus("Italian", ("check box",))
-        require("CHECKED" not in check["states"], "review-association")
+        self._reviewed_direction = None
+        self._writing_focus("Add a writing preference", BUTTONS, "writing-add")
+        self.key("Return")
+        field = self._writing_focus("Direction", ENTRIES, "writing-text")
+        require(field.get("value") == "", "writing-text")
+        self.active()
+        input_command("xdotool", "type", "--clearmodifiers", "--delay", "12", direction)
+        self._writing_readback("Direction", ENTRIES, field, "writing-text",
+                                lambda node, _rows, _client: node.get("value") == direction)
+        check = self._focus_writing_italian(field, direction)
         self.key("space")
-        self.wait(lambda tree: any("CHECKED" in node["states"] for node in controls(tree, "Italian", ("check box",))))
-        self.click("Review direction")
-        button, _ = self.focused_review("Save direction", "Review your direction", "Synthetic writing applicant",
-                                        direction, "Italian", "across goals")
-        require(all(value in button["description"] for value in ("Synthetic writing applicant", direction, "Italian", "across goals")), "review-association")
+        readback = "writing-italian-readback"
+        self._writing_readback("Italian", CHECKBOXES, check, readback,
+                                lambda node, _rows, _client: "CHECKED" in node["states"],
+                                confirm_context=lambda rows: _require_original_direction(rows, field, direction, readback))
+        self._writing_focus("Review direction", BUTTONS, "writing-review")
+        self.key("Return")
+        button = self._writing_focus("Save direction", BUTTONS, "writing-save-confirmation")
+        self._writing_readback("Save direction", BUTTONS, button, "writing-save-confirmation",
+                                lambda node, rows, client: _direction_review(node, rows, client, direction),
+                                pending_reason="review-association")
+        self._reviewed_direction = direction, button["control_identity"]
 
     def save_direction(self, direction):
-        self.focus("Save direction")
+        review, self._reviewed_direction = self._reviewed_direction, None
+        require(review is not None and review[0] == direction, "review-association")
+        rows, client = self._writing_snapshot()
+        button = _writing_control(rows, "Save direction", BUTTONS, "review-association")
+        require(button is not None and button["control_identity"] == review[1]
+                and _writing_focused(rows, button) and _writing_in_view(button, client)
+                and _direction_review(button, rows, client, direction), "review-association")
         self.key("Return")
         self.texts("Save direction: original change confirmed.", reason="writing-unavailable")
         return self.read_direction(direction)
@@ -427,17 +958,62 @@ class Window:
         self.texts("The original change was saved.", "Current", direction, "Italian")
         self.read_direction(direction, expected_time)
 
+    def observe_retirement(self, *, ready=False):
+        if self.retirement is None:
+            self.descendants.update(owned_descendants(self.process.pid))
+        else:
+            if ready:
+                self.retirement.observe("window-retirement-ready")
+            else:
+                self.retirement.observe()
+
     def close(self):
-        require(not self.closed, "window-close")
-        self.descendants.update(owned_descendants(self.process.pid))
+        require(not self.closed, "window-close-already-closed")
+        self.observe_retirement()
         self.key("Alt+F4")
         try:
-            require(self.process.wait(timeout=18) == 0, "window-close")
+            status = self.process.wait(timeout=18)
         except subprocess.TimeoutExpired:
-            raise CheckFailure("window-close") from None
+            raise CheckFailure("window-close-timeout") from None
+        except (OSError, ValueError):
+            raise CheckFailure("window-close-exit") from None
+        require(type(status) is int and status == 0, "window-close-exit")
+
+        def original_group_gone():
+            try:
+                return group_gone(self.process.pid)
+            except OSError:
+                raise CheckFailure("window-close-group") from None
+
+        def original_descendants_gone():
+            if self.retirement is not None:
+                return self.retirement.sweep(deadline)
+            try:
+                return descendants_gone(self.descendants)
+            except (OSError, IndexError, ValueError):
+                raise CheckFailure("window-close-descendants") from None
+
         deadline = time.monotonic() + 8
-        while (not group_gone(self.process.pid) or not descendants_gone(self.descendants)) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        require(group_gone(self.process.pid) and descendants_gone(self.descendants)
-                and sha(self.image.read_bytes()) == self.digest, "window-close")
+        if self.retirement is None:
+            while (not original_group_gone() or not original_descendants_gone()) and time.monotonic() < deadline:
+                time.sleep(0.1)
+        else:
+            # Always allow the adopted-child sweep even while that child
+            # still keeps the original process group present.
+            while True:
+                descendants_retired = original_descendants_gone()
+                group_retired = original_group_gone()
+                if group_retired and descendants_retired:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise CheckFailure("window-close-expiry" if group_retired else "window-close-group")
+                time.sleep(min(0.1, remaining))
+        require(original_group_gone(), "window-close-group")
+        require(original_descendants_gone(), "window-close-descendants")
+        try:
+            image_matches = sha(self.image.read_bytes()) == self.digest
+        except OSError:
+            raise CheckFailure("window-close-image") from None
+        require(image_matches, "window-close-image")
         self.closed = True

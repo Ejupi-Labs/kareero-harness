@@ -55,6 +55,11 @@ impl HeldSettlement {
         lock_original(&self.file)
     }
 
+    #[cfg(feature = "protected-employer-discovery")]
+    pub(super) fn lock_shared(&self) -> Result<File, Unconfirmed> {
+        lock_original_with_mode(&self.file, libc::LOCK_SH)
+    }
+
     pub(super) fn open(parent: &File, origin: &[u8; 32]) -> Result<Self, Unconfirmed> {
         let file = open_child(parent, PUBLISHED, libc::O_RDONLY | libc::O_NONBLOCK)?;
         let continuity = OriginalContinuity::new()?;
