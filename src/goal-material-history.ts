@@ -877,6 +877,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   // place while this exact file is being checked.
   function showRequestedFile(reference: GraphicalFileReference, keepFocus: boolean) {
     openedGraphical = undefined;
+    // Forget the removed review, so that choosing it again draws it.
+    cvDetail?.receipt?.close();
+    cvDetail = undefined; displayed = null;
     detail.replaceChildren();
     clearValidation();
     idField.value = reference.requestId;

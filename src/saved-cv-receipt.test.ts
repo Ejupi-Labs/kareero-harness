@@ -6381,3 +6381,50 @@ it.each(['Today', 'Settings'])('says why "%s" waits while Career profile correct
   expect([...host.querySelectorAll('[role="status"]')].map(node => node.textContent))
     .toContain('Return to your CV wording from Career profile before leaving.');
 });
+
+it('opens the earlier review again after a two-column file saved from its draft cannot be checked', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const view = historyDraftJourney('Campaign');
+  const native = view.call.getMockImplementation()!;
+  let composition: object | undefined, saved: Record<string, unknown> | undefined, unavailable = false;
+  view.call.mockImplementation(async (name, args) => {
+    const input = args?.input as Record<string, unknown>;
+    const size = { byteLength: 4192, contentDigest: 'f'.repeat(64) };
+    if (name === 'preview_campaign_cv_layout') return structuredClone({ ...input, paragraphs: view.current.review.draft.paragraphs, ...size });
+    if (name === 'campaign_cv_photo') {
+      return (input.action as { kind: string }).kind === 'open' ? { ...input, result: { outcome: 'ready', generation: null,
+        photo: null, previewPng: null, canUndo: false, ...size } } : { ...input, result: null };
+    }
+    if (name !== 'campaign_graphical_cv_file') return native(name, args);
+    if (input.kind === 'check') {
+      if (unavailable) throw 'store_unavailable';
+      return structuredClone(saved);
+    }
+    if (input.kind === 'review') {
+      composition = structuredClone(input.composition as object);
+      saved = { composition, operation: { operationId: input.requestId, reviewDigest: 'a'.repeat(64) },
+        paragraphs: view.current.review.draft.paragraphs, photo: 'off', state: 'reviewed', ...size, document: null, origin: null };
+      return structuredClone(saved);
+    }
+    saved = { ...saved!, state: 'saved', origin: { kind: 'generated', review: saved!.operation }, document: {
+      filename: 'CV variant.docx', format: 'docx', interpretation: 'document', fileVersionId: fixtureId(990),
+      parentVersionId: null, duplicateOf: null, ...size } };
+    return structuredClone(saved);
+  });
+  await view.inspectEarlier();
+  await click(button(view.host, openCurrentDraft)); await flush();
+  await click(button(view.host, 'Compare CV layouts'));
+  const comparison = view.host.querySelector<HTMLElement>('.campaign-cv-comparison')!;
+  [...comparison.querySelectorAll<HTMLInputElement>('input[type=radio]')]
+    .find(node => node.labels?.[0]?.textContent?.trim() === 'Graphical')!.click();
+  await flush();
+  await click(button(comparison, 'Preview layout')); await flush();
+  await click(button(comparison, 'Review graphical CV')); await flush();
+  await click(button(comparison, 'Save this document')); await flush();
+  unavailable = true;
+  await click(button(comparison, 'Document review history')); await flush();
+  expect(view.host.textContent).toContain('Could not verify this graphical CV.');
+  expect(view.host.querySelector('[data-graphical-review]')).toBeNull();
+  await view.showEarlier(); await flush();
+  expect(button(view.host, inspect)).toBeDefined();
+});
