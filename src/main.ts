@@ -175,7 +175,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }) | null;
   // Only the native host states whether applicant records can ever be read here.
   const applicantHost = hostWindow?.__KAREERO_APPLICANT_RECORDS__ === 1 && isTauri();
-  const applicantRecords = options.applicantRecords ?? (!isTauri() || applicantHost);
+  // Outside the desktop, in a browser preview or a component test, no native side speaks.
+  const desktop = !!(globalThis as { isTauri?: unknown }).isTauri;
+  const applicantRecords = options.applicantRecords ?? (!desktop || applicantHost);
   const readApplicantProfile = options.applicantProfile ??
     (applicantHost ? () => invoke('read_applicant_profile_state') : undefined);
   let profileNotice: { route: Route; node: HTMLElement } | undefined;
