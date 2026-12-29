@@ -691,12 +691,12 @@ class AssessmentChecks(unittest.TestCase):
                         if case in driver.EMPLOYER_RETURN and arguments == visit:
                             run.assert_not_called()
                             employer.assert_called_once_with(["test-binary", *visit], "case", {},
-                                                             360 if case == "restored-writer" else 120)
+                                                             540 if case == "restored-writer" else 120)
                             continue
                         if case in driver.RETIRED_VISITS and arguments == visit:
                             run.assert_not_called()
                             employer.assert_called_once_with(["test-binary", *visit], "case", {},
-                                                             360 if case in compound_employer_cases else 120)
+                                                             540 if case in compound_employer_cases else 120)
                             continue
                         employer.assert_not_called()
                         run.assert_called_once()
@@ -721,29 +721,29 @@ class AssessmentChecks(unittest.TestCase):
             employer.return_value = "result"
             self.assertEqual(driver.invoke("test-binary", "case", {}, arguments), "result")
             run.assert_not_called()
-            employer.assert_called_once_with(["test-binary", *arguments], "case", {}, 360)
+            employer.assert_called_once_with(["test-binary", *arguments], "case", {}, 540)
             printed.assert_called_once_with(f"Applicant proof elapsed {case} 132.250s", flush=True)
 
     def test_original_employer_visit_retires_nested_reader_before_returning_a_timeout(self):
         visit = [CASES[driver.SELECTED_EMPLOYER], "--exact", "--show-output", "--test-threads=1"]
         with patch.object(driver.subprocess, "Popen") as launch, \
                 patch.object(driver.os, "killpg", create=True) as group, \
-                patch.object(driver.time, "monotonic", side_effect=[100.0, 460.0, 460.25]), \
+                patch.object(driver.time, "monotonic", side_effect=[100.0, 640.0, 640.25]), \
                 patch("builtins.print") as printed:
             child = launch.return_value.__enter__.return_value
             child.pid = 901
             child.returncode = None
-            child.communicate.side_effect = subprocess.TimeoutExpired("private", 360, output=b"partial")
+            child.communicate.side_effect = subprocess.TimeoutExpired("private", 540, output=b"partial")
             group.side_effect = [None, ProcessLookupError()]
             with self.assertRaises(subprocess.TimeoutExpired) as raised:
                 driver.invoke("test-binary", "case", {}, visit)
-            self.assertEqual(raised.exception.timeout, 360)
+            self.assertEqual(raised.exception.timeout, 540)
             self.assertIsNone(raised.exception.output)
-            printed.assert_called_once_with(f"Applicant proof elapsed {driver.SELECTED_EMPLOYER} 360.250s", flush=True)
+            printed.assert_called_once_with(f"Applicant proof elapsed {driver.SELECTED_EMPLOYER} 540.250s", flush=True)
             self.assertTrue(launch.call_args.kwargs["start_new_session"])
             self.assertEqual([call.args for call in group.call_args_list], [(901, 9), (901, 0)])
             child.wait.assert_called_once_with(timeout=5)
-            child.communicate.assert_called_once_with(timeout=360)
+            child.communicate.assert_called_once_with(timeout=540)
 
     def test_original_employer_visit_withholds_a_pass_if_retirement_cannot_be_proved(self):
         visit = [CASES[driver.SELECTED_EMPLOYER], "--exact", "--show-output", "--test-threads=1"]
@@ -854,11 +854,11 @@ class AssessmentChecks(unittest.TestCase):
         label = "Reopen saved assessments as a fresh Linux applicant"
         self.assertEqual(workflow.count(label), 1)
         before, after = workflow.split(label)
-        self.assertIn("  linux-native:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 70\n", before)
+        self.assertIn("  linux-native:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 90\n", before)
         step = after.split("\n      - ", 1)[0]
-        self.assertIn("timeout-minutes: 48\n", step)
+        self.assertIn("timeout-minutes: 60\n", step)
         self.assertEqual(step.count("RuntimeMaxSec="), 1)
-        for setting in ("RuntimeMaxSec=1320s", "TimeoutStopSec=10s", "KillMode=control-group",
+        for setting in ("RuntimeMaxSec=1800s", "TimeoutStopSec=10s", "KillMode=control-group",
                         "PrivateNetwork=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes"):
             self.assertIn("--property=" + setting + " ", step)
         self.assertEqual(step.split("        run: |\n", 1)[1].splitlines()[0].strip(), "set -euo pipefail")
@@ -883,7 +883,7 @@ class AssessmentChecks(unittest.TestCase):
         settings = step.split("readonly -a proof_service=(\n", 1)[1].split(")", 1)[0]
         self.assertEqual(settings.replace(chr(92), "").split(), [
             "--quiet", "--wait", "--pipe", "--collect", '--uid="$account"', '--gid="$account"',
-            '--working-directory="$stage/home"', "--property=RuntimeMaxSec=1320s", "--property=TimeoutStopSec=10s",
+            '--working-directory="$stage/home"', "--property=RuntimeMaxSec=1800s", "--property=TimeoutStopSec=10s",
             "--property=KillMode=control-group", "--property=PrivateNetwork=yes", "--property=NoNewPrivileges=yes",
             "--property=ProtectSystem=strict", "--property=ProtectHome=yes", '--property=ReadWritePaths="$stage/home"',
             "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", 'HOME="$stage/home"',
@@ -1563,19 +1563,19 @@ class AssessmentChecks(unittest.TestCase):
         markers = [b"KAREERO_RESTORED_WRITER_STAGE " + stage.encode() + b"\n" for stage in stages]
         prefix = b"".join(markers[:3])
         for argv, timeout, output, milestone in (
-            (command, 360, prefix, stages[2]),
-            (command, 360, None, None),
-            (command, 360, b"", None),
-            (command, 360, prefix[:-1], None),
-            (command, 360, prefix + markers[2], None),
-            (command, 360, markers[0] + markers[2], None),
-            (command, 360, markers[1] + markers[0], None),
-            (command, 360, prefix + b"KAREERO_RESTORED_WRITER_STAGE not-an-enrolled-stage\n", None),
-            (command, 360, prefix + b"/private/unrelated\n", None),
-            (command, 360, prefix + b"x" * 512 + b"\n", None),
-            ([*command[:1], CASES["restored-reader"], *command[2:]], 360, prefix, None),
-            ([*command[:4], "--nocapture", command[-1]], 360, prefix, None),
-            (["/private/assessment-tests", *command[1:]], 360, prefix, None),
+            (command, 540, prefix, stages[2]),
+            (command, 540, None, None),
+            (command, 540, b"", None),
+            (command, 540, prefix[:-1], None),
+            (command, 540, prefix + markers[2], None),
+            (command, 540, markers[0] + markers[2], None),
+            (command, 540, markers[1] + markers[0], None),
+            (command, 540, prefix + b"KAREERO_RESTORED_WRITER_STAGE not-an-enrolled-stage\n", None),
+            (command, 540, prefix + b"/private/unrelated\n", None),
+            (command, 540, prefix + b"x" * 512 + b"\n", None),
+            ([*command[:1], CASES["restored-reader"], *command[2:]], 540, prefix, None),
+            ([*command[:4], "--nocapture", command[-1]], 540, prefix, None),
+            (["/private/assessment-tests", *command[1:]], 540, prefix, None),
             (command, 120, prefix, None),
         ):
             with (self.subTest(argv=argv, timeout=timeout, output=output),
@@ -1614,12 +1614,12 @@ class AssessmentChecks(unittest.TestCase):
                 child.returncode = 0
                 child.communicate.return_value = (expected.encode(), b"".join(stages if complete else stages[:-1]))
                 if complete:
-                    output = driver.employer_visit(command, "case", {}, 360)
+                    output = driver.employer_visit(command, "case", {}, 540)
                     self.assertEqual(output, expected)
                     check_output("restored-writer", output)
                 else:
                     with self.assertRaises(CheckFailed):
-                        driver.employer_visit(command, "case", {}, 360)
+                        driver.employer_visit(command, "case", {}, 540)
                 retired.assert_called_once_with(901)
                 self.assertEqual(launch.call_args.kwargs["stderr"], subprocess.PIPE)
 
@@ -1632,9 +1632,9 @@ class AssessmentChecks(unittest.TestCase):
             child = launch.return_value.__enter__.return_value
             child.pid = 901
             child.returncode = None
-            child.communicate.side_effect = subprocess.TimeoutExpired(command, 360, stderr=b"private")
+            child.communicate.side_effect = subprocess.TimeoutExpired(command, 540, stderr=b"private")
             with self.assertRaises(driver.UnretiredVisit):
-                driver.employer_visit(command, "case", {}, 360)
+                driver.employer_visit(command, "case", {}, 540)
             parse.assert_not_called()
 
     def test_report_uses_the_retired_exact_writer_milestone_only(self):
@@ -1651,7 +1651,7 @@ class AssessmentChecks(unittest.TestCase):
                     if fault == "cleanup":
                         raise driver.UnretiredVisit()
                     command = [str(binary) if fault == "stage" else "/private/wrong", *arguments]
-                    raise driver.RestoredWriterTimeout(command, 360, "selected-excluded")
+                    raise driver.RestoredWriterTimeout(command, 540, "selected-excluded")
 
                 with (patch.object(driver, "invoke", side_effect=invoke), patch("builtins.print") as announced,
                       self.assertRaises(driver.UnretiredVisit if fault == "cleanup" else CheckFailed)):
