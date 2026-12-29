@@ -1645,6 +1645,97 @@ describe('agent review through the existing Panta flow', () => {
     expect(view.root.textContent).toContain('Selected for this session');
     expect(view.root.textContent).toContain(at);
   });
+  const selection = { goalId, vacancyId: vacancy.id, postingIndex: null, revision: 'a'.repeat(64) };
+  const packetContext = {
+    postings: [{ selection, source: { goalId, vacancyId: vacancy.id, goalTitle: earlier.title, listingId: 'listing-10',
+      listingTitle: vacancy.title, provider: 'Panta', postingIndex: null, source: null, observedAt: at,
+      lastCheckedAt: at, referenceState: 'observed', advertisedType: null } }],
+    facts: [], history: [],
+  };
+  async function answer(view: ReturnType<typeof setup>, text: string) {
+    await flush();
+    const name = [...view.root.querySelectorAll('label')].find(label => label.textContent === 'Name (optional)')!
+      .control as HTMLInputElement;
+    name.value = text;
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    return name;
+  }
+  function localPackets() {
+    const native = vi.fn<Call>(async command => {
+      if (command === 'get_packet_context') return structuredClone(packetContext);
+      throw new Error('Unexpected request');
+    });
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: native });
+    return native;
+  }
+
+  it.each(['Back to listing', 'Back to agent session'])('asks before %s discards answers for a Panta vacancy', async exit => {
+    const packets = localPackets();
+    const selected = withApplication('review', 1);
+    const view = setup(async () => selected);
+    try {
+      await view.open();
+      view.button('Open application packet').click();
+      const name = await answer(view, 'Synthetic Person');
+      view.button(exit).focus();
+      view.button(exit).click();
+      const keep = view.button('Keep editing');
+      expect(document.activeElement).toBe(keep);
+      expect(document.getElementById(keep.getAttribute('aria-describedby')!)?.textContent)
+        .toBe('Going back to the agent session will discard your unsaved edits.');
+      keep.click();
+      expect(document.activeElement).toBe(view.button(exit));
+      expect(name.isConnected && name.value).toBe('Synthetic Person');
+      view.button(exit).click();
+      view.button('Discard edits and go back').click();
+      await flush();
+      expect(view.button('Open application packet')).toBeTruthy();
+      expect(name.isConnected).toBe(false);
+
+      view.button('Open application packet').click();
+      await flush();
+      view.button(exit).click();
+      await flush();
+      expect(view.button('Open application packet')).toBeTruthy();
+      expect(packets.mock.calls.map(([command]) => command).filter(command => command.includes('packet')))
+        .toEqual(['get_packet_context', 'get_packet_context']);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('asks before Back to agent session discards answers opened from the Panta search', async () => {
+    localPackets();
+    const provider = vi.fn<Call>(async name => {
+      if (name === 'list_goal_vacancies') return { vacancies: [kept] };
+      if (name === 'get_goal_vacancy') return kept;
+      throw new Error('Unexpected request');
+    });
+    const view = setup(vi.fn<Call>(async () => empty()), undefined, { vacancyAdapter: createVacancyAdapter(provider) });
+    try {
+      await view.open();
+      view.button('Choose a source').click();
+      view.button('Open Panta search').click();
+      await flush();
+      view.button('Keep working locally').click();
+      await flush();
+      [...view.root.querySelectorAll('button')].find(node => node.textContent?.startsWith('Panta search references'))!.click();
+      view.button('Open ' + lead.title).click();
+      await flush();
+      view.button('Prepare application packet').click();
+      const name = await answer(view, 'Synthetic Person');
+      view.button('Back to agent session').focus();
+      view.button('Back to agent session').click();
+      expect(document.activeElement).toBe(view.button('Keep editing'));
+      view.button('Keep editing').click();
+      await flush();
+      expect(document.activeElement).toBe(view.button('Back to agent session'));
+      expect(name.isConnected && name.value).toBe('Synthetic Person');
+      view.button('Back to agent session').click();
+      view.button('Discard edits and continue').click();
+      await flush();
+      expect(name.isConnected).toBe(false);
+      expect(view.button('Open Panta search')).toBeTruthy();
+    } finally { vi.unstubAllGlobals(); }
+  });
 });
 
 describe('goal-scoped online campaign search in the normal desktop shell', () => {

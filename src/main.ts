@@ -1125,6 +1125,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     let returnFromTool = () => back();
     backControl.addEventListener('click', () => returnFromTool());
     backControl.focus();
+    // An application opened inside the search may hold typed answers, so this exit asks like the others.
+    if (tool.kind === 'panta') returnFromTool = () => leaveCurrentGoal(() => back(), backControl);
     if (tool.kind === 'panta') return mountVacancySearch(child, from.goal.id, options.vacancyAdapter, {
       initial: 'brief',
       onUseSaved: item => {

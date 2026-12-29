@@ -1644,7 +1644,7 @@ export function mountApplicationPacket(
   function requestBack(from: HTMLButtonElement) {
     if (!alive || !host.isConnected || !from.isConnected) return;
     if (manual && !visibleManualPacket(from)) return;
-    if (!localListing || !hasUncoveredDraft()) {
+    if (!hasUncoveredDraft()) {
       leaveListing();
       return;
     }
@@ -1683,11 +1683,11 @@ export function mountApplicationPacket(
     }, false, departure);
     const discard = button('Discard edits and ' + choice, () => { if (close(!manualDeparture)) run(); }, false, departure);
     const warning = departure
-      ? 'Going back to ' + (entry?.origin === 'agent' ? 'the agent session' : 'the listing') + ' will discard your unsaved edits.'
+      ? 'Going back to ' + (entry?.origin === 'agent' || outerBack ? 'the agent session' : 'the listing') + ' will discard your unsaved edits.'
       : 'Your edits have not been saved. Changing versions will discard them.';
     const explanation = el('p', warning);
-    if (manualDeparture) {
-      explanation.id = 'manual-packet-back-warning-' + ++nextPacketLabel;
+    if (departure) {
+      explanation.id = 'packet-back-warning-' + ++nextPacketLabel;
       keep.setAttribute('aria-describedby', explanation.id);
       discard.setAttribute('aria-describedby', explanation.id);
     }

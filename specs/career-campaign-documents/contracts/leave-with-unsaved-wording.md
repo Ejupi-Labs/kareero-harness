@@ -24,6 +24,14 @@ A retained candidate list can sit above a shortlist whose open row holds the edi
 
 The covered application itself stays. Returning from the candidate shows it again with an unsaved cover letter, the choices for a new document and everything else it held, and its own Back action returns to the shortlist. This also holds where saved materials keep their retained navigation.
 
+## Answers typed into an application
+
+Answers typed into an application for a saved listing follow the same rule, whether the listing came from Panta, from the browser or was entered by hand. **Back to listing** and, on an Agent page, **Back to agent session** never discard them silently. This also holds when the application was opened from a Panta search on that page. With nothing typed, or nothing left unsaved, the exit leaves at once.
+
+The question puts focus on **Keep editing** and is announced with the reason for it. **Keep editing** leaves every answer in place and returns to the exit that was chosen. Only discarding leaves.
+
+Verify with a Panta listing on an Agent page: each Back exit with and without typed answers, keep and discard, with no save made.
+
 ## Not covered
 
 The cover letter editor keeps its own behaviour.
