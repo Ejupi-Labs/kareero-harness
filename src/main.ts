@@ -649,9 +649,15 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         prepare: (goal, host, target, onBack) => {
           if (route.kind !== 'campaign-activity' || !content.contains(host) ||
               !('campaignId' in target) || target.goalId !== goal.id) throw new Error('Review unavailable');
+          const origin = route;
           return mountCampaignPacketPicker(host, {
             goalId: goal.id, goalTitle: goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
-            call: options.careerDocumentsInvoke, cvDraftWorkspace,
+            call: options.careerDocumentsInvoke, cvDraftWorkspace, writingPreferences,
+            onWritingCareerProfile(current, holdPreparation) {
+              if (route === origin && host.isConnected && current()) {
+                openCareerProfile(() => route === origin && host.isConnected && current(), 'writing-letter', holdPreparation);
+              }
+            },
           });
         },
       });
