@@ -29,7 +29,12 @@ impl RecordedObject for crate::store_file::Witness {
 /// after a restart which renumbers the disk. Release builds have no such seam.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod renumbered_disk {
-    use std::cell::Cell;
+    use std::{
+        cell::Cell,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    static PROCESS_SHIFT: AtomicU64 = AtomicU64::new(0);
 
     thread_local! {
         static SHIFT: Cell<u64> = const { Cell::new(0) };
@@ -49,8 +54,16 @@ pub(crate) mod renumbered_disk {
         Renumbered
     }
 
+    /// Every thread sees the other numbers until the process ends. Only for a
+    /// test which has its process to itself, such as a disposable account case.
+    pub(crate) fn restart_process() {
+        PROCESS_SHIFT.store(1 << 21, Ordering::SeqCst);
+    }
+
     pub(crate) fn device(actual: u64) -> u64 {
-        actual.wrapping_add(SHIFT.get())
+        actual
+            .wrapping_add(SHIFT.get())
+            .wrapping_add(PROCESS_SHIFT.load(Ordering::SeqCst))
     }
 }
 

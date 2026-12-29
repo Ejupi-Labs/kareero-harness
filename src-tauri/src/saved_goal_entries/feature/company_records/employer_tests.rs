@@ -14,6 +14,7 @@ use tauri::{
 mod application_history_visit;
 mod open_application_visit;
 mod priority_visit;
+mod renumbered_visit;
 
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

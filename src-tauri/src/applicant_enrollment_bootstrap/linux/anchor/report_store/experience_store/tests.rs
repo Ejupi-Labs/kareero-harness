@@ -4,6 +4,7 @@ use crate::{
     applicant_enrollment_review::{
         ApplicantSetupReviews, ReviewAction, ReviewStatus, local_letter_test_owner,
     },
+    recorded_object::renumbered_disk,
 };
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -207,5 +208,50 @@ fn private_experience_missing_or_substituted_witness_never_provisions() {
     assert!(!fixture.account(OWNER).exists());
     println!(
         "KAREERO_PRIVATE_EXPERIENCE_CHECK private_experience_missing_or_substituted_witness_never_provisions"
+    );
+}
+
+#[test]
+fn private_experience_is_read_and_saved_after_the_disk_is_renumbered() {
+    let Some(fixture) = Fixture::enroll(true) else {
+        return;
+    };
+    let company = Uuid::new_v4();
+    let first = Change::save(None, "Synthetic note".into()).unwrap();
+    assert!(matches!(
+        fixture.commit(company, &first),
+        Ok(CommitOutcome::Recorded(_))
+    ));
+
+    let _restarted = renumbered_disk::restart();
+    let current = fixture.read(company).unwrap();
+    assert_eq!(current.text.as_deref(), Some("Synthetic note"));
+    let second = Change::save(current.revision, "Another synthetic note".into()).unwrap();
+    assert!(matches!(
+        fixture.commit(company, &second),
+        Ok(CommitOutcome::Recorded(_))
+    ));
+    let text = fixture.read(company).unwrap().text;
+    assert_eq!(text.as_deref(), Some("Another synthetic note"));
+
+    // Ignoring the device number admits neither a copy nor a second name.
+    for original in [
+        fixture.account(OWNER),
+        fixture.writing.join(MAIN),
+        fixture.writing.join(JOURNAL),
+    ] {
+        let kept = original.with_extension("kept");
+        std::fs::hard_link(&original, &kept).unwrap();
+        assert!(fixture.read(company).is_err());
+        std::fs::remove_file(&original).unwrap();
+        std::fs::copy(&kept, &original).unwrap();
+        assert!(fixture.read(company).is_err());
+        assert!(fixture.commit(company, &second).is_err());
+        std::fs::remove_file(&original).unwrap();
+        std::fs::rename(&kept, &original).unwrap();
+        assert!(fixture.read(company).is_ok());
+    }
+    println!(
+        "KAREERO_PRIVATE_EXPERIENCE_CHECK private_experience_is_read_and_saved_after_the_disk_is_renumbered"
     );
 }

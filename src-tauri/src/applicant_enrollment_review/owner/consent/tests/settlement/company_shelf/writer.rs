@@ -1256,4 +1256,36 @@ fn record_controlled_later_observation(pair: &Path, original: FollowReceipt, dom
     observation
 }
 
+#[test]
+fn followed_companies_are_read_and_saved_after_the_disk_is_renumbered() {
+    if isolated_application_paths().is_none() {
+        return;
+    }
+    // The new numbers reach every thread, so the journey has its own process.
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("{module}::{}", source_check::renumbered::CHILD),
+            "--ignored",
+            "--show-output",
+            "--test-threads=1",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success()
+            && stdout
+                .lines()
+                .filter(|line| *line == source_check::renumbered::COMPLETE)
+                .count()
+                == 1,
+        "the renumbered company journey failed"
+    );
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK followed_companies_are_read_and_saved_after_the_disk_is_renumbered"
+    );
+}
+
 mod source_check;

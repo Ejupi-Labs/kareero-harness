@@ -164,8 +164,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 83)
-        self.assertEqual(len(set(CASES.values())), 83)
+        self.assertEqual(len(CASES), 86)
+        self.assertEqual(len(set(CASES.values())), 86)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -574,6 +574,7 @@ class AssessmentChecks(unittest.TestCase):
             "withdraw_after_company_main_creation",
             "actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt",
             "competing_follow_reviews_preserve_one_original_and_its_private_reason",
+            "followed_companies_are_read_and_saved_after_the_disk_is_renumbered",
         )
         self.assertEqual(driver.COMPANY_WRITES, cases)
         for case in cases:
@@ -945,6 +946,7 @@ class AssessmentChecks(unittest.TestCase):
         note_cases = (
             "private_experience_first_save_and_editor_revisions_are_independent",
             "private_experience_missing_or_substituted_witness_never_provisions",
+            "private_experience_is_read_and_saved_after_the_disk_is_renumbered",
         )
         self.assertEqual(driver.OPENING_CASES, opening_cases)
         self.assertEqual(driver.PRIVATE_EXPERIENCE_CASES, note_cases)
@@ -1129,6 +1131,7 @@ class AssessmentChecks(unittest.TestCase):
             "deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_missing_file",
             "a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_restored",
             "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
+            "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered",
         )
         self.assertEqual(driver.REPORT_STORAGE, storage)
         self.assertEqual(driver.REPORT_RETURN, ("report-writer", "report-reader", "report-editor", "report-verifier",

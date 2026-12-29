@@ -1,0 +1,245 @@
+//! Records of a followed company, written and read through the shipping commands,
+//! so a test can change the disk's device number between the two.
+use super::*;
+
+const NOTE: &str = "The workshop answered.";
+const SECOND_NOTE: &str = "And a second time.";
+const INTRODUCTION: &str = "I would like to contribute.";
+
+struct Company<'a> {
+    main: &'a WebviewWindow<MockRuntime>,
+    entries: &'a Entries,
+    caller: &'a Caller,
+    entry: Uuid,
+    company: Uuid,
+    evidence: Uuid,
+}
+
+impl Company<'_> {
+    fn call(&self, command: &str, mut input: Value, extra: Value) -> Value {
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        native_reply(self.main, command, input)
+    }
+
+    // A saved change replaces the company's files, so each further step reads
+    // the company again, as the screen does.
+    fn read_again(&mut self) {
+        let key = self
+            .entries
+            .select_company_detail(
+                self.caller,
+                Selected {
+                    entry: self.entry,
+                    company: self.company,
+                },
+            )
+            .unwrap();
+        self.entries.read_current_company(self.main, key).unwrap();
+        self.evidence = key.evidence;
+    }
+
+    fn visit(&self, command: &str, operation: &str, extra: Value) -> Value {
+        self.call(
+            command,
+            json!({"operation":operation,"entry":self.entry,"evidence":self.evidence}),
+            extra,
+        )
+    }
+
+    fn note(&self) -> Value {
+        self.call(
+            COMPANY_NOTE,
+            json!({"entry":self.entry,"action":"open-company","evidence":self.evidence}),
+            json!({}),
+        )
+    }
+
+    fn save_note(&self, text: &str) {
+        let editor = self.note()["editor"].clone();
+        let saved = self.call(
+            COMPANY_NOTE,
+            json!({"entry":self.entry,"action":"save","location":"company"}),
+            json!({"editor":editor,"text":text}),
+        );
+        assert_eq!(saved["status"], "recorded");
+    }
+
+    fn drafts(&self) -> Vec<Value> {
+        let history = self.visit(DRAFT_COMMAND, "history", json!({"before":null}));
+        assert_eq!(history["status"], "history");
+        history["drafts"].as_array().unwrap().clone()
+    }
+
+    fn events(&self, draft: &Value) -> Value {
+        let history = self.visit(APPLICATION_HISTORY, "read", json!({"draft":draft}));
+        assert_eq!(history["status"], "history");
+        history
+    }
+}
+
+fn with_company<T>(
+    profile: &std::path::Path,
+    issuer: &dyn ApplicantAuthority,
+    goal: Uuid,
+    follow: Uuid,
+    visit: impl FnOnce(Company<'_>) -> T,
+) -> T {
+    let (_app, entries, main, caller) = employer_window(profile);
+    let parent = enter(&entries, &caller, issuer, goal);
+    let entry = entries
+        .change_feature(
+            &caller,
+            parent,
+            SavedGoalFeature::FollowedCompanies,
+            false,
+            issuer,
+        )
+        .unwrap();
+    let shelf = native_reply(
+        &main,
+        "read_followed_companies_shelf",
+        json!({"entry":entry}),
+    );
+    let rows = shelf["companies"].as_array().unwrap();
+    let company = rows
+        .iter()
+        .map(|row| resolve_company(&entries, &caller, entry, row))
+        .find(|row| row.original.request == follow)
+        .unwrap();
+    let mut selected = Company {
+        main: &main,
+        entries: &entries,
+        caller: &caller,
+        entry,
+        company: company.handle,
+        evidence: Uuid::nil(),
+    };
+    selected.read_again();
+    visit(selected)
+}
+
+fn save_priorities(company: &mut Company<'_>, criterion: &str) {
+    company.read_again();
+    let change = json!({"kind":"criteria","criteria":[
+        {"text":criterion,"team":null,"importance":2}
+    ]});
+    // A change is reviewed against the priorities on screen.
+    company.visit(PRIORITIES, "read", json!({}));
+    let review = company.visit(PRIORITIES, "review", json!({"change":change}));
+    let request = json!({"requestId":review["requestId"]});
+    assert_eq!(
+        company.visit(PRIORITIES, "save", request.clone())["kind"],
+        "saved"
+    );
+    assert_eq!(company.visit(PRIORITIES, "check", request)["kind"], "saved");
+}
+
+fn save_draft(company: &mut Company<'_>, introduction: &str) {
+    company.read_again();
+    let offer = company.visit(DRAFT_COMMAND, "prepare", json!({}));
+    assert_eq!(offer["status"], "ready");
+    let draft = json!({
+        "requestId":offer["requestId"],
+        "fileVersionId":offer["documents"][0]["fileVersionId"],
+        "introduction":introduction,
+    });
+    assert_eq!(
+        company.visit(DRAFT_COMMAND, "save", draft.clone())["status"],
+        "saved"
+    );
+    assert_eq!(
+        company.visit(DRAFT_COMMAND, "check", draft)["status"],
+        "saved"
+    );
+}
+
+fn save_outcome(company: &mut Company<'_>, draft: &Value, kind: &str) {
+    company.read_again();
+    let history = company.events(draft);
+    let outcome = json!({
+        "requestId":history["requestId"],"report":1,"kind":kind,"date":null,
+    });
+    assert_eq!(
+        company.visit(APPLICATION_HISTORY, "save", outcome.clone())["status"],
+        "saved"
+    );
+    assert_eq!(
+        company.visit(APPLICATION_HISTORY, "check", outcome)["status"],
+        "saved"
+    );
+}
+
+impl Entries {
+    /// A note, priorities, a draft and an outcome for the followed company.
+    pub(crate) fn save_company_records(
+        profile: &std::path::Path,
+        issuer: &dyn ApplicantAuthority,
+        goal: Uuid,
+        follow: Uuid,
+    ) {
+        let store = crate::career_documents::DocumentStore::new(profile);
+        let file = crate::career_documents::inspect(
+            "Synthetic CV.pdf",
+            b"%PDF-1.7\nSynthetic CV".to_vec(),
+        )
+        .unwrap();
+        let attributed = file.metadata();
+        store
+            .import(
+                &file,
+                &attributed.token,
+                &attributed.content_digest,
+                "document",
+                None,
+                &Uuid::new_v4().to_string(),
+            )
+            .unwrap();
+        with_company(profile, issuer, goal, follow, |mut company| {
+            company.save_note(NOTE);
+            save_priorities(&mut company, "Remote work");
+            save_draft(&mut company, INTRODUCTION);
+            company.read_again();
+            let drafts = company.drafts();
+            save_outcome(&mut company, &drafts[0], "applied");
+        });
+    }
+
+    /// Read what `save_company_records` wrote, save each again and read that.
+    pub(crate) fn read_and_save_company_records_again(
+        profile: &std::path::Path,
+        issuer: &dyn ApplicantAuthority,
+        goal: Uuid,
+        follow: Uuid,
+    ) {
+        with_company(profile, issuer, goal, follow, |mut company| {
+            assert_eq!(company.note()["text"], NOTE);
+            company.save_note(SECOND_NOTE);
+            company.read_again();
+            let priorities = company.visit(PRIORITIES, "read", json!({}));
+            assert_eq!(priorities["assessment"]["criteriaRevision"], 1);
+            save_priorities(&mut company, "Short commute");
+            company.read_again();
+            let drafts = company.drafts();
+            assert_eq!(drafts.len(), 1);
+            assert_eq!(drafts[0]["introduction"], INTRODUCTION);
+            let events = company.events(&drafts[0])["events"].clone();
+            assert_eq!(events.as_array().unwrap().len(), 1);
+            assert_eq!(events[0]["kind"], "applied");
+            save_outcome(&mut company, &drafts[0], "offer");
+            save_draft(&mut company, "A second introduction.");
+        });
+        with_company(profile, issuer, goal, follow, |mut company| {
+            assert_eq!(company.note()["text"], SECOND_NOTE);
+            let priorities = company.visit(PRIORITIES, "read", json!({}));
+            assert_eq!(priorities["assessment"]["criteriaRevision"], 2);
+            let drafts = company.drafts();
+            assert_eq!(drafts.len(), 2);
+            let events = company.events(&drafts[1])["events"].clone();
+            assert_eq!(events.as_array().unwrap().len(), 2);
+            assert_eq!(events[1]["kind"], "offer");
+        });
+    }
+}

@@ -324,16 +324,7 @@ fn lost_original_posting_during_first_use_holds_before_any_report_file_can_be_cr
     );
 }
 
-const ORDINARY_RECEIPTS: &str = "ordinary-report-receipts.json";
-
-#[test]
-#[ignore = "requires the fresh isolated account for the original report writer"]
-fn save_reports_from_the_actual_selected_goal() {
-    use crate::saved_goal_entries::write_ordinary_reports;
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
-    let (location, config) =
-        isolated_application_paths().expect("marked isolated Linux account case");
-    let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
+fn confirmed_for_writing(location: &Path, config: &Path) -> PathBuf {
     let owner = ApplicantSetupReviews::default();
     let ReviewStatus::Generation { generation } = owner.review(ReviewAction::ReadGeneration, None)
     else {
@@ -347,13 +338,13 @@ fn save_reports_from_the_actual_selected_goal() {
             },
             display_name: "Synthetic applicant".into(),
         },
-        Some(&location),
-        Some(&config),
+        Some(location),
+        Some(config),
     ) else {
         panic!("original named Review")
     };
     let (confirmed, prepared) =
-        owner.confirm_named_with_writing(&config, &location, presentation.review_id);
+        owner.confirm_named_with_writing(config, location, presentation.review_id);
     assert!(matches!(
         confirmed,
         NamedEnrollmentResult::Confirmed {
@@ -362,8 +353,57 @@ fn save_reports_from_the_actual_selected_goal() {
         }
     ));
     assert_eq!(prepared, Some(true));
+    settled_writing(location, config)
+}
+
+#[test]
+fn recorded_applications_are_read_and_changed_after_the_disk_is_renumbered() {
+    if isolated_application_paths().is_none() {
+        return;
+    }
+    // The new numbers reach every thread, so the journey has its own process.
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("{module}::{}", renumbered::CHILD),
+            "--ignored",
+            "--show-output",
+            "--test-threads=1",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success()
+            && stdout
+                .lines()
+                .filter(|line| *line == renumbered::COMPLETE)
+                .count()
+                == 1,
+        "the renumbered report journey failed after: {}",
+        stdout
+            .lines()
+            .rfind(|line| line.starts_with("KAREERO_REPORT_PROGRESS "))
+            .unwrap_or("enrollment"),
+    );
+    println!(
+        "\nKAREERO_REPORT_STORAGE_CHECK recorded_applications_are_read_and_changed_after_the_disk_is_renumbered"
+    );
+}
+
+const ORDINARY_RECEIPTS: &str = "ordinary-report-receipts.json";
+
+#[test]
+#[ignore = "requires the fresh isolated account for the original report writer"]
+fn save_reports_from_the_actual_selected_goal() {
+    use crate::saved_goal_entries::write_ordinary_reports;
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let (location, config) =
+        isolated_application_paths().expect("marked isolated Linux account case");
+    let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
+    let writing = confirmed_for_writing(&location, &config);
     println!("\nKAREERO_REPORT_PROGRESS writer enrollment");
-    let writing = settled_writing(&location, &config);
     assert_unused_report_storage(&location, &config, &writing);
     println!("\nKAREERO_REPORT_PROGRESS writer unused_witness");
     let evidence = write_ordinary_reports(&location, &config);
@@ -497,6 +537,7 @@ fn read_the_original_and_its_changes_in_a_new_process() {
 }
 
 mod accepted_campaign_mail;
+mod renumbered;
 
 #[test]
 #[ignore = "one verified process in the registered interrupted report journey"]

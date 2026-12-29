@@ -113,6 +113,7 @@ COMPANY_WRITES = (
     "withdraw_after_company_main_creation",
     "actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt",
     "competing_follow_reviews_preserve_one_original_and_its_private_reason",
+    "followed_companies_are_read_and_saved_after_the_disk_is_renumbered",
 )
 CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})
@@ -167,6 +168,7 @@ CHECKS.update(CAMPAIGN_MARKERS)
 PRIVATE_EXPERIENCE_CASES = (
     "private_experience_first_save_and_editor_revisions_are_independent",
     "private_experience_missing_or_substituted_witness_never_provisions",
+    "private_experience_is_read_and_saved_after_the_disk_is_renumbered",
 )
 EXPERIENCE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_store::experience_store::tests::"
 CASES.update({name: EXPERIENCE_OWNER + name for name in PRIVATE_EXPERIENCE_CASES})
@@ -200,6 +202,7 @@ REPORT_STORAGE = (
     "deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_missing_file",
     "a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_restored",
     "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
+    "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered",
 )
 CASES.update({name: REPORT_OWNER + name for name in REPORT_STORAGE})
 CHECKS.update({name: "KAREERO_REPORT_STORAGE_CHECK " + name for name in REPORT_STORAGE})
@@ -953,6 +956,9 @@ def invoke(binary, directory, environment, arguments):
         limit = 360
     elif arguments == editor:
         limit = 240
+    elif arguments[0] == CASES["recorded_applications_are_read_and_changed_after_the_disk_is_renumbered"]:
+        # One case records, reads, changes and reads again in its child.
+        limit = 360
     elif arguments[1:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"] and (
             arguments[0] in (CASES["restored-writer"], CASES["restored-reader"])):
         # The writer follows one employer, excludes it, restores it, and
