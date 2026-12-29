@@ -1005,6 +1005,57 @@ fn packet_letter_discovery_distinguishes_empty_pending_and_unrecorded_file_custo
     assert_eq!(store_bytes(root), unrecorded);
 }
 
+#[test]
+fn a_damaged_original_record_leaves_the_other_saved_letters_of_a_packet_listed() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
+    let reference = provided_packet(root, &fixture);
+    let anchors = fixture
+        .originals
+        .each_ref()
+        .map(|(original, _)| anchor(&fixture, original.clone()));
+    let (_, damaged_pin, _) =
+        save_packet_separate_letter(root, &anchors[0], "Its original record gets damaged.");
+    let (_, kept_pin, kept_file) =
+        save_packet_separate_letter(root, &anchors[1], "Still listed and openable.");
+    let db = Connection::open(root.join(crate::campaign_materials::FILE)).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE material_reviews SET record='damaged' WHERE operation=?1",
+            [anchors[0].original.operation_id.to_string()],
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    let before = store_bytes(root);
+    assert_eq!(
+        packet_letter_read(
+            root,
+            "main",
+            &json!({"input":{"action":"list", "reference":reference}})
+        ),
+        json!({
+            "state":"listed", "reference":reference,
+            "items":[{"status":"saved", "pin":kept_pin}], "incomplete":true
+        })
+    );
+    let open = |pin: &serde_json::Value| {
+        packet_letter_read(
+            root,
+            "main",
+            &json!({"input":{"action":"open", "reference":reference, "pin":pin}}),
+        )
+    };
+    assert_eq!(open(&damaged_pin), json!({"state":"unavailable"}));
+    assert_eq!(
+        open(&kept_pin),
+        json!({"state":"opened", "reference":reference, "pin":kept_pin, "file":kept_file})
+    );
+    assert_eq!(store_bytes(root), before);
+}
+
 pub(super) fn provided_packet(
     root: &Path,
     fixture: &standalone_letter::tests::LetterFixture,

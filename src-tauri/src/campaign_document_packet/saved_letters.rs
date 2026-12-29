@@ -227,15 +227,17 @@ fn candidates(root: &Path, scope: &PacketLetterScope<'_>) -> Result<(Vec<Candida
     incomplete |= claims.len() > LIST_LIMIT;
     let mut found = Vec::new();
     for claim in claims.into_iter().take(LIST_LIMIT) {
+        // A claim whose original record cannot be read is one unverified
+        // letter. It must not hide the other letters of this packet.
         found.push(
-            if prepared_letter::is_local_original(root, &claim.anchor.original)? {
-                Candidate::Personal(Box::new(claim))
-            } else {
-                Candidate::Read(
+            match prepared_letter::is_local_original(root, &claim.anchor.original) {
+                Ok(true) => Candidate::Personal(Box::new(claim)),
+                Ok(false) => Candidate::Read(
                     read_packet_letter(root, scope, &claim, false, OriginalAccess::plain())
                         .unwrap_or(None)
                         .map(Box::new),
-                )
+                ),
+                Err(_) => Candidate::Read(None),
             },
         );
     }
