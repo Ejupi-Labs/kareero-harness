@@ -200,6 +200,9 @@ fn a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending() {
             Some(document.file_version_id)
         );
     }
+    println!(
+        "KAREERO_ACCOUNT_CHECK a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending"
+    );
 }
 
 /// Every catalogue shape a Materials store can be in. A two-column CV review or
@@ -261,10 +264,9 @@ fn personal_and_ordinary_letters_stay_readable_in_every_storage_layout() {
     application.language = "it".into();
     let expected = prepared_letter::expected(config, root, &application).unwrap();
     let reviews = Reviews::default();
-    let personal =
-        prepared_letter::prepare(&reviews, config, root, &application, &expected.intent)
-            .unwrap()
-            .operation;
+    let personal = prepared_letter::prepare(&reviews, config, root, &application, &expected.intent)
+        .unwrap()
+        .operation;
     prepared_letter::present(&reviews, config, root, &personal).unwrap();
     let original = prepared_letter::save(&reviews, config, root, &personal).unwrap();
     let ordinary = fixture.originals[0].0.clone();
@@ -335,15 +337,17 @@ fn personal_and_ordinary_letters_stay_readable_in_every_storage_layout() {
 
     // One separately saved edit of each letter admits the letter file claims.
     let mut files = Vec::new();
-    for (operation, words) in [(&ordinary, "My ordinary edit"), (&personal, "My personal edit")] {
+    for (operation, words) in [
+        (&ordinary, "My ordinary edit"),
+        (&personal, "My personal edit"),
+    ] {
         let edit = request(
             anchor(&fixture, operation.clone()),
             None,
             wording("Dear selection committee", words, "Kind regards"),
         );
         let claim = prepared_letter::with_original(Some(config), root, operation, |access| {
-            let Outcome::Saved { revision } =
-                save_with_access(root, edit.clone(), access)?.outcome
+            let Outcome::Saved { revision } = save_with_access(root, edit.clone(), access)?.outcome
             else {
                 panic!("expected a saved revision");
             };

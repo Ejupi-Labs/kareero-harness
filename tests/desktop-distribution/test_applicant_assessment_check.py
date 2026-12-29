@@ -8,7 +8,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from applicant_assessment_check import (
-    CASES, CHECKS, COEXISTENCE, COMMANDS, SETUP, CheckFailed,
+    CASES, CHECKS, COEXISTENCE, COMMANDS, PERSONAL_REFUSAL, RENUMBERED, SETUP, CheckFailed,
     check_directory, check_evidence, check_inventory, check_writing_record,
     check_output, prepare_case, require_readable_ancestor, select_binary,
 )
@@ -109,8 +109,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 28)
-        self.assertEqual(len(set(CASES.values())), 28)
+        self.assertEqual(len(CASES), 37)
+        self.assertEqual(len(set(CASES.values())), 37)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -128,6 +128,20 @@ class AssessmentChecks(unittest.TestCase):
             for signal in (CHECKS[case], lines[0]):
                 with self.assertRaises(CheckFailed):
                     check_output(case, success + "\n" + signal)
+
+    def test_renumbering_and_personal_refusal_cases_require_their_completion(self):
+        groups = (*RENUMBERED.items(), *PERSONAL_REFUSAL.items())
+        self.assertEqual(sum(len(names) for _, names in groups), 9)
+        for prefix, names in groups:
+            for case in names:
+                with self.subTest(case=case):
+                    self.assertEqual(CASES.get(case), prefix + case)
+                    self.assertEqual(CHECKS[case], "KAREERO_ACCOUNT_CHECK " + case)
+                    success = self.result(case)
+                    check_output(case, success)
+                    # An early return passes libtest without reporting completion.
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, success.replace(CHECKS[case], ""))
 
     def test_local_letter_cases_require_the_exact_entered_native_fixture(self):
         custody = ("applicant_enrollment_review::owner::consent::tests::settlement::"

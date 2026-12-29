@@ -71,6 +71,29 @@ CASES.update({name: "campaign_materials::prepared_letter::tests::" + name for na
 # These tests emit fixture entry markers, not completion messages. Publish the
 # sanitized completion only after the external proof accepts the exact test.
 CHECKS.update({name: "KAREERO_LOCAL_LETTER_CHECK " + name for name in LOCAL_LETTER_CASES})
+SETTLEMENT = "applicant_enrollment_review::owner::consent::tests::settlement::"
+# Without a synthetic account these return early and still pass, so each one
+# reports its own completion and is accepted only with it.
+RENUMBERED = {
+    SETTLEMENT: ("a_renumbered_disk_keeps_the_applicant_verified_after_a_restart",),
+    PARENT + "personal_opening::": (
+        "saved_opening_assessments_stay_readable_after_a_disk_renumbering",),
+    WRITING + "store_initialization::setup::": (
+        "a_renumbered_disk_keeps_the_writing_storage_usable",
+        "a_renumbered_disk_lets_an_interrupted_setup_finish",),
+    WRITING + "store_initialization::direction_history::finish_interrupted::": (
+        "a_renumbered_disk_keeps_saved_directions_readable_changeable_and_withdrawable",
+        "a_renumbered_disk_lets_a_stopped_save_finish",
+        "a_renumbered_disk_does_not_admit_copied_storage",
+        "a_renumbered_disk_does_not_admit_another_applicants_storage",),
+}
+PERSONAL_REFUSAL = {
+    "campaign_materials::letter_draft::tests::local_access::": (
+        "a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending",),
+}
+for prefix, names in (*RENUMBERED.items(), *PERSONAL_REFUSAL.items()):
+    CASES.update({name: prefix + name for name in names})
+    CHECKS.update({name: "KAREERO_ACCOUNT_CHECK " + name for name in names})
 LETTER_OWNER_ENTRY = (
     "WRITING_CURRENT_PERSON_FIXTURE_ENTERED",
     "STORE_WRITING_FIXTURE_ENTERED",

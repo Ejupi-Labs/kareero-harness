@@ -818,6 +818,9 @@ fn a_renumbered_disk_keeps_the_applicant_verified_after_a_restart() {
         fs::copy(entry.path(), control.join(entry.file_name())).unwrap();
     }
     assert!(!available(&ApplicantSetupReviews::default()));
+    println!(
+        "KAREERO_ACCOUNT_CHECK a_renumbered_disk_keeps_the_applicant_verified_after_a_restart"
+    );
 }
 
 #[test]
