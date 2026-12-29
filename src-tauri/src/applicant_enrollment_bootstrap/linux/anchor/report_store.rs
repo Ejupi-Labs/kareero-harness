@@ -1,7 +1,7 @@
 //! Original account witnesses for reports, employer decisions and private experiences.
 //! These stores share file qualification. Each has its own pair and first-use proof.
-use super::*;
 use super::stopped_save;
+use super::*;
 use crate::{
     applicant_enrollment_review::FreshWritingSetup,
     prior_application_history::ReportWritingNamespace, recorded_object::RecordedObject,

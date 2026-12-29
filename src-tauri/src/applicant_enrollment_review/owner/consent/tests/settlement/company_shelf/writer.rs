@@ -1427,7 +1427,12 @@ fn saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start() {
             stop_a_save(test, &database, statement);
             restore_stopped_saves(&config, &location);
             assert!(!journal_active(&database), "{}", database.display());
-            assert_eq!(fs::read(&database).unwrap(), before, "{}", database.display());
+            assert_eq!(
+                fs::read(&database).unwrap(),
+                before,
+                "{}",
+                database.display()
+            );
             assert_eq!(state(), ApplicantProfileState::Confirmed);
             submit_follow(&config, &location, &follow).unwrap();
             assert_eq!(

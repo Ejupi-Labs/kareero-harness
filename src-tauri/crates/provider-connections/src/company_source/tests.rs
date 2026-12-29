@@ -861,6 +861,9 @@ async fn a_page_which_is_slow_to_tokenize_neither_blocks_a_poll_nor_outlasts_the
     })
     .await;
     assert_eq!(result, Err(ReadError::Timeout));
-    assert!(longest_poll < Duration::from_millis(100), "{longest_poll:?}");
+    assert!(
+        longest_poll < Duration::from_millis(100),
+        "{longest_poll:?}"
+    );
     assert!(started.elapsed() < Duration::from_secs(1));
 }
