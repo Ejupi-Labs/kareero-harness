@@ -1553,20 +1553,27 @@ fn genuine_locally_prepared_cv_packet_keeps_the_separate_saved_letter_read_only(
     assert_eq!(store_bytes(root), before);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn saved_packet_letter_lists_and_opens_after_a_restart_gives_the_disk_another_number() {
-    use crate::recorded_object::renumbered_disk;
-
     let data = tempfile::tempdir().unwrap();
     let root = data.path();
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     let reference = provided_packet(root, &fixture);
     let anchor = anchor(&fixture, fixture.originals[0].0.clone());
-    let (_, pin, file) =
+    let (revision, pin, file) =
         save_packet_separate_letter(root, &anchor, "Wording saved before the restart.");
+    let request: super::super::file_claims::FileRequest = serde_json::from_value(json!({
+        "anchor": anchor, "revisionId": revision.id,
+        "requestId": pin["origin"]["operationId"], "reviewDigest": pin["origin"]["reviewDigest"],
+    }))
+    .unwrap();
+    // Change only the recorded device numbers, as a restart can on btrfs.
+    let renumber = |recorded: &mut crate::store_file::Witness| {
+        recorded.0.0 += 1;
+        recorded.1.0 += 1;
+    };
+    super::super::file_claims::rewrite_recorded_numbers(root, &request, renumber, renumber);
     let before = store_bytes(root);
-    let _restarted = renumbered_disk::restart();
     assert_eq!(
         packet_letter_read(
             root,
