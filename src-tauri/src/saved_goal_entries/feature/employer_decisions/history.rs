@@ -6,6 +6,10 @@ impl Session<'_> {
     pub(super) fn shelf(&self, after: Option<ShelfPageKey>) -> Result<Value, Unavailable> {
         let owner = self.labels()?;
         self.with_views(|views| {
+            #[cfg(feature = "protected-employer-discovery")]
+            if after.is_none() {
+                views.retire_applications();
+            }
             let position = views.shelf_position(self.account, after, Instant::now())?;
             let page = store::read_page(self.owner, self.entry, self.live, position)
                 .map_err(|_| Unavailable)?;

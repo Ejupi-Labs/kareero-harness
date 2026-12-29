@@ -12,7 +12,10 @@ use serde_json::json;
 
 const TITLE: &str = "Synthetic bakery posting";
 const PUBLISHER: &str = "Synthetic Bakery";
-pub(super) const SELECTED_CUE: &str = "rail.example · Trade register: Synthetic 47";
+pub(super) const CUES: [&str; 2] = [
+    "rail.example · Trade register: Synthetic 47",
+    "rail.example · Trade register: Synthetic 83",
+];
 
 struct Publisher {
     page: &'static str,
@@ -72,6 +75,44 @@ pub(super) fn save_accepted_publication(root: &Path) -> (Uuid, [ShortlistRow; 2]
         selected,
     );
     (goal, rows, accepted)
+}
+
+/// Independent fixture expectation from the settled original History row.
+pub(super) fn accepted_timestamp(profile: &Path, goal: Uuid, attempt: Uuid) -> String {
+    use rusqlite::{Connection, OpenFlags};
+    let db = Connection::open_with_flags(
+        profile.join("goal-agent.sqlite3"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let raw: String = db
+        .query_row(
+            "SELECT state FROM sessions WHERE goal_id=?1",
+            [goal.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let state: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let [app] = state["applications"].as_array().unwrap().as_slice() else {
+        panic!("one settled native Campaign application");
+    };
+    assert_eq!(app["status"], "sent");
+    assert_eq!(app["receipt"]["attemptId"], json!(attempt));
+    app["receipt"]["settledAt"].as_str().unwrap().to_owned()
+}
+
+pub(super) fn wait_for_exclusion_clock(accepted_at: &str) {
+    use std::time::{Duration, Instant};
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    let accepted = OffsetDateTime::parse(accepted_at, &Rfc3339).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while OffsetDateTime::now_utc().unix_timestamp() <= accepted.unix_timestamp() {
+        assert!(
+            Instant::now() < deadline,
+            "fixture exclusion clock did not advance"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 pub(super) fn follow(

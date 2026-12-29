@@ -516,6 +516,27 @@ pub(crate) fn write_accepted_campaign_mail(
 
     #[cfg(feature = "protected-employer-discovery")]
     if let Some(applicant) = applicant {
+        use std::{cell::Cell, io::Write as _};
+        let stages = [
+            "accepted-original",
+            "followed-publishers",
+            "selected-excluded",
+            "active-history",
+            "renewed-history",
+            "reinstated",
+            "closed-originals",
+        ];
+        let stage = Cell::new(0);
+        let checkpoint = || {
+            writeln!(
+                std::io::stderr().lock(),
+                "KAREERO_RESTORED_WRITER_STAGE {}",
+                stages[stage.get()]
+            )
+            .expect("record fixed restored writer milestone");
+            stage.set(stage.get() + 1);
+        };
+        checkpoint();
         let authority = FirstApplicantAuthority::new(config.to_path_buf());
         let before = records(profile, config);
         let writing_root = original_writing_root(&before)
@@ -573,6 +594,7 @@ pub(crate) fn write_accepted_campaign_mail(
             publishers
         };
         check_publishers(false);
+        checkpoint();
         let confirm_original = |excluded| {
             assert!(
                 application_records(records(profile, config), &writing_root)
@@ -600,24 +622,39 @@ pub(crate) fn write_accepted_campaign_mail(
             returned.assert_namesake(namesake, posting);
             assert!(native_state(profile, config) == before);
         };
+        let accepted_at = publishing_employer::accepted_timestamp(profile, goal, attempt);
+        publishing_employer::wait_for_exclusion_clock(&accepted_at);
+        let unchanged = |read: &dyn Fn()| {
+            let before = native_state(profile, config);
+            read();
+            assert!(native_state(profile, config) == before);
+        };
         Entries::restore_employer_under_original_goal(
             profile,
             &authority,
             follows,
-            publishing_employer::SELECTED_CUE,
-            confirm_original,
+            publishing_employer::CUES,
+            &accepted_at,
+            unchanged,
+            (confirm_original, &checkpoint),
         );
+        let publishers = check_publishers(false);
+        let closed_records = native_state(profile, config);
         Entries::verify_returned_employer(
             profile,
             &authority,
             goal,
-            check_publishers(false),
-            publishing_employer::SELECTED_CUE,
+            publishers,
+            publishing_employer::CUES,
+            None,
+            unchanged,
         );
+        assert!(native_state(profile, config) == closed_records);
         assert!(
             application_records(records(profile, config), &writing_root)
                 == application_with_companies
         );
+        checkpoint();
     }
     let state_digest = native_state(profile, config);
     AcceptedCampaignMailEvidence {
@@ -668,12 +705,20 @@ pub(crate) fn read_accepted_campaign_mail(
                 assessment_id,
             });
         let publishers = publishing_employer::verify(profile, config, evidence.goal, rows, false);
+        let accepted_at =
+            publishing_employer::accepted_timestamp(profile, evidence.goal, evidence.attempt);
         Entries::verify_returned_employer(
             profile,
             &issuer,
             evidence.goal,
             publishers,
-            publishing_employer::SELECTED_CUE,
+            publishing_employer::CUES,
+            Some(&accepted_at),
+            |read| {
+                assert!(native_state(profile, config) == evidence.state_digest);
+                read();
+                assert!(native_state(profile, config) == evidence.state_digest);
+            },
         );
         assert!(native_state(profile, config) == evidence.state_digest);
     }

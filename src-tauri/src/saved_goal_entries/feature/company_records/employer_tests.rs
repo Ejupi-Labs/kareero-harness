@@ -1093,118 +1093,164 @@ impl Entries {
     pub(crate) fn restore_employer_under_original_goal(
         profile: &std::path::Path,
         issuer: &dyn ApplicantAuthority,
-        [selected, namesake]: [FollowReceipt; 2],
-        official_cue: &str,
-        check_application: impl Fn(bool),
+        follows: [FollowReceipt; 2],
+        [official_cue, other_cue]: [&str; 2],
+        accepted_at: &str,
+        unchanged: impl Fn(&dyn Fn()),
+        (check_application, checkpoint): (impl Fn(bool), impl Fn()),
     ) {
+        let [selected, namesake] = follows;
         let goal = selected.goal;
         assert_eq!(namesake.goal, goal);
         let (_app, entries, main, caller) = employer_window(profile);
         let enter = || enter(&entries, &caller, issuer, goal);
         let visit = |input| native_reply(&main, "visit_employer_decisions", input);
         let history = |entry: Uuid| visit(json!({"entry":entry,"action":"shelf","after":null}));
-        let parent = enter();
-        let initial = history(parent);
+        let initial = history(enter());
         assert_eq!(initial["status"], "available");
         assert_eq!(initial["decisions"], json!([]));
         assert_eq!(initial["originals"], json!([]));
 
-        let entry = entries
-            .change_feature(
-                &caller,
-                parent,
-                SavedGoalFeature::FollowedCompanies,
-                false,
-                issuer,
-            )
-            .unwrap();
-        let companies = native_reply(
-            &main,
-            "read_followed_companies_shelf",
-            json!({"entry":entry}),
-        );
-        let [first, second] = companies["companies"].as_array().unwrap().as_slice() else {
-            panic!("expected both followed publishing employers")
-        };
-        let mut subjects =
-            [first, second].map(|company| resolve_company(&entries, &caller, entry, company));
-        if subjects[0].original != selected.into() {
-            subjects.swap(0, 1);
-        }
-        let [employer, other] = subjects;
-        assert!(employer.original == selected.into() && other.original == namesake.into());
-        assert_eq!(employer.label["name"], other.label["name"]);
-        assert_eq!(
-            employer.label["officialDomain"],
-            other.label["officialDomain"]
-        );
-        assert_ne!(employer.handle, other.handle);
-        let key = entries
-            .select_company_detail(
-                &caller,
-                Selected {
-                    entry,
-                    company: employer.handle,
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            entries.read_current_company(&main, key).unwrap().evidence,
-            key.evidence
-        );
-
-        let review =
-            visit(json!({"action":"review-exclusion","entry":entry,"evidence":key.evidence}));
-        assert_eq!(review["status"], "ready");
-        assert_eq!(review["owner"], initial["owner"]);
-        assert_eq!(review["employer"]["name"], employer.label["name"]);
-        assert_eq!(
-            review["employer"]["officialDomain"],
-            employer.label["officialDomain"]
-        );
-        assert_eq!(review["employer"]["officialCue"], official_cue);
-        assert_eq!(review["applicableCoverage"], json!([]));
-        let excluded = visit(json!({
-            "action":"confirm-exclusion","entry":entry,"review":review["review"],"scope":"this-goal"
-        }));
-        assert_eq!(excluded["status"], "excluded");
-        assert_eq!(excluded["decision"]["scope"], "this-goal");
-        assert_eq!(excluded["decision"]["employer"], review["employer"]);
-        assert_eq!(excluded["applicableCoverage"], json!(["this-goal"]));
-        assert_eq!(
-            visit(json!({"entry":entry,"action":"check","original":review["original"]})),
+        let exclude = |receipt: FollowReceipt, cue: &str, scope: &str| {
+            let entry = entries
+                .change_feature(
+                    &caller,
+                    enter(),
+                    SavedGoalFeature::FollowedCompanies,
+                    false,
+                    issuer,
+                )
+                .unwrap();
+            let companies = native_reply(
+                &main,
+                "read_followed_companies_shelf",
+                json!({"entry":entry}),
+            );
+            let [first, second] = companies["companies"].as_array().unwrap().as_slice() else {
+                panic!("expected both followed publishing employers");
+            };
+            let subjects =
+                [first, second].map(|company| resolve_company(&entries, &caller, entry, company));
+            assert_eq!(subjects[0].label["name"], subjects[1].label["name"]);
+            assert_eq!(
+                subjects[0].label["officialDomain"],
+                subjects[1].label["officialDomain"]
+            );
+            assert_ne!(subjects[0].handle, subjects[1].handle);
+            assert!(
+                subjects
+                    .iter()
+                    .any(|company| company.original == selected.into())
+            );
+            assert!(
+                subjects
+                    .iter()
+                    .any(|company| company.original == namesake.into())
+            );
+            let employer = subjects
+                .iter()
+                .find(|company| company.original == receipt.into())
+                .expect("exact originally followed publisher");
+            let key = entries
+                .select_company_detail(
+                    &caller,
+                    Selected {
+                        entry,
+                        company: employer.handle,
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                entries.read_current_company(&main, key).unwrap().evidence,
+                key.evidence
+            );
+            let review =
+                visit(json!({"action":"review-exclusion","entry":entry,"evidence":key.evidence}));
+            assert_eq!(review["status"], "ready");
+            assert_eq!(review["owner"], initial["owner"]);
+            assert_eq!(review["employer"]["name"], employer.label["name"]);
+            assert_eq!(
+                review["employer"]["officialDomain"],
+                employer.label["officialDomain"]
+            );
+            assert_eq!(review["employer"]["officialCue"], cue);
+            assert_eq!(review["applicableCoverage"], json!([]));
+            let excluded = visit(json!({
+                "action":"confirm-exclusion","entry":entry,"review":review["review"],"scope":scope
+            }));
+            assert_eq!(excluded["status"], "excluded");
+            assert_eq!(excluded["decision"]["scope"], scope);
+            assert_eq!(excluded["decision"]["employer"], review["employer"]);
+            assert_eq!(excluded["applicableCoverage"], json!([scope]));
+            assert_eq!(
+                visit(json!({"entry":entry,"action":"check","original":review["original"]})),
+                excluded
+            );
             excluded
-        );
+        };
+        let original = exclude(selected, official_cue, "all-goals");
         check_application(true);
-
+        checkpoint();
+        let peer = exclude(namesake, other_cue, "this-goal");
         let returned = enter();
         let page = history(returned);
-        assert_eq!(page["status"], "available");
         assert_eq!(page["owner"], initial["owner"]);
-        assert_eq!(page["originals"].as_array().unwrap().len(), 1);
-        let [row] = page["decisions"].as_array().unwrap().as_slice() else {
-            panic!("expected one active exclusion")
+        assert_eq!(page["originals"].as_array().unwrap().len(), 2);
+        let row = fixture_decision(&page, official_cue, "active");
+        assert_eq!(row["scope"], "all-goals");
+        assert_eq!(row["employer"], original["decision"]["employer"]);
+        let other = fixture_decision(&page, other_cue, "active");
+        assert_eq!(other["scope"], "this-goal");
+        unchanged(&|| {
+            assert_earlier_fixture(&visit, returned, row, Some(accepted_at));
+            assert_earlier_fixture(&visit, returned, other, None);
+            assert_eq!(
+                visit(
+                    json!({"action":"earlier-application","entry":Uuid::new_v4(),"history":row["history"]})
+                ),
+                Value::Null
+            );
+        });
+        checkpoint();
+        let restore = |entry, row: &Value, earlier: &Value| {
+            let undo = visit(json!({
+                "entry":entry,"action":"review-reinstatement","decision":row["selector"]
+            }));
+            assert_eq!(undo["status"], "ready");
+            assert_eq!(undo["remaining"], json!([]));
+            let result = visit(json!({
+                "entry":entry,"action":"confirm-reinstatement","review":undo["review"]
+            }));
+            assert_eq!(result["status"], "reinstated");
+            assert_eq!(result["decision"]["state"], "closed");
+            assert_eq!(
+                result["decision"]["employer"],
+                earlier["decision"]["employer"]
+            );
+            assert_eq!(
+                result["decision"]["committedAt"],
+                earlier["decision"]["committedAt"]
+            );
+            assert_eq!(result["applicableCoverage"], json!([]));
         };
-        assert_eq!(row["state"], "active");
-        assert_eq!(row["scope"], "this-goal");
-        assert_eq!(row["employer"], review["employer"]);
-        let undo = visit(
-            json!({"entry":returned,"action":"review-reinstatement","decision":row["selector"]}),
-        );
-        assert_eq!(undo["status"], "ready");
-        assert_eq!(undo["remaining"], json!([]));
-        let restored = visit(
-            json!({"entry":returned,"action":"confirm-reinstatement","review":undo["review"]}),
-        );
-        assert_eq!(restored["status"], "reinstated");
-        assert_eq!(restored["decision"]["state"], "closed");
-        assert_eq!(restored["decision"]["employer"], review["employer"]);
-        assert_eq!(
-            restored["decision"]["committedAt"],
-            excluded["decision"]["committedAt"]
-        );
-        assert_eq!(restored["applicableCoverage"], json!([]));
+        restore(returned, other, &peer);
+        let fresh = enter();
+        let page = history(fresh);
+        let row_fresh = fixture_decision(&page, official_cue, "active");
+        assert_ne!(row_fresh["history"], row["history"]);
+        unchanged(&|| {
+            assert_eq!(
+                visit(
+                    json!({"action":"earlier-application","entry":fresh,"history":row["history"]})
+                ),
+                Value::Null
+            );
+            assert_earlier_fixture(&visit, fresh, row_fresh, Some(accepted_at));
+        });
+        checkpoint();
+        restore(fresh, row_fresh, &original);
         check_application(false);
+        checkpoint();
     }
 
     pub(crate) fn verify_returned_employer(
@@ -1212,7 +1258,9 @@ impl Entries {
         issuer: &dyn ApplicantAuthority,
         goal: Uuid,
         [selected, namesake]: [crate::saved_goal_entries::ProposalEmployer; 2],
-        official_cue: &str,
+        [official_cue, other_cue]: [&str; 2],
+        accepted_at: Option<&str>,
+        unchanged: impl Fn(&dyn Fn()),
     ) {
         let (_app, entries, main, caller) = employer_window(profile);
         let entry = enter(&entries, &caller, issuer, goal);
@@ -1220,33 +1268,41 @@ impl Entries {
         let page = visit(json!({"entry":entry,"action":"shelf","after":null}));
         assert_eq!(page["status"], "available");
         assert!(page["next"].is_null());
-        let [closed] = page["decisions"].as_array().unwrap().as_slice() else {
-            panic!("expected one retained closed decision")
-        };
-        assert_eq!(closed["scope"], "this-goal");
-        assert_eq!(closed["state"], "closed");
-        assert_eq!(closed["employer"]["officialCue"], official_cue);
-        assert!(closed.get("selector").is_none());
-        assert_eq!(closed["applicableCoverage"], json!([]));
+        let closed = fixture_decision(&page, official_cue, "closed");
+        let other = fixture_decision(&page, other_cue, "closed");
+        assert_eq!(page["decisions"].as_array().unwrap().len(), 2);
         let originals = page["originals"].as_array().unwrap();
-        assert_eq!(originals.len(), 2);
-        let check = |kind: &str| {
-            let item = originals.iter().find(|row| row["kind"] == kind).unwrap();
-            assert_eq!(item["employer"], closed["employer"]);
-            assert_eq!(item["scope"], "this-goal");
-            let result = visit(json!({"action":"check","entry":entry,"original":item["selector"]}));
-            assert_eq!(result["decision"]["state"], "closed");
-            assert_eq!(result["decision"]["employer"], closed["employer"]);
-            assert_eq!(result["decision"]["committedAt"], closed["committedAt"]);
-            assert_eq!(result["decision"]["closedAt"], closed["closedAt"]);
-            assert_eq!(result["applicableCoverage"], json!([]));
-            result
-        };
-        let earlier = check("exclusion");
-        let later = check("reinstatement");
-        assert_eq!(earlier["status"], "excluded");
-        assert_eq!(later["status"], "reinstated");
-        assert_eq!(earlier["decision"], later["decision"]);
+        assert_eq!(originals.len(), 4);
+        for (row, scope, selected) in [(closed, "all-goals", true), (other, "this-goal", false)] {
+            assert_eq!(row["scope"], scope);
+            assert!(row.get("selector").is_none());
+            assert_eq!(row["applicableCoverage"], json!([]));
+            if let Some(accepted_at) = accepted_at {
+                unchanged(&|| {
+                    assert_earlier_fixture(&visit, entry, row, selected.then_some(accepted_at));
+                });
+            }
+            let check = |kind: &str| {
+                let item = originals
+                    .iter()
+                    .find(|item| item["kind"] == kind && item["employer"] == row["employer"])
+                    .unwrap();
+                assert_eq!(item["scope"], scope);
+                let result =
+                    visit(json!({"action":"check","entry":entry,"original":item["selector"]}));
+                assert_eq!(result["decision"]["state"], "closed");
+                assert_eq!(result["decision"]["employer"], row["employer"]);
+                assert_eq!(result["decision"]["committedAt"], row["committedAt"]);
+                assert_eq!(result["decision"]["closedAt"], row["closedAt"]);
+                assert_eq!(result["applicableCoverage"], json!([]));
+                result
+            };
+            let earlier = check("exclusion");
+            let later = check("reinstatement");
+            assert_eq!(earlier["status"], "excluded");
+            assert_eq!(later["status"], "reinstated");
+            assert_eq!(earlier["decision"], later["decision"]);
+        }
 
         let company_entry = entries
             .change_feature(
@@ -1284,5 +1340,46 @@ impl Entries {
             companies[1].label["officialDomain"],
             closed["employer"]["officialDomain"]
         );
+    }
+}
+
+#[cfg(feature = "protected-employer-discovery")]
+fn fixture_decision<'a>(page: &'a Value, cue: &str, state: &str) -> &'a Value {
+    assert_eq!(page["status"], "available");
+    let mut matches = page["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["employer"]["officialCue"] == cue && row["state"] == state);
+    let row = matches.next().expect("exact retained employer decision");
+    assert!(matches.next().is_none());
+    row
+}
+
+#[cfg(feature = "protected-employer-discovery")]
+fn assert_earlier_fixture(
+    visit: &dyn Fn(Value) -> Value,
+    entry: Uuid,
+    row: &Value,
+    accepted_at: Option<&str>,
+) {
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    let history =
+        Uuid::parse_str(row["history"].as_str().expect("native history selector")).unwrap();
+    assert_eq!(history.get_version_num(), 4);
+    let result = visit(json!({
+        "action":"earlier-application","entry":entry,"history":history
+    }));
+    if let Some(accepted_at) = accepted_at {
+        let cutoff = OffsetDateTime::parse(row["committedAt"].as_str().unwrap(), &Rfc3339).unwrap();
+        let accepted = OffsetDateTime::parse(accepted_at, &Rfc3339).unwrap();
+        assert!(accepted < cutoff);
+        assert_eq!(
+            result,
+            json!({"status":"accepted","history":history,"title":"Synthetic bakery posting",
+                   "acceptedAt":accepted_at})
+        );
+    } else {
+        assert_eq!(result, Value::Null);
     }
 }

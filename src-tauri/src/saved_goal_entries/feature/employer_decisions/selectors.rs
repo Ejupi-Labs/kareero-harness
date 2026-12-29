@@ -53,6 +53,9 @@ selector_keys!(
     ShelfPageKey,
 );
 
+#[cfg(feature = "protected-employer-discovery")]
+selector_keys!(ApplicationHistoryKey);
+
 struct Lease<K, T> {
     key: K,
     expires: Instant,
@@ -134,6 +137,8 @@ pub(super) struct Views {
     shelf_originals: VecDeque<Lease<OriginalKey, Vec<u8>>>,
     decisions: VecDeque<Lease<DecisionRowKey, Arc<DecisionWithEmployer>>>,
     notes: VecDeque<Lease<NoteRowKey, Arc<DecisionWithEmployer>>>,
+    #[cfg(feature = "protected-employer-discovery")]
+    applications: VecDeque<Lease<ApplicationHistoryKey, Arc<DecisionWithEmployer>>>,
     pages: VecDeque<Lease<ShelfPageKey, PageCursors>>,
 }
 
@@ -471,6 +476,26 @@ impl Views {
         self.retire_original(account, original, now)
     }
 
+    #[cfg(feature = "protected-employer-discovery")]
+    pub(super) fn earlier_application(
+        &self,
+        account: Account,
+        key: ApplicationHistoryKey,
+        now: Instant,
+    ) -> Result<Arc<DecisionWithEmployer>> {
+        self.current(account)?;
+        self.applications
+            .iter()
+            .find(|row| row.accepts(key, now))
+            .map(|row| Arc::clone(&row.value))
+            .ok_or(Unavailable)
+    }
+
+    #[cfg(feature = "protected-employer-discovery")]
+    pub(super) fn retire_applications(&mut self) {
+        self.applications.clear();
+    }
+
     pub(super) fn note_row(
         &self,
         account: Account,
@@ -659,6 +684,8 @@ impl Views {
         let expires = now + LIFETIME;
         let mut row_handles = Vec::new();
         let mut note_handles = Vec::new();
+        #[cfg(feature = "protected-employer-discovery")]
+        let mut application_handles = Vec::new();
         let mut original_handles = Vec::new();
         let mut rows = Vec::with_capacity(decisions.rows.len());
         let mut displayed_originals = Vec::with_capacity(originals.originals.len());
@@ -675,12 +702,29 @@ impl Views {
                     value: Arc::clone(&retained),
                 });
             }
+            #[cfg(feature = "protected-employer-discovery")]
+            let history = {
+                let key = ApplicationHistoryKey(Uuid::new_v4());
+                application_handles.push(Lease {
+                    key,
+                    expires,
+                    value: Arc::clone(&retained),
+                });
+                key
+            };
             note_handles.push(Lease {
                 key: note,
                 expires,
                 value: retained,
             });
-            rows.push(wire::ExclusionRow::new(shown, coverage, key, note));
+            rows.push(wire::ExclusionRow::new(
+                shown,
+                coverage,
+                key,
+                note,
+                #[cfg(feature = "protected-employer-discovery")]
+                history,
+            ));
         }
         for original in originals.originals {
             let facts =
@@ -711,11 +755,20 @@ impl Views {
         if unresolved {
             self.decisions.clear();
             self.notes.clear();
+            #[cfg(feature = "protected-employer-discovery")]
+            self.retire_applications();
             self.pages.clear();
             self.reinstatement = None;
         }
         keep_bounded(&mut self.decisions, row_handles, MAX_SHELF_ROWS, now);
         keep_bounded(&mut self.notes, note_handles, MAX_SHELF_ROWS, now);
+        #[cfg(feature = "protected-employer-discovery")]
+        keep_bounded(
+            &mut self.applications,
+            application_handles,
+            MAX_SHELF_ROWS,
+            now,
+        );
         keep_bounded(
             &mut self.shelf_originals,
             original_handles,

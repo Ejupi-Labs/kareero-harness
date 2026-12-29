@@ -612,6 +612,8 @@ pub(super) enum DirectoryAccess {
     SavedEmployerDecision,
     EmployerDecisionHistory,
     #[cfg(feature = "protected-employer-discovery")]
+    EmployerApplicationHistory,
+    #[cfg(feature = "protected-employer-discovery")]
     EmployerDiscovery,
     #[cfg(feature = "protected-employer-discovery")]
     CampaignApplication,
@@ -621,6 +623,10 @@ pub(super) enum DirectoryAccess {
 
 impl DirectoryAccess {
     pub(super) fn exclusion(self) -> bool {
+        #[cfg(feature = "protected-employer-discovery")]
+        if self == Self::EmployerApplicationHistory {
+            return true;
+        }
         matches!(
             self,
             Self::SavedEmployerDecision | Self::EmployerDecisionHistory
@@ -633,7 +639,10 @@ impl DirectoryAccess {
 
     fn reads_company(self) -> bool {
         #[cfg(feature = "protected-employer-discovery")]
-        if matches!(self, Self::EmployerDiscovery | Self::CampaignApplication) {
+        if matches!(
+            self,
+            Self::EmployerDiscovery | Self::CampaignApplication | Self::EmployerApplicationHistory
+        ) {
             return true;
         }
         matches!(
@@ -889,6 +898,8 @@ pub(super) fn with_first_active(
         draft_context: Option<WritingContext<'a>>,
         priorities_context: Option<WritingContext<'a>>,
         #[cfg(feature = "protected-employer-discovery")]
+        employer_history_context: Option<WritingContext<'a>>,
+        #[cfg(feature = "protected-employer-discovery")]
         discovery_context: Option<WritingContext<'a>>,
         #[cfg(feature = "protected-employer-discovery")]
         application_context: Option<WritingContext<'a>>,
@@ -986,6 +997,13 @@ pub(super) fn with_first_active(
             .map_err(|_| Unavailable)
         }
         #[cfg(feature = "protected-employer-discovery")]
+        fn with_employer_application_history(
+            &self,
+            visit: &mut crate::saved_goal_entries::DiscoveryOwnerVisit<'_>,
+        ) -> Result<(), Unavailable> {
+            self.lend_company_policy(self.employer_history_context, visit)
+        }
+        #[cfg(feature = "protected-employer-discovery")]
         fn with_discovery_owner(
             &self,
             visit: &mut crate::saved_goal_entries::DiscoveryOwnerVisit<'_>,
@@ -1031,8 +1049,14 @@ pub(super) fn with_first_active(
                     .then(|| WritingContext::new(outer, settlement)),
                 priorities_context: (access == DirectoryAccess::CompanyPriorities)
                     .then(|| WritingContext::new(outer, settlement)),
-                exclusion_context: access
-                    .exclusion()
+                exclusion_context: matches!(
+                    access,
+                    DirectoryAccess::SavedEmployerDecision
+                        | DirectoryAccess::EmployerDecisionHistory
+                )
+                .then(|| WritingContext::new(outer, settlement)),
+                #[cfg(feature = "protected-employer-discovery")]
+                employer_history_context: (access == DirectoryAccess::EmployerApplicationHistory)
                     .then(|| WritingContext::new(outer, settlement)),
                 #[cfg(feature = "protected-employer-discovery")]
                 discovery_context: (access == DirectoryAccess::EmployerDiscovery)

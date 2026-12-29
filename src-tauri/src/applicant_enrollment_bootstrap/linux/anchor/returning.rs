@@ -228,6 +228,7 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
         if matches!(
             purpose,
             ApplicantPurpose::EmployerDiscovery
+                | ApplicantPurpose::EmployerApplicationHistory
                 | ApplicantPurpose::OpeningRetire
                 | ApplicantPurpose::CampaignApplication
         ) {
@@ -318,6 +319,10 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             }
             ApplicantPurpose::EmployerDecisionHistory => {
                 allocation::DirectoryAccess::EmployerDecisionHistory
+            }
+            #[cfg(feature = "protected-employer-discovery")]
+            ApplicantPurpose::EmployerApplicationHistory => {
+                allocation::DirectoryAccess::EmployerApplicationHistory
             }
             #[cfg(feature = "protected-employer-discovery")]
             ApplicantPurpose::EmployerDiscovery

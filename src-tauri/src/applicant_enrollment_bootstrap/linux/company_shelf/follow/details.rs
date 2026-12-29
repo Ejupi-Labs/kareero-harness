@@ -12,6 +12,8 @@ use uuid::Uuid;
 
 mod source_check;
 #[cfg(feature = "protected-employer-discovery")]
+pub(crate) use source_check::read_retained_publisher;
+#[cfg(feature = "protected-employer-discovery")]
 pub(crate) use source_check::{DiscoveryCompany, read_discovery_companies};
 pub(crate) use source_check::{
     SourceCheckCut, SourceCheckResponse, SourceEvidence, VerifiedEmployerEvidence,

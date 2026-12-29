@@ -58,6 +58,13 @@ pub(super) enum Action {
         #[serde(deserialize_with = "opaque")]
         entry: Uuid,
     },
+    #[cfg(feature = "protected-employer-discovery")]
+    EarlierApplication {
+        #[serde(deserialize_with = "opaque")]
+        entry: Uuid,
+        #[serde(deserialize_with = "opaque")]
+        history: ApplicationHistoryKey,
+    },
     ReviewReinstatement {
         #[serde(deserialize_with = "opaque")]
         entry: Uuid,
@@ -87,6 +94,8 @@ pub(super) enum Action {
 impl Action {
     pub(super) fn entry(&self) -> Uuid {
         match self {
+            #[cfg(feature = "protected-employer-discovery")]
+            Self::EarlierApplication { entry, .. } => *entry,
             Self::Identify { entry, .. }
             | Self::ReviewExclusion { entry, .. }
             | Self::ConfirmExclusion { entry, .. }
@@ -113,6 +122,8 @@ impl Action {
             Self::Identify { .. }
             | Self::ReviewExclusion { .. }
             | Self::ConfirmExclusion { .. } => ApplicantPurpose::SavedEmployerDecision,
+            #[cfg(feature = "protected-employer-discovery")]
+            Self::EarlierApplication { .. } => ApplicantPurpose::EmployerApplicationHistory,
             _ => ApplicantPurpose::EmployerDecisionHistory,
         }
     }

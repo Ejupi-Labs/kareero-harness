@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, time::Instant};
 use store::{CheckOutcome, EmployerLabel};
 use time::OffsetDateTime;
+#[cfg(feature = "protected-employer-discovery")]
+mod earlier_application;
 pub(super) mod experience;
 mod history;
 mod request;
@@ -303,6 +305,9 @@ impl Session<'_> {
             Action::ConfirmExclusion { review, scope, .. } => {
                 self.confirm_opening(&company.ok_or(Unavailable)?, review, scope.into())
             }
+            // The ordinary exclusion owner cannot lend the original mail or publisher.
+            #[cfg(feature = "protected-employer-discovery")]
+            Action::EarlierApplication { .. } => Err(Unavailable),
             Action::Check { original, .. } => self.check(original),
             Action::Shelf { after, .. } => self.shelf(after),
             Action::ReviewReinstatement { decision, .. } => self.reinstate(decision),
@@ -369,6 +374,37 @@ impl Entries {
                     entry: handle,
                     goal: entry.goal.id,
                 };
+                #[cfg(feature = "protected-employer-discovery")]
+                if let VisitAction::Decision(Action::EarlierApplication { history, .. }) = &action {
+                    let original = HeldSavedGoal {
+                        window_instance: entry.window_instance,
+                        child_generation: handle,
+                        parent_generation: handle,
+                        profile: &caller.profile,
+                        original_profile: held.original_profile(),
+                        recheck: held_check,
+                        goal,
+                        applicant,
+                        assessment_history_allowed: false,
+                        assessment_facts_allowed: false,
+                        assessment_directory: None,
+                        discovery_selection: None,
+                        application_selection: None,
+                        publication_selection: None,
+                        continuity,
+                        #[cfg(test)]
+                        parent: FeatureParent::SavedGoal,
+                    };
+                    let answer = earlier_application::read(
+                        held,
+                        &original,
+                        id,
+                        &visit.employer_decisions,
+                        *history,
+                    )?;
+                    check()?;
+                    return Ok((answer, None));
+                }
                 let selected = if purpose == ApplicantPurpose::SavedEmployerDecision {
                     let root = held.company_writing_root().ok_or(Unavailable)?;
                     root.check()?;

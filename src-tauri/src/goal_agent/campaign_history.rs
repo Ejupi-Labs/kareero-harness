@@ -61,6 +61,7 @@ pub(crate) fn with_original_campaign_mail<T>(
     let posting = original_posting_key(&scope)?;
     Store::new(root).with_complete_mail_population(
         &scope.selection.goal_id,
+        None,
         is_current,
         |db, applications, current| {
             with_mail_in_snapshot(
@@ -331,22 +332,23 @@ fn original_attempt(
 }
 
 fn verify_accepted_receipt(receipt: &DeliveryReceipt, attempt: &str) -> Result<()> {
+    accepted_receipt_time(receipt, attempt).map(|_| ())
+}
+
+fn accepted_receipt_time(receipt: &DeliveryReceipt, attempt: &str) -> Result<OffsetDateTime> {
     // The mail owner records its UTC clock with this formatter when it settles.
-    let native_time = OffsetDateTime::parse(&receipt.settled_at, &Rfc3339).is_ok_and(|settled| {
-        settled.offset() == UtcOffset::UTC
-            && settled
-                .format(&Rfc3339)
-                .is_ok_and(|value| value == receipt.settled_at)
-    });
+    let settled =
+        OffsetDateTime::parse(&receipt.settled_at, &Rfc3339).map_err(|_| unavailable())?;
     if uuid(attempt).is_err()
         || receipt.attempt_id != attempt
         || text(&receipt.provider_ref, 256, false, false).as_deref()
             != Ok(receipt.provider_ref.as_str())
-        || !native_time
+        || settled.offset() != UtcOffset::UTC
+        || settled.format(&Rfc3339).map_err(|_| unavailable())? != receipt.settled_at
     {
         return Err(unavailable());
     }
-    Ok(())
+    Ok(settled)
 }
 
 fn campaign_packet(app: &Application) -> Result<&super::types::CampaignMailPacket> {
@@ -355,6 +357,13 @@ fn campaign_packet(app: &Application) -> Result<&super::types::CampaignMailPacke
         _ => Err(unavailable()),
     }
 }
+
+#[cfg(feature = "protected-employer-discovery")]
+mod earlier;
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) use earlier::{
+    EarlierMailCandidate, EarlierMailRead, earlier_mail_population, with_earlier_mail,
+};
 
 #[cfg(test)]
 mod tests {

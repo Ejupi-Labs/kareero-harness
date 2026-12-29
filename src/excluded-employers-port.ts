@@ -29,7 +29,11 @@ export type ClosedExclusion = DecisionFacts & { state: 'closed'; closedAt: strin
 export type ExclusionDecision = ActiveExclusion | ClosedExclusion;
 
 type Coverage = { applicableCoverage: readonly ExclusionScope[] };
-export type ExclusionRow = Coverage & { note?: string } & (
+export type EarlierApplication =
+  | { status: 'accepted'; history: ExclusionSelector<'application-history'>; title: string; acceptedAt: string }
+  | { status: 'unavailable' };
+
+export type ExclusionRow = Coverage & { note?: string; history?: ExclusionSelector<'application-history'> } & (
   | ActiveExclusion & { selector: ExclusionSelector<'decision-row'> }
   | ClosedExclusion
 );
@@ -89,6 +93,7 @@ export interface SavedEmployerExclusionPort extends OriginalDecisionReader {
 
 export interface ExcludedEmployersPort extends OriginalDecisionReader {
   privateExperience?: PrivateExperiencePort;
+  readEarlierApplication?(history: ExclusionSelector<'application-history'>, view: AbortSignal): Promise<EarlierApplication>;
   readShelf(after: ExclusionSelector<'shelf-page'> | null, view: AbortSignal): Promise<ShelfPage | HeldReview>;
   reviewReinstatement(decision: ExclusionSelector<'decision-row'>, view: AbortSignal): Promise<ReinstatementReview | HeldReview>;
   confirmReinstatement(review: ExclusionSelector<'reinstatement-review'>, view: AbortSignal): Promise<ExclusionOutcome>;

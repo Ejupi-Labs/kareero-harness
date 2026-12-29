@@ -4,7 +4,7 @@ import type {
 import type { Invoke } from './local-goals';
 import type { RetainedSearchEntry, SavedGoalFeatureEntry } from './retained-search-entry';
 import {
-  isIdentity, isOutcome, isReinstatementReview, isSavedReview, isScope, isSelector, isShelf, shelfSelectors,
+  isEarlierAcceptance, isIdentity, isOutcome, isReinstatementReview, isSavedReview, isScope, isSelector, isShelf, shelfSelectors,
   type ReinstatementReview, type SavedEmployerReview,
 } from './excluded-employers-native-validation';
 import { createPrivateExperiencePort } from './private-experience-native';
@@ -20,6 +20,7 @@ type ReviewReply = SavedEmployerReview | ReinstatementReview;
 type Request =
   | { action: 'identify' | 'review-exclusion'; evidence: string }
   | { action: 'confirm-exclusion'; review: ExclusionSelector<'exclusion-review'>; scope: ExclusionScope }
+  | { action: 'earlier-application'; history: ExclusionSelector<'application-history'> }
   | { action: 'shelf'; after: ExclusionSelector<'shelf-page'> | null }
   | { action: 'review-reinstatement'; decision: ExclusionSelector<'decision-row'> }
   | { action: 'confirm-reinstatement'; review: ExclusionSelector<'reinstatement-review'> }
@@ -50,39 +51,44 @@ function untilDeparture<T>(pending: Promise<T | null>, view: AbortSignal): Promi
 function createPort(invoke: Invoke, useEntry: UseEntry) {
   const active = new Map<string, TrackedReview>();
   const issued = new Set<string>();
-  const historyNotes = new Map<string, { entry: string; view: AbortSignal }>();
-  const shelfViews = new WeakMap<AbortSignal, { notes: Set<string>; other: Set<string> }>();
+  type ShelfReference = { entry: string; view: AbortSignal } & (
+    | { kind: 'note' }
+    | { kind: 'application'; committedAt: string }
+  );
+  const references = new Map<string, ShelfReference>();
+  const shelfViews = new WeakMap<AbortSignal, { owned: Set<string>; other: Set<string> }>();
 
   function rememberShelf(page: Exclude<Awaited<ReturnType<ExcludedEmployersPort['readShelf']>>, typeof unavailable>,
     entry: string, view: AbortSignal, reset: boolean) {
     if (view.aborted) return false;
     const existing = shelfViews.get(view);
-    const scope = existing ?? { notes: new Set<string>(), other: new Set<string>() };
-    const notes = new Set(page.status === 'available'
-      ? page.decisions.flatMap(row => row.note === undefined ? [] : [row.note]) : []);
-    const other = shelfSelectors(page).filter(selector => !notes.has(selector));
-    if ([...notes].some(selector =>
-      historyNotes.has(selector) || !reset && scope.other.has(selector))
-      || other.some(selector => historyNotes.has(selector))) return false;
+    const scope = existing ?? { owned: new Set<string>(), other: new Set<string>() };
+    const pending = new Map<string, ShelfReference>();
+    if (page.status === 'available') {
+      for (const row of page.decisions) {
+        if (row.note !== undefined) pending.set(row.note, { entry, view, kind: 'note' });
+        if (row.history !== undefined) {
+          pending.set(row.history, { entry, view, kind: 'application', committedAt: row.committedAt });
+        }
+      }
+    }
+    const other = shelfSelectors(page).filter(selector => !pending.has(selector));
+    if ([...pending.keys()].some(selector => references.has(selector) || !reset && scope.other.has(selector))
+      || other.some(selector => references.has(selector))) return false;
+    function forget() {
+      for (const selector of scope.owned) references.delete(selector);
+      scope.owned.clear();
+    }
     if (!existing) {
       shelfViews.set(view, scope);
-      view.addEventListener('abort', () => {
-        for (const selector of scope.notes) historyNotes.delete(selector);
-      }, { once: true });
+      view.addEventListener('abort', forget, { once: true });
     }
-    if (reset) {
-      for (const selector of scope.notes) historyNotes.delete(selector);
-      scope.notes.clear();
-      scope.other.clear();
-    }
-    if (page.status === 'unresolved') {
-      for (const selector of scope.notes) historyNotes.delete(selector);
-      scope.notes.clear();
-    }
+    if (reset || page.status === 'unresolved') forget();
+    if (reset) scope.other.clear();
     for (const selector of other) scope.other.add(selector);
-    for (const selector of notes) {
-      scope.notes.add(selector);
-      historyNotes.set(selector, { entry, view });
+    for (const [selector, reference] of pending) {
+      scope.owned.add(selector);
+      references.set(selector, reference);
     }
     return true;
   }
@@ -198,9 +204,17 @@ function createPort(invoke: Invoke, useEntry: UseEntry) {
 
   const excludedEmployers: ExcludedEmployersPort = {
     privateExperience: createPrivateExperiencePort(invoke, useEntry, 'history', (selector, entry) => {
-      const owner = historyNotes.get(selector);
-      return owner !== undefined && owner.entry === entry && !owner.view.aborted;
+      const owner = references.get(selector);
+      return owner?.kind === 'note' && owner.entry === entry && !owner.view.aborted;
     }),
+    async readEarlierApplication(history, view) {
+      const row = references.get(history);
+      if (row?.kind !== 'application' || !isSelector(history) || row.view.aborted) return unavailable;
+      const current = (entry: string) => entry === row.entry && references.get(history) === row && !row.view.aborted;
+      const reply = await send({ action: 'earlier-application', history }, view, (value, entry) =>
+        current(entry) && isEarlierAcceptance(value, history, row.committedAt) ? value : null, current);
+      return reply && !view.aborted && current(row.entry) ? reply : unavailable;
+    },
     async readShelf(after, view) {
       if (after !== null && !isSelector(after)) return unavailable;
       return await send({ action: 'shelf', after }, view, (value, entry) =>

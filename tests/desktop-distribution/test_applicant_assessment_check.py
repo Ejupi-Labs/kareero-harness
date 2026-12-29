@@ -1546,6 +1546,119 @@ class AssessmentChecks(unittest.TestCase):
                 self.assertEqual(list(home.iterdir()), [])
                 announced.assert_called_once_with("Restored employer application restart " + stage, flush=True)
 
+    def test_restored_writer_timeout_uses_only_complete_ordered_milestones_after_retirement(self):
+        stages = (
+            "accepted-original", "followed-publishers", "selected-excluded", "active-history",
+            "renewed-history", "reinstated", "closed-originals",
+        )
+        self.assertEqual(driver.RESTORED_WRITER_STAGES, stages)
+        command = ["/private/assessment-tests-protected-employer-discovery", CASES["restored-writer"],
+                   "--ignored", "--exact", "--show-output", "--test-threads=1"]
+        markers = [b"KAREERO_RESTORED_WRITER_STAGE " + stage.encode() + b"\n" for stage in stages]
+        prefix = b"".join(markers[:3])
+        for argv, timeout, output, milestone in (
+            (command, 360, prefix, stages[2]),
+            (command, 360, None, None),
+            (command, 360, b"", None),
+            (command, 360, prefix[:-1], None),
+            (command, 360, prefix + markers[2], None),
+            (command, 360, markers[0] + markers[2], None),
+            (command, 360, markers[1] + markers[0], None),
+            (command, 360, prefix + b"KAREERO_RESTORED_WRITER_STAGE not-an-enrolled-stage\n", None),
+            (command, 360, prefix + b"/private/unrelated\n", None),
+            (command, 360, prefix + b"x" * 512 + b"\n", None),
+            ([*command[:1], CASES["restored-reader"], *command[2:]], 360, prefix, None),
+            ([*command[:4], "--nocapture", command[-1]], 360, prefix, None),
+            (["/private/assessment-tests", *command[1:]], 360, prefix, None),
+            (command, 120, prefix, None),
+        ):
+            with (self.subTest(argv=argv, timeout=timeout, output=output),
+                  patch.object(driver.subprocess, "Popen") as launch,
+                  patch.object(driver.os, "killpg") as kill,
+                  patch.object(driver, "require_retired_group") as retired,
+                  patch("builtins.print") as announced):
+                child = launch.return_value.__enter__.return_value
+                child.pid = 901
+                child.returncode = None
+                child.communicate.side_effect = subprocess.TimeoutExpired(
+                    argv, timeout, output=b"/private/partial", stderr=output,
+                )
+                with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                    driver.employer_visit(argv, "case", {}, timeout)
+                self.assertEqual(getattr(caught.exception, "stage", None), milestone)
+                self.assertIsNone(caught.exception.output)
+                self.assertIsNone(caught.exception.stderr)
+                child.communicate.assert_called_once_with(timeout=timeout)
+                child.wait.assert_called_once_with(timeout=5)
+                kill.assert_called_once_with(901, 9)
+                retired.assert_called_once_with(901)
+                announced.assert_not_called()
+
+    def test_restored_writer_success_keeps_the_native_receipt_and_requires_the_separate_complete_trace(self):
+        command = ["/private/assessment-tests-protected-employer-discovery", CASES["restored-writer"],
+                   "--ignored", "--exact", "--show-output", "--test-threads=1"]
+        expected = self.result("restored-writer")
+        stages = [driver.RESTORED_WRITER_MARKER + stage.encode() + b"\n"
+                  for stage in driver.RESTORED_WRITER_STAGES]
+        for complete in (True, False):
+            with (self.subTest(complete=complete), patch.object(driver.subprocess, "Popen") as launch,
+                  patch.object(driver, "require_retired_group") as retired):
+                child = launch.return_value.__enter__.return_value
+                child.pid = 901
+                child.returncode = 0
+                child.communicate.return_value = (expected.encode(), b"".join(stages if complete else stages[:-1]))
+                if complete:
+                    output = driver.employer_visit(command, "case", {}, 360)
+                    self.assertEqual(output, expected)
+                    check_output("restored-writer", output)
+                else:
+                    with self.assertRaises(CheckFailed):
+                        driver.employer_visit(command, "case", {}, 360)
+                retired.assert_called_once_with(901)
+                self.assertEqual(launch.call_args.kwargs["stderr"], subprocess.PIPE)
+
+    def test_restored_writer_retirement_failure_suppresses_timeout_evidence(self):
+        command = ["/private/assessment-tests-protected-employer-discovery", CASES["restored-writer"],
+                   "--ignored", "--exact", "--show-output", "--test-threads=1"]
+        with (patch.object(driver.subprocess, "Popen") as launch, patch.object(driver.os, "killpg"),
+              patch.object(driver, "require_retired_group", side_effect=driver.UnretiredVisit()),
+              patch.object(driver, "restored_writer_progress") as parse):
+            child = launch.return_value.__enter__.return_value
+            child.pid = 901
+            child.returncode = None
+            child.communicate.side_effect = subprocess.TimeoutExpired(command, 360, stderr=b"private")
+            with self.assertRaises(driver.UnretiredVisit):
+                driver.employer_visit(command, "case", {}, 360)
+            parse.assert_not_called()
+
+    def test_report_uses_the_retired_exact_writer_milestone_only(self):
+        for fault, detail in (("stage", " after selected-excluded"), ("crossed", ""), ("cleanup", None)):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as name:
+                home = Path(name)
+                roots = []
+                binary = Path("/private/assessment-tests-protected-employer-discovery")
+
+                def invoke(_, root, env, arguments):
+                    if "--list" in arguments:
+                        return arguments[-1] + ": test\n"
+                    roots.append(root)
+                    if fault == "cleanup":
+                        raise driver.UnretiredVisit()
+                    command = [str(binary) if fault == "stage" else "/private/wrong", *arguments]
+                    raise driver.RestoredWriterTimeout(command, 360, "selected-excluded")
+
+                with (patch.object(driver, "invoke", side_effect=invoke), patch("builtins.print") as announced,
+                      self.assertRaises(driver.UnretiredVisit if fault == "cleanup" else CheckFailed)):
+                    driver.prove_history_return(home, binary, driver.EMPLOYER_RETURN, driver.ACCEPTED_EVIDENCE,
+                                                driver.check_accepted_mail_record, "Restored employer application restart")
+                self.assertEqual(len(roots), 1)
+                self.assertFalse(roots[0].exists())
+                if detail is None:
+                    announced.assert_not_called()
+                else:
+                    announced.assert_called_once_with("Restored employer application restart writer native timeout"
+                                                      + detail, flush=True)
+
     def test_reader_failure_cannot_publish_the_writer_as_a_restored_interview(self):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name)
