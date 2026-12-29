@@ -812,12 +812,8 @@ mod host_refusal_tests {
     #[test]
     fn a_personal_letter_refused_by_the_host_still_names_the_letter() {
         let letter = Uuid::new_v4().to_string();
-        let sent =
-            serde_json::to_value(Error::from(AgentError::personal_letter(&letter))).unwrap();
+        let sent = serde_json::to_value(Error::from(AgentError::personal_letter(&letter))).unwrap();
         assert_eq!(sent["letterVersion"], letter);
-        assert_eq!(
-            serde_json::to_value(Error::from_host(&sent)).unwrap(),
-            sent
-        );
+        assert_eq!(serde_json::to_value(Error::from_host(&sent)).unwrap(), sent);
     }
 }
