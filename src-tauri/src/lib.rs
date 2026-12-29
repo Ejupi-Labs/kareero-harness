@@ -74,6 +74,8 @@ fn the_foreground_test_rejects_raw_data_before_any_work() {
 pub mod listing_fixture;
 mod listing_review;
 mod local_search_sources;
+#[cfg(test)]
+mod lock_release;
 mod manual_listing_commands;
 mod manual_listings;
 #[cfg(kareero_letter_model)]

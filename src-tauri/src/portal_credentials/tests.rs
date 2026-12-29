@@ -52,6 +52,13 @@ pub(super) fn seed_catalog(vault: &Vault, entries: usize) {
     }
 }
 
+/// A vault write takes the catalogue's lease and drops it on return.
+fn wait_for_catalogue_release(profile: &std::path::Path) {
+    crate::lock_release::wait_for_lock_release(
+        &profile.join("portal-credentials/credentials.lock"),
+    );
+}
+
 #[test]
 fn inventory_reopens_all_entries_and_resumes_after_a_removed_anchor() {
     use std::collections::BTreeSet;
@@ -90,6 +97,8 @@ fn inventory_reopens_all_entries_and_resumes_after_a_removed_anchor() {
         })
         .unwrap();
     let anchor = first.entries.last().unwrap();
+    // The catalogue was last written while seeding it.
+    wait_for_catalogue_release(temp.path());
     reopened
         .writable()
         .unwrap()
@@ -242,6 +251,7 @@ fn cancelling_entry_consumes_the_prompt_without_saving_a_credential() {
             .entries
             .is_empty()
     );
+    wait_for_catalogue_release(temp.path());
     assert!(matches!(
         vault.new_entry(account, &mutation, manual, None, |_| panic!(
             "cancelled prompt replayed"

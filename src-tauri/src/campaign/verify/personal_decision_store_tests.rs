@@ -1,5 +1,6 @@
 //! Disposable native controls for the personal decision publication boundary.
 use super::*;
+use crate::lock_release::wait_for_lock_release;
 use std::{cell::Cell, fs, os::unix::fs::PermissionsExt};
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -95,6 +96,7 @@ fn personal_decision_exact_replay_and_conflict_preserve_original_bytes() {
     assert_eq!(fs::read(&leaf).unwrap(), original);
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     drop(store);
+    wait_for_lock_release(temp.path());
     let read = Store::new(&root, scope, false, current).unwrap();
     assert_eq!(
         read.check(operation, &validate, |r| Ok(r.request == "intent"))
@@ -133,6 +135,7 @@ fn personal_decision_history_is_scoped_ordered_and_passive() {
     );
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     drop(reader);
+    wait_for_lock_release(temp.path());
     let writer = Store::new(&root, owner, true, current).unwrap();
     for n in (1..=21).rev() {
         let operation = Uuid::from_u128(n);
@@ -147,6 +150,7 @@ fn personal_decision_history_is_scoped_ordered_and_passive() {
             .unwrap();
     }
     drop(writer);
+    wait_for_lock_release(temp.path());
     for foreign in [other_goal, other_applicant, other_enrollment] {
         let read = Store::new(&root, foreign, false, current).unwrap();
         assert!(read.history(None, &validate).unwrap().rows.is_empty());
@@ -195,6 +199,7 @@ fn personal_decision_refuses_replaced_and_linked_objects() {
         )
         .unwrap();
     drop(writer);
+    wait_for_lock_release(temp.path());
     let original = fs::read(&leaf).unwrap();
     fs::rename(&leaf, &replaced).unwrap();
     fs::write(&leaf, original).unwrap();
@@ -255,6 +260,7 @@ fn personal_decision_prepublication_failure_leaves_no_name_and_late_loss_remains
     );
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     drop(writer);
+    wait_for_lock_release(temp.path());
     let lost_after = || {
         if leaf.exists() {
             Err(Error::StaleParent)
@@ -277,6 +283,7 @@ fn personal_decision_prepublication_failure_leaves_no_name_and_late_loss_remains
     );
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     drop(writer);
+    wait_for_lock_release(temp.path());
     let reader = Store::new(&root, owner, false, current).unwrap();
     assert_eq!(
         reader.check(operation, &validate, |_| Ok(true)).unwrap(),
@@ -429,6 +436,7 @@ fn personal_decision_sync_failure_before_and_after_publication_keeps_distinct_ou
     );
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     drop(writer);
+    wait_for_lock_release(temp.path());
     let reader = Store::new(&root, owner, false, current).unwrap();
     assert_eq!(
         reader.check(operation, &validate, |_| Ok(true)).unwrap(),
@@ -439,6 +447,7 @@ fn personal_decision_sync_failure_before_and_after_publication_keeps_distinct_ou
         Err(Error::StoreUnavailable)
     ));
     drop(reader);
+    wait_for_lock_release(temp.path());
     assert!(Store::new(&root, owner, true, current).is_ok());
 }
 
@@ -580,6 +589,7 @@ fn borrowed_personal_decision_keeps_the_original_lock_for_read_and_publication()
     ));
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     drop(locked);
+    wait_for_lock_release(temp.path());
     let reader = Store::new(&original, scope, false, current).unwrap();
     assert_eq!(
         reader.check(operation, &validate, |_| Ok(true)).unwrap(),
@@ -678,6 +688,7 @@ fn personal_decision_receipts_stay_usable_after_a_disk_renumbering() {
         Error::WriteOutcomeUnknown
     );
     drop(writer);
+    wait_for_lock_release(temp.path());
     let originals = [first, second].map(|operation| fs::read(leaf(operation)).unwrap());
 
     let restarted = crate::recorded_object::renumbered_disk::restart();
@@ -720,10 +731,12 @@ fn personal_decision_receipts_stay_usable_after_a_disk_renumbering() {
         [first, second, third].map(|operation| payload(operation, "intent"))
     );
     drop(writer);
+    wait_for_lock_release(temp.path());
     drop(restarted);
     let reader = Store::new(&root, owner, false, current).unwrap();
     assert_eq!(reader.history(None, &validate).unwrap().rows.len(), 3);
     drop(reader);
+    wait_for_lock_release(temp.path());
     assert_eq!(
         [first, second].map(|operation| fs::read(leaf(operation)).unwrap()),
         originals
@@ -750,6 +763,7 @@ fn personal_decision_renumbering_does_not_admit_a_copied_or_foreign_receipt() {
                 same,
             )
             .unwrap();
+        wait_for_lock_release(temp.path());
     }
     let _restarted = crate::recorded_object::renumbered_disk::restart();
     let refused = |root: &File| {
