@@ -482,6 +482,7 @@ pub fn run() {
                     && let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>()
                 {
                     reviews.photo_editor.page_replaced();
+                    reviews.letter_files.page_replaced();
                 }
                 if window.label() == "main"
                     && let Some(reviews) =
@@ -531,7 +532,8 @@ pub fn run() {
                                 value: 1, writable: false, configurable: false
                             }});
                         }}
-                        for (const name of ["__KAREERO_SAVED_MODEL_CHECK__", "__KAREERO_SAVED_PANTA_CRITERIA__"]) {{
+                        for (const name of ["__KAREERO_SAVED_MODEL_CHECK__", "__KAREERO_SAVED_PANTA_CRITERIA__",
+                            "__KAREERO_WRITING_PREFERENCES__"]) {{
                             Object.defineProperty(window, name, {{
                                 value: 1,
                                 writable: false,
@@ -555,11 +557,13 @@ pub fn run() {
                 .inner_size(960.0, 700.0)
                 .min_inner_size(600.0, 480.0)
                 .on_page_load(|window, page| {
-                    if matches!(page.event(), tauri::webview::PageLoadEvent::Started)
-                        && let Some(reviews) =
-                            window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>()
-                    {
-                        reviews.page_replaced();
+                    if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
+                        if let Some(reviews) = window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>() {
+                            reviews.page_replaced();
+                        }
+                        if let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>() {
+                            reviews.letter_files.page_replaced();
+                        }
                     }
                 })
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
@@ -742,6 +746,8 @@ pub fn run() {
             applicant_enrollment_commands::confirm_local_applicant,
             applicant_enrollment_commands::check_local_applicant,
             applicant_enrollment_review::review_local_applicant,
+            #[cfg(target_os = "linux")]
+            applicant_enrollment_review::manage_writing_preference,
             applicant_enrollment_bootstrap::prepare_applicant_registry,
             list_profile_facts,
             get_profile_fact,

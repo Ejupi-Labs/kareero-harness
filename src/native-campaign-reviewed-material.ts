@@ -1,4 +1,5 @@
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
+import { localLetterRecovery, type LocalLetterExpected, type LocalLetterIntent } from './campaign-local-letter';
 import { createLetterFileService } from './campaign-letter-file';
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { createEarlierLetterReader } from './earlier-letter-wording';
@@ -16,9 +17,10 @@ import { denseArray, fields, layoutInput, validLayoutInput, validLayoutPreview, 
 import { createGraphicalFileService, validGraphicalReview, type GraphicalReview } from './campaign-cv-graphical-file';
 import { createCvPhotoService } from './native-cv-photo';
 import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
+import type { WritingPreferenceAccess } from './writing-preference-view-contract';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-type Options = { onLocateSavedFile?: (file: SavedMaterialLocation, current: () => boolean) => Promise<boolean>; cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; makeId?: () => string };
+type Options = WritingPreferenceAccess & { onLocateSavedFile?: (file: SavedMaterialLocation, current: () => boolean) => Promise<boolean>; cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; letterPublication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; makeId?: () => string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvDraftService {
@@ -108,6 +110,12 @@ function unavailableSection(row: Record<string, unknown>, goalId: string): Unava
 
 function legacyItem(item: Record<string, unknown>, input: ListInput): HistoryItem | null {
   const { goalId, operationId, originalLetter } = input;
+  if (item.state === 'local_letter_unavailable') {
+    if ((operationId ?? originalLetter?.operationId) !== undefined || !exactKeys(item, ['state', 'goalId', 'operation', 'contentDigest']) ||
+        item.goalId !== goalId || !operation(item.operation) || typeof item.contentDigest !== 'string' ||
+        !/^[0-9a-f]{64}$/u.test(item.contentDigest)) return null;
+    return { unavailable: { kind: 'local_letter', operation: item.operation, contentDigest: item.contentDigest } };
+  }
   if (item.state === 'section_unavailable') {
     const identity = unavailableSection(item, goalId);
     return (operationId ?? originalLetter?.operationId) !== undefined || !identity ? null : { unavailable: identity };
@@ -148,7 +156,7 @@ async function readCatalogue(call: Call, input: ListInput): Promise<HistoryPage>
 }
 
 function closedLegacyReview(value: unknown): boolean {
-  if (!fields(value, ['operation', 'draft', 'contentDigest', 'state', 'document'], ['letterFileCustody']) ||
+  if (!fields(value, ['operation', 'draft', 'contentDigest', 'state', 'document'], ['letterFileCustody', 'localLetter']) ||
       !fields(value.operation, ['operationId', 'reviewDigest']) ||
       !fields(value.draft, ['request', 'eligibility', 'source', 'facts', 'paragraphs'], ['authoredWording', 'sectionMembership'])) return false;
   const { source, facts, paragraphs } = value.draft;
@@ -173,6 +181,7 @@ function mixedItem(value: unknown, goalId: string): DocumentHistoryItem | null {
         (value.reason !== 'collision' && value.reason !== 'unsupported' && value.reason !== 'unavailable')) return null;
     return { graphicalUnavailable: { operationId: value.operationId, reason: value.reason } };
   }
+  if (value.state === 'local_letter_unavailable') return operation(value.operation) ? legacyItem(value, { goalId, before: null }) : null;
   if (value.state === 'section_unavailable') {
     if (!fields(value, ['state', 'goalId', 'operation', 'contentDigest', 'root']) ||
         !fields(value.operation, ['operationId', 'reviewDigest']) || !fields(value.root, ['operationId', 'reviewDigest'])) return null;
@@ -315,11 +324,40 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     catalogue: (goalId, before) => readMaterialHistoryPage(call, goalId, before),
     list: (goalId, before, operationId) => readMaterialPage(call, goalId, before, operationId),
     async review(input: MaterialRequest) { try { const r = await call('review_campaign_material', { input }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
+    ...(options.writingPreferences ? {
+      async checkLetterInputs(request: MaterialRequest, publication: PacketPublication) {
+        return call('review_campaign_material', { input: { action: 'check_letter_inputs', request, publication } });
+      },
+      async checkLocalLetter(request: MaterialRequest) {
+        try {
+          const response = await call('review_campaign_material', { input: { action: 'check_local_letter', request } });
+          return object(response) ? { outcome: 'available' as const, value: response as unknown as LocalLetterExpected } : { outcome: 'unavailable' as const };
+        } catch { return { outcome: 'unavailable' as const }; }
+      },
+      async prepareLocalLetter(request: MaterialRequest, intent: LocalLetterIntent) {
+        try {
+          const response = await call('review_campaign_material', { input: { action: 'prepare_local_letter', request, intent } });
+          return object(response) ? { outcome: 'available' as const, value: response as unknown as MaterialReview } : { outcome: 'unavailable' as const };
+        } catch (reason) {
+          // A changed source or direction is rejected before the material is committed.
+          // An unconfirmed write must keep its original operation and intent.
+          return reason === 'stale_revision' || reason === 'stale_evidence'
+            ? { outcome: 'stale' as const } : { outcome: 'unavailable' as const };
+        }
+      },
+      async recoverLocalLetter(request: MaterialRequest, intent: LocalLetterIntent) {
+        try {
+          const response = await call('review_campaign_material', { input: { action: 'recover_local_letter', request, intent } });
+          return localLetterRecovery(response) ? response : { status: 'unavailable' as const };
+        } catch { return { status: 'unavailable' as const }; }
+      },
+    } : {}),
     async present(operation: MaterialOperation) { try { const r = await call('present_campaign_material', { input: { operation } }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
     async save(operation: MaterialOperation) { try { const r = await call('save_campaign_material', { input: { operation } }); return object(r) && object(r.operation) && object(r.document) ? { outcome: 'available', value: { operation: r.operation as MaterialOperation, document: r.document as SavedDocument } } : { outcome: 'unavailable' }; } catch (reason) { return { outcome: reason === 'draft_owns_review' ? 'draft_owned' : 'unavailable' }; } },
     async check(operation: MaterialOperation) { try { const r = await call('check_campaign_material', { input: { operation } }); if (object(r) && object(r.operation) && r.outcome === 'saved' && object(r.document)) return { outcome: 'saved', operation: r.operation as MaterialOperation, document: r.document as SavedDocument }; if (object(r) && object(r.operation) && r.outcome === 'not_observed' && r.document === null) return { outcome: 'not_observed', operation: r.operation as MaterialOperation }; return { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
   };
-  return createCampaignReviewedMaterial({ context: options.context, goalTitle: options.goalTitle, publication: options.publication,
+  return createCampaignReviewedMaterial({ context: options.context, goalTitle: options.goalTitle, publication: options.publication, letterPublication: options.letterPublication,
+    writingPreferences: options.writingPreferences, onWritingCareerProfile: options.onWritingCareerProfile,
     cvReceipts: new SavedCvReceipts(options.context.selection.goalId, call),
     checkDraftEntry: options.checkDraftEntry, service, cvDrafts: createNativeCvDraftService(call), readLetter: createNativeLetterRead(call),
     saveLetterDraft: createNativeLetterSave(call),

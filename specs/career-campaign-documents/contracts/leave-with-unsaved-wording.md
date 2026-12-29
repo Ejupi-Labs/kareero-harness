@@ -24,6 +24,14 @@ A retained candidate list can sit above a shortlist whose open row holds the edi
 
 The covered application itself stays. Returning from the candidate shows it again with an unsaved cover letter, the choices for a new document and everything else it held, and its own Back action returns to the shortlist. This also holds where saved materials keep their retained navigation.
 
+## Writing preferences
+
+A direction I am typing in **Writing preferences** is protected the same way, from Settings and from Cover letter preparation. Its exits are **Back**, **Cancel** of the direction being typed, Today and Settings. **Keep editing** returns to the text with its selection, or to the heading of the review. Leaving Writing preferences for a letter returns that letter with its unfinished input, whether or not I discarded a direction on the way.
+
+Words are at stake while the text or its languages differ from what the edit started from, and while a change that was refused or left unconfirmed is held only on the page. Nothing is asked for an unchanged direction, a withdrawal, or a change that storage already holds.
+
+A change I confirmed with **Save direction** has been handed to storage. Leaving while its answer is outstanding does not ask and does not make me wait, and the late answer cannot repaint another visit.
+
 ## Answers typed into an application
 
 Answers typed into an application for a saved listing follow the same rule, whether the listing came from Panta, from the browser or was entered by hand. **Back to listing** and, on an Agent page, **Back to agent session** never discard them silently. This also holds when the application was opened from a Panta search on that page. With nothing typed, or nothing left unsaved, the exit leaves at once.

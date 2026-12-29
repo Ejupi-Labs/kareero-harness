@@ -1,7 +1,9 @@
+import { localDirectionSource } from './campaign-local-letter';
+import type { WritingPreferenceAdapter } from './writing-preference-view-contract';
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import { invoke } from '@tauri-apps/api/core';
-import { agreesWithLetterFile, appendMaterialText, confirmsMaterialFile, letterFileHold, materialFileIdentity, recordedLetterFile, sameMaterialReview, validHistoricalMaterial, validHistoricalProjection, type LetterHistoryAnchor, type MaterialReview, type UnavailableSectionReview } from './campaign-reviewed-material';
+import { agreesWithLetterFile, appendMaterialText, confirmsMaterialFile, letterFileHold, materialFileIdentity, recordedLetterFile, sameMaterialReview, validHistoricalMaterial, validHistoricalProjection, type LetterHistoryAnchor, type MaterialReview, type UnavailableReview } from './campaign-reviewed-material';
 import { isGoalId, newGoalId, type Invoke } from './local-goals';
 import { createNativeCvDraftService, type DocumentHistoryItem, readDocumentHistoryPage, readMaterialHistoryPage, readMaterialPage, readOriginalLetterHistory } from './native-campaign-reviewed-material';
 import type { GraphicalReview } from './campaign-cv-graphical-file';
@@ -29,6 +31,7 @@ import { createProfileAdapter } from './local-profile-facts';
 import { object } from './campaign-packet-row';
 import type { AppStatusPublication, OpenCareerProfile } from './campaign-cv-wording-editor';
 import type { StatusPublication } from './workspace-controls';
+import { personalLetterNotice } from './personal-letter-delivery';
 
 let historyNumber = 0;
 
@@ -36,10 +39,11 @@ export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean }
 export type HistoryGraphicalEntry = GraphicalFileReference & { focusOnMount: boolean };
 type HistoryDraftOptions = { workspace?: CvDraftWorkspace; makeId?: () => string;
   announce?: (text: string) => StatusPublication | void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined;
-  correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages };
+  correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages; writingPreferences?: WritingPreferenceAdapter };
 export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke,
   initialLetter?: HistoryLetterEntry, initialGraphical?: HistoryGraphicalEntry, draftOptions: HistoryDraftOptions = {},
   focusOnMount = false) {
+  const { writingPreferences } = draftOptions;
   const doc = host.ownerDocument;
   const heading = doc.createElement('h1');
   heading.textContent = 'Document review history';
@@ -48,6 +52,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   catalogMessage.setAttribute('role', 'status');
   reviewMessage.setAttribute('role', 'status');
   const list = doc.createElement('ul'), detail = doc.createElement('section');
+  let localDirection: ReturnType<typeof localDirectionSource> | undefined;
   const rows = new Map<string, MaterialReview>();
   const cues = referenceCues();
   // The first review shown with each file version. Another one adds its own review label.
@@ -62,9 +67,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   const heldFiles = new Set<string>();
   const heldInteractions = new Set<AbortController>();
   let fileRefusal: { id: string; message: string } | undefined;
-  const unavailable = new Map<string, UnavailableSectionReview>();
+  const unavailable = new Map<string, UnavailableReview>();
   // A refresh replaces the visible pages. Keep the first section identity even when its row moves off the page.
-  const sectionIdentities = new Map<string, UnavailableSectionReview>();
+  const sectionIdentities = new Map<string, UnavailableReview>();
   const drafts = createNativeCvDraftService(call);
   const pairs = drafts.graphicalFile && createSavedCvPairs(call, goalId, receipts, drafts.graphicalFile.readContents);
   const letter = initialLetter && structuredClone(initialLetter);
@@ -364,7 +369,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
 
   function choiceIdentity(row: MaterialReview) {
     const source = row.draft.source.officialSource;
-    const kind = row.draft.request.kind === 'letter' ? 'Cover letter' : 'CV variant';
+    const kind = row.draft.request.kind !== 'letter' ? 'CV variant' : row.localLetter ? 'Personal letter' : 'Cover letter';
     return { binding: reviewBinding(row), kind, title: row.draft.source.listingTitle,
       source: `Source ${source.authority} / ${source.tenant} / ${source.postingId}` };
   }
@@ -414,7 +419,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     return sameOrder(membership.original, membership.included) ? 'original' : 'different';
   }
 
-  function reviewChoice(row: MaterialReview | UnavailableSectionReview) {
+  function reviewChoice(row: MaterialReview | UnavailableReview) {
     const id = row.operation.operationId, original = recordedChoices.get(id);
     const knownLetter = knownLetterFiles.get(id), exactLetter = letterChoices.get(id);
     const last = receipts.last(id);
@@ -422,6 +427,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       file: SavedDocument | null | undefined, referenceLabel: string) =>
       ({ id, ...identity, state: `${state} · Check this review`, compactState, held: true, file, referenceLabel, order: undefined });
     if (!('draft' in row)) {
+      // A personal letter which its applicant cannot be checked for is named, never read.
+      if ('kind' in row) return { id, binding: reviewBinding(row), kind: 'Personal letter', title: '', source: '',
+        compactState: 'Local cover letter unavailable', held: true, state: 'Check this review',
+        file: undefined, referenceLabel: 'File version', order: undefined };
       const unknown = { binding: reviewBinding(row), kind: 'CV variant', title: '', source: '' };
       return { id, ...(original ?? unknown), compactState: 'CV section review unavailable', held: true,
         state: last ? `CV section review unavailable · ${unconfirmedCvFile(last)} · Check this review` : 'Check this review',
@@ -441,7 +450,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       !agreesWithLetterFile(evidence, letterFile ?? recorded));
     if (hold || conflict) {
       const identity = original ?? (exact && choiceIdentity(exact)) ?? (conflict
-        ? { binding: reviewBinding(row), kind: 'Cover letter', title: '', source: '' } : choiceIdentity(row));
+        ? { binding: reviewBinding(row), kind: row.localLetter ? 'Personal letter' : 'Cover letter', title: '', source: '' }
+        : choiceIdentity(row));
       return heldChoice(identity, hold ?? letterRefusal(letterFile, recorded), 'Unconfirmed', letterFile ?? recorded,
         letterFile ? 'Last confirmed file version' : 'Unconfirmed recorded file version');
     }
@@ -452,9 +462,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       referenceLabel: 'File version', order };
   }
 
-  function paintChoice(control: HTMLButtonElement, row: MaterialReview | UnavailableSectionReview) {
+  function paintChoice(control: HTMLButtonElement, row: MaterialReview | UnavailableReview) {
     const choice = reviewChoice(row), file = choice.file;
     const action = choice.held ? 'Check this review'
+      : choice.kind === 'Personal letter' ? 'Open personal letter review'
       : choice.kind === 'Cover letter' ? 'Open cover letter review' : 'Open CV review';
     const job = choice.title ? shortJobTitle(choice.title)
       : 'draft' in row ? 'Job title unavailable' : '';
@@ -468,7 +479,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       fileOwners.set(file.fileVersionId, owner);
       if (owner !== choice.id) version += ` · ${reviewCue()}`;
     }
-    const label = [action, choice.held && choice.kind === 'Cover letter' ? choice.kind : '', job,
+    const personal = choice.kind === 'Personal letter';
+    const label = [action, choice.held && (personal || choice.kind === 'Cover letter') ? choice.kind : '', job,
       choice.compactState, order, version].filter(Boolean).join(' · ');
     const reviewReference = `Review ID ${choice.id}`;
     const stated = choice.held ? choice.state.replace(/(^| · )Check this review$/, '') : '';
@@ -483,6 +495,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       reason: choice.held ? choice.state : '',
       order: choice.order === 'original' ? 'The sections appear in the same order as in the original CV.'
         : choice.order === 'different' ? 'The same sections appear in a different order from the original CV.' : '',
+      notice: personal ? personalLetterNotice : '',
     }, paint => {
       // A new row has nothing to protect. An existing one keeps selected or pressed lines until released.
       if (control.isConnected) updateLetterText(control.parentElement!, () => control.isConnected, paint);
@@ -718,23 +731,28 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
 
   function reportCatalogSize(recovered: string[] = []) {
     const count = rows.size + unavailable.size + graphRows.size;
-    const notice = recovered.length === 1 ? `CV section review ${recovered[0]} is available. `
-      : recovered.length ? `${recovered.length} CV section reviews are available again. ` : '';
-    catalogMessage.textContent = count ? `${notice}${count} document reviews shown.${unavailable.size ? ` Unavailable CV section reviews: ${unavailable.size}.` : ''}`
+    const localHeld = [...unavailable.values()].filter(row => 'kind' in row).length;
+    const cvHeld = unavailable.size - localHeld;
+    const localRestored = recovered.some(id => { const identity = sectionIdentities.get(id); return identity && 'kind' in identity; });
+    const notice = recovered.length === 1 ? `${localRestored ? 'Local cover letter' : 'CV section review'} ${recovered[0]} is available. `
+      : recovered.length ? `${recovered.length} ${localRestored ? 'document' : 'CV section'} reviews are available again. ` : '';
+    catalogMessage.textContent = count ? `${notice}${count} document reviews shown.${cvHeld ? ` Unavailable CV section reviews: ${cvHeld}.` : ''}${localHeld ? ` Unavailable local cover letters: ${localHeld}.` : ''}`
       : 'No document reviews have been recorded for this goal.';
   }
-  function rememberSection(row: MaterialReview | UnavailableSectionReview) {
+  function rememberSection(row: MaterialReview | UnavailableReview) {
     const { operation, contentDigest } = row;
     const known = sectionIdentities.get(operation.operationId);
     if (known) return known;
-    const root = 'draft' in row ? row.draft.sectionMembership?.root : row.root;
-    if (!root) return;
-    const identity = structuredClone({ operation, contentDigest, root });
+    const local = 'draft' in row ? !!row.localLetter : 'kind' in row;
+    const root = 'draft' in row ? row.draft.sectionMembership?.root : 'root' in row ? row.root : undefined;
+    if (!local && !root) return;
+    const identity: UnavailableReview = local ? structuredClone({ operation, contentDigest, kind: 'local_letter' as const }) :
+      structuredClone({ operation, contentDigest, root: root! });
     sectionIdentities.set(operation.operationId, identity);
     return identity;
   }
-  const matchesSection = (review: MaterialReview, identity: UnavailableSectionReview | undefined) => !identity ||
-    (reviewBinding(review) === reviewBinding(identity) && sameValue(review.draft.sectionMembership?.root, identity.root));
+  const matchesSection = (review: MaterialReview, identity: UnavailableReview | undefined) => !identity ||
+    (reviewBinding(review) === reviewBinding(identity) && ('kind' in identity ? !!review.localLetter : sameValue(review.draft.sectionMembership?.root, identity.root)));
 
   function checkGraphicalIdentity(observed: DocumentHistoryItem) {
     if (!openedGraphical || openedGraphical.held || historyPosition(observed) !== openedGraphical.review.operation.operationId) return;
@@ -853,7 +871,16 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
                 displayed.review = item.review;
               }
             }
-          } else { unavailable.set(id, item.unavailable); receipts.hold(id); pairs?.hold(id); }
+          } else {
+            unavailable.set(id, item.unavailable);
+            if ('kind' in item.unavailable) {
+              recordedChoices.delete(id); letterChoices.delete(id); knownLetterFiles.delete(id);
+              if (displayed?.review.operation.operationId === id) {
+                localDirection?.dispose(); localDirection = undefined;
+                displayed = null; detail.replaceChildren(); displayedReview = 0;
+              }
+            } else { receipts.hold(id); pairs?.hold(id); }
+          }
           if (reader && focusedReview === reviewChoice(row).binding && reader.parentElement instanceof HTMLLIElement) {
             retained = reader.parentElement;
             paintChoice(reader, row);
@@ -1107,7 +1134,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (statusMessage.textContent !== prompt) writeStatus(statusMessage, prompt);
     const known = knownLetterFiles.get(id);
     const listed = rows.get(id), held = unavailable.get(id) ?? (!listed ? sectionIdentities.get(id) : undefined);
-    const checkingCv = !!held || !!receipts.last(id) || heldFiles.has(id);
+    const heldLocal = held && 'kind' in held ? held : undefined;
+    const checkingCv = !!held && !heldLocal || !!receipts.last(id) || heldFiles.has(id);
     pendingSectionRead = checkingCv ? current : undefined;
     if (checkingCv && pendingRefresh === catalogRead) {
       catalogRead++;
@@ -1123,7 +1151,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     const exactReview = (page: Awaited<ReturnType<typeof readOriginalLetterHistory>>) =>
       page.outcome === 'available' && page.value.nextBefore === null && page.value.reviews.length === 1 ? page.value.reviews[0] : null;
     const listedLetter = row ?? listed;
-    let exact = original?.original ?? known?.original ?? letterChoices.get(id)?.review?.operation ??
+    let exact = original?.original ?? known?.original ?? letterChoices.get(id)?.review?.operation ?? heldLocal?.operation ??
       (listedLetter?.draft.request.kind === 'letter' ? listedLetter.operation : undefined);
     let discovered: MaterialReview | null = null;
     let found: MaterialReview | null = null;
@@ -1185,8 +1213,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         || (letterRead && !matchesReview(found, previousLetter?.review))
         || (!receipts.observe(found) && !(receipts.recorded(found) &&
           (!row || sameMaterialReview(found, row) && sameValue(found.document, row.document))))) {
-      holdFile(id);
-      const refusal = letterRefusal(file, recorded);
+      if (!heldLocal) holdFile(id);
+      const refusal = heldLocal ? 'The local cover letter is unavailable. Check this review again or refresh History.' : letterRefusal(file, recorded);
       if (letterRead) {
         letterChoices.set(id, { review: previousLetter?.review, refusal });
         const currentRow = rows.get(id), control = rowControl(id);
@@ -1196,7 +1224,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       else if (receipts.last(id)) {
         fileRefusal = { id, message: `${unconfirmedCvFile(receipts.last(id))}. Recheck this review or refresh History.` };
         statusMessage.textContent = fileRefusal.message;
-      } else statusMessage.textContent = held ? `CV section review ${id} is unavailable. Check this review again or refresh History.` : refusal;
+      } else statusMessage.textContent = held ? `${heldLocal ? 'Local cover letter' : 'CV section review'} ${id} is unavailable. Check this review again or refresh History.` : refusal;
       return;
     }
     const laterScroll = !position.unchanged() ? captureDocumentScroll(doc) : undefined;
@@ -1272,6 +1300,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     displayedReview = current;
     cvDetail = undefined;
     openedGraphical = undefined;
+    localDirection?.dispose(); localDirection = undefined;
     detail.replaceChildren();
     const title = doc.createElement('h2'); title.tabIndex = -1;
     title.textContent = found.draft.source.listingTitle;
@@ -1279,6 +1308,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     displayed = { review: found, title, status };
     status.textContent = summary;
     detail.append(title, status);
+    if (found.localLetter) {
+      const notice = doc.createElement('p'); notice.textContent = personalLetterNotice;
+      detail.append(notice);
+    }
     if (found.draft.request.kind === 'cv') {
       const controls = doc.createElement('div');
       cvDetail = { id, status, controls };
@@ -1286,6 +1319,11 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       showFile(id);
     }
     appendMaterialText(detail, found);
+    if (found.localLetter && writingPreferences) {
+      localDirection = localDirectionSource(doc, writingPreferences, found.localLetter.direction,
+        () => currentHost() && displayedReview === current);
+      detail.append(localDirection.panel);
+    }
     if (found.draft.request.kind === 'cv') {
       const anchor = { goalId, review: found.operation };
       detail.append(...recoveryControls(found, anchor, current));
@@ -1425,6 +1463,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     retainedPageSelection?.abort(); retainedStatusSelection?.abort();
     for (const pending of progress.values()) pending.waiting?.abort();
     for (const interaction of heldInteractions) interaction.abort();
+    localDirection?.dispose();
     gestures.abort(); textInteraction.dispose(); section.remove();
   } };
 }

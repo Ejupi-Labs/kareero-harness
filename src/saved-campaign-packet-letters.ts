@@ -1,4 +1,6 @@
 import { validLetterRevision, letterSlots } from './campaign-letter-draft';
+import { appendLocalLetterBody, validReadLocalLetter } from './campaign-local-letter';
+import { personalLetterNotice } from './personal-letter-delivery';
 import type { ReviewedLetterFile } from './campaign-letter-file';
 import type { MaterialOperation } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
@@ -11,7 +13,8 @@ import { focusWorkspaceControl } from './workspace-focus';
 type LetterPin = {
   original: MaterialOperation; revisionId: string; ordinal: number; origin: MaterialOperation; document: SavedDocument;
 };
-type LetterItem = { status: 'saved' | 'unavailable'; pin: LetterPin };
+// A personal letter is one which Kareero cannot send.
+type LetterItem = { status: 'saved' | 'unavailable'; personal?: true; pin: LetterPin };
 type LetterList = { items: LetterItem[]; incomplete: boolean };
 type ReadLetters = ReturnType<typeof createNativeSavedPacketLetters>;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -39,7 +42,8 @@ function validPin(value: unknown): value is LetterPin {
     (document.duplicateOf === null || isGoalId(document.duplicateOf) && document.duplicateOf !== document.fileVersionId);
 }
 
-function validFile(value: unknown, reference: SavedPacketCvReference, pin: LetterPin): value is ReviewedLetterFile {
+function validFile(value: unknown, reference: SavedPacketCvReference, pin: LetterPin,
+  personal: boolean): value is ReviewedLetterFile {
   if (!keys(value, 'input', 'contents', 'filename', 'byteLength', 'contentDigest', 'reviewDigest') ||
       value.filename !== pin.document.filename || value.byteLength !== pin.document.byteLength ||
       value.contentDigest !== pin.document.contentDigest || value.reviewDigest !== pin.origin.reviewDigest) return false;
@@ -47,7 +51,7 @@ function validFile(value: unknown, reference: SavedPacketCvReference, pin: Lette
   if (!exactSavedPacketValue(value.input, { anchor: { vacancy: { kind: 'campaign', campaignId },
     assessment: assessmentId, selection, original: pin.original }, revisionId: pin.revisionId })) return false;
   const contents = value.contents;
-  if (!keys(contents, 'title', 'revision', 'facts', 'narrative')) return false;
+  if (!keys(contents, 'title', 'revision', 'facts', 'narrative', ...personal ? ['localLetter'] : [])) return false;
   return !(contents.title !== source.listingTitle || !safeText(contents.title, 2000) || !validLetterRevision(contents.revision, pin.original) ||
     contents.revision.id !== pin.revisionId || contents.revision.ordinal !== pin.ordinal ||
     !exactSavedPacketValue(contents.revision, {
@@ -61,7 +65,10 @@ function validFile(value: unknown, reference: SavedPacketCvReference, pin: Lette
     (!contents.facts.length && contents.narrative === null) ||
     !(contents.narrative === null || keys(contents.narrative, 'fileVersionId', 'contentDigest', 'excerpt') &&
       isGoalId(contents.narrative.fileVersionId) && digest(contents.narrative.contentDigest) &&
-      safeText(contents.narrative.excerpt, 2400)));
+      safeText(contents.narrative.excerpt, 2400))) &&
+    (!personal || validReadLocalLetter(contents.localLetter, contents.title,
+      contents.facts as ReviewedLetterFile['contents']['facts'],
+      contents.narrative as ReviewedLetterFile['contents']['narrative']));
 }
 
 export function createNativeSavedPacketLetters(call: Invoke) {
@@ -82,20 +89,22 @@ export function createNativeSavedPacketLetters(call: Invoke) {
         const origins = new Set<string>(), versions = new Set<string>();
         const items: LetterItem[] = [];
         for (const item of reply.items) {
-          if (!keys(item, 'status', 'pin') || (item.status !== 'saved' && item.status !== 'unavailable') || !validPin(item.pin) ||
+          const personal = object(item) && Object.hasOwn(item, 'personal');
+          if (!keys(item, 'status', 'pin', ...personal ? ['personal'] : []) || personal && item.personal !== true ||
+              (item.status !== 'saved' && item.status !== 'unavailable') || !validPin(item.pin) ||
               origins.has(item.pin.origin.operationId) || versions.has(item.pin.document.fileVersionId)) return null;
           origins.add(item.pin.origin.operationId); versions.add(item.pin.document.fileVersionId);
-          items.push({ status: item.status, pin: structuredClone(item.pin) });
+          items.push({ status: item.status, pin: structuredClone(item.pin), ...personal ? { personal: true as const } : {} });
         }
         return { items, incomplete: reply.incomplete };
       } catch { return null; }
     },
-    async open(reference: SavedPacketCvReference, pin: LetterPin): Promise<ReviewedLetterFile | null> {
+    async open(reference: SavedPacketCvReference, pin: LetterPin, personal = false): Promise<ReviewedLetterFile | null> {
       try {
         const reply = await send(reference, pin);
         return keys(reply, 'state', 'reference', 'pin', 'file') && reply.state === 'opened' &&
           exactSavedPacketValue(reply.reference, reference) && exactSavedPacketValue(reply.pin, pin) &&
-          validFile(reply.file, reference, pin) ? structuredClone(reply.file) : null;
+          validFile(reply.file, reference, pin, personal) ? structuredClone(reply.file) : null;
       } catch { return null; }
     },
   };
@@ -180,15 +189,17 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
       status.textContent = 'Saved letters could not be verified. Choose Find saved letters to try again.';
       return;
     }
-    for (const { status: state, pin } of result.items) {
+    for (const { status: state, personal, pin } of result.items) {
       const row = doc.createElement('li');
       const caption = `${pin.document.filename} · Revision ${pin.ordinal} · Version ${pin.document.fileVersionId}`;
-      paragraph(row, 'Letter saved separately · Not attached');
+      paragraph(row, `${personal ? 'Personal letter' : 'Letter'} saved separately · Not attached`);
+      if (personal) paragraph(row, personalLetterNotice);
       paragraph(row, caption);
       if (state === 'unavailable') paragraph(row, 'This recorded file is unavailable to open.');
       else {
-        const open = action('Open letter', trigger => void show(pin, trigger));
-        open.setAttribute('aria-label', 'Open letter · ' + caption);
+        const name = personal ? 'Open personal letter' : 'Open letter';
+        const open = action(name, trigger => void show(pin, !!personal, trigger));
+        open.setAttribute('aria-label', `${name} · ${caption}`);
         row.append(open);
       }
       list.append(row);
@@ -197,11 +208,11 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
       : result.items.length ? 'Saved letters are listed separately from this packet.' : 'No separate saved letters were found for this packet.';
     status.textContent = listStatus;
   }
-  async function show(pin: LetterPin, opener: HTMLButtonElement) {
+  async function show(pin: LetterPin, personal: boolean, opener: HTMLButtonElement) {
     const ticket = begin('open', opener), ownsFocus = checkpoint();
     closeDetail();
     status.textContent = 'Checking this saved letter…';
-    const file = await read.open(reference, pin);
+    const file = await read.open(reference, pin, personal);
     if (ticket !== sequence) return;
     if (!active() || !list.contains(opener)) return retirePending();
     pending = undefined;
@@ -219,7 +230,8 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
       focusWorkspaceControl(list.contains(opener) && opener.isConnected ? opener : heading);
     });
     detail.append(title, back);
-    paragraph(detail, 'Letter saved separately · Not attached');
+    paragraph(detail, `${personal ? 'Personal letter' : 'Letter'} saved separately · Not attached`);
+    if (personal) paragraph(detail, personalLetterNotice);
     paragraph(detail, file.contents.title);
     const source = reference.packet.binding.eligibility.vacancySourceIdentity;
     paragraph(detail, `Verified source: ${source.authority} · ${source.tenant} · Posting reference: ${source.postingId}`);
@@ -229,18 +241,26 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
       const part = doc.createElement('h5'); part.textContent = letterSlots[slot];
       detail.append(part); paragraph(detail, wording[slot]);
     };
-    authored('opening');
-    authored('motivation');
-    if (file.contents.narrative) {
-      const narrative = file.contents.narrative;
-      paragraph(detail, `Selected narrative · Version ${narrative.fileVersionId} · SHA-256 ${narrative.contentDigest}`);
-      paragraph(detail, narrative.excerpt);
+    // The same order as the file: a finished personal letter places the person's own words itself.
+    const local = file.contents.localLetter;
+    if (local?.letter.version === 'v2') appendLocalLetterBody(detail, local, wording);
+    else {
+      authored('opening');
+      authored('motivation');
+      if (local) appendLocalLetterBody(detail, local);
+      else {
+        if (file.contents.narrative) {
+          const narrative = file.contents.narrative;
+          paragraph(detail, `Selected narrative · Version ${narrative.fileVersionId} · SHA-256 ${narrative.contentDigest}`);
+          paragraph(detail, narrative.excerpt);
+        }
+        for (const fact of file.contents.facts) {
+          paragraph(detail, `Confirmed fact · ${fact.id} · Revision ${fact.revision}`);
+          paragraph(detail, fact.wording);
+        }
+      }
+      authored('closing');
     }
-    for (const fact of file.contents.facts) {
-      paragraph(detail, `Confirmed fact · ${fact.id} · Revision ${fact.revision}`);
-      paragraph(detail, fact.wording);
-    }
-    authored('closing');
     paragraph(detail, `${file.filename} · ${file.byteLength} bytes · SHA-256 ${file.contentDigest}`);
     detail.hidden = false;
     // Focus on the opened title says what opened. A person who moved on hears where it is instead.

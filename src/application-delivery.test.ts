@@ -67,6 +67,23 @@ async function reachReview() {
   await flush();
 }
 
+it('names a personal letter that cannot be placed and says what to do instead', async () => {
+  const { deliver } = delivery(command => {
+    switch (command.action) {
+      case 'status': return { kind: 'ready' };
+      case 'open': return form;
+      case 'review': return { ...review, kind: 'review' };
+      default: return Promise.reject({ code: 'personal_letter_not_delivered', letterVersion: id(7) });
+    }
+  });
+  await reachReview();
+  click('place');
+  await flush();
+  expect(root.textContent).toContain(`Cover letter.docx, version ${id(7)}, is a personal letter, which Kareero cannot send yet.`);
+  expect(root.textContent).toContain('prepare a packet without this letter');
+  expect(deliver.mock.calls.map(([, command]) => command.action)).toEqual(['status', 'open', 'review', 'place']);
+});
+
 it('opens an exact packet by a passive read and makes placement and submission separate choices', async () => {
   const { deliver } = delivery(command => {
     switch (command.action) {

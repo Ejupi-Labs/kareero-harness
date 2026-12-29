@@ -80,6 +80,35 @@ fn verified_absent(path: &Path) -> Result<bool, ProfileError> {
     }
 }
 
+fn ordered_facts(snapshot: Snapshot) -> Vec<ProfileFact> {
+    let mut facts: Vec<_> = snapshot.facts.into_values().collect();
+    facts.sort_by(|a, b| {
+        b.confirmed_at
+            .cmp(&a.confirmed_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    facts
+}
+
+/// Use the same receipt and current-version validation as Career profile, in
+/// the caller's held read transaction. Never initialize or migrate this store.
+#[cfg(target_os = "linux")]
+pub(crate) fn confirmed_for_opening(db: &Connection) -> Result<Vec<ProfileFact>, ProfileError> {
+    validate_schema(db)?;
+    let oversized: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM profile_facts LIMIT 1 OFFSET 512) OR
+                EXISTS(SELECT 1 FROM profile_receipts LIMIT 1 OFFSET 8192)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| unavailable())?;
+    if oversized {
+        return Err(unavailable());
+    }
+    read_snapshot(db).map(ordered_facts)
+}
+
 impl ProfileFactStore {
     pub fn new(directory: impl AsRef<Path>) -> Self {
         Self {
@@ -275,13 +304,7 @@ impl ProfileFactStore {
     }
 
     pub fn list(&self) -> Result<Vec<ProfileFact>, ProfileError> {
-        let mut facts: Vec<_> = self.snapshot()?.facts.into_values().collect();
-        facts.sort_by(|a, b| {
-            b.confirmed_at
-                .cmp(&a.confirmed_at)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        Ok(facts)
+        self.snapshot().map(ordered_facts)
     }
 
     pub fn get(&self, id: &str) -> Result<Option<ProfileFact>, ProfileError> {

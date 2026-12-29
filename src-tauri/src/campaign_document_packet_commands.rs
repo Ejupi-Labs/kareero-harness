@@ -176,8 +176,10 @@ pub(crate) async fn read_saved_campaign_packet_letters<R: Runtime>(
     let Ok(path) = root(window.app_handle()) else {
         return Ok(saved_letters::Reply::Unavailable);
     };
+    // Only a personal letter needs the applicant's own configuration.
+    let config = window.app_handle().path().app_config_dir().ok();
     Ok(
-        tauri::async_runtime::spawn_blocking(move || lookup.read(&path))
+        tauri::async_runtime::spawn_blocking(move || lookup.read(config.as_deref(), &path))
             .await
             .unwrap_or(saved_letters::Reply::Unavailable),
     )

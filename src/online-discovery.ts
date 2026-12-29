@@ -1,5 +1,5 @@
 import type { RowPacketMount } from './campaign-packet-row';
-import { leaveOpenWording } from './campaign-cv-wording-editor';
+import { leaveOpenWording } from './unsaved-wording-departure';
 import type { Goal } from './local-goals';
 import { mountCampaignRunSettings } from './campaign-run-settings';
 import { createProfileAdapter, type Fact, type ProfileAdapter } from './local-profile-facts';

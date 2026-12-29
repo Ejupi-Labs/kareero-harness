@@ -696,7 +696,7 @@ fn history_opens_saved_files_reviewed_with_a_photo_and_after_removing_it() {
         let without = apply(&reviews, root, &save_request(goal_id, &without.operation)).unwrap();
         let page = serde_json::to_value(
             Reviews::default()
-                .mixed_catalogue(root, goal_id, None)
+                .mixed_catalogue(None, root, goal_id, None)
                 .unwrap(),
         )
         .unwrap();

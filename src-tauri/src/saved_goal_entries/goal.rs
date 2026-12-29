@@ -44,6 +44,22 @@ mod supported {
                 directory_name,
             })
         }
+        pub(super) fn observe_continuity(
+            &self,
+        ) -> Result<
+            crate::applicant_enrollment_bootstrap::linux::anchor::OriginalContinuity,
+            Unavailable,
+        > {
+            use crate::applicant_enrollment_bootstrap::linux::anchor::OriginalContinuity;
+            let continuity = OriginalContinuity::new().map_err(|_| Unavailable)?;
+            for original in [&self.parent, &self.directory, &self.goals] {
+                continuity
+                    .observe(original, false)
+                    .map_err(|_| Unavailable)?;
+            }
+            Ok(continuity)
+        }
+
         pub(super) fn matches_profile(&self, held: &File) -> Result<(), Unavailable> {
             use std::os::unix::fs::MetadataExt;
             let original = self.directory.metadata().map_err(|_| Unavailable)?;
@@ -107,6 +123,14 @@ pub(crate) struct OriginalGoal {
     pub(crate) id: uuid::Uuid,
 }
 impl OriginalGoal {
+    #[cfg(target_os = "linux")]
+    pub(super) fn observe_continuity(
+        &self,
+    ) -> Result<crate::applicant_enrollment_bootstrap::linux::anchor::OriginalContinuity, Unavailable>
+    {
+        self.source.observe_continuity()
+    }
+
     pub(super) fn open(profile: &Path, id: uuid::Uuid) -> Result<Self, Unavailable> {
         #[cfg(target_os = "linux")]
         {

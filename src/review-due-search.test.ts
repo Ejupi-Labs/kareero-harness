@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
+import { writingWire } from './writing-command-wire.test-fixture';
 import { newCriterion, newMatching, prepareMatching } from './campaign-matching';
 import { mountDueSearchReview } from './review-due-search';
 import { createLocalCampaignActivity, type RunResults } from './local-campaign-activity';
@@ -34,13 +35,14 @@ const flush = async () => { for (let n = 0; n < 64; n++) await Promise.resolve()
 const disposals: Array<() => void> = [];
 afterEach(() => { disposals.splice(0).forEach(dispose => dispose()); document.body.replaceChildren(); vi.restoreAllMocks(); });
 
-function mount(activity: Invoke, discovery: Invoke, careerDocumentsInvoke?: Invoke) {
+function mount(activity: Invoke, discovery: Invoke, careerDocumentsInvoke?: Invoke, writingPreferenceInvoke?: Invoke,
+  makeId = () => id(90)) {
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   vi.spyOn(Date, 'now').mockReturnValue(checkedAt * 1000);
   const host = document.body.appendChild(document.createElement('main'));
   const native = vi.fn(activity), online = vi.fn(discovery);
-  const app = mountApp(host, { entrance: false, campaignActivityInvoke: native, careerDocumentsInvoke,
-    onlineDiscovery: createOnlineDiscovery(online), makeId: () => id(90), adapter: {
+  const app = mountApp(host, { entrance: false, campaignActivityInvoke: native, careerDocumentsInvoke, writingPreferenceInvoke,
+    onlineDiscovery: createOnlineDiscovery(online), makeId, adapter: {
       today: async () => ({ ok: true as const, value: goal }), get: async () => ({ ok: true as const, value: goal }),
       listSavedGoals: async () => ({ ok: true as const, value: { goals: [other], nextGoalId: null } }),
       create: async () => { throw Error('Unexpected goal mutation'); },
@@ -251,8 +253,9 @@ const savedPage = (run: ReturnType<typeof checkedRun>) => ({ version: 1, status:
 const savedResults = (run: ReturnType<typeof checkedRun>, candidates: Array<{ title: string; domain: string }>) =>
   ({ version: 1, status: 'run_results', checkedAt, row: advanced, run, candidates });
 
-async function openSubmittedReview(activity: Invoke, discovery: Invoke, careerDocumentsInvoke?: Invoke) {
-  const view = mount(activity, discovery, careerDocumentsInvoke); await flush();
+async function openSubmittedReview(activity: Invoke, discovery: Invoke, careerDocumentsInvoke?: Invoke,
+  writingPreferenceInvoke?: Invoke, makeId?: () => string) {
+  const view = mount(activity, discovery, careerDocumentsInvoke, writingPreferenceInvoke, makeId); await flush();
   await view.press(view.button('Campaign activity')); await view.press(view.button('Next'));
   await view.press(view.button('Review due search'));
   return view;
@@ -580,4 +583,78 @@ it('opens the exact shortlisted assessment from a submitted partial run and retu
       request: { version: 1, ...binding, step: 'candidate_status' } } }],
   ]);
   expect(documents.mock.calls).toEqual([['manage_goal_packet_candidate', { input: { version: 1, action: 'get', ...target } }]]);
+});
+
+it('offers writing preferences from the Campaign activity packet and returns to the unfinished letter', async () => {
+  const run = checkedRun('partial', 1);
+  const title = 'Loading assistant', domain = 'boards.greenhouse.io';
+  const saved = savedResults(run, [{ title, domain }]);
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(laterPage)
+    .mockResolvedValueOnce(selection()).mockResolvedValueOnce(savedPage(run))
+    .mockResolvedValueOnce(saved).mockResolvedValueOnce(saved);
+  const matching = prepareMatching({ ...newMatching(), enabled: true,
+    criteria: [{ ...newCriterion(), accepted: 'Day shift' }] })!;
+  const selected = { ...campaign, plan: { ...plan, allowedDomains: [domain], matching } };
+  const binding = { campaignId: row.campaignId, expectedRevision: row.revision, operationId: run.operationId,
+    recordKey: run.recordKey };
+  const target = { goalId: other.id, campaignId: row.campaignId, assessmentId: id(93) };
+  const sourceUrl = 'https://boards.greenhouse.io/example/jobs/42';
+  const discovery = vi.fn<Invoke>().mockResolvedValueOnce({ ...status, campaigns: [selected] })
+    .mockResolvedValueOnce({ version: 1, status: run.outcome, operationId: run.operationId,
+      campaignId: row.campaignId, revision: row.revision })
+    .mockResolvedValueOnce({ ...status, campaigns: [{ ...selected, used: advanced.used, nextDue: advanced.nextDue }] })
+    .mockResolvedValueOnce({ version: 1, goalId: other.id, ...binding, status: 'shortlisted', authorized: true,
+      reviewDigest: 'c'.repeat(64), hasMatching: true, matching, expiresAt: row.expiresAt, shortlist: [target.assessmentId],
+      candidates: [{ title, sourceUrl, apiUrl: 'https://boards-api.greenhouse.io/v1/boards/example/jobs/42',
+        stage: 'eligible', reason: 'eligible', verificationId: id(92), assessmentId: target.assessmentId, rank: 7 }] });
+  const identity = { authority: 'greenhouse', tenant: 'example', postingId: '42' };
+  const candidate = { version: 1, ...target, candidateDigest: 'd'.repeat(64), title, organization: 'Example warehouse',
+    officialIdentity: identity };
+  const selection_ = { goalId: other.id, vacancyId: 'campaign-vacancy', postingIndex: null, revision: 'b'.repeat(64) };
+  const documents = vi.fn<Invoke>(async (name, args) => {
+    if (name === 'manage_goal_packet_candidate') {
+      return (args?.input as { action: string }).action === 'get' ? { ...candidate, status: 'candidate' }
+        : { ...candidate, status: 'adopted', vacancyId: selection_.vacancyId, selection: selection_,
+          eligibility: { goalId: other.id, assessmentId: target.assessmentId, selectedFacts: [], vacancySourceIdentity: identity,
+            observationRevision: { identity, verificationId: id(92), responseSha256: 'c'.repeat(64),
+              contentSha256: 'd'.repeat(64), textSha256: 'e'.repeat(64) } } };
+    }
+    if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+    if (name === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+    throw Error('Unavailable ' + name);
+  });
+  const wire = writingWire();
+  // The search reserves one fixed request; the writing visit needs a fresh identifier for each exchange.
+  let writing = false, issued = 0;
+  const view = await openSubmittedReview(activity, discovery, documents, (command, args) => command === 'manage_writing_preference'
+    ? wire.invoke(command, args) : Promise.reject(Error('Unavailable ' + command)), () => writing ? id(500 + ++issued) : id(90));
+  await view.press(view.button('Run due search'));
+  await view.press(view.button('Check this run'));
+  const result = view.host.querySelector('[aria-label="Saved results for this run"] li')!;
+  expect(result.textContent).toContain(title);
+  const review = view.button('Review candidates');
+  await view.press(review);
+  expect(view.host.querySelector('.recorded-candidate-review')?.textContent).toContain('Partial search');
+  const prepare = view.button('Prepare application');
+  expect(prepare.closest('li')?.textContent).toContain(sourceUrl);
+  expect(documents).not.toHaveBeenCalled();
+  await view.press(prepare);
+  expect(document.activeElement?.textContent).toBe('Campaign document packet');
+  expect(view.button('Review documents for this vacancy').closest('li')?.textContent)
+    .toContain('Example warehouse · greenhouse / example / 42');
+  await view.press(view.button('Review documents for this vacancy'));
+  await view.press(view.button('Prepare a document from confirmed facts'));
+  const preparation = view.host.querySelector('.material-preparation')!;
+  const control = view.button('Writing preferences');
+  expect(control).toBeTruthy();
+  wire.queue('document', 'open_unavailable');
+  writing = true;
+  await view.press(control);
+  await view.press(view.button('Open Career profile'));
+  expect(view.host.querySelector('#profile-heading')?.textContent).toBe('Career profile');
+  const stay = view.button('Continue without writing preferences');
+  if (stay) await view.press(stay);
+  await view.press(view.button('Back to Cover letter preparation'));
+  expect(view.host.querySelector('#main-content .material-preparation')).toBe(preparation);
+  wire.clean();
 });

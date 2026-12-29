@@ -1,6 +1,6 @@
 # Recognize a recorded file or folder after a restart
 
-Some filesystems, btrfs among them, can give an unchanged file or folder another device number after a restart. A record that stored that number must stay usable. This contract applies to applicant enrollment on Linux, [saved Panta criteria](../../configurable-sources-and-mail/contracts/panta-criteria.md) on Linux, interrupted goal searches on every system, [saved letter files](../../prepare-local-letter-draft/contracts/saved-letter-file.md) on every system and, with its own rule, [browser pairing](../../firefox-listing-recovery/contracts/paired-witness.md#installed-file-identity).
+Some filesystems, btrfs among them, can give an unchanged file or folder another device number after a restart. A record that stored that number must stay usable. This contract applies to applicant enrollment on Linux, [saved Panta criteria](../../configurable-sources-and-mail/contracts/panta-criteria.md) on Linux, interrupted goal searches on every system, [assessments of previously verified openings](../../reuse-verified-vacancy-across-goals/spec.md) on Linux, [saved letter files](../../prepare-local-letter-draft/contracts/saved-letter-file.md) on every system and, with its own rule, [browser pairing](../../firefox-listing-recovery/contracts/paired-witness.md#installed-file-identity).
 
 ## One comparison with a record
 
@@ -28,6 +28,16 @@ A restored or moved profile has new inodes and handles and stays refused. Record
 
 The account home, application configuration, control directory, original publication, preparation log, registry workspace, main, journal, writing folders and settlement evidence are compared by this rule. The registry's original scope and the frozen applicant intent are recomputed from the recorded witnesses.
 
+## Writing storage
+
+The applicant's [writing storage](../../retain-applicant-writing-preferences/contracts/writing-preference-custody.md) is opened under the recorded enrollment folders, and its own record names the record, history, folder, database and journal. All of them are compared by this rule. The storage scope is digested from the recorded witnesses, so saved directions, their history and an interrupted creation stay readable and no record is rewritten. A creation cut short inside its first record line stays refused after a renumbering. So does an interrupted creation where the configuration and data folders are on filesystems with different device numbers.
+
+A writing direction can be saved, changed, withdrawn and checked after a renumbering, and a save which stopped before it can still be finished. A personal letter prepared from a direction is checked against the same recorded store, so it is not tied to the device numbers of the moment. A copy of the database folder or file, of the storage record or of the history, and another applicant's store, stay refused.
+
+## Assessments of previously verified openings
+
+Each saved assessment records the profile folder and the receipt file, and carries a digest of the profile folder. The folder and file are compared by this rule, with birth time and inode still required. The digest is recomputed from the folder recorded in the same receipt, so earlier assessments can be listed and read, and a new one saved beside them, without rewriting any. A copied profile folder, a copied receipt and another applicant's or goal's receipt stay refused.
+
 ## Saved search criteria
 
 Each goal's saved criteria record names the original profile folder. The folder is compared by this rule, so the person can still read, replace and remove the criteria. Reading changes no record. A deliberate change writes a new record with the numbers of that moment.
@@ -47,3 +57,6 @@ Tests run the writer, then read with other device numbers. A seam that exists on
 3. A recorded workspace witness that is its control folder apart from the device number is refused.
 4. Saved criteria recorded under another device number are read without a change to the record, then replaced and removed. Another inode in the record and a copy of the profile folder are refused.
 5. An attempt recorded under another device number stays unresolved while its worker holds the lock. After the worker is gone it is marked interrupted and Retry is allowed. A copied lock file, another attempt's lock file and a copied store folder are refused.
+6. Writing storage set up under other device numbers opens, and a repeated setup opens the same store, without a change to any byte. An interrupted creation from before the renumbering is finished.
+7. Saved writing directions are read, changed and withdrawn after a renumbering, and a save stopped at each step is finished. Copied storage and another applicant's storage are refused without a change to any byte.
+8. An assessment saved before a renumbering is listed and read, and a new one is saved beside it. A copied profile folder with its receipts and another applicant's receipt are refused.

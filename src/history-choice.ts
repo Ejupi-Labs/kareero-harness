@@ -2,6 +2,8 @@
 export type HistoryChoiceWords = {
   binding: string; label: string; name: string; reference: string; reviewReference: string;
   title: string; filename: string; source: string; reason: string; order: string;
+  /** What the person must know before using this document, such as that Kareero cannot send it. */
+  notice?: string;
 };
 
 /** The short ending which labels a file version or review. A label once given is never
@@ -37,7 +39,7 @@ export function shortJobTitle(title: string) {
 }
 
 const latest = new WeakMap<HTMLButtonElement, HistoryChoiceWords>();
-const lineClasses = ['review-choice-title', 'review-choice-file', 'review-choice-source', 'review-choice-reason', 'review-choice-order'];
+const lineClasses = ['review-choice-title', 'review-choice-file', 'review-choice-source', 'review-choice-reason', 'review-choice-order', 'review-choice-notice'];
 
 /** The control must already be in its own list item. Its name and current state change at once.
     A caller may hold the adjacent lines back while the person is reading or selecting them. */
@@ -62,7 +64,7 @@ export function paintHistoryChoice(control: HTMLButtonElement, words: HistoryCho
     const [identity, ...lines] = Array.from(item.children).slice(1);
     set(identity.children[0], current.reference);
     set(identity.children[1], current.reviewReference);
-    [current.title, current.filename && `Filename ${current.filename}`, current.source, current.reason, current.order]
-      .forEach((value, index) => set(lines[index], value));
+    [current.title, current.filename && `Filename ${current.filename}`, current.source, current.reason, current.order, current.notice]
+      .forEach((value, index) => set(lines[index], value || ''));
   });
 }

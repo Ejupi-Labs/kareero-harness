@@ -4,11 +4,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 pub(super) const RESERVED_OUTPUT_TOKENS: u64 = 512;
-pub(super) const FACT_LIMIT: usize = 8;
-pub(super) const FACT_BYTES: usize = 2_000;
-pub(super) const LITERAL_BYTES: usize = 2_400;
-pub(super) const VACANCY_BYTES: usize = 4_096;
-const SELECTED_BYTES: usize = 12 * 1_024;
+pub(in crate::campaign_materials) const FACT_LIMIT: usize = 8;
+pub(in crate::campaign_materials) const FACT_BYTES: usize = 2_000;
+pub(in crate::campaign_materials) const LITERAL_BYTES: usize = 2_400;
+pub(in crate::campaign_materials) const VACANCY_BYTES: usize = 4_096;
+pub(in crate::campaign_materials) const SELECTED_BYTES: usize = 12 * 1_024;
 const REQUEST_BYTES: usize = 24 * 1_024;
 
 const INSTRUCTIONS: &str = concat!(

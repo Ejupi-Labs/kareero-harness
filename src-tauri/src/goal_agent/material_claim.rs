@@ -23,6 +23,21 @@ impl MaterialClaim {
             else {
                 continue;
             };
+            // Nothing here has the applicant a personal letter is verified
+            // with, so name it and leave it unsent.
+            let personal = uuid::Uuid::parse_str(review_operation).is_ok_and(|operation_id| {
+                campaign_materials::prepared_letter::is_personal_letter(
+                    root,
+                    &campaign_materials::Operation {
+                        operation_id,
+                        review_digest: review_digest.clone(),
+                    },
+                )
+                .unwrap_or(false)
+            });
+            if personal {
+                return Err(AgentError::personal_letter(&file.member.file_version_id));
+            }
             let Origin::Generated { review } = campaign_materials::document_origin(
                 root,
                 &file.member.file_version_id,

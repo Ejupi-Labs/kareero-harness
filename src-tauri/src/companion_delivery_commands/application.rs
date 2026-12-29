@@ -48,19 +48,7 @@ fn response(input: &mut impl Read) -> Result<Result<Value, Error>, Error> {
         Some(true) => Ok(Ok(object.get("value").ok_or_else(unavailable)?.clone())),
         Some(false) => {
             let error = object.get("error").ok_or_else(unavailable)?;
-            let code = match error["code"].as_str() {
-                Some("application_review_changed") => "application_review_changed",
-                Some("duplicate_application") => "duplicate_application",
-                Some("history_review_required") => "history_review_required",
-                Some("mandate_unavailable") => "mandate_unavailable",
-                Some("request_conflict") => "request_conflict",
-                Some("stale_revision") => "stale_revision",
-                Some("store_unavailable") => "store_unavailable",
-                Some("write_outcome_unknown") => "write_outcome_unknown",
-                Some("validation") => "validation",
-                _ => UNAVAILABLE,
-            };
-            Ok(Err(Error::from_host(code, error["revision"].as_u64())))
+            Ok(Err(Error::from_host(error)))
         }
         None => Err(unavailable()),
     }

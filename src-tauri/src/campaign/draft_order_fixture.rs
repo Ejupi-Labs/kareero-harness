@@ -54,6 +54,7 @@ pub(crate) async fn assessment_only_for_title(
         false,
         title,
         DEFAULT_SOURCE_LIFETIME,
+        None,
     )
     .await
 }
@@ -66,6 +67,7 @@ pub(crate) async fn current_campaign(root: &Path, goal: Uuid, posting_id: &str) 
         true,
         WAREHOUSE_TITLE,
         DEFAULT_SOURCE_LIFETIME,
+        None,
     )
     .await
 }
@@ -87,6 +89,24 @@ pub(crate) fn read_current_campaign_packet_candidate(
         .to_string(),
     )?;
     packet_picker::execute(root, input, now())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn campaign_with_letter_employer(
+    root: &Path,
+    goal: Uuid,
+    employer: &str,
+) -> Adoption {
+    campaign_adoption(
+        root,
+        goal,
+        "484801",
+        false,
+        WAREHOUSE_TITLE,
+        DEFAULT_SOURCE_LIFETIME,
+        Some(employer),
+    )
+    .await
 }
 
 pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: bool) {
@@ -423,6 +443,27 @@ async fn verify_campaign_posting(
     current: bool,
     observed_at: i64,
 ) -> Value {
+    verify_campaign_posting_with_employer(
+        root,
+        discovery,
+        posting_id,
+        url,
+        current,
+        observed_at,
+        None,
+    )
+    .await
+}
+
+async fn verify_campaign_posting_with_employer(
+    root: &Path,
+    discovery: &CampaignDiscovery,
+    posting_id: &str,
+    url: &str,
+    current: bool,
+    observed_at: i64,
+    employer: Option<&str>,
+) -> Value {
     use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
     let host = GREENHOUSE_HOST;
     let verified = verify::execute(
@@ -443,7 +484,7 @@ async fn verify_campaign_posting(
                     tenant: "synthetic".into(),
                     posting_id: posting_id.into(),
                     title: discovery.title.clone(),
-                    company_name: None,
+                    company_name: employer.map(str::to_owned),
                     location: None,
                     content: if current {
                         "<h2>Requirements</h2><p>No requirements.</p><h2>How to apply</h2><p>To apply, send your CV to hiring@example.invalid.</p>".into()
@@ -530,6 +571,7 @@ async fn campaign_adoption(
     current: bool,
     title: &str,
     source_lifetime: i64,
+    employer: Option<&str>,
 ) -> Adoption {
     let discovery = discover_campaign(
         root,
@@ -541,13 +583,14 @@ async fn campaign_adoption(
         source_lifetime,
     )
     .await;
-    let verified = verify_campaign_posting(
+    let verified = verify_campaign_posting_with_employer(
         root,
         &discovery,
         posting_id,
         &discovery.url,
         current,
         discovery.at - 59,
+        employer,
     )
     .await;
     let CampaignDiscovery {
@@ -710,7 +753,24 @@ async fn retained_panta_for_posting_with_content(
     posting: &str,
     content: &str,
 ) -> Adoption {
-    retained_panta_with_lifetime(root, goal, posting, content, DEFAULT_SOURCE_LIFETIME).await
+    retained_panta_with_lifetime(root, goal, posting, content, DEFAULT_SOURCE_LIFETIME, None).await
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn panta_with_letter_employer(
+    root: &Path,
+    goal: Uuid,
+    employer: &str,
+) -> Adoption {
+    retained_panta_with_lifetime(
+        root,
+        goal,
+        PANTA_FIXTURE_POSTING,
+        PANTA_CONTENT,
+        DEFAULT_SOURCE_LIFETIME,
+        Some(employer),
+    )
+    .await
 }
 
 async fn retained_panta_with_lifetime(
@@ -719,6 +779,7 @@ async fn retained_panta_with_lifetime(
     posting: &str,
     content: &str,
     source_lifetime: i64,
+    employer: Option<&str>,
 ) -> Adoption {
     let at = now();
     let expires = at + source_lifetime;
@@ -726,9 +787,10 @@ async fn retained_panta_with_lifetime(
     let read = prepare_panta_verification_for_posting(root, goal, context, posting).await;
     let operation = read["operationId"].clone();
     let verification = read["requestId"].clone();
-    let verified = persist_panta_verification_with_content(root, &read, &"a".repeat(64), content)
-        .await
-        .unwrap();
+    let verified =
+        persist_panta_verification_with_employer(root, &read, &"a".repeat(64), content, employer)
+            .await
+            .unwrap();
     assert_eq!(verified["status"], "verified");
     let review_id = Uuid::new_v4();
     let reviewed = local(
@@ -851,6 +913,16 @@ pub(crate) async fn persist_panta_verification_with_content(
     response_sha256: &str,
     content: &str,
 ) -> Result<Value> {
+    persist_panta_verification_with_employer(root, read, response_sha256, content, None).await
+}
+
+async fn persist_panta_verification_with_employer(
+    root: &Path,
+    read: &Value,
+    response_sha256: &str,
+    content: &str,
+    employer: Option<&str>,
+) -> Result<Value> {
     execute_with_reader(
         root,
         Command::ReadPantaOfficial,
@@ -868,7 +940,7 @@ pub(crate) async fn persist_panta_verification_with_content(
                 Box::new(provider_connections::ats_posting::Posting {
                     target,
                     title: "Synthetic warehouse role".into(),
-                    organization: None,
+                    organization: employer.map(str::to_owned),
                     location: None,
                     content: content.into(),
                     response_sha256: response_sha256.to_string(),
@@ -899,6 +971,7 @@ pub(crate) async fn published_original(root: &Path, goal: Uuid, panta: bool) -> 
             PANTA_FIXTURE_POSTING,
             PANTA_CONTENT,
             PUBLISHED_SOURCE_LIFETIME,
+            None,
         )
         .await
     } else {
@@ -909,6 +982,7 @@ pub(crate) async fn published_original(root: &Path, goal: Uuid, panta: bool) -> 
             true,
             WAREHOUSE_TITLE,
             PUBLISHED_SOURCE_LIFETIME,
+            None,
         )
         .await
     }

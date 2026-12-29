@@ -5,9 +5,15 @@ use super::{
 };
 use crate::{
     campaign::matching::historical_file,
-    campaign_materials::letter_draft::{
-        file::ReviewedFile,
-        file_claims::{PacketLetterPin, PacketLetterScope, packet_candidates, read_packet_letter},
+    campaign_materials::{
+        letter_draft::{
+            file::ReviewedFile,
+            file_claims::{
+                FileRequest, PacketLetter, PacketLetterPin, PacketLetterScope, packet_candidates,
+                read_packet_letter,
+            },
+        },
+        prepared_letter::{self, OriginalAccess},
     },
     career_document_db::{check_read_snapshot, open_bound_initialized_read},
     goal_store::GoalStore,
@@ -44,6 +50,8 @@ enum Status {
 #[derive(Serialize)]
 pub(crate) struct Row {
     status: Status,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    personal: bool,
     pin: PacketLetterPin,
 }
 
@@ -207,17 +215,62 @@ fn with_packet<T>(
     )
 }
 
-fn list(root: &Path, scope: &PacketLetterScope<'_>) -> Result<(Vec<Row>, bool), Error> {
+/// One frozen claim of this packet. A personal letter is only named until it is
+/// read again under its own applicant, outside the packet's store locks.
+enum Candidate {
+    Read(Option<Box<PacketLetter>>),
+    Personal(Box<FileRequest>),
+}
+
+fn candidates(root: &Path, scope: &PacketLetterScope<'_>) -> Result<(Vec<Candidate>, bool), Error> {
     let (claims, mut incomplete) = packet_candidates(root, scope, None)?;
+    incomplete |= claims.len() > LIST_LIMIT;
+    let mut found = Vec::new();
+    for claim in claims.into_iter().take(LIST_LIMIT) {
+        // A claim whose original record cannot be read is one unverified
+        // letter. It must not hide the other letters of this packet.
+        found.push(
+            match prepared_letter::is_local_original(root, &claim.anchor.original) {
+                Ok(true) => Candidate::Personal(Box::new(claim)),
+                Ok(false) => Candidate::Read(
+                    read_packet_letter(root, scope, &claim, false, OriginalAccess::plain())
+                        .unwrap_or(None)
+                        .map(Box::new),
+                ),
+                Err(_) => Candidate::Read(None),
+            },
+        );
+    }
+    Ok((found, incomplete))
+}
+
+fn list(
+    config: Option<&Path>,
+    root: &Path,
+    reference: &Reference,
+    after_read: impl FnOnce(),
+) -> Result<(Vec<Row>, bool), Error> {
+    let (found, mut incomplete) =
+        with_packet(root, reference, |scope| candidates(root, scope), after_read)?;
     let mut items = Vec::new();
     let mut operations = HashSet::new();
     let mut versions = HashSet::new();
-    for claim in claims {
-        if items.len() == LIST_LIMIT {
-            incomplete = true;
-            break;
-        }
-        let Ok(Some(row)) = read_packet_letter(root, scope, &claim, false) else {
+    for candidate in found {
+        let row = match candidate {
+            Candidate::Read(row) => row.map(|row| *row),
+            Candidate::Personal(claim) => {
+                prepared_letter::with_original(config, root, &claim.anchor.original, |access| {
+                    with_packet(
+                        root,
+                        reference,
+                        |scope| read_packet_letter(root, scope, &claim, false, access),
+                        || {},
+                    )
+                })
+                .unwrap_or(None)
+            }
+        };
+        let Some(row) = row else {
             incomplete = true;
             continue;
         };
@@ -233,6 +286,7 @@ fn list(root: &Path, scope: &PacketLetterScope<'_>) -> Result<(Vec<Row>, bool), 
         };
         items.push(Row {
             status,
+            personal: row.personal,
             pin: row.pin,
         });
     }
@@ -243,6 +297,7 @@ fn open(
     root: &Path,
     scope: &PacketLetterScope<'_>,
     pin: &PacketLetterPin,
+    access: OriginalAccess<'_>,
 ) -> Result<ReviewedFile, Error> {
     pin.validate()?;
     let (claims, incomplete) = packet_candidates(root, scope, Some(pin.origin.operation_id))?;
@@ -251,7 +306,7 @@ fn open(
         _ => return Err(Error::ReviewUnavailable),
     };
     let observed =
-        read_packet_letter(root, scope, request, true)?.ok_or(Error::ReviewUnavailable)?;
+        read_packet_letter(root, scope, request, true, access)?.ok_or(Error::ReviewUnavailable)?;
     if observed.pin != *pin {
         return Err(Error::ReviewUnavailable);
     }
@@ -265,27 +320,38 @@ impl Lookup {
         saved_cv::input(window, envelope).ok().map(Self)
     }
 
-    pub(crate) fn read(self, root: &Path) -> Reply {
-        self.read_at_final_custody(root, || {})
+    pub(crate) fn read(self, config: Option<&Path>, root: &Path) -> Reply {
+        self.read_at_final_custody(config, root, || {})
     }
 
-    fn read_at_final_custody(self, root: &Path, after_read: impl FnOnce()) -> Reply {
+    fn read_at_final_custody(
+        self,
+        config: Option<&Path>,
+        root: &Path,
+        after_read: impl FnOnce(),
+    ) -> Reply {
         let result = match self.0 {
             Request::List { reference } => {
-                with_packet(root, &reference, |scope| list(root, scope), after_read).map(
-                    |(items, incomplete)| Reply::Listed {
+                list(config, root, &reference, after_read).map(|(items, incomplete)| {
+                    Reply::Listed {
                         reference,
                         items,
                         incomplete,
-                    },
-                )
+                    }
+                })
             }
-            Request::Open { reference, pin } => with_packet(
-                root,
-                &reference,
-                |scope| open(root, scope, &pin),
-                after_read,
-            )
+            // The applicant check is held around the whole read, so that a
+            // personal letter is never verified without its own applicant.
+            Request::Open { reference, pin } => {
+                prepared_letter::with_original(config, root, &pin.original, |access| {
+                    with_packet(
+                        root,
+                        &reference,
+                        |scope| open(root, scope, &pin, access),
+                        after_read,
+                    )
+                })
+            }
             .map(|file| Reply::Opened {
                 reference,
                 pin,
@@ -301,7 +367,7 @@ impl Lookup {
 
 #[cfg(test)]
 pub(crate) fn read(root: &Path, window: &str, envelope: &Value) -> Reply {
-    Lookup::parse(window, envelope).map_or(Reply::Unavailable, |lookup| lookup.read(root))
+    Lookup::parse(window, envelope).map_or(Reply::Unavailable, |lookup| lookup.read(None, root))
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -312,6 +378,6 @@ pub(crate) fn read_with_final_custody_hook(
     after_read: impl FnOnce(),
 ) -> Reply {
     Lookup::parse(window, envelope).map_or(Reply::Unavailable, |lookup| {
-        lookup.read_at_final_custody(root, after_read)
+        lookup.read_at_final_custody(None, root, after_read)
     })
 }

@@ -29,6 +29,7 @@ fn unavailable() -> AgentError {
     AgentError {
         code: "store_unavailable",
         revision: None,
+        letter_version: None,
     }
 }
 

@@ -35,7 +35,7 @@ fn graphical_store(root: &Path) -> BoundDatabase {
 
 fn page(root: &Path, goal: Uuid, before: Option<Uuid>) -> Value {
     let result = Reviews::default()
-        .mixed_catalogue(root, goal, before)
+        .mixed_catalogue(None, root, goal, before)
         .unwrap();
     serde_json::to_value(result).unwrap()
 }
@@ -87,7 +87,7 @@ fn mixed_history_holds_one_collision_at_the_page_boundary_without_exposing_other
     );
     let reviews = Reviews::default();
     assert!(matches!(
-        reviews.mixed_catalogue(root, goal, Some(position(23))),
+        reviews.mixed_catalogue(None, root, goal, Some(position(23))),
         Err(Error::ReviewUnavailable)
     ));
     assert!(reviews.catalogue(root, goal, None).is_err());
@@ -107,7 +107,7 @@ fn mixed_history_does_not_migrate_legacy_or_create_an_absent_store() {
     assert_eq!(page(root, goal, None), empty);
     assert_eq!(std::fs::read(root.join(FILE)).unwrap(), baseline);
     assert!(matches!(
-        Reviews::default().mixed_catalogue(root, goal, Some(position(1))),
+        Reviews::default().mixed_catalogue(None, root, goal, Some(position(1))),
         Err(Error::ReviewUnavailable)
     ));
     assert_eq!(std::fs::read(root.join(FILE)).unwrap(), baseline);
@@ -123,7 +123,7 @@ fn mixed_history_refuses_an_invalid_identity_instead_of_inventing_a_cursor() {
         bound.db.execute("INSERT INTO graphical_cv_reviews VALUES ('not-an-operation',?1,'','',X'',NULL,NULL)", [goal.to_string()]).unwrap();
     }
     assert!(matches!(
-        Reviews::default().mixed_catalogue(root, goal, None),
+        Reviews::default().mixed_catalogue(None, root, goal, None),
         Err(Error::StoreUnavailable)
     ));
 }
@@ -138,7 +138,7 @@ fn a_graphical_hold_never_becomes_a_complete_strict_page() {
         graphical_row(&bound.db, goal, position(1), "{");
     }
     let result = Reviews::default()
-        .mixed_catalogue(root, goal, None)
+        .mixed_catalogue(None, root, goal, None)
         .unwrap();
     assert!(matches!(result.complete(), Err(Error::ReviewUnavailable)));
 }

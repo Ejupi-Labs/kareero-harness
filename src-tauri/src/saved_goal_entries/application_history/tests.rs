@@ -15,8 +15,16 @@ struct ControlledApplicant {
 }
 
 impl ApplicantAuthority for ControlledApplicant {
-    fn hold(&self, _: &Path, _: Uuid) -> Result<Box<dyn HeldApplicantSelection + '_>, Unavailable> {
-        Ok(Box::new(ControlledSelection(self)))
+    fn permits(&self, _: ApplicantPurpose) -> bool {
+        true
+    }
+    fn with_hold(
+        &self,
+        _: &Path,
+        _: Uuid,
+        visit: &mut dyn FnMut(&dyn HeldApplicantSelection) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        visit(&ControlledSelection(self))
     }
 }
 struct ControlledSelection<'a>(&'a ControlledApplicant);

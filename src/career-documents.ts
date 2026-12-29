@@ -20,7 +20,8 @@ export type SavedDocument = Omit<InspectedDocument, 'token' | 'text' | 'format' 
 };
 // Older clients and imported receipts may omit provenance. Only an explicit native
 // Generated list item can establish an origin lookup.
-export type ListedDocument = SavedDocument & { origin?: 'generated' | 'provided' };
+// personalLetter marks a saved letter which Kareero cannot send.
+export type ListedDocument = SavedDocument & { origin?: 'generated' | 'provided'; personalLetter?: true };
 export const savedDocumentFields = ['fileVersionId', 'filename', 'format', 'interpretation', 'contentDigest', 'byteLength', 'duplicateOf', 'parentVersionId'] as const;
 function sameListedDocument(actual: ListedDocument, expected: ListedDocument): boolean {
   return actual.origin === expected.origin && savedDocumentFields.every(key => actual[key] === expected[key]);

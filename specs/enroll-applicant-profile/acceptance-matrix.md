@@ -91,3 +91,14 @@ Collapse or move the selection and confirm the earlier line retires quietly. Com
 | Keyboard and recovery states · FR-007, FR-008, SC-005 | At the supported narrow viewport observe initial focus/outline and programmatic names, review and decline, deliberate confirm, pending and refused states, Back after admission, passive Check, known absence and positive recovery. | The ordinary keyboard route and actionable status are complete. A later deliberate focus/view change wins. One announced outcome relates to the correct request. An attributed refusal can lead to the original workspace or normally accessible materials. |
 
 Use the [ordinary verification guide](quickstart.md) for action order, the [native contract](contracts/applicant-enrollment.md) for proof boundaries and [tasks](tasks.md) for ownership and gates.
+
+## Linux amendment · Active first selection during a local read
+
+| Comparison | Positive observation | Refusal or unchanged state |
+| --- | --- | --- |
+| First binding in ordinary use | Confirm a new synthetic applicant through Career profile. Open both saved-goal entries before and after a complete process exit, without Check. Read existing verified public openings. | No name or enrollment details escape the profile route. Counts, receipt, generations, original documents and store contents stay fixed. |
+| Independent evidence | Compare an attributable first selection with missing settlement, pending or foreign namespace, second binding, other selection, later selection of the same original, foreign principal or original profile, uncertain ancestry and disputed active operation. | Only the exact original selection qualifies. No fallback to a receipt or prior result. Ordinary saved work and a separate passive Check keep their prior behavior. |
+| Physical and scheduling cuts | Substitute the profile, control, settlement, original pair, sidecar or writing root during a guarded use, including a swap back. Hold the exclusive writer fence. Change generation between computation and release. | No substituted object, held read or late result is accepted. Require positive original reads independently. No creation, adoption, cleanup or repair. |
+| Consumer isolation | Use an otherwise correct parent or child for a different action, feature, session, goal or window. Try history and Check of an assessment through native dispatch. Retire a page before delivery. | No rows, claims, enrollment, private evidence, operation, grant or dispatch. A fresh authorized public read still succeeds on its own route. |
+
+Use controlled probes for selection variants, contention, substitutions and parked replies. Report those separately from physical use in an unmodified application. Retain evidence for each tested revision and platform.

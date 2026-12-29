@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createHash } from 'node:crypto';
 import { createRecordedSavedPages, type RecordedSavedPagesQuery } from '../tests/retained-cv/recorded-saved-pages';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi, type Mock } from 'vitest';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
 import { savedCvReceiptControl, watchCvFileReader, type ReadSavedCvPages } from './saved-cv-receipt-view';
 import { SavedCvReceipts } from './saved-cv-receipt';
@@ -35,11 +35,19 @@ const delayed = () => {
   return { deliver, response };
 };
 const mounted: Array<{ dispose(): void }> = [];
+// Vitest keeps every mock until the file ends, and resetting one restores the implementation given
+// to vi.fn. Giving it afterwards lets the reset release it, together with the page it reaches.
+function mockUntilReset<T extends (...args: any[]) => any>(implementation: T): Mock<T> {
+  const mock = vi.fn<T>();
+  mock.mockImplementation(implementation as unknown as Parameters<typeof mock.mockImplementation>[0]);
+  return mock;
+}
 afterEach(() => {
   mounted.splice(0).forEach(view => view.dispose());
   document.getSelection()?.removeAllRanges(); document.body.replaceChildren();
   Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__');
-  document.documentElement.scrollTop = 0; localStorage.clear(); vi.restoreAllMocks();
+  document.documentElement.scrollTop = 0; localStorage.clear();
+  vi.resetAllMocks(); vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -92,7 +100,7 @@ it.each(contexts.flatMap(source => historyEntries.flatMap(entry =>
     draft.operation.operationId = draft.draft.request.operationId = id;
     const pending = delayed();
     const host = document.body.appendChild(document.createElement('main'));
-    const read = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    const read = mockUntilReset(async (command: string, args?: Record<string, unknown>) => {
       if (command !== 'list_campaign_materials') throw Error('unexpected command');
       const input = args?.input as { operationId?: string };
       if (input.operationId === id) return pending.response;
@@ -177,9 +185,9 @@ async function setup({ source, kind }: typeof paths[number], selected: 'original
     else { first.state = initial; first.document = null; }
     page.rows = [first]; page.exact = first;
   }
-  const binding = vi.fn<() => Promise<unknown>>(async () => result(row, selected === 'original' ? undefined :
+  const binding = mockUntilReset<() => Promise<unknown>>(async () => result(row, selected === 'original' ? undefined :
     selected === 'omitted' ? before : after));
-  const call = vi.fn<Invoke>(async (name, args) => {
+  const call = mockUntilReset<Invoke>(async (name, args) => {
     const input = args?.input as { operationId?: string };
     if (name === command) return binding();
     if (name === compareCommand) return compare();
@@ -592,7 +600,7 @@ async function firstVisit(source: typeof contexts[number], selected: 'original' 
   }
   const sibling = { state: 'section_unavailable', goalId, operation: items.restored.operation,
     root: root.operation, contentDigest: items.restored.contentDigest };
-  const call = vi.fn<Invoke>(async (name, args) => {
+  const call = mockUntilReset<Invoke>(async (name, args) => {
     const input = args?.input as { before?: string; operationId?: string };
     if (name === command) return result(row, selected === 'original' ? undefined : selected === 'omitted' ? before : after);
     if (name === 'list_profile_facts' || name === 'list_career_documents') {
@@ -1963,7 +1971,7 @@ it.each(contexts.flatMap(source => (['confirmed', 'crossed version', 'later read
     expect(peer.filename).toBe(receipt.document.filename);
     expect(peer.fileVersionId).not.toBe(receipt.document.fileVersionId);
     const pending = delayed();
-    const comparison = vi.fn(async () => matchingText(row, reply.binding));
+    const comparison = mockUntilReset(async () => matchingText(row, reply.binding));
     const { host, call } = await editor(source, view, root, receipt, 'save', () => pending.response, comparison);
     const file = host.querySelector<HTMLElement>('.campaign-cv-file')!;
     const metadata = file.querySelector('[data-cv-focus="file-saved"]')!;
@@ -4215,7 +4223,7 @@ function inspectionReceipt(source: typeof contexts[number], kind: 'history' | 'm
   const entry = kind === 'draft_receipt' ? immediate : kind;
   const reference = kind === 'draft_receipt' ? { kind, goalId, receipt: immediate.receipt }
     : { kind, goalId, operation: row.operation, document: row.document };
-  const call = vi.fn<Invoke>(async (name, args) => name === command ? file : handler(name, args));
+  const call = mockUntilReset<Invoke>(async (name, args) => name === command ? file : handler(name, args));
   const store = new SavedCvReceipts(goalId, call, options.deadline);
   expect(store.observe(row, kind === 'draft_receipt' ? immediate : undefined)).toBe(true);
   const receipt = savedCvReceiptControl(document, store.select(row, entry)!, () => true,
@@ -4523,7 +4531,7 @@ it('retires the preceding setup consent when another exact file prepares', async
 });
 
 it.each(comparisonPaths)('compares only the confirmed $source $kind receipt and reads every occurrence', async path => {
-  const reply = delayed(), compare = vi.fn(() => reply.response);
+  const reply = delayed(), compare = mockUntilReset(() => reply.response);
   const own = fixture(path.source);
   const row = own.restored, fileReply = own.result(row, own.after), receipt = receiptFor(own.after, row);
   const entry = path.kind === 'save' || path.kind === 'check'
@@ -4584,7 +4592,7 @@ it.each(comparisonPaths)('compares only the confirmed $source $kind receipt and 
 
 it.each(['wrong version', 'extra field', 'reordered', 'wrong style', 'wrong source', 'wrong text', 'oversized'] as const)(
   'requires another explicit file check after a comparison with %s', async fault => {
-    const reply = delayed(), compare = vi.fn(() => reply.response);
+    const reply = delayed(), compare = mockUntilReset(() => reply.response);
     const entry = await setup({ source: 'Campaign', kind: 'history' }, 'restored', 'saved', compare);
     await entry.open(); await click(button(entry.host, inspect));
     const action = button(entry.host, 'Compare saved text');
@@ -4751,7 +4759,7 @@ it.each([false, true])('preserves selected progress and its announcement policy 
 });
 
 it.each(['Enter', 'NumpadEnter', 'Space'] as const)('consumes repeated %s during a comparison without another read', async physical => {
-  const reply = delayed(), compare = vi.fn(() => reply.response);
+  const reply = delayed(), compare = mockUntilReset(() => reply.response);
   const entry = await setup({ source: 'Panta', kind: 'material_receipt' }, 'restored', 'saved', compare);
   await entry.open(); await click(button(entry.host, inspect));
   const action = button(entry.host, 'Compare saved text')!;
@@ -4868,7 +4876,7 @@ it.each(['timeout', 'workspace_unavailable', 'unsupported_document'] as const)(
 
 it.each([false, true])('returns using the settled proof when Back interrupts selected progress with verified=%s',
   async verified => {
-    const reply = delayed(), compare = vi.fn(() => reply.response);
+    const reply = delayed(), compare = mockUntilReset(() => reply.response);
     const entry = await setup({ source: 'Campaign', kind: 'history' }, 'restored', 'saved', compare);
     await entry.open(); await click(button(entry.host, inspect));
     const action = button(entry.host, 'Compare saved text')!;
@@ -4940,7 +4948,7 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
     state.catalogCursor = fillers.at(-1)!.operation.operationId;
   }
   const host = document.body.appendChild(document.createElement('main'));
-  const call = vi.fn<Invoke>(async (name, args) => {
+  const call = mockUntilReset<Invoke>(async (name, args) => {
     const input = args?.input as Record<string, unknown>;
     if (name === 'list_campaign_materials') {
       if (!input.before && !input.operationId && state.waitForRefresh) return state.waitForRefresh;
@@ -5022,7 +5030,7 @@ function savedPageFixture(binding: SavedBinding) {
     settlementRevision: 0, evidenceCurrent: true, decision: null, pendingDecision: null, decisionRecovery: null };
   const check = vi.fn<SavedPageSource['service']['check']>().mockResolvedValue({ outcome: 'confirmed', attempt });
   const readText = vi.fn<SavedPageSource['service']['readText']>().mockResolvedValue({ evidence: textEvidence, orderedText: text.join('\n') });
-  const readPage = vi.fn<SavedPageSource['service']['readPage']>(async (_, position): Promise<DisplayPage> => ({
+  const readPage = mockUntilReset<SavedPageSource['service']['readPage']>(async (_, position): Promise<DisplayPage> => ({
     ...pages.pages[position.page.ordinal - 1], evidence: key, imageData: png, text: text[position.page.ordinal - 1],
   }));
   const source: SavedPageSource = { readOnly: { request, evidence: key, textEvidence }, service: { check, readText, readPage } };
@@ -5059,7 +5067,7 @@ function settleSyntheticPageImage() {
 it.each(contexts)('views saved pages from the confirmed %s Word receipt and returns to the exact action', async source => {
   settleSyntheticPageImage();
   let evidence!: ReturnType<typeof savedPageFixture>;
-  const read = vi.fn<ReadSavedCvPages>(async binding => (evidence = savedPageFixture(binding)).source);
+  const read = mockUntilReset<ReadSavedCvPages>(async binding => (evidence = savedPageFixture(binding)).source);
   const view = historyDraftJourney(source, false, false, read);
   const { host, call, earlier, peer } = view;
   await view.showEarlier();
@@ -5100,7 +5108,7 @@ it.each(contexts)('views saved pages from the confirmed %s Word receipt and retu
 function recordedWordPages(text: string[]) {
   const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
   const manifest = 'c'.repeat(64), reservationDigest = 'b'.repeat(64);
-  return vi.fn(async (query: RecordedSavedPagesQuery, _signal?: AbortSignal) => {
+  return mockUntilReset(async (query: RecordedSavedPagesQuery, _signal?: AbortSignal) => {
     const { reference, binding } = query;
     const { attempt, pages } = savedPageFixture(binding);
     const effectiveFonts = (['regular', 'bold'] as const).map((role, faceIndex) =>
@@ -5327,7 +5335,7 @@ it.each(['draft_receipt', 'history'] as const)('opens real selected-page transpo
 it.each(['draft_receipt', 'material_receipt'] as const)('opens the exact %s through the passive page reader', async kind => {
   settleSyntheticPageImage();
   let evidence!: ReturnType<typeof controlledPageFixture>;
-  const read = vi.fn<ReadSavedCvPages>(async binding => (evidence = controlledPageFixture(binding)).source);
+  const read = mockUntilReset<ReadSavedCvPages>(async binding => (evidence = controlledPageFixture(binding)).source);
   const { host, receipt, file, reference, call } = inspectionReceipt('Campaign', kind, async () => {
     throw Error('Unexpected native operation');
   }, { readSavedPages: read });
@@ -5352,7 +5360,7 @@ it.each(['draft_receipt', 'material_receipt'] as const)('opens the exact %s thro
 
 it.each(['draft_receipt', 'material_receipt'] as const)('refuses a whole-document page source for %s before reading', async kind => {
   let evidence!: ReturnType<typeof savedPageFixture>;
-  const read = vi.fn<ReadSavedCvPages>(async binding => (evidence = savedPageFixture(binding)).source);
+  const read = mockUntilReset<ReadSavedCvPages>(async binding => (evidence = savedPageFixture(binding)).source);
   const { host, receipt, file, reference } = inspectionReceipt('Campaign', kind, async () => {
     throw Error('Unexpected native operation');
   }, { readSavedPages: read });
@@ -5371,7 +5379,7 @@ it.each(['draft_receipt', 'material_receipt'] as const)('refuses a whole-documen
 
 it.each(['request', 'evidence', 'text evidence', 'metadata', 'bold face', 'page digest'] as const)('refuses an immediate reader without its original %s', async missing => {
   let evidence!: ReturnType<typeof controlledPageFixture>;
-  const read = vi.fn<ReadSavedCvPages>(async binding => {
+  const read = mockUntilReset<ReadSavedCvPages>(async binding => {
     evidence = controlledPageFixture(binding);
     const supplied = { ...evidence.source, readOnly: { ...evidence.source.readOnly } };
     if (missing === 'metadata') Reflect.deleteProperty(supplied, 'controlledMetadata');
@@ -5396,7 +5404,7 @@ it.each(['request', 'evidence', 'text evidence', 'metadata', 'bold face', 'page 
 
 it('retires a delayed controlled source when its immediate receipt is closed', async () => {
   const pending = delayed();
-  const read = vi.fn<ReadSavedCvPages>(async () => await pending.response as SavedPageSource);
+  const read = mockUntilReset<ReadSavedCvPages>(async () => await pending.response as SavedPageSource);
   const { host, receipt, file, reference } = inspectionReceipt('Campaign', 'draft_receipt', async () => {
     throw Error('Unexpected native operation');
   }, { readSavedPages: read });
@@ -5416,7 +5424,7 @@ it('retires a delayed controlled source when its immediate receipt is closed', a
 
 it('refuses selected-page disclosure when native page metadata crosses the receipt', async () => {
   let evidence!: ReturnType<typeof controlledPageFixture>;
-  const read = vi.fn<ReadSavedCvPages>(async binding => {
+  const read = mockUntilReset<ReadSavedCvPages>(async binding => {
     evidence = controlledPageFixture(binding);
     evidence.source.controlledMetadata.pages.pages[1].key.imageDigest = 'd'.repeat(64);
     return evidence.source;
@@ -5430,7 +5438,7 @@ it('refuses selected-page disclosure when native page metadata crosses the recei
 
 it.each(['return', 'another receipt'] as const)('discards a late saved Word source after %s', async departure => {
   const pending = delayed();
-  const read = vi.fn<ReadSavedCvPages>(async () => await pending.response as SavedPageSource);
+  const read = mockUntilReset<ReadSavedCvPages>(async () => await pending.response as SavedPageSource);
   const view = historyDraftJourney('Campaign', false, false, read);
   const { host, peer } = view;
   await view.inspectEarlier();
@@ -5459,7 +5467,7 @@ it.each(['return', 'another receipt'] as const)('discards a late saved Word sour
 });
 
 it.each(['missing', 'crossed file'] as const)('keeps the original Word receipt available when saved pages evidence is %s', async problem => {
-  const read = vi.fn<ReadSavedCvPages>(async binding => problem === 'missing' ? null
+  const read = mockUntilReset<ReadSavedCvPages>(async binding => problem === 'missing' ? null
     : savedPageFixture({ ...binding, fileVersionId: fixtureId(993) }).source);
   const view = historyDraftJourney('Panta', false, false, read);
   await view.inspectEarlier();
@@ -6142,7 +6150,7 @@ it('keeps recovery available across a delayed save and check when a draft compar
   const previous = { operation: previousId, predecessor: null, revision: 1, confirmedAtMs: 1800000000000, positions };
   const confirmation = { operation: operationId, predecessor: previousId, revision: 2,
     confirmedAtMs: previous.confirmedAtMs - 60000, positions };
-  const saving = delayed(), checking = delayed(), snapshot = vi.fn(async () => undefined);
+  const saving = delayed(), checking = delayed(), snapshot = mockUntilReset(async () => undefined);
   let comparison: ReturnType<typeof matchingText>;
   const entry = inspectionReceipt('Panta', 'history', async (command, args) => {
     if (command === compareCommand) return comparison;

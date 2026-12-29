@@ -1,4 +1,5 @@
-import type { SavedDocument } from './career-documents';
+import type { ListedDocument, SavedDocument } from './career-documents';
+import { personalLetterNotice } from './personal-letter-delivery';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { packetRoles, PacketChoices, samePacketDocument } from './campaign-packet-choices';
 import { focusWorkspaceControl } from './workspace-focus';
@@ -312,6 +313,9 @@ export function createCampaignPacket(options: Options) {
     }
   }
 
+  function personalLetterHint(doc: Document) {
+    const hint = doc.createElement('p'); hint.textContent = personalLetterNotice; return hint;
+  }
   function render(focus?: string, force = false, passive = false, entryFailure?: string) {
     if (!host || disposed) return;
     awaitingRelease = reading?.defer(() => render(undefined, false, true)) ?? false;
@@ -417,6 +421,7 @@ export function createCampaignPacket(options: Options) {
         if (!reviewing) text.className = 'packet-saved-caption';
         text.textContent = caption;
         item.append(text);
+        if (documents.some(d => (d as ListedDocument).personalLetter && d.fileVersionId === member.fileVersionId)) item.append(personalLetterHint(doc));
         if (options.savedCv && context.campaignId && review.state === 'saved' && review.binding.campaignId === context.campaignId && member.role === 'cv') {
           const saved = structuredClone(review);
           const slot = doc.createElement('div'); slot.className = 'packet-saved-cv';
@@ -574,6 +579,7 @@ export function createCampaignPacket(options: Options) {
         review = null; status = ''; render();
       };
       choice.append(check, name); row.append(choice);
+      if ((d as ListedDocument).personalLetter) row.append(personalLetterHint(doc));
       if (conflict) {
         const warning = doc.createElement('p'); warning.id = prefix + 'warning-' + id;
         warning.textContent = 'Conflicting file details. Refresh documents and reviews.';
