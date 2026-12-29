@@ -1,6 +1,8 @@
 import './private-experience.css';
 import { editableStart, focusBeforeReveal } from './workspace-focus';
 
+const noteUnavailable = 'The private note is unavailable.';
+
 export type NoteTarget = { kind: 'company', evidence: string } | { kind: 'history', note: string };
 export type OpenNote = { status: 'ready', editor: string, text: string | null };
 export type NoteResult = OpenNote | { status: 'conflict' | 'not-confirmed' | 'unavailable' | 'invalid' };
@@ -334,6 +336,8 @@ export function mountPrivateExperience(options: {
       });
     }
     if (actions.childElementCount && !actions.parentElement && !discard) content.append(actions);
+    if (outcome === noteUnavailable) content.append(paragraph(
+      'A Career profile confirmed with an earlier Kareero version cannot keep private notes yet. Nothing saved is removed.'));
 
     let preferred: HTMLButtonElement | undefined;
     activationControls.clear();
@@ -453,7 +457,7 @@ export function mountPrivateExperience(options: {
     } else {
       note = null;
       view = 'reload';
-      outcome = 'The private note is unavailable.';
+      outcome = noteUnavailable;
     }
     const preferredAction = restoreFocus && startedIn === view && focused !== trigger && focused instanceof HTMLButtonElement
       ? focused.textContent ?? undefined : undefined;

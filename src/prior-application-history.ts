@@ -475,6 +475,11 @@ export function mountPriorApplicationHistory(
         message.textContent = after ? 'More reported applications are unavailable. Try again.'
         : replyHistory?.originalAcceptance ? 'Original application history unavailable for this posting.'
         : 'Application history unavailable';
+        if (!after && entry) {
+          const earlier = doc.createElement('p');
+          earlier.textContent = 'A Career profile confirmed with an earlier Kareero version cannot open this history yet. Nothing saved is removed.';
+          message.after(earlier);
+        }
         if (after) more.removeAttribute('aria-disabled');
         reportRows.removeAttribute('aria-busy');
         section.removeAttribute('aria-busy');

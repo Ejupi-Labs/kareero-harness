@@ -20,6 +20,10 @@ With the marker, the entries stay. When one of their pages opens, a passive nati
 
 Both messages come with **Open Career profile setup**. It opens the place in Career profile where an applicant is confirmed or checked. Career profile then offers **Back to goal**, which reopens the same saved goal, with focus on the entry that was used, or on the shortlist for Application history.
 
+## Profiles confirmed with an earlier version
+
+The records which let a person keep private company notes and report applications sent elsewhere are issued only while a profile is being confirmed. A profile confirmed by an earlier version has none, and they cannot be issued later. When a private note or this history cannot be read, the page also says that such a profile cannot use it yet and that nothing saved is removed. Checked by renderer tests.
+
 ## Acceptance
 
 1. Without the marker the four entries are absent. Checked by a renderer test.

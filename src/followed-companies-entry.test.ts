@@ -4998,3 +4998,18 @@ it.each(['changed', 'unavailable', 'wrong_publisher'] as const)(
     await vi.waitFor(() => expect(root.querySelector('[data-company-note-held]')?.textContent)
       .toContain('only while its official source is confirmed. A note you saved is kept.'));
   });
+
+it('says which profile cannot keep private notes when a note is unavailable', async () => {
+  enableCompanyNotes();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') return { status: 'unavailable' };
+    return nativeCompanyRoute(command);
+  });
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(root.querySelector('.private-experience')!.textContent)
+    .toContain('A Career profile confirmed with an earlier Kareero version cannot keep private notes yet.'));
+});
