@@ -4986,6 +4986,52 @@ it.each(['not_saved', 'stale', 'document_changed', 'excluded', 'policy_unavailab
     expect(discarded.isConnected).toBe(false);
   });
 
+it.each(['unavailable', 'unconfirmed'] as const)(
+  'keeps the introduction readable while a save and its check stay %s', async status => {
+    const call = vi.fn<Invoke>(async command => {
+      if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+      if (command === 'read_followed_company') return beforeOfficialCheck;
+      return nativeCompanyRoute(command);
+    });
+    const visit = vi.fn<Invoke>(async (_, args) => (args?.request as { operation: string }).operation === 'prepare'
+      ? { status: 'ready', requestId: id(33), head: 0, documents: [provided(31)] } : { status });
+    await openCompanyDetail(call, railCompany, true, true, visit);
+    await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
+    clickCompany('Prepare an open application');
+    const select = await vi.waitFor(() => {
+      const input = root.querySelector<HTMLSelectElement>('[data-open-application] select');
+      expect(input?.closest('[hidden]')).toBeNull();
+      return input!;
+    });
+    select.selectedIndex = 1;
+    // This DOM refreshes its selected options only after the tree changes.
+    select.options[1].setAttribute('value', select.options[1].value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    const introduction = 'I would help with rail schedules.';
+    companyField<HTMLTextAreaElement>('Your introduction', introduction);
+    clickCompany('Review draft');
+    clickCompany('Save draft');
+    await vi.waitFor(() => expect(companyButton('Check saved draft').getAttribute('aria-disabled')).toBe('false'));
+    const kept = () => root.querySelector('[data-open-refused-text]')!;
+    const readable = () => {
+      expect(kept().closest('[hidden]')).toBeNull();
+      expect(kept().textContent).toBe(introduction);
+      expect(root.querySelector('[data-open-refused-note]')?.textContent).not.toContain('not saved');
+    };
+    readable();
+    clickCompany('Check saved draft');
+    await vi.waitFor(() => expect(visit).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(companyButton('Check saved draft').getAttribute('aria-disabled')).toBe('false'));
+    readable();
+    clickCompany('Back to company');
+    expect(root.querySelector('[data-open-discard]:not([hidden])')?.textContent).toContain('clears your introduction');
+    clickCompany('Keep working');
+    readable();
+    clickCompany('Back to company');
+    clickCompany('Discard local changes');
+    expect(kept().textContent).toBe('');
+  });
+
 it.each(['changed', 'unavailable', 'wrong_publisher'] as const)(
   'explains why the private note is not offered at source %s', async checkStatus => {
     enableCompanyNotes();

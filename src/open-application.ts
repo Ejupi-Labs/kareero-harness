@@ -102,7 +102,7 @@ export function mountOpenApplication(options: Options) {
       ${companyContext}
       <p data-open-result-detail></p>
       <div data-open-refused hidden>
-        <p class="supporting">Your introduction was not saved. Select and copy it to keep it.</p>
+        <p class="supporting" data-open-refused-note></p>
         <p class="company-exact-text open-application-introduction" dir="auto" data-open-refused-text></p>
       </div>
       <div class="actions">${buttonMarkup('check', 'Check saved draft', true)}${buttonMarkup('result-back', 'Back to company')}</div>
@@ -170,8 +170,12 @@ export function mountOpenApplication(options: Options) {
     for (const key of ['edit-back', 'review-back', 'result-back']) buttonAllowed(key, !busy);
     button('more').hidden = cursor === null;
     button('check').hidden = !frozen;
-    find('[data-open-refused]').hidden = refused === undefined;
-    find('[data-open-refused-text]').textContent = refused ?? '';
+    // Until the save is settled, these may be the only copy of the words.
+    const kept = frozen?.introduction ?? refused;
+    find('[data-open-refused]').hidden = kept === undefined;
+    find('[data-open-refused-note]').textContent = frozen
+      ? 'Select and copy your introduction to keep it.' : 'Your introduction was not saved. Select and copy it to keep it.';
+    find('[data-open-refused-text]').textContent = kept ?? '';
     find('[data-open-discard]').hidden = !discard;
   }
 
@@ -206,7 +210,7 @@ export function mountOpenApplication(options: Options) {
     if (!dirty()) return true;
     discard = true;
     find('[data-open-discard-copy]').textContent = frozen
-      ? 'This ends Check for the current attempt. Any draft already saved stays in Saved drafts.'
+      ? 'This ends Check for the current attempt and clears your introduction from this page. Any draft already saved stays in Saved drafts.'
       : refused !== undefined ? 'Your introduction was not saved and will be cleared.'
       : 'Your file choice and introduction will be cleared.';
     update();
