@@ -218,8 +218,8 @@ fn with_packet<T>(
 /// One frozen claim of this packet. A personal letter is only named until it is
 /// read again under its own applicant, outside the packet's store locks.
 enum Candidate {
-    Read(Option<PacketLetter>),
-    Personal(FileRequest),
+    Read(Option<Box<PacketLetter>>),
+    Personal(Box<FileRequest>),
 }
 
 fn candidates(root: &Path, scope: &PacketLetterScope<'_>) -> Result<(Vec<Candidate>, bool), Error> {
@@ -229,11 +229,12 @@ fn candidates(root: &Path, scope: &PacketLetterScope<'_>) -> Result<(Vec<Candida
     for claim in claims.into_iter().take(LIST_LIMIT) {
         found.push(
             if prepared_letter::is_local_original(root, &claim.anchor.original)? {
-                Candidate::Personal(claim)
+                Candidate::Personal(Box::new(claim))
             } else {
                 Candidate::Read(
                     read_packet_letter(root, scope, &claim, false, OriginalAccess::plain())
-                        .unwrap_or(None),
+                        .unwrap_or(None)
+                        .map(Box::new),
                 )
             },
         );
@@ -254,7 +255,7 @@ fn list(
     let mut versions = HashSet::new();
     for candidate in found {
         let row = match candidate {
-            Candidate::Read(row) => row,
+            Candidate::Read(row) => row.map(|row| *row),
             Candidate::Personal(claim) => {
                 prepared_letter::with_original(config, root, &claim.anchor.original, |access| {
                     with_packet(
