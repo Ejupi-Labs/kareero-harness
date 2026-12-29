@@ -180,6 +180,12 @@ fn check_saved_document(root: &Path, result: &serde_json::Value, revision: &Revi
         review_digest: file["reviewDigest"].as_str().unwrap().into(),
     };
     assert_eq!(member.origin, expected_origin);
+    // An edited generic letter remains one that Kareero can send.
+    assert!(!crate::campaign_materials::is_personal_letter_document(
+        root,
+        &member.member.file_version_id,
+        &member.member.content_digest
+    ));
     assert_eq!(
         member.bytes.len() as u64,
         file["byteLength"].as_u64().unwrap()

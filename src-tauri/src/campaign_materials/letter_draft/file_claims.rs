@@ -123,6 +123,30 @@ pub(in crate::campaign_materials) fn require_unused_request(
     Ok(())
 }
 
+/// The reviewed letter from whose edit this file operation was admitted. A
+/// routing hint like the record's marker: it verifies nothing about the file.
+pub(in crate::campaign_materials) fn original_of_file(
+    db: &Connection,
+    operation: &Operation,
+) -> Result<Option<Operation>, Error> {
+    if !storage_schema::recognize(db)?.has_letter_files() {
+        return Ok(None);
+    }
+    let record: Option<String> = db
+        .query_row(
+            "SELECT frozen FROM letter_file_claims WHERE request=?1 AND length(CAST(frozen AS BLOB))<=65536",
+            [operation.operation_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| Error::StoreUnavailable)?;
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    let frozen: Frozen = serde_json::from_str(&record).map_err(|_| Error::StoreUnavailable)?;
+    Ok((frozen.request.origin() == *operation).then_some(frozen.request.anchor.original))
+}
+
 fn read_claim(
     db: &Connection,
     materials: Witness,

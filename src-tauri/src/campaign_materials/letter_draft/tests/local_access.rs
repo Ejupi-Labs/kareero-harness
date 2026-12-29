@@ -2,7 +2,10 @@
 use super::*;
 use crate::{
     applicant_enrollment_review::local_letter_test_owner as owner,
-    campaign_materials::{prepared_letter, standalone_letter::HistoryAnchor},
+    campaign_materials::{
+        letter_draft::file, prepared_letter, standalone_letter::HistoryAnchor,
+    },
+    career_documents::StoredDocument,
 };
 
 #[test]
@@ -132,7 +135,7 @@ fn an_exact_personal_save_receipt_cannot_be_read_unqualified() {
 }
 
 #[test]
-fn a_saved_personal_letter_is_named_and_refused_for_sending() {
+fn a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending() {
     let Some(applicant) = owner::initialized() else {
         return;
     };
@@ -151,22 +154,50 @@ fn a_saved_personal_letter_is_named_and_refused_for_sending() {
     prepared_letter::present(&reviews, config, root, &operation).unwrap();
     let document = prepared_letter::save(&reviews, config, root, &operation).unwrap();
 
-    assert!(crate::campaign_materials::is_personal_letter_document(
-        root,
-        &document.file_version_id,
-        &document.content_digest
-    ));
-    let files = crate::career_documents::DocumentStore::new(root)
-        .read_verified_members(&[crate::career_documents::DocumentMember {
-            file_version_id: document.file_version_id.clone(),
-            filename: document.filename.clone(),
-            content_digest: document.content_digest.clone(),
-        }])
-        .unwrap();
-    let refused = crate::goal_agent::material_claim_refusal(root, &files).unwrap();
-    assert_eq!(refused.code, "personal_letter_not_delivered");
-    assert_eq!(
-        refused.letter_version.map(|id| id.to_string()),
-        Some(document.file_version_id)
+    let edit = request(
+        anchor(&fixture, operation.clone()),
+        None,
+        wording("Dear selection committee", "My personal revision", ""),
     );
+    let edited = prepared_letter::with_original(Some(config), root, &operation, |access| {
+        let Outcome::Saved { revision } = save_with_access(root, edit.clone(), access)?.outcome
+        else {
+            panic!("expected a saved revision");
+        };
+        let selected: file::ReviewInput =
+            serde_json::from_value(json!({"anchor":edit.anchor,"revisionId":revision.id})).unwrap();
+        let review =
+            serde_json::to_value(file::review_with_access(root, selected.clone(), access)?).unwrap();
+        let input = serde_json::from_value(json!({
+            "review":selected,"requestId":Uuid::new_v4(),
+            "reviewDigest":review["file"]["reviewDigest"]
+        }))
+        .unwrap();
+        let reply =
+            serde_json::to_value(file::save_with_access(root, input, access)?).unwrap();
+        Ok(serde_json::from_value::<StoredDocument>(reply["document"].clone()).unwrap())
+    })
+    .unwrap();
+    assert_ne!(edited.file_version_id, document.file_version_id);
+
+    for document in [document, edited] {
+        assert!(crate::campaign_materials::is_personal_letter_document(
+            root,
+            &document.file_version_id,
+            &document.content_digest
+        ));
+        let files = crate::career_documents::DocumentStore::new(root)
+            .read_verified_members(&[crate::career_documents::DocumentMember {
+                file_version_id: document.file_version_id.clone(),
+                filename: document.filename.clone(),
+                content_digest: document.content_digest.clone(),
+            }])
+            .unwrap();
+        let refused = crate::goal_agent::material_claim_refusal(root, &files).unwrap();
+        assert_eq!(refused.code, "personal_letter_not_delivered");
+        assert_eq!(
+            refused.letter_version.map(|id| id.to_string()),
+            Some(document.file_version_id)
+        );
+    }
 }
