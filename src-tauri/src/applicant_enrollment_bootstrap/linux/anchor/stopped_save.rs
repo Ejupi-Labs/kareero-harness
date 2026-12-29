@@ -46,6 +46,8 @@ pub(super) fn end_stopped_transaction(
 /// stores. Another process which is saving keeps the account lock, and every
 /// step is then refused. A step which cannot be established changes nothing.
 pub(crate) fn restore_stopped_saves(config: &Path, profile: &Path) {
+    // The follow records come first: the other stores are reached through them.
+    let _ = allocation::restore_stopped_follow_records(config, profile);
     let _ = with_original_source_writer(config, profile, |writer| writer.restore_company_store());
     report_store::restore_stopped(config, profile);
 }

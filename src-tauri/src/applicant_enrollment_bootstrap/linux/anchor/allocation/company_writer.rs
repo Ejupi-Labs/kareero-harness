@@ -4,6 +4,7 @@ use crate::applicant_enrollment_bootstrap::linux::{
     company_consent::{ConfirmedFollow, OwnerBinding},
     company_lifecycle::{
         CompanyAppend, Lifecycle, ReadyShelf, RegistryTransition, ShelfAttestation,
+        length_of_whole_entries,
     },
     company_shelf::{
         JOURNAL as COMPANY_JOURNAL, MAIN, MAX_BYTES, SHM, WAL,
@@ -82,6 +83,67 @@ fn with_company_owner<T>(
             })
         },
     )
+}
+
+/// A first follow also writes to the enrollment's own log and registry. Without
+/// them the confirmed profile cannot be read, so end what a stop left there.
+pub(crate) fn restore_stopped_follow_records(
+    config: &Path,
+    profile: &Path,
+) -> Result<(), Unconfirmed> {
+    returning::with_account_control(
+        config,
+        profile,
+        libc::LOCK_EX,
+        |origin, settlement, _, _| {
+            let _settlement_lock = settlement.lock_exclusive()?;
+            remove_partial_entry(origin)?;
+            let registry =
+                PreparedRegistryRead::admit_original(origin, RegistryAccess::FollowCompany)?;
+            // Without a follow, the registry belongs to enrollment's own steps.
+            if registry.preparation.lifecycle.is_none() {
+                return Ok(());
+            }
+            let _registry_lock = lock_original(&registry.main)?;
+            if !stopped_save::journal_active(&registry.journal)? {
+                return Ok(());
+            }
+            let writable = registry.writable.as_ref().ok_or(Unconfirmed)?;
+            let custody = RegistryWriteCustody {
+                registry: &registry,
+                current: &|| registry.current(),
+            };
+            if !custody.admit_content_writes() {
+                return Err(Unconfirmed);
+            }
+            stopped_save::end_stopped_transaction(
+                &registry.journal,
+                &writable.journal,
+                registry.pair()?.prepared(),
+                &custody,
+            )
+        },
+    )
+}
+
+fn remove_partial_entry(origin: &HeldControl<'_>) -> Result<(), Unconfirmed> {
+    let log = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(descriptor_path(&origin.control))?;
+    crate::applicant_enrollment_bootstrap::linux::lock_without_waiting(&log, libc::LOCK_EX)?;
+    origin.original.origin.control.rejoin(&log, false)?;
+    let limit = MAX_CONTROL_BYTES + 65_536;
+    let mut bytes = Vec::new();
+    (&log).take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(Unconfirmed);
+    }
+    if let Some(length) = length_of_whole_entries(&bytes) {
+        log.set_len(length as u64)?;
+        log.sync_all()?;
+    }
+    Ok(())
 }
 
 pub(crate) struct OriginalCompanyWriter<'a> {

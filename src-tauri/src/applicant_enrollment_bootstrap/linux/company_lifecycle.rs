@@ -305,6 +305,40 @@ pub(super) fn read_existing_preparation(
     })
 }
 
+/// The length of the log before an entry which was only partly written, as a
+/// stop or a full disk leaves it. `None` when every entry is whole, or when
+/// what precedes the partial one is not a log this application wrote.
+pub(super) fn length_of_whole_entries(bytes: &[u8]) -> Option<usize> {
+    fn partial(tail: &[u8]) -> bool {
+        tail.get(..36).is_none_or(|header| {
+            let length = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+            tail.len() - 36 < length as usize
+        })
+    }
+    let mut tail = bytes;
+    for _ in 0..8 {
+        tail = read_frame(tail).ok()?.1;
+    }
+    let prefix = bytes.len() - tail.len();
+    let mut length = prefix;
+    let cut = match tail.strip_prefix(DISCRIMINATOR) {
+        None => (!tail.is_empty() && DISCRIMINATOR.starts_with(tail)).then_some(prefix),
+        Some(mut entries) => loop {
+            if entries.is_empty() {
+                // A discriminator without an entry is not a readable log.
+                break (length == prefix).then_some(prefix);
+            }
+            if partial(entries) {
+                break Some(length);
+            }
+            entries = read_frame(entries).ok()?.1;
+            length = bytes.len() - entries.len();
+        },
+    }?;
+    read_existing_preparation(&bytes[..cut]).ok()?;
+    Some(cut)
+}
+
 /// Independent input facts come from the physical original enrollment owner,
 /// not from the extension or the new company's own database.
 pub(super) struct CompanyContext<'a> {

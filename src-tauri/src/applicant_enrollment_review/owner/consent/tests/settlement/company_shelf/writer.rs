@@ -1360,11 +1360,38 @@ fn saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start() {
     confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let prefix = original_bytes(&config).1;
+    let log = config
+        .join("applicant-enrollment")
+        .join("applicant-preparation.log");
     let state = || applicant_profile_state(&config, &location);
+    let append = |bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    };
+
+    // A first entry written only in part, before and after its discriminator.
+    for partial in [
+        &b"kareero-company"[..],
+        &b"kareero-company-lifecycle-v1\n\x40\0\0\0part"[..],
+    ] {
+        append(partial);
+        assert_eq!(state(), ApplicantProfileState::Unverified);
+        restore_stopped_saves(&config, &location);
+        assert_eq!(original_bytes(&config).1, prefix);
+        assert_eq!(state(), ApplicantProfileState::Confirmed);
+    }
+
     let goal = goal(&location);
     let follow = input(&initial, goal).freeze().unwrap();
     submit_follow(&config, &location, &follow).unwrap();
     let followed = original_bytes(&config).1;
+    append(b"\x40\0\0\0part");
+    restore_stopped_saves(&config, &location);
+    assert_eq!(original_bytes(&config).1, followed);
 
     let company = Uuid::new_v4();
     let note = experience_store::Change::save(None, "Synthetic private note".into()).unwrap();
@@ -1383,12 +1410,14 @@ fn saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start() {
     let company_store =
         pair_location(&config, &location, &initial, &chain).join("followed-companies.sqlite3");
     let writing = company_store.parent().unwrap().parent().unwrap().to_owned();
+    let registry = writing.parent().unwrap().join("applicant-registry.sqlite3");
     // The report pair was only prepared. A stopped first save leaves nothing to
     // restore, so give it committed pages of its own, in place.
     let reports = writing.join("prior-application-reports.sqlite3");
     fs::write(&reports, fs::read(&company_store).unwrap()).unwrap();
 
     for database in [
+        registry,
         company_store,
         writing.join("private-employer-experiences.sqlite3"),
         reports,

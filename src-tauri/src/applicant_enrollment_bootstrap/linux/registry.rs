@@ -138,7 +138,7 @@ impl OriginalRegistryPair<'_> {
         Ok(Sha256::digest(bytes).into())
     }
 
-    fn prepared(&self) -> PreparedPair<'_> {
+    pub(super) fn prepared(&self) -> PreparedPair<'_> {
         PreparedPair {
             main: PrivateStore {
                 root_path: self.parent_path,

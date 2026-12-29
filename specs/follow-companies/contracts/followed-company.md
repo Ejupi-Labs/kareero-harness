@@ -38,6 +38,8 @@ Use an additive feature-owned store with no required migration of existing goal,
 
 A save which stopped inside a transaction leaves the journal of its store active, and the stores refuse an active journal. At the next start, before the window opens, Kareero ends such a transaction in the company store, the personal application report store and the private note store with SQLite's own rollback, under the same exclusive custody a save holds. A journal which was never synced only has its header cleared. Nothing else is created or changed, and a step whose original objects cannot be verified changes nothing. A stopped first save of a store which had no committed pages stays unconfirmed. Verified by the stopped save test of the company writer.
 
+The first follow also writes to the enrollment's own preparation log and applicant registry. At the same moment Kareero removes a log entry which was written only in part, keeping every whole entry, and ends a stopped transaction in the registry of an enrollment which has a follow. Verified by the same test.
+
 ## Renderer contract
 
 - Shelf, form, review and detail label the active goal. The empty shelf has a keyboard **Follow a company** action that opens the labeled form. Show company name and official domain or distinguishing shared-domain qualifier in the Follow confirmation and focused detail heading, as well as an equivalent discriminator in the saved row. Use a programmatic action name such as **View Alder Works, alder-rail.example** and a further qualifier when a domain is shared.
