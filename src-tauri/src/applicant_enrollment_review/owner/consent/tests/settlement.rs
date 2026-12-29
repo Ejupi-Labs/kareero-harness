@@ -282,6 +282,8 @@ fn interrupt(checkpoint: &str, code: i32) {
         ))
         .args(["--exact", "--ignored"])
         .env("KAREERO_SETTLEMENT_STOP", checkpoint)
+        // The hosted check reads one test's report; the child's must not join it.
+        .stdout(std::process::Stdio::null())
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(code));
