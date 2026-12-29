@@ -1026,7 +1026,11 @@ fn a_reused_original_operation_leaves_the_other_saved_letters_of_a_packet_listed
         crate::campaign_materials::storage_schema::enable_graphical_cvs(&tx).unwrap();
         tx.execute(
             "INSERT INTO graphical_cv_reviews VALUES (?1,?2,?3,'{}',X'',NULL,NULL)",
-            [operation, &uuid::Uuid::new_v4().to_string(), &"a".repeat(64)],
+            [
+                operation,
+                &uuid::Uuid::new_v4().to_string(),
+                &"a".repeat(64),
+            ],
         )
         .unwrap();
         tx.commit().unwrap();
