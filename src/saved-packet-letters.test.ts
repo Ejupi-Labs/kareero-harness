@@ -244,6 +244,41 @@ it.each(['list', 'open'] as const)('discards a delayed %s after its saved packet
   expectNoEffects(current);
 });
 
+it.each((['list', 'open'] as const).flatMap(phase => (['hidden', 'detached'] as const).map(away => ({ phase, away }))))(
+  'stays usable when a $phase reply arrives while the packet is $away', async ({ phase, away }) => {
+    const data = fixture('ordinary');
+    let release!: (reply: unknown) => void;
+    const reader = vi.fn<Invoke>();
+    if (phase === 'open') reader.mockResolvedValueOnce(data.listed);
+    reader.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    const reply = phase === 'open' ? data.opened(0) : data.listed;
+    const view = await enter('Direct', data, reader);
+    await view.click(view.button(label));
+    if (phase === 'open') await view.click(opens(view.host)[0]);
+    const action = () => phase === 'open' ? opens(view.host)[0] : view.button(label)!;
+    const count = passiveCalls(view).length;
+
+    if (away === 'hidden') view.host.hidden = true;
+    else view.host.remove();
+    release(reply);
+    await flush();
+    view.host.hidden = false;
+    document.body.append(view.host);
+
+    const status = view.button(label)!.parentElement!.querySelector('[role="status"]')!;
+    expect(status.textContent).toContain(`Choose ${phase === 'open' ? 'Open letter' : label} again.`);
+    expect(opens(view.host)).toHaveLength(phase === 'open' ? 2 : 0);
+    expect(view.host.textContent).not.toContain(data.letters[0].file.contents.revision.wording.opening);
+    expect(passiveCalls(view)).toHaveLength(count);
+
+    reader.mockResolvedValueOnce(reply);
+    await view.click(action());
+    expect(passiveCalls(view)).toHaveLength(count + 1);
+    if (phase === 'open') expect(view.host.textContent).toContain(data.letters[0].file.contents.revision.wording.opening);
+    else expect(opens(view.host)).toHaveLength(2);
+    expectNoEffects(view);
+  });
+
 async function openMounted(data: ReturnType<typeof fixture>, opened: ReturnType<ReturnType<typeof fixture>['opened']>) {
   const list = { ...data.listed, items: [data.listed.items[0]] };
   const reader = vi.fn<Invoke>().mockResolvedValueOnce(list).mockResolvedValueOnce(opened);

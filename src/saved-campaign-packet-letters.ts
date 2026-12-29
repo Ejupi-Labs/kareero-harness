@@ -160,8 +160,8 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
     const { kind, restore } = pending;
     pending = undefined;
     ++sequence;
-    // The packet is already hidden. This updates its return cue without
-    // making a live announcement over the receipt.
+    // The person cannot use this reader now, or a receipt is about to cover it.
+    // Leave the cue which they read on return.
     restore();
     status.textContent = kind === 'find'
       ? 'Looking for saved letters was interrupted. Choose Find saved letters again.'
@@ -173,7 +173,8 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
     closeDetail(); list.replaceChildren();
     status.textContent = 'Looking for letters saved separately…';
     const result = await read.list(reference);
-    if (!active() || ticket !== sequence) return;
+    if (ticket !== sequence) return;
+    if (!active()) return retirePending();
     pending = undefined;
     if (!result) {
       status.textContent = 'Saved letters could not be verified. Choose Find saved letters to try again.';
@@ -201,7 +202,8 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
     closeDetail();
     status.textContent = 'Checking this saved letter…';
     const file = await read.open(reference, pin);
-    if (!active() || ticket !== sequence || !list.contains(opener)) return;
+    if (ticket !== sequence) return;
+    if (!active() || !list.contains(opener)) return retirePending();
     pending = undefined;
     if (!file) {
       status.textContent = 'This saved letter could not be verified. Choose Open letter to try again.';
