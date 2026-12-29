@@ -1,3 +1,4 @@
+import { departureWording } from './departure-wording';
 import { manualPreparationEvidence } from './manual-preparation-evidence';
 import type { PacketDepartureApproval, PacketDepartureRequest, RegisterGoalPacket } from './application-packet';
 import { focusWithoutMovingReadingPosition, revealWorkspaceControl } from './workspace-focus';
@@ -122,12 +123,11 @@ export function mountVacancyAssessment(
     revealWorkspaceControl(keep, group);
   }
   // Exits that leave this form through the shared departure of the goal.
-  function approveDeparture(signal: AbortSignal, opener: HTMLElement | null): ReturnType<PacketDepartureRequest> {
+  function approveDeparture(signal: AbortSignal, opener: HTMLElement | null, leavesGoal = true): ReturnType<PacketDepartureRequest> {
     if (signal.aborted) return false;
     if (!panel.isConnected) return { current: () => !signal.aborted };
     if (!unsaved()) return { current: () => !signal.aborted && !unsaved() };
-    const departure =
-      opener?.dataset.returnsTo === 'agent-session' ? 'Going back to the agent session' : 'Leaving this goal';
+    const departure = departureWording(opener, leavesGoal);
     return new Promise((resolve) => ask(signal, opener, departure, 'Discard edits and continue', resolve));
   }
   // Exits that only close this form ask the same question.

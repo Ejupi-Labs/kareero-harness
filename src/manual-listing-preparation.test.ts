@@ -459,7 +459,8 @@ it('opens an assessment only on explicit shelf action and returns to the same co
   expect(host.textContent).toContain(listing.title);
   mounted.dispose();
 });
-it.each(['today', 'settings'])('asks before %s discards an excerpt typed on the open goal', async exit => {
+it.each(['today', 'settings', 'Back to Today', 'Review browser inbox', 'Open agent session', 'Search saved vacancies',
+  'Document review history'])('asks before %s discards an excerpt typed on the open goal', async exit => {
   const host = root();
   const goal = { id: goalId, title: source.goalTitle, aim: null, createdAt: '2026-12-01T10:20:30.000000Z' };
   const adapter = createGoalAdapter(async command => command === 'get_today' ? { recentGoal: goal } : goal);
@@ -483,11 +484,17 @@ it.each(['today', 'settings'])('asks before %s discards an excerpt typed on the 
     quote.value = 'Three office days';
     quote.dispatchEvent(new Event('input', { bubbles: true }));
     const leave = () => {
-      const control = [...host.querySelectorAll<HTMLButtonElement>(`[data-action="${exit}"]`)].at(-1)!;
+      const control = exit === 'today' || exit === 'settings'
+        ? [...host.querySelectorAll<HTMLButtonElement>(`[data-action="${exit}"]`)].at(-1)!
+        : button(host, exit);
       control.focus();
       control.click();
     };
     leave();
+    const warning = document.getElementById(button(group, 'Keep editing').getAttribute('aria-describedby')!)!;
+    const stays = ['Open agent session', 'Search saved vacancies', 'Document review history'].includes(exit);
+    expect(warning.textContent).toBe((stays ? 'Continuing with “' + exit + '”' : 'Leaving this goal')
+      + ' will discard what you typed in the assessment of ' + listing.title + '.');
     button(group, 'Keep editing').click();
     await settle();
     expect(quote.isConnected && quote.value).toBe('Three office days');

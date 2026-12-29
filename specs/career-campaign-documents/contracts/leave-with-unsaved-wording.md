@@ -30,7 +30,7 @@ Answers typed into an application for a saved listing follow the same rule, whet
 
 The question puts focus on **Keep editing** and is announced with the reason for it. **Keep editing** leaves every answer in place and returns to the exit that was chosen. Only discarding leaves.
 
-The question names where the chosen exit goes. **Back to agent session** says that the person is going back to the agent session, also above a Panta search, where the session and its goal remain. It says that the person is leaving the goal only for an exit that does leave it, such as Settings or Today.
+The question names where the chosen exit goes. **Back to agent session** says that the person is going back to the agent session, also above a Panta search, where the session and its goal remain. It says that the person is leaving the goal only for an exit that does leave it, such as Settings, Today or the browser inbox of the goal page. Any other exit stays in the goal and is named by its label, such as **Back to goal** or **Open Panta search**.
 
 Verify with a Panta listing on an Agent page: each Back exit with and without typed answers, keep and discard, with no save made.
 

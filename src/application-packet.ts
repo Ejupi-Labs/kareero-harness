@@ -1,4 +1,5 @@
 import { enteredPacketRecovery } from './entered-packet-recovery';
+import { departureWording } from './departure-wording';
 import { manualPreparationEvidence } from './manual-preparation-evidence';
 import { mountApplicationSend } from './application-send';
 import {
@@ -70,7 +71,7 @@ export function preventRepeatedPacketOpen(event: KeyboardEvent) {
 }
 
 export type PacketDepartureApproval = { current(): boolean };
-export type PacketDepartureRequest = (signal: AbortSignal, opener: HTMLElement | null) =>
+export type PacketDepartureRequest = (signal: AbortSignal, opener: HTMLElement | null, leavesGoal?: boolean) =>
   PacketDepartureApproval | false | Promise<PacketDepartureApproval | false>;
 export type RegisterGoalPacket = (request: PacketDepartureRequest) => { changed(): void; dispose(): void };
 
@@ -1560,7 +1561,7 @@ export function mountApplicationPacket(
   function hasUncoveredDraft() {
     return retainedManualDraft !== null || (changed && (!pending || (manual && pendingDraftRevision !== draftRevision)));
   }
-  function approveGoalDeparture(signal: AbortSignal, opener: HTMLElement | null): ReturnType<PacketDepartureRequest> {
+  function approveGoalDeparture(signal: AbortSignal, opener: HTMLElement | null, leavesGoal = true): ReturnType<PacketDepartureRequest> {
     if (signal.aborted || !alive || !host.isConnected) return false;
     if (!safeGoalDeparture()) {
       goalOwner?.reveal?.();
@@ -1621,8 +1622,7 @@ export function mountApplicationPacket(
         if (eligible()) finish({ current });
         else cancel();
       }, false, true);
-      const departure = opener?.dataset.returnsTo === 'agent-session' ? 'Going back to the agent session' : 'Leaving this goal';
-      const warning = el('p', departure + ' will discard your unsaved edits for ' + title + '.');
+      const warning = el('p', departureWording(opener, leavesGoal) + ' will discard your unsaved edits for ' + title + '.');
       warning.id = 'packet-goal-departure-' + ++nextPacketLabel;
       for (const control of [keep, discard]) {
         control.setAttribute('data-packet-decision', '');

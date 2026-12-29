@@ -792,7 +792,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function leaveCurrentGoal(enter: () => void,
     opener = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null,
-    authority?: { signal: AbortSignal; current(): boolean; verify(): Promise<boolean> }) {
+    authority?: { signal: AbortSignal; current(): boolean; verify(): Promise<boolean> },
+    leavesGoal = false) {
     for (const press of goalDepartureKeys.values()) {
       if (press.start.target === opener && !press.start.defaultPrevented) press.departure = true;
     }
@@ -823,7 +824,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     function checkPackets(index = 0): boolean | Promise<boolean> {
       for (; index < requests.length; index++) {
         if (!current()) return false;
-        const approval = requests[index](attempt.lifetime.signal, opener);
+        const approval = requests[index](attempt.lifetime.signal, opener, leavesGoal);
         if (!approval) return false;
         if (approval instanceof Promise) return approval.then(answer => {
           if (!answer || !current() || !answer.current()) return false;
@@ -887,7 +888,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       refreshAfterToday = false;
       route = { kind, from: previous.kind === 'detail' ? rememberOpenSources(previous) : null };
       render();
-    }, opener);
+    }, opener, undefined, true);
   }
 
   function leaveListingRoute(exit?: HTMLButtonElement) {
@@ -1188,7 +1189,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const entry = from.kind === 'agent' || from.kind === 'agent-tool' ? from.entry?.move('suspend_person_agent_view') : undefined;
       route = { kind, from: from.kind === 'prior-application-history' || from.kind === 'goal-material-history' ? from.from : from, focus: from.kind === 'goal-material-history' ? 'open-material-history' : focus, entry, direct: kind === 'connections' };
       render('settings-heading');
-    }, opener);
+    }, opener, undefined, true);
   }
 
   function leaveSettings() {
@@ -1222,7 +1223,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function goToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav', opener?: HTMLButtonElement) {
-    leaveCurrentGoal(() => showToday(origin), opener);
+    leaveCurrentGoal(() => showToday(origin), opener, undefined, true);
   }
 
   function showToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav' | 'directions' | 'inbox' | 'listings' | 'applications' | 'campaign-activity') {

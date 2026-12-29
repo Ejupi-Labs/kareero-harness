@@ -2165,7 +2165,8 @@ describe('inspecting local saved vacancies from the current session', () => {
     return { ...view, native, state, forGoal, pending, assign };
   }
 
-  it.each(['Back to saved results', 'Back to vacancy', 'Back to goal', 'settings'])(
+  it.each(['Back to saved results', 'Back to vacancy', 'Back to goal', 'Open Panta search', 'Open Browser Inbox',
+    'Search online', 'Open listing assessment', 'settings'])(
     'asks before %s discards an excerpt typed for a listing inside the agent session', async exit => {
     const manualScope = { goalId, vacancyId: manualVacancy.id };
     const posting = { selection: { ...manualScope, postingIndex: null, revision: 'a'.repeat(64) },
@@ -2187,14 +2188,19 @@ describe('inspecting local saved vacancies from the current session', () => {
       const quote = view.root.querySelector<HTMLTextAreaElement>('[name=placementQuote]')!;
       quote.value = 'Works outside';
       quote.dispatchEvent(new Event('input', { bubbles: true }));
+      if (['Open Panta search', 'Open Browser Inbox', 'Search online'].includes(exit)) view.button('Choose a source').click();
       const leave = () => (exit === 'settings' ? view.action(exit) : view.button(exit)).click();
       leave();
+      const closesForm = exit === 'Back to saved results' || exit === 'Back to vacancy';
+      expect(document.getElementById(view.button('Keep editing').getAttribute('aria-describedby')!)?.textContent).toBe(
+        (closesForm ? 'Going back to ' + (exit === 'Back to vacancy' ? 'the vacancy' : 'the saved results')
+          : exit === 'settings' ? 'Leaving this goal' : 'Continuing with “' + exit + '”')
+        + ' will discard what you typed in the assessment of ' + manualVacancy.title + '.');
       view.button('Keep editing').click();
       await flush();
       expect(quote.isConnected && quote.value).toBe('Works outside');
       leave();
-      view.button(exit.startsWith('Back to s') || exit === 'Back to vacancy'
-        ? 'Discard edits and go back' : 'Discard edits and continue').click();
+      view.button(closesForm ? 'Discard edits and go back' : 'Discard edits and continue').click();
       await flush();
       expect(quote.isConnected).toBe(false);
     } finally { vi.unstubAllGlobals(); }
