@@ -1324,6 +1324,8 @@ fn stop_a_save(test: &str, database: &Path, statement: &str) {
         ])
         .env(STOPPED_DATABASE, database)
         .env(STOPPED_STATEMENT, statement)
+        // The hosted check reads one test's report; the child's must not join it.
+        .stdout(std::process::Stdio::null())
         .status()
         .unwrap();
     assert_eq!(status.signal(), Some(libc::SIGKILL));
