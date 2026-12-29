@@ -1,3 +1,4 @@
+import { futureDay, futureDayMessage, localDay } from './calendar-days';
 import { acceptedMailExplanation } from './campaign-mail-presentation';
 import { waitForNativeResponse } from './local-goals';
 import { focusWorkspaceControl } from './workspace-focus';
@@ -688,7 +689,8 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     }
     channel.value = 'unknown'; channelLabel.append(channel);
     const dateLabel = make('label', 'Application date if known');
-    const date = make('input'); date.type = 'date'; dateLabel.append(date);
+    const date = make('input'); date.type = 'date'; date.max = localDay(); dateLabel.append(date);
+    node.noValidate = true;
     const save = make('button', 'Save application report', 'button button-primary');
     save.type = 'submit'; save.setAttribute('aria-disabled', 'true');
     const check = button('Check this report', () => { if (next.request) void submit(next.request, check, 'check'); });
@@ -715,8 +717,9 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     renderAction(); announce('Preparing application report…');
     node.onsubmit = event => {
       event.preventDefault();
+      if (live() && !busy && form === next && date.value && futureDay(date.value)) { announce(futureDayMessage); return; }
       if (!live() || handoffPending || busy || form !== next || !next.offer || next.request || next.completed ||
-        !Object.hasOwn(channelLabels, channel.value) || !date.validity.valid || (date.value && !calendarDate(date.value))) return;
+        !Object.hasOwn(channelLabels, channel.value) || date.validity.badInput || (date.value && !calendarDate(date.value))) return;
       const request = Object.freeze({ requestId: next.offer, reportedChannel: channel.value as Channel, applicationDate: date.value || null });
       void submit(request, save, 'save');
     };
@@ -904,8 +907,16 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   }
   function updateChangeAction(draft: ChangeDraft) {
     const { channel, date, previous } = draft;
+    const future = !!date?.value && futureDay(date.value);
+    if (date) {
+      if (future) date.setAttribute('aria-invalid', 'true');
+      else date.removeAttribute('aria-invalid');
+      if (draft.phase === 'ready' && (future || draft.notice.textContent === futureDayMessage)) {
+        changeNotice(draft, future ? futureDayMessage : '');
+      }
+    }
     const changed = draft.action === 'withdraw' || (!!channel && !!date && Object.hasOwn(channelLabels, channel.value) &&
-      date.validity.valid && (!date.value || calendarDate(date.value)) &&
+      !date.validity.badInput && !future && (!date.value || calendarDate(date.value)) &&
       (channel.value !== previous.reportedChannel || (date.value || null) !== previous.applicationDate));
     setAvailable(draft.save, draft.phase === 'ready' && !!draft.offer && changed);
   }
@@ -937,7 +948,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       }
       channel.value = previous.reportedChannel; channelLabel.append(channel);
       const dateLabel = make('label', 'Application date if known'); date = make('input'); date.type = 'date';
-      date.value = previous.applicationDate ?? ''; dateLabel.append(date);
+      date.value = previous.applicationDate ?? ''; date.max = localDay(); dateLabel.append(date);
       node.append(channelLabel, dateLabel);
     } else {
       const details = make('div', '', 'personal-history-change-confirmation');

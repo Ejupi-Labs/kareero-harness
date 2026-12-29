@@ -8,11 +8,22 @@ fn reply(
     ticket: (Uuid, i64),
     answer: &str,
 ) -> ReportResponseRequest {
+    reply_on("2028-02-29", id, revision, ticket, answer)
+}
+
+fn reply_on(
+    day: &str,
+    id: &ReportIdentity,
+    revision: i64,
+    ticket: (Uuid, i64),
+    answer: &str,
+) -> ReportResponseRequest {
     serde_json::from_value(json!({
         "reportId": id.report_id, "originalRequestId": id.original_request_id,
         "requestId": ticket.0, "expectedRevision": revision, "expectedSequence": ticket.1,
-        "response": answer, "receivedOn": "2028-02-29", "note": "Monday morning\nBring the <sample> folder."
-    })).unwrap()
+        "response": answer, "receivedOn": day, "note": "Monday morning\nBring the <sample> folder."
+    }))
+    .unwrap()
 }
 
 #[test]
@@ -215,7 +226,13 @@ fn the_interview_belongs_only_to_the_second_website_application_after_reopening(
             assert_eq!(save(&abandoned)["kind"], "stale");
             let ticket = ask(2).unwrap();
             assert_eq!(ticket.1, 1);
-            let offer = reply(&id, 2, ticket, "offer");
+            // The report now says 28 February: an earlier response saves nothing.
+            let unchanged = file_bytes(&profile.join(DIRECTORY));
+            let early = reply_on("2028-02-27", &id, 2, ticket, "offer");
+            assert_eq!(save(&early)["kind"], "unavailable");
+            assert_eq!(file_bytes(&profile.join(DIRECTORY)), unchanged);
+            // A refused Save spends its offer, so the next one asks again.
+            let offer = reply(&id, 2, ask(2).unwrap(), "offer");
             let accepted = save(&offer);
             assert_eq!(accepted["kind"], "committed_response");
             assert_eq!(accepted["entry"]["sequence"], 2);
@@ -436,4 +453,21 @@ fn first_website_response_and_its_table_share_the_physical_commit() {
         });
         assert_eq!(file_bytes(&profile.join(DIRECTORY)), before);
     }
+}
+
+#[test]
+fn only_a_day_which_has_not_begun_anywhere_is_in_the_future() {
+    let day = |ahead: i64| {
+        let when = time::OffsetDateTime::now_utc() + time::Duration::days(ahead);
+        format!(
+            "{:04}-{:02}-{:02}",
+            when.year(),
+            u8::from(when.month()),
+            when.day()
+        )
+    };
+    assert!(begun_somewhere(None));
+    assert!(begun_somewhere(Some(&day(-1))));
+    assert!(begun_somewhere(Some(&day(0))));
+    assert!(!begun_somewhere(Some(&day(2))));
 }

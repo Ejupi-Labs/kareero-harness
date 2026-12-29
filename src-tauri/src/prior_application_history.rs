@@ -330,6 +330,20 @@ fn validate_application_date(value: Option<&str>) -> Result<(), PrivateStoreUnav
     Ok(())
 }
 
+/// Nobody can report a day which has not begun in any time zone. A person's own
+/// today is never refused, wherever they are. Only a new Save is held to this.
+pub(crate) fn begun_somewhere(day: Option<&str>) -> bool {
+    let Some(day) = day else {
+        return true;
+    };
+    let format = time::macros::format_description!("[year]-[month]-[day]");
+    let latest = time::OffsetDateTime::now_utc() + time::Duration::hours(14);
+    latest
+        .date()
+        .format(format)
+        .is_ok_and(|latest| day <= latest.as_str())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReportSummary {

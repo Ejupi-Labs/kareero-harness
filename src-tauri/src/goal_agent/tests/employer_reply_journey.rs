@@ -164,7 +164,7 @@ pub(crate) fn record_original_campaign_responses(root: &Path, goal: &str, attemp
         before.revision,
         app,
         "interview",
-        Some("2024-02-29"),
+        Some(sent_day(app)),
         INTERVIEW,
     );
     let first = submit(root, &interview).expect("record a dated interview locally");
@@ -217,10 +217,15 @@ pub(crate) fn expected_campaign_responses(root: &Path, goal: &str, attempt: uuid
             interview,
             session.revision - 1,
             "interview",
-            Some("2024-02-29"),
+            Some(sent_day(&session.applications[0])),
             INTERVIEW
         )
     ])
+}
+
+/// A reply day the recorder accepts, and the same one in every process.
+fn sent_day(app: &Application) -> &str {
+    &app.receipt.as_ref().unwrap().settled_at[..10]
 }
 
 type DeliveryClaim = (String, String, String);
@@ -375,7 +380,7 @@ fn older_same_title_application_retains_its_reports_after_newer_attempts_and_tri
         first_saved.revision,
         &older,
         "interview",
-        Some("2028-02-29"),
+        Some(sent_day(&older)),
         "Interview invitation.\nBring a sample\tfor discussion.",
     );
     let second_saved = submit(f.root(), &second).unwrap();

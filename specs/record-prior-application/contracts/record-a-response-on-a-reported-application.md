@@ -34,3 +34,7 @@ Only a qualified append may install the optional first version of `report_respon
 1. Start with failed tests for the exact two-report case, idle and stale reads, replay, crossed values, unauthorized callers and the optional schema. Implement the native append and read under the existing authority. Exercise the original Linux pair and a cold reader.
 2. Check the actual command registration and strict renderer decoding independently. Exercise normal, empty, pending, refused and late results, no second submission, no unauthorized propagation and the existing correction and accepted email journeys.
 3. Exercise keyboard and pointer in the mounted product at compact and regular sizes, both themes and doubled text. Exercise the installed application after reopening, verify exact report numbers and visible private history, and review screenshots and original effects independently. Keep each missing gate open.
+
+## Days which can be saved
+
+A new application report, or a corrected one, refuses an application date after today. A new response refuses a received date after today, or before the application date of its report when that date is known. The forms set the same limits on the person's local calendar and say which one was passed. The native Save allows the current day fourteen hours east of UTC, so nobody's own today is refused. Saved records stay readable and their original request can still be checked.

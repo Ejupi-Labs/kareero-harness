@@ -72,6 +72,24 @@ fn calendar_day(value: &str) -> bool {
         })
 }
 
+/// A reply can have arrived from the day the application was sent through
+/// today. The sender's time zone is not stored, so both ends allow every one:
+/// a person entering their own local date is never refused.
+fn received_day_possible(day: &str, settled_at: &str, now: OffsetDateTime) -> bool {
+    let Ok(sent) = OffsetDateTime::parse(settled_at, &Rfc3339) else {
+        return false;
+    };
+    let format = time::macros::format_description!("[year]-[month]-[day]");
+    let (Ok(day), Some(earliest), Some(latest)) = (
+        time::Date::parse(day, &format),
+        sent.checked_sub(time::Duration::hours(12)),
+        now.checked_add(time::Duration::hours(14)),
+    ) else {
+        return false;
+    };
+    (earliest.date()..=latest.date()).contains(&day)
+}
+
 fn validate_reply(reply: &ReportedReply) -> Result<()> {
     for id in [
         &reply.goal_id,
@@ -326,6 +344,12 @@ pub(super) fn record(
     };
     validate_reply(&reply)?;
     let proof = original_proof(tx, session, &reply)?;
+    // Only a new report is held to these days. A saved one stays readable.
+    if reply.received_on.as_deref().is_some_and(|day| {
+        !received_day_possible(day, &reply.settled_at, OffsetDateTime::now_utc())
+    }) {
+        return Err(AgentError::new("validation"));
+    }
     store::ensure_employer_replies(tx)?;
     let stored = StoredReport { reply, proof };
     let payload = serde_json::to_string(&stored).map_err(|_| unavailable())?;
@@ -522,3 +546,31 @@ pub(super) fn confirms_request(session: &Session, input: &UpdateInput) -> Result
 
 #[cfg(all(test, target_os = "linux"))]
 mod campaign_read_tests;
+
+#[cfg(test)]
+mod received_day_tests {
+    use super::*;
+
+    fn at(value: &str) -> OffsetDateTime {
+        OffsetDateTime::parse(value, &Rfc3339).unwrap()
+    }
+
+    #[test]
+    fn a_reply_day_lies_between_the_send_and_today_in_every_time_zone() {
+        let sent = "2026-03-10T11:00:00Z";
+        let possible = |day, now| received_day_possible(day, sent, at(now));
+        // West of UTC the send can still be on the previous day.
+        assert!(possible("2026-03-09", "2026-03-10T12:00:00Z"));
+        assert!(!possible("2026-03-08", "2026-03-10T12:00:00Z"));
+        // Fourteen hours east of UTC, today begins at ten the previous morning.
+        assert!(possible("2026-03-21", "2026-03-20T10:00:00Z"));
+        assert!(!possible("2026-03-21", "2026-03-20T09:59:59Z"));
+        assert!(possible("2026-03-20", "2026-03-20T00:00:00Z"));
+        assert!(!possible("2026-03-22", "2026-03-20T23:59:59Z"));
+        assert!(!received_day_possible(
+            "2026-03-10",
+            "not a time",
+            at("2026-03-20T00:00:00Z")
+        ));
+    }
+}

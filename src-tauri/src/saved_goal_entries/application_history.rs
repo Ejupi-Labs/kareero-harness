@@ -40,8 +40,8 @@ use crate::{
     },
     prior_application_history::{
         OriginalReportForm, PersonalReportReturnSummary, ReportAdmission, ReportRequest,
-        ReportResult, ReportSettlementLease, initialize_original, read_admitted_original,
-        read_personal_report_return, read_personal_reports,
+        ReportResult, ReportSettlementLease, begun_somewhere, initialize_original,
+        read_admitted_original, read_personal_report_return, read_personal_reports,
     },
 };
 
@@ -664,6 +664,9 @@ fn save_personal_report(
     selected: &dyn HeldApplicantSelection,
     request: &ReportRequest,
 ) -> Result<String, Unavailable> {
+    if !begun_somewhere(request.application_date()) {
+        return Err(Unavailable);
+    }
     // Navigation holds the entry throughout this visit. A previous original
     // offer must not become a new write while a change remains unconfirmed.
     // Do this before consuming the offer. An exact older receipt may still

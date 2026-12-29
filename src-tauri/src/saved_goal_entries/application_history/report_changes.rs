@@ -5,7 +5,8 @@ use super::*;
 
 #[cfg(target_os = "linux")]
 use crate::prior_application_history::{
-    ReportChangeKind, ReportChangeRequest, ReportIdentity, check_report_change, read_report_changes,
+    ReportChangeKind, ReportChangeRequest, ReportIdentity, begun_somewhere, check_report_change,
+    read_report_changes,
 };
 
 #[cfg(target_os = "linux")]
@@ -237,6 +238,9 @@ pub(super) fn save_change(
     selected: &dyn HeldApplicantSelection,
     request: &ReportChangeRequest,
 ) -> Result<String, Unavailable> {
+    if !begun_somewhere(request.application_date()) {
+        return Err(Unavailable);
+    }
     with_reviewed_pair(held, selected, WritingAccess::Write, |pair, custody| {
         // An older receipt is still recoverable when an unrelated Save is
         // unresolved. In this case only the exact passive lookup is allowed.

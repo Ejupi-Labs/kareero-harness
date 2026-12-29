@@ -7,7 +7,8 @@ use super::{
     *,
 };
 use crate::prior_application_history::{
-    ReportIdentity, ReportResponseRequest, check_report_response, read_report_responses,
+    ReportIdentity, ReportResponseRequest, begun_somewhere, check_report_response,
+    read_report_responses,
 };
 use serde::{Deserializer, de::Error};
 
@@ -162,6 +163,9 @@ pub(super) fn save_response(
     selected: &dyn HeldApplicantSelection,
     request: &ReportResponseRequest,
 ) -> Result<String, Unavailable> {
+    if !begun_somewhere(request.received_on()) {
+        return Err(Unavailable);
+    }
     with_reviewed_pair(held, selected, WritingAccess::Write, |pair, custody| {
         // An unresolved original Save or correction cannot admit an append.
         // The exact receipt can still be checked in the original pair.

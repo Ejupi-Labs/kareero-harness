@@ -74,6 +74,15 @@ fn required_date<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<St
 }
 
 impl ReportChangeRequest {
+    pub(crate) fn application_date(&self) -> Option<&str> {
+        match self {
+            Self::Correct {
+                application_date, ..
+            } => application_date.as_deref(),
+            Self::Withdraw { .. } => None,
+        }
+    }
+
     fn key(&self) -> ChangeKey {
         let (request_id, report_id, original_request_id, expected_revision, action) = match self {
             Self::Correct {

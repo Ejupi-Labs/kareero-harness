@@ -54,7 +54,7 @@ fn report(f: &Fixture, app: &Application) -> Value {
             "kind": "record_employer_reply", "applicationId": app.id,
             "reviewDigest": app.review_digest, "attemptId": receipt.attempt_id,
             "providerRef": receipt.provider_ref, "settledAt": receipt.settled_at,
-            "response": "interview", "receivedOn": "2028-02-29", "note": "An interview invitation.\nNext step\tconfirmed."
+            "response": "interview", "receivedOn": &receipt.settled_at[..10], "note": "An interview invitation.\nNext step\tconfirmed."
         }
     })
 }
@@ -283,4 +283,25 @@ fn loss_of_a_persisted_report_is_not_an_empty_history_or_successful_replay() {
     assert!(submit(&f, &original).is_err());
     assert_eq!(f.session(FIRST).revision, recorded.revision);
     assert_eq!(projection(&f.session(SECOND)), json!([]));
+}
+
+#[test]
+fn a_reply_day_before_the_send_or_in_the_future_saves_nothing() {
+    let (f, app) = fixture();
+    let original = report(&f, &app);
+    let revision = f.session(FIRST).revision;
+    let format = time::macros::format_description!("[year]-[month]-[day]");
+    let shifted = |days| {
+        (OffsetDateTime::now_utc() + time::Duration::days(days))
+            .date()
+            .format(&format)
+            .unwrap()
+    };
+    for day in [shifted(-3), shifted(3)] {
+        let mut request = original.clone();
+        request["action"]["receivedOn"] = json!(day);
+        assert_eq!(submit(&f, &request).unwrap_err().code, "validation");
+    }
+    assert_eq!(f.session(FIRST).revision, revision);
+    assert_eq!(projection(&f.session(FIRST)), json!([]));
 }

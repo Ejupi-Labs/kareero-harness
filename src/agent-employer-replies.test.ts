@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createReplyPanel, type ReplyPanelState } from './agent-employer-replies';
+import { localDay } from './calendar-days';
 import type { EmployerReply, ReplyDraft } from './employer-reply';
 import type { AgentApplication } from './local-agent-session';
 
@@ -61,7 +62,9 @@ function stateOf(panel: ReturnType<typeof setup>, state: Partial<ReplyPanelState
   panel.update({ ...empty, ...state });
 }
 
-afterEach(() => document.body.replaceChildren());
+// The received day is limited by today, so today is fixed here.
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 11, 29, 0, 30)); });
+afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); });
 
 describe('employer reply panel on a confirmed application', () => {
   it('names the form and context, requires a deliberate type, and allows cancellation', () => {
@@ -134,11 +137,33 @@ describe('employer reply panel on a confirmed application', () => {
     expect(entries[2].textContent).toContain('Reply');
   });
 
+  it('accepts a received day from the day of acceptance through the local today and says why not', () => {
+    const panel = setup();
+    panel.record.click();
+    edit(panel.response, 'reply');
+    const error = () => document.getElementById(panel.received.getAttribute('aria-describedby')!)!.textContent;
+    const sentDay = localDay(new Date(at));
+    expect(panel.received.min).toBe(sentDay);
+    expect(panel.received.max).toBe('2026-12-29');
+    for (const [day, message] of [['2026-11-27', `The application was accepted on ${sentDay}. Enter that day or a later one.`],
+      ['2026-12-30', 'Enter today or an earlier date.']]) {
+      edit(panel.received, day);
+      expect(error()).toBe(message);
+      expect(panel.received.getAttribute('aria-invalid')).toBe('true');
+      panel.save.click();
+      expect(panel.actions.save).not.toHaveBeenCalled();
+    }
+    edit(panel.received, '2026-12-29');
+    expect(error()).toBe('');
+    panel.save.click();
+    expect(panel.actions.save).toHaveBeenCalledWith({ response: 'reply', receivedOn: '2026-12-29', note: '' });
+  });
+
   it('validates canonical optional notes by Unicode scalar count and real calendar dates', () => {
     const panel = setup();
     panel.record.click();
     edit(panel.response, 'interview');
-    edit(panel.received, '2024-02-29');
+    edit(panel.received, '2026-12-01');
     edit(panel.note, '😀'.repeat(2001));
     panel.save.click();
     expect(panel.actions.save).not.toHaveBeenCalled();
@@ -151,7 +176,7 @@ describe('employer reply panel on a confirmed application', () => {
     edit(panel.note, '  ' + '😀'.repeat(1996) + '\n\tOk  ');
     panel.save.click();
     expect(panel.actions.save).toHaveBeenCalledWith({
-      response: 'interview', receivedOn: '2024-02-29', note: '😀'.repeat(1996) + '\n\tOk',
+      response: 'interview', receivedOn: '2026-12-01', note: '😀'.repeat(1996) + '\n\tOk',
     });
   });
 

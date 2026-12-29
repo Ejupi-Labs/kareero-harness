@@ -21,6 +21,10 @@ pub(crate) struct ReportRequest {
 }
 
 impl ReportRequest {
+    pub(crate) fn application_date(&self) -> Option<&str> {
+        self.application_date.as_deref()
+    }
+
     /// A passive Check validates the exact selected scope and supplied fields
     /// even when the owner proves that the report store has never been used.
     pub(crate) fn validate_for(

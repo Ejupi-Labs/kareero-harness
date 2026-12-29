@@ -54,6 +54,10 @@ pub(crate) struct ReportResponseRequest {
 }
 
 impl ReportResponseRequest {
+    pub(crate) fn received_on(&self) -> Option<&str> {
+        self.received_on.as_deref()
+    }
+
     fn identity(&self) -> ReportIdentity {
         ReportIdentity {
             report_id: self.report_id,
@@ -664,6 +668,15 @@ impl ReportResponseForm {
                 || previous.total != request.expected_sequence
             {
                 stale = true;
+                return Err(PrivateStoreUnavailable);
+            }
+            // A response cannot arrive before the reported application.
+            if request
+                .received_on
+                .as_deref()
+                .zip(previous.current.application_date.as_deref())
+                .is_some_and(|(received, applied)| received < applied)
+            {
                 return Err(PrivateStoreUnavailable);
             }
             let recorded_at = time::OffsetDateTime::now_utc().unix_timestamp();

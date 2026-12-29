@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { localDay } from './calendar-days';
 import { afterEach, expect, it, vi } from 'vitest';
 import { escapeHtml } from './workspace-controls';
 import { mountOpenApplication } from './open-application';
@@ -151,6 +152,19 @@ it('reviews a dated response before any write', async () => {
   date!.dispatchEvent(new Event('change', { bubbles: true }));
   click('Review');
   expect(root.textContent).toContain('2024-02-29');
+  expect(requests(invoke, 'save')).toHaveLength(0);
+});
+
+it('ends the outcome date at the local today', async () => {
+  const invoke = setup(() => history([applied]));
+  await openDraft(1);
+  click('Record interview');
+  const date = [...root.querySelectorAll('input[type="date"]')].find(visible) as HTMLInputElement;
+  expect(date.max).toBe(localDay());
+  const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+  date.value = localDay(tomorrow); date.dispatchEvent(new Event('input', { bubbles: true }));
+  click('Review');
+  expect(root.textContent).toContain('Enter a valid date for an event that has already happened.');
   expect(requests(invoke, 'save')).toHaveLength(0);
 });
 

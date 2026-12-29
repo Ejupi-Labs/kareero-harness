@@ -1,3 +1,4 @@
+import { futureDay, futureDayMessage, localDay } from './calendar-days';
 import { previousReportSaves, registeredPreviousReportSaves, type PreviousReportSaves, type OriginalReportReceipt } from './previous-report-saves';
 import { invoke } from '@tauri-apps/api/core';
 import { personalApplicationReports, type PersonalReports } from './personal-application-reports';
@@ -140,6 +141,7 @@ export function mountPriorApplicationHistory(
     record.disabled = true;
     const form = element('form');
     form.className = 'prior-application-report';
+    form.noValidate = true;
     const formTitle = element('h2', 'Record a prior application');
     const channelLabel = element('label', 'Reported channel');
     const channel = element('select');
@@ -153,6 +155,7 @@ export function mountPriorApplicationHistory(
     const dateLabel = element('label', 'Application date (optional)');
     const date = element('input');
     date.type = 'date';
+    date.max = localDay();
     dateLabel.append(date);
     const save = element('button', 'Save application report');
     save.type = 'submit';
@@ -302,8 +305,9 @@ export function mountPriorApplicationHistory(
 
     form.onsubmit = event => {
       event.preventDefault();
+      if (live && !busy && date.value && futureDay(date.value)) { status.textContent = futureDayMessage; return; }
       if (!live || busy || original || !offeredRequest || !Object.hasOwn(channelLabels, channel.value) ||
-        !date.validity.valid || (date.value && !calendarDate(date.value))) return;
+        date.validity.badInput || (date.value && !calendarDate(date.value))) return;
       const request = Object.freeze({ requestId: offeredRequest, reportedChannel: channel.value as Channel, applicationDate: date.value || null });
       void submit(request, save);
     };

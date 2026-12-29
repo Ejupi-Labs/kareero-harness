@@ -1,4 +1,5 @@
 import './agent-employer-replies.css';
+import { futureDay, futureDayMessage, localDay } from './calendar-days';
 import { formatReplyRecordingTime, replyResponseLabels as responseLabels, validReplyDay, validReplyNote,
   type EmployerReply, type ReplyDraft } from './employer-reply';
 import type { AgentApplication } from './local-agent-session';
@@ -105,6 +106,10 @@ export function createReplyPanel(
   received.type = 'date';
   const dateError = el('p', undefined, 'field-error');
   dateError.id = key('date-error');
+  dateError.setAttribute('aria-live', 'polite');
+  // The day the person saw the application accepted, in their own time zone.
+  const sentDay = item.receipt ? localDay(new Date(item.receipt.settledAt)) : '';
+  received.min = sentDay;
   const receivedField = field('Received on (optional)', received);
   received.setAttribute('aria-describedby', dateError.id);
   receivedField.append(dateError);
@@ -195,9 +200,16 @@ export function createReplyPanel(
     const type = response.value as ReplyDraft['response'];
     const day = received.value || null;
     const trimmed = trimUnicodeWhitespace(note.value);
-    const dateProblem = received.validity.badInput || (day !== null && !validReplyDay(day));
+    received.max = localDay();
+    const unreadable = received.validity.badInput || (day !== null && !validReplyDay(day));
+    const tooEarly = !unreadable && day !== null && day < sentDay;
+    const tooLate = !unreadable && day !== null && futureDay(day);
+    const dateProblem = unreadable || tooEarly || tooLate;
     const noteProblem = !validReplyNote(trimmed);
-    dateError.textContent = dateProblem ? 'Enter a valid calendar date or leave the field blank.' : '';
+    const dateMessage = unreadable ? 'Enter a valid calendar date or leave the field blank.'
+      : tooEarly ? `The application was accepted on ${sentDay}. Enter that day or a later one.`
+      : tooLate ? futureDayMessage : '';
+    if (dateError.textContent !== dateMessage) dateError.textContent = dateMessage;
     noteError.textContent = noteProblem
       ? ([...trimmed].length > 2_000 ? 'Use up to 2,000 characters.' : 'Remove invalid characters from the note.')
       : '';

@@ -116,6 +116,21 @@ function enter(card: HTMLElement, response: string, receivedOn: string, note: st
 afterEach(() => { document.getSelection()?.removeAllRanges(); document.body.replaceChildren(); });
 
 describe('personal response history in Direct', () => {
+  it('holds a response dated before the reported application or after today', async () => {
+    const f = setup(); f.open();
+    click(await active(() => f.card(earlier), 'Record a response'));
+    const save = () => [...f.card(earlier).querySelectorAll('button')].find(node => node.textContent === 'Save response')!;
+    for (const [day, message] of [['2024-02-28', 'The application is dated 2024-02-29. Enter that day or a later one.'],
+      ['2999-01-01', 'Enter today or an earlier date.']]) {
+      enter(f.card(earlier), 'reply', day, '');
+      await vi.waitFor(() => expect(f.card(earlier).textContent).toContain(message));
+      expect(save().getAttribute('aria-disabled')).toBe('true');
+    }
+    enter(f.card(earlier), 'reply', '2024-02-29', '');
+    await active(() => f.card(earlier), 'Save response');
+    expect(f.calls(responseCommands.save)).toHaveLength(0);
+  });
+
   it('records an interview only on Save 5, checks a lost reply once, appends an offer and reveals private notes only on request', async () => {
     const f = setup(); f.open();
     const first = await active(() => f.card(earlier), 'Record a response');

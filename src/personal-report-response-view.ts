@@ -1,3 +1,4 @@
+import { futureDay, futureDayMessage, localDay } from './calendar-days';
 import { formatReplyRecordingTime, replyResponseLabels, type ReplyDraft } from './employer-reply';
 import { samePersonalRevision } from './personal-report-changes';
 import { validResponseChoice, type ReportResponseEntry, type ReportResponseOffer, type ReportResponseRequest,
@@ -169,6 +170,15 @@ export function personalReportResponseView(options: Host) {
       const version = ++messageVersion;
       void options.waitOutside([notice]).then(() => { if (current() && version === messageVersion) notice.textContent = text; });
     }
+    // A response cannot arrive before the reported application or after today.
+    function dayProblem() {
+      const day = received.value, applied = previous.applicationDate;
+      received.min = applied ?? '';
+      received.max = localDay();
+      if (!day) return '';
+      if (futureDay(day)) return futureDayMessage;
+      return applied && day < applied ? `The application is dated ${applied}. Enter that day or a later one.` : '';
+    }
     function choice(): Partial<ReplyDraft> {
       return { response: response.value as ReplyDraft['response'], receivedOn: received.value || null, note: trimUnicodeWhitespace(note.value) };
     }
@@ -182,14 +192,17 @@ export function personalReportResponseView(options: Host) {
       options.available(latest, phase === 'held');
       cancel.hidden = frozen;
       options.available(check, phase === 'uncertain');
-      options.available(save, phase === 'ready' && !!offer && !received.validity.badInput && validResponseChoice(choice()));
+      const problem = dayProblem();
+      if (problem) received.setAttribute('aria-invalid', 'true');
+      else received.removeAttribute('aria-invalid');
+      options.available(save, phase === 'ready' && !!offer && !received.validity.badInput && !problem && validResponseChoice(choice()));
       unresolved = frozen && phase !== 'confirmed';
     }
     function hold(message: string) { offer = null; phase = 'held'; sync(); say(message); }
     function updateChoice() {
       sync();
-      if (phase === 'ready') say(note.value && !validResponseChoice({ ...choice(), response: 'reply', receivedOn: null })
-        ? 'Use plain text up to 2,000 characters in the private note.' : '');
+      if (phase === 'ready') say(dayProblem() || (note.value && !validResponseChoice({ ...choice(), response: 'reply', receivedOn: null })
+        ? 'Use plain text up to 2,000 characters in the private note.' : ''));
     }
     for (const field of [response, received, note]) {
       field.addEventListener('input', updateChoice);
@@ -223,7 +236,7 @@ export function personalReportResponseView(options: Host) {
           hold('Recording a response is unavailable for this report. Your entries are still here.'); return;
         }
         offered.set(answer.requestId, answer);
-        offer = answer; phase = 'ready'; sync(); say('');
+        offer = answer; phase = 'ready'; sync(); say(dayProblem());
         if (fromLatest) focusWorkspaceControl(response, form);
       } finally { intent?.stop(); }
     }
@@ -232,7 +245,8 @@ export function personalReportResponseView(options: Host) {
       const control = saving ? save : check;
       if (control.getAttribute('aria-disabled') === 'true' || (saving ? phase !== 'ready' : phase !== 'uncertain')) return;
       const values = choice();
-      if (saving && (!offer || options.used.has(offer.requestId) || !validResponseChoice(values) || received.validity.badInput)) return;
+      if (saving && (!offer || options.used.has(offer.requestId) || !validResponseChoice(values) || received.validity.badInput
+        || dayProblem())) return;
       const frozen = saving && offer && validResponseChoice(values) ? Object.freeze({ ...offer.identity,
         requestId: offer.requestId, expectedRevision: offer.expectedRevision, expectedSequence: offer.expectedSequence, ...values }) : request;
       if (!frozen) return;

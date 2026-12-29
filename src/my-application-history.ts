@@ -1,5 +1,6 @@
 import type { OpenApplicationDraft, OpenApplicationNative } from './open-application-native';
 import { focusBeforeReveal, revealWorkspaceControl } from './workspace-focus';
+import { localDay } from './calendar-days';
 import { validHistoryDate, type ApplicationEvent, type HistoryIntent, type PersonalHistory } from './my-application-history-native';
 
 type Kind = ApplicationEvent['kind'];
@@ -240,7 +241,7 @@ export function openMyApplicationHistory(options: Options) {
       const field = element('label', kind === 'applied' ? 'When did you apply?' : 'When did you hear back?');
       date.type = 'date';
       date.min = applied?.date ?? '1900-01-01';
-      date.max = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+      date.max = localDay();
       date.value = previous?.date ?? '';
       date.setAttribute('aria-describedby', error.id);
       field.append(date);
