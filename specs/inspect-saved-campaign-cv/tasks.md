@@ -145,3 +145,9 @@ Apply the [ordinary inspection sequence](contracts/inspect-the-confirmed-passage
 - [ ] Add failing cases for an equal and different original order among otherwise similar file choices. Cover unchanged wording, changed wording, incomplete or unconfirmed evidence, a conflicting file identity and a held choice.
 - [ ] Present a bounded [order comparison](contracts/saved-cv-inspection.md#compare-the-order-in-one-verified-cv-history-record) only for the eligible saved record. Keep reference selection, warning, focus and press ownership intact.
 - [ ] Perform the [order recognition checks](acceptance.md#recognise-a-cv-by-section-order) and the existing file-choice and History checks on both routes. Verify actual compact keyboard travel, announcements, copy and cold reopening independently.
+
+## Make saved file details easier to scan
+
+- [ ] Record the crowded ordinary history and the current compact focus and copy behavior. Preserve the exact comparison rows for the new layout.
+- [ ] Group each [file and source](contracts/saved-cv-inspection.md#read-a-chosen-file-and-its-source-together) with its one action and keep compact reading in a single column.
+- [ ] Compare [adjacent files](acceptance.md#scan-two-adjacent-saved-files) across available widths, themes and both entry paths, including keyboard, speech, selection, resize, held records, later pages and cold return.

@@ -166,3 +166,7 @@ Two exported CVs can look identical. Follow [the original Materials file and its
 I saved a CV, changed the order of its sections and saved a second file for the same vacancy. Both files have the same name. When choosing a review, I want to recognise the change before comparing long identifiers. Put a short, visible **Different section order** cue with the review action when a comparison to its verified original supports it. Explain what it means in that row. A saved revision with the same complete order can say **Original section order**. This describes the order only.
 
 Keep the exact file and review references, even if the same cue applies twice. A missing cue is never evidence of an original or unchanged file. Respect the existing warning and recovery actions for unavailable or unconfirmed files. A text change, date or restoration cannot be deduced from the displayed order.
+
+## Scan saved work before opening it
+
+When several reviews share a vacancy and filename, I can see the action, the file state and any verified difference in section order before the long references. I can follow the references to the right job and source without mistaking the next row for the current one. I can still read and copy either identifier in full. Follow the [history layout](contracts/saved-cv-inspection.md#read-a-chosen-file-and-its-source-together).
