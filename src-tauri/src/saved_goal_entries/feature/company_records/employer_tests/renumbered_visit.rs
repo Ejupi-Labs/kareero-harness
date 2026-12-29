@@ -86,6 +86,50 @@ impl Company<'_> {
         assert_eq!(self.note()["text"], NOTE);
     }
 
+    // The system allows each person few file watchers, so note editors must
+    // not collect them while the person moves between companies.
+    fn note_editors_hold_one_review(&mut self) {
+        self.retire();
+        let left = watchers();
+        self.read_again();
+        let shown = watchers();
+        self.note();
+        let noted = watchers();
+        assert!(noted > shown);
+        self.note();
+        self.note();
+        assert_eq!(watchers(), noted);
+        self.read_again();
+        assert_eq!(watchers(), shown);
+        self.note();
+        self.retire();
+        assert_eq!(watchers(), left);
+        self.read_again();
+        let editor = self.note()["editor"].clone();
+        self.entries
+            .with_company_visit(self.caller, self.entry, |visit| {
+                visit.employer_decisions.lapse_note_editors();
+                Ok(())
+            })
+            .unwrap();
+        let reply = self.call(
+            COMPANY_NOTE,
+            json!({"entry":self.entry,"action":"save","location":"company"}),
+            json!({"editor":editor,"text":SECOND_NOTE}),
+        );
+        assert_eq!(reply, json!({"status":"expired"}));
+        assert_eq!(watchers(), shown);
+    }
+
+    fn retire(&self) {
+        let key = EvidenceKey {
+            entry: self.entry,
+            company: self.company,
+            evidence: self.evidence,
+        };
+        self.entries.retire_official_page(self.caller, key).unwrap();
+    }
+
     fn drafts(&self) -> Vec<Value> {
         let history = self.visit(DRAFT_COMMAND, "history", json!({"before":null}));
         assert_eq!(history["status"], "history");
@@ -97,6 +141,15 @@ impl Company<'_> {
         assert_eq!(history["status"], "history");
         history
     }
+}
+
+/// The file watchers this process holds. The check runs alone in its process.
+fn watchers() -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|fd| std::fs::read_link(fd.unwrap().path()).ok())
+        .filter(|target| target.as_os_str() == "anon_inode:inotify")
+        .count()
 }
 
 fn with_company<T>(
@@ -220,6 +273,7 @@ impl Entries {
             company.save_note(NOTE);
             company.read_again();
             company.lapsed_editor_saves_nothing();
+            company.note_editors_hold_one_review();
             save_priorities(&mut company, "Remote work");
             save_draft(&mut company, INTRODUCTION);
             company.read_again();

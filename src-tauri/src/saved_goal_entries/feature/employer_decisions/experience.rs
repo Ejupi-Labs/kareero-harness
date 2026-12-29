@@ -7,7 +7,7 @@ use crate::applicant_enrollment_bootstrap::linux::anchor::report_store::experien
 use request::opaque;
 use selectors::NoteRowKey;
 use serde::Deserialize;
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 const MAX_EDITORS: usize = 16;
 const EDITOR_LIFETIME: Duration = Duration::from_secs(5 * 60);
@@ -95,7 +95,8 @@ impl NoteAction {
 }
 
 enum Target {
-    Company(Box<SavedEmployerReview>),
+    /// Editors of the same shown detail share one review and its file watchers.
+    Company(Arc<SavedEmployerReview>),
     History(NoteRowKey),
 }
 
@@ -141,6 +142,25 @@ impl Editors {
             held.expires <= now
                 && held.editing.key == *editor
                 && held.target.location() == action.location()
+        })
+    }
+
+    /// Drop editors whose time ran out or whose company is no longer shown.
+    pub(super) fn release(&mut self, shown: impl Fn(&SavedEmployerReview) -> bool) {
+        let now = Instant::now();
+        self.0.retain(|held| {
+            held.expires > now
+                && match &held.target {
+                    Target::Company(review) => shown(review),
+                    Target::History(_) => true,
+                }
+        });
+    }
+
+    pub(super) fn company_review(&self) -> Option<Arc<SavedEmployerReview>> {
+        self.0.iter().find_map(|held| match &held.target {
+            Target::Company(review) => Some(Arc::clone(review)),
+            Target::History(_) => None,
         })
     }
 
@@ -246,22 +266,20 @@ impl NoteVisit<'_> {
     pub(super) fn perform(
         &self,
         action: NoteAction,
-        review: Option<SavedEmployerReview>,
+        review: Option<Arc<SavedEmployerReview>>,
     ) -> Result<Value, Unavailable> {
         let mut state = self.views.1.try_borrow_mut().map_err(|_| Unavailable)?;
         let now = Instant::now();
-        if state.lapsed(&action, now) {
-            return Ok(json!({"status":"expired"}));
-        }
+        let lapsed = state.lapsed(&action, now);
         let editors = &mut state.0;
         editors.retain(|editor| editor.expires > now);
+        if lapsed {
+            return Ok(json!({"status":"expired"}));
+        }
         let location = action.location();
         let key = match action {
             NoteAction::OpenCompany { .. } => {
-                return self.open(
-                    editors,
-                    Target::Company(Box::new(review.ok_or(Unavailable)?)),
-                );
+                return self.open(editors, Target::Company(review.ok_or(Unavailable)?));
             }
             NoteAction::OpenHistory { note, .. } => {
                 return self.open(editors, Target::History(note));
@@ -396,7 +414,7 @@ fn visit_note<R: tauri::Runtime>(
 ) -> Result<Value, Unavailable> {
     let review = match &action {
         NoteAction::OpenCompany { entry, evidence } => {
-            Some(state.selected_employer(window, *entry, *evidence)?)
+            Some(state.note_review(window, *entry, *evidence)?)
         }
         _ => None,
     };
@@ -404,5 +422,10 @@ fn visit_note<R: tauri::Runtime>(
         return Err(Unavailable);
     }
     let issuer = applicant_issuer(window, action.purpose()).ok_or(Unavailable)?;
-    state.visit_employer(caller, issuer.as_ref(), VisitAction::Note(action), review)
+    state.visit_employer(
+        caller,
+        issuer.as_ref(),
+        VisitAction::Note(action, review),
+        None,
+    )
 }

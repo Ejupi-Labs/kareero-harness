@@ -28,9 +28,18 @@ use selectors::{OwnerLabel, Views};
 #[derive(Default)]
 pub(super) struct DecisionViews(RefCell<Views>, RefCell<experience::Editors>);
 
-#[cfg(test)]
 impl DecisionViews {
+    pub(super) fn release_note_editors(&self, shown: impl Fn(&SavedEmployerReview) -> bool) {
+        self.1.borrow_mut().release(shown);
+    }
+
+    /// The review which the open company note editors already hold.
+    pub(super) fn note_review(&self) -> Option<Arc<SavedEmployerReview>> {
+        self.1.borrow().company_review()
+    }
+
     /// Let every open note editor reach the end of its time.
+    #[cfg(test)]
     pub(super) fn lapse_note_editors(&self) {
         self.1.borrow_mut().lapse();
     }
@@ -38,7 +47,7 @@ impl DecisionViews {
 
 enum VisitAction {
     Decision(Action),
-    Note(experience::NoteAction),
+    Note(experience::NoteAction, Option<Arc<SavedEmployerReview>>),
 }
 
 struct Session<'a> {
@@ -351,7 +360,7 @@ impl Entries {
                 value.access(),
                 value.on_company(),
             ),
-            VisitAction::Note(value) => (
+            VisitAction::Note(value, _) => (
                 value.purpose(),
                 value.entry(),
                 value.access(),
@@ -452,14 +461,14 @@ impl Entries {
                             };
                             session.perform(action, company, review)?
                         }
-                        VisitAction::Note(action) => experience::NoteVisit {
+                        VisitAction::Note(action, note_review) => experience::NoteVisit {
                             owner,
                             entry: id,
                             live: &live,
                             views: &visit.employer_decisions,
                             selected: company,
                         }
-                        .perform(action, review)?,
+                        .perform(action, note_review)?,
                     });
                     live().then_some(()).ok_or(Unavailable)
                 })?;

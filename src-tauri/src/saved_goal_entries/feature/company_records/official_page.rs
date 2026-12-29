@@ -49,6 +49,15 @@ impl<T> SourceSelection<T> {
         Ok(publish())
     }
 
+    fn key(&self) -> Option<EvidenceKey> {
+        match self {
+            Self::Idle => None,
+            Self::Reading(key) | Self::Ready(key, _) | Self::Checking(key) | Self::Opening(key) => {
+                Some(*key)
+            }
+        }
+    }
+
     fn ready(&self, key: EvidenceKey) -> Result<&T, Unavailable> {
         match self {
             Self::Ready(active, value) if *active == key => Ok(value),
@@ -130,9 +139,11 @@ impl Entries {
         input: Selected,
     ) -> Result<EvidenceKey, Unavailable> {
         let Selected { entry, company } = input;
-        self.with_company_records(caller, entry, |records| {
-            records.selected(entry, company)?;
-            Ok(records.source.begin(entry, company))
+        self.with_company_visit(caller, entry, |visit| {
+            visit.records.selected(entry, company)?;
+            let key = visit.records.source.begin(entry, company);
+            visit.release_note_editors();
+            Ok(key)
         })
     }
 
@@ -141,8 +152,9 @@ impl Entries {
         caller: &Caller,
         key: EvidenceKey,
     ) -> Result<(), Unavailable> {
-        self.with_company_records(caller, key.entry, |records| {
-            records.source.retire(key);
+        self.with_company_visit(caller, key.entry, |visit| {
+            visit.records.source.retire(key);
+            visit.release_note_editors();
             Ok(())
         })
     }
@@ -219,6 +231,27 @@ impl Entries {
         self.review_saved_employer(window, entry, company, evidence)
     }
 
+    /// Editors which can no longer be used are dropped before the company is
+    /// read again, and a further editor of the same detail takes no new review.
+    pub(in crate::saved_goal_entries::feature) fn note_review<R: tauri::Runtime>(
+        &self,
+        window: &WebviewWindow<R>,
+        entry: Uuid,
+        evidence: Uuid,
+    ) -> Result<Arc<SavedEmployerReview>, Unavailable> {
+        let caller = Caller::from_window(window)?;
+        let held = self.with_company_visit(&caller, entry, |visit| {
+            visit.release_note_editors();
+            Ok(visit.employer_decisions.note_review())
+        })?;
+        match held.filter(|review| review.key.evidence == evidence) {
+            Some(review) => Ok(review),
+            None => self
+                .selected_employer(window, entry, evidence)
+                .map(Arc::new),
+        }
+    }
+
     pub(crate) fn review_saved_employer<R: tauri::Runtime>(
         &self,
         window: &WebviewWindow<R>,
@@ -264,6 +297,15 @@ impl Entries {
 }
 
 impl CompanyVisit {
+    /// A company note editor holds a review with file watchers, of which the
+    /// system allows each person only a few. It is usable only while the detail
+    /// it reviewed is shown, so it is not kept longer.
+    fn release_note_editors(&self) {
+        let shown = self.records.source.key();
+        self.employer_decisions
+            .release_note_editors(|review| shown == Some(review.key) && review.witness.current());
+    }
+
     /// The caller already holds original applicant, navigation, goal and
     /// company read custody. Reuse those rows and this visit; do not reopen
     /// the original owner or either pager while admitting an exclusion.
