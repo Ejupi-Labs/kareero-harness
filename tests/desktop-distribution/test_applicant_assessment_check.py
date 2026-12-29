@@ -675,7 +675,9 @@ class AssessmentChecks(unittest.TestCase):
                                                         *driver.EMPLOYER_RETURN) else []
                     inventory = ["--list", *flags, "--exact", selector]
                     visit = [selector, *flags, "--exact", "--show-output", "--test-threads=1"]
-                    expected = {"company-existing": 360, "report-editor": 240}.get(case, 120)
+                    expected = {"company-existing": 360, "report-editor": 240,
+                                "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered": 360,
+                                }.get(case, 120)
                     for arguments, limit in (
                             (inventory, 120), (visit, expected), (visit + ["--ignored"], 120),
                             (visit[:-1], 120), (visit[:-1] + ["--test-threads=2"], 120),

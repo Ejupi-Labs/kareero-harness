@@ -951,13 +951,15 @@ def invoke(binary, directory, environment, arguments):
     # The standalone editor verifies both changes, the original receipts and
     # their same-title neighbour after the writer and reader have exited.
     editor = [CASES["report-editor"], "--ignored", "--exact", "--show-output", "--test-threads=1"]
+    # One case records, reads, changes and reads again in its child.
+    renumbered = [CASES["recorded_applications_are_read_and_changed_after_the_disk_is_renumbered"],
+                  "--exact", "--show-output", "--test-threads=1"]
     limit = 120
     if arguments == combined:
         limit = 360
     elif arguments == editor:
         limit = 240
-    elif arguments[0] == CASES["recorded_applications_are_read_and_changed_after_the_disk_is_renumbered"]:
-        # One case records, reads, changes and reads again in its child.
+    elif arguments == renumbered:
         limit = 360
     elif arguments[1:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"] and (
             arguments[0] in (CASES["restored-writer"], CASES["restored-reader"])):
