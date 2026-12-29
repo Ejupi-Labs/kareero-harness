@@ -666,7 +666,11 @@ fn a_renumbered_disk_still_refuses_another_folder_and_a_copied_profile() {
     let held = f.caller.profile.with_extension("held");
     fs::rename(&f.caller.profile, &held).unwrap();
     fs::create_dir(&f.caller.profile).unwrap();
-    fs::set_permissions(&f.caller.profile, fs::metadata(&held).unwrap().permissions()).unwrap();
+    fs::set_permissions(
+        &f.caller.profile,
+        fs::metadata(&held).unwrap().permissions(),
+    )
+    .unwrap();
     for leaf in fs::read_dir(&held).unwrap() {
         let leaf = leaf.unwrap();
         fs::copy(leaf.path(), f.caller.profile.join(leaf.file_name())).unwrap();
