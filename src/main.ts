@@ -56,6 +56,7 @@ import { mountEntrance } from './entrance';
 import { mountGoalDraftReview } from './goal-draft-review';
 import { createDraftAdapter, type DraftAdapter } from './local-goal-drafts';
 import { createCareerProfile } from './career-profile';
+import { applicantProfileNotice, applicantProfileProblem, applicantSetupAction } from './applicant-profile-notice';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview } from './native-applicant-review';
 import { mountWritingPreferences } from './writing-preferences';
 import { createWritingPreferenceAdapter } from './native-writing-preference-command';
@@ -136,6 +137,9 @@ type Options = {
   readCampaignShortlist?: ReadCampaignShortlist;
   priorApplicationReports?: PriorApplicationReports;
   campaignEmailHistory?: boolean;
+  /** Whether this host can ever read applicant records. */
+  applicantRecords?: boolean;
+  applicantProfile?: () => Promise<unknown>;
   previousReportSaves?: PreviousReportSaves;
   verifiedOpenings?: (goal: Goal, surface: 'direct' | 'agent') => VerifiedOpeningReader | undefined;
   inboxAdapter?: BrowserInbox;
@@ -160,6 +164,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const makeId = options.makeId ?? newGoalId;
   const doc = root.ownerDocument;
   const hostWindow = doc.defaultView as (Window & {
+    __KAREERO_APPLICANT_RECORDS__?: unknown;
     __KAREERO_WRITING_PREFERENCES__?: unknown;
     __KAREERO_CAMPAIGN_EMAIL_HISTORY__?: unknown;
     __KAREERO_COMPANY_SOURCE_CHECK__?: unknown;
@@ -168,6 +173,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     __KAREERO_COMPANY_PRIORITIES__?: unknown;
     __KAREERO_PRIVATE_COMPANY_NOTE__?: unknown;
   }) | null;
+  // Only the native host states whether applicant records can ever be read here.
+  const applicantHost = hostWindow?.__KAREERO_APPLICANT_RECORDS__ === 1 && isTauri();
+  const applicantRecords = options.applicantRecords ?? (!isTauri() || applicantHost);
+  const readApplicantProfile = options.applicantProfile ??
+    (applicantHost ? () => invoke('read_applicant_profile_state') : undefined);
+  let profileNotice: { route: Route; node: HTMLElement } | undefined;
+  let profileGoalReturn: { from: Detail; focus: string } | undefined;
   const officialCompanyChecks = options.officialCompanyChecks ??
     (hostWindow?.__KAREERO_COMPANY_SOURCE_CHECK__ === 1 && isTauri());
   const officialCompanyWebsites = options.officialCompanyWebsites ??
@@ -256,7 +268,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let writingProfileReturn: { from: Route; destination: WritingProfileDestination; panel: HTMLElement;
     position: ReturnType<typeof captureDocumentScroll>; opener: HTMLElement | null; returnPreparation?: (restoreFocus: boolean) => void } | undefined;
   const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: returnFromCareerProfile,
-    returnTo: () => writingProfileReturn?.destination,
+    returnTo: () => writingProfileReturn?.destination ?? (profileGoalReturn ? 'goal' : undefined),
     ...(writingInvoke ? {
       reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
       applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),
@@ -446,12 +458,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         <div class="actions listing-entry"></div>
       </div>
       <div class="goal-shortlist"></div>
-      ${options.verifiedOpenings || view.entry ? `<div class="actions">${button('Requirements and evidence for previously verified openings', 'verified-opening-history', { secondary: true })}</div>` : ''}
+      ${applicantRecords && (options.verifiedOpenings || view.entry) ? `<div class="actions">${button('Requirements and evidence for previously verified openings', 'verified-opening-history', { secondary: true })}</div>` : ''}
       <div class="goal-panta"></div>
-      <div class="actions form-actions">
+      ${applicantRecords ? `<div class="actions form-actions">
         ${button('Previously verified openings', 'verified-openings', { secondary: true })}
         ${button('Followed companies', 'open-followed-companies', { secondary: true })}
-      </div>
+      </div>` : ''}
       <section class="local-search-schedule"></section>
       <div class="goal-search-host"></div>
     </section>`;
@@ -499,6 +511,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     stopCaretCorrection?.();
     stopCaretCorrection = undefined;
+    if (profileNotice && profileNotice.route !== route) { profileNotice.node.remove(); profileNotice = undefined; }
+    if (route.kind !== 'profile') profileGoalReturn = undefined;
     if (route.kind !== 'editor') releaseOpeningKey();
     const entry = route.kind === 'detail' || route.kind === 'agent' || route.kind === 'agent-tool'
       || route.kind === 'personal-history-reply' || route.kind === 'goal-material-history' || isSettingsRoute(route) ? route.entry : undefined;
@@ -565,6 +579,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         originalAcceptance: page.originalAcceptance,
         handoff: page.child && page.from.goal ? request => transferHistoryReply(page, request) : undefined,
       });
+      offerApplicantSetup(page);
       return;
     }
     if (agentSession && route.kind !== 'agent') { agentSession.dispose(); agentSession = null; }
@@ -603,6 +618,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
             terms: page.searchTerms,
             reviewCompanies: page.child ? terms => openFollowedCompanies(undefined, { page, terms }) : undefined,
           });
+        offerApplicantSetup(page);
       }
       return;
     }
@@ -682,8 +698,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           registerPacket: request => registerGoalPacket(session.goal.id, request),
           leave: (enter, opener, authority) => { if (route === session) leaveCurrentGoal(enter, opener, authority); },
           inbox: () => openAgentTool(session, { kind: 'browser-inbox' }),
-          verifiedOpenings: () => openAgentTool(session, { kind: 'verified-openings' }),
-          verifiedOpeningHistory: options.verifiedOpenings || session.entry
+          verifiedOpenings: applicantRecords ? () => openAgentTool(session, { kind: 'verified-openings' }) : undefined,
+          verifiedOpeningHistory: applicantRecords && (options.verifiedOpenings || session.entry)
             ? () => openAgentTool(session, { kind: 'verified-opening-history' }) : undefined,
           online: () => openAgentTool(session, { kind: 'online-discovery' }),
           panta: () => openAgentTool(session, { kind: 'panta' }),
@@ -698,6 +714,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (route.kind === 'agent-tool') {
       if (!agentTool) agentTool = mountAgentTool(route,
         route.tool.kind === 'browser-inbox' ? takeOpeningPress(active) : undefined);
+      if (route.tool.kind === 'verified-openings' || route.tool.kind === 'verified-opening-history') offerApplicantSetup(route);
       return;
     }
     if (route.kind === 'portal-passwords') {
@@ -861,7 +878,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         (panel, row, back) => {
           if (origin.kind !== 'detail') throw new Error('Goal detail unavailable');
           return mountSessionPacket(panel, { kind: 'agent', from: origin, goal: searchGoal, view: {} }, back, row);
-        }, true, {
+        }, true, !applicantRecords ? undefined : {
           goalTitle: searchGoal.title,
           returnTo: position.historyReturn,
           async takeReturnedSummary() {
@@ -1143,19 +1160,31 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         () => restoreFocus('followed-companies-heading'), opener);
       companyArrival = arrival;
       companyArrivalPage = page;
-      if (!child) { arrival.settle(heldStatus); return; }
-
       function showStatus(status: string) {
         if (disposed || route !== page) return;
         page.status = status;
         arrival.settle(status);
       }
       let retired = false;
+      let entryHeld = false;
+      // The entry could not be opened. Say what is missing when the profile is the reason.
+      function holdEntry() {
+        if (!readApplicantProfile) { showStatus(heldStatus); return; }
+        if (entryHeld) return;
+        entryHeld = true;
+        void applicantProfileProblem(readApplicantProfile).then(problem => {
+          if (disposed || route !== page) return;
+          showStatus(problem ?? heldStatus);
+          if (problem) {
+            content.querySelector('#followed-companies-answer')?.after(applicantSetupAction(doc, openApplicantSetup));
+          }
+        });
+      }
       const currentCompanyVisit = () => !disposed && route === page && !retired;
       const retireVisit = () => {
         if (!currentCompanyVisit()) return;
         retired = true;
-        if (!companyWorkspace) { showStatus(heldStatus); return; }
+        if (!companyWorkspace) { holdEntry(); return; }
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
         const restoreBack = workspace?.contains(doc.activeElement);
         companyWorkspace.dispose();
@@ -1171,6 +1200,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           content.querySelector<HTMLButtonElement>('[data-action="back-from-followed-companies"]')?.focus();
         }
       };
+      if (!child) { holdEntry(); return; }
       const native = createFollowedCompaniesNative(child, options.retainedInvoke, retireVisit,
         officialCompanyChecks, officialCompanyWebsites, !!openApplicationInvoke);
       const openApplication = openApplicationInvoke && createOpenApplicationNative(child, openApplicationInvoke, retireVisit);
@@ -1183,7 +1213,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       };
       void native.readShelf().then(result => {
         if (!currentCompanyVisit()) return;
-        if (!result) { showStatus(heldStatus); return; }
+        if (!result) { holdEntry(); return; }
         if (result.status === 'unavailable') { showStatus(companyRecordsUnavailable); return; }
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
         if (workspace && currentCompanyVisit()) {
@@ -1192,7 +1222,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           showStatus(result.status === 'available' ? 'Choose a company to view its saved evidence.'
             : 'You can follow a company for this goal.');
         }
-      }, () => showStatus(heldStatus));
+      }, holdEntry);
     }, opener);
   }
 
@@ -1620,7 +1650,42 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return held;
   }
 
+  /** Open the place where an applicant is confirmed, keeping the goal to come back to. */
+  function openApplicantSetup() {
+    let from: Detail, focus: string;
+    if (route.kind === 'followed-companies') [from, focus] = [route.from, 'open-followed-companies'];
+    else if (route.kind === 'verified-openings') [from, focus] = [route.from, route.history ? 'verified-opening-history' : 'verified-openings'];
+    else if (route.kind === 'prior-application-history') [from, focus] = [route.from, 'campaign-shortlist-heading'];
+    else if (route.kind === 'agent-tool') [from, focus] = [route.from.from, route.tool.kind];
+    else return;
+    leaveCurrentGoal(() => {
+      epoch++; refreshAfterToday = false;
+      profileGoalReturn = { from, focus };
+      route = { kind: 'profile' };
+      render();
+      profile.openApplicantSetup();
+    });
+  }
+
+  /** Verified openings and History explain their own state, so add only the missing profile. */
+  function offerApplicantSetup(page: Route) {
+    if (!readApplicantProfile || profileNotice?.route === page) return;
+    const node: HTMLElement = doc.createElement('div');
+    const held = profileNotice = { route: page, node };
+    void applicantProfileProblem(readApplicantProfile).then(problem => {
+      if (!problem || disposed || route !== page || profileNotice !== held) return;
+      held.node = applicantProfileNotice(doc, problem, openApplicantSetup);
+      content.append(held.node);
+    });
+  }
+
   function returnFromCareerProfile() {
+    if (!writingProfileReturn && profileGoalReturn) {
+      const { from, focus } = profileGoalReturn;
+      profileGoalReturn = undefined;
+      void openGoal(from.id, from.origin, focus, from.expandedSources);
+      return;
+    }
     if (!writingProfileReturn) { goToday('profile'); return; }
     const active = doc.activeElement;
     const ownsFocus = !doc.hidden && doc.hasFocus() && writingProfileReturn.panel.contains(active);

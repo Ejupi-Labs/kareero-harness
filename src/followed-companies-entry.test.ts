@@ -1628,6 +1628,7 @@ it.each([
   { desktop: false, check: 1, open: 1, checks: false, websites: false },
 ])('keeps official actions independent on desktop $desktop with Check $check and Open $open', async host => {
   vi.stubGlobal('isTauri', host.desktop);
+  vi.stubGlobal('__KAREERO_APPLICANT_RECORDS__', 1);
   vi.stubGlobal('__KAREERO_COMPANY_SOURCE_CHECK__', host.check);
   vi.stubGlobal('__KAREERO_COMPANY_WEBSITE__', host.open);
   const call = vi.fn<Invoke>(async command => {
@@ -2820,6 +2821,7 @@ function clickCompany(label: string) {
 
 function enableCompanyNotes(marker: unknown = 1, desktop = true) {
   vi.stubGlobal('isTauri', desktop);
+  vi.stubGlobal('__KAREERO_APPLICANT_RECORDS__', 1);
   vi.stubGlobal('__KAREERO_PRIVATE_COMPANY_NOTE__', marker);
 }
 

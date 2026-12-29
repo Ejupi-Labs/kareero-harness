@@ -39,6 +39,7 @@
     "allow-applicant-enrollment-check",
     "allow-applicant-enrollment-confirmation",
     "allow-check-local-applicant",
+    "allow-read-applicant-profile-state",
     "allow-local-applicant-review",
     "allow-applicant-registry-preparation",
     "allow-career-directions",

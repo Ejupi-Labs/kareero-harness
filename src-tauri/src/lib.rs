@@ -538,7 +538,7 @@ pub fn run() {
                             "__KAREERO_COMPANY_SOURCE_CHECK__", "__KAREERO_COMPANY_WEBSITE__",
                             "__KAREERO_CAMPAIGN_EMAIL_HISTORY__", "__KAREERO_WRITING_PREFERENCES__",
                             "__KAREERO_COMPANY_PRIORITIES__", "__KAREERO_OPEN_APPLICATION__",
-                            "__KAREERO_PRIVATE_COMPANY_NOTE__"]) {{
+                            "__KAREERO_PRIVATE_COMPANY_NOTE__", "__KAREERO_APPLICANT_RECORDS__"]) {{
                             Object.defineProperty(window, name, {{
                                 value: 1,
                                 writable: false,
@@ -800,6 +800,7 @@ pub fn run() {
             applicant_enrollment_commands::check_applicant_enrollment,
             applicant_enrollment_commands::confirm_local_applicant,
             applicant_enrollment_commands::check_local_applicant,
+            applicant_enrollment_commands::read_applicant_profile_state,
             applicant_enrollment_review::review_local_applicant,
             #[cfg(target_os = "linux")]
             applicant_enrollment_review::manage_writing_preference,

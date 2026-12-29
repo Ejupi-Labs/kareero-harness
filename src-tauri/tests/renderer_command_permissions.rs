@@ -1261,6 +1261,19 @@ fn applicant_confirmation_and_its_passive_check_are_separate_main_window_permiss
 }
 
 #[test]
+fn applicant_profile_state_is_a_main_window_read_announced_only_on_linux() {
+    let (_, manifests) = compiled_acl();
+    let allowed: BTreeSet<_> = allow(&manifests, "allow-read-applicant-profile-state").collect();
+    assert_eq!(allowed, BTreeSet::from(["read_applicant_profile_state"]));
+    assert!(registered_main_commands().contains("read_applicant_profile_state"));
+    let marker = "__KAREERO_APPLICANT_RECORDS__";
+    assert_eq!(HOST.matches(marker).count(), 1);
+    let linux = HOST.find("These display markers advertise").unwrap();
+    let after = HOST.find("__KAREERO_CAMPAIGN_WORD_COPY__").unwrap();
+    assert!((linux..after).contains(&HOST.find(marker).unwrap()));
+}
+
+#[test]
 fn applicant_preparation_permission_only_grants_the_reviewed_registry_command_to_the_main_window() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-applicant-registry-preparation";

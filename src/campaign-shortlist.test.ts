@@ -1405,6 +1405,7 @@ it.each([
   { desktop: true, marker: undefined, active: false },
 ])('Campaign email in personal History on the ordinary host requires desktop $desktop and version $marker', async host => {
   vi.stubGlobal('isTauri', host.desktop);
+  vi.stubGlobal('__KAREERO_APPLICANT_RECORDS__', 1);
   vi.stubGlobal('__KAREERO_CAMPAIGN_EMAIL_HISTORY__', host.marker);
   const f = personalHistory();
   f.email.mockImplementation(async index => uncertainEmail(f.reference(index)));

@@ -976,6 +976,25 @@ fn account_config_path(config: &Path) -> Result<(HeldPath, Vec<CString>), Unconf
     Ok((HeldPath::account_home(&home)?, relative.to_vec()))
 }
 
+/// Whether an original enrollment receipt was published for this account. A
+/// missing route or receipt is an answer; any other failure is not.
+pub(crate) fn original_receipt_recorded(config: &Path) -> Result<bool, Unconfirmed> {
+    let (mut path, mut parts) = account_config_path(config)?;
+    parts.push(CONTROL_DIRECTORY.to_owned());
+    for part in parts {
+        match open_child(path.last(), &part, DIRECTORY) {
+            Ok(file) => path.push(part, file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(Unconfirmed),
+        }
+    }
+    match open_child(path.last(), ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Unconfirmed),
+    }
+}
+
 /// The existing verified parent of the first missing component remains held
 /// across Review. Confirm must see the same route before it can create anything.
 pub(crate) struct FirstUseAnchor {

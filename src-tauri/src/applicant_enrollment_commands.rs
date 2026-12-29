@@ -330,6 +330,63 @@ where
     NamedEnrollmentResult::Held.into()
 }
 
+/// Whether the main window can read the original applicant's records now.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ApplicantProfileState {
+    Confirmed,
+    Needed,
+    Unverified,
+}
+
+/// A passive read for pages which need a confirmed profile. It creates nothing
+/// and discloses no identity.
+#[tauri::command]
+pub(crate) async fn read_applicant_profile_state<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> ApplicantProfileState {
+    #[cfg(target_os = "linux")]
+    if window.label() == "main"
+        && let (Ok(config), Ok(workspace)) = (
+            window.path().app_config_dir(),
+            window.path().app_local_data_dir(),
+        )
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            applicant_profile_state(&config, &workspace)
+        })
+        .await
+        .unwrap_or(ApplicantProfileState::Unverified);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
+    ApplicantProfileState::Unverified
+}
+
+/// "Needed" only when no original receipt was ever published. Anything else
+/// must pass the same checks the applicant pages use.
+#[cfg(target_os = "linux")]
+pub(crate) fn applicant_profile_state(config: &Path, workspace: &Path) -> ApplicantProfileState {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::{
+        FirstApplicantAuthority, original_receipt_recorded,
+    };
+    use crate::saved_goal_entries::ApplicantAuthority;
+    match original_receipt_recorded(config) {
+        Ok(false) => ApplicantProfileState::Needed,
+        Ok(true)
+            if FirstApplicantAuthority::new(config.to_owned())
+                .with_hold(workspace, Uuid::new_v4(), &mut |held| {
+                    held.selection().map(|_| ())
+                })
+                .is_ok() =>
+        {
+            ApplicantProfileState::Confirmed
+        }
+        _ => ApplicantProfileState::Unverified,
+    }
+}
+
 type ReadEnrollment =
     dyn Fn(&Path, EnrollmentCheck) -> Result<EnrollmentReceipt, HeldReason> + Send + Sync;
 

@@ -1,0 +1,29 @@
+# Offer only usable applicant pages
+
+## Scope
+
+Followed companies, Previously verified openings, Requirements and evidence for them, and Application history of a shortlisted job read the original applicant's records. They need Linux and a confirmed applicant profile. A person must never meet one of these entries without a way to use it.
+
+Open applications, company priorities and private company notes are reached only through a followed company. Personal application reports and their responses are reached only through Application history. They follow the same rule through their parent entry. Employer replies on a sent application, and the accepted applications of a saved listing in an agent session, read the session's own records. They need no applicant profile and stay as they are.
+
+## Behavior
+
+The native host states whether applicant records can ever be read here. A Linux build sets the `__KAREERO_APPLICANT_RECORDS__` marker on the local main window. The interface does not infer this from the browser.
+
+Without the marker, a desktop build does not show these four entries, on a saved goal or in an agent session.
+
+With the marker, the entries stay. When one of their pages opens, a passive native read states the profile as `confirmed`, `needed` or `unverified`. The read creates and changes nothing and returns no identity.
+
+- `needed`: the page says that a confirmed Career profile is needed.
+- `unverified`, or a read that fails: the page says that the Career profile is saved but could not be verified.
+- `confirmed`: the page is unchanged.
+
+Both messages come with **Open Career profile setup**. It opens the place in Career profile where an applicant is confirmed or checked. Career profile then offers **Back to goal**, which reopens the same saved goal, with focus on the entry that was used, or on the shortlist for Application history.
+
+## Acceptance
+
+1. Without the marker the four entries are absent. Checked by a renderer test.
+2. With the marker and no confirmed profile, each page shows the message and the action. Followed companies announces the message once. Checked by renderer tests.
+3. The action opens applicant setup in Career profile, and Back to goal reopens the same goal and restores focus. Checked by a renderer test with the keyboard activating native buttons.
+4. The native read returns `needed` before an enrollment, `confirmed` after it and `unverified` when the original receipt no longer passes its checks. Checked by a native fixture test.
+5. The command is registered with a permission for the local main window only. Checked by `renderer_command_permissions`.
