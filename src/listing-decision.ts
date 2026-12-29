@@ -468,18 +468,26 @@ export function listingDecision(
   function afterAssignment() {
     const { controller, leave, waiting } = waitAtHeading();
     const finish = whenStatusFree(controller, leave);
-    return (target: HTMLButtonElement, message: string, prepare?: HTMLButtonElement) => finish(() => {
+    // `shown` runs only once the message is on screen, which a selection can delay.
+    return (target: HTMLButtonElement, message: string,
+      { prepare, others = [], shown }: { prepare?: HTMLButtonElement; others?: HTMLButtonElement[]; shown?: () => void } = {},
+    ) => finish(() => {
       pending = undefined;
       const destination = target === back ? back : controls;
       const transfer = waiting() && controls.contains(destination)
         && !destination.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
       report(message, transfer ? target : undefined);
-      if (target !== back) controls.prepend(target);
+      if (target !== back) {
+        controls.prepend(target);
+        target.after(...others);
+        displayed = [...displayed, ...others];
+      }
       if (prepare && target === back && controls.contains(back)) {
         displayed = [prepare, ...displayed];
         controls.prepend(prepare);
       }
       if (transfer) focus(target);
+      shown?.();
     });
   }
 
@@ -618,7 +626,8 @@ export function listingDecision(
       render.abort();
     }, { once: true });
     const finish = whenStatusFree(render, leave);
-    return (label: string, result: string, view: Review, target: HTMLButtonElement, waitingExit?: HTMLButtonElement) => {
+    return (label: string, result: string, view: Review, target: HTMLButtonElement, waitingExit?: HTMLButtonElement,
+      shown?: () => void) => {
       window.clearTimeout(progressTimer);
       if (!current() || (action && action.parentElement !== controls)) { stopInboxRead(controller); return; }
       finish(() => {
@@ -646,6 +655,7 @@ export function listingDecision(
           if (owned && !interrupted && doc.activeElement === focusOwner) move(heading);
         }
         stopInboxRead(controller);
+        shown?.();
       }, action ? [status, back, action] : [heading, back]);
     };
   }

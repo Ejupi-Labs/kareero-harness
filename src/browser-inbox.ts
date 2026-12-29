@@ -85,7 +85,10 @@ function sharesIdentity(a: BrowserListing, b: BrowserListing) {
 const linkedMessage = (label: string) => 'Linked to ' + label + ' on this device.';
 const unconfirmedMessage = (label: string) => 'Kareero could not confirm whether this listing was linked to ' + label + '.';
 
-type EarlierChoice = { choice: BrowserAssignment; linked: boolean; anotherWaiting: boolean } | 'another goal';
+const heldMessage = 'The listing is still held safely on this device.';
+
+type LinkRead = 'linked' | 'absent' | 'unknown';
+type EarlierChoice = { choice: BrowserAssignment; read: LinkRead; anotherWaiting: boolean } | 'another goal';
 
 type InboxPreparation = { get: GoalAdapter['get'] }
   & ({ openGoal: (goal: Goal, listing: BrowserListing) => void }
@@ -137,8 +140,27 @@ export function mountBrowserInbox(
     if (index >= 0) assignments.splice(index, 1);
   }
 
+  function choicesFor(item: BrowserListing) {
+    return assignments.filter(choice => sharesIdentity(choice.item, item));
+  }
+
+  // A listing has one goal, so a seen confirmation settles every choice made for it.
+  function retireListing(item: BrowserListing) {
+    choicesFor(item).forEach(retire);
+  }
+
+  function offeredChoices() {
+    return assignments.filter(choice => sessionGoalId === undefined || choice.goal.id === sessionGoalId);
+  }
+
+  function unreadableMessage(label: string) {
+    return unconfirmedMessage(label) + (sessionGoalId === undefined
+      ? ' Another goal is not offered because the listings linked to that goal cannot be read, so it may already be there. '
+      : ' The listings linked to that goal cannot be read. ') + heldMessage;
+  }
+
   // Reads only. 'absent' means the chosen goal does not hold this listing.
-  async function readLink({ item, goal }: BrowserAssignment): Promise<'linked' | 'absent' | 'unknown'> {
+  async function readLink({ item, goal }: BrowserAssignment): Promise<LinkRead> {
     const retained = await api.forGoal(goal.id);
     if (!consistentListings(retained)) return 'unknown';
     const matches = retained.filter(other => sharesIdentity(other, item));
@@ -223,19 +245,63 @@ export function mountBrowserInbox(
       }
     }
 
+    let anotherWaiting = typeof earlier === 'object' && earlier.anotherWaiting;
+
+    // Ways from this result to the other listings still to be decided.
+    function otherReviews(choice: BrowserAssignment | undefined) {
+      const reviews: HTMLButtonElement[] = [];
+      if (anotherWaiting) {
+        const skip = screen.action('Review the waiting listing', () => void load(skip, true));
+        reviews.push(skip);
+      }
+      if (offeredChoices().some(other => other !== choice)) {
+        const next = screen.action('Review the next unconfirmed link', () => void load(next, false, choice));
+        reviews.push(next);
+      }
+      return reviews;
+    }
+
+    function chooseGoal(exclude?: string) {
+      const focus = screen.afterAction(true);
+      const chooser = listingGoalChoice({ kind: 'browser', goals, screen, onLink: link, exclude });
+      present('', chooser.controls);
+      void chooser.load(focus);
+    }
+
     // The choice stays in `assignments` until this view shows its confirmation.
     function assignment(choice: BrowserAssignment) {
       const { goal, label } = choice;
       type Finish = ReturnType<typeof screen.afterAssignment>;
 
       function done(finish: Finish) {
-        retire(choice);
         const confirmed = linkedMessage(label);
-        finish(exit, confirmed, preparationAction(goal, confirmed));
+        finish(exit, confirmed, { prepare: preparationAction(goal, confirmed), shown: () => retireListing(item) });
       }
-      function uncertain(finish: Finish) {
+      function uncertain(finish: Finish, message = unconfirmedMessage(label)) {
         const verify = nextAction('Check assignment', check);
-        finish(verify, unconfirmedMessage(label));
+        finish(verify, message, { others: otherReviews(choice) });
+      }
+      // The store gives a listing one goal. A refusal here means an earlier choice took it.
+      function refused(finish: Finish, taken: BrowserAssignment[]) {
+        const verify = nextAction('Check assignment', assignment(taken[0]).check);
+        const where = taken.length === 1 ? taken[0].label : 'a goal you chose earlier';
+        finish(verify, 'This listing is already linked to ' + where + ', so it was not linked to ' + label
+          + '. Check the assignment to confirm it.', { others: otherReviews(taken[0]) });
+      }
+      function stillWaiting(finish: Finish) {
+        const retry = nextAction('Retry linking to ' + label, assign);
+        const others = otherReviews(choice);
+        const elsewhere = sessionGoalId === undefined;
+        if (elsewhere) {
+          const another = screen.action('Choose another goal', () => {
+            if (busy) return;
+            continuation = undefined;
+            chooseGoal(goal.id);
+          });
+          others.unshift(another);
+        }
+        finish(retry, 'This listing is still waiting. You can retry the same choice'
+          + (elsewhere ? ' or choose another goal.' : '.'), { others });
       }
 
       async function check() {
@@ -244,14 +310,17 @@ export function mountBrowserInbox(
         const finish = screen.afterAssignment();
         present('Checking the selected goal…');
         try {
-          const link = await readLink(choice);
+          const read = await readLink(choice).catch(() => 'unknown' as const);
           if (!live) return;
-          if (link === 'linked') { done(finish); return; }
-          const waiting = link === 'absent' ? await api.pending() : null;
+          if (read === 'linked') { done(finish); return; }
+          const waiting = await api.pending().catch(() => undefined);
           if (!live) return;
-          if (waiting && validBrowserListing(waiting) && exactCapture(waiting, item)) {
-            const retry = nextAction('Retry linking to ' + label, assign);
-            finish(retry, 'This listing is still waiting. You can retry the same choice.');
+          const valid = waiting && validBrowserListing(waiting) ? waiting : null;
+          if (waiting !== undefined) anotherWaiting = Boolean(valid) && !sharesIdentity(valid!, item);
+          if (read === 'unknown') uncertain(finish, unreadableMessage(label));
+          else if (valid && exactCapture(valid, item)) stillWaiting(finish);
+          else if (waiting === undefined) {
+            uncertain(finish, unconfirmedMessage(label) + ' The browser inbox cannot be read. ' + heldMessage);
           } else uncertain(finish);
         } catch { if (live) uncertain(finish); }
         finally { busy = false; }
@@ -264,13 +333,20 @@ export function mountBrowserInbox(
         try {
           await api.assign(item, goal.id);
           if (live) done(finish);
-        } catch { if (live) uncertain(finish); }
+        } catch (error) {
+          const taken = choicesFor(item).filter(other => other !== choice);
+          if (error === 'stale_item' && taken.length) {
+            retire(choice);
+            if (live) refused(finish, taken);
+          } else if (live) uncertain(finish);
+        }
         finally { busy = false; }
       }
       return { check, assign };
     }
 
     function link(goal: GoalSummary, label: string) {
+      choicesFor(item).filter(other => other.goal.id === goal.id).forEach(retire);
       const choice = { item: structuredClone(item), goal: { ...goal }, label };
       assignments.push(choice);
       void assignment(choice).assign();
@@ -278,34 +354,27 @@ export function mountBrowserInbox(
 
     if (earlier === 'another goal') {
       finish(title, 'This listing has an unconfirmed link to another goal. Open Browser inbox from Today to check it.',
-        { item: observation }, exit);
+        { item: observation, controls: otherReviews(undefined) }, exit);
       return;
     }
-    if (earlier?.linked) {
+    if (earlier?.read === 'linked') {
       const message = linkedMessage(earlier.choice.label);
       const again = nextAction('Check again', () => void load(again));
       const prepare = preparationAction(earlier.choice.goal, message);
       if (prepare) again.className = 'button button-secondary';
-      finish(title, message, { item: observation, controls: prepare ? [prepare, again] : [again] }, prepare ?? again);
+      finish(title, message, { item: observation, controls: prepare ? [prepare, again] : [again] }, prepare ?? again,
+        undefined, () => retireListing(item));
       return;
     }
     if (earlier) {
       const verify = nextAction('Check assignment', assignment(earlier.choice).check);
-      const controls = [verify];
-      if (earlier.anotherWaiting) {
-        const skip = screen.action('Review the waiting listing', () => void load(skip, true));
-        controls.push(skip);
-      }
-      finish(title, unconfirmedMessage(earlier.choice.label), { item: observation, controls }, verify);
+      const message = earlier.read === 'unknown' ? unreadableMessage(earlier.choice.label)
+        : unconfirmedMessage(earlier.choice.label);
+      finish(title, message, { item: observation, controls: [verify, ...otherReviews(earlier.choice)] }, verify);
       return;
     }
 
-    const choose = nextAction('Choose a goal', () => {
-      const focus = screen.afterAction(true);
-      const chooser = listingGoalChoice({ kind: 'browser', goals, screen, onLink: link });
-      present('', chooser.controls);
-      void chooser.load(focus);
-    });
+    const choose = nextAction('Choose a goal', () => chooseGoal());
     const defer = screen.action('Review later', () => leave(defer));
     defer.dataset.inboxExit = '';
     finish(title, 'Received on this device. This listing is waiting for a goal.', {
@@ -313,7 +382,7 @@ export function mountBrowserInbox(
     }, choose, defer);
   }
 
-  async function load(action?: HTMLButtonElement, skipEarlier = false) {
+  async function load(action?: HTMLButtonElement, skipEarlier = false, after?: BrowserAssignment) {
     if (!live || busy) return;
     busy = true;
     const finish = screen.beginInboxRead('Checking the browser inbox on this device…', action);
@@ -325,19 +394,21 @@ export function mountBrowserInbox(
       const item = await api.pending();
       if (!live) return;
       if (item && !validBrowserListing(item)) throw new Error('Inconsistent listing');
-      const offered = assignments.filter(choice => sessionGoalId === undefined || choice.goal.id === sessionGoalId);
-      const forWaiting = item && assignments.find(choice => sharesIdentity(choice.item, item));
-      const choice = forWaiting || (skipEarlier ? undefined : offered[0]);
+      const offered = offeredChoices();
+      const tied = item ? choicesFor(item) : [];
+      const forWaiting = tied.filter(choice => offered.includes(choice)).at(-1) ?? tied.at(-1);
+      // `after` names the choice on screen, so each one kept is reached in turn.
+      const choice = after ? offered[(offered.indexOf(after) + 1) % offered.length]
+        : forWaiting || (skipEarlier ? undefined : offered[0]);
       if (!choice) {
         if (item) review(item, finish);
         else empty('No browser listing is waiting for review.');
         return;
       }
       if (!offered.includes(choice)) { review(choice.item, finish, 'another goal'); return; }
-      const linked = await readLink(choice).catch(() => 'unknown') === 'linked';
+      const read = await readLink(choice).catch(() => 'unknown' as const);
       if (!live) return;
-      if (linked) retire(choice);
-      review(choice.item, finish, { choice, linked, anotherWaiting: Boolean(item) && !forWaiting });
+      review(choice.item, finish, { choice, read, anotherWaiting: Boolean(item) && !sharesIdentity(choice.item, item!) });
     } catch {
       if (live) empty('Kareero could not read the inbox.');
     } finally { busy = false; }
