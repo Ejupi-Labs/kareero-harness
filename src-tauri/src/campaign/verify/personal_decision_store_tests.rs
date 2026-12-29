@@ -25,7 +25,12 @@ fn payload(operation: Uuid, request: &str) -> Payload {
     }
 }
 
-fn validate(payload: &Payload, operation: Uuid, assessed_at: i64) -> Result<()> {
+fn validate(
+    payload: &Payload,
+    operation: Uuid,
+    assessed_at: i64,
+    _recorded: RootNumbers,
+) -> Result<()> {
     if payload.operation != operation || assessed_at != 100 || payload.finding.is_empty() {
         return Err(Error::StoreUnavailable);
     }
@@ -469,4 +474,137 @@ fn personal_decision_requires_a_live_source_after_the_last_scope_scan() {
     assert!(began_scan.get());
     assert_eq!(result.unwrap_err(), Error::StaleEvidence);
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn personal_decision_receipts_stay_usable_after_a_disk_renumbering() {
+    let (temp, root) = writing_root();
+    let owner = scope();
+    let written_numbers = root_numbers(&root.metadata().unwrap());
+    let [first, second, third] = [1, 2, 3].map(Uuid::from_u128);
+    let leaf = |operation| temp.path().join(leaf_name(owner, operation).unwrap());
+    let writer = Store::new(&root, owner, true, current).unwrap();
+    writer
+        .publish(first, payload(first, "intent"), 100, &validate, same)
+        .unwrap();
+    // The second save stops after its name exists and before it is durable.
+    let calls = Cell::new(0);
+    let stop = |file: &File| {
+        if calls.replace(calls.get() + 1) == 2 {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        file.sync_all()
+    };
+    assert_eq!(
+        writer
+            .publish_with_sync(
+                second,
+                payload(second, "intent"),
+                100,
+                &validate,
+                same,
+                stop
+            )
+            .unwrap_err(),
+        Error::WriteOutcomeUnknown
+    );
+    drop(writer);
+    let originals = [first, second].map(|operation| fs::read(leaf(operation)).unwrap());
+
+    let restarted = crate::recorded_object::renumbered_disk::restart();
+    let today = root_numbers(&root.metadata().unwrap());
+    assert_ne!(today.0, written_numbers.0);
+    // Each receipt is verified with the numbers recorded in its own file.
+    let recorded = |payload: &Payload, operation: Uuid, at: i64, numbers: RootNumbers| {
+        let expected = if operation == third {
+            today
+        } else {
+            written_numbers
+        };
+        if numbers != expected {
+            return Err(Error::StoreUnavailable);
+        }
+        validate(payload, operation, at, numbers)
+    };
+    let writer = Store::new(&root, owner, true, current).unwrap();
+    assert_eq!(
+        writer.check(second, &recorded, |_| Ok(true)).unwrap(),
+        Some(payload(second, "intent"))
+    );
+    assert_eq!(
+        writer
+            .publish(first, payload(first, "intent"), 100, &recorded, same)
+            .unwrap(),
+        payload(first, "intent")
+    );
+    assert_eq!(
+        writer
+            .publish(first, payload(first, "different"), 100, &recorded, same)
+            .unwrap_err(),
+        Error::RequestConflict
+    );
+    writer
+        .publish(third, payload(third, "intent"), 100, &recorded, same)
+        .unwrap();
+    assert_eq!(
+        writer.history(None, &recorded).unwrap().rows,
+        [first, second, third].map(|operation| payload(operation, "intent"))
+    );
+    drop(writer);
+    drop(restarted);
+    let reader = Store::new(&root, owner, false, current).unwrap();
+    assert_eq!(reader.history(None, &validate).unwrap().rows.len(), 3);
+    drop(reader);
+    assert_eq!(
+        [first, second].map(|operation| fs::read(leaf(operation)).unwrap()),
+        originals
+    );
+}
+
+#[test]
+fn personal_decision_renumbering_does_not_admit_a_copied_or_foreign_receipt() {
+    let (temp, root) = writing_root();
+    let owner = scope();
+    let other = Scope {
+        applicant: Uuid::new_v4(),
+        ..owner
+    };
+    let operation = Uuid::from_u128(1);
+    for owner in [owner, other] {
+        Store::new(&root, owner, true, current)
+            .unwrap()
+            .publish(
+                operation,
+                payload(operation, "intent"),
+                100,
+                &validate,
+                same,
+            )
+            .unwrap();
+    }
+    let _restarted = crate::recorded_object::renumbered_disk::restart();
+    let refused = |root: &File| {
+        let reader = Store::new(root, owner, false, current).unwrap();
+        assert_eq!(
+            reader
+                .check(operation, &validate, |_| Ok(true))
+                .unwrap_err(),
+            Error::StoreUnavailable
+        );
+        assert!(matches!(
+            reader.history(None, &validate),
+            Err(Error::StoreUnavailable)
+        ));
+    };
+    let (copy, copied_root) = writing_root();
+    for entry in fs::read_dir(temp.path()).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+    }
+    refused(&copied_root);
+
+    // The other applicant's original file, moved under this applicant's name.
+    let name = |owner| temp.path().join(leaf_name(owner, operation).unwrap());
+    fs::rename(name(other), name(owner)).unwrap();
+    refused(&root);
 }

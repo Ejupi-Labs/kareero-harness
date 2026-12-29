@@ -3,6 +3,7 @@ use super::*;
 use crate::applicant_enrollment_bootstrap::linux::anchor::writing_store::{
     MissingStorage, missing_storage,
 };
+use crate::recorded_object::renumbered_disk::{self, Renumbered};
 
 const FRAME_BYTES: usize = 146;
 const STOPS: [DirectionPoint; 5] = [
@@ -394,4 +395,223 @@ fn finishing_refuses_a_database_that_the_history_does_not_describe() {
         fs::write(path, bytes).unwrap();
     }
     assert_refused(&fixture);
+}
+
+/// A later start of the computer, on which the disk has another device number.
+fn renumber(fixture: &mut DirectionFixture) -> Renumbered {
+    let renumbered = renumbered_disk::restart();
+    repin(fixture);
+    renumbered
+}
+
+/// The preservation checks compare the objects as this start numbers them.
+fn repin(fixture: &mut DirectionFixture) {
+    fixture.pair = [
+        witness(&fixture.paths.record, false),
+        witness(&fixture.paths.namespace, true),
+        witness(&fixture.paths.main, false),
+        witness(&fixture.paths.journal, false),
+        witness(&fixture.paths.history(), false),
+    ];
+}
+
+#[test]
+fn a_renumbered_disk_keeps_saved_directions_readable_changeable_and_withdrawable() {
+    let Some(mut fixture) = DirectionFixture::new() else {
+        return;
+    };
+    let first = committed(&fixture.candidate(), &initial_intent(Uuid::new_v4()));
+    let restarted = renumber(&mut fixture);
+    let cold = fixture.candidate();
+    fixture.no_change(
+        || cold.open(),
+        DirectionOutcome::Current(first.revision.clone()),
+    );
+    fixture.no_change(
+        || cold.source(&first.revision),
+        DirectionOutcome::Source(first.revision.clone()),
+    );
+    fixture.no_change(
+        || cold.check(first.intent.operation),
+        settled(&first, &first.revision),
+    );
+    let second = committed(
+        &cold,
+        &Intent::revise(
+            Uuid::new_v4(),
+            &first.revision,
+            Content::new(REVISED_WORDING, &["it"]),
+        ),
+    );
+    let withdrawn = committed(
+        &cold,
+        &Intent::withdraw(Uuid::new_v4(), &second.revision),
+    );
+    fixture.preserved();
+
+    // What was written since the restart is read after the next one.
+    drop(restarted);
+    repin(&mut fixture);
+    let cold = fixture.candidate();
+    fixture.no_change(
+        || cold.open(),
+        DirectionOutcome::Current(withdrawn.revision.clone()),
+    );
+    fixture.no_change(
+        || cold.check(second.intent.operation),
+        settled(&second, &withdrawn.revision),
+    );
+}
+
+#[test]
+fn a_renumbered_disk_lets_a_stopped_save_finish() {
+    let Some(mut fixture) = DirectionFixture::new() else {
+        return;
+    };
+    let mut current = committed(&fixture.candidate(), &initial_intent(Uuid::new_v4())).revision;
+    for stop in STOPS {
+        let intent = Intent::revise(
+            Uuid::new_v4(),
+            &current,
+            Content::new(REVISED_WORDING, &["it"]),
+        );
+        stop_at(&fixture, &intent, stop);
+        let restarted = renumber(&mut fixture);
+        if stop != DirectionPoint::IntentDurable {
+            assert_eq!(statement(&fixture), Some(MissingStorage::Interrupted));
+        }
+        let (_, outcome) = finish(&fixture);
+        let DirectionOutcome::Current(next) = outcome else {
+            panic!("the save stopped before the restart must finish, observed {outcome:?}");
+        };
+        if stop != DirectionPoint::IntentStarted {
+            assert_eq!(next.operation, intent.operation);
+        }
+        current = next;
+        fixture.preserved();
+        drop(restarted);
+        repin(&mut fixture);
+    }
+
+    // Part of an entry, and a transaction which its journal must restore.
+    for inside_a_transaction in [false, true] {
+        let intent = Intent::revise(
+            Uuid::new_v4(),
+            &current,
+            Content::new(REVISED_WORDING, &["it"]),
+        );
+        if inside_a_transaction {
+            stop_at(&fixture, &intent, DirectionPoint::SuccessorStarted);
+            stop_inside_a_transaction(&fixture);
+        } else {
+            committed(&fixture.candidate(), &intent);
+            let written = fs::read(fixture.paths.history()).unwrap().len();
+            set_history_length(&fixture, written - 1);
+        }
+        let restarted = renumber(&mut fixture);
+        assert_eq!(statement(&fixture), Some(MissingStorage::Interrupted));
+        let (_, outcome) = finish(&fixture);
+        let DirectionOutcome::Current(next) = outcome else {
+            panic!("the stopped store must finish, observed {outcome:?}");
+        };
+        assert_eq!(next.operation, intent.operation);
+        current = next;
+        fixture.preserved();
+        drop(restarted);
+        repin(&mut fixture);
+    }
+    fixture.no_change(
+        || fixture.candidate().open(),
+        DirectionOutcome::Current(current.clone()),
+    );
+}
+
+fn assert_held(fixture: &DirectionFixture) {
+    let before = fixture.snapshot();
+    let (_, outcome) = fixture.candidate().open();
+    assert_eq!(outcome, DirectionOutcome::Unavailable);
+    let (_, outcome) = finish(fixture);
+    assert_eq!(outcome, DirectionOutcome::Unavailable);
+    assert_eq!(fixture.snapshot(), before);
+}
+
+#[test]
+fn a_renumbered_disk_does_not_admit_copied_storage() {
+    let Some(mut fixture) = DirectionFixture::new() else {
+        return;
+    };
+    let current = committed(&fixture.candidate(), &initial_intent(Uuid::new_v4())).revision;
+    let _restarted = renumber(&mut fixture);
+    let case = fixture.config.parent().unwrap().parent().unwrap().to_owned();
+    let held = case.join("held-original");
+
+    // A copy of the database folder, then of each record beside the enrollment.
+    fs::rename(&fixture.paths.namespace, &held).unwrap();
+    fs::create_dir(&fixture.paths.namespace).unwrap();
+    fs::set_permissions(&fixture.paths.namespace, fs::Permissions::from_mode(0o700)).unwrap();
+    for name in [MAIN, JOURNAL] {
+        fs::copy(held.join(name), fixture.paths.namespace.join(name)).unwrap();
+    }
+    assert_held(&fixture);
+    fs::remove_dir_all(&fixture.paths.namespace).unwrap();
+    fs::rename(&held, &fixture.paths.namespace).unwrap();
+    for record in [fixture.paths.record.clone(), fixture.paths.history()] {
+        fs::rename(&record, &held).unwrap();
+        fs::copy(&held, &record).unwrap();
+        assert_held(&fixture);
+        fs::remove_file(&record).unwrap();
+        fs::rename(&held, &record).unwrap();
+    }
+    assert_eq!(
+        fixture.candidate().open(),
+        (true, DirectionOutcome::Current(current))
+    );
+}
+
+#[test]
+fn a_renumbered_disk_does_not_admit_another_applicants_storage() {
+    let Some(fixture) = DirectionFixture::new() else {
+        return;
+    };
+    committed(&fixture.candidate(), &initial_intent(Uuid::new_v4()));
+    let case = fixture.config.parent().unwrap().parent().unwrap().to_owned();
+    // Keep the first applicant's original files and enroll another applicant.
+    let parked = |name: &str| case.join(format!("first-applicant-{name}"));
+    let enrollment = fixture.paths.record.parent().unwrap().to_owned();
+    let workspace = fixture.paths.workspace.clone();
+    fs::rename(&enrollment, parked("enrollment")).unwrap();
+    fs::rename(&workspace, parked("workspace")).unwrap();
+    let (receipt, permit) = fresh_original_at(&fixture.location, &fixture.config);
+    let paths = StorePaths::original(&fixture.config, &fixture.location);
+    require_created(
+        &Candidate::authorized(&fixture.config, &fixture.location, permit),
+        &paths,
+        &receipt,
+    );
+    let _restarted = renumbered_disk::restart();
+    let other = DirectionCandidate::new(&fixture.config, &fixture.location);
+    assert_eq!(other.open(), (true, DirectionOutcome::Empty));
+
+    // The first applicant's own objects, moved to this applicant's names.
+    let first_namespace = parked("workspace").join(NAMESPACE);
+    let first_enrollment = parked("enrollment");
+    for (first, name) in [
+        (first_enrollment.join(OWNER_RECORD), paths.record.clone()),
+        (first_enrollment.join(HISTORY_RECORD), paths.history()),
+        (first_namespace, paths.namespace.clone()),
+    ] {
+        let kept = parked("displaced");
+        fs::rename(&name, &kept).unwrap();
+        fs::rename(&first, &name).unwrap();
+        let before = snapshot(&fixture.config, &fixture.location);
+        assert_eq!(other.open().1, DirectionOutcome::Unavailable);
+        assert_eq!(
+            other.run(DirectionRequest::Finish).1,
+            DirectionOutcome::Unavailable
+        );
+        assert_eq!(snapshot(&fixture.config, &fixture.location), before);
+        fs::rename(&name, &first).unwrap();
+        fs::rename(&kept, &name).unwrap();
+    }
+    assert_eq!(other.open(), (true, DirectionOutcome::Empty));
 }
