@@ -2,9 +2,7 @@
 use super::*;
 use crate::{
     applicant_enrollment_review::local_letter_test_owner as owner,
-    campaign_materials::{
-        letter_draft::file, prepared_letter, standalone_letter::HistoryAnchor,
-    },
+    campaign_materials::{letter_draft::file, prepared_letter, standalone_letter::HistoryAnchor},
     career_documents::StoredDocument,
 };
 
@@ -167,14 +165,14 @@ fn a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending() {
         let selected: file::ReviewInput =
             serde_json::from_value(json!({"anchor":edit.anchor,"revisionId":revision.id})).unwrap();
         let review =
-            serde_json::to_value(file::review_with_access(root, selected.clone(), access)?).unwrap();
+            serde_json::to_value(file::review_with_access(root, selected.clone(), access)?)
+                .unwrap();
         let input = serde_json::from_value(json!({
             "review":selected,"requestId":Uuid::new_v4(),
             "reviewDigest":review["file"]["reviewDigest"]
         }))
         .unwrap();
-        let reply =
-            serde_json::to_value(file::save_with_access(root, input, access)?).unwrap();
+        let reply = serde_json::to_value(file::save_with_access(root, input, access)?).unwrap();
         Ok(serde_json::from_value::<StoredDocument>(reply["document"].clone()).unwrap())
     })
     .unwrap();
