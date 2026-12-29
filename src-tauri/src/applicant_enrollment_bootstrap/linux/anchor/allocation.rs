@@ -777,9 +777,12 @@ fn with_verified_first_active<T>(
         ],
         required_absence: [control_names.clone(), read.registry_names.clone()],
     });
+    // The log may hold the company lifecycle after the enrollment's own records,
+    // so it is compared with what this read found, not with the settled prefix.
+    let log_at_read = preparation_digest(&read.control_log)?;
     let current = || {
         read.current()
-            && preparation_digest(&read.control_log).ok() == Some(evidence.preparation_digest)
+            && preparation_digest(&read.control_log).ok() == Some(log_at_read)
             && evidence.writing_original.rejoin(&root, true).is_ok()
             && pair
                 .open_writing_root(evidence.writing_child, &evidence.writing_original)
