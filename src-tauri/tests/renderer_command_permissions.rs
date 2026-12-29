@@ -1321,6 +1321,21 @@ fn employer_exclusion_is_limited_to_local_main_window_access_status() {
 }
 
 #[test]
+fn no_ordinary_command_saves_or_reinstates_an_employer_exclusion() {
+    let (_, manifests) = compiled_acl();
+    let registered = registered_main_commands();
+    for command in ["visit_employer_decisions", "visit_private_experience"] {
+        assert!(!registered.contains(command), "{command}");
+        let permissions = manifests["__app-acl__"]["permissions"].as_object().unwrap();
+        assert!(
+            permissions
+                .keys()
+                .all(|permission| allow(&manifests, permission).all(|name| name != command))
+        );
+    }
+}
+
+#[test]
 fn vacancy_source_trial_permission_grants_only_the_bundled_preview() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-vacancy-source-trial";
