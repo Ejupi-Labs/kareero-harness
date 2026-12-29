@@ -3,7 +3,8 @@
 use super::*;
 use crate::{
     applicant_enrollment_review::FreshWritingSetup,
-    prior_application_history::ReportWritingNamespace, saved_goal_entries::ApplicantSelection,
+    prior_application_history::ReportWritingNamespace, recorded_object::RecordedObject,
+    saved_goal_entries::ApplicantSelection,
 };
 use private_sqlite::{PreparedPair, PreparedPairCustody, PreparedPairUse, PrivateStore};
 use std::os::fd::AsFd;
@@ -152,7 +153,9 @@ impl OwnerRecord {
             return Err(Unconfirmed);
         }
         let profile = ObjectWitness::original(owner.profile, true)?;
-        if profile == *owner.workspace_original || owner.workspace_original == owner.original {
+        if profile.is_same_object(owner.workspace_original)
+            || owner.workspace_original.is_same_object(owner.original)
+        {
             return Err(Unconfirmed);
         }
         Ok(Self {
@@ -200,15 +203,17 @@ impl OwnerRecord {
         let Phase::Reserved { spent } = &self.phase else {
             return Err(Unconfirmed);
         };
-        if main == journal
-            || main == self.record
-            || journal == self.record
-            || &main == spent
-            || &journal == spent
+        let taken = [&self.record, spent];
+        if main.is_same_object(&journal)
+            || [&main, &journal]
+                .iter()
+                .any(|id| taken.iter().any(|other| id.is_same_object(other)))
             || self.exclusions.is_some() != requests.is_some()
-            || requests
-                .as_ref()
-                .is_some_and(|id| [&main, &journal, &self.record, spent].contains(&id))
+            || requests.as_ref().is_some_and(|id| {
+                [&main, &journal, &self.record, spent]
+                    .iter()
+                    .any(|other| id.is_same_object(other))
+            })
         {
             return Err(Unconfirmed);
         }
@@ -283,13 +288,13 @@ impl SpentWitness {
         let content = OriginalContinuity::new()?;
         content.observe_database(&file)?;
         let found = ObjectWitness::original(&file, false)?;
-        if &found != expected || found == identity.record {
+        if !found.is_same_object(expected) || found.is_same_object(&identity.record) {
             return Err(Unconfirmed);
         }
         let witness = Self {
             leaf,
             file,
-            identity: found,
+            identity: expected.clone(),
             bytes: spent_line(identity, expected)?,
             name,
             original,
@@ -314,7 +319,7 @@ impl SpentWitness {
             return Err(Unconfirmed);
         }
         let identity = ObjectWitness::original(&file, false)?;
-        if identity == record.identity.record {
+        if identity.is_same_object(&record.identity.record) {
             return Err(Unconfirmed);
         }
         let original = OriginalContinuity::new()?;
@@ -382,22 +387,22 @@ impl<'a> RecordView<'a> {
         let bytes = read_record(&file)?;
         // Only the independently named, pinned account file supplies durable domain IDs.
         // Recreate every other field from today's original account before using them.
-        let previous = || {
-            let first = bytes
-                .split(|byte| *byte == b'\n')
-                .next()
-                .ok_or(Unconfirmed)?;
-            serde_json::from_slice::<OwnerRecord>(first).map_err(|_| Unconfirmed)
-        };
+        let first = bytes
+            .split(|byte| *byte == b'\n')
+            .next()
+            .ok_or(Unconfirmed)?;
+        let previous: OwnerRecord = serde_json::from_slice(first).map_err(|_| Unconfirmed)?;
         let (exclusions, experience) = match store.purpose {
             StorePurpose::Reports => (None, None),
-            StorePurpose::Exclusions => (Some(previous()?.exclusions.ok_or(Unconfirmed)?), None),
-            StorePurpose::Experiences => (
-                None,
-                Some(previous()?.private_experience.ok_or(Unconfirmed)?),
-            ),
+            StorePurpose::Exclusions => (Some(previous.exclusions.ok_or(Unconfirmed)?), None),
+            StorePurpose::Experiences => {
+                (None, Some(previous.private_experience.ok_or(Unconfirmed)?))
+            }
         };
-        let unused = OwnerRecord::unused(owner, &file, exclusions, experience)?;
+        let mut unused = OwnerRecord::unused(owner, &file, exclusions, experience)?;
+        // Later comparisons and the store's scope use the recorded witnesses.
+        unused.record = previous.record.rejoin(&file, false)?.clone();
+        unused.profile = previous.profile.rejoin(owner.profile, true)?.clone();
         let mut expected = unused.line()?;
         let identity = if expected == bytes {
             unused
@@ -416,7 +421,7 @@ impl<'a> RecordView<'a> {
                 != unused.with_phase(Phase::Reserved {
                     spent: spent.clone(),
                 })
-                || spent == &unused.record
+                || spent.is_same_object(&unused.record)
             {
                 return Err(Unconfirmed);
             }
@@ -801,6 +806,16 @@ impl PreparedPairCustody for ReportCustody<'_> {
 }
 
 impl ReportWritingNamespace for ReportCustody<'_> {
+    fn recorded_devices(&self) -> Option<[u64; 4]> {
+        let record = &self.record.identity;
+        let Phase::Complete { main, journal, .. } = &record.phase else {
+            return None;
+        };
+        Some(
+            [&record.workspace, &record.writing_directory, main, journal]
+                .map(ObjectWitness::device),
+        )
+    }
     fn selection(&self) -> ApplicantSelection {
         let receipt = self.record.owner.receipt;
         ApplicantSelection {

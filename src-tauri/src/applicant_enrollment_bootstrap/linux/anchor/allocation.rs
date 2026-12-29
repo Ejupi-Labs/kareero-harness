@@ -1163,7 +1163,7 @@ impl HeldCompanyPrioritiesOwner<'_> {
     fn same_root(&self, root: &CompanyWritingRoot<'_>) -> bool {
         self.0.original == root.original
             && self.0.workspace_location.join(&self.0.writing_name) == root.location
-            && ObjectWitness::original(root.directory, true).ok().as_ref() == Some(root.original)
+            && root.original.rejoin(root.directory, true).is_ok()
             && root.review_continuity.current()
     }
 }
@@ -1213,7 +1213,7 @@ impl HeldWritingOwner<'_> {
     /// Recheck the already held objects without rejoining their directories or pager.
     pub(crate) fn discovery_current(&self) -> bool {
         self.continuity.current()
-            && ObjectWitness::original(self.directory, true).ok().as_ref() == Some(self.original)
+            && self.original.rejoin(self.directory, true).is_ok()
             && self.principal == unsafe { libc::geteuid() }
             && self.continuity.current()
     }

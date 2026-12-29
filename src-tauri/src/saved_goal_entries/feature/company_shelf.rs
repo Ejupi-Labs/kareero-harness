@@ -15,10 +15,7 @@ pub(crate) struct CompanyWritingRoot<'a> {
 #[cfg(target_os = "linux")]
 impl CompanyWritingRoot<'_> {
     pub(super) fn check(&self) -> Result<(), Unavailable> {
-        use crate::applicant_enrollment_bootstrap::linux::ObjectWitness;
-        if !self.location.is_absolute()
-            || ObjectWitness::original(self.directory, true).ok().as_ref() != Some(self.original)
-        {
+        if !self.location.is_absolute() || self.original.rejoin(self.directory, true).is_err() {
             return Err(Unavailable);
         }
         Ok(())

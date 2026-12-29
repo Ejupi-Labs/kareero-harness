@@ -5,6 +5,7 @@ use super::{
     MAX_CONTROL_BYTES, ObjectWitness, Record, Unconfirmed, anchor::settlement::OriginalEnrollment,
     read_frame,
 };
+use crate::recorded_object::RecordedObject;
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -136,18 +137,22 @@ impl Frame {
             && [&self.directory, &self.main, &self.journal]
                 .iter()
                 .all(|value| value.as_ref().is_none_or(witness_valid))
-            && self
-                .directory
-                .as_ref()
-                .is_none_or(|directory| directory != &self.writing_root)
-            && self.main.as_ref().is_none_or(|main| {
-                main != &self.writing_root && self.directory.as_ref() != Some(main)
-            })
-            && self.journal.as_ref().is_none_or(|journal| {
-                journal != &self.writing_root
-                    && self.directory.as_ref() != Some(journal)
-                    && self.main.as_ref() != Some(journal)
-            })
+            && self.objects_are_distinct()
+    }
+
+    // Frames written before and after a disk renumbering carry other device
+    // numbers, which must not let one object pass as two.
+    fn objects_are_distinct(&self) -> bool {
+        let objects: Vec<_> = [&self.directory, &self.main, &self.journal]
+            .into_iter()
+            .flatten()
+            .chain([&self.writing_root])
+            .collect();
+        objects.iter().enumerate().all(|(index, first)| {
+            objects[index + 1..]
+                .iter()
+                .all(|second| !first.is_same_object(second))
+        })
     }
 
     fn continues(&self, prior: &Self) -> bool {

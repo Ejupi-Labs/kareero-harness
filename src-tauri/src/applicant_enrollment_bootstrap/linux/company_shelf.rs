@@ -6,7 +6,10 @@ use super::{
     company_lifecycle::{ReadyShelf, ShelfAttestation},
     descriptor_path, observed_leaf, open_child,
 };
-use crate::saved_goal_entries::{CompanyWritingRoot, Unavailable};
+use crate::{
+    recorded_object::RecordedObject,
+    saved_goal_entries::{CompanyWritingRoot, Unavailable},
+};
 use private_sqlite::{
     PreparedPair, PreparedPairCustody, PreparedPairUse, PrivateStore, read_prepared_pair,
 };
@@ -453,15 +456,13 @@ impl<'a> CompanyPair<'a> {
         // A named directory or leaf is not permitted to supply contents until
         // its exact original object and type have been established by metadata.
         let directory = open_child(root.directory, &name, libc::O_PATH | libc::O_DIRECTORY)?;
-        if ObjectWitness::original(&directory, true)? != ready.directory {
-            return Err(Unconfirmed);
-        }
+        ready.directory.rejoin(&directory, true)?;
         let names = NamespaceContinuity::observe(&directory, &[MAIN, JOURNAL, WAL, SHM])?;
         let main = open_child(&directory, MAIN, libc::O_PATH)?;
         let pinned_journal = open_child(&directory, JOURNAL, libc::O_PATH)?;
-        if ObjectWitness::original(&main, false)? != ready.main
-            || ObjectWitness::original(&pinned_journal, false)? != ready.journal
-            || ready.main == ready.journal
+        ready.main.rejoin(&main, false)?;
+        ready.journal.rejoin(&pinned_journal, false)?;
+        if ready.main.is_same_object(&ready.journal)
             || main.metadata()?.len() > MAX_BYTES
             || pinned_journal.metadata()?.len() > MAX_BYTES
         {
@@ -475,11 +476,8 @@ impl<'a> CompanyPair<'a> {
         // ObjectWitness has already required the pinned journal to be regular.
         let directory = File::open(descriptor_path(&directory))?;
         let journal = File::open(descriptor_path(&pinned_journal))?;
-        if ObjectWitness::original(&directory, true)? != ready.directory
-            || ObjectWitness::original(&journal, false)? != ready.journal
-        {
-            return Err(Unconfirmed);
-        }
+        ready.directory.rejoin(&directory, true)?;
+        ready.journal.rejoin(&journal, false)?;
         let pair = Self {
             root,
             ready,
@@ -513,24 +511,26 @@ impl<'a> CompanyPair<'a> {
 
     fn current(&self) -> bool {
         let matches = |file: &File, directory: bool, expected: &ObjectWitness| {
-            ObjectWitness::original(file, directory).ok().as_ref() == Some(expected)
+            expected.rejoin(file, directory).is_ok()
+        };
+        let found = |name, expected: &ObjectWitness| {
+            observed_leaf(&self.directory, name)
+                .is_ok_and(|leaf| leaf.is_some_and(|leaf| expected.is_same_object(&leaf)))
         };
         (self.owner_current)().is_ok()
             && matches(self.root.directory, true, self.root.original)
             && matches(&self.directory, true, &self.ready.directory)
             && matches(&self.main, false, &self.ready.main)
             && matches(&self.journal, false, &self.ready.journal)
-            && self.ready.main != self.ready.journal
+            && !self.ready.main.is_same_object(&self.ready.journal)
             && open_child(
                 self.root.directory,
                 &self.name,
                 libc::O_PATH | libc::O_DIRECTORY,
             )
             .is_ok_and(|directory| matches(&directory, true, &self.ready.directory))
-            && observed_leaf(&self.directory, MAIN)
-                .is_ok_and(|main| main.as_ref() == Some(&self.ready.main))
-            && observed_leaf(&self.directory, JOURNAL)
-                .is_ok_and(|journal| journal.as_ref() == Some(&self.ready.journal))
+            && found(MAIN, &self.ready.main)
+            && found(JOURNAL, &self.ready.journal)
             && self
                 .main
                 .metadata()

@@ -127,6 +127,8 @@ impl HistoryWriter<'_> {
 
 // Bind the exact original profile and main across independent processes. A
 // replacement at the same name must not gain the first profile's approvals.
+// The device numbers are left out: they can change at a restart, and a digest
+// which covered them could not be matched again.
 fn identity(directory: &File, main: &File) -> Result<[u8; 32]> {
     let dir = directory.metadata().map_err(|_| unavailable())?;
     let file = main.metadata().map_err(|_| unavailable())?;
@@ -141,13 +143,7 @@ fn identity(directory: &File, main: &File) -> Result<[u8; 32]> {
     {
         return Err(unavailable());
     }
-    digest(&(
-        "campaign-application-original-v1",
-        dir.dev(),
-        dir.ino(),
-        file.dev(),
-        file.ino(),
-    ))
+    digest(&("campaign-application-original-v2", dir.ino(), file.ino()))
 }
 
 fn validate(db: &Connection, owner: &[u8; 32]) -> Result<()> {

@@ -15,6 +15,7 @@ use crate::applicant_enrollment_bootstrap::linux::{
         qualify_company_store,
     },
 };
+use crate::recorded_object::RecordedObject;
 use private_sqlite::{
     PreparedPair, PreparedRows, PrivateStore, PrivateStoreUnavailable, read_prepared_pair,
     write_prepared_pair,
@@ -510,8 +511,11 @@ impl<'a> WritingDirectory<'a> {
         (self.current_goal)()
             && self.namespace.current()
             && registry.current()
-            && ObjectWitness::original(&self.root, true).ok().as_ref()
-                == Some(&self.original.writing_original)
+            && self
+                .original
+                .writing_original
+                .rejoin(&self.root, true)
+                .is_ok()
             && registry
                 .pair()
                 .and_then(|pair| {
@@ -833,9 +837,7 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
         let namespace = namespace_name(ready.namespace)?;
         let names = NamespaceContinuity::observe(root, &[&namespace])?;
         let directory = open_child(root, &namespace, DIRECTORY)?;
-        if ObjectWitness::original(&directory, true)? != ready.directory {
-            return Err(Unconfirmed);
-        }
+        ready.directory.rejoin(&directory, true)?;
         let sidecars = AbsentReadNames::observe(&directory, &[WAL, SHM])?;
         let originals = OriginalContinuity::new()?;
         originals.observe(&directory, false)?;
@@ -844,11 +846,8 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
         let journal = open_child(&directory, COMPANY_JOURNAL, libc::O_PATH)?;
         originals.observe(&main, false)?;
         originals.observe(&journal, false)?;
-        if ObjectWitness::original(&main, false)? != ready.main
-            || ObjectWitness::original(&journal, false)? != ready.journal
-        {
-            return Err(Unconfirmed);
-        }
+        ready.main.rejoin(&main, false)?;
+        ready.journal.rejoin(&journal, false)?;
         let content = PreparedRegistryContent::new()?;
         content.watch(&main)?;
         content.watch(&journal)?;
@@ -904,10 +903,11 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
 
     fn current(&self) -> bool {
         let named = |name, expected: &ObjectWitness| {
-            observed_leaf(&self.directory, name).ok().flatten().as_ref() == Some(expected)
+            observed_leaf(&self.directory, name)
+                .is_ok_and(|leaf| leaf.is_some_and(|leaf| expected.is_same_object(&leaf)))
         };
         let original = |file, expected: &ObjectWitness| {
-            ObjectWitness::original(file, false).ok().as_ref() == Some(expected)
+            expected.rejoin(file, false).is_ok()
                 && file.metadata().is_ok_and(|meta| meta.len() <= MAX_BYTES)
         };
         self.names.current()
@@ -918,10 +918,9 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
             && self
                 .created
                 .is_none_or(|created| created.current(self.root))
-            && named_directory(self.root, &self.namespace).ok().as_ref()
-                == Some(&self.ready.directory)
-            && ObjectWitness::original(&self.directory, true).ok().as_ref()
-                == Some(&self.ready.directory)
+            && named_directory(self.root, &self.namespace)
+                .is_ok_and(|found| self.ready.directory.is_same_object(&found))
+            && self.ready.directory.rejoin(&self.directory, true).is_ok()
             && named(MAIN, &self.ready.main)
             && named(COMPANY_JOURNAL, &self.ready.journal)
             && original(&self.main, &self.ready.main)
@@ -930,7 +929,7 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
                 .write_journal
                 .as_ref()
                 .is_none_or(|journal| original(journal, &self.ready.journal))
-            && self.ready.main != self.ready.journal
+            && !self.ready.main.is_same_object(&self.ready.journal)
             && self.names.current()
             && self.pair_names.current()
             && self.sidecars.current()

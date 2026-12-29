@@ -170,6 +170,14 @@ impl ObjectWitness {
     }
 }
 
+impl ObjectWitness {
+    /// The device number as recorded, for a digest which must not change when
+    /// the disk is renumbered.
+    pub(crate) fn device(&self) -> u64 {
+        self.device
+    }
+}
+
 impl RecordedObject for ObjectWitness {
     fn is_same_object(&self, other: &Self) -> bool {
         (self.inode, self.handle_type, &self.handle)

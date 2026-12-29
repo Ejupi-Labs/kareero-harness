@@ -118,6 +118,11 @@ pub(crate) trait ReportWritingNamespace: PreparedPairCustody {
     fn original_profile(&self) -> &File;
     fn original_workspace(&self) -> &File;
     fn committed_writing_directory(&self) -> &File;
+    /// The device numbers recorded for the workspace, writing directory,
+    /// database and journal. The store's scope is digested from them.
+    fn recorded_devices(&self) -> Option<[u64; 4]> {
+        None
+    }
 }
 
 fn same_directory(first: BorrowedFd<'_>, second: &File) -> Result<bool, PrivateStoreUnavailable> {
@@ -186,18 +191,28 @@ fn physical_scope(
     }
     let mut hash = Sha256::new();
     hash.update(b"kareero-applicant-report-store-original-v1");
-    for fd in [
+    // Custody has matched each file with its record apart from the device
+    // number, so the recorded one keeps the scope through a renumbering.
+    let recorded = namespace.recorded_devices();
+    for (position, fd) in [
         pair.main.root,
         pair.main.directory,
         pair.main.leaf,
         pair.journal,
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let file = File::from(
             fd.try_clone_to_owned()
                 .map_err(|_| PrivateStoreUnavailable)?,
         );
         let metadata = file.metadata().map_err(|_| PrivateStoreUnavailable)?;
-        hash.update(metadata.dev().to_be_bytes());
+        let device = metadata.dev();
+        #[cfg(all(test, target_os = "linux"))]
+        let device = crate::recorded_object::renumbered_disk::device(device);
+        let device = recorded.map_or(device, |devices| devices[position]);
+        hash.update(device.to_be_bytes());
         hash.update(metadata.ino().to_be_bytes());
     }
     Ok(hash.finalize().into())
