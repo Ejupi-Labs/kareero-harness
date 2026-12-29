@@ -58,7 +58,10 @@ impl HeldApplicantReview for Review {
         rejoin: &mut dyn FnMut() -> bool,
     ) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
         if original.reviewed != self.reviewed
-            || original.origin.workspace != self.workspace_witness
+            || !original
+                .origin
+                .workspace
+                .is_same_object(&self.workspace_witness)
             || original.origin.owner != self.owner
         {
             return None;
@@ -127,15 +130,26 @@ fn fixture() -> tempfile::TempDir {
     temp
 }
 
-fn launch(root: &Path, step: &str, variation: &str, expected: &str) -> Child {
-    Command::new(env::current_exe().unwrap())
+fn process(root: &Path, step: &str, variation: &str, expected: &str) -> Command {
+    let mut command = Command::new(env::current_exe().unwrap());
+    command
         .args(["--exact", CHILD_TEST, "--test-threads=1"])
         .env("KAREERO_CONTROL_TEST_ROOT", root)
         .env("KAREERO_CONTROL_ACTION", step)
         .env("KAREERO_CONTROL_VARIATION", variation)
-        .env("KAREERO_CONTROL_EXPECTED", expected)
-        .spawn()
-        .unwrap()
+        .env("KAREERO_CONTROL_EXPECTED", expected);
+    command
+}
+fn launch(root: &Path, step: &str, variation: &str, expected: &str) -> Child {
+    process(root, step, variation, expected).spawn().unwrap()
+}
+/// A new process after a restart which renumbered the disk.
+fn run_renumbered(root: &Path, step: &str, variation: &str, expected: &str) {
+    let status = process(root, step, variation, expected)
+        .env("KAREERO_CONTROL_RENUMBERED", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "{step} {variation} expected {expected}");
 }
 fn run(root: &Path, step: &str, variation: &str, expected: &str, code: i32) {
     assert_eq!(
@@ -199,18 +213,25 @@ fn original_control_in_a_fresh_native_process() {
     } else {
         "workspace"
     };
+    let renumbered = env::var_os("KAREERO_CONTROL_RENUMBERED")
+        .map(|_| crate::recorded_object::renumbered_disk::restart());
+    // A restarted owner witnesses its workspace again. It remembers none.
+    let workspace_witness = match renumbered {
+        Some(_) => {
+            ObjectWitness::original(&File::open(root.join(workspace)).unwrap(), true).unwrap()
+        }
+        None => serde_json::from_slice(&fs::read(root.join("native-workspace-witness")).unwrap())
+            .unwrap(),
+    };
     let withdrawal = std::rc::Rc::new(Withdrawal::default());
     let scope = Review {
         allocate_child,
         withdrawal: std::rc::Rc::clone(&withdrawal),
         original_grant: root.join("original-first-use-consumed"),
         workspace: File::open(root.join(workspace)).unwrap(),
-        workspace_witness: serde_json::from_slice(
-            &fs::read(root.join("native-workspace-witness")).unwrap(),
-        )
-        .unwrap(),
+        workspace_witness,
         reviewed,
-        owner: if variation == "other-owner" {
+        owner: if variation.ends_with("other-owner") {
             [9; 16]
         } else {
             [6; 16]
@@ -637,6 +658,114 @@ fn a_preexisting_child_cannot_claim_a_fresh_reservation_and_a_missing_durable_ch
 }
 
 #[test]
+fn a_renumbered_disk_keeps_the_original_preparation_checkable_and_continuable() {
+    let temp = allocation_fixture();
+    let root = temp.path();
+    run(root, "confirm", "allocate-original", "original_reserved", 0);
+    let control = account_control(root);
+    let records = || {
+        (
+            fs::read(control.join("original.json")).unwrap(),
+            fs::read(control.join("applicant-preparation.log")).unwrap(),
+        )
+    };
+    let original = records();
+    run_renumbered(root, "check", "allocate-original", "original_reserved");
+    assert_eq!(records(), original);
+    // The continuation records the new numbers beside the old ones.
+    run_renumbered(
+        root,
+        "continue",
+        "allocate-original",
+        "original_pair_created",
+    );
+    let mixed = records();
+    assert_eq!(mixed.0, original.0);
+    assert!(mixed.1.starts_with(&original.1));
+    run_renumbered(root, "check", "allocate-original", "original_pair_created");
+    run(
+        root,
+        "check",
+        "allocate-original",
+        "original_pair_created",
+        0,
+    );
+    assert_eq!(records(), mixed);
+}
+
+#[test]
+fn a_renumbered_disk_finishes_a_half_made_workspace_and_registry_pair() {
+    let temp = allocation_fixture();
+    let root = temp.path();
+    run(root, "confirm", "allocate-cut-64", "unused", 64);
+    run_renumbered(
+        root,
+        "check",
+        "allocate-original",
+        "original_workspace_created",
+    );
+    run_renumbered(root, "continue", "allocate-original", "original_reserved");
+
+    let temp = fixture();
+    let root = temp.path();
+    run(root, "confirm", "original", "original_reserved", 0);
+    run(
+        root,
+        "continue",
+        "withdraw-after-registry-admission",
+        "unconfirmed",
+        0,
+    );
+    run_renumbered(root, "check", "original", "original_registry_created");
+    run_renumbered(root, "continue", "original", "original_pair_created");
+}
+
+#[test]
+fn a_renumbered_disk_still_refuses_replaced_objects_and_foreign_records() {
+    let prepared = || {
+        let temp = allocation_fixture();
+        let root = temp.path();
+        run(root, "confirm", "allocate-original", "original_reserved", 0);
+        run(
+            root,
+            "continue",
+            "allocate-original",
+            "original_pair_created",
+            0,
+        );
+        temp
+    };
+    let temp = prepared();
+    let root = temp.path();
+    for variation in ["allocate-other-owner", "allocate-other-request"] {
+        run_renumbered(root, "check", variation, "unconfirmed");
+    }
+    let child = allocated_path(root);
+    let control = account_control(root);
+    for leaf in [
+        control.join("original.json"),
+        control.join("applicant-preparation.log"),
+        child.join("applicant-registry.sqlite3"),
+    ] {
+        let held = root.join("held-original");
+        fs::rename(&leaf, &held).unwrap();
+        fs::copy(&held, &leaf).unwrap();
+        run_renumbered(root, "check", "allocate-original", "unconfirmed");
+        fs::rename(&held, &leaf).unwrap();
+        run_renumbered(root, "check", "allocate-original", "original_pair_created");
+    }
+    // Another profile's publication does not speak for this one.
+    let foreign = prepared();
+    let publication = control.join("original.json");
+    fs::write(
+        &publication,
+        fs::read(account_control(foreign.path()).join("original.json")).unwrap(),
+    )
+    .unwrap();
+    run_renumbered(root, "check", "allocate-original", "unconfirmed");
+}
+
+#[test]
 fn a_live_review_lends_only_its_completed_original_inactive_pair_to_passive_sqlite() {
     const SELECTOR: &str = "applicant_enrollment_bootstrap::linux::anchor::tests::a_live_review_lends_only_its_completed_original_inactive_pair_to_passive_sqlite";
     const CHILD: &str = "KAREERO_PASSIVE_PAIR_TEST";
@@ -683,7 +812,7 @@ fn verify_late_writable_close() {
 }
 
 fn verify_passive_registry_read() {
-    use super::super::registry::OriginalRegistryPair;
+    use super::super::registry::{OriginalRegistryPair, RecordedPair};
     use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 
     struct ControlledInitializer;
@@ -767,7 +896,15 @@ fn verify_passive_registry_read() {
     };
     let main = open_child(&child, REGISTRY, libc::O_PATH).unwrap();
     let journal = open_child(&child, JOURNAL, libc::O_RDWR).unwrap();
+    let recorded_parent = ObjectWitness::original(&parent, true).unwrap();
+    let recorded_main = ObjectWitness::original(&main, false).unwrap();
+    let recorded_journal = ObjectWitness::original(&journal, false).unwrap();
     let pair = OriginalRegistryPair {
+        recorded: RecordedPair {
+            parent: &recorded_parent,
+            main: &recorded_main,
+            journal: &recorded_journal,
+        },
         control: &origin,
         parent_path: &workspace,
         parent: &parent,
@@ -785,6 +922,19 @@ fn verify_passive_registry_read() {
     let original_journal = fs::read(&journal_path).unwrap();
     assert!(read(false).unwrap());
     assert!(read(true).is_err());
+    {
+        let _restarted = crate::recorded_object::renumbered_disk::restart();
+        assert!(
+            read(false).unwrap(),
+            "the original scope survives renumbering"
+        );
+        let copied = child_path.join("renumbered-original-journal");
+        fs::rename(&journal_path, &copied).unwrap();
+        fs::copy(&copied, &journal_path).unwrap();
+        assert!(read(false).is_err(), "a copy stays refused");
+        fs::remove_file(&journal_path).unwrap();
+        fs::rename(&copied, &journal_path).unwrap();
+    }
     let retained = child_path.join("original-journal");
     fs::rename(&journal_path, &retained).unwrap();
     fs::copy(&retained, &journal_path).unwrap();

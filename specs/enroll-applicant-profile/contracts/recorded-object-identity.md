@@ -1,0 +1,49 @@
+# Recognize a recorded file or folder after a restart
+
+Some filesystems, btrfs among them, can give an unchanged file or folder another device number after a restart. A record that stored that number must stay usable. This contract applies to applicant enrollment on Linux, [saved Panta criteria](../../configurable-sources-and-mail/contracts/panta-criteria.md) on Linux, interrupted goal searches on every system, [saved letter files](../../prepare-local-letter-draft/contracts/saved-letter-file.md) on every system and, with its own rule, [browser pairing](../../firefox-listing-recovery/contracts/paired-witness.md#installed-file-identity).
+
+## One comparison with a record
+
+A recorded object and the object found today are the same when everything recorded about them matches except the device number.
+
+- Where the record holds a file handle, the inode, handle type and handle must all match.
+- Where it holds no handle, the inode must match.
+- On Windows the volume serial number takes the place of the device number and the file index that of the inode.
+
+Ordinary equality stays strict. Checks within one process use it. A check that two objects are different, where one side was recorded, uses the comparison above, so a renumbering cannot make one object pass as two.
+
+## Records are never rewritten
+
+After a match, every digest, database comparison and rebuilt record uses the recorded witness, with its recorded device number. Records keep their stored format, need no action from the person and stay readable by the same rule. Records written before and after a restart may carry different device numbers, so no check requires one number across records.
+
+## Protections that stay
+
+Random identifiers, tokens, content digests, control and settlement digests, owner, mode, link count and path checks are unchanged. A copied, swapped, linked or replaced file or folder, and another profile's record, are still refused wherever another property than the device number told them apart. Enrollment witnesses hold a handle that identifies the btrfs subvolume, so a snapshot copy stays refused.
+
+## Limits
+
+A restored or moved profile has new inodes and handles and stays refused. Records without a handle, such as a saved letter file claim, rely on the inode together with their random token and content digest. A filesystem that keeps inode numbers in a snapshot can therefore let a whole-profile snapshot, put in the original's place, read its own claims. For the same reason, a snapshot put in place while a search worker is still running holds an unlocked copy of its lock file, so Check can mark that attempt interrupted in the copy.
+
+## Applicant enrollment
+
+The account home, application configuration, control directory, original publication, preparation log, registry workspace, main, journal, writing folders and settlement evidence are compared by this rule. The registry's original scope and the frozen applicant intent are recomputed from the recorded witnesses.
+
+## Saved search criteria
+
+Each goal's saved criteria record names the original profile folder. The folder is compared by this rule, so the person can still read, replace and remove the criteria. Reading changes no record. A deliberate change writes a new record with the numbers of that moment.
+
+## Interrupted goal searches
+
+Each attempt records its store folder and its worker's lock file. If the computer stops during a search, Check compares both by this rule, marks the attempt interrupted and allows Retry and a new search for the goal. The attempt record is not rewritten.
+
+The comparison only finds the lock file. Whether the worker is alive is still decided by taking that lock, and the file must still hold the attempt's generation. A held lock leaves the attempt unresolved.
+
+## Acceptance and verification
+
+Tests run the writer, then read with other device numbers. A seam that exists only in test builds shifts every number, or the test changes only the recorded numbers.
+
+1. The original applicant is verified on a deliberate Check in a new owner, and an interrupted preparation can be checked and continued. No record changes on Check.
+2. The same reads refuse another inode, handle type or handle, a copied or swapped file or folder, another profile's publication, and a changed owner, operation or intent digest.
+3. A recorded workspace witness that is its control folder apart from the device number is refused.
+4. Saved criteria recorded under another device number are read without a change to the record, then replaced and removed. Another inode in the record and a copy of the profile folder are refused.
+5. An attempt recorded under another device number stays unresolved while its worker holds the lock. After the worker is gone it is marked interrupted and Retry is allowed. A copied lock file, another attempt's lock file and a copied store folder are refused.

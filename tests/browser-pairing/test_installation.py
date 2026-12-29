@@ -37,6 +37,14 @@ DIGEST = hashlib.sha256(
 ).hexdigest()
 
 
+def renumber_recorded_files(path):
+    """Change only the device numbers, as a restart can on btrfs."""
+    record = json.loads(path.read_bytes())
+    for identity in record["files"].values():
+        identity[0] += 1
+    path.write_bytes(json.dumps(record).encode())
+
+
 class PairingTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -145,13 +153,73 @@ class PairingTests(unittest.TestCase):
         self.assertFalse((self.app / "listing-companion.origin").exists())
         self.manifest.unlink()
         self.assertEqual(self.command("install").returncode, 0)
+        installed = self.manifest.read_bytes()
+
+        def refused():
+            self.assertNotEqual(self.command("install").returncode, 0)
+            self.assertNotEqual(self.command("uninstall").returncode, 0)
+            self.assertTrue((self.app / "listing-companion.origin").is_file())
+
         replacement = self.manifest.with_suffix(".replacement")
-        replacement.write_bytes(self.manifest.read_bytes())
+        replacement.write_bytes(installed + b" ")
         replacement.chmod(0o600)
         replacement.replace(self.manifest)
-        self.assertNotEqual(self.command("uninstall").returncode, 0)
-        self.assertTrue(self.manifest.is_file())
-        self.assertTrue((self.app / "listing-companion.origin").is_file())
+        refused()
+        self.assertEqual(self.manifest.read_bytes(), installed + b" ")
+        self.manifest.write_bytes(installed)
+        self.manifest.chmod(0o640)
+        refused()
+        self.manifest.unlink()
+        elsewhere = self.home / "elsewhere.json"
+        elsewhere.write_bytes(installed)
+        elsewhere.chmod(0o600)
+        self.manifest.symlink_to(elsewhere)
+        refused()
+        self.assertTrue(self.manifest.is_symlink())
+        self.assertEqual(elsewhere.read_bytes(), installed)
+
+    def test_renumbered_files_still_deliver_unpair_and_pair_again(self):
+        self.assertEqual(self.command("install").returncode, 0)
+        record_path = self.app / "listing-host-install.json"
+        renumber_recorded_files(record_path)
+        record = record_path.read_bytes()
+        self.assertEqual(self.command("install").returncode, 0)
+        self.assertEqual(record_path.read_bytes(), record)
+        uninstalled = self.command("uninstall")
+        self.assertEqual(uninstalled.returncode, 0, uninstalled.stderr)
+        self.assertFalse(self.manifest.exists())
+        self.assertFalse(record_path.exists())
+        self.check_installed_listing_round_trip("chrome", self.manifest)
+
+    def test_a_renumbered_firefox_registration_still_delivers(self):
+        manifest = self.home / ".mozilla/native-messaging-hosts" / (HOST + ".json")
+        args = ["--browser", "firefox"]
+
+        def tool(*command):
+            return subprocess.run(
+                [sys.executable, str(TOOL), *command, *args],
+                capture_output=True, env=self.env, timeout=10,
+            )
+
+        self.assertEqual(tool("install", "--host", str(self.host)).returncode, 0)
+        renumber_recorded_files(self.app / "listing-host-install.json")
+        message = json.dumps(
+            {
+                "version": 1,
+                "kind": "STATUS",
+                "operationId": str(uuid.uuid4()),
+                "exchangeId": str(uuid.uuid4()),
+                "payloadSha256": DIGEST,
+            }
+        ).encode()
+        result = subprocess.run(
+            [json.loads(manifest.read_bytes())["path"], str(manifest), "listing-inbox@kareero.org"],
+            input=struct.pack("=I", len(message)) + message,
+            capture_output=True, env=self.env, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout[4:])["kind"], "STATUS_RESULT")
+        self.assertEqual(tool("uninstall").returncode, 0)
 
     def test_interrupted_publication_resumes_without_exposing_a_partial_registration(
         self,

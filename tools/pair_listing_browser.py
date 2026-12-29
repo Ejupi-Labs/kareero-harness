@@ -170,10 +170,12 @@ def staged(path, transaction):
 
 def matches(path, identity, mode):
     try:
-        data, metadata = read_file(path, MAX_BINARY if mode == 0o700 else 8192, mode)
+        data, _ = read_file(path, MAX_BINARY if mode == 0o700 else 8192, mode)
     except FileNotFoundError:
         return False
-    if [metadata.st_dev, metadata.st_ino, hashlib.sha256(data).hexdigest()] != identity:
+    # The record also holds the device and inode written at installation. A
+    # restart can renumber the disk, so only path, owner, mode and bytes decide.
+    if hashlib.sha256(data).hexdigest() != identity[2]:
         raise RegistrationError(
             f"An installed path was replaced or changed; leaving it untouched: {path}"
         )
@@ -235,8 +237,8 @@ def prepare(record_path, paths, data, browser, origin):
             created.append(temporary)
         temporary = staged(record_path, transaction)
         write_new(temporary, json_bytes(record), 0o600)
-        # Exclusive publication. The staged inode identities in this record
-        # let an interrupted install resume without adopting a foreign file.
+        # Exclusive publication. The content digests in this record let an
+        # interrupted install resume without adopting a different file.
         try:
             os.link(temporary, record_path)
             published = True
