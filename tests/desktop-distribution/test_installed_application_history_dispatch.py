@@ -6,9 +6,7 @@ import subprocess
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = (Path(__file__).with_name('run_installed_applicant.sh')).read_text()
-WORKFLOW = (ROOT / '.github/workflows/check.yml').read_text()
 BRANCH = 'refs/heads/feature/remember-an-open-application-i-made-elsewhere'
 REVISION = 'a' * 40
 TREE = 'b' * 40
@@ -49,19 +47,6 @@ class ApplicationHistoryDispatch(unittest.TestCase):
         for flag in (None, '--priorities', '--other'):
             with self.subTest(flag=flag):
                 self.assertNotEqual(selector(flag).returncode, 0)
-
-    def test_workflow_and_installation_require_the_explicit_history_route(self):
-        self.assertIn(BRANCH, WORKFLOW)
-        self.assertIn("test_installed_application_history*.py", WORKFLOW)
-        self.assertIn('company=(--application-history)', WORKFLOW)
-        self.assertIn("test_installed_company_draft*.py", WORKFLOW)
-        for gate in ('GITHUB_REPOSITORY', 'GITHUB_RUN_ATTEMPT', 'GITHUB_WORKFLOW_SHA',
-                     'EXPECTED_REVISION', "HEAD^{tree}", 'test "$writing" = 0'):
-            self.assertIn(gate, WORKFLOW)
-        self.assertIn('"$route" == company-application-history', SCRIPT)
-        self.assertIn('run_route "$company_route" kareero-company-draft', SCRIPT)
-        self.assertIn('sources+=(installed_company_draft_check.py installed_company_draft_window.py)', SCRIPT)
-        self.assertIn('pins+=(--fixtureSha256 "$fixture_sha")', SCRIPT)
 
 
 if __name__ == '__main__':

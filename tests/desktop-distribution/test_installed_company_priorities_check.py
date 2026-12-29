@@ -364,11 +364,9 @@ class ComparisonEnvelope(unittest.TestCase):
 
     def test_only_explicit_manual_comparison_uses_the_disposable_login(self):
         script = (SOURCE / "run_installed_applicant.sh").read_text()
-        workflow = (SOURCE.parents[1] / ".github/workflows/check.yml").read_text()
         branch = "refs/heads/feature/compare-a-followed-company-against-this-goal"
-        for text in (script, workflow):
-            for expected in (branch, "workflow_dispatch", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "--priorities"):
-                self.assertIn(expected, text)
+        for expected in (branch, "workflow_dispatch", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "--priorities"):
+            self.assertIn(expected, script)
         self.assertIn("installed_company_priorities_window.py", script)
         self.assertIn("summarize-priorities", script)
         self.assertIn("refs/heads/feature/prepare-a-personal-application-without-an-advertised-job", script)

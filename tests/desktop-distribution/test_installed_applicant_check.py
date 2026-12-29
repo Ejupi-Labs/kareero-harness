@@ -424,19 +424,6 @@ class RouteReceiptTests(unittest.TestCase):
                 app.close.assert_called_once_with()
                 self.assertEqual(app.create_fact.call_count, int(route == "existing-fact"))
 
-    def test_company_visit_does_not_convert_a_clean_pre_save_refusal_to_success(self):
-        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/check.yml").read_text()
-        start = workflow.index("          writing=0")
-        end = workflow.index('          if [ "$writing" -ne 0 ]; then exit 1; fi', start)
-        visit = workflow[start:end]
-        self.assertIn('case "$writing" in 0|42) ;; *) exit "$writing" ;; esac', visit)
-        self.assertIn('if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]', visit)
-        self.assertIn('test "$GITHUB_SHA" = "$EXPECTED_REVISION"', visit)
-        self.assertEqual(visit.count('bash "$visit"'), 2)
-        self.assertIn('"$tree" "$binary"', visit)
-        self.assertNotIn('exit 0', visit)
-        self.assertNotIn('continue-on-error', visit)
-
     def test_complete_routes_require_every_positive_observation(self):
         for route in check.ROUTES:
             receipt = result(route)

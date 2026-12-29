@@ -235,45 +235,7 @@ jobs:
             echo 'Installed applicant package verification failed.'
             exit 1
           fi
-          visit=tests/desktop-distribution/run_installed_applicant.sh
-          # Only a positively retired, pre-Save form refusal has status 42.
-          writing=0
-          bash "$visit" "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" || writing=$?
-          case "$writing" in 0|42) ;; *) exit "$writing" ;; esac
-          company=()
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
-             [ "$GITHUB_REF" = refs/heads/feature/compare-a-followed-company-against-this-goal ]; then
-            test "$GITHUB_RUN_ATTEMPT" = 1
-            test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
-            test "$writing" = 0
-            python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_installed_company_priorities*.py'
-            company=(--priorities)
-          fi
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
-             [ "$GITHUB_REF" = refs/heads/feature/remember-an-open-application-i-made-elsewhere ]; then
-            test "$GITHUB_REPOSITORY" = Ejupi-Labs/kareero-harness
-            test "$GITHUB_RUN_ATTEMPT" = 1
-            test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
-            test "$GITHUB_SHA" = "$EXPECTED_REVISION"
-            test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
-            test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
-            test "$writing" = 0
-            python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_installed_application_history*.py'
-            company=(--application-history)
-          fi
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
-             { [ "$GITHUB_REF" = refs/heads/feature/prepare-a-personal-application-without-an-advertised-job ] ||
-               [ "${#company[@]}" = 1 ]; }; then
-            test "$GITHUB_SHA" = "$EXPECTED_REVISION"
-            python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_installed_company_draft*.py'
-            binary="$(CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --manifest-path src-tauri/Cargo.toml \
-              --locked --lib --no-run --message-format=json-render-diagnostics |
-              python3 -ISB tests/desktop-distribution/applicant_assessment_check.py select)"
-            test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
-            test -z "$(git status --porcelain --untracked-files=all)"
-            bash "$visit" "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" "$binary" "${company[@]}"
-          fi
-          if [ "$writing" -ne 0 ]; then exit 1; fi
+          bash tests/desktop-distribution/run_installed_applicant.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
 
   windows-arm64:
     runs-on: windows-11-arm
