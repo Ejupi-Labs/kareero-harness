@@ -231,7 +231,7 @@ impl Entries {
             save_outcome(&mut company, &drafts[0], "offer");
             save_draft(&mut company, "A second introduction.");
         });
-        with_company(profile, issuer, goal, follow, |mut company| {
+        with_company(profile, issuer, goal, follow, |company| {
             assert_eq!(company.note()["text"], SECOND_NOTE);
             let priorities = company.visit(PRIORITIES, "read", json!({}));
             assert_eq!(priorities["assessment"]["criteriaRevision"], 2);
