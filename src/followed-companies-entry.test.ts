@@ -4917,3 +4917,28 @@ it.each([
   }));
   expect(call.mock.calls.filter(([name]) => name === sourceCommand)).toHaveLength(1);
 });
+
+it.each(['Go back to the list', 'back-from-followed-companies', 'today', 'settings'] as const)(
+  'asks before the typed reason to follow is lost through %s', async exit => {
+    const call = vi.fn<Invoke>(async command => {
+      if (command === 'read_followed_companies_shelf') return { status: 'first_review' };
+      return nativeCompanyRoute(command);
+    });
+    await openSavedGoal(call);
+    action('open-followed-companies').click();
+    await vi.waitFor(() => expect(companyButton('Follow a company')).toBeTruthy());
+    companyButton('Follow a company').click();
+    const reason = companyField<HTMLTextAreaElement>('Why you follow', 'Their workshop trains people.');
+    const leave = () => (exit === 'Go back to the list' ? companyButton(exit) : action(exit)).click();
+    leave();
+    expect(reason.isConnected).toBe(true);
+    expect(document.activeElement?.textContent).toBe('Leave without saving?');
+    companyButton('Keep writing').click();
+    expect(document.activeElement).toBe(reason);
+    expect(reason.value).toBe('Their workshop trains people.');
+    leave();
+    companyButton('Discard reason').click();
+    expect(reason.isConnected).toBe(false);
+    companyButton('Follow a company').click();
+    expect(root.querySelector('textarea')?.value).toBe('');
+  });

@@ -135,13 +135,14 @@ export function mountFollowedCompanies(
   let privateNote: ReturnType<typeof mountPrivateExperience> | undefined;
   let openApplication: ReturnType<typeof mountOpenApplication> | undefined;
   let priorityVisit: { panel: ReturnType<typeof mountCompanyPriorities>; back: () => void } | undefined;
+  let followForm: { mayLeave(): boolean } | undefined;
 
   function mayLeave() {
     if (priorityVisit && !priorityVisit.panel.mayLeave()) {
       priorityVisit.panel.leave(priorityVisit.back);
       return false;
     }
-    return (openApplication?.mayLeave() ?? true) && (privateNote?.mayLeave() ?? true);
+    return (followForm?.mayLeave() ?? true) && (openApplication?.mayLeave() ?? true) && (privateNote?.mayLeave() ?? true);
   }
 
   function begin(markup: string) {
@@ -363,6 +364,14 @@ export function mountFollowedCompanies(
           ${companyButton('View saved company', 'view', true, 'hidden')}
           ${companyButton('Go back to the list', 'back')}
         </div>
+        <section data-company-unsaved aria-labelledby="company-unsaved-heading" hidden>
+          <h3 id="company-unsaved-heading" tabindex="-1">Leave without saving?</h3>
+          <p data-company-unsaved-copy></p>
+          <div class="actions">
+            ${companyButton('Keep writing', 'keep')}
+            ${companyButton('Discard reason', 'discard')}
+          </div>
+        </section>
       </section>`);
     const url = find<HTMLInputElement>('url');
     const reason = find<HTMLTextAreaElement>('reason-field');
@@ -380,6 +389,21 @@ export function mountFollowedCompanies(
     let committed: Exclude<CompanyFollowResult, { status: 'unconfirmed' }> | null = null;
 
     function announce(text: string) { note.textContent = text; }
+
+    const unsaved = find('unsaved');
+    const visit = {
+      mayLeave() {
+        if (!active() || committed || !reason.value.trim()) return true;
+        find('unsaved-copy').textContent = frozenReason === null
+          ? 'Your reason for following will be cleared.'
+          : 'This ends Check for this attempt. If the company was saved, it stays in your list.';
+        unsaved.hidden = false;
+        host.querySelector<HTMLElement>('#company-unsaved-heading')!.focus();
+        return false;
+      },
+    };
+    followForm = visit;
+    signal.addEventListener('abort', () => { if (followForm === visit) followForm = undefined; }, { once: true });
 
     function update() {
       const identity = reviewed ? companyIdentity(reviewed.source) : '';
@@ -519,11 +543,18 @@ export function mountFollowedCompanies(
     const showSaved = listen('view', signal, () => {
       if (committed) openCompany(committed.company, messageFor(committed));
     });
-    const back = listen('back', signal, () => {
+    function leaveForm() {
       discardReview();
       returnToList();
       control('open-form').focus();
+    }
+    const back = listen('back', signal, () => { if (mayLeave()) leaveForm(); });
+    const keep = listen('keep', signal, (trigger, event) => {
+      unsaved.hidden = true;
+      reason.focus();
+      captureFollowActivation(trigger, event)?.(reason);
     });
+    listen('discard', signal, leaveForm);
     find<HTMLFormElement>('lookup-form').addEventListener('submit', event => {
       event.preventDefault();
       if (lookup.getAttribute('aria-disabled') !== 'true') void lookupSource();
@@ -544,7 +575,7 @@ export function mountFollowedCompanies(
       if (reviewed && !committed) void native.retire(reviewed.review);
     }, { once: true });
 
-    const captureFollowActivation = protectActivationKeys(new Set([submit, check, retry]), signal);
+    const captureFollowActivation = protectActivationKeys(new Set([submit, check, retry, keep]), signal);
     update();
     url.focus();
   }
