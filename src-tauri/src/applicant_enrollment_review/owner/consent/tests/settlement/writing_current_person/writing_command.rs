@@ -345,6 +345,13 @@ fn unavailable(reply: &Value) {
     }
 }
 
+fn busy(reply: &Value) {
+    assert_eq!(reply["kind"], "busy");
+    for forbidden in ["snapshot", "receipt", "revision", "applicantLabel"] {
+        assert!(reply.get(forbidden).is_none(), "busy leaked {forbidden}");
+    }
+}
+
 fn rejected(input: Value, response: Option<Value>) {
     if let Some(reply) = response {
         unavailable(&correlated(&input, Some(reply)));
@@ -1187,13 +1194,17 @@ fn native_command_read_shares_custody_and_mutation_requires_exclusive_custody() 
         fixture.passive(|| candidate.ask(pane.target("current")))["snapshot"],
         empty_snapshot()
     );
-    fixture.passive(|| unavailable(&candidate.ask(pane.change("commit", &submitted))));
+    fixture.passive(|| busy(&candidate.ask(pane.change("commit", &submitted))));
     drop(reader);
     let writer = independent_lock(&fixture.paths.root, libc::LOCK_EX).unwrap();
-    fixture.passive(|| unavailable(&candidate.ask(pane.target("current"))));
-    fixture.passive(|| unavailable(&candidate.ask(pane.change("commit", &submitted))));
+    fixture.passive(|| busy(&candidate.ask(pane.target("current"))));
+    fixture.passive(|| busy(&candidate.ask(pane.change("commit", &submitted))));
     drop(writer);
-    // Contention may retire the pane, but never consume the pending change.
+    // Contention keeps the pane and never consumes the pending change.
+    assert_eq!(
+        fixture.passive(|| candidate.ask(pane.target("current")))["snapshot"],
+        empty_snapshot()
+    );
     let next = fixture.passive(|| candidate.open(doc, &Attempt::new(2)));
     assert_eq!(next.snapshot, empty_snapshot());
     let settled = candidate.ask(next.change("commit", &submitted));

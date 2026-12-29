@@ -115,9 +115,7 @@ fn with_returning_control<T>(
     }
     // The original or any qualified writer using this account route excludes
     // the reader while changing the control, pair or selection.
-    if unsafe { libc::flock(path.last().as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
-        return Err(Unconfirmed);
-    }
+    crate::applicant_enrollment_bootstrap::linux::lock_without_waiting(path.last(), libc::LOCK_SH)?;
     let directory = open_child(path.last(), CONTROL_DIRECTORY, DIRECTORY)?;
     require_owner_only(&directory, true)?;
     path.push(CONTROL_DIRECTORY.to_owned(), directory);

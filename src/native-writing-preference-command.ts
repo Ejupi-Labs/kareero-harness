@@ -307,6 +307,11 @@ export function createWritingPreferenceAdapter(invoke: Invoke, makeId: () => str
         return { kind: 'conflict', visit, change };
       }
       if (reply.kind === 'not_found') return { kind: 'not_found', visit, change };
+      if (reply.kind === 'busy' && action === 'commit') {
+        // Native declined before opening the store, so nothing was submitted.
+        if (pane.unresolved?.operation === change.operation) pane.unresolved = null;
+        return { kind: 'busy', visit, change };
+      }
       return unconfirmed(visit, change);
     } finally { pane.busy = false; }
   }

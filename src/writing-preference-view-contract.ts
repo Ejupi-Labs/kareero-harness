@@ -28,7 +28,8 @@ export type DirectionVisit = {
 };
 export type DirectionOutcome =
   | { kind: 'settled'; visit: string; receipt: { change: DirectionChange; revision: DirectionRevision }; snapshot: DirectionSnapshot }
-  | { kind: 'unconfirmed' | 'not_found' | 'conflict' | 'unavailable'; visit: string; change: DirectionChange };
+  /** `busy` means that another operation held the storage and nothing was submitted. */
+  | { kind: 'unconfirmed' | 'not_found' | 'conflict' | 'unavailable' | 'busy'; visit: string; change: DirectionChange };
 
 export interface WritingPreferenceAdapter {
   /** The signal belongs to one open attempt and is aborted when that visit retires.

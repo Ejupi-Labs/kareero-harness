@@ -16,6 +16,27 @@ use std::{
 };
 
 pub(crate) mod anchor;
+
+thread_local! {
+    static LOCK_CONTENDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Take a lock or decline at once. Remember on this thread that another holder
+/// was the reason, so a caller can tell a busy store from an unverified one.
+fn lock_without_waiting(file: &File, mode: libc::c_int) -> Result<(), Unconfirmed> {
+    if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
+        return Ok(());
+    }
+    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
+        LOCK_CONTENDED.set(true);
+    }
+    Err(Unconfirmed)
+}
+
+/// Whether a lock on this thread was held elsewhere since the last call.
+pub(crate) fn take_lock_contention() -> bool {
+    LOCK_CONTENDED.replace(false)
+}
 mod registry;
 #[cfg(test)]
 pub(crate) mod binding_fault {
