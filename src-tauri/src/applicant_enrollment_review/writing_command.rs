@@ -931,12 +931,12 @@ pub(crate) enum WritingAdmission {
 }
 
 enum Prepared {
-    Store(PendingWritingStore),
+    Store(Box<PendingWritingStore>),
     Missing(MissingStorage),
 }
 
 enum Released {
-    Store(ReleasedWritingStore),
+    Store(Box<ReleasedWritingStore>),
     Missing(MissingStorage),
 }
 
@@ -1066,7 +1066,7 @@ impl WritingWork {
                     .target
                     .prepare(held, |point| observe(CommandPoint::Store(point)))
                 {
-                    Ok(pending) => Prepared::Store(pending),
+                    Ok(pending) => Prepared::Store(Box::new(pending)),
                     Err(unconfirmed) => Prepared::Missing(
                         self.input.target.missing_storage(held).ok_or(unconfirmed)?,
                     ),
@@ -1090,7 +1090,7 @@ impl WritingWork {
                     return Err(Unconfirmed);
                 }
                 let released = match prepared {
-                    Prepared::Store(pending) => Released::Store(pending.release(held)?),
+                    Prepared::Store(pending) => Released::Store(Box::new(pending.release(held)?)),
                     Prepared::Missing(found) => {
                         if writing_store::missing_storage(held)? != found {
                             return Err(Unconfirmed);
