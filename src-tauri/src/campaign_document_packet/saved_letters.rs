@@ -207,10 +207,7 @@ fn with_packet<T>(
     )
 }
 
-fn list(
-    root: &Path,
-    scope: &PacketLetterScope<'_>,
-) -> Result<(Vec<Row>, bool), Error> {
+fn list(root: &Path, scope: &PacketLetterScope<'_>) -> Result<(Vec<Row>, bool), Error> {
     let (claims, mut incomplete) = packet_candidates(root, scope, None)?;
     let mut items = Vec::new();
     let mut operations = HashSet::new();
@@ -272,23 +269,17 @@ impl Lookup {
         self.read_at_final_custody(root, || {})
     }
 
-    fn read_at_final_custody(
-        self,
-        root: &Path,
-        after_read: impl FnOnce(),
-    ) -> Reply {
+    fn read_at_final_custody(self, root: &Path, after_read: impl FnOnce()) -> Reply {
         let result = match self.0 {
-            Request::List { reference } => with_packet(
-                root,
-                &reference,
-                |scope| list(root, scope),
-                after_read,
-            )
-            .map(|(items, incomplete)| Reply::Listed {
-                reference,
-                items,
-                incomplete,
-            }),
+            Request::List { reference } => {
+                with_packet(root, &reference, |scope| list(root, scope), after_read).map(
+                    |(items, incomplete)| Reply::Listed {
+                        reference,
+                        items,
+                        incomplete,
+                    },
+                )
+            }
             Request::Open { reference, pin } => with_packet(
                 root,
                 &reference,

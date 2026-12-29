@@ -1368,19 +1368,18 @@ fn packet_letter_refuses_a_committed_change_on_the_same_inode_at_final_custody()
         let original = fs::metadata(&path).unwrap().ino();
         let before = store_bytes(root);
         let committed = Cell::new(false);
-        let result =
-            saved_letters::read_with_final_custody_hook(root, "main", &request, || {
-                let db = Connection::open(&path).unwrap();
-                assert_eq!(
-                    db.execute(sql, [id])
-                        .expect("the changed row must commit at this cut"),
-                    1
-                );
-                drop(db);
-                assert_eq!(fs::metadata(&path).unwrap().ino(), original);
-                assert_ne!(fs::read(&path).unwrap(), before[leaf]);
-                committed.set(true);
-            });
+        let result = saved_letters::read_with_final_custody_hook(root, "main", &request, || {
+            let db = Connection::open(&path).unwrap();
+            assert_eq!(
+                db.execute(sql, [id])
+                    .expect("the changed row must commit at this cut"),
+                1
+            );
+            drop(db);
+            assert_eq!(fs::metadata(&path).unwrap().ino(), original);
+            assert_ne!(fs::read(&path).unwrap(), before[leaf]);
+            committed.set(true);
+        });
         assert!(
             committed.get(),
             "a blocked or skipped write does not prove refusal after commit"
@@ -1430,14 +1429,13 @@ fn packet_letter_refuses_byte_equal_source_replacement_at_the_final_custody_boun
             let held = retired.path().join(leaf);
             let original = fs::metadata(&path).unwrap().ino();
             let called = Cell::new(false);
-            let result =
-                saved_letters::read_with_final_custody_hook(root, "main", &input, || {
-                    assert!(!called.replace(true));
-                    fs::rename(&path, &held).unwrap();
-                    fs::copy(&held, &path).unwrap();
-                    assert_ne!(fs::metadata(&path).unwrap().ino(), original);
-                    assert_eq!(fs::read(&path).unwrap(), before[leaf]);
-                });
+            let result = saved_letters::read_with_final_custody_hook(root, "main", &input, || {
+                assert!(!called.replace(true));
+                fs::rename(&path, &held).unwrap();
+                fs::copy(&held, &path).unwrap();
+                assert_ne!(fs::metadata(&path).unwrap().ino(), original);
+                assert_eq!(fs::read(&path).unwrap(), before[leaf]);
+            });
             assert!(
                 called.get(),
                 "the original read did not reach final custody for {leaf}"
