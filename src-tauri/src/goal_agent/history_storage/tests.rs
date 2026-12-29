@@ -31,6 +31,8 @@ fn any_original_recovery_sidecar_withholds_legacy_before_open() {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_upgraded_reader_holds_the_profile_against_exclusive_recovery_until_release() {
+    use crate::lock_release::wait_for_lock_release;
+
     let parent = tempfile::tempdir().unwrap();
     let profile = parent.path().join("profile");
     fs::create_dir(&profile).unwrap();
@@ -47,9 +49,11 @@ fn an_upgraded_reader_holds_the_profile_against_exclusive_recovery_until_release
         Err(fs::TryLockError::WouldBlock)
     ));
     drop(other_reader);
+    wait_for_lock_release(&profile);
     exclusive.try_lock().unwrap();
     assert!(LegacyHistoryAdmission::acquire(&profile).is_err());
     drop(exclusive);
+    wait_for_lock_release(&profile);
     assert!(LegacyHistoryAdmission::acquire(&profile).unwrap().is_some());
 }
 

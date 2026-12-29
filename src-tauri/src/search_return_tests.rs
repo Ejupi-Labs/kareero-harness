@@ -33,6 +33,12 @@ fn matched(input: &StartInput) -> SearchOutcome {
 fn history(store: &SearchStore, goal: &str) -> serde_json::Value {
     serde_json::to_value(store.return_state(goal).unwrap()).unwrap()
 }
+
+fn wait_for_worker_release(store: &SearchStore, run_id: &str) {
+    let lock = store.directory.join(store.owner_path(run_id).unwrap());
+    crate::lock_release::wait_for_lock_release(&lock);
+}
+
 fn new_attempt(input: &StartInput) -> StartInput {
     StartInput {
         run_id: Uuid::new_v4().to_string(),
@@ -281,6 +287,7 @@ fn each_early_interruption_and_confirmed_failure_require_separate_reviewed_retry
                 .unwrap();
         }
         drop(owner);
+        wait_for_worker_release(&store, &input.run_id);
         store.reconcile(&original).unwrap();
         let state = store.return_state(&input.goal_id).unwrap();
         assert!(state.attempts[0].retry_eligible);
@@ -388,6 +395,7 @@ fn legacy_run_has_no_reconciliation_authority_and_unknown_owner_remains_unresolv
     };
     let owner = store.admit(&second, None).unwrap();
     drop(owner);
+    wait_for_worker_release(&store, &second.run_id);
     let lock = tmp.path().join(store.owner_path(&second.run_id).unwrap());
     std::fs::write(&lock, b"unknown generation").unwrap();
     let run = store.find(&second.goal_id, None).unwrap().unwrap();
@@ -566,6 +574,7 @@ fn a_renumbered_disk_lets_an_interrupted_search_be_retried_once_its_worker_is_go
     assert!(store.admit(&new_attempt(&input), None).is_err());
 
     drop(owner);
+    wait_for_worker_release(&store, &input.run_id);
     store.reconcile(&run).unwrap();
     let state = store.return_state(&input.goal_id).unwrap();
     assert!(state.attempts[0].fenced);
@@ -606,6 +615,7 @@ fn a_renumbered_disk_still_refuses_a_copied_or_foreign_lock_and_a_copied_store()
     unresolved(&store);
     std::fs::rename(&held, &lock).unwrap();
     drop(owner);
+    wait_for_worker_release(&store, &input.run_id);
 
     // Another attempt's lock file under this attempt's name.
     let other = StartInput {
