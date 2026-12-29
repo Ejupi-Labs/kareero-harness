@@ -1088,7 +1088,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       goal: from.goal, service: onlineDiscovery, makeId, back,
       profile: options.profileAdapter, readShortlist: options.readCampaignShortlist,
       openPacket: (host, row, onBack) => {
-        if (!materialsNavigationEnabled()) return mountSessionPacket(host, from, onBack, row);
+        // A row opened while another stays mounted beneath it shares that row's documents entry, which the one beneath returns.
+        if (!materialsNavigationEnabled() || page.documentPacket) return mountSessionPacket(host, from, onBack, row);
         const owner = page.entry?.moveMaterials('open_documents');
         page.entry = owner;
         page.documentPacket = true;

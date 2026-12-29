@@ -4382,3 +4382,21 @@ describe('an application covered by a retained candidate', () => {
     expect(language.value).toBe('fr-CH');
   });
 });
+
+describe('returning through two applications opened under retained materials navigation', () => {
+  afterEach(() => { Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__'); });
+
+  it('leaves the covered application with its own Back action', async () => {
+    Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: true });
+    const app = await setup('candidates', 'Campaign');
+    const shown = (label: string) => Array.from(app.host.querySelectorAll('button'))
+      .filter(node => node.textContent === label && !node.closest('[hidden]'));
+    await app.activate(shown('Prepare application')[0]);
+    await app.activate(shown('Back to candidates')[0]);
+    await app.activate(shown('Back to packet')[0]);
+    await app.activate(shown('Back')[0]);
+    await app.activate(shown('Back to candidates')[0]);
+    expect(shown('Back to candidates')).toHaveLength(0);
+    expect(shown('Prepare application')).toHaveLength(2);
+  });
+});
