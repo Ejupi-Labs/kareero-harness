@@ -75,8 +75,8 @@ fn saved_opening_assessments_stay_readable_after_a_disk_renumbering() {
     let completed = completed_body(&config.join("applicant-enrollment").join(PUBLISHED)).unwrap();
     let child =
         Uuid::parse_str(completed["enrollment"]["writing_child"].as_str().unwrap()).unwrap();
-    let writing = reserved_child(&config, &location)
-        .join(format!("applicant-writing-{}", child.simple()));
+    let writing =
+        reserved_child(&config, &location).join(format!("applicant-writing-{}", child.simple()));
     let evidence = write_personal_opening_cycle(&location, &config, &writing, selected);
     let _restarted = crate::recorded_object::renumbered_disk::restart();
     evidence.recover(&location, &config, &writing, selected);

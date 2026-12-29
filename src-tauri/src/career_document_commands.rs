@@ -123,13 +123,12 @@ pub async fn list_career_documents(
                                     )),
                                 )
                             });
-                    let personal_letter =
-                        matches!(entry.origin, ListedDocumentOrigin::Generated)
-                            && crate::campaign_materials::is_personal_letter_document(
-                                &path,
-                                &file.file_version_id,
-                                &file.content_digest,
-                            );
+                    let personal_letter = matches!(entry.origin, ListedDocumentOrigin::Generated)
+                        && crate::campaign_materials::is_personal_letter_document(
+                            &path,
+                            &file.file_version_id,
+                            &file.content_digest,
+                        );
                     CareerDocumentChoice {
                         personal_letter,
                         entry,

@@ -443,10 +443,7 @@ fn a_renumbered_disk_keeps_saved_directions_readable_changeable_and_withdrawable
             Content::new(REVISED_WORDING, &["it"]),
         ),
     );
-    let withdrawn = committed(
-        &cold,
-        &Intent::withdraw(Uuid::new_v4(), &second.revision),
-    );
+    let withdrawn = committed(&cold, &Intent::withdraw(Uuid::new_v4(), &second.revision));
     fixture.preserved();
 
     // What was written since the restart is read after the next one.
@@ -542,7 +539,13 @@ fn a_renumbered_disk_does_not_admit_copied_storage() {
     };
     let current = committed(&fixture.candidate(), &initial_intent(Uuid::new_v4())).revision;
     let _restarted = renumber(&mut fixture);
-    let case = fixture.config.parent().unwrap().parent().unwrap().to_owned();
+    let case = fixture
+        .config
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
     let held = case.join("held-original");
 
     // A copy of the database folder, then of each record beside the enrollment.
@@ -574,7 +577,13 @@ fn a_renumbered_disk_does_not_admit_another_applicants_storage() {
         return;
     };
     committed(&fixture.candidate(), &initial_intent(Uuid::new_v4()));
-    let case = fixture.config.parent().unwrap().parent().unwrap().to_owned();
+    let case = fixture
+        .config
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
     // Keep the first applicant's original files and enroll another applicant.
     let parked = |name: &str| case.join(format!("first-applicant-{name}"));
     let enrollment = fixture.paths.record.parent().unwrap().to_owned();
