@@ -341,12 +341,35 @@ class PantaCvControls(unittest.TestCase):
         window.scan.assert_not_called()
 
     def test_history_row_binds_file_review_and_publication_together(self):
-        label = f'CV variant · {TITLE} · File recorded · CV variant.docx · File version {VERSION} · Source lever / fixture / {CHOSEN} · Review ID {REVIEW}'
-        exact = node((0, 0), label, 'push button')
-        self.assertEqual(history.history_controls([exact], SEED, CONFIRMED), [exact])
-        for replacement in (label.replace(REVIEW, ROOT_REVIEW), label.replace(VERSION, LETTER_VERSION), label.replace(CHOSEN, NAMESAKE)):
-            self.assertEqual(history.history_controls([node((0, 0), replacement, 'push button')], SEED, CONFIRMED), [])
-        self.assertEqual(history.history_controls([exact, exact], SEED, CONFIRMED), [exact, exact])
+        name = f'Open CV review · {TITLE} · File recorded · Version ending 0010 · CV variant.docx'
+        lines = [f'File version {VERSION}', f'Review ID {REVIEW}', f'CV variant · {TITLE}', 'Filename CV variant.docx',
+                 f'Source lever / fixture / {CHOSEN}']
+
+        def history_row(index, name=name, lines=lines):
+            root = (0, index)
+            return [node(root, '', 'list item'), node(root + (0,), name, 'push button'),
+                    *(node(root + (1, position), line) for position, line in enumerate(lines))]
+
+        exact = history_row(0)
+        self.assertEqual(history.history_controls(exact, SEED, CONFIRMED), [exact[1]])
+        for current in (name.replace('ending 0010', 'ending 00010'), name.replace('ending 0010', VERSION),
+                        name.replace(' · CV variant.docx', ' · Review ending 0011 · CV variant.docx'),
+                        name.replace('File recorded', 'File recorded · Different section order')):
+            rows = history_row(0, current)
+            self.assertEqual(history.history_controls(rows, SEED, CONFIRMED), [rows[1]], current)
+        for other in (name.replace('ending 0010', 'ending 0015'), name.replace(TITLE, 'Another role'),
+                      name.replace('Open CV review', 'Check this review'),
+                      name.replace(' · CV variant.docx', ' · Review ending 0012 · CV variant.docx')):
+            self.assertEqual(history.history_controls(history_row(0, other), SEED, CONFIRMED), [], other)
+        for position, replaced in enumerate((lines[0].replace(VERSION, LETTER_VERSION),
+                lines[1].replace(REVIEW, ROOT_REVIEW), lines[2].replace(TITLE, 'Another role'),
+                lines[3].replace('CV variant', 'Another'), lines[4].replace(CHOSEN, NAMESAKE))):
+            changed = [*lines[:position], replaced, *lines[position + 1:]]
+            # The right Review ID beside a different row does not prove this one.
+            rows = history_row(0, lines=changed) + history_row(1, 'Open cover letter review')
+            self.assertEqual(history.history_controls(rows, SEED, CONFIRMED), [], replaced)
+        rows = history_row(0) + history_row(1)
+        self.assertEqual(history.history_controls(rows, SEED, CONFIRMED), [rows[1], rows[len(exact) + 1]])
 
 
 if __name__ == '__main__':

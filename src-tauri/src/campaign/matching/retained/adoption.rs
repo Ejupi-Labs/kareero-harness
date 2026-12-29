@@ -429,6 +429,59 @@ pub(in crate::campaign::matching) fn approved(
     ))
 }
 
+/// Verify the one retained authorization for the packet's exact selection
+/// without replaying the approval against a newer publication.
+pub(in crate::campaign) fn verify_packet_selection(
+    tx: &Transaction<'_>,
+    assessment: &Decision,
+    selection: &Selection,
+) -> Result<()> {
+    let binding = &assessment.binding;
+    let mut statement = tx
+        .prepare(
+            "SELECT CASE WHEN length(CAST(id AS BLOB))=36 THEN id END,
+                CASE WHEN length(CAST(digest AS BLOB))=64 THEN digest END,
+                CASE WHEN length(CAST(receipt AS BLOB))<=262144 THEN receipt END
+         FROM requests
+         WHERE json_extract(receipt,'$.kind')=?1
+           AND json_extract(receipt,'$.adoptAssessmentOnly.goalId')=?2
+           AND json_extract(receipt,'$.adoptAssessmentOnly.campaignId')=?3
+           AND json_extract(receipt,'$.adoptAssessmentOnly.assessmentId')=?4
+         LIMIT 2",
+        )
+        .map_err(database_error)?;
+    let mut rows = statement
+        .query(params![
+            ADOPTION_KIND,
+            binding.goal_id.to_string(),
+            binding.campaign_id.to_string(),
+            assessment.assessment_id.to_string(),
+        ])
+        .map_err(database_error)?;
+    let row = rows
+        .next()
+        .map_err(database_error)?
+        .ok_or(Error::ReviewUnavailable)?;
+    let id: String = row.get(0).map_err(database_error)?;
+    let hash: String = row.get(1).map_err(database_error)?;
+    let raw: String = row.get(2).map_err(database_error)?;
+    if rows.next().map_err(database_error)?.is_some() {
+        return Err(Error::StoreUnavailable);
+    }
+    let identity = Uuid::parse_str(&id).map_err(|_| Error::StoreUnavailable)?;
+    ids(1, &[identity])?;
+    if identity.to_string() != id {
+        return Err(Error::StoreUnavailable);
+    }
+    let record: Value = stored(&raw)?;
+    let saved: SavedAdoption =
+        serde_json::from_value(record.clone()).map_err(|_| Error::StoreUnavailable)?;
+    if saved.selection != *selection || !verify_campaign_adoption(tx, identity, &hash, &record)? {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(())
+}
+
 fn retained_adoption(
     tx: &Transaction<'_>,
     assessment: &Receipt,

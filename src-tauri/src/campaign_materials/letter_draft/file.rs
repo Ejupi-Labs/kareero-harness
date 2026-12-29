@@ -162,6 +162,37 @@ pub(super) fn verify_local_claim(
     Ok(())
 }
 
+/// Reconstruct only the read-only projection of an independently verified claim.
+pub(super) fn retained_projection(
+    request: &FileRequest,
+    original: &Draft,
+    revision: Revision,
+    local: Option<&Projection>,
+    byte_length: usize,
+    content_digest: &str,
+) -> Result<ReviewedFile, Error> {
+    let input = ReviewInput {
+        anchor: request.anchor.clone(),
+        revision_id: request.revision_id,
+    };
+    let contents = Contents::new(original, revision, local);
+    let filename = crate::campaign_materials::filename(&Kind::Letter).to_owned();
+    let review_digest =
+        evidence_digest(&(&input, &contents, &filename, byte_length, content_digest))
+            .map_err(|_| Error::StoreUnavailable)?;
+    if review_digest != request.review_digest {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(ReviewedFile {
+        input,
+        contents,
+        filename,
+        byte_length,
+        content_digest: content_digest.to_owned(),
+        review_digest,
+    })
+}
+
 #[derive(Serialize)]
 #[serde(
     tag = "status",

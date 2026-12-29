@@ -59,11 +59,29 @@ const generated = (segment: unknown): segment is Segment & { kind: 'generated' }
 export function validLocalLetterProjection(value: unknown, review: MaterialReview): value is LocalLetterProjection {
   const { request, source, facts } = review.draft;
   if (request.kind !== 'letter' || !request.campaignId || request.pantaContextId !== undefined ||
-    !request.operationId || !facts.length || !localLetterLanguage(request.language) ||
-    !exact(value, ['letter','direction']) || !validDirection(value.direction, request.language) ||
+    !request.operationId || !facts.length || !localLetterLanguage(request.language)) return false;
+  return validProjection(value, request.language, source.listingTitle,
+    facts.map((fact, i) => ({ ...fact, chosen: request.facts[i].wording })), request.narrative);
+}
+
+/** A retained personal letter read back without its draft: check its shape, and that it
+    holds exactly the role, chosen facts and excerpt which its file states. */
+export function validReadLocalLetter(value: unknown, role: string, facts: MaterialRequest['facts'],
+  narrative: MaterialRequest['narrative']): value is LocalLetterProjection {
+  const language = exact(value, ['letter','direction']) && (value.letter as { language?: unknown } | null)?.language;
+  return typeof language === 'string' && localLetterLanguage(language) && facts.length > 0 &&
+    validProjection(value, language, role,
+      facts.map(fact => ({ id: fact.id, revision: fact.revision, chosen: fact.wording })), narrative);
+}
+
+type ExpectedFact = { id: string; revision: string; chosen: string; kind?: string; source?: string; contribution?: string };
+
+function validProjection(value: unknown, language: WritingLanguage, role: string, facts: ExpectedFact[],
+  narrative: MaterialRequest['narrative']): value is LocalLetterProjection {
+  if (!exact(value, ['letter','direction']) || !validDirection(value.direction, language) ||
     !exact(value.letter, ['version','language','style','applicability','role','passages'])) return false;
   const { letter, direction } = value;
-  if (!writerVersion(letter.version) || letter.language !== request.language || letter.role !== source.listingTitle ||
+  if (!writerVersion(letter.version) || letter.language !== language || letter.role !== role ||
     letter.applicability !== direction.state || letter.style !== (direction.state === 'applied' ? 'short_sentences' : 'regular') ||
     !Array.isArray(letter.passages) || letter.passages.length !== 2) return false;
   const [application, evidence] = letter.passages;
@@ -72,17 +90,19 @@ export function validLocalLetterProjection(value: unknown, review: MaterialRevie
     !Array.isArray(application.segments) || application.segments.length !== (finished ? 2 : 1) ||
     !generated(application.segments[0]) || (finished && !generated(application.segments[1])) ||
     !exact(evidence, ['slot','segments']) || evidence.slot !== 'evidence' || !Array.isArray(evidence.segments) ||
-    evidence.segments.length !== (facts.length + (request.narrative ? 1 : 0)) * 2 + (finished ? 1 : 0)) return false;
-  let lines = source.listingTitle.split('\n').length + application.segments.reduce((count, segment) => count + segment.text.split('\n').length, 0);
+    evidence.segments.length !== (facts.length + (narrative ? 1 : 0)) * 2 + (finished ? 1 : 0)) return false;
+  let lines = role.split('\n').length + application.segments.reduce((count, segment) => count + segment.text.split('\n').length, 0);
   for (let i=0;i<facts.length;i++) {
     const intro = evidence.segments[i*2], segment = evidence.segments[i*2+1], fact = facts[i];
     if (!generated(intro) || !exact(segment, ['kind','id','revision','factKind','source','text']) ||
-      segment.kind !== 'fact' || segment.id !== fact.id || segment.revision !== fact.revision || segment.factKind !== fact.kind ||
-      segment.source !== fact.source || segment.text !== fact.contribution || segment.text !== request.facts[i].wording) return false;
-    lines += intro.text.split('\n').length + fact.contribution.split('\n').length;
+      segment.kind !== 'fact' || segment.id !== fact.id || segment.revision !== fact.revision ||
+      (fact.kind === undefined ? segment.factKind !== 'employment' && segment.factKind !== 'project'
+        : segment.factKind !== fact.kind || segment.source !== fact.source || segment.text !== fact.contribution) ||
+      typeof segment.source !== 'string' || segment.text !== fact.chosen) return false;
+    lines += intro.text.split('\n').length + fact.chosen.split('\n').length;
   }
-  if (request.narrative) {
-    const intro = evidence.segments[facts.length*2], segment = evidence.segments[facts.length*2+1], narrative = request.narrative;
+  if (narrative) {
+    const intro = evidence.segments[facts.length*2], segment = evidence.segments[facts.length*2+1];
     if (!generated(intro) || !exact(segment, ['kind','fileVersionId','contentDigest','text']) ||
       segment.kind !== 'narrative' || segment.fileVersionId !== narrative.fileVersionId ||
       segment.contentDigest !== narrative.contentDigest || segment.text !== narrative.excerpt) return false;

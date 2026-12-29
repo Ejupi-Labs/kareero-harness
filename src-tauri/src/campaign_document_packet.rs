@@ -30,6 +30,7 @@ use uuid::Uuid;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod original_history;
 pub(crate) mod saved_cv;
+pub(crate) mod saved_letters;
 #[cfg(target_os = "linux")]
 mod word_copy_folder;
 

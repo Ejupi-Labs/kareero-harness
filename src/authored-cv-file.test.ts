@@ -414,14 +414,16 @@ it.each(routes)('reopens the original authored file operation and its older immu
   await app.click('Document review history');
   function reviewButton(row: MaterialReview) {
     const source = row.draft.source.officialSource;
-    const references = `Source ${source.authority} / ${source.tenant} / ${source.postingId} · Review ID ${row.operation.operationId}`;
-    const state = row.document ? `File recorded · ${row.document.filename} · File version ${row.document.fileVersionId}` : 'Save pending';
-    const name = `CV variant · Warehouse role · ${state} · ${references}`;
+    const name = row.document
+      ? `Open CV review · Warehouse role · File recorded · Version ending ${row.document.fileVersionId.slice(-4)} · ${row.document.filename}`
+      : `Open CV review · Warehouse role · Save pending · Review ending ${row.operation.operationId.slice(-4)}`;
     const buttons = Array.from(app.root.querySelectorAll('button')).filter(button => button.getAttribute('aria-label') === name);
     expect(buttons, name).toHaveLength(1);
-    expect(buttons[0].textContent).toContain(references);
-    if (row.document) expect(buttons[0].textContent).toContain(`File version ${row.document.fileVersionId}`);
-    else expect(buttons[0].textContent).not.toContain('File version');
+    const item = buttons[0].parentElement!;
+    expect(item.textContent).toContain(`Source ${source.authority} / ${source.tenant} / ${source.postingId}`);
+    expect(item.textContent).toContain(`Review ID ${row.operation.operationId}`);
+    if (row.document) expect(item.textContent).toContain(`File version ${row.document.fileVersionId}`);
+    else expect(item.textContent).not.toContain('File version');
     return buttons[0];
   }
   async function openReview(button: HTMLButtonElement) {

@@ -3266,6 +3266,33 @@ def later_order(journey, file, inputs):
     journey.mark('later-draft-saved')
 
 
+def reference_cue(value):
+    """The short ending, or whole reference, which History puts in a saved review's name."""
+    endings = [f'ending {re.escape(value[-size:])}' for size in range(4, len(value))]
+    return '(?:' + '|'.join([*endings, re.escape(value)]) + ')'
+
+
+def history_rows(tree, document):
+    """The History action for this recorded CV, proved by the full references listed beside it."""
+    reason = 'campaign-history'
+    # ROLE is short enough for History to name it in full.
+    name = re.compile(fr'Open CV review · {re.escape(ROLE)} · File recorded(?: · (?:Original|Different) section order)?'
+                      fr' · Version {reference_cue(document.version)}(?: · Review {reference_cue(document.operation)})?'
+                      fr' · {re.escape(FILENAME)}')
+    lines = (f'File version {document.version}', f'Review ID {document.operation}', f'CV variant · {ROLE}',
+             f'Filename {FILENAME}', 'Source greenhouse / synthetic / 42')
+    result = []
+    for choice in tree:
+        if choice['role'] not in BUTTON_ROLES or 'VISIBLE' not in choice['states'] or not name.fullmatch(choice['name']):
+            continue
+        beside = [row for row in children(tree, nearest_item(tree, choice, reason))
+                  if row['role'] in VALUES and 'VISIBLE' in row['states']]
+        if all(any(values(row) == {line} for row in beside) for line in lines):
+            result.append(choice)
+    require(len(result) <= 1, reason)
+    return result
+
+
 def cold_history(journey, workspace, file, inputs):
     open_goal(journey)
     journey.activate('Open agent session', 'campaign-history')
@@ -3274,9 +3301,7 @@ def cold_history(journey, workspace, file, inputs):
     journey.activate('Document review history', 'campaign-history')
     journey.read('Document review history', roles={'heading'}, reason='campaign-history')
     document = file.document
-    label = (f'CV variant · {ROLE} · File recorded · {FILENAME} · File version {document.version}'
-             f' · Source greenhouse / synthetic / 42 · Review ID {document.operation}')
-    journey.activate(label, 'campaign-history')
+    journey.activate('Open CV review', 'campaign-history', selector=lambda tree: history_rows(tree, document))
     journey.read(ROLE, roles={'heading'}, reason='campaign-history')
     journey.read(f'Saved document version: {document.version} · {FILENAME}',
                  f'{ROLE} · greenhouse / synthetic / 42', f'Review ID: {document.operation}',

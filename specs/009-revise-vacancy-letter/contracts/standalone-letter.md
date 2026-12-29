@@ -18,3 +18,71 @@
 The saved author attribution is native and scoped to the local deliberate edit. Person-authored wording remains separate from confirmed fact identities and literal excerpt bytes. Native rechecks require the original typed posting and adopted Selection on draft append and file claim. A stale parent or source loss holds while preserving original review, previously saved file and retained losing prose. The same ID and identical typed payload recover the original operation and recorded result. Pending draft continuation requires the current expected parent and proof. Pending file intent without a claim uses **Continue this file save** and requires current reviewed head and proof. At the native boundary the exact acquired claim takes precedence over that preclaim intent. A delayed Continue returns its claim for passive recovery and leaves any live original Save independent. **Finish this file save** authorizes a separate recovery caller only against a positively retained frozen claim. A change to typed scope, parent, sources, prose or file review under the same ID refuses without effects. A new review followed by deliberate Save or a deliberate reapply uses a distinct operation ID. Only a positively identified original frozen file claim can settle under its captured authority after current eligibility is lost. A same-name or equal-byte original review or file retains its own native identity.
 
 Keep letter and CV namespaces distinct in the controlled CV-only packet. Display the exact saved letter version as **Letter saved separately** and **Not attached**, with its own local Open. Do not grant the new provenance to packet admission or message body generation. Existing original packet and receipt disclosures retain their exact recorded identities.
+
+## Reopen separate files from a saved CV
+
+In either Direct or Agent, a person returning to a saved Campaign packet with one CV can look for letters saved for that exact vacancy. The separate section follows the packet's member list and precedes any next review. Use **Find saved letters** on request, then **Letter saved separately**, **Not attached**, the letter filename, authored revision and immutable file version. One row per verified file has its own **Open letter**. Identify different versions even when titles or contents agree. Show the exact read-only wording with revision, version and source disclosures on Open. Return focus to the invoking row on Back or to its own heading if the row has gone. Do not select or open a version automatically. When the person moved on while a chosen letter was being checked, open it below the list without moving focus and say in the reader's live status that the letter is open below the list, naming its file, revision and version. Preserve visible focused content in compact windows.
+
+Use the saved packet reference, member index zero and original entry. Require an exact saved receipt, a single CV and its frozen valid Campaign scope. This is a separate passive main-window command using the same retained claim checks as **Check this file save**. The command can list retained file claims or open one chosen saved claim. Lookup by packet title, filename, inferred newest letter, bytes or a generic Documents path is forbidden. Support both approved CV-only and locally prepared CV-only receipts without changing their eligibility. Panta, a mixed packet, an unadopted or different selection and a draft alone do not open this reader.
+
+Join the retained original operation and digest to the exact goal, Campaign, assessment, complete Selection and frozen official publication. Check each frozen claim under its original authorization, including its authored revision, file request ID, review digest, Generated origin and immutable document. Require the exact filename, byte length, digest, document version and physical custody. Use the existing historical read when live eligibility changes. Keep the matching original and revision distinct from any later head. Never rely on the current draft or match two postings by their selected facts. Check both the packet and the claim again for the chosen Open. A changed, malformed, missing or crossed response never supplies prose.
+
+Use bounded discovery after a cold restart. Retain the identity of any independently verified older unavailable receipt and mark it unavailable to open. Distinguish incomplete evidence, loss of a source, pending claims and unverified reads from a successful empty result. Give a clear way back or a fresh deliberate lookup. Keep other confirmed rows accessible where independently verified. Never retain a previous person's text during a new lookup. Discard delayed results on navigation, invalidation, new scope, another choice or destruction. Never move focus over a later action.
+
+List and Open perform zero saves, imports, repairs, letter generation, model or account actions. Do not infer a new file from an unclaimed intent. Never change document choices, members, ordering, literal message, current permission, earlier approvals, channel, sender, recipient, local-only limits or attempts. Compare these before and after the visit. Verify both entries, cold recovery, alternatives with matching names, earlier revisions, missing bytes, stale replies and keyboard return. Verify native storage, renderer and installed behavior separately.
+
+### Passive letter request and reply
+
+Use one command named `read_saved_campaign_packet_letters`. Accept only a JSON envelope with `input` on the main local window. Use closed camelCase records and the existing SavedPacketCvReference. In the following interface, VerifiedLetterFile is the existing ReviewedLetterFile with its original anchor, immutable revision and reviewed contents. Reuse MaterialOperation and SavedDocument.
+
+```ts
+type LetterPin = {
+  original: MaterialOperation
+  revisionId: string
+  ordinal: number
+  origin: MaterialOperation
+  document: SavedDocument
+}
+type PacketLetterInput =
+  | { action: 'list', reference: SavedPacketCvReference }
+  | { action: 'open', reference: SavedPacketCvReference, pin: LetterPin }
+type PacketLetterReply =
+  | { state: 'listed', reference: SavedPacketCvReference,
+      items: { status: 'saved' | 'unavailable', pin: LetterPin }[], incomplete: boolean }
+  | { state: 'opened', reference: SavedPacketCvReference, pin: LetterPin, file: VerifiedLetterFile }
+  | { state: 'unavailable' }
+```
+
+A listed row always has a positively recorded receipt, including when its physical file has become unavailable. Return no wording in a list. A retained pending, uncertain or otherwise unverified match makes the list incomplete unless the entire request is unavailable. Use at most 32 entries with a bounded scan and conservative incomplete reporting on overflow. Provide a reason when the display may be partial. Keep the existing History route available. Bound requests at 512 KiB and replies at 1 MiB. Release no raw database records, arbitrary file paths, eligibility grants or replacement operations.
+
+Check exact echoed reference and pin against the still-active request before rendering. Reject repeated file operation or version identities, wrong types, malformed or unexpected keys and inconsistent revision, original, file, origin, receipt or scope. The native reader independently proves the original and the stored publication. Source disclosure uses the reviewed facts and excerpt bound to the returned immutable revision. Neither entry may treat a previously listed row as sufficient authority to display a file.
+
+### Read the words that were actually saved
+
+Display the author's complete revision in the same order as the saved file: the authored opening and motivation, the selected narrative excerpt, the confirmed facts and the closing. Count Unicode scalar values and refuse more than 2,000 characters for one fact or 2,400 for an excerpt, invalid Unicode, an unknown field or a repeated fact identity. Failed checks disclose no prose.
+
+A packet reference records nothing about the disk which may change after a restart, but the retained claim does. Compare the recorded Materials and Documents identities with today's files as [Recorded object identity](../../enroll-applicant-profile/contracts/recorded-object-identity.md) requires, so another device number alone neither hides a saved letter nor refuses to open it.
+
+### When a provided CV survives a lost letter store
+
+A CV that the person supplied may still have a valid saved packet after the letter store disappears. Unless absence is positively known, the separate lookup must report incomplete or unavailable evidence. It must never say that no letter was saved. Preserve the difference between a verified earlier layout without a claim table and a missing, replaced, malformed or unreadable store. Every layout that keeps the claim table is looked up, including the later ones that two-column CV review and the CV photo choice introduce, so a letter saved before either stays listed and openable. A later Open cannot turn an unavailable claim into a readable version without new, independently authorized evidence.
+
+Keep the packet, Materials and Documents stores under the same physical custody through the final result, along with the adopted goal and vacancy. Check the original file identities again after the last packet read and before returning any result. On replacement, withhold all file contents. Test a real provided CV with a saved separate letter, removal of its Materials store, and a replacement between reading the letter and returning the result. Include a positive local-preparation CV that still forbids submission. Confirm ordinary generated CV and earlier revision behavior and zero changes to stored bytes during passive reads.
+
+### Read the earlier publication and hold its original rows
+
+After the author revisits the same adopted vacancy, a later observation of that vacancy must not change the saved letter or prevent inspection of the original evidence. Require the exact live goal owner, adoption, vacancy identity, account and permission. Resolve the saved publication from the original assessment and archive. Use the complete original selection with its saved title and the exact historical source. Preserve existing record validation and refuse crossed, expired or missing authority. Never consult a different publication as a substitute for missing proof.
+
+Finish every List or Open with the same validated packet, claim and document states. The same file path and inode are insufficient if another transaction changed the saved rows. Preserve the verified read snapshots through the final custody check or revalidate those exact claims and document versions including their original content digests under stable reads before releasing any result. Reject an intervening committed change on the original file as well as a replacement. Preserve a genuinely absent result, distinguish unavailable evidence and keep failure output free of private wording.
+
+Exercise the original and a later observation of one adopted vacancy, then a different adoption or crossed source. Exercise a committed content change without renaming a file during the final read and a replacement. Verify that every successful passive inspection leaves bytes unchanged, including after a later observation. No new mutation, preparation, approval or sending permission.
+
+## Return to a separate letter after reviewing the CV receipt
+
+Opening the saved CV receipt temporarily hides the packet that also owns Find saved letters and Open letter. At the point the reviewed receipt actually suspends that same packet, retire its unfinished letter lookup synchronously. A failed, late or abandoned request to open the CV receipt must not cancel a usable letter lookup. A completed letter detail or list remains available unchanged.
+
+Invalidate the pending letter request before the packet can be resumed. A reply received while hidden, after Back or during a later lookup must not publish text or status, steal focus, clear a newer request or reopen a letter. Release the original button for an explicit retry. Replace a pending message with a short instruction to choose the same action again when the reader returns. Preserve the existing version rows and original Open button for an interrupted Open. A retired Find must leave Find usable. No automatic retry or additional lookup on suspension or Back.
+
+A List or Open reply can also arrive, or time out, while the reader is detached from the window or inside a hidden or inert part of it for another reason. Retire that request in the same way: publish nothing from the reply, restore the earlier view, ask the person to choose the same action again and keep that action usable when they return. Never repeat the request for them.
+
+Preserve the CV receipt's own focus and return position. Keep the original application, CV and separate letter identities, literal message, attachment and delivery controls unchanged. Do not write, regenerate, approve or send anything. Cover both Campaign and Agent where the packet is available. Mount the real readers together. Delay Find and Open across suspension, resume and a second deliberate request. Verify the same exact packet and version, the absence of stale content and unexpected calls, a usable retry and an unaltered completed detail. Keep native file custody, installed use and speech evidence separate.

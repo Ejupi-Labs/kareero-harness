@@ -142,17 +142,60 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .document-history > form label { margin-block-end: .65rem; }
 .document-history > form input { display: block; min-width: 0; }
 .document-history > form .field-error:not(:empty) { margin-block-start: .65rem; }
-.document-history > ul { margin: 0; padding: 0; list-style: none; }
-.document-history > ul > li { margin-block-start: .9rem; }
-.document-history > ul .button { display: block; width: 100%; text-align: start; }
-.document-history .review-choice-summary { display: block; }
-.document-history .review-choice-state { font-weight: 600; }
-.document-history .review-choice-file:not(:empty) { margin-inline-start: .5em; font-weight: 400; }
-.document-history .review-reference {
+.document-history > ul {
+  container: review-list / inline-size;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.document-history > ul > li { margin-block-start: 1.5rem; }
+.document-history > ul > li > .button {
   display: block;
+  width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  /* Keep a wrapped action aligned with the row below when new reviews arrive. */
+  padding-block: .625rem;
+  text-align: start;
+  color: var(--action);
+}
+.document-history .review-choice-identity {
+  margin-block: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+.document-history > ul > li > p, .document-history .review-choice-identity {
+  overflow-wrap: anywhere;
+  margin-inline: .5rem;
+}
+.document-history > ul > li > p:empty, .document-history .review-choice-identity > p:empty { display: none; }
+.document-history .review-choice-source,
+.document-history .review-choice-identity > p + p {
   margin-block-start: .25em;
   color: var(--muted);
-  font-weight: 400;
+}
+.document-history .review-choice-title { font-weight: 600; }
+.document-history .review-choice-reason, .document-history .review-choice-order,
+.document-history .review-choice-notice {
+  margin-block-start: .5em;
+}
+@container review-list (min-width: 48em) {
+  .document-history > ul > li {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+    column-gap: 1rem;
+    align-items: start;
+  }
+  .document-history > ul > li > .button {
+    grid-column: 1 / -1;
+    margin-block-end: .875rem;
+  }
+  .document-history .review-choice-identity {
+    /* Keep the native focus context as tall as the references themselves. */
+    grid-column: 1;
+    grid-row: 2 / span 6;
+    margin-block: 0;
+  }
+  .document-history > ul > li > p { grid-column: 2; }
 }
 .document-history > section:not(:empty) {
   margin-block-start: 1.5rem;

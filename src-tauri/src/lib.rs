@@ -608,6 +608,7 @@ pub fn run() {
             campaign_document_packet_commands::save_campaign_document_packet,
             campaign_document_packet_commands::check_campaign_document_packet,
             campaign_document_packet_commands::read_saved_campaign_packet_cv,
+            campaign_document_packet_commands::read_saved_campaign_packet_letters,
             campaign_document_packet_commands::compare_saved_campaign_packet_cv_text,
             #[cfg(target_os = "linux")]
             campaign_word_copy_commands::review_campaign_word_copy,

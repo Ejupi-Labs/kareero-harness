@@ -14,14 +14,15 @@ const key = (root: HTMLElement, name: string) => root.querySelector<HTMLButtonEl
 const choose = (root: HTMLElement, name: string) => { const button = key(root, name)!; button.focus(); button.click(); };
 
 function availableHistoryName(row: MaterialReview) {
-  const kind = row.draft.request.kind === 'letter' ? 'Cover letter' : 'CV variant';
-  const state = row.document ? `File recorded · ${row.document.filename} · File version ${row.document.fileVersionId}` : 'Review only';
-  const { authority, tenant, postingId } = row.draft.source.officialSource;
-  return `${kind} · ${row.draft.source.listingTitle} · ${state} · Source ${authority} / ${tenant} / ${postingId} · Review ID ${row.operation.operationId}`;
+  const action = row.draft.request.kind === 'letter' ? 'Open cover letter review' : 'Open CV review';
+  const file = row.document;
+  const state = file ? `File recorded · Version ending ${file.fileVersionId.slice(-4)} · ${file.filename}`
+    : `Review only · Review ending ${row.operation.operationId.slice(-4)}`;
+  return `${action} · ${row.draft.source.listingTitle} · ${state}`;
 }
 
 function unavailableHistoryName(id: string) {
-  return `CV section review unavailable · Check this review · Review ID ${id}`;
+  return `Check this review · CV section review unavailable · Review ending ${id.slice(-4)}`;
 }
 
 function historyName(button: HTMLButtonElement) {
@@ -510,7 +511,7 @@ it('opens a saved CV and cover letter alongside a later omission in goal History
   await wait();
   const rows = [...surface.querySelectorAll<HTMLButtonElement>('ul > li > button')];
   expect(rows.map(historyName)).toEqual(mixed.map(availableHistoryName));
-  rows.forEach((button, index) => expect(button.textContent).toContain(`Review ID ${mixed[index].operation.operationId}`));
+  rows.forEach((button, index) => expect(button.parentElement!.textContent).toContain(`Review ID ${mixed[index].operation.operationId}`));
   expect(call).toHaveBeenCalledTimes(1);
   const detail = surface.querySelector('section > section')!;
   const open = async (review: MaterialReview) => { const button = rows[mixed.indexOf(review)]; button.focus(); button.click(); await wait(); };
@@ -690,13 +691,13 @@ it.each(['missing', 'crossed'] as const)('pages beyond a %s omission root and re
   mountGoalMaterialHistory(host, goalId, vi.fn(), call); await wait();
   const listed = () => [...host.querySelectorAll<HTMLButtonElement>('ul > li > button')];
   expect(listed().map(historyName)).toEqual([...page.slice(0, -1).map(availableHistoryName), unavailableHistoryName(heldId)]);
-  listed().forEach((button, index) => expect(button.textContent).toContain(`Review ID ${page[index].operation.operationId}`));
+  listed().forEach((button, index) => expect(button.parentElement!.textContent).toContain(`Review ID ${page[index].operation.operationId}`));
   const held = listed().at(-1)!;
   expect(held.textContent).toContain('CV section review unavailable');
   expect(held.textContent).not.toContain('Warehouse role');
   const more = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'More reviews')!;
   more.focus(); more.click(); await wait();
-  expect(listed().at(-1)?.textContent).toContain(older.operation.operationId);
+  expect(listed().at(-1)?.parentElement!.textContent).toContain(older.operation.operationId);
   expect(more.hidden).toBe(true);
   for (const [index, identity] of [[0, cv.document.fileVersionId], [1, letter.document.fileVersionId], [page.indexOf(parent.review), 'Vacancy-specific project wording.']] as const) {
     listed()[index].focus(); listed()[index].click(); await wait();
