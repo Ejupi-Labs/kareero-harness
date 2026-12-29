@@ -1122,6 +1122,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     panel.append(child);
     content.replaceChildren(panel);
     const backControl = panel.querySelector<HTMLButtonElement>('[data-action="back-agent-tool"]')!;
+    // A question about unsaved work names this exit's destination: the session of the same goal.
+    backControl.dataset.returnsTo = 'agent-session';
     let returnFromTool = () => back();
     backControl.addEventListener('click', () => returnFromTool());
     backControl.focus();

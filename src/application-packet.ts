@@ -1621,7 +1621,8 @@ export function mountApplicationPacket(
         if (eligible()) finish({ current });
         else cancel();
       }, false, true);
-      const warning = el('p', 'Leaving this goal will discard your unsaved edits for ' + title + '.');
+      const departure = opener?.dataset.returnsTo === 'agent-session' ? 'Going back to the agent session' : 'Leaving this goal';
+      const warning = el('p', departure + ' will discard your unsaved edits for ' + title + '.');
       warning.id = 'packet-goal-departure-' + ++nextPacketLabel;
       for (const control of [keep, discard]) {
         control.setAttribute('data-packet-decision', '');

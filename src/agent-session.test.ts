@@ -1724,10 +1724,16 @@ describe('agent review through the existing Panta flow', () => {
       const name = await answer(view, 'Synthetic Person');
       view.button('Back to agent session').focus();
       view.button('Back to agent session').click();
+      const warning = () => document.getElementById(view.button('Keep editing').getAttribute('aria-describedby')!)?.textContent;
       expect(document.activeElement).toBe(view.button('Keep editing'));
+      expect(warning()).toBe('Going back to the agent session will discard your unsaved edits for ' + vacancy.title + '.');
       view.button('Keep editing').click();
       await flush();
       expect(document.activeElement).toBe(view.button('Back to agent session'));
+      view.action('settings').click();
+      expect(warning()).toBe('Leaving this goal will discard your unsaved edits for ' + vacancy.title + '.');
+      view.button('Keep editing').click();
+      await flush();
       expect(name.isConnected && name.value).toBe('Synthetic Person');
       view.button('Back to agent session').click();
       view.button('Discard edits and continue').click();
