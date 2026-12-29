@@ -299,7 +299,6 @@ fn legacy_position(
 ) -> Result<Position, Error> {
     validate_operation(&operation)?;
     if prepared_letter::is_local(db, &operation)? {
-        storage_schema::require_no_graphical_review(db, operation.operation_id)?;
         let content_digest: Option<String> = db
             .query_row(
                 "SELECT CASE WHEN length(CAST(content_digest AS BLOB))=64 THEN content_digest END

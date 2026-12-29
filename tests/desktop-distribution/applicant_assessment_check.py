@@ -64,10 +64,16 @@ LETTER_MATERIAL = (
     "a_changed_direction_precedes_the_material_operation_and_does_not_claim_a_result",
 )
 LETTER_INPUTS = "exact_command_returns_only_counts_or_refusal_under_an_original_applicant"
-LOCAL_LETTER_CASES = (*LETTER_CUSTODY, *LETTER_MATERIAL, LETTER_INPUTS)
+LETTER_CATALOGUE = (
+    "a_graphical_reservation_in_another_goal_holds_only_the_conflicting_letter",
+    "a_photo_reservation_holds_only_the_conflicting_letter",
+)
+LOCAL_LETTER_CASES = (*LETTER_CUSTODY, *LETTER_MATERIAL, LETTER_INPUTS, *LETTER_CATALOGUE)
 CASES[LETTER_INPUTS] = "campaign_materials::letter_input_check::tests::ordinary::" + LETTER_INPUTS
 CASES.update({name: WRITING + "local_letter_preparation::" + name for name in LETTER_CUSTODY})
 CASES.update({name: "campaign_materials::prepared_letter::tests::" + name for name in LETTER_MATERIAL})
+CASES.update({name: "campaign_materials::catalogue::local_letter_access::" + name
+              for name in LETTER_CATALOGUE})
 # These tests emit fixture entry markers, not completion messages. Publish the
 # sanitized completion only after the external proof accepts the exact test.
 CHECKS.update({name: "KAREERO_LOCAL_LETTER_CHECK " + name for name in LOCAL_LETTER_CASES})

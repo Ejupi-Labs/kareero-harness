@@ -1007,6 +1007,33 @@ fn packet_letter_discovery_distinguishes_empty_pending_and_unrecorded_file_custo
 
 #[test]
 fn a_damaged_original_record_leaves_the_other_saved_letters_of_a_packet_listed() {
+    one_unverified_original_leaves_the_other_saved_letters_listed(|db, operation| {
+        assert_eq!(
+            db.execute(
+                "UPDATE material_reviews SET record='damaged' WHERE operation=?1",
+                [operation],
+            )
+            .unwrap(),
+            1
+        );
+    });
+}
+
+#[test]
+fn a_reused_original_operation_leaves_the_other_saved_letters_of_a_packet_listed() {
+    one_unverified_original_leaves_the_other_saved_letters_listed(|db, operation| {
+        let tx = db.unchecked_transaction().unwrap();
+        crate::campaign_materials::storage_schema::enable_graphical_cvs(&tx).unwrap();
+        tx.execute(
+            "INSERT INTO graphical_cv_reviews VALUES (?1,?2,?3,'{}',X'',NULL,NULL)",
+            [operation, &uuid::Uuid::new_v4().to_string(), &"a".repeat(64)],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    });
+}
+
+fn one_unverified_original_leaves_the_other_saved_letters_listed(spoil: fn(&Connection, &str)) {
     let data = tempfile::tempdir().unwrap();
     let root = data.path();
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
@@ -1016,18 +1043,11 @@ fn a_damaged_original_record_leaves_the_other_saved_letters_of_a_packet_listed()
         .each_ref()
         .map(|(original, _)| anchor(&fixture, original.clone()));
     let (_, damaged_pin, _) =
-        save_packet_separate_letter(root, &anchors[0], "Its original record gets damaged.");
+        save_packet_separate_letter(root, &anchors[0], "Its original record gets spoiled.");
     let (_, kept_pin, kept_file) =
         save_packet_separate_letter(root, &anchors[1], "Still listed and openable.");
     let db = Connection::open(root.join(crate::campaign_materials::FILE)).unwrap();
-    assert_eq!(
-        db.execute(
-            "UPDATE material_reviews SET record='damaged' WHERE operation=?1",
-            [anchors[0].original.operation_id.to_string()],
-        )
-        .unwrap(),
-        1
-    );
+    spoil(&db, &anchors[0].original.operation_id.to_string());
     drop(db);
     let before = store_bytes(root);
     assert_eq!(
