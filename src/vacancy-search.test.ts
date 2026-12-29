@@ -424,7 +424,7 @@ describe('Swiss vacancy review and local goal references', () => {
   });
 
   it.each(['reply', 'refused command'])('says nothing was sent only when a storage failure in a %s is certain about it', async form => {
-    const unsent = 'Nothing was sent to Panta and none of your request allowance was used. You can review the search and confirm again.';
+    const unsent = 'Nothing was sent to Panta and none of your request allowance was used. Choose Edit search to review it and confirm again.';
     for (const code of ['store_unavailable_not_sent', 'store_unavailable']) {
       const view = setup();
       view.replies.confirm_vacancy_read = { ...page, status: 'failed', errorCode: code, leads: [], hasMore: false,

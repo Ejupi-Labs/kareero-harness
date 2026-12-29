@@ -42,7 +42,7 @@ const errors: Record<string, string> = {
   stale_review: 'This review has expired. Review the request again.', stale_read: 'This result is no longer available for that action.',
   unavailable_selection: 'This listing is unavailable for that action.', goal_not_found: 'This goal is no longer available.',
   store_unavailable: 'Kareero could not confirm the local operation. Reopen saved vacancies to check.',
-  store_unavailable_not_sent: 'Kareero could not use its local storage. Nothing was sent to Panta and none of your request allowance was used. You can review the search and confirm again.',
+  store_unavailable_not_sent: 'Kareero could not use its local storage. Nothing was sent to Panta and none of your request allowance was used. Choose Edit search to review it and confirm again.',
   source_unavailable: 'This source link is no longer available for opening. Check the original link before using it.',
   open_unavailable: 'Kareero could not open your browser. You can copy the link instead.',
   source_removed: 'That keep operation was removed. It cannot be restored by retrying the same operation.',
