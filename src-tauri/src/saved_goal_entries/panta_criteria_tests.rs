@@ -596,3 +596,90 @@ fn saved_criteria_invoke_requires_the_single_input_envelope() {
         assert!(criteria_input(&invalid).is_none());
     }
 }
+
+/// Change only the profile numbers of one record, as though it had been written
+/// while the disk had other ones.
+fn record_other_numbers(path: &std::path::Path, change: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    change(&mut record["profile"]);
+    let bytes = serde_json::to_vec(&record).unwrap();
+    fs::write(path, &bytes).unwrap();
+    bytes
+}
+
+fn renumber(profile: &mut Value) {
+    profile["device"] = json!(profile["device"].as_u64().unwrap() + (1 << 20));
+}
+
+#[test]
+fn a_renumbered_disk_keeps_saved_criteria_readable_replaceable_and_removable() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let entry = f.open(&entries, f.first);
+    let create = change(entry, f.first, "initial", Uuid::new_v4(), criteria());
+    let saved = json!(f.change(&entries, create.clone()).unwrap().snapshot);
+    let recorded = record_other_numbers(&f.record_path(f.first), renumber);
+
+    let read = f.read(&entries, entry, f.first).unwrap();
+    assert_eq!(json!(read.snapshot), saved);
+    assert!(entries.release_criteria(&f.caller, &read).is_ok());
+    assert_eq!(json!(f.change(&entries, create).unwrap().snapshot), saved);
+    assert_eq!(fs::read(f.record_path(f.first)).unwrap(), recorded);
+
+    let updated = json!({"terms":"process technician", "canton":null, "location":null, "internshipOnly":true});
+    let revision = saved["revision"].as_str().unwrap();
+    let replacement = change(entry, f.first, revision, Uuid::new_v4(), updated.clone());
+    let next = json!(f.change(&entries, replacement).unwrap().snapshot);
+    assert_eq!(next["criteria"], updated);
+
+    record_other_numbers(&f.record_path(f.first), renumber);
+    let revision = next["revision"].as_str().unwrap();
+    let removal = change(entry, f.first, revision, Uuid::new_v4(), Value::Null);
+    assert_eq!(
+        json!(f.change(&entries, removal).unwrap().snapshot)["criteria"],
+        Value::Null
+    );
+}
+
+#[test]
+fn a_renumbered_disk_still_refuses_another_folder_and_a_copied_profile() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let entry = f.open(&entries, f.first);
+    let create = change(entry, f.first, "initial", Uuid::new_v4(), criteria());
+    f.change(&entries, create).unwrap();
+    let path = f.record_path(f.first);
+    let recorded = record_other_numbers(&path, renumber);
+    assert!(f.read(&entries, entry, f.first).is_ok());
+
+    record_other_numbers(&path, |profile| {
+        profile["inode"] = json!(profile["inode"].as_u64().unwrap() + 1);
+    });
+    assert_eq!(
+        f.read(&entries, entry, f.first).err(),
+        Some(CriteriaError::Unavailable)
+    );
+    fs::write(&path, &recorded).unwrap();
+
+    // The copy has the same goals and records in a folder with another inode.
+    drop(entries);
+    let held = f.caller.profile.with_extension("held");
+    fs::rename(&f.caller.profile, &held).unwrap();
+    fs::create_dir(&f.caller.profile).unwrap();
+    fs::set_permissions(
+        &f.caller.profile,
+        fs::metadata(&held).unwrap().permissions(),
+    )
+    .unwrap();
+    for leaf in fs::read_dir(&held).unwrap() {
+        let leaf = leaf.unwrap();
+        fs::copy(leaf.path(), f.caller.profile.join(leaf.file_name())).unwrap();
+    }
+    let copied = Entries::default();
+    let entry = f.open(&copied, f.first);
+    assert_eq!(
+        f.read(&copied, entry, f.first).err(),
+        Some(CriteriaError::Unavailable)
+    );
+    assert_eq!(fs::read(&path).unwrap(), recorded);
+}

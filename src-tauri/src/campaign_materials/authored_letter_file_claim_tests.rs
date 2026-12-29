@@ -228,6 +228,174 @@ fn a_newer_draft_or_a_predecessor_without_any_letter_head_cannot_enable_file_cla
     });
 }
 
+/// Change only the device numbers, as a restart can on btrfs.
+fn renumbered(recorded: &mut crate::store_file::Witness) {
+    recorded.0.0 += 1;
+    recorded.1.0 += 1;
+}
+
+fn unchanged(_: &mut crate::store_file::Witness) {}
+
+#[test]
+fn a_renumbered_disk_keeps_a_saved_letter_file_and_finishes_an_unfinished_save() {
+    tauri::async_runtime::block_on(async {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path();
+        let fixture = letter_fixture(root, false).await;
+        assert_eq!(
+            save_reply(root, letter_input(&fixture))["outcome"]["status"],
+            "saved"
+        );
+        let request = reviewed_head(root, &fixture);
+        assert!(matches!(
+            file_claims::admit(root, &request, controlled_review).unwrap(),
+            Admission::First
+        ));
+
+        // Admitted before the restart, executed after it.
+        file_claims::rewrite_recorded_numbers(root, &request, renumbered, unchanged);
+        assert!(matches!(
+            file_claims::check(root, &request).unwrap(),
+            Some(FileStatus::Pending)
+        ));
+        let FileStatus::Saved(file) = file_claims::finish(root, &request).unwrap() else {
+            panic!("the unfinished save must finish");
+        };
+        assert_eq!(saved_file(root, &request), file);
+
+        // A second restart, after the import.
+        file_claims::rewrite_recorded_numbers(root, &request, renumbered, renumbered);
+        let stored = store_bytes(root);
+        assert_eq!(saved_file(root, &request), file);
+        assert!(matches!(
+            file_claims::finish(root, &request).unwrap(),
+            FileStatus::Saved(same) if same == file
+        ));
+        assert!(matches!(
+            file_claims::admit(root, &request, |_, _| panic!("replay rendered again")).unwrap(),
+            Admission::Existing(FileStatus::Saved(same)) if same == file
+        ));
+        assert!(store_bytes(root) == stored, "a check rewrote a record");
+
+        // The import committed and the restart came before its receipt.
+        rusqlite::Connection::open(root.join(crate::campaign_materials::FILE))
+            .unwrap()
+            .execute("UPDATE letter_file_claims SET receipt=NULL", [])
+            .unwrap();
+        assert!(matches!(
+            file_claims::finish(root, &request).unwrap(),
+            FileStatus::Saved(same) if same == file
+        ));
+        assert_eq!(saved_file(root, &request), file);
+    });
+}
+
+#[test]
+fn a_renumbered_disk_still_refuses_another_inode_or_a_copied_store() {
+    tauri::async_runtime::block_on(async {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path();
+        let fixture = letter_fixture(root, false).await;
+        assert_eq!(
+            save_reply(root, letter_input(&fixture))["outcome"]["status"],
+            "saved"
+        );
+        let request = reviewed_head(root, &fixture);
+        file_claims::admit(root, &request, controlled_review).unwrap();
+        file_claims::finish(root, &request).unwrap();
+        file_claims::rewrite_recorded_numbers(root, &request, renumbered, renumbered);
+
+        let database = root.join(crate::campaign_materials::FILE);
+        let recorded = || -> (String, String) {
+            rusqlite::Connection::open(&database)
+                .unwrap()
+                .query_row(
+                    "SELECT frozen,binding_digest FROM letter_file_claims",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap()
+        };
+        let restore = |row: &(String, String)| {
+            rusqlite::Connection::open(&database)
+                .unwrap()
+                .execute(
+                    "UPDATE letter_file_claims SET frozen=?1,binding_digest=?2",
+                    [&row.0, &row.1],
+                )
+                .unwrap();
+        };
+        let original = recorded();
+        let other_inode: [fn(&mut crate::store_file::Witness); 2] =
+            [|recorded| recorded.0.1 += 1, |recorded| recorded.1.1 += 1];
+        for change in other_inode {
+            file_claims::rewrite_recorded_numbers(root, &request, change, unchanged);
+            assert!(file_claims::check(root, &request).is_err());
+            restore(&original);
+            saved_file(root, &request);
+        }
+
+        // Another profile's copy of this record speaks for none of its stores.
+        let other = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                std::fs::copy(entry.path(), other.path().join(entry.file_name())).unwrap();
+            }
+        }
+        assert!(file_claims::check(other.path(), &request).is_err());
+
+        for store in [
+            crate::career_documents::FILE,
+            crate::campaign_materials::FILE,
+        ] {
+            let path = root.join(store);
+            let held = root.join("held-original");
+            std::fs::rename(&path, &held).unwrap();
+            std::fs::copy(&held, &path).unwrap();
+            assert!(
+                !matches!(
+                    file_claims::check(root, &request),
+                    Ok(Some(FileStatus::Saved(_)))
+                ),
+                "a copied {store} must stay refused"
+            );
+            std::fs::rename(&held, &path).unwrap();
+            saved_file(root, &request);
+        }
+
+        for (column, changed) in [
+            (
+                "binding_digest",
+                "'0000000000000000000000000000000000000000000000000000000000000000'",
+            ),
+            (
+                "frozen",
+                "json_set(frozen,'$.token','6a1f0f0e-6f0e-4f0e-9f0e-6a1f0f0e6f0e')",
+            ),
+            ("docx", "CAST(docx || x'00' AS BLOB)"),
+        ] {
+            let db = rusqlite::Connection::open(&database).unwrap();
+            db.execute_batch(&format!(
+                "SAVEPOINT original; DROP TABLE IF EXISTS temp.kept;
+                 CREATE TEMP TABLE kept AS SELECT {column} AS value FROM letter_file_claims;
+                 UPDATE letter_file_claims SET {column}={changed}; RELEASE original;"
+            ))
+            .unwrap();
+            assert!(
+                file_claims::check(root, &request).is_err(),
+                "changed {column}"
+            );
+            db.execute_batch(&format!(
+                "UPDATE letter_file_claims SET {column}=(SELECT value FROM temp.kept);"
+            ))
+            .unwrap();
+            drop(db);
+            saved_file(root, &request);
+        }
+    });
+}
+
 #[test]
 fn competing_finishers_cannot_enter_the_importer_and_a_cold_reader_recovers_its_exact_committed_version()
  {

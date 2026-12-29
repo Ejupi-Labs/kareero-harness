@@ -3,6 +3,7 @@ use crate::goal_search_types::{
     FixtureInput, LocationChoice, LocationDecision, SearchRun, StartInput,
 };
 use crate::goals::Goal;
+use crate::recorded_object::RecordedObject;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
@@ -581,12 +582,14 @@ impl SearchStore {
         let mut file = options
             .open(self.directory.join(name))
             .map_err(|_| StoreError::Unavailable)?;
+        // The record only names the lock file. The lock below still decides whether
+        // its worker is alive.
+        let recorded: super::StoreIdentity =
+            serde_json::from_str(&identity).map_err(|_| StoreError::Unavailable)?;
         if !binding
             .matches_handle(&file)
             .map_err(|_| StoreError::Unavailable)?
-            || serde_json::to_string(&binding.witness().map_err(|_| StoreError::Unavailable)?)
-                .map_err(|_| StoreError::Unavailable)?
-                != identity
+            || !recorded.is_same_object(&binding.witness().map_err(|_| StoreError::Unavailable)?)
         {
             return Err(StoreError::Unavailable);
         }

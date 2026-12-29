@@ -1,6 +1,7 @@
 //! Non-authorizing first-use reservations in an independently admitted control file.
 //! A held native owner supplies the reviewed scope, original objects and current
 //! context. The control file is separate from the registry and its rollback journal.
+use crate::recorded_object::RecordedObject;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -133,12 +134,41 @@ impl ObjectWitness {
             return Err(Unconfirmed);
         }
         let meta = file.metadata()?;
+        let device = meta.dev();
+        #[cfg(test)]
+        let device = crate::recorded_object::renumbered_disk::device(device);
         Ok(Self {
-            device: meta.dev(),
+            device,
             inode: meta.ino(),
             handle_type: handle.kind,
             handle: handle.bytes[..handle.length as usize].to_vec(),
         })
+    }
+}
+
+impl RecordedObject for ObjectWitness {
+    fn is_same_object(&self, other: &Self) -> bool {
+        (self.inode, self.handle_type, &self.handle)
+            == (other.inode, other.handle_type, &other.handle)
+    }
+}
+
+impl ObjectWitness {
+    /// Admit the held file as the object this record names, and return the
+    /// record, which later digests and stored comparisons must use.
+    pub(crate) fn rejoin(&self, file: &File, directory: bool) -> Result<&Self, Unconfirmed> {
+        self.is_same_object(&Self::original(file, directory)?)
+            .then_some(self)
+            .ok_or(Unconfirmed)
+    }
+}
+
+/// Whether a name holds the recorded leaf, or is absent where none was recorded.
+fn is_recorded_leaf(recorded: Option<&ObjectWitness>, found: Option<ObjectWitness>) -> bool {
+    match (recorded, found) {
+        (Some(recorded), Some(found)) => recorded.is_same_object(&found),
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -210,11 +240,11 @@ pub(crate) struct PreparedLeaf {
 impl PreparedLeaf {
     fn verify_named(&self, parent: &File, name: &CStr) -> Result<(), Unconfirmed> {
         if self.file.metadata()?.len() != 0
-            || ObjectWitness::original(&self.file, false)? != self.original
-            || observed_leaf(parent, name)?.as_ref() != Some(&self.original)
+            || !is_recorded_leaf(Some(&self.original), observed_leaf(parent, name)?)
         {
             return Err(Unconfirmed);
         }
+        self.original.rejoin(&self.file, false)?;
         Ok(())
     }
 }
@@ -362,7 +392,8 @@ fn observed_leaf(parent: &File, name: &CStr) -> Result<Option<ObjectWitness>, Un
 }
 
 fn verify(held: &HeldObjects<'_>) -> Result<(), Unconfirmed> {
-    if observed_leaf(held.control_parent, CONTROL)?.as_ref() != Some(&held.origin.control) {
+    let control = observed_leaf(held.control_parent, CONTROL)?;
+    if !is_recorded_leaf(Some(&held.origin.control), control) {
         return Err(Unconfirmed);
     }
     verify_original_handles(held)
@@ -377,13 +408,18 @@ fn verify_original_handles(held: &HeldObjects<'_>) -> Result<(), Unconfirmed> {
         || held.reviewed.intent_digest == [0; 32]
         || held.current != &held.reviewed.expected
         || !matches!(held.current, ApplicantContext::DistinctNew { proof_generation } if *proof_generation != [0; 16])
-        || held.origin.workspace == held.origin.control_parent
-        || ObjectWitness::original(held.control, false)? != held.origin.control
-        || ObjectWitness::original(held.control_parent, true)? != held.origin.control_parent
-        || ObjectWitness::original(held.workspace, true)? != held.origin.workspace
+        || held
+            .origin
+            .workspace
+            .is_same_object(&held.origin.control_parent)
     {
         return Err(Unconfirmed);
     }
+    held.origin.control.rejoin(held.control, false)?;
+    held.origin
+        .control_parent
+        .rejoin(held.control_parent, true)?;
+    held.origin.workspace.rejoin(held.workspace, true)?;
     Ok(())
 }
 
@@ -538,8 +574,8 @@ fn compare_originals(
         ),
         _ => return Err(Unconfirmed),
     };
-    if observed_leaf(held.workspace, REGISTRY)?.as_ref() != expected_main
-        || observed_leaf(held.workspace, JOURNAL)?.as_ref() != expected_journal
+    if !is_recorded_leaf(expected_main, observed_leaf(held.workspace, REGISTRY)?)
+        || !is_recorded_leaf(expected_journal, observed_leaf(held.workspace, JOURNAL)?)
     {
         return Err(Unconfirmed);
     }
@@ -564,11 +600,10 @@ fn prepare<G: HeldPreparation + ?Sized>(
     } else {
         libc::LOCK_EX
     };
-    if unsafe { libc::flock(control.as_raw_fd(), lock | libc::LOCK_NB) } != 0
-        || ObjectWitness::original(&control, false)? != held.origin.control
-    {
+    if unsafe { libc::flock(control.as_raw_fd(), lock | libc::LOCK_NB) } != 0 {
         return Err(Unconfirmed);
     }
+    held.origin.control.rejoin(&control, false)?;
     prepare_locked(guard, action, &mut control, observe)
 }
 
@@ -590,9 +625,7 @@ fn prepare_locked_with_created_leaves<G: HeldPreparation + ?Sized>(
 ) -> Result<PreparationStatus, Unconfirmed> {
     let held = guard.objects();
     verify(&held)?;
-    if ObjectWitness::original(control, false)? != held.origin.control {
-        return Err(Unconfirmed);
-    }
+    held.origin.control.rejoin(control, false)?;
     control.rewind()?;
     let mut full_history = history(control)?;
     let offset = guard.registry_record_offset(&full_history)?;
@@ -664,9 +697,14 @@ fn prepare_locked_with_created_leaves<G: HeldPreparation + ?Sized>(
     // an explicit cold continuation of the recorded original.
     let journal = create_leaf(guard, control, Some(&registry), &mut observe)?;
     verify(&held)?;
-    if observed_leaf(held.workspace, REGISTRY)?.as_ref() != Some(&registry.original)
-        || observed_leaf(held.workspace, JOURNAL)?.as_ref() != Some(&journal.original)
-    {
+    // A continued registry leaf carries the witness its preparation recorded.
+    if !is_recorded_leaf(
+        Some(&registry.original),
+        observed_leaf(held.workspace, REGISTRY)?,
+    ) || !is_recorded_leaf(
+        Some(&journal.original),
+        observed_leaf(held.workspace, JOURNAL)?,
+    ) {
         return Err(Unconfirmed);
     }
     completed(control, registry, journal)?;

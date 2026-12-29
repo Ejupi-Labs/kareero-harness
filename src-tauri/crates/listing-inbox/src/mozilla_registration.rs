@@ -8,6 +8,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+/// Device, inode and SHA-256 as written at installation. A restart can renumber
+/// the disk, so only the path, owner, mode and bytes identify the file.
 type Identity = (u64, u64, String);
 
 #[derive(Deserialize)]
@@ -73,9 +75,6 @@ fn checked_file(
     mut output: impl Write,
 ) -> io::Result<()> {
     let (file, meta) = owned_file(path, uid, mode, limit)?;
-    if (meta.dev(), meta.ino()) != (identity.0, identity.1) {
-        return Err(deny());
-    }
     let mut digest = Sha256::new();
     let mut input = file.take(limit + 1);
     let mut buffer = [0; 8192];
@@ -286,6 +285,53 @@ mod tests {
         fs::rename(&manifest, &moved).unwrap();
         symlink(&moved, &manifest).unwrap();
         assert!(check(&manifest, &exe).is_err());
+    }
+
+    #[test]
+    fn renumbered_installed_files_are_admitted_and_changed_ones_are_not() {
+        let Registration {
+            home,
+            app,
+            manifest,
+            exe,
+            mut record,
+        } = registration();
+        for kind in ["executable", "manifest", "pairing"] {
+            let device = record["files"][kind][0].as_u64().unwrap();
+            record["files"][kind][0] = (device + 1).into();
+        }
+        fs::write(
+            app.join("listing-host-install.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        let check = || {
+            check_registration(
+                manifest.as_os_str(),
+                &app,
+                rustix::process::getuid().as_raw(),
+                home.path(),
+                &exe,
+            )
+        };
+        assert_eq!(check().unwrap(), FIREFOX_PRINCIPAL);
+        let pairing = app.join(PAIRING_FILENAME);
+        for (path, mode) in [(&exe, 0o700), (&manifest, 0o600), (&pairing, 0o600)] {
+            let installed = fs::read(path).unwrap();
+            fs::write(path, [installed.as_slice(), b" "].concat()).unwrap();
+            assert!(check().is_err(), "changed bytes");
+            fs::write(path, &installed).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o640)).unwrap();
+            assert!(check().is_err(), "changed mode");
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            let moved = home.path().join("moved");
+            fs::rename(path, &moved).unwrap();
+            symlink(&moved, path).unwrap();
+            assert!(check().is_err(), "linked file");
+            fs::remove_file(path).unwrap();
+            fs::rename(&moved, path).unwrap();
+            assert!(check().is_ok());
+        }
     }
 
     #[test]

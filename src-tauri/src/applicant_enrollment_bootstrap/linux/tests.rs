@@ -429,6 +429,49 @@ fn an_existing_applicant_never_bootstraps_a_second_registry_pair() {
 }
 
 #[test]
+fn a_recorded_witness_is_the_same_object_only_apart_from_its_device_number() {
+    let case = workspace();
+    let file = File::open(case.path().join("control/applicant-preparation.log")).unwrap();
+    let recorded = ObjectWitness::original(&file, false).unwrap();
+    let _restarted = crate::recorded_object::renumbered_disk::restart();
+    let found = ObjectWitness::original(&file, false).unwrap();
+    assert_ne!(recorded, found, "ordinary equality stays strict");
+    assert_eq!(recorded.rejoin(&file, false).unwrap(), &recorded);
+    for change in [
+        |witness: &mut ObjectWitness| witness.inode += 1,
+        |witness: &mut ObjectWitness| witness.handle_type += 1,
+        |witness: &mut ObjectWitness| witness.handle[0] ^= 1,
+    ] {
+        let mut other = recorded.clone();
+        change(&mut other);
+        assert!(other.rejoin(&file, false).is_err());
+    }
+}
+
+#[test]
+fn a_renumbered_workspace_cannot_pass_as_distinct_from_its_control_folder() {
+    let case = workspace();
+    let root = case.path();
+    let claim: ExternalClaim =
+        serde_json::from_slice(&fs::read(root.join("owner")).unwrap()).unwrap();
+    let control = File::open(root.join("control/applicant-preparation.log")).unwrap();
+    let parent = File::open(root.join("control")).unwrap();
+    let mut origin = claim.origin.clone();
+    // The same folder, recorded once before and once after a renumbering.
+    origin.workspace = origin.control_parent.clone();
+    origin.workspace.device += 1;
+    let held = HeldObjects {
+        control: &control,
+        control_parent: &parent,
+        workspace: &parent,
+        origin: &origin,
+        reviewed: &claim.reviewed,
+        current: &claim.reviewed.expected,
+    };
+    assert!(verify_original_handles(&held).is_err());
+}
+
+#[test]
 fn journal_admission_rejects_an_unrelated_held_empty_registry_in_a_passive_comparison() {
     use std::os::unix::fs::OpenOptionsExt;
     let Some(root) = std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE") else {
