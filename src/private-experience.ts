@@ -229,10 +229,18 @@ export function mountPrivateExperience(options: {
       return button;
     }
 
+    // Until a save is settled, these may be the only copy of the words.
+    function showWritten() {
+      if (draft === null) return;
+      const words = paragraph(draft, 'private-experience-text private-experience-written');
+      words.dir = 'auto';
+      content.append(paragraph('Your written note. Select and copy it to keep it.'), words);
+    }
+
     if (discard) {
-      content.append(paragraph(pending
-        ? 'Leave without checking this note change?'
-        : 'Discard your unsaved note changes?'));
+      content.append(paragraph(!pending ? 'Discard your unsaved note changes?'
+        : 'Leave without checking this note change?'
+          + (draft !== null ? ' Your written note will be cleared from this page.' : '')));
       const choices = document.createElement('div');
       choices.className = 'private-experience-actions';
       const stay = panelButton(view === 'editing' ? 'Keep editing' : 'Stay here',
@@ -321,8 +329,10 @@ export function mountPrivateExperience(options: {
       action('Cancel', cancel, true);
       action('Confirm removal', () => void run('remove'));
     } else if (view === 'check') {
+      showWritten();
       action('Check', () => void run('check'), true);
     } else if (view === 'reload') {
+      showWritten();
       const read = action('Read current note',
         event => void run('open', captureEditorActivation?.(read, event)), true);
       action('Close private note', () => {

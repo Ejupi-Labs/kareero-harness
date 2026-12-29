@@ -299,3 +299,39 @@ test('settles a held note in one busy replacement without taking later textarea 
   expect(document.activeElement).not.toBe(find('Edit note'));
   expect(save).toHaveBeenCalledTimes(1);
 });
+
+test.each(['not-confirmed', 'unavailable'] as const)(
+  'keeps the written note readable while a save answered %s is unsettled', async status => {
+    const { root, editor } = mount({
+      save: async () => ({ status }),
+      check: async () => ({ status: 'unavailable' }),
+      open: vi.fn<PrivateExperiencePort['open']>()
+        .mockResolvedValueOnce(ready('first', null))
+        .mockResolvedValue({ status: 'unavailable' }),
+    });
+    find('Open private note').click();
+    await settle();
+    find('Add note').click();
+    typeNote('Synthetic experience');
+    find('Save note').click();
+    await settle();
+    const written = () => root.querySelector('.private-experience-written')?.textContent;
+    expect(written()).toBe('Synthetic experience');
+    const next = status === 'not-confirmed' ? 'Check' : 'Read current note';
+    find(next).click();
+    await settle();
+    expect(written()).toBe('Synthetic experience');
+    for (const live of root.querySelectorAll('[role=status]')) {
+      expect(live.textContent).not.toContain('Synthetic experience');
+    }
+    if (status !== 'not-confirmed') return;
+    expect(editor.mayLeave()).toBe(false);
+    expect(root.textContent).toContain('Your written note will be cleared from this page.');
+    find('Stay here').click();
+    expect(written()).toBe('Synthetic experience');
+    find('Check').click();
+    await settle();
+    expect(editor.mayLeave()).toBe(false);
+    find('Leave without checking').click();
+    expect(root.textContent).not.toContain('Synthetic experience');
+  });
