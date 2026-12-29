@@ -85,6 +85,8 @@ When a person confirms a direction or checks the original change and stays on th
 
 A person preparing a document must be able to read the selected CV or cover letter in the closed native document type control in either theme. Returning to the letter keeps the same document, selected facts, language, reading position and visible focus on the opener.
 
+When keyboard focus scrolls to a language choice, the whole choice row, its box and its name, stays inside the window. Verify by tabbing to each language from the direction field where the row starts below the window, in the installed desktop, which the installed applicant check observes.
+
 ## Save my direction in the current application
 
 In Settings or **Cover letter preparation** for a Campaign vacancy I can open my writing preferences and see the same confirmed applicant and current direction. I can add, revise or withdraw my own words after review. I can inspect their exact source and check the original change after losing its reply. The action is local to this applicant across goals. The existing letter stays as I left it. Returning from the pane preserves the selected vacancy, unfinished wording, language, source choices and proposal. A later interaction takes priority over automatic focus restoration.

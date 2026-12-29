@@ -30,6 +30,8 @@
   padding-block: .2rem;
 }
 .writing-preferences-language input { width: auto; flex: none; accent-color: var(--action); }
+/* Focus scrolls only the box into view. The margin keeps the rest of its taller row there too. */
+.writing-preferences .writing-preferences-language input { scroll-margin-block: 1rem; }
 .writing-preferences-body textarea { min-width: 0; min-height: 7rem; }
 .writing-preferences-body .hint { margin: 0; }
 .writing-preferences-validation { color: var(--action); font-weight: 600; }
