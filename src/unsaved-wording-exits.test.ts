@@ -33,11 +33,14 @@ vi.mock('./campaign-packet-picker', async () => {
   };
 });
 vi.mock('./agent-session', () => ({
-  mountAgentSession(host: HTMLElement, options: { campaignPacket(): void; back(): void }) {
+  mountAgentSession(host: HTMLElement, options: { campaignPacket(): void; online(): void; back(): void }) {
     host.replaceChildren();
     const open = host.appendChild(document.createElement('button'));
     open.dataset.action = 'open-campaign-packet'; open.textContent = 'Review campaign documents';
     open.onclick = () => options.campaignPacket();
+    const search = host.appendChild(document.createElement('button'));
+    search.textContent = 'Search online';
+    search.onclick = () => options.online();
     return { dispose() {}, canLeave: () => true };
   },
 }));
@@ -153,3 +156,60 @@ it.each(origins)('never drops the words silently for any button around the edito
   }
   expect(asked).toEqual(expect.arrayContaining(exits[origin].filter(exit => exit !== 'Back to document preparation')));
 });
+
+const candidate = (assessmentId: string, title: string) => ({ title, sourceUrl: `https://boards.greenhouse.io/sample/${assessmentId}`,
+  apiUrl: null, stage: 'eligible', reason: 'eligible', verificationId: assessmentId, assessmentId, rank: 1 });
+
+// The retained candidates of a search list their own rows above a shortlist whose row holds the editor.
+async function writeBelowRetainedCandidates() {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const [first] = shortlist.eligible;
+  const expiresAt = Math.floor(Date.now() / 1000) + 9000;
+  const campaign = { campaignId: first.campaignId, revision: 1, nextDue: expiresAt, used: 1, status: 'budget_exhausted',
+    effectiveSearchBudget: { maxWebCalls: 1, maxOutputTokens: 2048 },
+    plan: { goalId: goal.id, connectionId: fixtureId(20), connectionGeneration: fixtureId(21), query: 'inspector',
+      allowedDomains: [], maxCandidates: 5, intervalMinutes: 60, maxRuns: 1, expiresAt },
+    attempts: [{ operationId: fixtureId(30), revision: 1, startedAt: 1790000000, status: 'completed',
+      leads: [{ title: 'Inspector', sourceUrl: 'https://boards.greenhouse.io/sample/1' }] }] };
+  const onlineDiscovery = { status: async () => ({ campaigns: [campaign], connections: [] }),
+    campaignPage: async () => ({ campaigns: [campaign], next: null }),
+    candidates: async (_: string, scope: object) => ({ ...scope, status: 'shortlisted', authorized: true,
+      hasMatching: false, matching: null, reviewDigest: 'a'.repeat(64), expiresAt,
+      candidates: [candidate(first.assessmentId!, 'Inspector')], shortlist: [first.assessmentId] }),
+  } as unknown as NonNullable<Parameters<typeof mountApp>[1]>['onlineDiscovery'];
+  const adapter: GoalAdapter = { today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
+    listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
+    create: async () => { throw Error('Unexpected goal write'); } };
+  const root = document.body.appendChild(document.createElement('div'));
+  dispose = mountApp(root, { adapter, entrance: false, onlineDiscovery, readCampaignShortlist: async () => shortlist,
+    careerDocumentsInvoke: async () => { throw Error('Unexpected document operation'); } }).dispose;
+  await settle();
+  await press(root.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!);
+  await press(root.querySelector<HTMLButtonElement>('[data-action="open-agent"]')!);
+  await press(named('Search online')[0]);
+  await press(named('Open retained candidates')[0]);
+  expect(named('Prepare application')).toHaveLength(2);
+  await press(named('Prepare application')[1]);
+  await press(document.querySelector<HTMLButtonElement>('[data-cv-focus^="edit-wording"]')!);
+  return root;
+}
+
+it.each(['typed wording', 'an untouched editor'] as const)(
+  'releases %s when a retained candidate replaces its list, so later exits still leave', async kind => {
+    const root = await writeBelowRetainedCandidates();
+    const written = field()!;
+    if (kind === 'typed wording') type(words);
+    await press(named('Prepare application')[0]);
+    if (kind === 'typed wording') await press(named('Discard unsaved wording')[0]);
+    expect(written.isConnected).toBe(false);
+
+    await press(named('Back to document preparation')[0]);
+    // The shortlist is a list again, not the editor that was replaced.
+    expect(named('Prepare application')).toHaveLength(2);
+    expect(field()).toBeNull();
+    await press(named('Prepare application')[0]);
+    await press(named('Settings')[0]);
+    expect(document.querySelector('[data-focus="settings-heading"]')).toBeTruthy();
+    await press(named('Today')[0]);
+    expect(root.querySelector('.app-shell')!.getAttribute('data-route')).toBe('today');
+  });

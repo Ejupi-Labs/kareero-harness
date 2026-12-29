@@ -49,6 +49,13 @@ export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, moun
       });
       return button;
     },
+    // Another list is about to replace this one: end the open row and show the list again.
+    close() {
+      if (!child) return;
+      child.dispose();
+      child = undefined;
+      host.replaceChildren(region);
+    },
     dispose() { disposed = true; child?.dispose(); child = undefined; },
   };
 }

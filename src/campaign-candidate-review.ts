@@ -45,7 +45,11 @@ export function mountCandidateReview(host: HTMLElement, scope: CandidateScope, s
   const doc = host.ownerDocument;
   const section = doc.createElement('section'), heading = doc.createElement('h2'), notice = doc.createElement('p'), content = doc.createElement('div');
   heading.textContent = 'Retained candidates'; heading.tabIndex = -1; notice.setAttribute('role', 'status');
-  const navigation = rowPacketNavigation(host, section, openPacket);
+  const navigation = rowPacketNavigation(host, section, openPacket && ((panel, row, back) => {
+    // The shortlist below can hold its own open row, which this one replaces.
+    shortlist?.closeRow();
+    return openPacket(panel, row, back);
+  }));
   let live = true, busy = false, mustCheck = false;
   let state: CandidateState | undefined;
   let shortlist: ReturnType<typeof mountCampaignShortlist> | undefined;

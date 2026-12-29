@@ -264,5 +264,8 @@ export function mountCampaignShortlist(
   }
 
   void load();
-  return { dispose() { live = false; reads.dispose(); navigation.dispose(); } };
+  return {
+    closeRow() { navigation.close(); },
+    dispose() { live = false; reads.dispose(); navigation.dispose(); },
+  };
 }
