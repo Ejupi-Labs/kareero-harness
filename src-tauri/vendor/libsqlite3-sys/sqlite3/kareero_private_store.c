@@ -381,6 +381,20 @@ SQLITE_API int kareero_sqlite_private_verify(sqlite3 *db,KareeroPrivateStore *p)
   return sqlite3_file_control(db,"main",KAREERO_PRIVATE_WITNESS,p);
 }
 
+/* Called only from the borrowed lifetime of this ordinary scoped read
+ * transaction, on its own thread. A different prepared pager may be inside
+ * its VFS callback: do not call SQLite or open another database descriptor. */
+SQLITE_API int kareero_sqlite_private_held_read_witness(KareeroPrivateStore *p){
+  if(!p) return SQLITE_IOERR;
+  if(!p->opened || p->disputed || p->writable || p->mailPolicy || !p->directory ||
+     p->journalFd>=0 || p->current || !p->mainFile ||
+     p->mainFile->pVfs!=&p->vfs || p->mainFile->eFileLock!=SHARED_LOCK){
+    p->disputed=1;
+    return SQLITE_IOERR;
+  }
+  return kareeroPrivateWitness(p->mainFile);
+}
+
 /* Each public reader admits one fixed store under the profile already held
  * by History. Neither reader can select another leaf or recover the file. */
 static const char kareeroPacketLeaf[]="campaign-document-packets.sqlite3";

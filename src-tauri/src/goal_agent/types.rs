@@ -63,6 +63,14 @@ pub(super) fn text(input: &str, max: usize, empty: bool, multiline: bool) -> Res
     Ok(value.to_owned())
 }
 
+fn required_option<'de, D, T>(reader: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(reader)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Request<'a> {
     pub goal: &'a str,
@@ -244,6 +252,44 @@ pub(crate) enum UpdateAction {
         note: String,
         reminder_on: Option<String>,
     },
+    RecordEmployerReply {
+        application_id: String,
+        review_digest: String,
+        attempt_id: String,
+        provider_ref: String,
+        settled_at: String,
+        response: EmployerResponse,
+        #[serde(deserialize_with = "required_option")]
+        received_on: Option<String>,
+        note: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EmployerResponse {
+    Reply,
+    Interview,
+    Offer,
+    Rejection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReportedReply {
+    pub goal_id: String,
+    pub request_id: String,
+    pub revision: u64,
+    pub application_id: String,
+    pub review_digest: String,
+    pub attempt_id: String,
+    pub provider_ref: String,
+    pub settled_at: String,
+    pub response: EmployerResponse,
+    #[serde(deserialize_with = "required_option")]
+    pub received_on: Option<String>,
+    pub note: String,
+    pub recorded_at: String,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -516,6 +562,12 @@ pub(crate) struct Session {
     pub assessment: Option<Assessment>,
     pub packet: Option<Packet>,
     pub applications: Vec<Application>,
+    #[serde(skip_deserializing)]
+    pub reported_replies: Option<Vec<ReportedReply>>,
+    // The local state remembers only how many independently stored replies
+    // must exist. Neither this count nor any serialized projection proves one.
+    #[serde(default, skip_serializing)]
+    pub(super) employer_reply_count: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub companion_applications: Vec<super::companion_application::Receipt>,
     pub batches: Vec<Batch>,
@@ -534,6 +586,8 @@ impl Session {
             assessment: None,
             packet: None,
             applications: Vec::new(),
+            reported_replies: Some(Vec::new()),
+            employer_reply_count: 0,
             companion_applications: Vec::new(),
             batches: Vec::new(),
             turns: Vec::new(),

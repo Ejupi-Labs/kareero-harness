@@ -1,5 +1,7 @@
 # Feature Specification — Follow a company before it has an open vacancy
 
+The [first Follow and cold return](contracts/follow-the-first-company-from-a-saved-goal.md) connects the original Direct entry, applicant ownership, official review, saved reason and passive reopening for both earlier and newly confirmed Linux applicants.
+
 **Feature branch** `approved-followed-companies` · **Created** 2026-12-12 · **Status** Approved
 
 A person can keep track of a promising employer for a specific job-search goal before a suitable vacancy exists. They can come back to the exact company, remember their reason and see what the company published about unsolicited applications. [Feature issue](https://github.com/Ejupi-Labs/kareero-harness/issues/66)
@@ -43,7 +45,7 @@ The person chooses **Check official source** from a saved company. The last date
 - Lookup failure, invalid attribution, missing reason, an unavailable goal or uncertain ownership keeps Follow held. If storage cannot prove whether Follow committed, the person has an exact local Check before any retry.
 - Offline reopen, history, saved instructions, Back and exact Follow recovery keep their local behavior. Deliberate external actions are visibly distinct.
 - Earlier evidence may lack a publisher date. Its observation date remains available and does not stand in for the publisher date.
-- A clean older workspace and fresh storage may first show an empty shelf. Unreadable or ambiguous storage shows an unavailable state and preserves the existing data.
+- A clean older workspace and genuinely qualified fresh storage may first show an empty shelf after positive feature-specific unused proof. Unreadable, unattested or ambiguous storage shows an unavailable state and preserves the existing data.
 
 ## Requirements
 
@@ -89,3 +91,56 @@ The person chooses **Check official source** from a saved company. The last date
 ## Assumptions
 
 Only public, attributable organization pages accessible without login are eligible. This slice covers a deliberate exact page lookup and source Check, identity disambiguation, a goal-scoped reason and local recovery. Company discovery, scoring, automatic refresh, reason editing, unfollow, manual identity merge, linked-vacancy adoption, third-party research and application or outreach flows remain outside the slice. The supported platform claim is limited to ordinary desktop configurations with verified scope and storage behavior. The [acceptance matrix](acceptance-matrix.md) defines the evidence needed to make that claim.
+
+## Production Linux ownership foundation (T002–T003)
+
+The approved user journeys above remain the delivery goal. Implement their native prerequisites as separately reviewable increments. The first is a production Direct saved-goal entry and existing-only shelf reader for the independently settled first applicant. It establishes and rechecks the original committed writing directory, exact current selection and original goal. It can distinguish retired entry from unavailable storage and from an intact authorized shelf. It grants no source action or write. The ordinary first binding with no independently proved company-store lifecycle remains unavailable, even when its entry is otherwise valid. An unavailable shelf is not an empty shelf.
+
+The second increment establishes independently durable lifecycle/provisioning custody and the separately approved writer boundary. Existing positively settled version-two enrollments and newly enrolled first applicants have the same explicit migration route; neither is asked to register another applicant or Check a historical enrollment. A genuinely unused namespace can be reported only after positive feature-specific evidence, and creation can occur only under deliberate first Follow admission. In the later qualified integration, an eligible original unextended v2 owner can deliberately open the approved first-company review form without an empty-shelf claim. Missing, disputed or damaged lifecycle/original proof does not qualify for that first-review route. No first-use inference comes from absent files or from eligibility for verified public openings. An incomplete or damaged attempt remains held. The actual first usable end-to-end delivery still requires T004–T008 and its independent gates. Ordinary lookup, Follow, local recovery and subsequent source Check remain held until their respective approvals and acceptance checks.
+
+## Reject an unreadable shelf after closing its original snapshot
+
+When a verified company store contains a malformed or incomplete record, the saved-goal reader must withhold every company. If the read reached the original SQLite snapshot, complete its guarded close before interpreting a refusal just as for a valid result. If the original goal or applicant is no longer current, retire the view. A later explicit read of a restored original may succeed for an otherwise current child. Leave saved work and other readers unchanged. This refines FR-008 and FR-011 without adding a command or a write.
+
+## Hear the current goal and the result of opening Followed companies
+
+When a person opens Followed companies, make it clear which goal they are reading and what the desktop could establish. In the first-owner desktop the heading, goal and unavailable explanation were visible but the reader spoke only the heading. The Back button was almost touching the explanation.
+
+1. Keep the **Followed companies** heading, exact saved goal title, one current status and **Back to goal** together in reading order. Make the answer easy to distinguish from the goal label, allow long titles to wrap and separate Back from the explanation. Keep the actual focused outline inside the viewport. Fit the group when possible. If the group is taller than the window, keep the beginning and the next step reachable without nested scrolling or smaller text.
+2. On an owned arrival the person must hear the intended goal and the complete current explanation once. A prompt decision must not be lost behind the opening heading. For a delayed decision expose honest progress and an available Back action. Do not speak a provisional conclusion, repeat the completed answer through another channel or act again on keyboard auto-repeat.
+3. Preserve the existing difference between **Saved company records are unavailable.** and **Followed companies are unavailable for this goal.** Do not suggest there are no companies. This presentation still withholds ordinary company data and actions awaiting their own approval.
+4. Returning to the goal restores the original feature control. Later focus, selection, reading, scroll and navigation take precedence over a delayed answer or queued reveal. An old answer cannot displace another visit or a different goal. These changes do not authorize a new request, migration, Follow, source check or model action.
+
+## Hear the company answer after the goal closes
+
+When opening **Followed companies** from a saved goal, a person using the keyboard needs one uninterrupted move from the chosen action to the complete current answer. Losing the button must not silently place the reader on the heading before that answer can be read. The person must still be able to leave immediately or start reading while a reply is pending.
+
+Keep one heading, goal context, visible result and Back to goal. A focused entry may stay visibly in place as an unavailable current location during transfer. It cannot run again, become Back or open anything from the former goal. Do not retain any other affordance from that visit. On an uninterrupted arrival the final shelf contains no extra button. Later input or navigation belongs to the person. Preserve that input and expose the existing single answer without taking focus back. FR-001, FR-008, FR-011 and NF-01 apply.
+
+## Use Back during the first company answer
+
+A person pressing Back while the company result is pending can release at the same screen position and return once. If they move off the button or cancel, nothing is activated. They can start selecting text in the current view without the first character moving away from the pointer. The arrival must not become the next action. These are parts of the existing later-input and return guarantees.
+
+After a real press on Back ends without returning, the person may still be focused on that same control. If they had the status and Back fully in view, removing the temporary opener or progress footprint must keep the complete status and focused Back outline visible together when they still fit. In a compact doubled window, the earlier layout kept Back fixed while pressed, but the first line of the terminal answer became clipped when release outside the control removed the temporary opener. Correct only this release-induced clipping. The person’s subsequent movement, reading, selection, cancellation or departure keeps priority. The settled answer remains current with the existing single feedback path, and Back remains immediately usable.
+
+## Read the result without disturbing a selection
+
+While I select the goal, the previous message or the artwork notice, I can finish copying exactly what I selected. If my company list finishes loading, the new result remains separate, readable and aligned with the rest of the window. I can still find Back to goal where I left it.
+
+## Find Back after releasing the mouse elsewhere
+
+When I press **Back to goal** and move off the button before releasing, I can see whether Back still has focus. I can continue reading the answer or choose to return.
+
+On this shelf, draw the normal focus outline whenever Back actually has focus, including during a mouse press and after an outside release that leaves focus there. Keep all four edges visible with the status under the existing [passive release conditions](contracts/company-shelf-reader.md#keep-the-visible-back-group-through-passive-release). Remove the outline when Back loses focus. A hover or an earlier press alone must never show it. Keep the existing behavior for keyboard input, unavailable results, later scrolling, text selection and leaving the window. This refines FR-001 and SC-005.
+
+## Retry a Follow that could not start
+
+After an interrupted save I can check the original attempt locally. When Kareero proves that the attempt could not write, I can [retry the same Follow](contracts/retry-the-original-follow-after-a-local-check.md) if my review is still valid and the company remains unfollowed for this goal. If another request won, I can reopen the saved company without changing it. This refines FR-003, FR-008–FR-011 and SC-004–SC-005.
+
+## Open the page shown in the saved observation
+
+As a person returning to a saved employer, I want to open the exact **Page** I can see in **Official source**. [Open the saved official website](contracts/open-the-saved-official-website.md) defines FR-006 and FR-008 for this action. Show the company, date and full address before the decision. A single explicit activation can hand the address to the browser. The saved receipt, observations and application stay unchanged. A publisher mismatch prevents opening. On a stale or uncertain result, explain what happened and allow a local reread. Never open a replacement address automatically.
+
+## Recheck the official page on the selected Direct detail
+
+[Check the saved official source](contracts/check-the-saved-official-source.md) qualifies FR-005 through FR-011 for an existing Linux Direct association. Check only the saved official source on request. Show a newly observed invitation or its removal, unchanged information and uncertainty distinctly, without replacing the private reason, original outcome or any other goal’s evidence. The page check is a separate action from checking the local receipt.

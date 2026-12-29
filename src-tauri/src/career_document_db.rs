@@ -22,7 +22,7 @@ static LETTER_ATTEMPT_LOCK: Mutex<()> = Mutex::new(());
 
 // History already holds an original read. Never queue behind a packet user
 // that might itself need History, or change ordinary packet acquisition.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn try_packet_read() -> Result<MutexGuard<'static, ()>, VacancyError> {
     PACKET_LOCK.try_lock().map_err(|_| VacancyError::store())
 }

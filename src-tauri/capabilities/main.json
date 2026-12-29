@@ -46,6 +46,8 @@
     "allow-goal-vacancies",
     "allow-person-goal-navigation",
     "allow-move-saved-materials-entry",
+    "allow-read-followed-companies-shelf",
+    "allow-prior-application-reports",
     "allow-person-retained-search",
     "allow-saved-panta-criteria",
     "allow-goal-model-proposals",

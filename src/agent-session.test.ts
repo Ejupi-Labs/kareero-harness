@@ -6,7 +6,7 @@ import { mountApp } from './main';
 import * as applicationPacket from './application-packet';
 import * as vacancyAssessment from './vacancy-assessment';
 import { mountAgentSession, type AgentView } from './agent-session';
-import { agentToolOutcome, createAgentAdapter, type AgentApplication, type AgentChoices, type AgentSnapshot, type AgentTurn } from './local-agent-session';
+import { agentToolOutcome, createAgentAdapter, isAgentSnapshot, type AgentApplication, type AgentChoices, type AgentSnapshot, type AgentTurn } from './local-agent-session';
 import type { BrowserListing } from './browser-listings';
 import type { Goal } from './local-goals';
 import type { MatchingPlan } from './campaign-matching';
@@ -488,6 +488,155 @@ it.each(['pending', 'pending-linked'] as const)('leaves the exact earlier uncert
   expect(requests().filter(req => req.action === 'check')).toEqual([...earlierChecks, { action: 'check', original: data.row.request }]);
   expect(view.root.textContent).toContain(mode === 'pending-linked' ? 'Saved assessment for ' + data.goal.title : 'original assessment is unconfirmed');
   expect(fixture.ordinary.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+});
+
+describe('recorded responses on an older accepted application in the desktop', () => {
+  function history() {
+    const first = { ...applicant('sent'), receipt: { providerRef: 'accepted-first', attemptId: manualId, settledAt: at },
+      followup: { note: 'Prepare two questions.', reminderOn: '2026-12-11', updatedAt: at } };
+    const second = { ...applicant('sent'), id: laterId, reviewDigest: 'c'.repeat(64),
+      review: { ...first.review, recipient: 'another@example.org', subject: 'Another application', postingIdentity: 'sibling' },
+      receipt: { providerRef: 'accepted-second', attemptId: secondManualId, settledAt: at } };
+    const uncertain = { ...applicant('uncertain'), id: operationId, reviewDigest: 'e'.repeat(64) };
+    const state = withApplication('sent', 12);
+    state.applications = [first, second, uncertain];
+    state.reportedReplies = [];
+    const detail = { response: 'interview' as const, receivedOn: '2026-12-03', note: 'Morning call',
+      applicationId: first.id, reviewDigest: first.reviewDigest, ...first.receipt };
+    const report = { ...detail, requestId, revision: 13, goalId, recordedAt: '2026-12-04T10:00:00Z' };
+    const saved: AgentSnapshot = { ...state, revision: 13, reportedReplies: [report] };
+    const update = ['update_goal_agent_session', { input: {
+      goalId, requestId, expectedRevision: 12, action: { kind: 'record_employer_reply', ...detail },
+    } }];
+    return { first, second, uncertain, state, saved, report, update };
+  }
+
+  const field = (view: ReturnType<typeof setup>, part: string, app = applicationId) =>
+    view.root.querySelector<HTMLButtonElement>('[data-agent-focus="reply-' + part + '-' + app + '"]')!;
+  function fill(view: ReturnType<typeof setup>, part: string, value: string, app = applicationId) {
+    const input = field(view, part, app);
+    input.focus();
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function reportInterview(view: ReturnType<typeof setup>) {
+    field(view, 'open').click();
+    fill(view, 'type', 'interview');
+    fill(view, 'received', '2026-12-03');
+    fill(view, 'note', 'Morning call');
+    field(view, 'save').focus();
+    field(view, 'save').click();
+  }
+  const read = ['get_goal_agent_session', { input: { goalId } }];
+
+  it('explains a refused departure at the actual draft and lets the person cancel', async () => {
+    const { state } = history();
+    const native = vi.fn<Call>().mockResolvedValue(state);
+    const view = setup(native);
+    await view.open();
+    field(view, 'open').click();
+    fill(view, 'note', 'Keep these details');
+    view.button('Back to goal').focus(); view.button('Back to goal').click(); await flush();
+    const draft = field(view, 'note');
+    const notice = draft.closest('.agent-employer-replies')!.querySelector<HTMLElement>('[role="status"]')!;
+    expect(notice.textContent).toMatch(/save or cancel/i);
+    expect(notice.closest('.visually-hidden, [hidden]')).toBeNull();
+    expect(document.activeElement).toBe(notice);
+    expect(draft.value).toBe('Keep these details');
+    field(view, 'cancel').click();
+    view.button('Back to goal').click(); await flush();
+    expect(view.action('open-agent')).toBeTruthy();
+    expect(native.mock.calls).toEqual([read]);
+  });
+
+  it('does not reopen a canceled draft when a pending reply returns from Gmail approvals', async () => {
+    const { state, update } = history();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockRejectedValueOnce('unknown')
+      .mockResolvedValue(structuredClone(state));
+    const local = vi.fn<Call>(async name => {
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'manage_goal_gmail_mandate') return { status: 'listed', mandates: [], campaigns: [] };
+      throw new Error('No external action is expected');
+    });
+    const view = setup(native, undefined, { careerDocumentsInvoke: local });
+    await view.open();
+    reportInterview(view); await flush();
+    field(view, 'cancel').click();
+    view.button('Manage Gmail approvals').click(); await flush();
+    view.button('Back to agent session').click(); await flush();
+    expect(field(view, 'note').closest('form')?.hidden).toBe(true);
+    expect(field(view, 'check').closest('[hidden]')).toBeNull();
+    expect(field(view, 'note').value).toBe('');
+    field(view, 'check').click(); await flush();
+    expect(field(view, 'retry').hasAttribute('aria-disabled')).toBe(false);
+    view.button('Back to goal').click(); await flush();
+    expect(view.action('open-agent')).toBeTruthy();
+    expect(native.mock.calls).toEqual([read, update, read, read]);
+  });
+
+  it('finds the original report after a lost reply and reopens it without account access', async () => {
+    const { state, saved, update, second, uncertain } = history();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockRejectedValueOnce('outcome_unknown')
+      .mockResolvedValueOnce(saved).mockResolvedValueOnce(structuredClone(saved));
+    const offline = { models: [], accounts: [] };
+    const view = setup(native, offline);
+    await view.open();
+    expect(field(view, 'open', uncertain.id)).toBeNull();
+    expect(view.button('Check this attempt')).toBeTruthy();
+    expect(field(view, 'open').closest('article')?.textContent).toContain('accepted-first');
+    expect(field(view, 'open', second.id).closest('article')?.textContent).toContain('another@example.org');
+    reportInterview(view); await flush();
+    expect(native.mock.calls).toEqual([read, update]);
+    expect(view.root.textContent).not.toContain('Retry the same local action');
+    field(view, 'check').focus(); field(view, 'check').click(); await flush();
+    expect(native.mock.calls).toEqual([read, update, read]);
+    expect(field(view, 'open').closest('article')?.textContent).toContain('Morning call');
+    expect(field(view, 'open', second.id).closest('article')?.textContent).not.toContain('Morning call');
+    view.dispose(); view.root.remove();
+    const cold = setup(native, offline); await cold.open();
+    const article = field(cold, 'open').closest('article')!;
+    expect(article.textContent).toContain('Morning call');
+    expect(article.querySelector('time[datetime="2026-12-03"]')).toBeTruthy();
+    expect(cold.root.querySelector<HTMLTextAreaElement>('#agent-followup-note-' + applicationId)?.value).toBe('Prepare two questions.');
+    expect(native.mock.calls).toEqual([read, update, read, read]);
+  });
+
+  it('protects another report draft, selection and unfinished application mail during a delayed confirmation', async () => {
+    const { state, saved, second, update } = history();
+    const answer = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+    const view = setup(native); await view.open();
+    edit(view.root, 'agent-message', 'I can work on weekdays.');
+    field(view, 'open', second.id).click();
+    fill(view, 'type', 'offer', second.id);
+    reportInterview(view);
+    field(view, 'save').click();
+    fill(view, 'note', 'Offer details for the other role', second.id);
+    const later = field(view, 'note', second.id) as unknown as HTMLTextAreaElement;
+    later.setSelectionRange(6, 13, 'backward');
+    answer.resolve(saved); await flush();
+    expect(native.mock.calls).toEqual([read, update]);
+    expect(field(view, 'note', second.id)).toBe(later);
+    expect(document.activeElement).toBe(later);
+    expect([later.value, later.selectionStart, later.selectionEnd, later.selectionDirection])
+      .toEqual(['Offer details for the other role', 6, 13, 'backward']);
+    expect(view.root.querySelector<HTMLTextAreaElement>('#agent-message')?.value).toBe('I can work on weekdays.');
+    expect(field(view, 'open').closest('article')?.textContent).toContain('Morning call');
+  });
+
+  it('checks passively before retrying only the frozen request after an unresolved response', async () => {
+    const { state, saved, update } = history();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockRejectedValueOnce('unknown')
+      .mockResolvedValueOnce(structuredClone(state)).mockResolvedValueOnce(saved);
+    const view = setup(native); await view.open();
+    reportInterview(view); await flush();
+    field(view, 'check').click(); await flush();
+    expect(native.mock.calls).toEqual([read, update, read]);
+    field(view, 'retry').click(); await flush();
+    expect(native.mock.calls).toEqual([read, update, read, update]);
+    expect(field(view, 'open').closest('article')?.textContent).toContain('Morning call');
+  });
 });
 
 describe('direct saved-search arrival in the goal session', () => {
@@ -2730,6 +2879,430 @@ describe('inspecting local saved vacancies from the current session', () => {
     native.mockClear();
     return { ...view, native, state, forGoal, pending, assign };
   }
+
+  function acceptedHistory() {
+    const first = { ...applicant('sent'), review: { ...applicant('sent').review,
+      vacancyId: browser.id, vacancyTitle: browser.title, postingIdentity: 'a'.repeat(64) },
+      attemptId: manualId, receipt: { providerRef: 'accepted-earlier', attemptId: manualId, settledAt: at } };
+    const second = { ...first, id: laterId, reviewDigest: 'b'.repeat(64),
+      review: { ...first.review, recipient: 'different@example.org', subject: 'Second accepted application' },
+      attemptId: secondManualId, receipt: { providerRef: 'accepted-later', attemptId: secondManualId, settledAt: '2026-11-30T13:40:00Z' } };
+    const other = { ...first, id: operationId, reviewDigest: 'c'.repeat(64),
+      review: { ...first.review, vacancyId: vacancy.id, vacancyTitle: browser.title, recipient: 'other@example.org' },
+      attemptId: mandateId, receipt: { providerRef: 'other-acceptance', attemptId: mandateId, settledAt: at } };
+    const uncertain = { ...first, id: requestId, status: 'uncertain' as const, attemptId: null, receipt: null };
+    const state: AgentSnapshot = { ...withApplication('review', 9), vacancies: [browser, manualVacancy],
+      applications: [first, second, other, uncertain], reportedReplies: [{ goalId, requestId, revision: 6,
+        applicationId: first.id, reviewDigest: first.reviewDigest, ...first.receipt,
+        response: 'interview', receivedOn: null, note: 'Earlier employer reply', recordedAt: at }] };
+    return { state, first, second, other };
+  }
+
+  async function openedHistory(initial = acceptedHistory().state) {
+    let state = initial;
+    const forGoal = vi.fn(async (_id: string) => [listing]);
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return structuredClone(state);
+      throw new Error('Viewing application history must not mutate the session');
+    });
+    const view = setup(native, undefined, { inboxAdapter: { forGoal, pending: vi.fn(async () => null), assign: vi.fn() } });
+    await view.open();
+    return { ...view, native, forGoal, setState: (value: AgentSnapshot) => { state = value; } };
+  }
+
+  it.each(['interview', 'empty', 'unavailable'] as const)('reads only the selected accepted application and returns from its %s history', async projection => {
+    const { state, first, second } = acceptedHistory();
+    const replies = projection === 'interview' ? state.reportedReplies : projection === 'empty' ? [] : null;
+    const view = await openedHistory({ ...state, reportedReplies: replies });
+    edit(view.root, 'agent-message', 'Keep the application I am writing.');
+    const newerNote = view.root.querySelector<HTMLTextAreaElement>('#agent-followup-note-' + second.id)!;
+    newerNote.value = 'Ask for the fieldwork dates';
+    newerNote.dispatchEvent(new Event('input'));
+    const result = view.button('View browser listing');
+    result.focus(); result.click(); await flush();
+    const history = view.button('Application history for this listing');
+    history.focus(); history.click(); await flush();
+    const choice = view.root.querySelector<HTMLButtonElement>('[data-agent-focus="listing-application-' + first.id + '"]')!;
+    const date = choice.querySelector('time');
+    expect(date?.dateTime).toBe(first.receipt.settledAt);
+    expect(date?.textContent).toContain('UTC');
+    expect(choice.textContent).toContain(first.review.subject);
+    expect(choice.textContent).toContain(first.review.recipient);
+    choice.focus(); choice.click(); await flush();
+    const heading = view.root.querySelector<HTMLElement>('[data-agent-focus="application-' + first.id + '"]')!;
+    const card = heading.closest('article')!;
+    const descriptions = () => heading.getAttribute('aria-describedby')!.split(/\s+/).map(key => document.getElementById(key)!.textContent).join(' ');
+    expect(document.activeElement).toBe(heading);
+    expect(descriptions()).toContain('Gmail accepted the application');
+    expect(descriptions()).toContain(first.review.recipient);
+    expect(descriptions()).toContain(first.review.subject);
+    expect(descriptions()).not.toContain(second.review.recipient);
+    const jump = view.button('Go to employer replies');
+    expect(card.contains(jump)).toBe(true);
+    const repliesHeading = card.querySelector<HTMLElement>('.agent-employer-replies h4')!;
+    const panel = repliesHeading.closest('section')!;
+    expect(jump.getAttribute('aria-controls')).toBe(repliesHeading.id);
+    const previous = view.native.mock.calls.length;
+    jump.focus(); jump.click(); await flush();
+    expect(document.activeElement).toBe(repliesHeading);
+    expect(panel.textContent).toContain('Reported by you');
+    expect(panel.textContent).toContain(projection === 'interview' ? 'Earlier employer reply' :
+      projection === 'empty' ? 'No employer replies recorded.' : 'Saved reply history is unavailable.');
+    expect(panel.querySelector('form')?.hidden).toBe(true);
+    const returnToApplication = view.button('Back to this application');
+    returnToApplication.focus(); returnToApplication.click(); await flush();
+    expect(document.activeElement).toBe(heading);
+    expect(view.native.mock.calls).toHaveLength(previous);
+    const back = view.button('Back to listing history');
+    back.focus(); back.click(); await flush();
+    expect(document.activeElement).toBe(choice);
+    expect(descriptions()).toBe('Gmail accepted the application');
+    expect(jump.isConnected || returnToApplication.isConnected).toBe(false);
+    jump.click(); returnToApplication.click();
+    expect(document.activeElement).toBe(choice);
+    expect(newerNote.value).toBe('Ask for the fieldwork dates');
+    expect(view.root.querySelector<HTMLTextAreaElement>('#agent-message')?.value).toBe('Keep the application I am writing.');
+    expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+  });
+
+  it('distinguishes identical-looking sends and refuses to navigate to a replacement reply section', async () => {
+    const { state, first, second } = acceptedHistory();
+    const another = { ...second, review: first.review, receipt: { ...first.receipt, attemptId: second.receipt.attemptId } };
+    const view = await openedHistory({ ...state, applications: [first, another] });
+    const result = view.button('View browser listing');
+    result.focus(); result.click(); await flush();
+    const history = view.button('Application history for this listing');
+    history.focus(); history.click(); await flush();
+    const choice = (id: string) => view.root.querySelector<HTMLButtonElement>('[data-agent-focus="listing-application-' + id + '"]')!;
+    expect(choice(first.id).textContent).toContain(first.receipt.attemptId);
+    expect(choice(second.id).textContent).toContain(second.receipt.attemptId);
+    choice(first.id).focus(); choice(first.id).click(); await flush();
+    const heading = view.root.querySelector<HTMLElement>('[data-agent-focus="application-' + first.id + '"]')!;
+    const panel = heading.closest('article')!.querySelector<HTMLElement>('.agent-employer-replies')!;
+    const jump = view.button('Go to employer replies');
+    const replacement = panel.cloneNode(true);
+    panel.replaceWith(replacement);
+    jump.focus(); jump.click(); await flush();
+    expect(document.activeElement).toBe(jump);
+    const back = view.button('Back to listing history');
+    back.focus(); back.click(); await flush();
+    expect(document.activeElement).toBe(choice(first.id));
+  });
+
+  it.each(['later input', 'scroll away and back'] as const)('returns between preparation and multiple accepted applications after %s', async movement => {
+    const { state, first, second, other } = acceptedHistory();
+    const view = await openedHistory(state);
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, scope, back) => {
+      expect(scope).toEqual({ goalId, vacancyId: browser.id });
+      const answer = document.createElement('input');
+      const leave = document.createElement('button'); leave.textContent = 'Back to listing'; leave.onclick = back;
+      host.append(answer, leave); answer.focus(); return { dispose() {}, requestBack: back, interruptGoalDeparture: vi.fn() };
+    });
+    try {
+      edit(view.root, 'agent-saved-terms', 'coastal team');
+      edit(view.root, 'agent-message', 'Keep the new application composition.');
+      const result = view.button('View browser listing');
+      result.focus(); result.click(); await flush();
+      const header = view.root.querySelector<HTMLElement>('.agent-detail-heading')!;
+      const packet = view.button('Prepare or reopen CV and letter');
+      const assess = view.button('Assess for this goal');
+      const history = view.button('Application history for this listing');
+      const backResults = view.button('Back to saved results');
+      expect([...header.querySelectorAll('button')]).toEqual([packet, assess, history, backResults]);
+      expect([...header.querySelectorAll('.button-primary')]).toEqual([packet]);
+      expect(header.textContent).not.toContain(first.review.recipient);
+      expect(history.compareDocumentPosition(view.root.querySelector('.browser-observation')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      packet.focus(); packet.click(); await flush();
+      expect(history.isConnected).toBe(false);
+      expect(header.querySelector('[aria-label="Accepted applications for this listing"]')).toBeNull();
+      const leave = view.button('Back to listing');
+      leave.focus(); leave.click(); await flush();
+      expect(document.activeElement).toBe(packet);
+      expect(view.button('Application history for this listing')).toBe(history);
+
+      history.focus(); history.click(); await flush();
+      const choices = [...header.querySelectorAll<HTMLButtonElement>('[data-agent-focus^="listing-application-"]')];
+      expect(choices.map(choice => choice.dataset.agentFocus)).toEqual([
+        'listing-application-history', 'listing-application-' + second.id, 'listing-application-' + first.id,
+      ]);
+      expect(header.textContent).not.toContain(other.review.recipient);
+      const earlier = choices[2];
+      earlier.focus(); earlier.click(); await flush();
+      const accepted = view.root.querySelector<HTMLElement>('[data-agent-focus="application-' + first.id + '"]')!;
+      expect(document.activeElement).toBe(accepted);
+      expect(accepted.closest('article')!.textContent).toContain('Earlier employer reply');
+      const returnToListing = view.button('Back to listing history');
+      const read = deferred();
+      view.forGoal.mockReturnValueOnce(read.promise as Promise<BrowserListing[]>);
+      returnToListing.focus(); returnToListing.click(); await flush();
+      const message = view.root.querySelector<HTMLTextAreaElement>('#agent-message')!;
+      const viewport = document.defaultView!;
+      const baseline = viewport.scrollY;
+      const oldTop = Object.getOwnPropertyDescriptor(viewport, 'scrollY');
+      try {
+        if (movement === 'later input') {
+          message.focus(); edit(view.root, message.id, 'My later composition.');
+          message.setSelectionRange(3, 10, 'backward');
+        } else {
+          Object.defineProperty(viewport, 'scrollY', { configurable: true, value: baseline + 35 });
+          viewport.dispatchEvent(new Event('scroll'));
+          Object.defineProperty(viewport, 'scrollY', { configurable: true, value: baseline });
+          viewport.dispatchEvent(new Event('scroll'));
+        }
+        read.resolve([listing]); await flush();
+        expect(document.activeElement).toBe(movement === 'later input' ? message : returnToListing);
+        if (movement === 'later input') {
+          expect([message.value, message.selectionStart, message.selectionEnd, message.selectionDirection])
+            .toEqual(['My later composition.', 3, 10, 'backward']);
+        }
+        expect(returnToListing.isConnected).toBe(true);
+      } finally {
+        if (oldTop) Object.defineProperty(viewport, 'scrollY', oldTop);
+        else Reflect.deleteProperty(viewport, 'scrollY');
+      }
+      returnToListing.focus(); returnToListing.click(); await flush();
+      expect(document.activeElement).toBe(earlier);
+
+      packet.focus(); packet.click(); await flush();
+      expect(earlier.isConnected).toBe(false);
+      const leaveAgain = view.button('Back to listing');
+      leaveAgain.focus(); leaveAgain.click(); await flush();
+      expect(document.activeElement).toBe(packet);
+      expect(header.querySelector('[data-agent-focus="listing-application-' + first.id + '"]')).toBeTruthy();
+      backResults.focus(); backResults.click(); await flush();
+      expect(document.activeElement).toBe(view.button('View browser listing'));
+      expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('coastal team');
+      expect(view.root.querySelector<HTMLTextAreaElement>('#agent-message')?.value).toBe(movement === 'later input'
+        ? 'My later composition.' : 'Keep the new application composition.');
+      expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+      expect(install).toHaveBeenCalledTimes(2);
+    } finally { install.mockRestore(); }
+  });
+
+  it('keeps preparation available after acceptance drift and retires both actions if their Browser source drifts', async () => {
+    const { state, first, second } = acceptedHistory();
+    const view = await openedHistory(state);
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
+      const leave = document.createElement('button'); leave.textContent = 'Back to listing'; leave.onclick = back;
+      host.append(leave); leave.focus(); return { dispose() {}, requestBack: back, interruptGoalDeparture: vi.fn() };
+    });
+    try {
+      view.button('View browser listing').click(); await flush();
+      const history = view.button('Application history for this listing');
+      const packet = view.button('Prepare or reopen CV and letter');
+      history.focus(); history.click(); await flush();
+      const earlier = view.root.querySelector<HTMLButtonElement>('[data-agent-focus="listing-application-' + first.id + '"]')!;
+      earlier.focus(); earlier.click(); await flush();
+      view.setState({ ...state, revision: 10, applications: [second], reportedReplies: null });
+      view.button('Check session').click(); await flush();
+      expect(earlier.isConnected).toBe(false);
+      const back = view.button('Back to listing history');
+      back.focus(); back.click(); await flush();
+      expect(document.activeElement).toBe(history);
+      expect(view.root.querySelector('.agent-listing-detail')?.textContent).toMatch(/earlier application could not be confirmed/i);
+      expect(packet.isConnected).toBe(true);
+      packet.focus(); packet.click(); await flush();
+      view.forGoal.mockResolvedValueOnce([]);
+      const leave = view.button('Back to listing');
+      leave.focus(); leave.click(); await flush();
+      expect(document.activeElement).toBe(view.button('Back to saved results'));
+      expect(packet.isConnected).toBe(false);
+      expect(history.isConnected).toBe(false);
+      expect(view.root.querySelector('.agent-listing-detail')?.textContent).toMatch(/unavailable|could not read/i);
+      expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+    } finally { install.mockRestore(); }
+  });
+
+  it('jumps to the exact earlier acceptance and replies, retaining another application draft and search on both returns', async () => {
+    const { state, first, second, other } = acceptedHistory();
+    const view = await openedHistory(state);
+    edit(view.root, 'agent-saved-terms', 'coastal team');
+    edit(view.root, 'agent-message', 'Keep the new application composition.');
+    const newerNote = view.root.querySelector<HTMLTextAreaElement>('#agent-followup-note-' + second.id)!;
+    newerNote.value = 'Keep the newer follow-up';
+    newerNote.dispatchEvent(new Event('input'));
+    const result = view.button('View browser listing');
+    result.focus(); result.click(); await flush();
+    const detail = view.root.querySelector<HTMLElement>('.agent-listing-detail')!;
+    const history = view.button('Application history for this listing');
+    expect(detail.textContent).not.toContain(first.review.recipient);
+    history.focus(); history.click(); await flush();
+    const firstChoice = detail.querySelector<HTMLButtonElement>('[data-agent-focus="listing-application-' + first.id + '"]')!;
+    const secondChoice = detail.querySelector<HTMLButtonElement>('[data-agent-focus="listing-application-' + second.id + '"]')!;
+    expect(firstChoice).toBeTruthy();
+    expect(secondChoice).toBeTruthy();
+    expect(detail.querySelector('[data-agent-focus="listing-application-' + other.id + '"]')).toBeNull();
+    expect(detail.textContent).toContain(first.review.recipient);
+    expect(detail.textContent).toContain(second.review.recipient);
+    firstChoice.focus(); firstChoice.click(); await flush();
+    const heading = view.root.querySelector<HTMLElement>('[data-agent-focus="application-' + first.id + '"]')!;
+    const card = heading.closest('article')!;
+    expect(document.activeElement).toBe(heading);
+    expect(card.textContent).toContain('accepted-earlier');
+    expect(card.textContent).toContain('Earlier employer reply');
+    expect(card.textContent).not.toContain('accepted-later');
+    const back = [...card.querySelectorAll('button')].find(button => button.textContent === 'Back to listing history')!;
+    back.focus(); back.click(); await flush();
+    expect(document.activeElement).toBe(firstChoice);
+    view.button('Back to saved results').click(); await flush();
+    expect(document.activeElement).toBe(view.button('View browser listing'));
+    expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('coastal team');
+    expect(view.root.querySelector<HTMLTextAreaElement>('#agent-message')?.value).toBe('Keep the new application composition.');
+    expect(view.root.querySelector<HTMLTextAreaElement>('#agent-followup-note-' + second.id)?.value).toBe('Keep the newer follow-up');
+    expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+  });
+
+  it('does not open a replacement singleton when the displayed history action is refreshed', async () => {
+    const { state, first, second } = acceptedHistory();
+    const view = await openedHistory({ ...state, applications: [first], reportedReplies: null });
+    view.button('View browser listing').click(); await flush();
+    const history = view.button('Application history for this listing');
+    view.setState({ ...state, revision: 10, applications: [second], reportedReplies: null });
+    history.focus(); history.click(); await flush();
+    expect(view.root.querySelector('.agent-listing-detail')?.textContent).toMatch(/applications changed|could not confirm/i);
+    expect(document.activeElement).not.toBe(view.root.querySelector('[data-agent-focus="application-' + second.id + '"]'));
+    expect(view.root.querySelector('[data-agent-focus="return-listing-application"]')).toBeNull();
+    expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+  });
+
+  it('retires a detached history choice even when the new card has its old application ID', async () => {
+    const { state, first, second } = acceptedHistory();
+    const view = await openedHistory({ ...state, applications: [first, second], reportedReplies: null });
+    view.button('View browser listing').click(); await flush();
+    const history = view.button('Application history for this listing');
+    history.focus(); history.click(); await flush();
+    const choice = view.root.querySelector<HTMLButtonElement>('[data-agent-focus="listing-application-' + first.id + '"]')!;
+    const changed = { ...first, attemptId: requestId, receipt: { ...first.receipt, attemptId: requestId, providerRef: 'replacement-acceptance' } };
+    view.setState({ ...state, revision: 10, applications: [changed, second], reportedReplies: null });
+    view.button('Check session').click(); await flush();
+    expect(choice.isConnected).toBe(false);
+    const calls = view.native.mock.calls.length;
+    choice.click(); await flush();
+    expect(view.native.mock.calls).toHaveLength(calls);
+    expect(view.root.querySelector('[data-agent-focus="return-listing-application"]')).toBeNull();
+  });
+
+  it('keeps the original in-place return usable when the person edits elsewhere during its read', async () => {
+    const { state, first } = acceptedHistory();
+    const view = await openedHistory({ ...state, applications: [first], reportedReplies: null });
+    view.button('View browser listing').click(); await flush();
+    const history = view.button('Application history for this listing');
+    history.focus(); history.click(); await flush();
+    const back = view.button('Back to listing');
+    let resolve!: (value: BrowserListing[]) => void;
+    const pending = new Promise<BrowserListing[]>(done => { resolve = done; });
+    view.forGoal.mockReturnValueOnce(pending);
+    back.focus(); back.click(); await flush();
+    const message = view.root.querySelector<HTMLTextAreaElement>('#agent-message')!;
+    message.focus();
+    edit(view.root, 'agent-message', 'Later message while returning.');
+    message.setSelectionRange(2, 8, 'backward');
+    resolve([listing]); await flush();
+    expect(document.activeElement).toBe(message);
+    expect([message.value, message.selectionStart, message.selectionEnd, message.selectionDirection])
+      .toEqual(['Later message while returning.', 2, 8, 'backward']);
+    const currentBack = view.button('Back to listing');
+    expect(currentBack.isConnected).toBe(true);
+    currentBack.focus(); currentBack.click(); await flush();
+    expect(document.activeElement).toBe(history);
+    expect(view.root.querySelector<HTMLTextAreaElement>('#agent-message')?.value).toBe('Later message while returning.');
+  });
+
+  it.each([undefined, null])('rejects contradictory native outer attempt claims even without a reply projection · %s', reportedReplies => {
+    const { state, first, second } = acceptedHistory();
+    const uncertain = { ...second, status: 'uncertain' as const, receipt: null };
+    expect(isAgentSnapshot({ ...state, applications: [first, second], reportedReplies }, goalId)).toBe(true);
+    for (const applications of [[{ ...first, attemptId: null }], [{ ...first, attemptId: second.attemptId }],
+      [{ ...first, attemptId: 'private invalid value' }], [first, { ...uncertain, attemptId: first.attemptId }]]) {
+      expect(isAgentSnapshot({ ...state, applications, reportedReplies }, goalId)).toBe(false);
+    }
+    const { attemptId: _legacy, ...old } = first;
+    expect(isAgentSnapshot({ ...state, applications: [old], reportedReplies }, goalId)).toBe(true);
+    expect(isAgentSnapshot({ ...state, applications: [old, { ...uncertain, attemptId: first.attemptId }], reportedReplies }, goalId)).toBe(false);
+  });
+
+  it('keeps the original history return when an independent session read is already in progress', async () => {
+    const { state, first } = acceptedHistory();
+    const initial = { ...state, applications: [first], reportedReplies: null };
+    const view = await openedHistory(initial);
+    view.button('View browser listing').click(); await flush();
+    const history = view.button('Application history for this listing');
+    history.focus(); history.click(); await flush();
+    const waiting = deferred();
+    view.native.mockReturnValueOnce(waiting.promise);
+    view.button('Check session').click(); await flush();
+    const back = view.button('Back to listing');
+    back.focus(); back.click(); await flush();
+    expect(view.root.querySelector('.agent-listing-detail')?.hasAttribute('hidden')).toBe(false);
+    expect(view.root.querySelector('.agent-listing-detail')?.textContent).toMatch(/checking|check.*again/i);
+    expect(back.isConnected).toBe(true);
+    expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+    waiting.resolve(initial); await flush();
+    const currentBack = view.button('Back to listing');
+    currentBack.focus(); currentBack.click(); await flush();
+    expect(document.activeElement).toBe(history);
+  });
+
+  it.each([undefined, null])('refuses duplicate application or attempt identities even without a verified reply projection · %s', reportedReplies => {
+    const { state, first, second } = acceptedHistory();
+    for (const applications of [[first, { ...second, id: first.id }], [first, { ...second, receipt: first.receipt }],
+      [first, { ...second, receipt: { ...second.receipt, providerRef: ' malformed ' } }]]) {
+      expect(isAgentSnapshot({ ...state, applications, reportedReplies }, goalId)).toBe(false);
+    }
+    expect(isAgentSnapshot({ ...state, reportedReplies }, goalId)).toBe(true);
+  });
+
+  it.each(['unavailable', 'empty again', 'reports restored'] as const)(
+    'repaints the same-revision reply projection during an accepted history jump · %s', async outcome => {
+      const { state, first } = acceptedHistory();
+      const prior = outcome === 'unavailable' ? [] : null;
+      const next = outcome === 'unavailable' ? null : outcome === 'empty again' ? [] : state.reportedReplies;
+      const view = await openedHistory({ ...state, applications: [first], reportedReplies: prior });
+      const open = view.root.querySelector<HTMLButtonElement>('#reply-open-' + first.id)!;
+      open.click();
+      const response = view.root.querySelector<HTMLSelectElement>('#reply-type-' + first.id)!;
+      response.value = 'reply';
+      response.dispatchEvent(new Event('change', { bubbles: true }));
+      const note = view.root.querySelector<HTMLTextAreaElement>('#reply-note-' + first.id)!;
+      note.value = 'Keep my later response draft';
+      note.dispatchEvent(new Event('input', { bubbles: true }));
+      note.setSelectionRange(5, 10, 'backward');
+      edit(view.root, 'agent-message', 'Keep the unrelated new composition.');
+      const save = view.root.querySelector<HTMLButtonElement>('#reply-save-' + first.id)!;
+      expect(save.getAttribute('aria-disabled') === 'true').toBe(prior === null);
+      view.button('View browser listing').click(); await flush();
+      const history = view.button('Application history for this listing');
+      view.setState({ ...state, applications: [first], reportedReplies: next });
+      history.focus(); history.click(); await flush();
+      const card = view.root.querySelector<HTMLElement>('[data-agent-focus="application-' + first.id + '"]')!.closest('article')!;
+      expect(document.activeElement).toBe(card.querySelector('h3'));
+      const empty = card.querySelector<HTMLElement>('#reply-history-state-' + first.id)!;
+      if (outcome === 'reports restored') {
+        expect(empty.hidden).toBe(true);
+        expect(card.textContent).toContain('Earlier employer reply');
+      } else {
+        expect(empty.hidden).toBe(false);
+        expect(empty.textContent).toBe(outcome === 'unavailable' ? 'Saved reply history is unavailable.' : 'No employer replies recorded.');
+      }
+      expect(save.getAttribute('aria-disabled') === 'true').toBe(outcome === 'unavailable');
+      expect(card.querySelector('#reply-note-' + first.id)).toBe(note);
+      expect([note.value, note.selectionStart, note.selectionEnd, note.selectionDirection]).toEqual(['Keep my later response draft', 5, 10, 'backward']);
+      expect(view.root.querySelector<HTMLTextAreaElement>('#agent-message')?.value).toBe('Keep the unrelated new composition.');
+      expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+    });
+
+  it('keeps the person in the original inspection if the linked source disappears before a history choice', async () => {
+    const { state, first } = acceptedHistory();
+    const view = await openedHistory({ ...state, applications: [first], reportedReplies: null });
+    view.button('View browser listing').click(); await flush();
+    const history = view.button('Application history for this listing');
+    view.forGoal.mockResolvedValueOnce([]);
+    history.focus(); history.click(); await flush();
+    expect(view.root.querySelector('.agent-listing-detail')?.textContent).toMatch(/unavailable|could not confirm/i);
+    expect(document.activeElement).not.toBe(view.root.querySelector('[data-agent-focus="application-' + first.id + '"]'));
+    expect(view.native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+  });
 
   it.each(['browser', 'manual'] as const)('places the personal %s document action beside the verified title before evidence', async kind => {
     const view = await opened();

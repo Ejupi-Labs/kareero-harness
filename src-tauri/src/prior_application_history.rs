@@ -1,5 +1,6 @@
 //! Native report storage on a prepared pair supplied by the applicant's writing-namespace owner.
 mod admission;
+mod amendment;
 mod continuation;
 pub(crate) use continuation::HistoryContinuations;
 mod page;
@@ -7,20 +8,22 @@ pub(crate) use page::*;
 mod previous_saves;
 mod schema;
 pub(crate) use admission::*;
-pub(crate) use previous_saves::publish_previous_report_saves;
+pub(crate) use amendment::*;
 #[cfg(test)]
 use previous_saves::read_previous_report_saves;
+pub(crate) use previous_saves::{
+    PersonalReportProjection, PersonalReportReturnSummary, publish_previous_report_saves,
+    read_personal_report_return, read_personal_reports,
+};
 
 use crate::{
     campaign::prior_application_history::{OwnedPosting, PostingReference},
     saved_goal_entries::{ApplicantSelection, HeldSavedGoal},
 };
 use private_sqlite::{
-    PreparedPair, PreparedPairCustody, PreparedPairUse, PreparedRows, PrivateStoreUnavailable,
-    read_prepared_pair,
+    PreparedPair, PreparedPairCustody, PreparedPairResult, PreparedPairUse, PreparedRows,
+    PrivateStoreUnavailable, read_prepared_pair, write_prepared_pair,
 };
-#[cfg(test)]
-use private_sqlite::{PreparedPairResult, write_prepared_pair};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -38,7 +41,7 @@ use uuid::Uuid;
 const FILE: &str = "prior-application-reports.sqlite3";
 const PAGE_SIZE: usize = 20;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ReportSelection {
     applicant: Uuid,
     goal: Uuid,
@@ -79,7 +82,7 @@ impl ReportSelection {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct HistoryEntryScope {
     profile: (u64, u64),
     selection: ReportSelection,
@@ -112,6 +115,7 @@ impl HistoryEntryScope {
 /// Reading the already-held selection at a pager cut must not reacquire its registry or call SQLite.
 pub(crate) trait ReportWritingNamespace: PreparedPairCustody {
     fn selection(&self) -> ApplicantSelection;
+    fn original_profile(&self) -> &File;
     fn original_workspace(&self) -> &File;
     fn committed_writing_directory(&self) -> &File;
 }
@@ -135,10 +139,7 @@ fn check_owner(
     held.check_current().map_err(|_| PrivateStoreUnavailable)?;
     if !namespace.originals_current(PreparedPairUse::OriginalObjects)
         || held.applicant != namespace.selection()
-        || !same_directory(
-            held.original_profile.as_fd(),
-            namespace.original_workspace(),
-        )?
+        || !same_directory(held.original_profile.as_fd(), namespace.original_profile())?
     {
         return Err(PrivateStoreUnavailable);
     }
@@ -202,7 +203,6 @@ fn physical_scope(
     Ok(hash.finalize().into())
 }
 
-#[cfg(test)]
 fn empty_original_files(pair: &PreparedPair<'_>) -> Result<bool, PrivateStoreUnavailable> {
     for fd in [pair.main.leaf, pair.journal] {
         let file = File::from(
@@ -218,7 +218,6 @@ fn empty_original_files(pair: &PreparedPair<'_>) -> Result<bool, PrivateStoreUna
 }
 
 /// Format only an independently admitted new, pristine report pair during a deliberate local operation.
-#[cfg(test)]
 pub(crate) fn initialize_original(
     pair: PreparedPair<'_>,
     custody: &impl ReportWritingNamespace,
@@ -237,7 +236,15 @@ pub(crate) fn initialize_original(
     let Ok(scope) = physical_scope(&pair, custody) else {
         return PreparedPairResult::CheckOriginal;
     };
-    let result = write_prepared_pair(pair, custody, |rows| {
+    let current = |_| held.check_current().is_ok();
+    let Ok(settlement) = ReportSettlementLease::hold(held, posting, &current) else {
+        return PreparedPairResult::CheckOriginal;
+    };
+    let joined = admission::ReportCommitCustody {
+        store: custody,
+        settlement: &settlement,
+    };
+    let result = write_prepared_pair(pair, &joined, |rows| {
         check_owner(held, custody)?;
         schema::initialize(rows, selection.applicant, &scope)?;
         check_owner(held, custody)
@@ -259,7 +266,6 @@ pub(crate) enum ReportedChannel {
     Unknown,
 }
 impl ReportedChannel {
-    #[cfg(test)]
     fn stored(self) -> &'static str {
         match self {
             Self::EmployerWebsite => "employer_website",
@@ -280,7 +286,7 @@ impl ReportedChannel {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ReportOrigin {
     ApplicantReported,
@@ -309,7 +315,7 @@ fn validate_application_date(value: Option<&str>) -> Result<(), PrivateStoreUnav
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReportSummary {
     report_id: Uuid,

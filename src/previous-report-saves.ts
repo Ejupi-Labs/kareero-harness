@@ -49,7 +49,7 @@ function validReceipt(receipt: OriginalReportReceipt, row: Original, posting: Po
       receipt.report.applicationDate === row.applicationDate));
 }
 
-function recognizedOriginal(row: Original, posting: PostingReference) {
+export function recognizedOriginal(row: Original, posting: PostingReference) {
   if (!row || !isGoalId(row.requestId) || !Number.isSafeInteger(row.saveNumber) || row.saveNumber < 1) return false;
   const hasFields = typeof row.reportedChannel === 'string' && Object.hasOwn(channelLabels, row.reportedChannel) &&
     (row.applicationDate === null || typeof row.applicationDate === 'string' && calendarDate(row.applicationDate));
@@ -322,6 +322,7 @@ export function previousReportSaves(
   return {
     panel,
     open: () => readForDisplay([panel, newActionArea], display),
+    openVerified: (view: NonNullable<View>) => display(view),
     canStartNew: async () => newOffered(await current()),
     reviewNew(affected: Node[], ready: () => void, held: () => void) {
       return readForDisplay(affected, view => {

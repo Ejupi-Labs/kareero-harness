@@ -5,6 +5,21 @@ use std::{cell::Cell, fs::File, path::Path, sync::Arc};
 use tauri::{Manager, State, WebviewWindow};
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+mod company_follow;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use company_follow::tests::assert_direct_company_follow;
+#[cfg(target_os = "linux")]
+pub(crate) use company_follow::{
+    CompanyChannelPreview, CompanyReviewPreview, CompanySourcePreview, CompanyVisit,
+};
+#[cfg(target_os = "linux")]
+mod company_records;
+#[cfg(target_os = "linux")]
+pub(crate) use company_records::*;
+mod company_shelf;
+pub(crate) use company_shelf::*;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ApplicantSelection {
     pub(crate) applicant_id: Uuid,
@@ -23,6 +38,28 @@ pub(crate) trait HeldApplicantSelection {
     #[cfg(target_os = "linux")]
     fn assessment_writing_root(&self) -> Option<&File> {
         None
+    }
+    /// Lend the original company root only for the existing-only shelf read.
+    #[cfg(target_os = "linux")]
+    fn company_writing_root(&self) -> Option<&CompanyWritingRoot<'_>> {
+        None
+    }
+    #[cfg(target_os = "linux")]
+    fn company_review_owner(
+        &self,
+    ) -> Option<&crate::applicant_enrollment_bootstrap::linux::company_consent::OwnerBinding> {
+        None
+    }
+    /// Lend the independently held writing owner for exactly the History purpose.
+    #[cfg(target_os = "linux")]
+    fn with_report_owner(
+        &self,
+        _access: crate::applicant_enrollment_bootstrap::linux::anchor::WritingAccess,
+        _visit: &mut dyn FnMut(
+            &crate::applicant_enrollment_bootstrap::linux::anchor::HeldWritingOwner<'_>,
+        ) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
     }
 }
 
@@ -75,6 +112,12 @@ pub(crate) enum ApplicantPurpose {
     OpeningCommit,
     #[cfg(target_os = "linux")]
     OpeningHistory,
+    #[cfg(target_os = "linux")]
+    CompanyShelf,
+    #[cfg(target_os = "linux")]
+    CompanyReview,
+    #[cfg(target_os = "linux")]
+    CompanyFollowCheck,
     PriorApplicationHistory,
 }
 
@@ -100,7 +143,14 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
     ) -> Result<(), Unavailable> {
         // The default visitor only has a selection, never an assessment grant.
         #[cfg(target_os = "linux")]
-        if purpose.personal_opening() {
+        if purpose.personal_opening()
+            || matches!(
+                purpose,
+                ApplicantPurpose::CompanyShelf
+                    | ApplicantPurpose::CompanyReview
+                    | ApplicantPurpose::CompanyFollowCheck
+            )
+        {
             return Err(Unavailable);
         }
         if !self.permits(purpose) {
@@ -122,8 +172,8 @@ impl ApplicantPurpose {
 
 pub(crate) struct SavedGoalApplicantIssuer(pub(crate) Arc<dyn ApplicantAuthority>);
 
-pub(super) fn applicant_issuer(
-    window: &WebviewWindow,
+pub(super) fn applicant_issuer<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
     purpose: ApplicantPurpose,
 ) -> Option<Arc<dyn ApplicantAuthority>> {
     if window.label() != "main" {
@@ -280,6 +330,35 @@ impl Entries {
             Continuity,
         ) -> Result<(T, Option<(Uuid, Route)>), Unavailable>,
     ) -> Result<T, Unavailable> {
+        self.with_applicant_route_checks(
+            caller,
+            handle,
+            issuer,
+            purpose,
+            |entry, applicant, goal, selected, full, _, continuity| {
+                action(entry, applicant, goal, selected, full, continuity)
+            },
+        )
+    }
+
+    /// Retain the full original route check and expose its non-reentrant
+    /// physical witness only for callers that need another held pager.
+    pub(super) fn with_applicant_route_checks<T>(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        issuer: &dyn ApplicantAuthority,
+        purpose: ApplicantPurpose,
+        action: impl FnOnce(
+            &Entry,
+            ApplicantSelection,
+            &Goal,
+            &dyn HeldApplicantSelection,
+            &dyn Fn() -> Result<(), Unavailable>,
+            &dyn Fn() -> Result<(), Unavailable>,
+            Continuity,
+        ) -> Result<(T, Option<(Uuid, Route)>), Unavailable>,
+    ) -> Result<T, Unavailable> {
         let original = self.get(caller, handle)?;
         let selected = original.applicant.ok_or(Unavailable)?;
         if !issuer.permits(purpose) {
@@ -326,26 +405,40 @@ impl Entries {
                 }
                 let action_invoked = Cell::new(false);
                 let action_succeeded = Cell::new(false);
-                let outcome = original
-                    .goal
-                    .read_with_file_check(current, |goal, check_file| {
-                        if goal != original.opened {
-                            return Err(Unavailable);
-                        }
-                        let recheck = || {
-                            if !current() {
+                let outcome =
+                    original
+                        .goal
+                        .read_with_held_witness(current, |goal, check_file, held_file| {
+                            if goal != original.opened {
                                 return Err(Unavailable);
                             }
-                            check_file().inspect_err(|_| lost.set(true))
-                        };
-                        recheck()?;
-                        action_invoked.set(true);
-                        let result =
-                            action(entry, selected, &goal, held, &recheck, continuity.clone());
-                        action_succeeded.set(result.is_ok());
-                        recheck()?;
-                        result
-                    });
+                            let recheck = || {
+                                if !current() {
+                                    return Err(Unavailable);
+                                }
+                                check_file().inspect_err(|_| lost.set(true))
+                            };
+                            let recheck_held = || {
+                                if !current() {
+                                    return Err(Unavailable);
+                                }
+                                held_file().inspect_err(|_| lost.set(true))
+                            };
+                            recheck()?;
+                            action_invoked.set(true);
+                            let result = action(
+                                entry,
+                                selected,
+                                &goal,
+                                held,
+                                &recheck,
+                                &recheck_held,
+                                continuity.clone(),
+                            );
+                            action_succeeded.set(result.is_ok());
+                            recheck()?;
+                            result
+                        });
                 if outcome.is_err() && (!action_invoked.get() || action_succeeded.get()) {
                     lost.set(true);
                 }
@@ -356,7 +449,7 @@ impl Entries {
                 }
                 let (value, change) = outcome?;
                 if let Some((handle, route)) = change {
-                    entry.retire_personal_review();
+                    entry.retire_entry_reviews();
                     entry.handle = handle;
                     entry.route = route;
                     changed = Some(handle);
@@ -383,7 +476,7 @@ impl Entries {
             .as_mut()
             .filter(|entry| entry.handle == handle && entry.caller == *caller)
         {
-            entry.retire_personal_review();
+            entry.retire_entry_reviews();
             entry.applicant = None;
         }
         Ok(())
@@ -565,7 +658,7 @@ impl Entries {
             entry.handle == handle && entry.caller == *caller
                 && matches!(entry.route, Route::Feature(child) if child.feature == SavedGoalFeature::VerifiedOpenings)
         }) {
-            entry.retire_personal_review();
+            entry.retire_entry_reviews();
             entry.applicant = None;
         }
         Ok(())
@@ -833,7 +926,8 @@ pub(crate) async fn return_from_followed_companies(
 mod tests;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::{
-    PersonalOpeningEvidence, assert_first_public_routes, assert_personal_opening_cycle,
+    PersonalOpeningEvidence, assert_company_shelf_fresh_child, assert_company_shelf_wire,
+    assert_first_public_routes, assert_personal_opening_cycle,
     assert_personal_opening_directory_capacity, with_first_public_reply_fixture,
     write_personal_opening_cycle,
 };

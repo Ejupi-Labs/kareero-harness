@@ -4,6 +4,7 @@ import { validSelection, type Finding } from './local-assessments';
 import type { PacketDraft } from './local-packets';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import { isManualListing } from './local-manual-listings';
+import { verifiedAcceptances, verifiedReplyList, type EmployerReply, type RecordReply } from './employer-reply';
 
 export type AgentVacancy = { id: string; title: string; employer: string | null; provider: string; observedAt: string };
 export type AgentPacket = { vacancyId: string; operationId: string | null; version: number | null; facts: { id: string; revision: string }[]; draft?: PacketDraft | null };
@@ -37,6 +38,7 @@ export type AgentApplication = {
     campaignMail?: CampaignMailEvidence;
   };
   mandateId: string | null;
+  attemptId?: string | null;
   receipt: { attemptId: string; providerRef: string; settledAt: string } | null;
   followup: { note: string; reminderOn: string | null; updatedAt: string } | null;
 };
@@ -45,6 +47,7 @@ export type AgentSnapshot = {
   plan: AgentPlanStep[]; events: { id: string; kind: string; detail: string; createdAt: string }[];
   vacancies: AgentVacancy[]; assessment: AgentAssessment | null; packet: AgentPacket | null;
   applications: AgentApplication[]; turns: AgentTurn[];
+  reportedReplies?: EmployerReply[] | null;
 };
 export type AgentAction =
   | { kind: 'save_context'; note: string }
@@ -54,7 +57,8 @@ export type AgentAction =
   | { kind: 'review_application'; accountId: string; accountGeneration: string; recipient: string; subject: string; body: string; campaignPacket?: Extract<CampaignMailPacket,{campaignId:string}>; pantaPacket?: Extract<CampaignMailPacket,{contextId:string}> }
   | { kind: 'approve_application'; applicationId: string; reviewDigest: string }
   | { kind: 'revoke_application'; applicationId: string; mandateId: string }
-  | { kind: 'save_followup'; applicationId: string; note: string; reminderOn: string | null };
+  | { kind: 'save_followup'; applicationId: string; note: string; reminderOn: string | null }
+  | RecordReply;
 export type AgentMutation =
   | { command: 'update_goal_agent_session'; action: AgentAction }
   | { command: 'run_goal_agent_turn'; modelId: string; connectionGeneration: string; instruction: string; contextScope: AgentContextScope; savedVacancySearch?: SavedVacancySearch }
@@ -138,6 +142,7 @@ function campaignMail(value: unknown, packetOperationId: string): value is Campa
 function application(v: unknown): v is AgentApplication {
   if (!object(v) || !isGoalId(v.id) || !oneOf(v.status, ['review', 'approved', 'revoked', 'sending', 'sent', 'not_sent', 'uncertain'])
     || !digest(v.reviewDigest) || !nullable(v.mandateId, isGoalId) || !nullable(v.receipt, receipt)
+    || (Object.hasOwn(v, 'attemptId') && !nullable(v.attemptId, isGoalId))
     || !nullable(v.followup, followup) || !object(v.review)) return false;
   const r = v.review;
   return key(r.accountId) && key(r.accountLabel) && key(r.accountGeneration) && key(r.recipient) && text(r.subject) && text(r.body)
@@ -170,7 +175,9 @@ export function isAgentSnapshot(v: unknown, goalId: string): v is AgentSnapshot 
     || (context.selectedVacancy?.id ?? null) !== context.selectedVacancyId) return false;
   return every(v.plan, step) && every(v.events, event)
     && every(v.vacancies, vacancy) && nullable(v.assessment, assessment) && nullable(v.packet, (value): value is AgentPacket => packet(value, goalId))
-    && every(v.applications, application) && every(v.turns, turn) && v.turns.every(item => item.goalId === goalId);
+    && every(v.applications, application) && verifiedAcceptances(v.applications) && every(v.turns, turn) && v.turns.every(item => item.goalId === goalId)
+    && (v.reportedReplies === undefined || v.reportedReplies === null ||
+      verifiedReplyList(v.reportedReplies, goalId, v.revision, v.applications));
 }
 
 export const agentReadTimeoutMs = 10_000;
@@ -193,7 +200,7 @@ export function createAgentAdapter(call: Invoke = invoke) {
         }
         if (oneOf(code, ['stale_packet', 'stale_evidence', 'stale_fact', 'review_changed', 'mandate_unavailable',
           'mandate_expired', 'packet_not_found', 'turn_not_resumable', 'turn_not_found', 'turn_budget_exhausted',
-          'turn_in_progress', 'delivery_not_uncertain', 'session_limit'])) {
+          'turn_in_progress', 'delivery_not_uncertain', 'delivery_unconfirmed', 'session_limit'])) {
           return { ok: false, code: 'invalid_state' };
         }
         if (oneOf(code, ['invalid_recipient', 'invalid_selection', 'invalid_criteria', 'turn_input_limit'])) {

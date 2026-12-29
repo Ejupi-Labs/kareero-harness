@@ -41,18 +41,17 @@ struct StoredAdmission {
 
 enum AdmissionLookup<'a> {
     After(&'a [u8]),
-    #[cfg(test)]
     Exact(&'a Uuid),
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct OwnedOriginalReport {
     pub(super) request: ReportRequest,
     pub(super) invocation: Uuid,
-    #[cfg(test)]
+    pub(super) save_number: i64,
     pub(super) outcome: String,
 }
 
-#[cfg(test)]
 pub(super) fn find_owned_original(
     rows: &PreparedRows<'_>,
     selection: &ReportSelection,
@@ -76,7 +75,6 @@ impl StoredAdmission {
         // The range and exact lookup use the same validated scope and row shape.
         let (comparison, request) = match lookup {
             AdmissionLookup::After(after) => (">", after),
-            #[cfg(test)]
             AdmissionLookup::Exact(id) => ("=", id.as_bytes().as_slice()),
         };
         let sql = format!(
@@ -124,7 +122,9 @@ impl StoredAdmission {
                 .ok_or(PrivateStoreUnavailable)
         }
         let request_id = non_nil(&self.request)?;
-        if !self.scope_matches || non_nil(&self.enrollment)? != held.applicant.enrollment_generation
+        if !self.scope_matches
+            || non_nil(&self.enrollment)? != held.applicant.enrollment_generation
+            || !(1..=9_007_199_254_740_991).contains(&self.save_number)
         {
             return Err(PrivateStoreUnavailable);
         }
@@ -155,7 +155,7 @@ impl StoredAdmission {
                 application_date: self.application_date.clone(),
             },
             invocation: non_nil(&self.invocation)?,
-            #[cfg(test)]
+            save_number: self.save_number,
             outcome: self.outcome.clone(),
         })
     }
@@ -221,37 +221,309 @@ pub(crate) fn read_previous_report_saves(
     check_owner(held, custody)?;
     let originals = read_prepared_pair(pair, &PassiveCustody(custody), |rows| {
         schema::validate_layout(rows, selection.applicant, &physical)?;
-        if !schema::has_admissions(rows)? {
-            return Err(PrivateStoreUnavailable);
-        }
-        let operations = schema::bounded_recorded_population(
-            rows,
-            selection.goal,
-            &selection.occurrence,
-            MAX_PREVIOUS_SAVES,
-        )?;
-        let mut previous = Vec::new();
-        let mut after = Vec::new();
-        while let Some(admission) =
-            StoredAdmission::read(rows, &selection, AdmissionLookup::After(&after))?
-        {
-            if previous.len() == MAX_PREVIOUS_SAVES {
-                return Err(PrivateStoreUnavailable);
-            }
-            let original = admission.recover(rows, &selection, held, posting)?;
-            after.clear();
-            after.extend_from_slice(original.request_id.as_bytes());
-            previous.push(original);
-        }
-        // Every returned admission joined its own unique, same-scope recorded
-        // operation. Equal counts in this snapshot also prove the reverse.
-        if previous.is_empty() || previous.len() != operations {
+        let previous = previous_for(rows, &selection, held, posting)?;
+        if previous.is_empty() {
             return Err(PrivateStoreUnavailable);
         }
         Ok(previous)
     })?;
     check_owner(held, custody)?;
     Ok(originals)
+}
+
+/// Recover every original for the exact posting in one settled read snapshot.
+fn previous_for(
+    rows: &PreparedRows<'_>,
+    selection: &ReportSelection,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+) -> Result<Vec<PreviousReportSave>, PrivateStoreUnavailable> {
+    let operations = schema::bounded_recorded_population(
+        rows,
+        selection.goal,
+        &selection.occurrence,
+        MAX_PREVIOUS_SAVES,
+    )?;
+    if !schema::has_admissions(rows)? {
+        return if operations == 0 {
+            Ok(Vec::new())
+        } else {
+            Err(PrivateStoreUnavailable)
+        };
+    }
+    let mut previous = Vec::new();
+    let mut after = Vec::new();
+    while let Some(admission) =
+        StoredAdmission::read(rows, selection, AdmissionLookup::After(&after))?
+    {
+        if previous.len() == MAX_PREVIOUS_SAVES {
+            return Err(PrivateStoreUnavailable);
+        }
+        let original = admission.recover(rows, selection, held, posting)?;
+        after.clear();
+        after.extend_from_slice(original.request_id.as_bytes());
+        previous.push(original);
+    }
+    // Every returned admission joined its own unique, same-scope recorded
+    // operation. Equal counts in this snapshot also prove the reverse.
+    if previous.len() != operations {
+        return Err(PrivateStoreUnavailable);
+    }
+    previous.sort_by_key(|original| original.save_number);
+    Ok(previous)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PersonalHistoryKind {
+    Available,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NewReport {
+    Offered,
+}
+
+/// The ordinary personal section is independent of the attempt sources. Its
+/// report rows and original receipts came from the same authorized snapshot.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PersonalReportProjection {
+    #[serde(skip)]
+    pub(super) scope: HistoryEntryScope,
+    kind: PersonalHistoryKind,
+    posting: PostingReference,
+    reports: Vec<ReportSummary>,
+    originals: Vec<PreviousReportSave>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_report: Option<NewReport>,
+}
+
+/// A one-use cue for the original public shortlist row. It carries no report
+/// identifier or authority to act on an application.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PersonalReportReturnSummary {
+    pub(crate) goal_id: Uuid,
+    pub(crate) campaign_id: Uuid,
+    pub(crate) assessment_id: Uuid,
+    pub(crate) posting: PostingReference,
+    pub(crate) active_count: u8,
+    pub(crate) withdrawn_count: u8,
+    pub(crate) latest: Option<LatestPersonalReport>,
+    pub(crate) unsettled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LatestPersonalReport {
+    pub(crate) reported_channel: ReportedChannel,
+    pub(crate) application_date: Option<String>,
+}
+
+impl PersonalReportProjection {
+    pub(crate) fn new_report_offered(&self) -> bool {
+        self.new_report.is_some()
+    }
+
+    pub(crate) fn withhold_new_report(&mut self) {
+        self.new_report = None;
+    }
+
+    fn into_return_summary(
+        self,
+        form_settled: bool,
+        changes_settled: bool,
+    ) -> Result<PersonalReportReturnSummary, PrivateStoreUnavailable> {
+        if self.originals.len() > MAX_PREVIOUS_SAVES
+            || self
+                .originals
+                .windows(2)
+                .any(|pair| pair[0].save_number >= pair[1].save_number)
+        {
+            return Err(PrivateStoreUnavailable);
+        }
+        let count = self.reports.len();
+        let mut current: std::collections::BTreeMap<_, _> = self
+            .reports
+            .into_iter()
+            .map(|report| (report.report_id, report))
+            .collect();
+        if current.len() != count {
+            return Err(PrivateStoreUnavailable);
+        }
+        let mut active_count = 0;
+        let mut withdrawn_count = 0;
+        let mut latest = None;
+        let mut unsettled = !form_settled || !changes_settled;
+        for original in self.originals.into_iter().rev() {
+            match (original.state, original.receipt) {
+                (
+                    PreviousSaveState::CommittedOriginal,
+                    Some(ReportResult::CommittedOriginal { report, .. }),
+                ) => {
+                    let report = current
+                        .remove(&report.report_id)
+                        .ok_or(PrivateStoreUnavailable)?;
+                    if report.withdrawn {
+                        withdrawn_count += 1;
+                    } else {
+                        active_count += 1;
+                        if latest.is_none() {
+                            latest = Some(LatestPersonalReport {
+                                reported_channel: report.channel,
+                                application_date: report.application_date,
+                            });
+                        }
+                    }
+                }
+                (PreviousSaveState::Unconfirmed | PreviousSaveState::ProvedAbsent, None) => {
+                    unsettled = true
+                }
+                _ => return Err(PrivateStoreUnavailable),
+            }
+        }
+        if !current.is_empty() {
+            return Err(PrivateStoreUnavailable);
+        }
+        let selection = self.scope.selection;
+        Ok(PersonalReportReturnSummary {
+            goal_id: selection.goal,
+            campaign_id: selection.campaign,
+            assessment_id: selection.assessment,
+            posting: self.posting,
+            active_count,
+            withdrawn_count,
+            latest,
+            unsettled,
+        })
+    }
+
+    pub(super) fn committed_request(&self, request: &ReportRequest) -> bool {
+        self.originals.iter().any(|original| {
+            original.request_id == request.request_id
+                && original.reported_channel == request.reported_channel
+                && original.application_date == request.application_date
+                && matches!(original.state, PreviousSaveState::CommittedOriginal)
+        })
+    }
+}
+
+pub(crate) fn read_personal_reports(
+    pair: Option<PreparedPair<'_>>,
+    custody: &dyn ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+) -> Result<PersonalReportProjection, PrivateStoreUnavailable> {
+    read_personal_projection(pair, custody, held, posting, None).map(|(projection, _)| projection)
+}
+
+pub(crate) fn read_personal_report_return(
+    pair: Option<PreparedPair<'_>>,
+    custody: &dyn ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    form: &OriginalReportForm,
+    changes: &ReportChangeForm,
+) -> Result<PersonalReportReturnSummary, PrivateStoreUnavailable> {
+    let (projection, changes_settled) =
+        read_personal_projection(pair, custody, held, posting, Some(changes))?;
+    let form_settled = form.settled(held, posting, &projection)?;
+    check_owner(held, custody)?;
+    projection.into_return_summary(form_settled, changes_settled)
+}
+
+fn read_personal_projection(
+    pair: Option<PreparedPair<'_>>,
+    custody: &dyn ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    changes: Option<&ReportChangeForm>,
+) -> Result<(PersonalReportProjection, bool), PrivateStoreUnavailable> {
+    let scope = HistoryEntryScope::current(held, posting)?;
+    let selection = &scope.selection;
+    check_owner(held, custody)?;
+    let (reports, originals, offered, changes_settled) = if let Some(pair) = pair {
+        let physical = physical_scope(&pair, custody)?;
+        read_prepared_pair(pair, &PassiveCustody(custody), |rows| {
+            schema::validate(rows, selection.applicant, &physical)?;
+            let (reports, originals) = personal_for(rows, selection, held, posting)?;
+            let offered = originals.len() < MAX_PREVIOUS_SAVES
+                && schema::operation_append_available(rows)?
+                && originals_settled(&originals);
+            let settled = changes.map_or(Ok(true), |changes| {
+                changes.settled_in_snapshot(Some((rows, &physical)), custody, held, posting)
+            })?;
+            Ok((reports, originals, offered, settled))
+        })?
+    } else {
+        // A provider may supply None only under its independent unused witness.
+        // File-name absence is an additional check, never original proof.
+        confirm_absent(custody)?;
+        check_owner(held, custody)?;
+        let settled = changes.map_or(Ok(true), |changes| {
+            changes.settled_in_snapshot(None, custody, held, posting)
+        })?;
+        confirm_absent(custody)?;
+        (Vec::new(), Vec::new(), true, settled)
+    };
+    check_owner(held, custody)?;
+    Ok((
+        PersonalReportProjection {
+            scope,
+            kind: PersonalHistoryKind::Available,
+            posting: posting.reference(held.goal),
+            reports,
+            originals,
+            new_report: offered.then_some(NewReport::Offered),
+        },
+        changes_settled,
+    ))
+}
+
+fn personal_for(
+    rows: &PreparedRows<'_>,
+    selection: &ReportSelection,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+) -> Result<(Vec<ReportSummary>, Vec<PreviousReportSave>), PrivateStoreUnavailable> {
+    let originals = previous_for(rows, selection, held, posting)?;
+    let (reports, continuation) = page_for(rows, selection, None)?;
+    // Every personal report must join one original retained receipt, and every
+    // committed original must have its current report in this page.
+    let committed: Vec<_> = originals
+        .iter()
+        .filter_map(|original| match &original.receipt {
+            Some(ReportResult::CommittedOriginal { report, .. }) => Some(report.report_id),
+            _ => None,
+        })
+        .collect();
+    if continuation.is_some()
+        || reports.len() != committed.len()
+        || reports
+            .iter()
+            .any(|report| !committed.contains(&report.report_id))
+    {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok((reports, originals))
+}
+
+fn originals_settled(originals: &[PreviousReportSave]) -> bool {
+    originals
+        .iter()
+        .all(|original| matches!(original.state, PreviousSaveState::CommittedOriginal))
+}
+
+pub(super) fn editing_ready(
+    rows: &PreparedRows<'_>,
+    selection: &ReportSelection,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+) -> Result<bool, PrivateStoreUnavailable> {
+    let (_, originals) = personal_for(rows, selection, held, posting)?;
+    Ok(originals_settled(&originals))
 }
 
 /// Keep the provider's original pair and the current child joined until the
@@ -280,3 +552,6 @@ pub(crate) fn publish_previous_report_saves(
     held.check_current()?;
     reply.ok_or(Unavailable)
 }
+
+#[cfg(test)]
+mod return_tests;

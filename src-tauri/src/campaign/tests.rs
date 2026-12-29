@@ -52,6 +52,279 @@ fn accept(_: &Path, _: &Plan) -> Result<()> {
     Ok(())
 }
 
+/// Produce two real saved Campaign occurrences in the settled account's own
+/// profile, supplying only the external discovery and posting observations.
+#[cfg(target_os = "linux")]
+pub(crate) fn save_personal_report_occurrences(
+    root: &Path,
+) -> (Uuid, [super::prior_application_history::ShortlistRow; 2]) {
+    let (goal, rows, _) = prepare_report_occurrences(root, false);
+    (goal, rows)
+}
+
+/// Give the selected posting a real reviewed pair and one pre-dispatch claim.
+/// Its adopted same-title sibling must remain independently empty.
+#[cfg(target_os = "linux")]
+pub(crate) fn save_report_email_occurrences(
+    root: &Path,
+) -> (
+    Uuid,
+    [super::prior_application_history::ShortlistRow; 2],
+    Uuid,
+) {
+    let (goal, rows, packet) = review_report_email_packet(root);
+    let attempt =
+        crate::goal_agent::tests::retain_campaign_email_claim(root, &goal.to_string(), packet);
+    (goal, rows, attempt)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn save_accepted_report_email_occurrences(
+    root: &Path,
+) -> (
+    Uuid,
+    [super::prior_application_history::ShortlistRow; 2],
+    Uuid,
+) {
+    let (goal, rows, packet) = review_report_email_packet(root);
+    let attempt =
+        crate::goal_agent::tests::settle_synthetic_campaign_packet(root, &goal.to_string(), packet);
+    (goal, rows, attempt)
+}
+
+#[cfg(target_os = "linux")]
+fn review_report_email_packet(
+    root: &Path,
+) -> (
+    Uuid,
+    [super::prior_application_history::ShortlistRow; 2],
+    crate::goal_agent::CampaignMailPacket,
+) {
+    use crate::campaign_document_packet::{Member, Reviews, Role};
+    use crate::career_documents::{DocumentStore, inspect};
+    use std::io::Write;
+
+    let (goal, rows, selection) = prepare_report_occurrences(root, true);
+    let library = DocumentStore::new(root);
+    let import = |name: &str, bytes: Vec<u8>, role| {
+        let document = inspect(name, bytes).unwrap();
+        let saved = library
+            .import(
+                &document,
+                &document.metadata().token,
+                &document.metadata().content_digest,
+                "document",
+                None,
+                &Uuid::new_v4().to_string(),
+            )
+            .unwrap();
+        Member {
+            role,
+            file_version_id: saved.file_version_id,
+            filename: saved.filename,
+            content_digest: saved.content_digest,
+        }
+    };
+    let cv = import(
+        "synthetic.pdf",
+        b"%PDF-1.7\nSynthetic original for this vacancy".to_vec(),
+        Role::Cv,
+    );
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for part in ["[Content_Types].xml", "word/document.xml"] {
+        writer
+            .start_file(part, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"synthetic cover letter").unwrap();
+    }
+    let letter = import(
+        "letter.docx",
+        writer.finish().unwrap().into_inner(),
+        Role::CoverLetter,
+    );
+    let reviews = Reviews::default();
+    let first = &rows[0];
+    let reviewed = reviews
+        .review(
+            root,
+            first.campaign_id,
+            first.assessment_id,
+            &selection,
+            &[cv, letter],
+        )
+        .unwrap();
+    let receipt = reviews.save(root, &reviewed.operation).unwrap();
+    let packet = crate::goal_agent::CampaignMailPacket {
+        campaign_id: first.campaign_id,
+        assessment_id: first.assessment_id,
+        operation: receipt.operation,
+    };
+    (goal, rows, packet)
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_report_occurrences(
+    root: &Path,
+    include_campaign_email: bool,
+) -> (
+    Uuid,
+    [super::prior_application_history::ShortlistRow; 2],
+    crate::vacancy_assessment::Selection,
+) {
+    use super::prior_application_history::ShortlistRow;
+    use crate::{vacancy_assessment::Selection, vacancy_store::VacancyStore};
+    use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
+
+    const TITLE: &str = "Synthetic bakery posting";
+    const EMPLOYER: &str = "Synthetic Bakery";
+    const ORIGIN: &str = "https://boards.greenhouse.io/synthetic/jobs/";
+
+    tauri::async_runtime::block_on(async {
+        let at = now() - 30;
+        let goal = Uuid::new_v4();
+        let campaign = Uuid::new_v4();
+        GoalStore::new(root)
+            .create_goal(crate::goals::CreateGoalInput {
+                id: goal.to_string(),
+                title: "Synthetic bakery goal".into(),
+                aim: Some("Part-time bakery work".into()),
+            })
+            .unwrap();
+        let mut plan = review_input(
+            goal,
+            campaign,
+            "part-time baking",
+            "boards.greenhouse.io",
+            at,
+        );
+        plan.source_policy = Some(SourcePolicy::OfficialBoardsV1);
+        plan.matching = Some(stored(&json!({
+            "criteria":[{"key":"hours","label":"Weekly hours","mode":"required","rule":{"kind":"offer",
+                "phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],"accepted":"20 hours",
+                "values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],
+            "selectedFacts":[],"unknownEvidence":"skip","coverage":{
+                "headings":["Requirements"],"obligationMarkers":["must"],
+                "contextSentences":[],"noRequirementsSentences":["None"]
+            }
+        }).to_string()).unwrap());
+        authorize_plan(root, plan, at);
+        let postings = [("42", Uuid::new_v4()), ("43", Uuid::new_v4())];
+        let discovery = run_due(
+            root,
+            RunDue { version: 1 },
+            worker::Mode::Manual,
+            || at + 1,
+            accept,
+            |_| async {
+                completed(
+                    postings
+                        .into_iter()
+                        .map(|(posting, _)| Lead {
+                            source_url: format!("{ORIGIN}{posting}"),
+                            title: TITLE.into(),
+                        })
+                        .collect(),
+                )
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(discovery["status"], "completed");
+        for (posting, assessment) in postings {
+            let source_url = format!("{ORIGIN}{posting}");
+            let input = stored(
+                &json!({"version":1,"campaignId":campaign,
+                    "operationId":discovery["operationId"],"sourceUrl":source_url,
+                    "allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"],
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let response_sha256 = format!("{:x}", Sha256::digest(source_url.as_bytes()));
+            let verified = verify::execute(root, input, || at + 2, |_| async {
+                verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(PostingObservation {
+                    source_url,
+                    api_url: format!("https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/{posting}"),
+                    tenant: "synthetic".into(), posting_id: posting.into(), title: TITLE.into(),
+                    company_name: Some(EMPLOYER.into()), location: None,
+                    content: if include_campaign_email && posting == "42" {
+                        "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p><h2>How to apply</h2><p>To apply, send your CV to hiring@example.invalid.</p>".into()
+                    } else {
+                        "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>".into()
+                    },
+                    response_sha256, contact_hints: Vec::new(), reported_posting_url: None,
+                })))
+            }).await.unwrap();
+            assert_eq!(verified["status"], "verified");
+            let input = stored(&json!({"version":1,"requestId":assessment,"campaignId":campaign,
+                "expectedRevision":1,"operationId":discovery["operationId"],"verificationId":verified["verificationId"],
+            }).to_string()).unwrap();
+            assert_eq!(
+                matching::assess(root, input, at + 3).unwrap()["assessment"]["status"],
+                "eligible"
+            );
+        }
+        let shortlist =
+            serde_json::to_value(matching::shortlist::list(root, goal, now()).unwrap()).unwrap();
+        let eligible = shortlist["eligible"].as_array().unwrap();
+        assert_eq!(eligible.len(), postings.len());
+        let picker = |input: Value| {
+            packet_picker::execute(root, stored(&input.to_string()).unwrap(), now()).unwrap()
+        };
+        let list = picker(json!({"version":1,"action":"list","goalId":goal,"before":null}));
+        let candidates = list["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), postings.len());
+        let mut selected = None;
+        let rows = postings.map(|(posting, assessment)| {
+            let identity =
+                json!({"authority":"greenhouse","tenant":"synthetic","postingId":posting});
+            let candidate = candidates
+                .iter()
+                .find(|row| row["officialIdentity"] == identity)
+                .unwrap();
+            assert_eq!(candidate["title"], TITLE);
+            assert_eq!(candidate["organization"], EMPLOYER);
+            assert_eq!(candidate["assessmentId"], json!(assessment));
+            assert!(
+                eligible
+                    .iter()
+                    .any(|entry| entry["assessmentId"] == candidate["assessmentId"]
+                        && entry["title"] == TITLE)
+            );
+            let adopted = picker(
+                json!({"version":1,"action":"adopt","goalId":goal,"campaignId":campaign,
+                "assessmentId":assessment,"candidateDigest":candidate["candidateDigest"]}),
+            );
+            assert_eq!(adopted["status"], "adopted");
+            let selection: Selection =
+                serde_json::from_value(adopted["selection"].clone()).unwrap();
+            let vacancy = VacancyStore::new(root)
+                .get(&selection.goal_id, &selection.vacancy_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(vacancy.lead.title, TITLE);
+            assert_eq!(vacancy.lead.employer.as_deref(), Some(EMPLOYER));
+            assert_eq!(vacancy.lead.job_url, Some(format!("{ORIGIN}{posting}")));
+            let source = vacancy.official_source.unwrap();
+            assert_eq!(source.posting_id, posting);
+            assert_eq!(source.authority, "greenhouse");
+            assert_eq!(source.tenant, "synthetic");
+            assert_eq!(
+                adopted["eligibility"]["observationRevision"]["verificationId"],
+                json!(source.verification_id)
+            );
+            if posting == "42" {
+                assert!(selected.replace(selection).is_none());
+            }
+            ShortlistRow {
+                campaign_id: campaign,
+                assessment_id: assessment,
+            }
+        });
+        (goal, rows, selected.unwrap())
+    })
+}
+
 #[test]
 fn future_employer_consent_uses_only_the_official_cv_mailbox() {
     use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};

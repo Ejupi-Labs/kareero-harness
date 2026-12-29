@@ -952,8 +952,8 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
         SavedGoalFeature::VerifiedOpenings
     )));
     assert!(!issuer.permits(ApplicantPurpose::AssessmentHistory));
-    assert!(!issuer.permits(ApplicantPurpose::PriorApplicationHistory));
-    assert!(!issuer.permits(ApplicantPurpose::Feature(
+    assert!(issuer.permits(ApplicantPurpose::PriorApplicationHistory));
+    assert!(issuer.permits(ApplicantPurpose::Feature(
         SavedGoalFeature::FollowedCompanies
     )));
     let personal_purposes = [
@@ -961,6 +961,7 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
         ApplicantPurpose::OpeningReview,
         ApplicantPurpose::OpeningCommit,
         ApplicantPurpose::OpeningHistory,
+        ApplicantPurpose::PriorApplicationHistory,
     ];
     let goal = Uuid::new_v4();
     for purpose in personal_purposes {
@@ -1068,6 +1069,7 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
         (ApplicantPurpose::OpeningReview, false),
         (ApplicantPurpose::OpeningCommit, true),
         (ApplicantPurpose::OpeningHistory, true),
+        (ApplicantPurpose::PriorApplicationHistory, false),
     ] {
         issuer
             .with_purpose_hold(purpose, &location, goal, &mut |held| {
@@ -1084,19 +1086,29 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
             })
             .unwrap();
     }
-    for purpose in [
-        ApplicantPurpose::AssessmentHistory,
-        ApplicantPurpose::PriorApplicationHistory,
-        ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies),
-    ] {
-        assert!(
-            issuer
-                .with_purpose_hold(purpose, &location, goal, &mut |_| {
-                    panic!("unrelated purpose reached the enrolled directory")
-                })
-                .is_err()
-        );
-    }
+    assert!(
+        issuer
+            .with_purpose_hold(
+                ApplicantPurpose::AssessmentHistory,
+                &location,
+                goal,
+                &mut |_| { panic!("unrelated purpose reached the enrolled directory") }
+            )
+            .is_err()
+    );
+    issuer
+        .with_purpose_hold(
+            ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies),
+            &location,
+            goal,
+            &mut |held| {
+                assert_eq!(held.selection()?, expected);
+                assert!(held.company_writing_root().is_none());
+                assert!(held.assessment_writing_root().is_none());
+                Ok(())
+            },
+        )
+        .unwrap();
     let account = File::open(&config).unwrap();
     assert_eq!(
         unsafe { libc::flock(account.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
@@ -1270,8 +1282,10 @@ fn a_completed_predecessor_lends_the_first_selection_on_a_new_process_without_ch
     );
 }
 
+mod company_shelf;
 mod original_preparation;
 mod personal_opening;
 mod personal_opening_restart;
+mod personal_reports;
 mod writing_current_person;
 pub(crate) use writing_current_person::local_letter_test_owner;

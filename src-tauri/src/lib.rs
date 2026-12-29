@@ -533,7 +533,8 @@ pub fn run() {
                             }});
                         }}
                         for (const name of ["__KAREERO_SAVED_MODEL_CHECK__", "__KAREERO_SAVED_PANTA_CRITERIA__",
-                            "__KAREERO_WRITING_PREFERENCES__"]) {{
+                            "__KAREERO_COMPANY_SOURCE_CHECK__", "__KAREERO_COMPANY_WEBSITE__",
+                            "__KAREERO_CAMPAIGN_EMAIL_HISTORY__", "__KAREERO_WRITING_PREFERENCES__"]) {{
                             Object.defineProperty(window, name, {{
                                 value: 1,
                                 writable: false,
@@ -725,10 +726,53 @@ pub fn run() {
             saved_goal_entries::enter_prior_application_history,
             saved_goal_entries::read_prior_application_posting,
             saved_goal_entries::read_prior_application_history,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_campaign_email,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_campaign_replies,
             saved_goal_entries::read_previous_application_report_saves,
             saved_goal_entries::offer_prior_application_report,
+            saved_goal_entries::read_personal_application_reports,
+            saved_goal_entries::save_prior_application_report,
+            saved_goal_entries::check_prior_application_report,
+            saved_goal_entries::prepare_prior_application_report_retry,
+            saved_goal_entries::retry_prior_application_report,
+            saved_goal_entries::read_prior_application_report_changes,
+            saved_goal_entries::offer_prior_application_report_change,
+            saved_goal_entries::save_prior_application_report_change,
+            saved_goal_entries::check_prior_application_report_change,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_application_report_responses,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::offer_prior_application_report_response,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::save_prior_application_report_response,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_prior_application_report_response,
+            saved_goal_entries::return_from_personal_application_history,
             saved_goal_entries::return_from_prior_application_history,
             saved_goal_entries::enter_followed_companies,
+            saved_goal_entries::read_followed_companies_shelf,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_followed_company,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_followed_company_history,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_saved_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::review_company_source,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::retire_company_review,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::submit_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_company_official_source,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::open_company_source_website,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::retire_company_evidence,
             saved_goal_entries::return_from_followed_companies,
             retained_entries::list_retained_panta_collections,
             saved_goal_entries::panta_criteria::read_panta_search_criteria,

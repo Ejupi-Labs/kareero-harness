@@ -46,7 +46,7 @@ pub(crate) struct PostingReference {
 }
 
 impl OwnedPosting {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn direct_vacancy(&self) -> Result<&crate::vacancies::SavedVacancy, Unavailable> {
         self.direct.as_ref().ok_or(Unavailable)
     }
@@ -146,6 +146,8 @@ pub(crate) struct OriginalPosting {
     #[cfg(target_os = "linux")]
     pub(crate) form: crate::prior_application_history::OriginalReportForm,
     #[cfg(target_os = "linux")]
+    pub(crate) changes: crate::prior_application_history::ReportChangeForm,
+    #[cfg(target_os = "linux")]
     pub(crate) pages: crate::prior_application_history::HistoryContinuations,
     #[cfg(target_os = "linux")]
     parent: File,
@@ -191,13 +193,14 @@ impl OriginalPosting {
             profile,
             original_profile,
             (&parent, &campaign),
-            goal,
-            row,
+            (goal, row),
             current,
-            |selected, _| Ok(selected),
+            current,
+            |selected, _, _| Ok(selected),
         )?;
         Ok(Self {
             form: Default::default(),
+            changes: Default::default(),
             pages: Default::default(),
             parent,
             campaign,
@@ -210,11 +213,12 @@ impl OriginalPosting {
         profile: &Path,
         original_profile: &File,
         handles: (&File, &File),
-        goal: Uuid,
-        row: ShortlistRow,
+        (goal, row): (Uuid, ShortlistRow),
         current: &dyn Fn() -> Result<(), Unavailable>,
+        held_current: &dyn Fn() -> Result<(), Unavailable>,
         project: impl FnOnce(
             OwnedPosting,
+            &dyn Fn() -> Result<(), Unavailable>,
             &dyn Fn() -> Result<(), Unavailable>,
         ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
@@ -230,10 +234,10 @@ impl OriginalPosting {
             leaf_name: super::FILE,
             leaf: handles.1.as_fd(),
         };
-        private_sqlite::read_snapshot_with_campaign_assessments(
+        private_sqlite::read_snapshot_with_campaign_held_witness(
             store,
             || current().is_ok(),
-            |db, verify, assessments| {
+            |db, verify, witness, assessments| {
                 let check = || {
                     current()?;
                     verify().map_err(|_| Unavailable)
@@ -244,7 +248,12 @@ impl OriginalPosting {
                         .read(goal, row.assessment_id)
                         .map_err(|_| Unavailable)
                 })?;
-                let result = project(selected, &check)?;
+                let check_held = || {
+                    held_current()?;
+                    witness().map_err(|_| Unavailable)
+                };
+                check()?;
+                let result = project(selected, &check, &check_held)?;
                 check()?;
                 Ok(result)
             },
@@ -257,8 +266,10 @@ impl OriginalPosting {
         original_profile: &File,
         goal: Uuid,
         current: &dyn Fn() -> Result<(), Unavailable>,
+        held_current: &dyn Fn() -> Result<(), Unavailable>,
         use_posting: impl FnOnce(
             &OwnedPosting,
+            &dyn Fn() -> Result<(), Unavailable>,
             &dyn Fn() -> Result<(), Unavailable>,
         ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
@@ -266,14 +277,17 @@ impl OriginalPosting {
             profile,
             original_profile,
             (&self.parent, &self.campaign),
-            goal,
-            self.row,
+            (goal, self.row),
             current,
-            |selected, check| {
+            held_current,
+            |selected, check, held_check| {
                 if selected != self.selected {
                     return Err(Unavailable);
                 }
-                use_posting(&self.selected, check)
+                held_check()?;
+                let result = use_posting(&self.selected, check, held_check)?;
+                held_check()?;
+                Ok(result)
             },
         )
     }
@@ -296,7 +310,12 @@ impl OriginalPosting {
         _: &File,
         _: Uuid,
         _: &dyn Fn() -> Result<(), Unavailable>,
-        _: impl FnOnce(&OwnedPosting, &dyn Fn() -> Result<(), Unavailable>) -> Result<T, Unavailable>,
+        _: &dyn Fn() -> Result<(), Unavailable>,
+        _: impl FnOnce(
+            &OwnedPosting,
+            &dyn Fn() -> Result<(), Unavailable>,
+            &dyn Fn() -> Result<(), Unavailable>,
+        ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         Err(Unavailable)
     }

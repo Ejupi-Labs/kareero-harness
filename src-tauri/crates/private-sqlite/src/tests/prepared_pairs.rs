@@ -167,9 +167,100 @@ fn separate_process_uses_the_previously_recorded_pair() {
         }
         "cold-empty" => assert_eq!(count(&pair), Ok(0)),
         "cold-one" => assert_eq!(count(&pair), Ok(1)),
+        "cold-original-follow" => original_index_is_readable(&pair),
         "cold-held" => assert_eq!(count(&pair), Err(PrivateStoreUnavailable)),
         _ => panic!("unsupported child action"),
     }
+}
+
+const FOLLOW_TABLE: &str = "CREATE TABLE followed_company_follow_outcomes (association BLOB NOT NULL, outcome TEXT NOT NULL) STRICT";
+const SAVE_FOLLOW: &str = "INSERT INTO followed_company_follow_outcomes VALUES (X'01','saved')";
+const REBUILD_FOLLOWS: &str = "REINDEX main.followed_company_one_original_save";
+
+fn maintenance_denied(rows: &PreparedRows<'_>) {
+    assert_eq!(
+        rows.execute(REBUILD_FOLLOWS, [])
+            .unwrap_err()
+            .sqlite_error_code(),
+        Some(ErrorCode::AuthorizationForStatementDenied),
+    );
+}
+
+fn original_index_is_readable(pair: &HeldPair) {
+    read_prepared_pair(pair.pair(), &Current, |rows| {
+        assert!(rows.create_original_follow_index().is_err());
+        maintenance_denied(rows);
+        let definition: String = rows.query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='index' AND name='followed_company_one_original_save'",
+            [], |row| row.get(0),
+        )?;
+        assert_eq!(definition, "CREATE UNIQUE INDEX followed_company_one_original_save ON followed_company_follow_outcomes (association) WHERE outcome = 'saved'");
+        let counts: (u32, u32) = rows.query_row(
+            "SELECT count(*),sum(outcome='saved') FROM followed_company_follow_outcomes",
+            [], |row| Ok((row.get(0)?,row.get(1)?)),
+        )?;
+        assert_eq!(counts, (2,1));
+        assert!(rows.execute(SAVE_FOLLOW, []).is_err());
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn the_original_follow_constraint_is_created_only_by_its_guarded_writer() {
+    let (_temp, original) = pristine();
+    assert_eq!(
+        write_prepared_pair(original.pair(), &Current, |rows| {
+            rows.execute(FOLLOW_TABLE, [])?;
+            Ok(())
+        }),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    let rollback = write_prepared_pair(original.pair(), &Current, |rows| {
+        // Calling the ordinary SQL interface with the identical text cannot
+        // supply the scoped internal index-fill authorization.
+        assert_eq!(
+            rows.execute(PreparedRows::ORIGINAL_FOLLOW_INDEX, [])
+                .unwrap_err()
+                .sqlite_error_code(),
+            Some(ErrorCode::AuthorizationForStatementDenied)
+        );
+        rows.create_original_follow_index()?;
+        maintenance_denied(rows);
+        rows.execute(SAVE_FOLLOW, [])?;
+        Err::<(), _>(PrivateStoreUnavailable)
+    });
+    assert_eq!(rollback, PreparedPairResult::RolledBack);
+    let committed = write_prepared_pair(original.pair(), &Current, |rows| {
+        let objects: u32 =
+            rows.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+        assert_eq!(objects, 1);
+        rows.create_original_follow_index()?;
+        maintenance_denied(rows);
+        assert!(rows.create_original_follow_index().is_err());
+        maintenance_denied(rows);
+        rows.execute(SAVE_FOLLOW, [])?;
+        assert_eq!(
+            rows.execute(SAVE_FOLLOW, [])
+                .unwrap_err()
+                .sqlite_error_code(),
+            Some(ErrorCode::ConstraintViolation)
+        );
+        rows.execute(
+            "INSERT INTO followed_company_follow_outcomes VALUES (X'01','already_followed')",
+            [],
+        )?;
+        Ok(())
+    });
+    assert_eq!(committed, PreparedPairResult::CommittedCandidate(()));
+    child(&original, "cold-original-follow", 0);
+    let again = write_prepared_pair(original.pair(), &Current, |rows| {
+        maintenance_denied(rows);
+        assert!(rows.create_original_follow_index().is_err());
+        maintenance_denied(rows);
+        Err::<(), _>(PrivateStoreUnavailable)
+    });
+    assert!(!matches!(again, PreparedPairResult::CommittedCandidate(())));
+    child(&original, "cold-original-follow", 0);
 }
 
 #[test]
@@ -416,4 +507,97 @@ fn the_original_writer_and_cold_reader_retain_their_sqlite_locks_until_close() {
         Ok(0)
     );
     assert!(reader.2.get());
+}
+
+#[test]
+fn joined_original_read_owners_supply_physical_witnesses_inside_the_prepared_writer() {
+    struct JoinedOwners<'a> {
+        goal: &'a dyn Fn() -> Result<(), PrivateStoreUnavailable>,
+        campaign: &'a dyn Fn() -> Result<(), PrivateStoreUnavailable>,
+        moved: Option<PathBuf>,
+        writes: &'a Cell<usize>,
+    }
+    impl PreparedPairCustody for JoinedOwners<'_> {
+        fn originals_current(&self, _: PreparedPairUse) -> bool {
+            (self.goal)().is_ok() && (self.campaign)().is_ok()
+        }
+        fn admit_content_writes(&self) -> bool {
+            self.writes.set(self.writes.get() + 1);
+            if let Some(path) = &self.moved {
+                let other = path.with_file_name("original-temporarily-moved");
+                fs::rename(path, &other).unwrap();
+                fs::rename(other, path).unwrap();
+            }
+            self.originals_current(PreparedPairUse::OriginalObjects)
+        }
+    }
+    for disputed in [None, Some("goal"), Some("campaign")] {
+        let goal = StoreFixture::new();
+        let campaign = StoreFixture::new();
+        let goal_bytes = fs::read(goal.path()).unwrap();
+        let campaign_bytes = fs::read(campaign.path()).unwrap();
+        let (_temp, report) = pristine();
+        let writes = Cell::new(0);
+        let result = read_snapshot_with_held_witness(
+            goal.store(),
+            || true,
+            |db, full_goal, held_goal| {
+                assert_eq!(value(db)?, 41);
+                full_goal()?;
+                held_goal()?;
+                read_snapshot_with_campaign_held_witness(
+                    campaign.store(),
+                    || true,
+                    |db, full_campaign, held_campaign, _| {
+                        assert_eq!(value(db)?, 41);
+                        full_campaign()?;
+                        held_campaign()?;
+                        let custodian = JoinedOwners {
+                            goal: held_goal,
+                            campaign: held_campaign,
+                            moved: match disputed {
+                                Some("goal") => Some(goal.path()),
+                                Some("campaign") => Some(campaign.path()),
+                                _ => None,
+                            },
+                            writes: &writes,
+                        };
+                        let saved = write_prepared_pair(report.pair(), &custodian, |rows| {
+                            rows.execute(CREATE, [])?;
+                            rows.execute(ADD, [])?;
+                            Ok(())
+                        });
+                        if disputed.is_none() {
+                            assert_eq!(saved, PreparedPairResult::CommittedCandidate(()));
+                            held_goal()?;
+                            held_campaign()?;
+                            full_campaign()?;
+                            full_goal()?;
+                        } else {
+                            assert_eq!(saved, PreparedPairResult::CheckOriginal);
+                            // Restoring the original name must not restore its witness.
+                            assert!(if disputed == Some("goal") {
+                                held_goal().is_err()
+                            } else {
+                                held_campaign().is_err()
+                            });
+                        }
+                        Ok(())
+                    },
+                )
+            },
+        );
+        assert_eq!(writes.get(), 1);
+        if disputed.is_none() {
+            assert_eq!(result, Ok::<(), PrivateStoreUnavailable>(()));
+            let reader = HeldPair::open(&report.path, false);
+            assert_eq!(count(&reader), Ok(1));
+        } else {
+            assert_eq!(result, Err(PrivateStoreUnavailable));
+            assert_eq!(report.main.metadata().unwrap().len(), 0);
+            assert_eq!(report.journal.metadata().unwrap().len(), 0);
+        }
+        assert!(fs::read(goal.path()).unwrap() == goal_bytes);
+        assert!(fs::read(campaign.path()).unwrap() == campaign_bytes);
+    }
 }
