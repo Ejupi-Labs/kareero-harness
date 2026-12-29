@@ -75,13 +75,25 @@ export function followLinkedPreparation(host: HTMLElement) {
   };
 }
 
+/** A chosen link the person has not yet seen confirmed. Kept in memory for this run only. */
+export type BrowserAssignment = { item: BrowserListing; goal: GoalSummary; label: string };
+
+function sharesIdentity(a: BrowserListing, b: BrowserListing) {
+  return a.operationId === b.operationId || a.commitReceiptId === b.commitReceiptId;
+}
+
+const linkedMessage = (label: string) => 'Linked to ' + label + ' on this device.';
+const unconfirmedMessage = (label: string) => 'Kareero could not confirm whether this listing was linked to ' + label + '.';
+
+type EarlierChoice = { choice: BrowserAssignment; linked: boolean; anotherWaiting: boolean } | 'another goal';
+
 type InboxPreparation = { get: GoalAdapter['get'] }
   & ({ openGoal: (goal: Goal, listing: BrowserListing) => void }
     | { profile?: ApplicationProfile; registerPacket?: RegisterGoalPacket });
 
 export function mountBrowserInbox(
   host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: (exit: HTMLButtonElement) => void,
-  openingPress?: ListingEnterPress, preparation?: InboxPreparation,
+  openingPress?: ListingEnterPress, preparation?: InboxPreparation, assignments: BrowserAssignment[] = [],
 ) {
   const doc = host.ownerDocument;
   const exit = control(doc, 'Back', () => {
@@ -91,6 +103,7 @@ export function mountBrowserInbox(
   if ('sessionGoalId' in goals) exit.setAttribute('aria-label', 'Back to agent session');
   const screen = listingDecision(host, 'browser-inbox', exit, openingPress);
   const title = 'Browser inbox';
+  const sessionGoalId = 'sessionGoalId' in goals ? goals.sessionGoalId : undefined;
   let live = true;
   let busy = false;
   let continuation: HTMLButtonElement | undefined;
@@ -119,6 +132,20 @@ export function mountBrowserInbox(
     return button;
   }
 
+  function retire(choice: BrowserAssignment) {
+    const index = assignments.indexOf(choice);
+    if (index >= 0) assignments.splice(index, 1);
+  }
+
+  // Reads only. 'absent' means the chosen goal does not hold this listing.
+  async function readLink({ item, goal }: BrowserAssignment): Promise<'linked' | 'absent' | 'unknown'> {
+    const retained = await api.forGoal(goal.id);
+    if (!consistentListings(retained)) return 'unknown';
+    const matches = retained.filter(other => sharesIdentity(other, item));
+    if (!matches.length) return 'absent';
+    return matches.length === 1 && exactCapture(matches[0], item) ? 'linked' : 'unknown';
+  }
+
   function openInline(goal: Goal, item: BrowserListing, action: HTMLButtonElement,
     profile?: ApplicationProfile, registerPacket?: RegisterGoalPacket) {
     const panel = doc.createElement('section');
@@ -142,7 +169,7 @@ export function mountBrowserInbox(
       undefined, registerPacket && { register: registerPacket });
   }
 
-  function review(received: BrowserListing, finish: ReturnType<typeof screen.beginInboxRead>) {
+  function review(received: BrowserListing, finish: ReturnType<typeof screen.beginInboxRead>, earlier?: EarlierChoice) {
     const item = structuredClone(received);
     const article = evidence(doc, item);
     const payload = item.payload;
@@ -155,54 +182,60 @@ export function mountBrowserInbox(
       screen.show(title, message, { item: observation, controls });
     }
 
-    function link(goal: GoalSummary, label: string) {
+    function preparationAction(goal: GoalSummary, confirmed: string) {
+      const owner = preparation;
+      if (!owner) return;
+      const prepare = screen.action('Prepare or reopen CV and letter', event => {
+        if (!busy && !editor && available(prepare) && screen.preparationActivation(prepare, event))
+          void prepareApplication(owner, prepare, goal, confirmed);
+      }, true);
+      return prepare;
+    }
+
+    async function prepareApplication(owner: InboxPreparation, action: HTMLButtonElement, goal: GoalSummary, confirmed: string) {
+      busy = true;
+      const current = screen.currentReview();
+      const visit = followLinkedPreparation(screen.controls);
+      stopPreparationRead = visit.stop;
+      action.setAttribute('aria-busy', 'true');
+      const stillHere = () => live && current() && available(action) && visit.current();
+      try {
+        const [selected, linked] = await Promise.all([owner.get(goal.id), api.forGoal(goal.id)]);
+        if (!stillHere()) return;
+        const matches = consistentListings(linked) && linked.filter(other => sharesIdentity(other, item));
+        if (!selected.ok || !validSummary(selected.value) || selected.value.id !== goal.id
+          || selected.value.title !== goal.title || selected.value.createdAt !== goal.createdAt
+          || !matches || matches.length !== 1 || !exactCapture(matches[0], item)) {
+          screen.report('Kareero could not confirm the linked listing and its goal. Try again or go back.');
+          return;
+        }
+        screen.report(confirmed);
+        if (!stillHere()) return;
+        if ('openGoal' in owner) owner.openGoal(selected.value, structuredClone(item));
+        else openInline(selected.value, structuredClone(item), action, owner.profile, owner.registerPacket);
+      } catch {
+        if (stillHere()) screen.report('Kareero could not confirm the linked listing and its goal. Try again or go back.');
+      } finally {
+        action.removeAttribute('aria-busy');
+        if (stopPreparationRead === visit.stop) stopPreparationRead = undefined;
+        visit.stop();
+        busy = false;
+      }
+    }
+
+    // The choice stays in `assignments` until this view shows its confirmation.
+    function assignment(choice: BrowserAssignment) {
+      const { goal, label } = choice;
       type Finish = ReturnType<typeof screen.afterAssignment>;
-      const confirmed = 'Linked to ' + label + ' on this device.';
 
       function done(finish: Finish) {
-        const owner = preparation;
-        if (!owner) { finish(exit, confirmed); return; }
-        const prepare = screen.action('Prepare or reopen CV and letter', event => {
-          if (!busy && !editor && available(prepare) && screen.preparationActivation(prepare, event))
-            void prepareApplication(owner, prepare);
-        }, true);
-        finish(exit, confirmed, prepare);
-      }
-
-      async function prepareApplication(owner: InboxPreparation, action: HTMLButtonElement) {
-        busy = true;
-        const current = screen.currentReview();
-        const visit = followLinkedPreparation(screen.controls);
-        stopPreparationRead = visit.stop;
-        action.setAttribute('aria-busy', 'true');
-        const stillHere = () => live && current() && available(action) && visit.current();
-        try {
-          const [selected, linked] = await Promise.all([owner.get(goal.id), api.forGoal(goal.id)]);
-          if (!stillHere()) return;
-          const matches = consistentListings(linked) && linked.filter(other =>
-            other.commitReceiptId === item.commitReceiptId || other.operationId === item.operationId);
-          if (!selected.ok || !validSummary(selected.value) || selected.value.id !== goal.id
-            || selected.value.title !== goal.title || selected.value.createdAt !== goal.createdAt
-            || !matches || matches.length !== 1 || !exactCapture(matches[0], item)) {
-            screen.report('Kareero could not confirm the linked listing and its goal. Try again or go back.');
-            return;
-          }
-          screen.report(confirmed);
-          if (!stillHere()) return;
-          if ('openGoal' in owner) owner.openGoal(selected.value, structuredClone(item));
-          else openInline(selected.value, structuredClone(item), action, owner.profile, owner.registerPacket);
-        } catch {
-          if (stillHere()) screen.report('Kareero could not confirm the linked listing and its goal. Try again or go back.');
-        } finally {
-          action.removeAttribute('aria-busy');
-          if (stopPreparationRead === visit.stop) stopPreparationRead = undefined;
-          visit.stop();
-          busy = false;
-        }
+        retire(choice);
+        const confirmed = linkedMessage(label);
+        finish(exit, confirmed, preparationAction(goal, confirmed));
       }
       function uncertain(finish: Finish) {
         const verify = nextAction('Check assignment', check);
-        finish(verify, 'Kareero could not confirm whether this listing was linked to ' + label + '.');
+        finish(verify, unconfirmedMessage(label));
       }
 
       async function check() {
@@ -211,17 +244,10 @@ export function mountBrowserInbox(
         const finish = screen.afterAssignment();
         present('Checking the selected goal…');
         try {
-          const retained = await api.forGoal(goal.id);
+          const link = await readLink(choice);
           if (!live) return;
-          if (!consistentListings(retained)) throw new Error('Inconsistent linked listings');
-          const matches = retained.filter(other => other.commitReceiptId === item.commitReceiptId
-            || other.operationId === item.operationId);
-          if (matches.length) {
-            if (matches.length === 1 && exactCapture(matches[0], item)) done(finish);
-            else uncertain(finish);
-            return;
-          }
-          const waiting = await api.pending();
+          if (link === 'linked') { done(finish); return; }
+          const waiting = link === 'absent' ? await api.pending() : null;
           if (!live) return;
           if (waiting && validBrowserListing(waiting) && exactCapture(waiting, item)) {
             const retry = nextAction('Retry linking to ' + label, assign);
@@ -241,7 +267,37 @@ export function mountBrowserInbox(
         } catch { if (live) uncertain(finish); }
         finally { busy = false; }
       }
-      void assign();
+      return { check, assign };
+    }
+
+    function link(goal: GoalSummary, label: string) {
+      const choice = { item: structuredClone(item), goal: { ...goal }, label };
+      assignments.push(choice);
+      void assignment(choice).assign();
+    }
+
+    if (earlier === 'another goal') {
+      finish(title, 'This listing has an unconfirmed link to another goal. Open Browser inbox from Today to check it.',
+        { item: observation }, exit);
+      return;
+    }
+    if (earlier?.linked) {
+      const message = linkedMessage(earlier.choice.label);
+      const again = nextAction('Check again', () => void load(again));
+      const prepare = preparationAction(earlier.choice.goal, message);
+      if (prepare) again.className = 'button button-secondary';
+      finish(title, message, { item: observation, controls: prepare ? [prepare, again] : [again] }, prepare ?? again);
+      return;
+    }
+    if (earlier) {
+      const verify = nextAction('Check assignment', assignment(earlier.choice).check);
+      const controls = [verify];
+      if (earlier.anotherWaiting) {
+        const skip = screen.action('Review the waiting listing', () => void load(skip, true));
+        controls.push(skip);
+      }
+      finish(title, unconfirmedMessage(earlier.choice.label), { item: observation, controls }, verify);
+      return;
     }
 
     const choose = nextAction('Choose a goal', () => {
@@ -257,7 +313,7 @@ export function mountBrowserInbox(
     }, choose, defer);
   }
 
-  async function load(action?: HTMLButtonElement) {
+  async function load(action?: HTMLButtonElement, skipEarlier = false) {
     if (!live || busy) return;
     busy = true;
     const finish = screen.beginInboxRead('Checking the browser inbox on this device…', action);
@@ -268,9 +324,20 @@ export function mountBrowserInbox(
     try {
       const item = await api.pending();
       if (!live) return;
-      if (!item) { empty('No browser listing is waiting for review.'); return; }
-      if (!validBrowserListing(item)) throw new Error('Inconsistent listing');
-      review(item, finish);
+      if (item && !validBrowserListing(item)) throw new Error('Inconsistent listing');
+      const offered = assignments.filter(choice => sessionGoalId === undefined || choice.goal.id === sessionGoalId);
+      const forWaiting = item && assignments.find(choice => sharesIdentity(choice.item, item));
+      const choice = forWaiting || (skipEarlier ? undefined : offered[0]);
+      if (!choice) {
+        if (item) review(item, finish);
+        else empty('No browser listing is waiting for review.');
+        return;
+      }
+      if (!offered.includes(choice)) { review(choice.item, finish, 'another goal'); return; }
+      const linked = await readLink(choice).catch(() => 'unknown') === 'linked';
+      if (!live) return;
+      if (linked) retire(choice);
+      review(choice.item, finish, { choice, linked, anotherWaiting: Boolean(item) && !forWaiting });
     } catch {
       if (live) empty('Kareero could not read the inbox.');
     } finally { busy = false; }

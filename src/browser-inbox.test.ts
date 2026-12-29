@@ -3,7 +3,7 @@ import { savedTime } from './saved-opportunities';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
-import { browserListingEvidence, mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
+import { browserListingEvidence, mountBrowserInbox, mountGoalBrowserListings, type BrowserAssignment } from './browser-inbox';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { browserAssessmentId, createBrowserInbox, type BrowserListing } from './browser-listings';
 import type { Goal, GoalAdapter } from './local-goals';
@@ -281,6 +281,107 @@ describe('reviewing a listing received from the browser', () => {
     await view.click('Check assignment');
     expect(view.root.textContent).toContain('Reference ' + first.id + ' on this device');
     expect(view.native.mock.calls.filter(([name]) => name === 'assign_browser_listing')).toHaveLength(1);
+  });
+
+  const assignmentCalls = (view: ReturnType<typeof setup>) =>
+    view.native.mock.calls.filter(([name]) => name === 'assign_browser_listing').length;
+  const chosen = () => 'Environmental research · saved ' + preciseTime(first) + ' · Reference ' + first.id;
+  const offered = (view: ReturnType<typeof setup>) => [...view.root.querySelectorAll('button')].map(node => node.textContent);
+
+  it.each(['lost', 'silent'] as const)('confirms on return a link whose reply was %s when the person left', async mode => {
+    const view = setup(mode);
+    await settle(); await view.click('Browser inbox'); await view.pickEarlier(); await view.click('Back');
+    await view.click('Browser inbox');
+    expect(view.root.textContent).toContain('Linked to ' + chosen() + ' on this device.');
+    expect(view.root.textContent).toContain(listing.payload.title);
+    expect(offered(view)).toContain('Prepare or reopen CV and letter');
+    await view.click('Check again');
+    expect(view.root.textContent).toContain('No browser listing is waiting');
+    expect(assignmentCalls(view)).toBe(1);
+  });
+
+  it('keeps a failed link for its chosen goal and retries it only after a fresh check and press', async () => {
+    const view = setup('busy');
+    await settle(); await view.click('Browser inbox'); await view.pickEarlier(); await view.click('Back');
+    await view.click('Browser inbox');
+    expect(view.root.textContent).toContain('could not confirm whether this listing was linked to ' + chosen());
+    expect(offered(view)).not.toContain('Choose a goal');
+    expect(offered(view)).not.toContain('Review the waiting listing');
+    await view.click('Back'); await view.click('Browser inbox');
+    await view.click('Check assignment');
+    expect(assignmentCalls(view)).toBe(1);
+    await view.click('Back'); await view.click('Browser inbox');
+    expect(assignmentCalls(view)).toBe(1);
+    await view.click('Check assignment');
+    await view.click('Retry linking to ' + chosen());
+    expect(assignmentCalls(view)).toBe(2);
+    expect(view.assigned.get(first.id)).toEqual([listing]);
+    await view.click('Back'); await view.click('Browser inbox');
+    expect(view.root.textContent).toContain('No browser listing is waiting');
+  });
+
+  it('reaches the return check from the keyboard and leaves the focus on the retry', async () => {
+    const view = setup('busy');
+    await settle(); await view.click('Browser inbox'); await view.pickEarlier(); await view.click('Back');
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    cleanup.push(() => focused.mockRestore());
+    await view.click('Browser inbox');
+    expect(document.activeElement?.tagName).toBe('H1');
+    expect(document.activeElement?.textContent).toContain('could not confirm');
+    const check = [...view.root.querySelectorAll('button')].find(node => node.textContent === 'Check assignment')!;
+    check.focus(); check.click(); await settle();
+    expect(document.activeElement?.textContent).toBe('Retry linking to ' + chosen());
+    expect(assignmentCalls(view)).toBe(1);
+  });
+
+  it.each(['still unconfirmed', 'confirmed'] as const)('does not let an earlier %s link hide a newer waiting listing', async outcome => {
+    const host = document.body.appendChild(document.createElement('main'));
+    const next: BrowserListing = { ...listing, operationId: '00000000-0000-4000-8000-000000000005',
+      commitReceiptId: '00000000-0000-4000-8000-000000000006', payload: { ...listing.payload, title: 'A newer role' } };
+    let waiting = listing;
+    const assign = vi.fn(async () => { waiting = next; throw new Error('Reply lost'); });
+    const api = { pending: async () => waiting, assign,
+      forGoal: async () => outcome === 'confirmed' ? [listing] : [] };
+    const goals = { listSavedGoals: async () => ({ ok: true as const, value: { goals: [first], nextGoalId: null } }) };
+    const assignments: BrowserAssignment[] = [];
+    const click = async (label: string) => {
+      [...host.querySelectorAll('button')].find(node => node.textContent === label)!.click(); await settle();
+    };
+    const open = async () => {
+      const panel = mountBrowserInbox(host, api, goals, () => {}, undefined, undefined, assignments);
+      cleanup.push(panel.dispose); await settle(); return panel;
+    };
+    const visit = await open();
+    await click('Choose a goal');
+    const select = host.querySelector('select')!;
+    select.value = first.id; select.dispatchEvent(new Event('change'));
+    await click('Link to selected goal');
+    visit.dispose();
+    await open();
+    expect(host.textContent).toContain(listing.payload.title);
+    await click(outcome === 'confirmed' ? 'Check again' : 'Review the waiting listing');
+    expect(host.textContent).toContain('A newer role');
+    expect([...host.querySelectorAll('button')].map(node => node.textContent)).toContain('Choose a goal');
+    expect(assignments).toHaveLength(outcome === 'confirmed' ? 0 : 1);
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([first, second])('offers in an Agent session only a choice made for its goal $id', async session => {
+    const host = document.body.appendChild(document.createElement('main'));
+    const assignments: BrowserAssignment[] = [{ item: listing, goal: first, label: first.title }];
+    const assign = vi.fn();
+    cleanup.push(mountBrowserInbox(host, { pending: async () => listing, assign, forGoal: async () => [] },
+      { sessionGoalId: session.id, get: vi.fn() }, () => {}, undefined, undefined, assignments).dispose);
+    await settle();
+    const actions = [...host.querySelectorAll('button')].map(node => node.textContent);
+    expect(actions).not.toContain('Choose a goal');
+    if (session === first) expect(actions).toContain('Check assignment');
+    else {
+      expect(actions).toEqual(['Back']);
+      expect(host.textContent).toContain('unconfirmed link to another goal. Open Browser inbox from Today');
+      expect(host.textContent).not.toContain(first.title);
+    }
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it('restores focus on a repeated inbox read and leaves a later keyboard move alone', async () => {

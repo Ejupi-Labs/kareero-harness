@@ -120,6 +120,16 @@ Use the visible action and the existing result as one accessible name for the ow
 
 A response cannot take focus or change the name of an already occupied Back after a later choice. Preserve later focus, the current reading position, selection and pressed text. Keep ordinary attributable feedback when a still-current reply no longer owns the focus transfer. Disposed or superseded results cannot announce, rename another control or change the next page. Keep the saved goal picker, manual listings, all counts, existing evidence and authorization rules unchanged.
 
+## Return to an unconfirmed browser assignment
+
+A browser assignment stays available until the person has seen it confirmed. Keep the exact listing, its operation and receipt identity, the chosen goal and the label shown for it in memory for this run of the application. Write nothing new to disk. Leaving the inbox, a reply that fails or a reply that arrives after departure keeps it.
+
+On return, read the pending inbox and then the chosen goal. When the exact listing is linked there, say so, offer preparation as after **Check assignment** and **Check again** for the current inbox, and forget the choice. Otherwise say that the link to that goal is unconfirmed and offer **Check assignment**, which keeps the rules above. Only **Retry linking** after a check may assign again, to the original goal. Do not offer **Choose a goal** for that listing. When a different listing is waiting, offer **Review the waiting listing** as well, so an earlier choice never blocks it.
+
+The Agent inbox shows only choices for its own goal. If the waiting listing has an unconfirmed link to another goal, say so without naming it, direct the person to Browser inbox from Today, and offer no assignment.
+
+Verify in `src/browser-inbox.test.ts`: leave and return with a lost reply, with a failed reply and with a reply still outstanding; count assignments; repeat from the Agent session.
+
 ## Hear the manual listing result
 
 A confirmation must say which goal received this manual listing. Use the same destination that was on screen for the approved Link, retaining its duplicate-title distinction. After a restart use only a verified label or the original saved goal reference. Preserve the difference between a newly confirmed link, a successful Check and a recovered Save of an already linked record. An unassigned Save still leads to its own choice. Never imply success for a refusal, a missing or conflicting record, an unavailable check or a possible retry.
