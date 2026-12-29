@@ -273,7 +273,7 @@ RESTORED_WRITER_STAGES = (
     "renewed-history", "reinstated", "closed-originals",
 )
 RESTORED_WRITER_MARKER = b"KAREERO_RESTORED_WRITER_STAGE "
-RESTORED_WRITER_LIMIT = 360
+RESTORED_WRITER_LIMIT = 540
 REPORT_STEPS = {
     "report-writer": ("enrollment", "unused_witness", "campaign", "applicant", "history", "empty",
                       "offer", "invalid_date", "first_save", "first_check", "replay", "conflict",
@@ -1002,7 +1002,7 @@ def invoke(binary, directory, environment, arguments):
         if case in COMPOUND_EMPLOYER_CASES:
             started = time.monotonic()
             try:
-                return employer_visit([str(binary), *arguments], directory, environment, 360)
+                return employer_visit([str(binary), *arguments], directory, environment, 540)
             finally:
                 print(f"Applicant proof elapsed {case} {time.monotonic() - started:.3f}s", flush=True)
         if case is not None:

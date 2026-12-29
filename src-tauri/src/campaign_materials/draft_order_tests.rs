@@ -5264,6 +5264,8 @@ fn equal_generated_bytes_keep_edited_packets_local_and_cannot_authorize_contact(
             use crate::goal_agent::companion_delivery::{
                 Packet, PacketContextInput, packet_context,
             };
+            // The materials writer before this read held the whole folder.
+            crate::lock_release::wait_for_lock_release(root);
             packet_context(
                 root,
                 PacketContextInput {

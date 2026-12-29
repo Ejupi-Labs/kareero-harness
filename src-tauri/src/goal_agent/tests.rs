@@ -12,6 +12,7 @@ use crate::{
     application_packet::PacketReviews,
     goal_store::GoalStore,
     goals::CreateGoalInput,
+    lock_release::wait_for_lock_release,
     profile_fact_store::ProfileFactStore,
     profile_facts::{ConfirmationInput, ConfirmationResult, ProfileFact, normalize},
     vacancies::{Lead, SavedVacancy, Source},
@@ -32,6 +33,15 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const FIRST: &str = "5be14fe5-1bd0-40dd-a06c-a9e1edd31c8e";
 const SECOND: &str = "8be14fe5-1bd0-40dd-a06c-a9e1edd31c8e";
+
+/// A finished turn has dropped its lease, so the next one can take it.
+fn wait_for_turn_release(root: &Path, goal: &str) {
+    let lease = root.join(format!("goal-agent-turn-{goal}.lock"));
+    // The goal's first turn creates it.
+    if lease.exists() {
+        wait_for_lock_release(&lease);
+    }
+}
 
 struct Fixture(tempfile::TempDir);
 impl Fixture {
@@ -576,6 +586,7 @@ fn local_turn_response_in(
         let (_, generation) = model_proposals::preference_selection(f.root(), FIRST)
             .unwrap()
             .unwrap();
+        wait_for_turn_release(f.root(), FIRST);
         turns::run(
             f.root(),
             &LiveOperations::default(),
@@ -764,6 +775,7 @@ fn reviewed_search_resume_uses_the_recorded_result_after_the_source_changes() {
             b"invalid synthetic vacancy database",
         )
         .unwrap();
+        wait_for_turn_release(f.root(), FIRST);
         let resumed = turns::control(
             f.root(),
             &live,
@@ -1047,6 +1059,7 @@ fn a_turn_reports_allowed_and_refused_tools_and_resumes_after_disconnect() {
             turn_id: turn.id.clone(),
             action: TurnAction::Resume,
         };
+        wait_for_turn_release(f.root(), FIRST);
         let resumed = turns::control(f.root(), &LiveOperations::default(), &model, input)
             .await
             .unwrap();
@@ -1153,6 +1166,7 @@ fn repeated_tools_reuse_saved_work_and_offer_no_more_tool_admission() {
             turn_id: turn.id.clone(),
             action: TurnAction::Resume,
         };
+        wait_for_turn_release(f.root(), FIRST);
         assert_eq!(
             turns::control(f.root(), &LiveOperations::default(), &model, resume)
                 .await
@@ -1183,6 +1197,7 @@ fn independent_native_owners_cannot_hold_the_same_goal_turn_lease() {
             .is_some()
     );
     drop(lease);
+    wait_for_turn_release(f.root(), FIRST);
     assert!(
         Store::new(f.root())
             .turn_lease(FIRST, false)
@@ -1386,6 +1401,7 @@ fn stop_discards_a_late_model_reply_and_resume_spends_the_remaining_budget() {
                 .iter()
                 .all(|entry| entry.text != "Late reply after stop")
         );
+        wait_for_turn_release(f.root(), FIRST);
         let resumed = turns::control(f.root(), &live, &model, request(TurnAction::Resume))
             .await
             .unwrap();
@@ -1577,6 +1593,7 @@ fn selecting_a_then_b_then_a_cannot_reactivate_an_old_start_or_resume_consent() 
             .1;
         assert_ne!(fresh, consent);
         assert_eq!(local.selection(&model_a.identity, &fresh).unwrap(), model_a);
+        wait_for_turn_release(f.root(), FIRST);
         assert_eq!(
             turns::run(f.root(), &live, &local, start(started.revision, &consent))
                 .await
@@ -1591,6 +1608,7 @@ fn selecting_a_then_b_then_a_cannot_reactivate_an_old_start_or_resume_consent() 
             turn_id: started.turns[0].id.clone(),
             action: TurnAction::Resume,
         };
+        wait_for_turn_release(f.root(), FIRST);
         assert_eq!(
             turns::control(f.root(), &live, &local, resume)
                 .await
@@ -1996,6 +2014,8 @@ pub(crate) fn assert_synthetic_approval_holds_equal_byte_authored_file(
 }
 
 pub(crate) fn read_synthetic_campaign_consent(root: &Path, goal: &str) -> serde_json::Value {
+    // The writer before this read may have held the whole folder.
+    wait_for_lock_release(root);
     let session = Store::new(root).read(goal).unwrap();
     let [application] = session.applications.as_slice() else {
         panic!("expected exactly one original approval");
