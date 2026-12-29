@@ -58,3 +58,4 @@
   .writing-preferences { gap: .9rem; }
   .writing-preferences-card, .writing-preferences-review { padding: .75rem; }
 }
+.writing-preferences .feedback .button:first-of-type { margin-inline-end: .75rem; }

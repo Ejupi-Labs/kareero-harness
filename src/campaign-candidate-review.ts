@@ -1,5 +1,5 @@
 import { rowPacketNavigation, type RowPacketMount } from './campaign-packet-row';
-import { closeOpenWording, leaveOpenWording } from './campaign-cv-wording-editor';
+import { closeOpenWording, leaveOpenWording } from './unsaved-wording-departure';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { recordedReply, recordedScope, type CandidateAction, type CandidateScope, type CandidateState,
   type DiscoveryConnection, type OnlineDiscovery } from './local-online-discovery';

@@ -1,5 +1,6 @@
 import './writing-preferences.css';
 import { captureDocumentScroll } from './document-recovery-feedback';
+import { holdOpenWording, unsavedWordingDeparture } from './unsaved-wording-departure';
 import type {
   DirectionChange, DirectionOutcome, DirectionReference, DirectionRevision, DirectionSnapshot,
   MountWritingPreferences, WritingLanguage,
@@ -68,6 +69,9 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
   let proposal: Proposal | null = null;
   let pending: DirectionChange | null = null;
   let confirmed: ConfirmedChange | null = null;
+  // What the words in hand started from, and whether storage has them now.
+  let opened: Pick<Proposal, 'text' | 'languages'> = { text: '', languages: [] };
+  let saving = false;
   const listeners = new AbortController();
   const opening = new AbortController();
   const button = (label: string, handler: (control: HTMLButtonElement) => void, primary = false) => {
@@ -83,11 +87,42 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     dispose();
     returnToParent(restoreFocus);
   }
-  const back = button('Back', () => leave(options.onReturn));
+  // A change waiting on storage, or already held there, is not lost by leaving.
+  function unsavedWording() {
+    if (saving) return false;
+    if (pending) return pending.action !== 'withdraw' && state?.pending?.operation !== pending.operation &&
+      state?.recentChange?.operation !== pending.operation;
+    if (!proposal || proposal.action === 'withdraw') return false;
+    return proposal.text !== opened.text ||
+      !!proposal.text && !sameLanguages([...proposal.languages].sort(), [...opened.languages].sort());
+  }
+  const unsaved = unsavedWordingDeparture({
+    host, panel: page, identity: prefix,
+    unsaved: unsavedWording,
+    held: () => null,
+    atStake: () => [proposal?.text, proposal?.languages.join(), pending],
+    focusWording: () => (body.querySelector<HTMLElement>('textarea:not(:disabled)') ??
+      [...body.querySelectorAll('h2')].pop() ?? heading).focus(),
+  });
+  const back = button('Back', () => unsaved.requestLeave(() => leave(options.onReturn)));
   back.setAttribute('aria-label', options.origin === 'settings' ? 'Back to Settings' : 'Back to Cover letter preparation');
   footer.append(back);
-  page.append(heading, context, status, body, footer);
+  page.append(heading, context, status, body, footer, unsaved.leavePanel);
   host.replaceChildren(page);
+  // Using another control of the page answers an open question.
+  for (const type of ['click', 'input', 'change']) page.addEventListener(type, event => {
+    const target = event.target;
+    // The text already reports each edit as input. Its change arrives only as focus leaves,
+    // which includes focus moving to the question.
+    if (!(target instanceof Element) || unsaved.leavePanel.contains(target) ||
+        type === 'change' && target instanceof HTMLTextAreaElement ||
+        type === 'click' && !target.closest('button:not([aria-disabled="true"]):not(:disabled)')) return;
+    unsaved.withdraw();
+  }, { capture: true, signal: listeners.signal });
+  const releaseOpenWording = holdOpenWording(page, {
+    requestLeave: next => unsaved.requestLeave(next), close: () => leave(options.onReturn),
+  });
+  const releaseDeparture = options.workspace?.holdLeave(unsaved.departure);
   heading.focus();
   doc.addEventListener('focusin', () => { focusVersion++; }, { signal: listeners.signal });
   for (const event of ['wheel', 'touchmove', 'scroll', 'selectionchange', 'pointerdown']) {
@@ -128,9 +163,11 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
   function dispose() {
     if (!alive) return;
     alive = false; serial++; listeners.abort(); retire();
+    releaseDeparture?.(); releaseOpenWording(); unsaved.dispose();
     pressedReturns.clear(); state = null; proposal = null; pending = null; confirmed = null; page.remove();
   }
   function unavailable() {
+    saving = false; unsaved.withdraw();
     const owned = body.contains(doc.activeElement);
     serial++; retire(); state = null; proposal = null; pending = null; confirmed = null; busy = false;
     context.textContent = '';
@@ -170,12 +207,13 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     if (busy || (visit && !finishing)) return;
     const ticket = ++serial;
     const owns = markBusy(control, finishing ? 'Finishing the interrupted save…' : 'Setting up writing preferences…');
+    saving = finishing;
     if (visit) { adapter.retire(visit); visit = null; }
     let value: Awaited<ReturnType<typeof adapter.setUp>> | undefined;
     try { value = await (finishing ? adapter.finishSave(opening.signal) : adapter.setUp(opening.signal)); }
     catch { /* An interrupted attempt is not confirmed. */ }
     if (!alive || serial !== ticket || opening.signal.aborted) { if (value?.kind === 'available') adapter.retire(value.visit); return; }
-    busy = false;
+    busy = false; saving = false;
     const owned = owns();
     if (value?.kind !== 'available') {
       state = null; proposal = null; pending = null; confirmed = null;
@@ -337,8 +375,9 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
   }
   function edit(base: DirectionRevision | null, fresh = false) {
     clearStatus();
+    opened = { text: fresh ? '' : base?.text ?? '', languages: fresh ? [] : [...base?.languages ?? []] };
     proposal = { action: base ? 'revise' : 'create', base: base?.id ?? null,
-      text: fresh ? '' : base?.text ?? '', languages: fresh ? [] : [...base?.languages ?? []] };
+      text: opened.text, languages: [...opened.languages] };
     form();
   }
   function form() {
@@ -367,7 +406,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
       field.setAttribute('aria-invalid', String(!!draft.text && !valid));
     }
     field.addEventListener('input', update); update();
-    show([name, make('p', beforeSave), fieldLabel, hint, field, validation, choices, actions(next, button('Cancel', () => { clearStatus(); home(true); }))], field);
+    show([name, make('p', beforeSave), fieldLabel, hint, field, validation, choices, actions(next, button('Cancel', () => unsaved.requestLeave(() => { clearStatus(); home(true); })))], field);
   }
   function review() {
     if (!proposal || !validText(proposal.text) || !proposal.languages.length) return;
@@ -426,12 +465,13 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     if (!visit || !pending || busy) return;
     const currentVisit = visit, change = pending, ticket = ++serial;
     const owns = markBusy(control, checking ? 'Checking the original change…' : 'Saving your change…');
+    saving = true;
     const position = captureDocumentScroll(doc), windowFocus = windowFocusVersion;
     let reply: DirectionOutcome | undefined;
     try { reply = await (checking ? adapter.check(currentVisit, change) : adapter.commit(currentVisit, change)); }
     catch { /* An interrupted reply has no confirmed outcome. */ }
     if (!alive || serial !== ticket || visit !== currentVisit) return;
-    busy = false;
+    busy = false; saving = false;
     const owned = owns(), preserve = preservePassage(owned);
     if (reply?.visit === currentVisit && reply.kind === 'unavailable') { unavailable(); return; }
     if (!checking && reply?.visit === currentVisit && reply.kind === 'busy' && sameChange(reply.change, change)) {
@@ -504,6 +544,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
       proposal = { action: intent.action === 'withdraw' ? 'withdraw' : 'revise', base: latest.id,
         text: intent.action === 'withdraw' ? latest.text : intent.text,
         languages: [...(intent.action === 'withdraw' ? latest.languages : intent.languages)] };
+      opened = latest.state === 'current' ? { text: latest.text, languages: latest.languages } : { text: '', languages: [] };
       pending = null; review();
     }, true);
     comparison.setAttribute('aria-describedby', context.id + ' ' + description.id);

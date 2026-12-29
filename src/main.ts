@@ -701,7 +701,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         return true;
       };
       writingPreferencesView ??= mountWritingPreferences(content, {
-        origin: 'settings', adapter: writingPreferences, makeOperationId: makeId,
+        origin: 'settings', adapter: writingPreferences, makeOperationId: makeId, workspace: cvDraftWorkspace,
         onReturn: returnToSettings,
         onCareerProfile(restoreFocus) {
           if (!returnToSettings(restoreFocus)) return;

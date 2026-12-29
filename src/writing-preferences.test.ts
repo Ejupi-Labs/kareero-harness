@@ -1076,3 +1076,85 @@ it('keeps the reviewed wording and offers the save again when another operation 
   expect(panel.querySelector('[role=status]')!.textContent).toBe('Save direction: original change confirmed.');
   wire.clean();
 });
+
+describe('leaving with wording that was not saved', () => {
+  const question = 'Your wording has not been saved.';
+  const asked = (view: ReturnType<typeof parent>) =>
+    [...view.panel.querySelectorAll('p')].some(line => line.textContent === question && !line.closest('[hidden]'));
+  const field = (view: ReturnType<typeof parent>) => view.panel.querySelector('textarea')!;
+  function type(view: ReturnType<typeof parent>, value: string) {
+    field(view).value = value; field(view).dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  async function open(origin: 'settings' | 'letter', state = empty()) {
+    const api = service(state);
+    const view = parent(origin, api);
+    await flush();
+    return { api, view };
+  }
+
+  it.each(['settings', 'letter'] as const)('asks before Back from %s, keeps the text and selection, or discards on request', async origin => {
+    const { api, view } = await open(origin);
+    view.click('Add a writing preference'); type(view, text);
+    field(view).setSelectionRange(2, 6);
+    view.click('Back');
+    expect(view.leave).not.toHaveBeenCalled();
+    expect(asked(view)).toBe(true);
+    expect(document.activeElement).toBe(view.button('Keep editing'));
+    view.click('Keep editing');
+    expect(asked(view)).toBe(false);
+    expect(document.activeElement).toBe(field(view));
+    expect([field(view).value, field(view).selectionStart, field(view).selectionEnd]).toEqual([text, 2, 6]);
+    view.click('Back'); view.click('Discard unsaved wording');
+    expect(view.leave).toHaveBeenCalledTimes(1);
+    expect(view.panel.textContent).toBe('');
+    expect(api.commit).not.toHaveBeenCalled();
+  });
+
+  it('asks before Cancel and from the review of the same text', async () => {
+    const { view } = await open('settings', snapshot(first));
+    view.click('Edit direction'); type(view, changed);
+    view.click('Cancel');
+    expect(asked(view)).toBe(true);
+    view.click('Keep editing');
+    view.click('Review direction'); view.click('Back');
+    expect(asked(view)).toBe(true);
+    expect(view.leave).not.toHaveBeenCalled();
+    view.click('Back to edit'); view.click('Cancel'); view.click('Discard unsaved wording');
+    expect(view.panel.textContent).toContain('General direction');
+    view.click('Back');
+    expect(view.leave).toHaveBeenCalledTimes(1);
+  });
+
+  it('withdraws the question when the person types again', async () => {
+    const { view } = await open('settings');
+    view.click('Add a writing preference'); type(view, text);
+    view.click('Back');
+    type(view, changed);
+    expect(asked(view)).toBe(false);
+    expect(view.leave).not.toHaveBeenCalled();
+  });
+
+  it('leaves at once when an opened direction was not changed', async () => {
+    const { view } = await open('settings', snapshot(first));
+    view.click('Edit direction'); view.click('Back');
+    expect(view.leave).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks while a refused change is held only on the page', async () => {
+    const { api, view } = await open('settings');
+    api.commit.mockImplementationOnce(async (visit, change) => ({ kind: 'conflict', visit, change }));
+    view.click('Add a writing preference'); type(view, text);
+    view.panel.querySelector('input')!.click();
+    view.click('Review direction'); view.click('Save direction');
+    await flush();
+    view.click('Back');
+    expect(asked(view)).toBe(true);
+    expect(view.leave).not.toHaveBeenCalled();
+  });
+
+  it('leaves a change that storage holds as pending without asking', async () => {
+    const { view } = await open('settings', { current: null, previous: [], pending: original });
+    view.click('Back');
+    expect(view.leave).toHaveBeenCalledTimes(1);
+  });
+});

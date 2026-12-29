@@ -950,7 +950,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     const generation = ++writingVisitGeneration;
     root.append(visit.panel);
     visit.view = mountWritingPreferences(visit.panel, {
-      origin: 'letter', adapter, makeOperationId: options.makeId ?? newGoalId,
+      origin: 'letter', adapter, makeOperationId: options.makeId ?? newGoalId, workspace: options.cvDraftWorkspace,
       onReturn: restoreFocus => closeWritingVisit(visit, true, restoreFocus),
       onCareerProfile(restoreFocus) {
         if (writingVisit !== visit) return;

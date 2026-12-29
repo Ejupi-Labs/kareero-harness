@@ -357,6 +357,30 @@ describe('writing preferences from the actual cover letter preparation', () => {
     expect(api.open).toHaveBeenCalledTimes(3); expect(api.commit).toHaveBeenCalledTimes(1); expect(api.check).not.toHaveBeenCalled();
   });
 
+  it.each(['Settings', 'Today', 'Back to Cover letter preparation'] as const)('asks before %s removes unsaved writing, and returns the unfinished letter', async exit => {
+    const api = writingPreferenceFixture();
+    const app = await setup('shortlist', 'Campaign', false, false, undefined, { writingPreferences: api.adapter });
+    const preparation = app.host.querySelector('.material-preparation')!;
+    const language = field<HTMLInputElement>(app.host, 'language'); enterLanguage(language, ' fr- ');
+    const opener = activateWritingControl(app.host, 'Writing preferences'); await flush();
+    const page = preferencePage(app.host);
+    activateWritingControl(page, 'Edit direction');
+    const proposal = page.querySelector('textarea')!; proposal.value = revisedDirection; proposal.dispatchEvent(new Event('input', { bubbles: true }));
+    const host = exit === 'Back to Cover letter preparation' ? page : app.host;
+    activateWritingControl(host, exit); await flush();
+    expect(preferencePage(app.host)).toBe(page);
+    expect(document.activeElement).toBe(visibleButton(page, 'Keep editing'));
+    activateWritingControl(page, 'Keep editing'); await flush();
+    expect(proposal.value).toBe(revisedDirection); expect(document.activeElement).toBe(proposal);
+    activateWritingControl(page, 'Back to Cover letter preparation'); await flush();
+    activateWritingControl(page, 'Discard unsaved wording'); await flush();
+    expect(preferencePage(app.host)).toBeNull();
+    expect(app.host.querySelector('.material-preparation')).toBe(preparation);
+    expect(document.activeElement).toBe(opener);
+    expect(field(app.host, 'language')).toBe(language); expect(language.value).toBe(' fr- ');
+    expect(api.commit).not.toHaveBeenCalled();
+  });
+
   it('keeps external focus and reading position when the letter preferences close', async () => {
     const api = writingPreferenceFixture();
     const app = await setup('shortlist', 'Campaign', false, false, undefined, { writingPreferences: api.adapter });
