@@ -56,6 +56,8 @@ export function mountOpenApplication(options: Options) {
   doc.defaultView?.addEventListener('pagehide', leaveForeground, { signal });
   let review: OpenApplicationReview | undefined, reviewedIntent: OpenApplicationIntent | undefined;
   let frozen: OpenApplicationIntent | undefined;
+  // Words from a save which was refused. Nothing else holds them.
+  let refused: string | undefined;
   let cursor: number | null = null;
   const initialHold = options.initiallyHeld;
   const current = () => !signal.aborted && root.isConnected && options.current();
@@ -99,6 +101,10 @@ export function mountOpenApplication(options: Options) {
       <h4 id="open-application-result" tabindex="-1">Draft result</h4>
       ${companyContext}
       <p data-open-result-detail></p>
+      <div data-open-refused hidden>
+        <p class="supporting">Your introduction was not saved. Select and copy it to keep it.</p>
+        <p class="company-exact-text open-application-introduction" dir="auto" data-open-refused-text></p>
+      </div>
       <div class="actions">${buttonMarkup('check', 'Check saved draft', true)}${buttonMarkup('result-back', 'Back to company')}</div>
     </section>
     <section data-open-stage="history" aria-labelledby="open-application-history" hidden>
@@ -164,6 +170,8 @@ export function mountOpenApplication(options: Options) {
     for (const key of ['edit-back', 'review-back', 'result-back']) buttonAllowed(key, !busy);
     button('more').hidden = cursor === null;
     button('check').hidden = !frozen;
+    find('[data-open-refused]').hidden = refused === undefined;
+    find('[data-open-refused-text]').textContent = refused ?? '';
     find('[data-open-discard]').hidden = !discard;
   }
 
@@ -190,7 +198,7 @@ export function mountOpenApplication(options: Options) {
     show(next, move ? target : null);
   }
 
-  function dirty() { return !!frozen || (stage === 'editing' || stage === 'review') && !!(select.value || introduction.value); }
+  function dirty() { return !!frozen || refused !== undefined || (stage === 'editing' || stage === 'review') && !!(select.value || introduction.value); }
   function mayLeave() {
     if (!current()) return true;
     if (settling) return false;
@@ -199,6 +207,7 @@ export function mountOpenApplication(options: Options) {
     discard = true;
     find('[data-open-discard-copy]').textContent = frozen
       ? 'This ends Check for the current attempt. Any draft already saved stays in Saved drafts.'
+      : refused !== undefined ? 'Your introduction was not saved and will be cleared.'
       : 'Your file choice and introduction will be cleared.';
     update();
     if (canAct()) find('#open-discard-heading').focus();
@@ -208,6 +217,7 @@ export function mountOpenApplication(options: Options) {
   function reset() {
     discard = false;
     frozen = undefined;
+    refused = undefined;
     review = undefined;
     reviewedIntent = undefined;
     introduction.value = '';
@@ -325,6 +335,7 @@ export function mountOpenApplication(options: Options) {
     } else {
       message = result.status === 'not_saved' ? 'This draft was not saved. Read the company evidence again before preparing a new draft.'
         : holds[result.status];
+      refused = original.introduction;
       frozen = undefined;
     }
     say(message);
@@ -354,6 +365,7 @@ export function mountOpenApplication(options: Options) {
       captureEditorActivation?.(trigger, event)?.(introduction);
     } else if (stage === 'review') button('save').focus();
     else if (frozen) button('check').focus();
+    else if (refused !== undefined) visibleHeading('result').focus();
   });
   command('discard', () => visitHome(invalidated ? 'history' : 'prepare'));
 

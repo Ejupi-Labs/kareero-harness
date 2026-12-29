@@ -4942,3 +4942,46 @@ it.each(['Go back to the list', 'back-from-followed-companies', 'today', 'settin
     companyButton('Follow a company').click();
     expect(root.querySelector('textarea')?.value).toBe('');
   });
+
+it.each(['not_saved', 'stale', 'document_changed', 'excluded', 'policy_unavailable', 'limit'] as const)(
+  'keeps the introduction readable when saving it is refused as %s', async status => {
+    const call = vi.fn<Invoke>(async command => {
+      if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+      if (command === 'read_followed_company') return beforeOfficialCheck;
+      return nativeCompanyRoute(command);
+    });
+    const visit = vi.fn<Invoke>(async (_, args) => (args?.request as { operation: string }).operation === 'prepare'
+      ? { status: 'ready', requestId: id(33), head: 0, documents: [provided(31)] } : { status });
+    await openCompanyDetail(call, railCompany, true, true, visit);
+    await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
+    clickCompany('Prepare an open application');
+    const select = await vi.waitFor(() => {
+      const input = root.querySelector<HTMLSelectElement>('[data-open-application] select');
+      expect(input?.closest('[hidden]')).toBeNull();
+      return input!;
+    });
+    select.selectedIndex = 1;
+    // This DOM refreshes its selected options only after the tree changes.
+    select.options[1].setAttribute('value', select.options[1].value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    const introduction = 'I would help with rail schedules.';
+    companyField<HTMLTextAreaElement>('Your introduction', introduction);
+    clickCompany('Review draft');
+    clickCompany('Save draft');
+    await vi.waitFor(() => expect(root.querySelector('[data-open-stage="result"]:not([hidden])')).toBeTruthy());
+    const kept = () => root.querySelector('[data-open-refused-text]')!;
+    expect(kept().closest('[hidden]')).toBeNull();
+    expect(kept().textContent).toBe(introduction);
+    clickCompany('Back to company');
+    expect(kept().textContent).toBe(introduction);
+    expect(root.querySelector('[data-open-discard]')?.textContent).toContain('was not saved and will be cleared');
+    clickCompany('Keep working');
+    action('back-from-followed-companies').click();
+    expect(kept().isConnected).toBe(true);
+    expect(root.querySelector('[data-open-discard]:not([hidden])')).toBeTruthy();
+    clickCompany('Discard local changes');
+    const discarded = kept();
+    expect(discarded.textContent).toBe('');
+    action('back-from-followed-companies').click();
+    expect(discarded.isConnected).toBe(false);
+  });
