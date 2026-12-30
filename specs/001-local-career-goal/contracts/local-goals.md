@@ -29,10 +29,10 @@ Storage resolution, SQLite initialization, validation, transaction outcome and o
 
 ## The Data Folder
 
-Kareero keeps goals and its other records in the application's local data folder. Stores refuse a folder which its group or other users can write to. A session may create folders that way by default, so on Linux and macOS the desktop prepares the folder before the scheduler or the window uses it. Windows keeps the folder its account inherits.
+Kareero keeps goals and its other records in the application's local data folder. Stores refuse a folder which its group or other users can write to. A session may create folders that way by default, so on Linux and macOS the desktop prepares the folder before the scheduler or the window uses it. Windows keeps the folder its account inherits. A command which saves its first record there, such as adding a portal password, creates a missing folder the same way.
 
 - A missing folder, with any missing parent, is created for its owner only.
 - A folder which the person's own account owns and which its group or others can write to, as an earlier first visit could leave it, becomes owner-only. Its contents are not changed. Other folders keep their permissions.
 - A link, a path which is not a folder and a folder owned by another account stay as they are, and the stores go on refusing them.
 
-Acceptance, in a session whose umask is 0002: a first visit creates a goal, and a later start shows it on Today and lists it among saved goals; a start from an existing folder with mode 0775 does the same and leaves mode 0700; a linked folder keeps its mode and stays refused. The start-up test runs the desktop's own start-up in a separate process. The [installed applicant walkthrough](../../retain-applicant-writing-preferences/installed-applicant-walkthrough.md) repeats the first two cases with the packaged application.
+Acceptance, in a session whose umask is 0002: a first visit creates a goal, and a later start shows it on Today and lists it among saved goals; a start from an existing folder with mode 0775 does the same and leaves mode 0700; a linked folder keeps its mode and stays refused; a first portal password creates the folder with mode 0700. The folder is ready, and a stopped history save is ended, before the window can ask for anything. The start-up test runs the desktop's own start-up in a separate process. The [installed applicant walkthrough](../../retain-applicant-writing-preferences/installed-applicant-walkthrough.md) repeats the first two cases with the packaged application.

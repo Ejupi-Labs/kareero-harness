@@ -64,3 +64,13 @@ Verify the native history, typed renderer boundary and mounted journey independe
 2. Add failing mounted controls using the existing linked Browser and actual accepted application/reply fixtures. Reuse the current validated session and the existing acceptance identity helper to derive the exact matching records. Do not add a native read, storage table or an alternative reporting controller.
 3. Add a local labelled history entry to the verified Browser inspection. Use the existing application card and stable acceptance identity to focus its heading, and an in-memory return target scoped to the current inspection. Keep the application and reply controllers in the mounted session and preserve later edits, pending operations and current focus. Use the existing local read, source recheck and safe fallback paths.
 4. Exercise the combined [acceptance comparison](quickstart.md#return-to-accepted-applications-from-a-saved-browser-listing), the existing saved search, document continuation, ordinary Applications and native reply/receipt guards. Independently review the exact assembled candidate, mounted and actual installed interaction. Keep platform, visual, speech and controlled-source evidence separate.
+
+## End an interrupted save of the history at start
+
+The admission rule is unchanged: a running Kareero refuses the history while `goal-agent.sqlite3` has a journal, WAL or shared-memory file. One step at process start removes a journal that a stopped save left, for the [start-again requirement](spec.md#start-again-after-an-interrupted-save).
+
+The step runs in the desktop after the data folder is prepared and before the scheduler and the window, in `kareero-cli` before any command, and in the installed campaign worker before its scheduler. It holds the same history admission as every other open, then uses the shared stopped-save check: the journal header is SQLite's synced or never-synced form, the database header carries this application ID in rollback-journal mode, and SQLite rolls back under its own writer lock. A lock held by another process, or any unproved file, leaves everything as it was. A history left empty by a stopped first save receives the version 1 schema, as its next save would give it.
+
+Rolling back cannot forget a send. The history is written with `synchronous=EXTRA`, which makes the removal of the journal durable before a commit returns, and every delivery path commits its claim before it contacts a provider. A leftover journal therefore belongs to a save after which nothing was sent.
+
+Verify with real killed processes that hold the public save at a chosen SQLite sync, and with a transport that records its calls in a file.
