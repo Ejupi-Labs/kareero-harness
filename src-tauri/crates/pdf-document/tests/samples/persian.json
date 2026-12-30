@@ -1,0 +1,33 @@
+{
+ "sample": "persian",
+ "script": "Arabic",
+ "language": "fa",
+ "regional_form": null,
+ "direction": "rtl",
+ "fonts": ["Noto Sans Arabic"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "نیلوفر راستین"},
+  {"style": "body", "text": "مدیر دفتر، ولمورا"},
+  {"style": "heading", "text": "سابقه کار"},
+  {"style": "body", "text": "2021 - 2026، مدیر دفتر، شرکت تمساری"},
+  {"style": "body", "text": "من کار روزانهٔ یک گروه کوچک را برنامه\u200cریزی می\u200cکنم."},
+  {"style": "body", "text": "سفارش\u200cها را بررسی می\u200cکنم و به مشتریان پاسخ می\u200cدهم."},
+  {"style": "heading", "text": "تحصیلات"},
+  {"style": "body", "text": "2018، دیپلم مدیریت بازرگانی، آموزشگاه اورونا"},
+  {"style": "heading", "text": "زبان\u200cها"},
+  {"style": "body", "text": "من فارسی و انگلیسی صحبت می\u200cکنم."}
+ ],
+ "letter": [
+  {"style": "title", "text": "نیلوفر راستین"},
+  {"style": "body", "text": "به شرکت تمساری، ولمورا"},
+  {"style": "body", "text": "سرکار خانم سپهری،"},
+  {"style": "body", "text": "مایلم در شرکت شما کار کنم. پنج سال تجربه دارم. می\u200cتوانم از فروردین کار را شروع کنم. من کار روزانهٔ یک گروه کوچک را برنامه\u200cریزی می\u200cکنم. سفارش\u200cها را بررسی می\u200cکنم و به مشتریان پاسخ می\u200cدهم.", "may_wrap": true},
+  {"style": "body", "text": "از وقتی که گذاشتید سپاسگزارم."},
+  {"style": "body", "text": "با احترام،"},
+  {"style": "body", "text": "نیلوفر راستین"}
+ ],
+ "hard_cases": [
+  {"name": "zero width non-joiner", "code_points": "U+06CC U+200C", "document": "cv", "line": 4}
+ ]
+}

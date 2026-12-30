@@ -1,0 +1,55 @@
+# Share documents as PDF
+
+## Why
+
+A CV or a letter is usually shared as PDF: it looks the same on every computer and
+employers' forms and mail take it. Kareero writes Word today. Other formats stay
+possible, and Word stays one press away.
+
+## What a person gets
+
+**None of this is built.** No page, command or saved record of the application
+makes a PDF today.
+
+| Behaviour | State |
+| --- | --- |
+| The person chooses the file type before review. PDF is selected, Word is one press away. | Not built |
+| Kareero proposes a file name from the person's name and the kind of document, such as `Maria-Rossi-CV.pdf`. The person can change it before saving or sending. | Not built |
+| PDF and Word come from the same ordered lines. | Not built |
+| The person sees the pages of the exact PDF before saving. Those bytes are saved, sent and copied. | Not built |
+| Everything happens on the device and needs no other program. | Not built |
+| A character Kareero cannot write is named, with its line and a way forward. It is never dropped. | Not built |
+| Everything saved before keeps its bytes and its meaning. | Not built |
+
+Out of scope: ODT, RTF and HTML, vertical writing, scripts no longer in daily use,
+and turning an imported file into another format.
+
+## What this first part delivers
+
+Proof material only, in `src-tauri/crates/pdf-document/tests/`. The folder has no
+package file, is not part of the Rust workspace and the application does not use it.
+
+| Item | State |
+| --- | --- |
+| Sample CVs and letters in the scripts of [PDF pages](contracts/pdf-pages.md#samples), as data | Built |
+| A measurement of what four PDF readers give back, with the order in the tags, PDF/UA-1, size and equal bytes | Built |
+| The same samples saved as PDF by LibreOffice, and their measured result, the mark to beat | Built |
+| Kareero's own PDF writer, its fonts inside the program, and the ways of saying which character a glyph stands for | Not built |
+| A reader which checks a finished PDF, the page view, the saved record, sending and every screen | Not built |
+
+## Acceptance for this part
+
+| Result | How it is verified |
+| --- | --- |
+| Every sample has a CV and a letter and holds the hard cases it names, at the line it names. | `python3 -B -m unittest -v test_measure_extraction` in the test folder |
+| The measurement notices a changed letter, a lost or added space, two swapped lines and a missing joiner. | The same tests |
+| All samples are written by LibreOffice with only the approved fonts and measured by one command each, in under a few minutes. | [How to repeat the measurement](contracts/pdf-pages.md#repeat-the-measurement) |
+| The result is recorded with the exact version of every reader. | [The mark to beat](contracts/pdf-pages.md#the-mark-to-beat) |
+
+## Order of the work
+
+1. Proof material and the mark to beat (this part).
+2. A writer outside the application, measured against the six
+   [pass conditions](contracts/pdf-pages.md#pass-conditions). Not built.
+3. A reader of the finished file, and frozen sample files of the writer. Not built.
+4. The page view, the saved record, sending and the screens. Not built.

@@ -1,0 +1,31 @@
+{
+ "sample": "gujarati",
+ "script": "Gujarati",
+ "language": "gu",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Gujarati"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "હેતલ વનરાજી"},
+  {"style": "body", "text": "કાર્યાલય વ્યવસ્થાપક, વેલમોરા"},
+  {"style": "heading", "text": "અનુભવ"},
+  {"style": "body", "text": "2021 - 2026, કાર્યાલય વ્યવસ્થાપક, તમસારી કંપની"},
+  {"style": "body", "text": "હું એક નાની ટીમનું રોજનું કામ સંભાળું છું."},
+  {"style": "body", "text": "હું ઑર્ડર તપાસું છું અને ગ્રાહકોને જવાબ આપું છું."},
+  {"style": "heading", "text": "શિક્ષણ"},
+  {"style": "body", "text": "2018, વ્યવસાય સંચાલનમાં ડિપ્લોમા, ઓર્વેના કૉલેજ"},
+  {"style": "heading", "text": "ભાષાઓ"},
+  {"style": "body", "text": "હું ગુજરાતી અને અંગ્રેજી બોલું છું."}
+ ],
+ "letter": [
+  {"style": "title", "text": "હેતલ વનરાજી"},
+  {"style": "body", "text": "પ્રતિ તમસારી કંપની, વેલમોરા"},
+  {"style": "body", "text": "માનનીય શ્રીમતી પટેલ,"},
+  {"style": "body", "text": "હું તમારી કંપનીમાં કામ કરવા માંગું છું. મને પાંચ વર્ષનો અનુભવ છે. હું માર્ચથી કામ શરૂ કરી શકું છું. હું એક નાની ટીમનું રોજનું કામ સંભાળું છું. હું ઑર્ડર તપાસું છું અને ગ્રાહકોને જવાબ આપું છું.", "may_wrap": true},
+  {"style": "body", "text": "તમારા સમય બદલ આભાર."},
+  {"style": "body", "text": "આપની વિશ્વાસુ,"},
+  {"style": "body", "text": "હેતલ વનરાજી"}
+ ],
+ "hard_cases": []
+}

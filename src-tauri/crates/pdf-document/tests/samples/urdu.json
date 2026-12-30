@@ -1,0 +1,32 @@
+{
+ "sample": "urdu",
+ "script": "Arabic",
+ "language": "ur",
+ "regional_form": null,
+ "direction": "rtl",
+ "fonts": ["Noto Sans Arabic"],
+ "breaks_without_space": false,
+ "also_in_font": "Noto Nastaliq Urdu",
+ "cv": [
+  {"style": "title", "text": "ماہ نور ساحلی"},
+  {"style": "body", "text": "دفتر کی منتظمہ، ولمورا"},
+  {"style": "heading", "text": "تجربہ"},
+  {"style": "body", "text": "2021 - 2026، دفتر کی منتظمہ، تمساری کمپنی"},
+  {"style": "body", "text": "میں ایک چھوٹی ٹیم کا روزانہ کام سنبھالتی ہوں۔"},
+  {"style": "body", "text": "میں آرڈر جانچتی ہوں اور گاہکوں کو جواب دیتی ہوں۔"},
+  {"style": "heading", "text": "تعلیم"},
+  {"style": "body", "text": "2018، کاروباری انتظام میں ڈپلومہ، اورونا کالج"},
+  {"style": "heading", "text": "زبانیں"},
+  {"style": "body", "text": "میں اردو اور انگریزی بولتی ہوں۔"}
+ ],
+ "letter": [
+  {"style": "title", "text": "ماہ نور ساحلی"},
+  {"style": "body", "text": "بنام تمساری کمپنی، ولمورا"},
+  {"style": "body", "text": "محترمہ فرزانہ صاحبہ،"},
+  {"style": "body", "text": "میں آپ کی کمپنی میں کام کرنا چاہتی ہوں۔ مجھے پانچ سال کا تجربہ ہے۔ میں مارچ سے کام شروع کر سکتی ہوں۔ میں ایک چھوٹی ٹیم کا روزانہ کام سنبھالتی ہوں۔ میں آرڈر جانچتی ہوں اور گاہکوں کو جواب دیتی ہوں۔", "may_wrap": true},
+  {"style": "body", "text": "آپ کے وقت کا شکریہ۔"},
+  {"style": "body", "text": "خیر اندیش،"},
+  {"style": "body", "text": "ماہ نور ساحلی"}
+ ],
+ "hard_cases": []
+}

@@ -1,0 +1,34 @@
+{
+ "sample": "hebrew",
+ "script": "Hebrew",
+ "language": "he",
+ "regional_form": null,
+ "direction": "rtl",
+ "fonts": ["Noto Sans Hebrew"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "תמר אלדרוני"},
+  {"style": "body", "text": "מנהלת משרד, ולמורה"},
+  {"style": "heading", "text": "ניסיון"},
+  {"style": "body", "text": "2021 - 2026, מנהלת משרד, חברת תמסארי"},
+  {"style": "body", "text": "אני מארגנת את העבודה היומית של צוות קטן."},
+  {"style": "body", "text": "אני בודקת הזמנות ועונה ללקוחות."},
+  {"style": "heading", "text": "השכלה"},
+  {"style": "body", "text": "2018, תעודה במנהל עסקים, מכללת אורבנה"},
+  {"style": "heading", "text": "שפות"},
+  {"style": "body", "text": "אני דוברת עברית ואנגלית."},
+  {"style": "body", "text": "אני עובדת עם Excel כבר 5 שנים."}
+ ],
+ "letter": [
+  {"style": "title", "text": "תמר אלדרוני"},
+  {"style": "body", "text": "לכבוד חברת תמסארי, ולמורה"},
+  {"style": "body", "text": "לגברת נועה שלום,"},
+  {"style": "body", "text": "הייתי רוצה לעבוד בחברה שלכם. יש לי חמש שנות ניסיון. אוכל להתחיל בחודש מרץ. אני מארגנת את העבודה היומית של צוות קטן. אני בודקת הזמנות ועונה ללקוחות.", "may_wrap": true},
+  {"style": "body", "text": "תודה על זמנכם."},
+  {"style": "body", "text": "בברכה,"},
+  {"style": "body", "text": "תמר אלדרוני"}
+ ],
+ "hard_cases": [
+  {"name": "a Latin word and a number inside a right-to-left line", "code_points": "U+0045 U+0078 U+0063 U+0065 U+006C U+0020 U+05DB U+05D1 U+05E8 U+0020 U+0035", "document": "cv", "line": 10}
+ ]
+}

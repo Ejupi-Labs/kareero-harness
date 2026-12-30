@@ -1,0 +1,31 @@
+{
+ "sample": "sindhi",
+ "script": "Arabic",
+ "language": "sd",
+ "regional_form": null,
+ "direction": "rtl",
+ "fonts": ["Noto Sans Arabic"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "ثمينه ڪنڀاري"},
+  {"style": "body", "text": "آفيس مئنيجر، ولمورا"},
+  {"style": "heading", "text": "تجربو"},
+  {"style": "body", "text": "2021 - 2026، آفيس مئنيجر، تمساري ڪمپني"},
+  {"style": "body", "text": "مان هڪ ننڍي ٽيم جو روزانو ڪم سنڀاليان ٿي."},
+  {"style": "body", "text": "مان آرڊر چڪاسيان ٿي ۽ گراهڪن کي جواب ڏيان ٿي."},
+  {"style": "heading", "text": "تعليم"},
+  {"style": "body", "text": "2018، ڪاروباري انتظام ۾ ڊپلوما، اورونا ڪاليج"},
+  {"style": "heading", "text": "ٻوليون"},
+  {"style": "body", "text": "مان سنڌي ۽ انگريزي ڳالهايان ٿي."}
+ ],
+ "letter": [
+  {"style": "title", "text": "ثمينه ڪنڀاري"},
+  {"style": "body", "text": "ڏانهن تمساري ڪمپني، ولمورا"},
+  {"style": "body", "text": "محترمه شبنم،"},
+  {"style": "body", "text": "مان توهان جي ڪمپني ۾ ڪم ڪرڻ چاهيان ٿي. مون کي پنجن سالن جو تجربو آهي. مان مارچ کان ڪم شروع ڪري سگهان ٿي. مان هڪ ننڍي ٽيم جو روزانو ڪم سنڀاليان ٿي. مان آرڊر چڪاسيان ٿي ۽ گراهڪن کي جواب ڏيان ٿي.", "may_wrap": true},
+  {"style": "body", "text": "توهان جي وقت لاءِ مهرباني."},
+  {"style": "body", "text": "نيڪ خواهشن سان،"},
+  {"style": "body", "text": "ثمينه ڪنڀاري"}
+ ],
+ "hard_cases": []
+}
