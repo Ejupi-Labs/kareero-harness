@@ -117,6 +117,8 @@ unsafe extern "C" fn check_custody<C: PreparedPairCustody>(
     // open_pair borrows this exact guard until the connection and VFS are gone.
     let guard = unsafe { &*context.cast::<C>() };
     if point == 5 {
+        #[cfg(feature = "asked-questions")]
+        let _open = asked_questions::Open::new(asked_questions::Question::ContentWrites);
         return catch_unwind(AssertUnwindSafe(|| guard.admit_content_writes()))
             .unwrap_or(false)
             .into();
@@ -129,6 +131,8 @@ unsafe extern "C" fn check_custody<C: PreparedPairCustody>(
         4 => PreparedPairUse::BeforeClose,
         _ => return 0,
     };
+    #[cfg(feature = "asked-questions")]
+    let _open = asked_questions::Open::new(asked_questions::Question::Originals(at));
     catch_unwind(AssertUnwindSafe(|| guard.originals_current(at)))
         .unwrap_or(false)
         .into()

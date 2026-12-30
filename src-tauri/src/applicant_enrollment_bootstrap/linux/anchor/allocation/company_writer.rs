@@ -7,7 +7,7 @@ use crate::applicant_enrollment_bootstrap::linux::{
         length_of_whole_entries,
     },
     company_shelf::{
-        JOURNAL as COMPANY_JOURNAL, MAIN, MAX_BYTES, SHM, WAL,
+        CompanyReader, JOURNAL as COMPANY_JOURNAL, MAIN, MAX_BYTES, SHM, WAL,
         follow::{
             SavedCompany, SourceCheckCut, SourceCheckResponse, SourceEvidence, apply_source_check,
             require_source_evidence, retry_available,
@@ -1010,11 +1010,7 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
             expected.rejoin(file, false).is_ok()
                 && file.metadata().is_ok_and(|meta| meta.len() <= MAX_BYTES)
         };
-        self.names.current()
-            && self.pair_names.current()
-            && self.sidecars.current()
-            && self.originals.current()
-            && self.content.current()
+        self.watches_current()
             && self
                 .created
                 .is_none_or(|created| created.current(self.root))
@@ -1030,7 +1026,13 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
                 .as_ref()
                 .is_none_or(|journal| original(journal, &self.ready.journal))
             && !self.ready.main.is_same_object(&self.ready.journal)
-            && self.names.current()
+            && self.watches_current()
+    }
+
+    /// Every armed watch of this pair. A watch keeps a change which it has
+    /// seen, so this also refuses an object that was put back.
+    fn watches_current(&self) -> bool {
+        self.names.current()
             && self.pair_names.current()
             && self.sidecars.current()
             && self.originals.current()
@@ -1100,6 +1102,109 @@ impl PreparedPairCustody for SourceCheckCustody<'_, '_, '_> {
             || !(self.pre_effect)(SourceCheckCut::BeginOwnChanges)
             || !self.held.admit_content_writes()
         {
+            return false;
+        }
+        self.admitted.set(true);
+        true
+    }
+}
+
+/// One read of a company page for the held applicant. Each answer verifies the
+/// complete applicant route once before and once after the company files and
+/// the visit which holds the page.
+pub(crate) struct ReviewedPageReader<'a> {
+    owner: &'a HeldWritingOwner<'a>,
+    visit: &'a dyn VisitCheck,
+}
+
+impl<'a> ReviewedPageReader<'a> {
+    pub(crate) fn new(owner: &'a HeldWritingOwner<'a>, visit: &'a dyn VisitCheck) -> Self {
+        Self { owner, visit }
+    }
+
+    pub(crate) fn of_priorities(
+        owner: &'a HeldCompanyPrioritiesOwner<'a>,
+        visit: &'a dyn VisitCheck,
+    ) -> Self {
+        Self::new(owner.0, visit)
+    }
+}
+
+impl CompanyReader for ReviewedPageReader<'_> {
+    fn check(&self) -> Result<(), Unavailable> {
+        (self.visit.current() && self.owner.current())
+            .then_some(())
+            .ok_or(Unavailable)
+    }
+
+    fn verify_around(&self, own: &dyn Fn() -> bool, still: &dyn Fn() -> bool) -> bool {
+        let visit_current = || self.visit.current_between_routes();
+        self.owner.verify_around(
+            || self.owner.own_facts_current() && visit_current() && own(),
+            || still() && visit_current(),
+        )
+    }
+}
+
+/// One write of a reviewed company page for the held applicant. Each answer
+/// verifies the complete applicant route once before and once after the pair,
+/// the visit which holds the page and the review which the person sees.
+struct ReviewedPageCustody<'a, 'pair, 'owner> {
+    owner: &'a HeldWritingOwner<'a>,
+    pair: &'a CompanyWritePair<'pair, 'owner>,
+    visit: &'a dyn VisitCheck,
+    /// Needed until this write is admitted. Its own changes end the review.
+    review: &'a dyn VisitCheck,
+    admitted: Cell<bool>,
+}
+
+impl<'a, 'pair, 'owner> ReviewedPageCustody<'a, 'pair, 'owner> {
+    fn new(
+        owner: &'a HeldWritingOwner<'a>,
+        pair: &'a CompanyWritePair<'pair, 'owner>,
+        visit: &'a dyn VisitCheck,
+        review: &'a dyn VisitCheck,
+    ) -> Self {
+        Self {
+            owner,
+            pair,
+            visit,
+            review,
+            admitted: Cell::new(false),
+        }
+    }
+
+    fn visit_current(&self) -> bool {
+        self.visit.current_between_routes()
+            && (self.admitted.get() || self.review.current_between_routes())
+    }
+
+    /// Answer one file operation. `change` moves the content watches to the
+    /// next stage of a write between two readings of all own facts.
+    fn answer(&self, change: Option<&dyn Fn() -> bool>) -> bool {
+        let facts =
+            || self.owner.own_facts_current() && self.visit_current() && self.pair.current();
+        self.owner.verify_around(
+            || facts() && change.is_none_or(|change| change() && facts()),
+            || self.pair.watches_current() && self.visit_current(),
+        )
+    }
+}
+
+impl PreparedPairCustody for ReviewedPageCustody<'_, '_, '_> {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        if at == PreparedPairUse::BeforeClose {
+            return self.answer(Some(&|| {
+                self.pair
+                    .content
+                    .finish_pager_write(&self.pair.main, &self.pair.read_journal)
+            }));
+        }
+        self.answer(None)
+    }
+
+    fn admit_content_writes(&self) -> bool {
+        if self.admitted.get() || !self.answer(Some(&|| self.pair.content.begin_pager_write())) {
             return false;
         }
         self.admitted.set(true);

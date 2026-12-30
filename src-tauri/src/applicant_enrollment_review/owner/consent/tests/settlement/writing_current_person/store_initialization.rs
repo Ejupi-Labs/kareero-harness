@@ -4,7 +4,7 @@ use crate::{
     applicant_enrollment_bootstrap::linux::{
         Unconfirmed,
         anchor::{
-            FirstApplicantAuthority, HeldWritingOwner, WritingAccess,
+            FirstApplicantAuthority, HeldWritingOwner, WritingAccess, route_checks,
             writing_store::{
                 self, PendingWritingStore, WritingStoreInitialization, WritingStoreObservation,
                 WritingStorePoint, WritingStoreRequest, WritingStoreState,
@@ -251,7 +251,7 @@ impl<'a> Candidate<'a> {
                     Request::Open => WritingStoreRequest::Open,
                     Request::Check(operation) => WritingStoreRequest::Check(operation),
                 };
-                writing_store::prepare(held, request, |point| {
+                let observe = |point: WritingStorePoint| {
                     let point = match point {
                         WritingStorePoint::ReservationDurable => StorePoint::ReservationDurable,
                         WritingStorePoint::PairDurable => StorePoint::PairDurable,
@@ -267,7 +267,8 @@ impl<'a> Candidate<'a> {
                         }
                     };
                     observe(point)
-                })
+                };
+                route_checks::few_in_each_answer(|| writing_store::prepare(held, request, observe))
             },
         );
         (completed, entered)

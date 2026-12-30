@@ -47,12 +47,14 @@ impl ReportVisit {
             &dyn HeldApplicantSelection,
         ) -> Result<String, Unavailable>,
     ) -> Result<Value, Unavailable> {
-        let body = self.entries.with_original_history_authority(
-            &self.caller,
-            child,
-            &self.authority,
-            callback,
-        )?;
+        let body = route_checks::few_in_each_answer(|| {
+            self.entries.with_original_history_authority(
+                &self.caller,
+                child,
+                &self.authority,
+                callback,
+            )
+        })?;
         serde_json::from_str(&body).map_err(|_| Unavailable)
     }
 

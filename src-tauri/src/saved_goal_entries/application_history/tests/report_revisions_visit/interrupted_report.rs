@@ -41,8 +41,8 @@ impl ReportVisit {
                     else {
                         return Err(Unconfirmed);
                     };
-                    let current = |_| held.check_current().is_ok();
-                    let settlement = ReportSettlementLease::hold(held, posting, &current)
+                    let at_cut = |_| held.current_between_routes();
+                    let settlement = ReportSettlementLease::hold(held, posting, &at_cut)
                         .map_err(|_| Unconfirmed)?;
                     // Stop at the same durable boundary as an interrupted first Save.
                     let _retained = (*admitted)

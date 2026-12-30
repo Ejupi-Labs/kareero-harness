@@ -18,7 +18,7 @@ pub(crate) use previous_saves::{
 
 use crate::{
     campaign::prior_application_history::{OwnedPosting, PostingReference},
-    saved_goal_entries::{ApplicantSelection, HeldSavedGoal},
+    saved_goal_entries::{ApplicantSelection, HeldSavedGoal, VisitCheck},
 };
 use private_sqlite::{
     PreparedPair, PreparedPairCustody, PreparedPairResult, PreparedPairUse, PreparedRows,
@@ -118,6 +118,12 @@ pub(crate) trait ReportWritingNamespace: PreparedPairCustody {
     fn original_profile(&self) -> &File;
     fn original_workspace(&self) -> &File;
     fn committed_writing_directory(&self) -> &File;
+    /// Check the original objects together with the caller's `own` facts, for
+    /// one file operation. `own` leaves the applicant route out, so this must
+    /// verify the complete route before and after calling it.
+    fn originals_current_with(&self, at: PreparedPairUse, own: &dyn Fn() -> bool) -> bool;
+    /// Admit content writes under the same condition for the caller's facts.
+    fn admit_content_writes_with(&self, own: &dyn Fn() -> bool) -> bool;
     /// The device numbers recorded for the workspace, writing directory,
     /// database and journal. The store's scope is digested from them.
     fn recorded_devices(&self) -> Option<[u64; 4]> {
@@ -251,8 +257,8 @@ pub(crate) fn initialize_original(
     let Ok(scope) = physical_scope(&pair, custody) else {
         return PreparedPairResult::CheckOriginal;
     };
-    let current = |_| held.check_current().is_ok();
-    let Ok(settlement) = ReportSettlementLease::hold(held, posting, &current) else {
+    let at_cut = |_| held.current_between_routes();
+    let Ok(settlement) = ReportSettlementLease::hold(held, posting, &at_cut) else {
         return PreparedPairResult::CheckOriginal;
     };
     let joined = admission::ReportCommitCustody {

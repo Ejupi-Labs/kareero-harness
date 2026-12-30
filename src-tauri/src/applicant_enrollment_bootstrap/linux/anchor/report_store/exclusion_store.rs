@@ -68,7 +68,7 @@ impl PreparedPairCustody for Custody<'_> {
 
 pub(crate) fn with_existing<T>(
     owner: &HeldWritingOwner<'_>,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     visit: impl FnOnce(Option<Pair<'_>>, &Custody<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     with_store(owner, &EXCLUSIONS, live, |pair, guard| {
@@ -78,7 +78,7 @@ pub(crate) fn with_existing<T>(
 
 pub(crate) fn prepare_first_then<T>(
     owner: &HeldWritingOwner<'_>,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     visit: impl FnOnce(Pair<'_>, &Custody<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     prepare_store(owner, &EXCLUSIONS, live, |pair, guard| {

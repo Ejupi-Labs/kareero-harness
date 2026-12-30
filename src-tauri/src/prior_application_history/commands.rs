@@ -3,7 +3,7 @@
 use super::matching;
 use super::verify;
 use crate::{
-    saved_goal_entries::Unavailable,
+    saved_goal_entries::{HeldChecks, Unavailable},
     vacancy_assessment::matching::{AssessmentBinding, Decision, ObservationVersion},
 };
 use rusqlite::Connection;
@@ -199,7 +199,10 @@ impl OriginalPosting {
             (&parent, &campaign),
             (goal, row, true),
             current,
-            current,
+            HeldChecks {
+                full: current,
+                between_routes: current,
+            },
             |selected, _, _, _| Ok(selected),
         )?;
         Ok(Self {
@@ -260,11 +263,14 @@ impl OriginalPosting {
             (&parent, &campaign),
             (goal, row, false),
             current,
-            current,
+            HeldChecks {
+                full: current,
+                between_routes: current,
+            },
             |posting, db, snapshot, witness| {
                 let check = || {
                     snapshot()?;
-                    witness()
+                    (witness.full)()
                 };
                 posting.direct_vacancy()?;
                 check()?;
@@ -293,12 +299,12 @@ impl OriginalPosting {
         handles: (&File, &File),
         (goal, row, require_latest): (Uuid, ShortlistRow, bool),
         current: &dyn Fn() -> Result<(), Unavailable>,
-        held_current: &dyn Fn() -> Result<(), Unavailable>,
+        held_current: HeldChecks<'_>,
         project: impl FnOnce(
             OwnedPosting,
             &Connection,
             &dyn Fn() -> Result<(), Unavailable>,
-            &dyn Fn() -> Result<(), Unavailable>,
+            HeldChecks<'_>,
         ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         use std::os::fd::AsFd;
@@ -328,11 +334,23 @@ impl OriginalPosting {
                         .map_err(|_| Unavailable)
                 })?;
                 let check_held = || {
-                    held_current()?;
+                    (held_current.full)()?;
+                    witness().map_err(|_| Unavailable)
+                };
+                let check_held_between_routes = || {
+                    (held_current.between_routes)()?;
                     witness().map_err(|_| Unavailable)
                 };
                 check()?;
-                let result = project(selected, db, &check, &check_held)?;
+                let result = project(
+                    selected,
+                    db,
+                    &check,
+                    HeldChecks {
+                        full: &check_held,
+                        between_routes: &check_held_between_routes,
+                    },
+                )?;
                 check()?;
                 Ok(result)
             },
@@ -345,12 +363,8 @@ impl OriginalPosting {
         original_profile: &File,
         goal: Uuid,
         current: &dyn Fn() -> Result<(), Unavailable>,
-        held_current: &dyn Fn() -> Result<(), Unavailable>,
-        use_posting: impl FnOnce(
-            &OwnedPosting,
-            &dyn Fn() -> Result<(), Unavailable>,
-            &dyn Fn() -> Result<(), Unavailable>,
-        ) -> Result<T, Unavailable>,
+        held_current: HeldChecks<'_>,
+        use_posting: impl FnOnce(&OwnedPosting, HeldChecks<'_>) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         Self::snapshot(
             profile,
@@ -359,13 +373,13 @@ impl OriginalPosting {
             (goal, self.row, true),
             current,
             held_current,
-            |selected, _, check, held_check| {
+            |selected, _, _, held_check| {
                 if selected != self.selected {
                     return Err(Unavailable);
                 }
-                held_check()?;
-                let result = use_posting(&self.selected, check, held_check)?;
-                held_check()?;
+                (held_check.full)()?;
+                let result = use_posting(&self.selected, held_check)?;
+                (held_check.full)()?;
                 Ok(result)
             },
         )
@@ -389,12 +403,8 @@ impl OriginalPosting {
         _: &File,
         _: Uuid,
         _: &dyn Fn() -> Result<(), Unavailable>,
-        _: &dyn Fn() -> Result<(), Unavailable>,
-        _: impl FnOnce(
-            &OwnedPosting,
-            &dyn Fn() -> Result<(), Unavailable>,
-            &dyn Fn() -> Result<(), Unavailable>,
-        ) -> Result<T, Unavailable>,
+        _: HeldChecks<'_>,
+        _: impl FnOnce(&OwnedPosting, HeldChecks<'_>) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         Err(Unavailable)
     }

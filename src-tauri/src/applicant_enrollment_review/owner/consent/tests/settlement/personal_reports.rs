@@ -1,12 +1,15 @@
 //! The ordinary first applicant owns a separately evidenced report namespace.
 use super::*;
 use crate::applicant_enrollment_bootstrap::linux::anchor::{
-    FirstApplicantAuthority, WritingAccess, report_store, with_protected_writing,
+    FirstApplicantAuthority, WritingAccess, report_store,
+    route_checks::{self, Between},
+    with_protected_writing,
 };
 use crate::saved_goal_entries::{ApplicantAuthority, ApplicantPurpose};
 use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
 
 const RECORD: &str = "prior-application-reports.owner";
+const SPENT: &str = "prior-application-reports.spent";
 const MAIN: &str = "prior-application-reports.sqlite3";
 const JOURNAL: &str = "prior-application-reports.sqlite3-journal";
 
@@ -298,7 +301,7 @@ fn lost_original_posting_during_first_use_holds_before_any_report_file_can_be_cr
     let unused = fs::read(&record).unwrap();
     let run = |current: &dyn Fn() -> bool| {
         with_protected_writing(&config, &location, WritingAccess::Write, |owner| {
-            report_store::prepare_first_then(owner, current, |_, _| -> Result<(), Unconfirmed> {
+            report_store::prepare_first_then(owner, &current, |_, _| -> Result<(), Unconfirmed> {
                 panic!("lost original posting reached the report pair")
             })
         })
@@ -321,6 +324,123 @@ fn lost_original_posting_during_first_use_holds_before_any_report_file_can_be_cr
     );
     println!(
         "\nKAREERO_REPORT_STORAGE_CHECK lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created"
+    );
+}
+
+/// Whether one answer refuses a change made at `between`. The answer before the
+/// change is positive, and the whole visit then also withholds its value.
+fn refuses_a_change_within_one_answer(
+    (location, config): (&Path, &Path),
+    access: WritingAccess,
+    between: route_checks::Between,
+    [live, decision]: [&dyn Fn() -> bool; 2],
+    change: impl FnOnce() + 'static,
+) -> bool {
+    use crate::prior_application_history::ReportWritingNamespace;
+    use private_sqlite::PreparedPairUse::OriginalObjects;
+    use std::{cell::Cell, rc::Rc};
+    let refused = Cell::new(false);
+    let released = with_protected_writing(config, location, access, |owner| {
+        report_store::with_existing_scoped(owner, &live, |_, custody| {
+            let current = || custody.originals_current_with(OriginalObjects, decision);
+            assert!(current());
+            let completed = Rc::new(Cell::new(false));
+            let done = Rc::clone(&completed);
+            route_checks::change_at(between, move || {
+                change();
+                done.set(true);
+            });
+            refused.set(!current());
+            assert!(completed.get(), "the answer never reached this change");
+            Ok(())
+        })
+    });
+    // Only the caller knows its own decision, so the visit cannot withhold it.
+    refused.get() && (released.is_err() || !decision())
+}
+
+#[test]
+fn a_change_between_two_checks_of_one_answer_is_refused_in_that_answer() {
+    use std::{cell::Cell, io::Write, rc::Rc};
+    type ChangedOriginal = (PathBuf, fn(&Path));
+    // The object is back under its name at once, so only a watch can tell.
+    fn move_away_and_back(original: &Path) {
+        let away = original.with_extension("away");
+        fs::rename(original, &away).unwrap();
+        fs::rename(away, original).unwrap();
+    }
+    // The object and its name stay the same.
+    fn add_one_byte(original: &Path) {
+        let mut file = fs::OpenOptions::new().append(true).open(original).unwrap();
+        file.write_all(b" ").unwrap();
+    }
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let writing = confirmed(&location, &config);
+    with_protected_writing(
+        &config,
+        &location,
+        WritingAccess::Write,
+        report_store::prepare_first,
+    )
+    .unwrap();
+    let control = config.join("applicant-enrollment");
+    let enrollment = control.join("applicant-preparation.log");
+    let changes: [ChangedOriginal; 7] = [
+        (control.join(RECORD), move_away_and_back),
+        (control.join(RECORD), add_one_byte),
+        (control.join(SPENT), move_away_and_back),
+        (writing.join(MAIN), add_one_byte),
+        (writing.join(JOURNAL), move_away_and_back),
+        (enrollment.clone(), move_away_and_back),
+        (enrollment, add_one_byte),
+    ];
+    let account = (location.as_path(), config.as_path());
+    for between in [Between::RouteAndOwnFacts, Between::OwnFactsAndRoute] {
+        for access in [WritingAccess::Read, WritingAccess::Write] {
+            for (path, change) in &changes {
+                let original = fs::read(path).unwrap();
+                let (target, change) = (path.clone(), *change);
+                assert!(
+                    refuses_a_change_within_one_answer(
+                        account,
+                        access,
+                        between,
+                        [&|| true, &|| true],
+                        move || change(&target),
+                    ),
+                    "a changed original was accepted {between:?}"
+                );
+                fs::write(path, original).unwrap();
+            }
+            // The visit, or the decision which writes, can also end meanwhile.
+            for lost in ["visit", "decision"] {
+                let [visit, decision] = [(); 2].map(|()| Rc::new(Cell::new(true)));
+                let ends = Rc::clone(if lost == "visit" { &visit } else { &decision });
+                assert!(
+                    refuses_a_change_within_one_answer(
+                        account,
+                        access,
+                        between,
+                        [&|| visit.get(), &|| decision.get()],
+                        move || ends.set(false),
+                    ),
+                    "a lost {lost} was accepted {between:?}"
+                );
+            }
+        }
+    }
+    // Every original is back in place, so the store is readable again.
+    with_protected_writing(&config, &location, WritingAccess::Read, |owner| {
+        report_store::with_existing(owner, |pair, _| {
+            assert!(pair.is_some());
+            Ok(())
+        })
+    })
+    .unwrap();
+    println!(
+        "\nKAREERO_REPORT_STORAGE_CHECK a_change_between_two_checks_of_one_answer_is_refused_in_that_answer"
     );
 }
 

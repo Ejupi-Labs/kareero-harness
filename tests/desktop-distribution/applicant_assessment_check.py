@@ -233,6 +233,7 @@ REPORT_STORAGE = (
     "a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_restored",
     "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
     "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered",
+    "a_change_between_two_checks_of_one_answer_is_refused_in_that_answer",
 )
 CASES.update({name: REPORT_OWNER + name for name in REPORT_STORAGE})
 CHECKS.update({name: "KAREERO_REPORT_STORAGE_CHECK " + name for name in REPORT_STORAGE})

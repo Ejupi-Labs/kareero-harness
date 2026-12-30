@@ -129,7 +129,10 @@ impl Default for Current {
     }
 }
 #[derive(Default)]
-pub(crate) struct Entries(Mutex<Current>);
+pub(crate) struct Entries(Mutex<Current>, HistoryTurn);
+
+/// Held by one Application history visit at a time, in order of arrival.
+type HistoryTurn = Arc<tauri::async_runtime::Mutex<()>>;
 
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
 mod inspection_scope {
@@ -534,7 +537,11 @@ pub(crate) async fn open_saved_goal_entry(
     let caller = Caller::from_window(&window).map_err(|_| unavailable())?;
     let entries = Arc::clone(&state);
     let issuer = applicant_issuer(&window, ApplicantPurpose::Capture);
-    let opening = entries.begin_open().map_err(|_| unavailable())?;
+    let opening = {
+        // Opening a goal retires the entry in view, so an earlier save ends first.
+        let _turn = state.1.lock().await;
+        entries.begin_open().map_err(|_| unavailable())?
+    };
     tauri::async_runtime::spawn_blocking(move || {
         crate::goals::validate_id(&input.id)?;
         if let Ok(id) = Uuid::parse_str(&input.id)
@@ -607,12 +614,16 @@ pub(crate) async fn suspend_person_agent_view(
     transition(window, &state, input, Move::LeaveAgentView).await
 }
 #[tauri::command]
-pub(crate) fn leave_saved_goal_entry(
-    window: WebviewWindow,
+pub(crate) async fn leave_saved_goal_entry<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, Arc<Entries>>,
     input: EntryInput,
 ) -> Result<(), Unavailable> {
-    state.leave(&Caller::from_window(&window)?, handle(input)?)
+    let caller = Caller::from_window(&window)?;
+    let handle = handle(input)?;
+    // A save which was pressed before this keeps its entry until it has ended.
+    let _turn = state.1.lock().await;
+    state.leave(&caller, handle)
 }
 
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]

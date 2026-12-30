@@ -137,7 +137,7 @@ fn original_rows(
 pub(crate) fn read_page(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     position: ShelfPosition<'_>,
 ) -> Result<HistoryPage, Unconfirmed> {
     passive(owner, entry, live, |source, custody, account| {
