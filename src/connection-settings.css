@@ -9,6 +9,9 @@
 .connection-editor { margin-top: 1rem; }
 .connection-editor .field { margin-top: 1rem; }
 .connection-editor input:not([type="checkbox"]) { max-width: 100%; }
+.connection-editor > h3 { margin-top: 1rem; }
+.connection-steps { display: grid; gap: .5rem; margin-block: .75rem; padding-left: 1.25rem; }
+.connection-card code { display: block; user-select: all; overflow-wrap: anywhere; white-space: pre-wrap; }
 .connection-models { display: grid; gap: .5rem; margin-block: .75rem; padding-left: 1.25rem; }
 .connection-models button { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .connection-local-model {
