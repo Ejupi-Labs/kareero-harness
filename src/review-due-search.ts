@@ -17,6 +17,7 @@ const outcomes: Record<keyof typeof attemptStates | 'idle' | 'unconfirmed' | 'no
   partial: 'The first reply reported a partial search.',
   unavailable: 'The service was unavailable. This may have used one run even if the provider was never contacted.',
   rejected: 'The provider declined the initial request.',
+  not_sent: 'Nothing was sent because the connection could not be opened. No run was used.',
   invalid_response: 'Kareero could not verify the initial results.',
   uncertain: 'The first reply left the outcome unconfirmed.',
   idle: 'No run was confirmed here. The schedule may have changed or another worker may have started it.',

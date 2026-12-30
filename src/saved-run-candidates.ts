@@ -22,7 +22,7 @@ const when = new Intl.DateTimeFormat(undefined, {
 function current(owner: ActivityRow, saved: RunResults) {
   const { row, run, candidates, checkedAt } = saved;
   return sameActivityPlan(row, owner) && row.goal.createdAt === owner.goal.createdAt && row.goal.title === owner.goal.title &&
-    row.revision === run.revision && !row.revoked && !row.paused && !row.unresolvedCurrent && !row.unresolvedEarlier &&
+    row.revision === run.revision && !row.revoked && !row.paused &&
     row.expiresAt > checkedAt && row.expiresAt > Math.floor(Date.now() / 1000) &&
     (run.outcome === 'completed' || run.outcome === 'partial') && candidates.length > 0 &&
     candidates.length === run.candidateCount && !!run.recordKey && /^[0-9a-f]{64}$/.test(run.recordKey);

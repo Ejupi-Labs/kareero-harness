@@ -3,7 +3,8 @@ import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 
 type Scope = { goalId: string; campaignId: string; revision: number };
 type Control = { controlRevision: number; backgroundEnabled: boolean; paused: boolean; revoked: boolean };
-export type RunSettings = Control & { unsettled: boolean };
+export type RunSettings = Control & { unsettled: boolean; pausedAfterLostReplies?: boolean };
+export const lostRepliesPauseText = 'Paused after three searches in a row got no confirmed reply. Each still counts as a run and none is repeated. Check your connection and your provider account, then choose Resume campaign.';
 export type CampaignAction = 'pause' | 'resume' | 'revoke' | 'enable_background' | 'disable_background';
 export type WorkerAction = 'start' | 'stop' | 'disable';
 export type WorkerState = {
@@ -74,7 +75,8 @@ export function createCampaignRunSettings(call: Invoke = invoke) {
       if (!object(row) || row.campaignId !== campaignId || row.revision !== revision
         || !control(row) || typeof row.unsettled !== 'boolean') throw new Error('Campaign changed');
       return { controlRevision: row.controlRevision, backgroundEnabled: row.backgroundEnabled,
-        paused: row.paused, revoked: row.revoked, unsettled: row.unsettled };
+        paused: row.paused, revoked: row.revoked, unsettled: row.unsettled,
+        ...(row.pausedAfterLostReplies === true ? { pausedAfterLostReplies: true } : {}) };
     },
     async change(scope: Scope, previous: RunSettings, action: CampaignAction, requestId: string) {
       if (!validScope(scope) || !isGoalId(requestId)) throw new Error('Invalid campaign request');

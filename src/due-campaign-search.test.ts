@@ -49,9 +49,14 @@ it('offers only a due, eligible occurrence, independent of automatic worker sett
   expect(dueSearchAvailable(row, row.nextDue)).toBe(true);
   expect(dueSearchAvailable(row, row.nextDue - 1)).toBe(false);
   expect(dueSearchAvailable(row, row.expiresAt)).toBe(false);
-  for (const change of [{ paused: true }, { revoked: true }, { used: row.maxRuns },
-    { unresolvedCurrent: true }, { unresolvedEarlier: true }]) {
+  for (const change of [{ paused: true }, { revoked: true }, { used: row.maxRuns }]) {
     expect(dueSearchAvailable({ ...row, ...change }, now)).toBe(false);
+  }
+});
+
+it('offers the next due occurrence while an earlier search stays unconfirmed', () => {
+  for (const change of [{ unresolvedCurrent: true }, { unresolvedEarlier: true }]) {
+    expect(dueSearchAvailable({ ...row, ...change }, now)).toBe(true);
   }
 });
 
@@ -100,7 +105,7 @@ it('refuses changed selection evidence before reading connections', async () => 
     { campaignId: id(9) }, { revision: 4 }, { query: 'other support' }, { intervalMinutes: 30 },
     { nextDue: row.nextDue + 1 }, { used: 1, last: { kind: 'unavailable' } },
     { maxRuns: 4 }, { expiresAt: row.expiresAt + 1 }, { paused: true },
-    { revoked: true }, { unresolvedEarlier: true, last: { kind: 'unavailable' } },
+    { revoked: true },
   ]) {
     const test = setup(vi.fn<Invoke>().mockResolvedValueOnce({ ...selection, row: { ...row, ...change } }));
     expect(await test.review()).toBeNull();

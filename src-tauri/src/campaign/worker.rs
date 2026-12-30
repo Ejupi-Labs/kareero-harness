@@ -197,19 +197,23 @@ pub(super) fn change(root: &Path, input: Control, at: i64) -> Result<Value> {
         }
         Action::DisableBackground => current.background_enabled = false,
         Action::Pause => current.paused = true,
-        Action::Resume => current.paused = false,
+        Action::Resume => {
+            current.paused = false;
+            tx.execute(
+                "UPDATE attempts SET evidence=json_set(evidence,'$.lossPause','resumed')
+                 WHERE campaign=?1 AND revision=?2
+                 AND CASE WHEN json_valid(evidence) THEN json_extract(evidence,'$.lossPause') END='paused'",
+                params![campaign, input.expected_revision],
+            )
+            .map_err(database_error)?;
+        }
         Action::Revoke => {
             current.background_enabled = false;
             current.paused = true;
             current.revoked = true;
         }
     }
-    let schema = version(&tx)?;
-    if schema == 1 {
-        tx.execute_batch(CONTROL_SCHEMA).map_err(database_error)?;
-        tx.pragma_update(None, "user_version", 2_i64)
-            .map_err(database_error)?;
-    }
+    let schema = keep_controls(&tx)?;
     if current.revoked {
         if schema < 3 {
             tx.execute_batch(REVOCATION_SCHEMA)
@@ -228,15 +232,7 @@ pub(super) fn change(root: &Path, input: Control, at: i64) -> Result<Value> {
         )
         .map_err(database_error)?;
     }
-    current.control_revision = current
-        .control_revision
-        .checked_add(1)
-        .ok_or(Error::StoreUnavailable)?;
-    tx.execute(
-        "INSERT INTO campaign_controls VALUES(?1,?2,?3,?4,?5) ON CONFLICT(campaign) DO UPDATE SET
-         plan_revision=excluded.plan_revision,revision=excluded.revision,background_enabled=excluded.background_enabled,paused=excluded.paused",
-        params![campaign, input.expected_revision, current.control_revision, current.background_enabled, current.paused],
-    ).map_err(database_error)?;
+    save_controls(&tx, &campaign, input.expected_revision, &mut current)?;
     record(
         tx,
         input.request_id,
@@ -244,6 +240,58 @@ pub(super) fn change(root: &Path, input: Control, at: i64) -> Result<Value> {
         json!({"version":1,"status":"control_updated","campaignId":input.campaign_id,
         "revision":input.expected_revision,"control":current}),
     )
+}
+
+/// Make room for controls in a ledger which has none yet. Returns its schema
+/// from before.
+fn keep_controls(db: &Connection) -> Result<i64> {
+    let schema = version(db)?;
+    if schema == 1 {
+        db.execute_batch(CONTROL_SCHEMA).map_err(database_error)?;
+        db.pragma_update(None, "user_version", 2_i64)
+            .map_err(database_error)?;
+    }
+    Ok(schema)
+}
+
+fn save_controls(
+    db: &Connection,
+    campaign: &str,
+    plan_revision: i64,
+    current: &mut Settings,
+) -> Result<()> {
+    current.control_revision = current
+        .control_revision
+        .checked_add(1)
+        .ok_or(Error::StoreUnavailable)?;
+    db.execute(
+        "INSERT INTO campaign_controls VALUES(?1,?2,?3,?4,?5) ON CONFLICT(campaign) DO UPDATE SET
+         plan_revision=excluded.plan_revision,revision=excluded.revision,background_enabled=excluded.background_enabled,paused=excluded.paused",
+        params![campaign, plan_revision, current.control_revision, current.background_enabled, current.paused],
+    ).map_err(database_error)?;
+    Ok(())
+}
+
+/// The same pause as the person's own, on the same plan revision.
+pub(super) fn pause(db: &Connection, campaign: &str, plan_revision: i64) -> Result<()> {
+    let mut current = settings(db, campaign, plan_revision)?;
+    if current.paused || current.revoked {
+        return Ok(());
+    }
+    current.paused = true;
+    keep_controls(db)?;
+    save_controls(db, campaign, plan_revision, &mut current)
+}
+
+/// Whether the pause of a paused plan came from lost replies.
+pub(super) fn paused_after_losses(db: &Connection, campaign: &str, plan_revision: i64) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempts WHERE campaign=?1 AND revision=?2
+         AND CASE WHEN json_valid(evidence) THEN json_extract(evidence,'$.lossPause') END='paused')",
+        params![campaign, plan_revision],
+        |row| row.get(0),
+    )
+    .map_err(database_error)
 }
 
 pub(super) fn claim_filter(db: &Connection, mode: Mode) -> Result<String> {
@@ -318,9 +366,12 @@ pub(super) fn list_for_goal(root: &Path, input: GoalControls) -> Result<Value> {
                 break;
             }
             let control = settings(&tx, &id, revision)?;
+            let paused_after_losses =
+                control.paused && !control.revoked && paused_after_losses(&tx, &id, revision)?;
             campaigns.push(json!({"campaignId":id,"revision":revision,"unsettled":unsettled,
                 "controlRevision":control.control_revision,"backgroundEnabled":control.background_enabled,
-                "paused":control.paused,"revoked":control.revoked}));
+                "paused":control.paused,"revoked":control.revoked,
+                "pausedAfterLostReplies":paused_after_losses}));
         }
     }
     Ok(json!({"version":1,"campaigns":campaigns,"nextAfterCampaignId":next}))
@@ -603,7 +654,7 @@ where
     {
         Some("completed") => Outcome::Completed,
         Some("partial") => Outcome::Partial,
-        Some("unavailable") => Outcome::Unavailable,
+        Some("unavailable" | "not_sent") => Outcome::Unavailable,
         Some("rejected") => Outcome::Rejected,
         Some("invalid_response") => Outcome::InvalidResponse,
         _ => Outcome::Uncertain,

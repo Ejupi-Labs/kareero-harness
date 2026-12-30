@@ -13,11 +13,11 @@ export type SearchPlan = {
 };
 export const campaignStates = {
   active: 'Authorized', paused: 'Paused', revoked: 'Revoked', expired: 'Expired',
-  budget_exhausted: 'Run limit reached', uncertain: 'An earlier search is unconfirmed',
+  budget_exhausted: 'Run limit reached', uncertain: 'A search is still waiting for its reply',
 };
 export const attemptStates = {
   completed: 'Search completed', partial: 'Search incomplete', unavailable: 'Provider unavailable',
-  rejected: 'Provider rejected the request', invalid_response: 'Search could not be verified',
+  not_sent: 'Not sent: no connection', rejected: 'Provider rejected the request', invalid_response: 'Search could not be verified',
   uncertain: 'Search outcome unconfirmed',
 };
 type Lead = { title: string; sourceUrl: string };
@@ -28,6 +28,7 @@ type Attempt = {
 export type Campaign = {
   campaignId: string; revision: number; plan: Omit<SearchPlan, 'searchBudget'>;
   nextDue: number; used: number; status: keyof typeof campaignStates; attempts: Attempt[];
+  pausedAfterLostReplies?: boolean;
   effectiveSearchBudget: SearchBudget;
 };
 export type DiscoveryStatus = { campaigns: Campaign[]; connections: DiscoveryConnection[] | null };

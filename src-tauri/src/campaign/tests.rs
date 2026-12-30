@@ -4,6 +4,7 @@ use std::cell::Cell;
 #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
 #[path = "employer_packet_fixture.rs"]
 mod employer_packet_fixture;
+mod lost_replies;
 #[path = "network_journey.rs"]
 mod network_journey;
 #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
@@ -2427,8 +2428,9 @@ fn a_durable_claim_prevents_another_dispatch_across_reopen() {
     let work = claim(dir.path(), 10, worker::Mode::Manual)
         .unwrap()
         .unwrap();
+    // The next occurrence is not due yet, and then the claim is too recent.
     assert!(
-        claim(dir.path(), 2000, worker::Mode::Manual)
+        claim(dir.path(), 609, worker::Mode::Manual)
             .unwrap()
             .is_none()
     );
@@ -2452,11 +2454,10 @@ fn a_durable_claim_prevents_another_dispatch_across_reopen() {
         finish(dir.path(), work, DiscoveryResult::Uncertain).unwrap()["status"],
         "uncertain"
     );
-    assert!(
-        claim(dir.path(), 2500, worker::Mode::Manual)
-            .unwrap()
-            .is_none()
-    );
+    let next = claim(dir.path(), 2500, worker::Mode::Manual)
+        .unwrap()
+        .unwrap();
+    assert_ne!(snapshot["campaigns"][0]["attempts"][0]["operationId"], next.id.to_string());
 }
 
 #[test]

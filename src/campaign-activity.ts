@@ -27,7 +27,9 @@ function blockers(row: ActivityRow, checkedAt: number) {
   if (row.unresolvedCurrent) items.push('A search on this revision is unconfirmed');
   if (row.unresolvedEarlier) items.push('An earlier search is unconfirmed');
   if (row.revoked) items.push('Authorization revoked');
-  if (row.paused) items.push('Paused');
+  if (row.pausedAfterLostReplies) {
+    items.push('Paused after three searches without a confirmed reply. Open Run settings to resume');
+  } else if (row.paused) items.push('Paused');
   if (row.expiresAt <= checkedAt) items.push('Expired');
   if (row.used >= row.maxRuns) items.push('Run limit reached');
   return items;

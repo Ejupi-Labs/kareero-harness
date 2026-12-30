@@ -83,7 +83,7 @@ export function mountRecordedRuns(
   status.setAttribute('aria-atomic', 'true');
   checked.className = 'campaign-checked';
   checks.append(status, checked);
-  const reason = el('p', 'An unconfirmed search may already have reached the provider. It blocks another automatic search, even if a later run finished.');
+  const reason = el('p', 'An unconfirmed search may already have reached the provider. It stays counted as a run and is not repeated.');
   reason.className = 'campaign-run-warning';
   // This route starts from a fresh settings read, independent of the older Activity row.
   reason.hidden = !hasUnconfirmed;
