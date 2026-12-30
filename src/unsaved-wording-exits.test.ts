@@ -658,8 +658,9 @@ async function openTwoLetters() {
 
 it('shows one question at a time across a covered letter and one above it', async () => {
   const { above } = await openTwoLetters();
-  type(words, above);
   await press(named('Back to agent session')[0]);
+  expect(document.body.textContent).toContain('The cover letter of the covered application has not been saved.');
+  type(words, above);
   await press(named('Back to document preparation')[0]);
   expect(asking()).toBe(1);
 });
