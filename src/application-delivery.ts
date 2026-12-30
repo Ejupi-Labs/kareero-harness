@@ -1,6 +1,7 @@
 import { personalLetterRefusal } from './personal-letter-delivery';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
 import { revealWorkspaceControl } from './workspace-focus';
+import { mountVacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
 import './application-delivery.css';
 import type { PacketOperation, PacketReceipt, PacketRole } from './campaign-document-packet';
 
@@ -53,6 +54,13 @@ type Options = {
   announce: (message: string) => void;
   makeId: () => string;
   deadlineMs?: number;
+  vacancyCheck?: VacancyCheckAdapter;
+};
+
+const vacancyRefusals: Record<string, string> = {
+  vacancy_check_needed: 'This vacancy was last checked more than 24 hours ago. Use Check this vacancy again, then continue.',
+  vacancy_changed: 'The posting changed since Kareero read it. Kareero will not send for it.',
+  vacancy_closed: 'The official source no longer lists this posting. Kareero will not send for it.',
 };
 
 function matches(expected: DeliveryContext, actual: DeliveryContext) {
@@ -332,13 +340,16 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       if (disposed) return;
       failed = true;
       const refused = error as { code?: unknown; letterVersion?: unknown } | null;
-      message = refused?.code === 'personal_letter_not_delivered'
+      const refusal = typeof refused?.code === 'string' && Object.hasOwn(vacancyRefusals, refused.code)
+        ? vacancyRefusals[refused.code] : undefined;
+      if (refusal) vacancy?.refresh();
+      message = refusal ?? (refused?.code === 'personal_letter_not_delivered'
         ? personalLetterRefusal(typeof refused.letterVersion === 'string' ? refused.letterVersion : undefined)
         : pending
         ? 'The outcome is still unconfirmed. Check browser status before taking further action.'
         : proof.hidden
           ? 'Kareero could not check this application. Check browser status before choosing a channel.'
-          : 'Kareero could not refresh this application. The last saved status is shown below.';
+          : 'Kareero could not refresh this application. The last saved status is shown below.');
     } finally {
       clearTimeout(timer);
     }
@@ -346,6 +357,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     update(message);
   }
 
+  const vacancy = options.vacancyCheck && mountVacancyCheck(doc,
+    { campaignId: binding.campaignId, assessmentId: binding.assessmentId }, { adapter: options.vacancyCheck });
+  if (vacancy) section.append(vacancy.element);
   host.replaceChildren(section);
   heading.focus();
   void act({ action: 'status' });

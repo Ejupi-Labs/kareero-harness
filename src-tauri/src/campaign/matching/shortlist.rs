@@ -1,4 +1,5 @@
 use super::*;
+use crate::campaign::source_check;
 use crate::vacancy_assessment::matching::{Citation, CriterionFinding, Status as DecisionStatus};
 use std::collections::BTreeSet;
 use tauri::Manager;
@@ -32,6 +33,8 @@ struct Entry {
     findings: Vec<CriterionFinding>,
     holds: Vec<&'static str>,
     unresolved_citations: Vec<Citation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_check: Option<source_check::Status>,
 }
 
 #[derive(Serialize)]
@@ -148,8 +151,23 @@ fn project(
         .into_iter()
         .map(|reason| reason.text())
         .collect::<Vec<_>>();
+    let source_check = if saved.status == DecisionStatus::Eligible && !assessment_only {
+        match source_check::status_in(tx, saved.binding.campaign_id, saved.assessment_id, at) {
+            Ok(status) => Some(status),
+            Err(Error::ReviewUnavailable) => None,
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
     if disposition == Disposition::Historical {
-        holds.push("This saved result no longer passes the current eligibility check.");
+        holds.push(
+            source_check
+                .as_ref()
+                .and_then(|check| check.found)
+                .and_then(source_check::Found::hold_text)
+                .unwrap_or("This saved result no longer passes the current eligibility check."),
+        );
     }
     let (title, location) =
         observation.map_or((None, None), |source| (Some(source.title), source.location));
@@ -167,6 +185,7 @@ fn project(
         findings: saved.findings,
         holds,
         unresolved_citations: saved.unresolved_citations,
+        source_check,
     })
 }
 

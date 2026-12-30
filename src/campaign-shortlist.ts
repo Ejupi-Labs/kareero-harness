@@ -2,6 +2,7 @@ import { rowPacketNavigation, samePublication, sameSelection, type PacketPublica
 import type { PacketSelection } from './campaign-document-packet';
 import { appendPriorApplicationSummaries, type ApplicantReport, type SelectedHistoryPosting } from './prior-application-history';
 import { invoke } from '@tauri-apps/api/core';
+import { createVacancyCheckAdapter, mountVacancyCheck, type VacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
 import { assessmentEvidence, type Citation, type Requirement } from './assessment-evidence';
 import { isGoalId } from './local-goals';
 import { channelLabels, samePosting, type PersonalHistorySummary } from './prior-application-history-page';
@@ -25,6 +26,7 @@ type ShortlistEntry = {
   findings: Requirement[];
   holds: string[];
   unresolvedCitations: Citation[];
+  sourceCheck?: VacancyCheck;
 };
 
 export type CampaignShortlist = {
@@ -62,6 +64,7 @@ export function mountCampaignShortlist(
   includeRetainedPanta = false,
   history?: { goalTitle: string; returnTo?: SelectedHistoryPosting; open(posting: SelectedHistoryPosting): void;
     takeReturnedSummary?(): Promise<PersonalHistorySummary | null | undefined> },
+  vacancyCheck: VacancyCheckAdapter = createVacancyCheckAdapter(),
 ) {
   const document = host.ownerDocument;
   const region = host.ownerDocument.createElement('section');
@@ -95,6 +98,7 @@ export function mountCampaignShortlist(
   heading.tabIndex = -1;
   heading.dataset.focus = 'campaign-shortlist-heading';
   region.append(heading, status, content);
+  const listHeading = heading;
   host.replaceChildren(region);
 
   const { evidence, requirementRow } = assessmentEvidence(document);
@@ -207,6 +211,20 @@ export function mountCampaignShortlist(
       row.append(actions);
       appendPriorApplicationSummaries(row, entry.priorApplicationReports, detailHeading);
     } else if (actions.childElementCount) row.append(actions);
+    if (entry.campaignId && entry.sourceCheck) {
+      const reference = { campaignId: entry.campaignId, assessmentId: entry.assessmentId };
+      row.append(mountVacancyCheck(document, reference, {
+        adapter: vacancyCheck,
+        initial: entry.sourceCheck,
+        // A posting which changed, closed or came back belongs in another part of the list.
+        onResult: check => {
+          const listed = check.found === 'unchanged';
+          if (!live || listed === (entry.disposition === 'eligible')) return;
+          listHeading.focus();
+          void load();
+        },
+      }).element);
+    }
     row.append(details);
     return row;
   }

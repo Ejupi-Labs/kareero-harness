@@ -265,3 +265,35 @@ async fn bounded_transport_does_a_single_get_and_refuses_a_redirect_response() {
     server.join().unwrap();
     assert!(matches!(bytes, Err(ReadError::Unavailable)));
 }
+
+#[tokio::test]
+async fn a_source_without_the_posting_answers_gone() {
+    for status in ["404 Not Found", "410 Gone"] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut input = [0; 4096];
+            assert!(socket.read(&mut input).unwrap() > 0);
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let bytes = official_get::get_with(
+            client,
+            "https://api.lever.co/v0/postings/synthetic/123",
+            move |client, mut request| async move {
+                let test_url = format!("http://{address}{}", request.url().path());
+                *request.url_mut() = Url::parse(&test_url).unwrap();
+                client.execute(request).await
+            },
+        )
+        .await;
+        server.join().unwrap();
+        assert!(matches!(bytes, Err(ReadError::Gone)));
+    }
+}

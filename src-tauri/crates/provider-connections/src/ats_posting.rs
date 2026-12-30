@@ -398,21 +398,27 @@ fn parse(bytes: &[u8], target: Target) -> Outcome {
 }
 
 pub async fn read(reviewed: Target) -> Outcome {
+    read_again(reviewed).await.unwrap_or(Outcome::Unavailable)
+}
+
+/// `None` means that the source answers that it no longer has the posting.
+pub async fn read_again(reviewed: Target) -> Option<Outcome> {
     if target(&reviewed.source_url).as_ref() != Some(&reviewed) {
-        return Outcome::Refused;
+        return Some(Outcome::Refused);
     }
     let Ok(url) = Url::parse(&reviewed.api_url) else {
-        return Outcome::Refused;
+        return Some(Outcome::Refused);
     };
     let Some(host) = url.host_str() else {
-        return Outcome::Refused;
+        return Some(Outcome::Refused);
     };
-    match official_get::get(host, &reviewed.api_url).await {
+    Some(match official_get::get(host, &reviewed.api_url).await {
         Ok(bytes) => parse(&bytes, reviewed),
+        Err(ReadError::Gone) => return None,
         Err(ReadError::Unavailable) => Outcome::Unavailable,
         Err(ReadError::InvalidResponse) => Outcome::InvalidResponse,
         Err(ReadError::Refused) => Outcome::Refused,
-    }
+    })
 }
 
 #[cfg(test)]

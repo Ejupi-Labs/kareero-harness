@@ -1661,6 +1661,7 @@ pub(crate) async fn exercise_campaign_gmail(
     letter_version: &str,
     documents: [&[u8]; 2],
     lost: bool,
+    returning: Option<&dyn Fn() -> provider_connections::greenhouse::PostingObservation>,
 ) {
     exercise_scoped_gmail(
         root,
@@ -1670,6 +1671,7 @@ pub(crate) async fn exercise_campaign_gmail(
         (letter_version, "letter.docx"),
         documents,
         lost,
+        returning,
     )
     .await;
 }
@@ -2046,6 +2048,7 @@ pub(crate) async fn exercise_panta_gmail(
         (letter_version, "Cover letter.docx"),
         documents,
         lost,
+        None,
     )
     .await;
 }
@@ -2058,8 +2061,36 @@ async fn exercise_scoped_gmail(
     (letter_version, letter_filename): (&str, &str),
     documents: [&[u8]; 2],
     lost: bool,
+    returning: Option<&dyn Fn() -> provider_connections::greenhouse::PostingObservation>,
 ) {
+    use crate::campaign::source_check;
     let store = Store::new(root);
+    let checked = match &binding {
+        MailPacketBinding::Campaign(packet) => returning.map(|_| packet.clone()),
+        MailPacketBinding::Panta(_) => None,
+    };
+    let check = |listed: bool| {
+        let packet = checked.clone().unwrap();
+        let answer = if listed {
+            let source = returning.unwrap()();
+            source_check::Reread::Answered(Box::new(crate::campaign::RouteOutcome::Greenhouse(
+                provider_connections::greenhouse::VerifyOutcome::Verified(Box::new(source)),
+            )))
+        } else {
+            source_check::Reread::Gone
+        };
+        async move {
+            source_check::check(
+                root,
+                packet.campaign_id,
+                packet.assessment_id,
+                crate::campaign::now,
+                |_| std::future::ready(answer),
+            )
+            .await
+            .unwrap()
+        }
+    };
     let mail = CampaignMailFixture {
         sent: Mutex::default(),
         lost,
@@ -2115,6 +2146,16 @@ async fn exercise_scoped_gmail(
             mandate_id: approved.mandate_id.clone().unwrap(),
         }
     };
+    if returning.is_some() {
+        assert_eq!(
+            review(binding.clone(), "hiring@example.invalid")
+                .err()
+                .unwrap()
+                .code,
+            "vacancy_check_needed"
+        );
+        assert_eq!(check(true).await["result"], "unchanged");
+    }
     assert_eq!(
         review(binding.clone(), "other@example.invalid")
             .err()
@@ -2134,6 +2175,20 @@ async fn exercise_scoped_gmail(
     let send = approval();
     assert!(mail.sent.lock().unwrap().is_empty());
     let send_wire = serde_json::to_string(&send).unwrap();
+    if returning.is_some() {
+        // The posting closes between the approval and the send.
+        assert_eq!(check(false).await["result"], "closed");
+        let refused = delivery::send(
+            root,
+            &live,
+            &mail,
+            serde_json::from_str(&send_wire).unwrap(),
+        )
+        .await;
+        assert_eq!(refused.err().unwrap().code, "vacancy_closed");
+        assert!(mail.sent.lock().unwrap().is_empty());
+        assert_eq!(check(true).await["result"], "unchanged");
+    }
     let saved = delivery::send(
         root,
         &live,
@@ -2183,6 +2238,18 @@ async fn exercise_scoped_gmail(
                 ),
             ]
         );
+    }
+    if returning.is_some() {
+        // The same request again answers with the recorded outcome.
+        delivery::send(
+            root,
+            &live,
+            &mail,
+            serde_json::from_str(&send_wire).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mail.sent.lock().unwrap().len(), 1);
     }
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([

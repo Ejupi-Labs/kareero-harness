@@ -1,4 +1,5 @@
 import { createAssessmentAdapter } from './local-assessments';
+import { mountVacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
 import { personalLetterRefusal } from './personal-letter-delivery';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import { mountApplicationPacket, mountEnteredApplication, preventRepeatedPacketOpen, type ApplicationProfile, type PacketDepartureApproval, type PersonalPacketWord, type RegisterGoalPacket } from './application-packet';
@@ -62,6 +63,7 @@ type Options = {
   packet: (vacancyId: string, entry?: Extract<CapturedPacketEntry, { origin: 'agent' }>) => void;
   campaignPacket?: () => void;
   gmailApprovals?: () => void;
+  vacancyCheck?: VacancyCheckAdapter;
   returnCapturedMail?: (packet: AgentPacket | null) => void;
   registerPacket?: RegisterGoalPacket;
   leave?: (enter: () => void, opener: HTMLButtonElement,
@@ -175,6 +177,9 @@ const deliveryState: Record<AgentApplication['status'], string> = {
 };
 const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   stale_revision: 'This session changed. Check its current state before continuing.',
+  vacancy_check_needed: 'Nothing was sent. This vacancy was last checked more than 24 hours ago. Use Check this vacancy again, then continue.',
+  vacancy_changed: 'Nothing was sent. The posting changed since Kareero read it.',
+  vacancy_closed: 'Nothing was sent. The official source no longer lists this posting.',
   request_conflict: 'This request conflicts with work already recorded. Check the current session.',
   validation: 'The current input could not be used. Review the fields and try again.',
   application_not_found: 'This application is no longer available.',
@@ -199,6 +204,19 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const { goal, adapter, view } = options;
   const doc = host.ownerDocument;
   const openSavedSearch = view.openSavedSearch === true;
+  // Kept across redraws, so that a result stays on the page.
+  const vacancyChecks = new Map<string, HTMLElement>();
+  function vacancyCheck(parent: HTMLElement, packet: CampaignMailPacket) {
+    if (!options.vacancyCheck || !('campaignId' in packet)) return;
+    const { campaignId, assessmentId } = packet;
+    const key = campaignId + '/' + assessmentId;
+    let shown = vacancyChecks.get(key);
+    if (!shown) {
+      shown = mountVacancyCheck(doc, { campaignId, assessmentId }, { adapter: options.vacancyCheck }).element;
+      vacancyChecks.set(key, shown);
+    }
+    parent.append(shown);
+  }
   const openingPress = openSavedSearch ? view.savedSearchOpeningPress : undefined;
   delete view.openSavedSearch;
   delete view.savedSearchOpeningPress;
@@ -1541,7 +1559,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (code === 'unconfirmed' && mutation.command === 'control_goal_agent_turn' && mutation.action === 'resume') {
         uncertainTurn = { id: mutation.turnId, expectedRevision: request.expectedRevision, resumed: true };
       }
-      if (sending && ['stale_revision', 'validation', 'application_not_found'].includes(code)) {
+      // A vacancy which needs a check refuses before the send attempt is claimed.
+      if (sending && ['stale_revision', 'validation', 'application_not_found',
+        'vacancy_check_needed', 'vacancy_changed', 'vacancy_closed'].includes(code)) {
         writeFence(sending, null);
       }
       setStatus(result.ok ? failure.unconfirmed : refusalText(result));
@@ -3186,6 +3206,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
     if (campaign) {
       parent.append(el('p', 'Selected campaign packet for ' + campaign.title + '.', 'supporting'));
+      vacancyCheck(parent, campaign.packet);
       parent.append(actions(button('Clear campaign packet', 'clear-campaign-mail', () => {
         if (dirtyMail()) { setStatus('Clear your application draft before choosing other materials.'); return; }
         delete options.view.campaignMail;
@@ -3281,6 +3302,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         proof.append(summary, facts([['Message', reviewed.body]]), el('h4', 'Attachments'), files);
         record.append(proof);
       } else record.append(el('h4', 'Attachments'), files);
+      // One check for one vacancy: the draft form above already shows it for its packet.
+      if (reviewed.campaignMail && (item.status === 'review' || item.status === 'approved')) {
+        const packet = reviewed.campaignMail.packet;
+        if (packet.assessmentId !== options.view.campaignMail?.packet.assessmentId) vacancyCheck(record, packet);
+      }
       if (item.receipt) {
         record.append(facts([['Acceptance recorded', item.receipt.settledAt], ['Provider reference', item.receipt.providerRef]]),
           el('p', 'Recipient delivery remains unknown.', 'supporting'), replyHistory.open(item),

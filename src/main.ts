@@ -32,6 +32,7 @@ import type { PacketReceipt } from './campaign-document-packet';
 import { mountApplicationDelivery, type ApplicationDelivery } from './application-delivery';
 import { mountCompanionSetup, type CompanionSetup } from './companion-setup';
 import { createNativeCompanionSetup } from './native-companion-setup';
+import { createVacancyCheckAdapter } from './vacancy-check';
 import { createNativeApplicationDelivery, createNativeApplicationReadiness } from './native-application-delivery';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import type { PreviousReportSaves } from './previous-report-saves';
@@ -355,6 +356,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let companionSettings: Mounted | null = null;
   let vacancySourceTrial: Mounted | null = null;
   const companionSetup = options.companionSetup ?? createNativeCompanionSetup(options.companionInvoke);
+  const vacancyCheck = createVacancyCheckAdapter();
   const applicationDelivery = options.applicationDelivery
     ?? createNativeApplicationDelivery(createNativeApplicationReadiness(options.companionInvoke), options.companionInvoke);
   const portalScreen = createPortalCredentialSettings({
@@ -713,6 +715,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           assess: vacancyId => openAgentTool(session, { kind: 'assessment', vacancyId }),
           packet: (vacancyId, captured) => openAgentTool(session, { kind: 'packet', vacancyId, captured }),
           campaignPacket: () => openAgentTool(session, { kind: 'campaign-packet' }),
+          vacancyCheck,
           gmailApprovals: () => openAgentTool(session, { kind: 'gmail-approvals' }),
         });
       }
@@ -1463,6 +1466,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         const showDelivery = () => {
           view = mountApplicationDelivery(panel, {
             packet: receipt, deliver: applicationDelivery, onBack: backToPacket, announce, makeId,
+            vacancyCheck,
             onReviewEmail: () => reviewCampaignEmail(receipt),
             onSetup: () => {
               view.dispose();

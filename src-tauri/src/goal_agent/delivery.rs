@@ -510,6 +510,17 @@ fn campaign_materials(
                 })
             })())
         };
+    // The reason for a refused send is more useful than stale evidence.
+    if let MailPacketBinding::Campaign(packet) = packet
+        && let Ok(Some(code)) = campaign::source_check::send_hold(
+            root,
+            packet.campaign_id,
+            packet.assessment_id,
+            campaign::now(),
+        )
+    {
+        return Err(AgentError::new(code));
+    }
     let result = match packet {
         MailPacketBinding::Campaign(packet) => {
             campaign::with_eligible_vacancy(root, packet.campaign_id, packet.assessment_id, check)

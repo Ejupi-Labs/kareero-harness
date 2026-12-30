@@ -102,6 +102,16 @@ impl Binding {
         {
             return Err(AgentError::new("application_review_changed"));
         }
+        match campaign::source_check::send_hold(
+            root,
+            self.reference.campaign_id,
+            self.assessment_id,
+            campaign::now(),
+        ) {
+            Ok(None) => {}
+            Ok(Some(code)) => return Err(AgentError::new(code)),
+            Err(_) => return Err(AgentError::new("application_review_changed")),
+        }
         campaign::with_eligible_vacancy(
             root,
             self.reference.campaign_id,

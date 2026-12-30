@@ -278,9 +278,12 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
       showPlan(campaign.plan, campaign.effectiveSearchBudget),
       facts([['Runs used', String(campaign.used)], ['Next scheduled run', utc(campaign.nextDue)]]));
     if (campaign.status === 'paused' && campaign.pausedAfterLostReplies === true) {
-      card.append(el('p', lostRepliesPauseText + ' Resume is in Run settings.'));
+      card.append(el('p', lostRepliesPauseText(campaign.plan, campaign.used) + ' Resume is in Run settings.'));
     }
     const now = Math.floor(Date.now() / 1000);
+    if (campaign.plan.expiresAt <= now) {
+      card.append(el('p', 'No new search runs under this plan. What it already found stays usable.'));
+    }
     const canRun = campaign.status === 'active' && campaign.nextDue <= now && campaign.plan.expiresAt > now
       && state?.connections?.some(item => item.id === campaign.plan.connectionId && item.generation === campaign.plan.connectionGeneration);
     const settings = button('Run settings', () => {

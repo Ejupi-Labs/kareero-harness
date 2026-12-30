@@ -283,7 +283,7 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
   void reviewDueSearch(row, options.activity, options.service, options.makeId, active).then(result => {
     if (!active()) return;
     if (result) showPlan(result);
-    else message.textContent = 'This search could not be confirmed. Return to Campaign activity to check the schedule and connection.';
+    else message.textContent = 'This search could not be confirmed. If a search of this plan started a short time ago, try again after 10 minutes. Otherwise return to Campaign activity to check the schedule and connection.';
   }, () => {
     if (active()) message.textContent = 'Kareero could not check this search. Return to Campaign activity to refresh.';
   });

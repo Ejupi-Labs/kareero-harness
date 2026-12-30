@@ -28,6 +28,8 @@ pub use verify::application_channel;
 mod activity_tests;
 mod advance;
 mod verify;
+#[cfg(test)]
+pub(crate) use verify::RouteOutcome;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use verify::public_openings::assessment::personal::{
     ComputedPersonalOpening, personal_opening_fixture,
@@ -43,6 +45,7 @@ pub(crate) use verify::public_openings::entry::{
 pub(crate) use verify::public_openings::reviewed_application::{
     ReviewedApplication, with_reviewed_application,
 };
+pub(crate) use verify::source_check;
 pub(crate) mod worker;
 
 use crate::vacancy_assessment;

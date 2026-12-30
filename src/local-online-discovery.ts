@@ -13,7 +13,7 @@ export type SearchPlan = {
 };
 export const campaignStates = {
   active: 'Authorized', paused: 'Paused', revoked: 'Revoked', expired: 'Expired',
-  budget_exhausted: 'Run limit reached', uncertain: 'A search is still waiting for its reply',
+  budget_exhausted: 'Run limit reached', uncertain: 'A search of this plan started a short time ago. Try again after 10 minutes.',
 };
 export const attemptStates = {
   completed: 'Search completed', partial: 'Search incomplete', unavailable: 'Provider unavailable',

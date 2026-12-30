@@ -5,6 +5,7 @@ pub(super) mod official_api;
 pub(super) mod public_opening_request;
 #[cfg(any(test, target_os = "linux"))]
 pub(super) mod public_openings;
+pub(crate) mod source_check;
 use crate::vacancy_assessment::{
     matching::AssessmentBinding, official_observation::OfficialObservation,
 };
@@ -36,12 +37,12 @@ enum Reader {
     JobPosting,
 }
 
-pub(super) enum RouteRequest {
+pub(crate) enum RouteRequest {
     Greenhouse(VerifyRequest),
     JobPosting(ReadRequest),
     OfficialApi(provider_connections::ats_posting::Target),
 }
-pub(super) enum RouteOutcome {
+pub(crate) enum RouteOutcome {
     Greenhouse(VerifyOutcome),
     GreenhouseWithPage(VerifyOutcome, Option<Box<ReportedPage>>),
     JobPosting(ReadOutcome),
@@ -436,6 +437,9 @@ pub(super) struct Receipt {
     generic_channels: Option<super::job_posting::PrivateChannels>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) official_api: Option<official_api::SourceRead>,
+    /// The person's latest check of this posting, after it was verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    later_check: Option<source_check::LaterCheck>,
 }
 
 impl Receipt {
@@ -445,6 +449,7 @@ impl Receipt {
             posting: Some(posting),
             observation: Some(observation),
             official_api: None,
+            later_check: None,
             generic_posting: None,
             generic_channels: None,
             ..
@@ -1423,6 +1428,7 @@ where
         generic_posting: None,
         generic_channels: None,
         official_api: None,
+        later_check: None,
     });
     update(tx, input.campaign_id, input.operation_id, &saved)?;
 
@@ -1988,6 +1994,7 @@ mod tests {
                         generic_posting: None,
                         generic_channels: None,
                         official_api: None,
+                        later_check: None,
                     }],
                     ..Evidence::default()
                 });

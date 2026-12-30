@@ -209,6 +209,10 @@ export function offerRecordedCandidates(host: HTMLElement, owner: ActivityRow, s
         const data = await discovery.status(row.goal.id, true, row.campaignId);
         if (!continueHere()) return;
         const [campaign] = data.campaigns;
+        if (data.campaigns.length === 1 && campaign.status === 'uncertain') {
+          inform('Another search of this plan started a short time ago. Try again after 10 minutes.');
+          return;
+        }
         if (data.campaigns.length !== 1 || !sameCampaign(result.row, campaign)) {
           stale = true;
           inform('This search has changed. Return to Campaign activity to check it.');

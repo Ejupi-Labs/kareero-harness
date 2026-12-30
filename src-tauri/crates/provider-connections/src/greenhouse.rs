@@ -379,16 +379,19 @@ fn parse_with_page(
     (outcome, evidence)
 }
 
+fn outcome(error: ReadError) -> VerifyOutcome {
+    match error {
+        ReadError::Unavailable | ReadError::Gone => VerifyOutcome::Unavailable,
+        ReadError::InvalidResponse => VerifyOutcome::InvalidResponse,
+        ReadError::Refused => VerifyOutcome::Refused,
+    }
+}
+
 async fn read(request: &VerifyRequest) -> std::result::Result<(Target, Vec<u8>), VerifyOutcome> {
     let target = target(request)?;
-    let bytes =
-        official_get::get(API_HOST, &target.api_url)
-            .await
-            .map_err(|error| match error {
-                ReadError::Unavailable => VerifyOutcome::Unavailable,
-                ReadError::InvalidResponse => VerifyOutcome::InvalidResponse,
-                ReadError::Refused => VerifyOutcome::Refused,
-            })?;
+    let bytes = official_get::get(API_HOST, &target.api_url)
+        .await
+        .map_err(outcome)?;
     Ok((target, bytes))
 }
 
@@ -398,6 +401,20 @@ pub async fn verify(request: VerifyRequest) -> VerifyOutcome {
     match read(&request).await {
         Ok((target, bytes)) => parse(&bytes, &target),
         Err(outcome) => outcome,
+    }
+}
+
+/// Read a posting which was verified before. `None` means that the board
+/// answers that it no longer has it.
+pub async fn read_again(request: VerifyRequest) -> Option<VerifyOutcome> {
+    let target = match target(&request) {
+        Ok(target) => target,
+        Err(outcome) => return Some(outcome),
+    };
+    match official_get::get(API_HOST, &target.api_url).await {
+        Ok(bytes) => Some(parse(&bytes, &target)),
+        Err(ReadError::Gone) => None,
+        Err(error) => Some(outcome(error)),
     }
 }
 
