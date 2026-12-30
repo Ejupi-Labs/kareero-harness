@@ -34,9 +34,10 @@ const applicantCheckHeld = applicantReviewUnavailable + ' You can try again, or 
 const applicantReviewHeld = applicantReviewUnavailable + ' You can review the name again, or continue without applicant setup.';
 const returnName = 'applicant-return-name';
 const returnWorkspace = 'applicant-return-workspace';
+// The Linux desktop speaks these two itself; change both sides together.
 const returnOutcomeText = {
-  current: 'Applicant setup confirmed. This applicant is still selected.',
-  historical: 'Applicant setup confirmed. Your current applicant has not changed.',
+  current: 'Enrollment confirmed. This applicant is still selected.',
+  historical: 'Enrollment confirmed. Your current applicant has not changed.',
 };
 const returnLifetimeMs = 300_000;
 
@@ -57,6 +58,7 @@ export function createCareerProfile(options: Options) {
   let returnEntry: string | null = null;
   let returnAttempt: ApplicantReturnAttempt | null = null;
   let checkingWorkspace = false;
+  let repeatingCheck = false;
   let workspaceHeld = false;
   let setupPhase: 'choice' | 'reviewing' | 'held' = 'choice';
   let applicantDisplayName = '';
@@ -68,6 +70,7 @@ export function createCareerProfile(options: Options) {
     enrollmentResponse = null;
     applicantAttempt = null;
     checkingWorkspace = false;
+    repeatingCheck = false;
     workspaceHeld = false;
     setupPhase = 'choice';
     applicantDisplayName = '';
@@ -185,12 +188,16 @@ export function createCareerProfile(options: Options) {
           : 'Applicant confirmed for this workspace. Restart verification is unavailable.',
         held: applicantCheckHeld,
       }[applicantAttempt.phase] : '';
-      const workspaceUnavailable = enrollment?.preparesWriting
-        ? 'Applicant setup is unavailable in this workspace. You can try again, or continue with Career profile.'
-        : applicantCheckHeld;
+      // Held can also mean that setup was done in an earlier run, which only the return check can confirm.
+      const workspaceUnavailable = (enrollment?.preparesWriting
+        ? 'Applicant setup is unavailable in this workspace. You can try again, or continue without applicant setup.'
+        : applicantCheckHeld)
+        + (returning ? ' If you set it up before, Career profile may offer Check a previous applicant setup.' : '');
       const enrollmentStatus = checkingWorkspace ? 'Checking this workspace…' : workspaceHeld ? workspaceUnavailable : attemptStatus;
       const check = applicantAttempt?.phase === 'original' || applicantAttempt?.phase === 'pending' ? button('Check applicant setup', 'check-applicant')
-        : workspaceHeld || applicantAttempt?.phase === 'held' ? button('Try again', 'retry-applicant-setup') : '';
+        : workspaceHeld || applicantAttempt?.phase === 'held' ? button('Try again', 'retry-applicant-setup')
+        // It keeps its place while it runs, so a second press cannot land on the way out.
+        : checkingWorkspace && repeatingCheck ? '<button type="button" class="button button-primary" data-profile-action="retry-applicant-setup" data-focus="retry-applicant-setup" aria-disabled="true">Try again</button>' : '';
       const confirmApplicant = `<button type="button" class="button button-primary" data-profile-action="confirm-applicant" data-focus="confirm-applicant" aria-describedby="${proposalCues}">Confirm this applicant</button>`;
       const review = checkingWorkspace || workspaceHeld || applicantAttempt ? `
         ${proposal}
@@ -678,6 +685,7 @@ export function createCareerProfile(options: Options) {
       panel.status.setAttribute('aria-describedby', `${returnName} ${returnWorkspace}`);
       const outcome = result.current ? 'current' : 'historical';
       settleReturnProgress(attempt, panel.progress, panel.earlier);
+      setupConfirmed = true;
       panel.status.textContent = returnOutcomeText[outcome];
       panel.status.hidden = false;
       void presentReturnOutcome(attempt, reading, panel.announcement, outcome);
@@ -706,6 +714,8 @@ export function createCareerProfile(options: Options) {
     }
     if (action === 'applicant-setup' && view === 'list') { openSetup(); return; }
     if (action === 'retry-applicant-setup' && view === 'applicant-setup') {
+      if (checkingWorkspace) return;
+      repeatingCheck = true;
       // Only the passive check is repeated; nothing is confirmed by it.
       applicantAttempt = null; applicantPresentation = null; workspaceHeld = false; setupPhase = 'choice';
       void checkApplicantWorkspace(); return;
