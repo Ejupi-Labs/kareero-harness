@@ -514,7 +514,7 @@ const saved = (kind: 'gmailSend' | 'apiKey') => ({
   model: kind === 'apiKey' ? 'example' : null, endpoint:null, credentialPresent:null, accountLabel: kind === 'gmailSend' ? 'person@example.invalid' : null,
 });
 
-async function signingIn({clientSecret = false, unreadable = () => false} = {}) {
+async function signingIn({clientSecret = false, unreadable = (): boolean => false} = {}) {
   vi.useFakeTimers();
   const pending = deferred<unknown>(); let requestId = ''; let rows: unknown[] = [];
   const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name, args) => {
