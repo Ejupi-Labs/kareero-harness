@@ -93,7 +93,7 @@ Consent has five minutes. Each connection to the loopback callback gets a few se
 | `entry_unavailable` | The window could not be shown |
 | `no_browser` | No web browser could be started. A browser which starts and then fails is not detected |
 | `expired` | Consent was not finished in time |
-| `refused` | Google's answer to the callback did not give the permission |
+| `refused` | Google's answer to the callback did not give the permission. For a key, Kareero refused the setup itself |
 | `client_refused` | The token request was answered 400, 401 or 403 |
 | `google_unreachable` | No answer to the token or identity request, or an answer of 408, 429 or 500 and above |
 | `unsupported` | This build cannot make this connection on this system |
