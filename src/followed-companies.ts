@@ -126,6 +126,7 @@ export function mountFollowedCompanies(
   openApplicationPort?: OpenApplicationNative,
   companyNote?: PrivateExperiencePort,
   priorities?: { create: ReturnType<typeof createCompanyPrioritiesNative>; goalDetail: string },
+  onImportCv?: (returned: () => void) => void,
 ) {
   const doc = host.ownerDocument;
   const view = doc.defaultView!;
@@ -915,7 +916,7 @@ export function mountFollowedCompanies(
         sourceActions.add(refreshAfterSave);
         const opened = mountOpenApplication({
           root: detail.querySelector<HTMLElement>('[data-open-application]')!,
-          goal: goalTitle, identity, evidence: value.evidence, source: value.current, signal: detailSignal,
+          goal: goalTitle, identity, evidence: value.evidence, source: value.current, signal: detailSignal, onImportCv,
           initiallyHeld: lastSuccess ? 'unverified' : value.current.channel === null ? 'no_channel' : undefined,
           current: sameEvidence, canPrepare: () => admits() && !sourceReadPending, port: openApplicationPort,
           showSource: (source, historical) => sourceEvidence(source, 'Official application instructions', true,

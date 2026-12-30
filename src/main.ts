@@ -1257,7 +1257,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
         if (workspace && currentCompanyVisit()) {
           companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit,
-            options.employerExclusion?.forSavedCompany(child), openApplication, companyNote, priorities);
+            options.employerExclusion?.forSavedCompany(child), openApplication, companyNote, priorities, openCvImport);
           showStatus(result.status === 'available' ? 'Choose a company to view its saved evidence.'
             : 'You can follow a company for this goal.');
         }

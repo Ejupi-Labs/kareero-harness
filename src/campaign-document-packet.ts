@@ -515,8 +515,8 @@ export function createCampaignPacket(options: Options) {
     else if (!docsAvailable) { const p = doc.createElement('p'); p.textContent = 'Saved documents could not be loaded.'; library.append(p); }
     else if (!documents.length) {
       const p = doc.createElement('p'); p.textContent = 'No saved PDF or Word documents were found.'; library.append(p);
-      const open = options.onImportCv;
-      if (open) library.append(button(doc, 'Bring in a CV', 'import-cv', () => open(returnFromImport), working || checking));
+      const offer = importButton(doc);
+      if (offer) library.append(offer);
     }
     for (const choice of choices.held()) {
       const d = choice.document, id = d.fileVersionId;
@@ -639,6 +639,12 @@ export function createCampaignPacket(options: Options) {
       library.append(row);
     }
     if (more && !more.parentElement) library.append(more);
+    // A listed file need not be a CV, so the import stays within reach after the list.
+    const another = documents.length ? importButton(doc) : null;
+    if (another) {
+      another.classList.replace('button-secondary', 'button-quiet');
+      library.append(another);
+    }
     library.append(button(doc, 'Review selected documents', 'start', () => void start(), !choices.members() || !docsAvailable || !editable())); section.append(library);
     const prior = doc.createElement('section'); const ph = doc.createElement('h2'); ph.tabIndex = -1; ph.dataset.packetFocus = 'history'; ph.textContent = 'Saved reviews and packets'; prior.append(ph);
     if (!loading && !historyAvailable) { const p = doc.createElement('p'); p.textContent = 'Saved reviews could not be loaded.'; prior.append(p); }
@@ -731,6 +737,10 @@ export function createCampaignPacket(options: Options) {
       loading = false;
       return !passive && !!owns?.();
     };
+  }
+  function importButton(doc: Document) {
+    const open = options.onImportCv;
+    return open ? button(doc, 'Bring in a CV', 'import-cv', () => open(returnFromImport), working || checking) : null;
   }
   function returnFromImport() {
     if (disposed || !host) return;

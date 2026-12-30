@@ -106,8 +106,10 @@ it('brings a person from an empty packet to the import and lists the Word file o
   await bringInWordFile();
   expect(page().querySelector('[data-packet-focus="heading"]')?.textContent).toBe('Prepare documents');
   expect(page().querySelector('.packet-file')?.textContent).toContain('My CV.docx');
-  expect(named('Bring in a CV')).toBeUndefined();
-  expect(document.activeElement?.textContent).toBe('Saved documents');
+  // The import stays within reach after the list, as a quieter control.
+  expect(named('Bring in a CV')?.classList.contains('button-quiet')).toBe(true);
+  expect(document.activeElement).toBe(named('Bring in a CV'));
+  expect(page().querySelector('.packet-file')!.compareDocumentPosition(named('Bring in a CV')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 it('leaves the import for Today from the page underneath', async () => {
