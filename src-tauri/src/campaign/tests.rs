@@ -2428,7 +2428,7 @@ fn a_durable_claim_prevents_another_dispatch_across_reopen() {
     let work = claim(dir.path(), 10, worker::Mode::Manual)
         .unwrap()
         .unwrap();
-    // The next occurrence is not due yet, and then the claim is too recent.
+    // The next occurrence is not due yet.
     assert!(
         claim(dir.path(), 609, worker::Mode::Manual)
             .unwrap()

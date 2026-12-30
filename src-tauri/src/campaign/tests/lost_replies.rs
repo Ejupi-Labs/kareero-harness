@@ -76,7 +76,7 @@ fn the_next_due_search_runs_after_a_lost_reply_and_both_stay_counted() {
 }
 
 #[test]
-fn a_claim_left_without_a_result_holds_a_second_worker_only_while_recent() {
+fn the_next_due_search_runs_after_a_process_stopped_between_claim_and_result() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let campaign = planned(root, 3);
@@ -84,11 +84,6 @@ fn a_claim_left_without_a_result_holds_a_second_worker_only_while_recent() {
     let work = claim(root, due(1), worker::Mode::Manual).unwrap().unwrap();
     let lost = work.id.to_string();
     drop(work);
-    assert!(
-        claim(root, due(1) + RECENT - 1, worker::Mode::Manual)
-            .unwrap()
-            .is_none()
-    );
     assert_eq!(saved(root, campaign, due(1) + 1)["status"], "uncertain");
     let next = search(root, due(2), completed(Vec::new()));
     assert_eq!(next["status"], "completed");
@@ -96,6 +91,32 @@ fn a_claim_left_without_a_result_holds_a_second_worker_only_while_recent() {
     assert_eq!(campaign["used"], 2);
     assert_eq!(outcomes(&campaign), ["completed", "uncertain"]);
     assert_eq!(campaign["attempts"][1]["operationId"], lost);
+}
+
+#[test]
+fn a_recent_claim_holds_back_an_occurrence_which_is_already_due() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut input = review_input(
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        "night baker",
+        "jobs.example.com",
+        FIRST,
+    );
+    input.interval_minutes = 1;
+    authorize_plan(root, input, FIRST);
+    claim(root, FIRST, worker::Mode::Manual).unwrap().unwrap();
+    // A second worker, at the due time and just inside the window. A clock
+    // moved back keeps the claim recent too.
+    for at in [FIRST + 60, FIRST + RECENT - 1] {
+        assert!(claim(root, at, worker::Mode::Manual).unwrap().is_none());
+    }
+    assert!(
+        claim(root, FIRST + RECENT, worker::Mode::Manual)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
