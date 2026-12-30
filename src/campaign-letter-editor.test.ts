@@ -469,7 +469,9 @@ describe('writing preferences from the actual cover letter preparation', () => {
     activateWritingControl(app.host, 'Writing preferences'); await flush();
     const currentSignal = api.open.mock.calls[1][0];
     const fresh = preferencePage(app.host), focus = document.activeElement, freshText = fresh.textContent;
-    expect(freshText).toContain(initialDirection.text);
+    // Storage does not hold the change yet, so its words are offered again.
+    expect(fresh.querySelector('textarea')?.value).toBe(revisedDirection);
+    expect(freshText).toContain('This direction was not saved.');
     const revision = { ...initialDirection, id: 'old-result', text: revisedDirection };
     pending.resolve({ kind: 'settled', visit: 'visit-1', receipt: { change, revision }, snapshot: { current: revision, previous: [initialDirection], pending: null } });
     await flush();

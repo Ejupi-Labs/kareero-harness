@@ -906,7 +906,9 @@ describe.each(['settings','letter'] as const)('withdrawn native access from %s',
       expect(app.page().textContent).toMatch(/unavailable/i);
       expect(app.page().textContent).toContain('Career profile');
       expect(app.page().textContent).not.toContain('Synthetic applicant');
-      expect(app.page().textContent).not.toContain(firstWords);
+      // Words submitted from this page stay readable. A change which only storage held does not.
+      if (action==='commit') expect(app.page().querySelector('.writing-preferences-wording')?.textContent).toBe(firstWords);
+      else expect(app.page().textContent).not.toContain(firstWords);
       expect(app.page().textContent).not.toContain(foreign);
       expect(app.actualHeading('No saved preferences')).toBe(false);
       expect(app.actualHeading('Change unconfirmed')).toBe(false);

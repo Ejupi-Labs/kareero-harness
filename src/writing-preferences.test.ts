@@ -369,6 +369,121 @@ describe.each(['settings', 'letter'] as const)('general writing direction from %
   });
 });
 
+type Late = 'busy' | 'unavailable' | 'unconfirmed' | 'rejected' | 'never';
+const notSaved = 'This direction was not saved.';
+// Submit, leave while the reply is held, and then let it answer.
+async function saveAndLeave(api: ReturnType<typeof service>, origin: WritingPreferenceViewOptions['origin'], answer: Late | 'settled') {
+  let resolve!: (value: DirectionOutcome) => void, reject!: (reason: unknown) => void;
+  api.commit.mockReturnValueOnce(new Promise<DirectionOutcome>((done, fail) => { resolve = done; reject = fail; }));
+  const view = parent(origin, api);
+  await flush();
+  const field = view.panel.querySelector('textarea');
+  if (!field) view.click(view.panel.textContent!.includes('Edit direction') ? 'Edit direction' : 'Add a writing preference');
+  view.enter(changed);
+  if (!view.choice('Swiss French').checked) view.choice('Swiss French').click();
+  if (view.choice('Italian').checked) view.choice('Italian').click();
+  view.click('Review direction'); view.click('Save direction');
+  const change = api.commit.mock.calls.at(-1)![1];
+  view.click('Back');
+  expect(view.leave).toHaveBeenCalledTimes(1);
+  if (answer === 'settled') resolve(result('visit-one', change, revised));
+  else if (answer === 'rejected') reject(new Error('Interrupted'));
+  else if (answer !== 'never') resolve({ kind: answer, visit: 'visit-one', change });
+  await flush();
+  return change;
+}
+async function returnTo(api: ReturnType<typeof service>, origin: WritingPreferenceViewOptions['origin']) {
+  const view = parent(origin, api);
+  await flush();
+  return view;
+}
+const message = (view: View) => view.panel.querySelector('[role=status]')!.textContent;
+function expectNothingKept(view: View) {
+  expect(view.panel.querySelector('textarea')).toBeNull();
+  expect(view.panel.textContent).not.toContain('not saved');
+}
+
+describe.each(['settings', 'letter'] as const)('a direction whose save failed, from %s', origin => {
+  it.each(['busy', 'unavailable', 'unconfirmed', 'rejected', 'never'] as const)('is given back after a %s answer', async answer => {
+    const api = service();
+    await saveAndLeave(api, origin, answer);
+    const view = await returnTo(api, origin);
+    expect(view.panel.querySelector('textarea')?.value).toBe(changed);
+    expect(view.choice('Swiss French').checked).toBe(true);
+    expect(view.choice('Italian').checked).toBe(false);
+    expect(message(view)).toContain(notSaved);
+    expect(document.activeElement?.tagName).toBe('H1');
+    view.click('Back');
+    expect(view.leave).not.toHaveBeenCalled();
+    view.click('Keep editing');
+    expect(document.activeElement).toBe(view.panel.querySelector('textarea'));
+    api.commit.mockImplementationOnce(async (_, change) => result('visit-one', change, revised));
+    view.click('Review direction'); view.click('Save direction'); await flush();
+    expect(api.commit.mock.calls.at(-1)![1]).toMatchObject({ action: 'create', base: null, text: changed, languages: ['fr-CH'] });
+    expect(view.panel.textContent).toContain('Current');
+    view.click('Back');
+    expectNothingKept(await returnTo(api, origin));
+  });
+
+  it('forgets words which were discarded', async () => {
+    const api = service();
+    await saveAndLeave(api, origin, 'busy');
+    const view = await returnTo(api, origin);
+    view.click('Back'); view.click('Discard unsaved wording');
+    expectNothingKept(await returnTo(api, origin));
+  });
+
+  it('leaves nothing behind once the answer says that it was saved', async () => {
+    const api = service();
+    await saveAndLeave(api, origin, 'settled');
+    expectNothingKept(await returnTo(api, origin));
+  });
+
+  it.each(['recorded', 'pending'] as const)('leaves nothing behind once storage holds it as %s', async held => {
+    const api = service();
+    const change = await saveAndLeave(api, origin, 'never');
+    const saved: DirectionRevision = { ...revised, id: 'revision-held' };
+    api.open.mockResolvedValue({ kind: 'available', visit: 'visit-one', applicantLabel: 'Example applicant',
+      snapshot: held === 'pending' ? { ...empty(), pending: change } : { ...snapshot(saved), recentChange: change } });
+    expectNothingKept(await returnTo(api, origin));
+  });
+
+  it('gives a revision back only where its earlier version is', async () => {
+    const api = service(snapshot(first));
+    await saveAndLeave(api, origin, 'busy');
+    const other: DirectionRevision = { ...first, id: 'another-applicant-revision', text: 'Keep the greeting formal.' };
+    api.open.mockResolvedValueOnce({ kind: 'available', visit: 'visit-one', applicantLabel: 'Example applicant', snapshot: snapshot(other) });
+    const stranger = await returnTo(api, origin);
+    expectNothingKept(stranger);
+    expect(stranger.panel.textContent).not.toContain(changed);
+    stranger.click('Back');
+    const view = await returnTo(api, origin);
+    expect(view.panel.querySelector('textarea')?.value).toBe(changed);
+    expect(message(view)).toContain(notSaved);
+  });
+
+  it.each(['another name', 'the same name and saved directions'] as const)('never shows a first direction to an applicant with %s', async who => {
+    const api = service();
+    await saveAndLeave(api, origin, 'busy');
+    api.open.mockResolvedValueOnce({ kind: 'available', visit: 'visit-one',
+      applicantLabel: who === 'another name' ? 'Second applicant' : 'Example applicant',
+      snapshot: who === 'another name' ? empty() : snapshot(first) });
+    const view = await returnTo(api, origin);
+    expectNothingKept(view);
+    expect(view.panel.textContent).not.toContain(changed);
+  });
+
+  it('shows nothing where the applicant cannot be verified, and keeps the words for later', async () => {
+    const api = service();
+    await saveAndLeave(api, origin, 'never');
+    api.open.mockResolvedValueOnce({ kind: 'unavailable' });
+    const held = await returnTo(api, origin);
+    expect(held.panel.textContent).not.toContain(changed);
+    held.click('Open Career profile');
+    expect((await returnTo(api, origin)).panel.querySelector('textarea')?.value).toBe(changed);
+  });
+});
+
 const contradictorySnapshots = [
   { reason: 'different current wording', state: snapshot({ ...first, text: 'Unattributed writing direction.' }) },
   { reason: 'different current state', state: snapshot({ ...first, state: 'withdrawn' }) },
@@ -465,7 +580,11 @@ describe.each(['commit', 'check'] as const)('attributable direction result throu
     expect(api.retire).toHaveBeenCalledExactlyOnceWith('visit-one');
     expect(view.panel.textContent).toMatch(/unavailable/i);
     expect(view.panel.textContent).toContain('Career profile');
-    expect(view.panel.textContent).not.toContain(text);
+    // Words submitted here stay readable. A change which only storage held does not.
+    if (effect === 'commit') {
+      expect(view.panel.querySelector('.writing-preferences-wording')?.textContent).toBe(text);
+      expect(view.panel.textContent).toContain('could not confirm that this direction was saved');
+    } else expect(view.panel.textContent).not.toContain(text);
     expect(view.panel.textContent).not.toContain('A different direction.');
     expect(view.panel.textContent).not.toContain('Example applicant');
     expect(view.panel.textContent).not.toContain('No saved preferences');
