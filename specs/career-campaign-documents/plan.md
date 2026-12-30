@@ -133,6 +133,7 @@ The function acts only when all of the following hold. Otherwise it changes no b
 - The store and the journal are regular files owned by this user, private to this user and with a single link.
 - The journal starts with the SQLite journal signature, or with zeros because it was never synced. An empty journal counts as never synced. Any other content is unknown.
 - The store is empty, which only a stop during its first save leaves behind, or its header is a rollback-mode SQLite header with the expected application id. The header is read through SQLite's own file handle.
+- A synced journal has the store's page size, and where it kept the first page, the store holds that page's change counter or the next one. A journal left by a later copy of the store differs. Two copies whose counters happen to match cannot be told apart.
 
 SQLite then takes its writer lock and rolls a synced journal back itself. A journal that was never synced changed nothing in the store and SQLite ignores it, so the function removes it by committing one write that keeps every stored value. If another process holds the writer, the function changes nothing and answers busy. The command reports the store's existing unavailable result and the same request succeeds once that save has finished.
 
@@ -142,4 +143,4 @@ Passive readers that promise never to write do not end a stopped save. They refu
 
 ### Verification
 
-For each of the four stores, a test saves a record, then kills a second process inside a later save: once at the first sync of the journal and once at the sync of the store, after its pages were written. The first process then lists, reads and saves through the public functions. While the second process is still alive, a read is refused and both files are unchanged. Further tests cover unknown journal content, another application id, linked and non-private files, sidecar files and a stop during the first save.
+For each of the four stores, a test saves a record, then kills a second process inside a later save: once at the first sync of the journal and once at the sync of the store, after its pages were written. The first process then lists, reads and saves through the public functions. While the second process is still alive, a read is refused and both files are unchanged. Further tests cover the journal of a later copy of a store, unknown journal content, another application id, linked and non-private files, sidecar files and a stop during the first save.

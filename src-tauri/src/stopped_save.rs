@@ -8,7 +8,7 @@ use crate::{
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::{
     fs::{self, File},
-    io::{ErrorKind, Read},
+    io::{ErrorKind, Read, Seek, SeekFrom},
     path::Path,
     time::Duration,
 };
@@ -82,7 +82,8 @@ pub(crate) fn end_stopped_save(
                 && header[18..20] == [1, 1]
                 && i64::from(u32::from_be_bytes([
                     header[68], header[69], header[70], header[71],
-                ])) == application_id => {}
+                ])) == application_id
+                && (start != SYNCED_JOURNAL || left_by_this_store(&journal, &header)) => {}
         _ => return Err(Refusal::Unrecognized),
     }
     witness.recheck().map_err(|_| Refusal::Unrecognized)?;
@@ -101,6 +102,50 @@ pub(crate) fn end_stopped_save(
     }
     db.execute_batch("COMMIT").map_err(refusal)?;
     witness.recheck().map_err(|_| Refusal::Unrecognized)
+}
+
+/// Whether a synced journal can be what a stopped save of this store left. A save raises
+/// the change counter by one, so the store holds the counter which the journal kept, or
+/// the next one. A journal of another or a later copy of the store differs.
+fn left_by_this_store(journal: &Path, header: &[u8; 72]) -> bool {
+    let number = |bytes: &[u8]| bytes.try_into().map_or(0, u32::from_be_bytes);
+    let read = |file: &mut File, at: u64, bytes: &mut [u8]| {
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(bytes)
+    };
+    let Ok(mut file) = File::open(journal) else {
+        return false;
+    };
+    // Record count, nonce, original page count, sector size and page size.
+    let mut fields = [0; 20];
+    if read(&mut file, 8, &mut fields).is_err() {
+        return false;
+    }
+    let records = number(&fields[..4]);
+    let sector = u64::from(number(&fields[12..16]));
+    let page = number(&fields[16..]);
+    let stored = match u16::from_be_bytes([header[16], header[17]]) {
+        1 => 65536,
+        size => u32::from(size),
+    };
+    if page != stored {
+        return false;
+    }
+    let counter = number(&header[24..28]);
+    // Each record is a page number, the page as it was and a checksum.
+    for record in 0..u64::from(records) {
+        let at = sector + record * (u64::from(page) + 8);
+        let mut kept = [0; 32];
+        if read(&mut file, at, &mut kept[..4]).is_err() {
+            break;
+        }
+        if number(&kept[..4]) == 1 {
+            return read(&mut file, at + 28, &mut kept[..4]).is_ok()
+                && counter.wrapping_sub(number(&kept[..4])) <= 1;
+        }
+    }
+    // The first page was not kept, so this save had not changed the counter.
+    true
 }
 
 fn absent(path: &Path) -> bool {

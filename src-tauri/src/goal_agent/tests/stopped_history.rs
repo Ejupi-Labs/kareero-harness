@@ -62,9 +62,10 @@ pub(crate) fn before_submission(root: &Path, goal: uuid::Uuid, attempt: uuid::Uu
         format!("{}\n{goal}\n{attempt}", root.display()),
     )
     .unwrap();
-    // Submitting saves the approval first and the claim second.
+    // Submitting saves the approval first and the claim second. Each save is followed
+    // by the one which keeps it through a power cut.
     if step == "browser-claim" {
-        pause::arm_after(1, HISTORY, Cut::Pages, &work("paused").unwrap());
+        pause::arm_after(2, HISTORY, Cut::Pages, &work("paused").unwrap());
     }
 }
 
@@ -83,6 +84,7 @@ pub(crate) fn provider_reached() {
 struct LoggedMail {
     mail: FakeMail,
     hold_the_sent_mark: bool,
+    lose_power: bool,
 }
 impl Mail for LoggedMail {
     fn account(&self, id: &str, generation: &str) -> Result<Account> {
@@ -90,6 +92,9 @@ impl Mail for LoggedMail {
     }
     async fn send(&self, message: Envelope) -> MailResult {
         record_call();
+        if self.lose_power {
+            pause::cut_power(&work("paused").unwrap());
+        }
         if self.hold_the_sent_mark {
             pause::arm(HISTORY, cut(), &work("paused").unwrap());
         }
@@ -133,7 +138,19 @@ fn stopped_history_child() {
     let mail = LoggedMail {
         mail: FakeMail::default(),
         hold_the_sent_mark: step == "settle",
+        lose_power: step == "power",
     };
+    if step == "power" {
+        pause::watch_removals(&root, HISTORY);
+    }
+    if step == "portal-power" {
+        pause::watch_removals(&root, HISTORY);
+        let source = serde_json::from_slice(&fs::read(work("source").unwrap()).unwrap()).unwrap();
+        history::claim_portal(&root, &source, &new_id()).unwrap();
+        // The browser would submit the form here.
+        record_call();
+        pause::cut_power(&work("paused").unwrap());
+    }
     if step == "save" {
         pause::arm(HISTORY, cut(), &work("paused").unwrap());
         save_note(&root, "An unfinished note.").unwrap();
@@ -309,6 +326,68 @@ fn a_committed_claim_survives_a_stopped_sent_mark_and_nothing_is_sent_again() {
     }
 }
 
+#[test]
+fn a_power_cut_after_the_message_left_keeps_the_claim() {
+    let work = tempfile::tempdir().unwrap();
+    let f = Fixture::new();
+    let (first, second) = two_approvals(&f);
+    fs::write(work.path().join("send"), first.to_string()).unwrap();
+    start(CHILD, "power", work.path(), f.root(), Cut::Pages).kill();
+    recover_stopped_application_history(f.root());
+    assert_eq!(claims(f.root()), (1, 1));
+    assert_eq!(
+        f.session(FIRST).applications[0].status,
+        DeliveryStatus::Uncertain
+    );
+    let mail = FakeMail::default();
+    send(f.root(), &mail, &first).unwrap();
+    assert_eq!(
+        send(f.root(), &mail, &second).unwrap_err().code,
+        "duplicate_application"
+    );
+    assert_eq!(mail.sends.load(Ordering::SeqCst), 0);
+    assert_eq!(calls(work.path()), 1);
+}
+
+/// The browser form and the test portal claim through this save.
+#[test]
+fn a_power_cut_after_a_form_was_submitted_keeps_the_claim() {
+    let work = tempfile::tempdir().unwrap();
+    let f = Fixture::new();
+    save_note(f.root(), "Keep this note.").unwrap();
+    let source = crate::vacancy_assessment::EvidenceSource {
+        goal_id: FIRST.into(),
+        goal_title: "Fixture goal".into(),
+        vacancy_id: "fixture-vacancy".into(),
+        listing_id: "fixture-post".into(),
+        listing_title: "Fixture role".into(),
+        provider: "fixture-source".into(),
+        posting_index: None,
+        source: None,
+        observed_at: "2026-01-01T00:00:00Z".into(),
+        last_checked_at: None,
+        reference_state: "observed".into(),
+        advertised_type: None,
+        browser_observation: None,
+        official_source: None,
+        manual_observation: None,
+    };
+    fs::write(
+        work.path().join("source"),
+        serde_json::to_vec(&source).unwrap(),
+    )
+    .unwrap();
+    start(CHILD, "portal-power", work.path(), f.root(), Cut::Pages).kill();
+    recover_stopped_application_history(f.root());
+    assert_eq!(calls(work.path()), 1);
+    assert_eq!(
+        history::claim_portal(f.root(), &source, &new_id())
+            .unwrap_err()
+            .code,
+        "duplicate_application"
+    );
+}
+
 struct Submission {
     root: PathBuf,
     goal: String,
@@ -422,6 +501,25 @@ fn a_foreign_journal_stays_refused_and_unchanged() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(f.root().join(JOURNAL), fs::Permissions::from_mode(0o600)).unwrap();
     }
+    let before = files(f.root());
+    recover_stopped_application_history(f.root());
+    assert_eq!(files(f.root()), before);
+    assert_eq!(
+        Store::new(f.root()).read(FIRST).unwrap_err().code,
+        "store_unavailable"
+    );
+}
+
+/// Someone restores an older copy of the history beside the newer leftover.
+#[test]
+fn a_journal_of_a_later_history_stays_refused_and_unchanged() {
+    let work = tempfile::tempdir().unwrap();
+    let f = Fixture::new();
+    save_note(f.root(), "An older note.").unwrap();
+    let older = fs::read(f.root().join(HISTORY)).unwrap();
+    save_note(f.root(), "A newer note.").unwrap();
+    start(CHILD, "save", work.path(), f.root(), Cut::Pages).kill();
+    fs::write(f.root().join(HISTORY), older).unwrap();
     let before = files(f.root());
     recover_stopped_application_history(f.root());
     assert_eq!(files(f.root()), before);

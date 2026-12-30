@@ -920,6 +920,7 @@ describe('direct saved-search arrival in the goal session', () => {
     expect(input.value).toBe('My retained query');
     expect(screen.button('Search saved vacancies').getAttribute('aria-disabled')).toBe('true');
     expect(screen.host.textContent).toContain('Kareero could not check the saved session');
+    expect(screen.host.textContent).toContain('close Kareero and open it again');
     enter(input, 'NumpadEnter');
     expect(native).toHaveBeenCalledTimes(1);
     const check = screen.button('Check session');

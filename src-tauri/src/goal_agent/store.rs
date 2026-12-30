@@ -72,6 +72,21 @@ pub(crate) fn end_stopped_save(root: &Path) {
     }
 }
 
+/// A commit ends by removing its journal, and Windows and macOS need not write that
+/// removal to disk before the commit returns. A power cut could then bring the journal
+/// back, and start-up would undo the save. A further save syncs its own journal under
+/// the same name, so whatever a power cut leaves can undo no more than that save. An
+/// application's claim is therefore on disk before a provider is contacted.
+fn keep_last_commit(conn: &mut Connection) -> Result<()> {
+    let mut save = || -> rusqlite::Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()
+    };
+    save().map_err(|_| AgentError::new("write_outcome_unknown"))
+}
+
 pub(super) struct Store<'a> {
     root: &'a Path,
 }
@@ -158,6 +173,8 @@ impl<'a> Store<'a> {
             .map_err(|_| unavailable())?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "trusted_schema", false)?;
+        // Only macOS acts on this: a plain sync there can stay in the disk's cache.
+        conn.pragma_update(None, "fullfsync", true)?;
         let tx = conn.transaction_with_behavior(if create {
             TransactionBehavior::Immediate
         } else {
@@ -225,6 +242,10 @@ impl<'a> Store<'a> {
             let mut result = write(&tx, &mut materials)?;
             current()?;
             materials.commit(self.root, || commit(tx, &mut result))?;
+            // A verified account brings the guarded Linux writer, which syncs the folder.
+            if verification.is_none() {
+                keep_last_commit(conn)?;
+            }
             Ok(result)
         })
     }
@@ -558,6 +579,7 @@ impl<'a> Store<'a> {
             tx.commit()
                 .map_err(|_| AgentError::new("write_outcome_unknown"))
         })?;
+        keep_last_commit(&mut opened.connection)?;
         Ok(Mutation {
             session,
             effect: Some(effect),
