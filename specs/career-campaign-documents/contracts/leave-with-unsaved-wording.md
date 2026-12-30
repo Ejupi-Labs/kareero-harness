@@ -32,7 +32,15 @@ A direction I am typing in **Writing preferences** is protected the same way, fr
 
 Words are at stake while the text or its languages differ from what the edit started from, and while a change that was refused or left unconfirmed is held only on the page. Nothing is asked for an unchanged direction, a withdrawal, or a change that storage already holds.
 
+Verify with a held reply: leave, answer busy, unavailable or nothing at all, and return. The words and message are there. A settled answer and a change found in storage leave nothing behind. Another applicant never sees the words. Discarded words do not return.
+
 A change I confirmed with **Save direction** has been handed to storage. Leaving while its answer is outstanding does not ask and does not make me wait, and the late answer cannot repaint another visit.
+
+Until its result is known, Kareero keeps the words and languages of a new or revised direction in memory, and nowhere else. When I return and the saved directions do not hold that change, the text and its languages are back in the field with **This direction was not saved**, ready to review and save again. This covers a busy, refused or missing answer and one which never comes. A change which storage holds leaves nothing behind. Discarding the words at the question, from this visit or a later one, forgets them. Closing Kareero forgets them too.
+
+The words return only to the applicant who submitted them. The applicant name must be the same, and a revision returns only where the version it started from is in that applicant's history. A first direction returns only while nothing is saved.
+
+When an answer says that writing preferences are unavailable while I am on the page, the words I submitted stay on it, where I can select and copy them. The page does not say that they were saved, and shows nothing else that was personal.
 
 ## Answers typed into an application
 
