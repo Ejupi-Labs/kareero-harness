@@ -1,5 +1,6 @@
 //! Profile and leaf custody for the document-owned SQLite stores.
 use crate::{
+    stopped_save::end_stopped_save,
     store_file::{StoreFile, directory_exists},
     vacancies::VacancyError,
 };
@@ -41,6 +42,7 @@ pub(crate) fn try_letter_attempt_read_guard() -> Result<MutexGuard<'static, ()>,
         .map_err(|_| VacancyError::store())
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum StoreKind {
     Documents,
     History,
@@ -159,7 +161,7 @@ fn open_access(
     create: bool,
 ) -> Result<Option<BoundDatabase>, VacancyError> {
     let guard = store_lock(kind).lock().map_err(|_| VacancyError::store())?;
-    open_guarded(root, leaf, writable, create, None, guard)
+    open_guarded(root, leaf, writable, create, None, Some(kind), guard)
 }
 
 /// Only the original claim may create a previously absent Documents store.
@@ -170,7 +172,21 @@ pub(crate) fn create_claimed_documents(
     profile: (u64, u64),
 ) -> Result<BoundDatabase, VacancyError> {
     let guard = DOCUMENT_LOCK.lock().map_err(|_| VacancyError::store())?;
-    open_guarded(root, leaf, true, true, Some(profile), guard)?.ok_or_else(VacancyError::store)
+    open_guarded(root, leaf, true, true, Some(profile), None, guard)?
+        .ok_or_else(VacancyError::store)
+}
+
+/// The application id of a store whose stopped save an ordinary open may end.
+/// Inspection custody and letter attempts keep refusing a leftover journal.
+fn application_id(kind: StoreKind) -> Option<i64> {
+    match kind {
+        StoreKind::Documents => Some(crate::career_documents::APP),
+        StoreKind::History => Some(crate::career_history_drafts::APP),
+        StoreKind::Packet => Some(crate::campaign_document_packet::APP),
+        StoreKind::Materials => Some(crate::campaign_materials::APP),
+        #[cfg(test)]
+        StoreKind::InspectionCustody | StoreKind::LetterAttempt => None,
+    }
 }
 
 fn store_lock(kind: StoreKind) -> &'static Mutex<()> {
@@ -209,7 +225,7 @@ pub(crate) fn open_for_reservation(
     let deadline = Instant::now() + Duration::from_millis(500);
     loop {
         match lock.try_lock() {
-            Ok(guard) => return open_guarded(root, leaf, true, false, None, guard),
+            Ok(guard) => return open_guarded(root, leaf, true, false, None, Some(kind), guard),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -224,6 +240,7 @@ fn open_guarded(
     writable: bool,
     create: bool,
     new_in_profile: Option<(u64, u64)>,
+    kind: Option<StoreKind>,
     guard: MutexGuard<'static, ()>,
 ) -> Result<Option<BoundDatabase>, VacancyError> {
     if !directory_exists(root).map_err(|_| VacancyError::store())? {
@@ -232,6 +249,9 @@ fn open_guarded(
         } else {
             Ok(None)
         };
+    }
+    if let Some(application_id) = kind.and_then(application_id) {
+        end_stopped_save(root, leaf, application_id).map_err(|_| VacancyError::store())?;
     }
     for suffix in ["-wal", "-shm", "-journal"] {
         match fs::symlink_metadata(root.join(format!("{leaf}{suffix}"))) {
@@ -418,7 +438,7 @@ fn open_existing_inspection_ledger(
     let guard = INSPECTION_CUSTODY_LOCK
         .try_lock()
         .map_err(|_| VacancyError::store())?;
-    let bound = open_guarded(root, leaf, writable, false, None, guard)?;
+    let bound = open_guarded(root, leaf, writable, false, None, None, guard)?;
     if let Some(bound) = &bound {
         bound.db.pragma_update(None, "trusted_schema", "OFF")?;
         bound.recheck()?;

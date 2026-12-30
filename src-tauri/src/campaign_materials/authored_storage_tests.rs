@@ -623,16 +623,16 @@ fn predecessor_rows(
 }
 
 #[test]
-fn interrupted_materials_upgrade_holds_the_hot_original_and_recovers_only_the_offline_copy() {
-    verify_interrupted_letter_upgrade_on_offline_copy("materials-interrupt-upgrade", 86);
+fn interrupted_materials_upgrade_rolls_back_the_copy_and_then_the_original() {
+    verify_interrupted_letter_upgrade("materials-interrupt-upgrade", 86);
 }
 
 #[test]
 fn interruption_after_the_first_letter_table_recovers_the_original_cv_wording_catalogue() {
-    verify_interrupted_letter_upgrade_on_offline_copy("materials-interrupt-after-first-ddl", 87);
+    verify_interrupted_letter_upgrade("materials-interrupt-after-first-ddl", 87);
 }
 
-fn verify_interrupted_letter_upgrade_on_offline_copy(action: &str, expected_exit: i32) {
+fn verify_interrupted_letter_upgrade(action: &str, expected_exit: i32) {
     tauri::async_runtime::block_on(async {
         let profile = tempfile::tempdir().unwrap();
         let root = profile.path();
@@ -663,15 +663,6 @@ fn verify_interrupted_letter_upgrade_on_offline_copy(action: &str, expected_exit
         assert!(
             before[leaf] != hot[leaf],
             "the interrupted writer did not flush a dirty page"
-        );
-        assert!(matches!(store(root, false), Err(Error::StoreUnavailable)));
-        assert_eq!(
-            letter_draft::save(root, letter.clone()).unwrap_err(),
-            Error::StoreUnavailable
-        );
-        assert!(
-            store_bytes(root) == hot,
-            "refused operations changed the original hot files"
         );
         let offline = tempfile::tempdir().unwrap();
         for name in hot.keys() {
@@ -736,6 +727,12 @@ fn verify_interrupted_letter_upgrade_on_offline_copy(action: &str, expected_exit
         assert!(
             store_bytes(root) == hot,
             "copy recovery or Save changed the original hot files"
+        );
+        // Opening the original ends the stopped save exactly as on the copy.
+        assert_eq!(catalogue(root), Catalogue::CvWording);
+        assert!(
+            store_bytes(root) == recovered_bytes,
+            "the original did not roll back like its copy"
         );
     });
 }

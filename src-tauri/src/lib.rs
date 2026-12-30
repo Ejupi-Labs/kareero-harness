@@ -101,6 +101,7 @@ mod schedule_commands;
 mod search_schedule;
 mod search_schedule_store;
 mod sqlite_header;
+mod stopped_save;
 #[cfg_attr(unix, path = "store_file_unix.rs")]
 mod store_file;
 pub mod vacancies;

@@ -136,6 +136,8 @@ The function acts only when all of the following hold. Otherwise it changes no b
 
 SQLite then takes its writer lock and rolls a synced journal back itself. A journal that was never synced changed nothing in the store and SQLite ignores it, so the function removes it by committing one write that keeps every stored value. If another process holds the writer, the function changes nothing and answers busy. The command reports the store's existing unavailable result and the same request succeeds once that save has finished.
 
+A catalogue upgrade that runs inside a save is rolled back the same way, to the earlier catalogue and its rows.
+
 Passive readers that promise never to write do not end a stopped save. They refuse until an ordinary opening of that store has ended it. A store that was still being created stays empty after the roll back, and the next save creates it.
 
 ### Verification
