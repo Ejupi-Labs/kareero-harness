@@ -265,6 +265,17 @@ A button and its associated explanation form one stable focus context outside th
 
 Only an explicit visit to the existing inbox reads a pending record. The desktop checks the current item anew even if another listing has replaced a previous observation. Keep the original local receipt, explicit choice and Link, restricted goal context, defer, Check again and unresolved-assignment handling. No automatic check, preview of the waiting item, badge, tracking, new storage, model or external service is involved.
 
+## See the earlier goals after opening them
+
+**Find an earlier goal** can rest on the lower edge of the window, and its answer opens below it. After the press show the button together with what it opened, by key or by pointer. This covers the waiting line, the goals, **No earlier goals to open.** and the explanation of a failed read with its retry.
+
+- When the button and the whole answer fit in the window, show both. Otherwise show the button with as many goals as fit, from the first. If not even the first goal or the explanation with its retry fits beside it, keep the button.
+- Move the page only as far as this needs. Leave it still when the answer is already in view.
+- Keep the focus on the button, now **Hide earlier goals**. A retry which finds no goals returns there and follows the same rule. **Show more goals** keeps its own rule and goes to the first added goal.
+- A late answer must not move the page after the person has scrolled, selected words, moved the focus or left Today.
+
+Verify the four answers, a later scroll and a pointer press in mounted tests with measured positions. In the installed application, at 960 × 700 and 600 × 480, open the list with Return and require the answer inside the window. The [installed applicant walkthrough](../../retain-applicant-writing-preferences/installed-applicant-walkthrough.md) repeats this with one saved goal after a restart.
+
 ## End an inbox visit on a single press
 
 The decision screen still releases its own input state on exit. Only a deliberate Return activation at the enabled, focused exit of the current desktop inbox may leave evidence of that physical key for the synchronous return to its own Today button. The desktop may use it only to cancel the continuing default activation at that exact restored button. An ordinary repeat or a real observed modifier edge during the press is evidence of continuation. A flag by itself is insufficient. Neither the other Return key nor its release settles this press.
