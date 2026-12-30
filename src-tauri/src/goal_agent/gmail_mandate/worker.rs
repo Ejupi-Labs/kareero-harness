@@ -8,7 +8,7 @@ use crate::goal_agent::{
     types::MailExpiryClosure,
 };
 use crate::{
-    campaign::{self, matching},
+    campaign::matching,
     campaign_document_packet::{self, Member, Role},
     vacancy_assessment::{
         EvidenceSource,
@@ -312,6 +312,7 @@ impl Ready {
         Ok(conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM gmail_mandates WHERE goal=?1 AND campaign=?2
                 AND json_type(record,'$.review.draft.futureEmployers') IS NULL
+                AND json_extract(record,'$.employerReleased') IS NOT 1
                 AND lower(json_extract(record,'$.review.draft.tenant'))=lower(?3))",
             params![
                 class.goal_id.to_string(),
@@ -626,7 +627,7 @@ async fn run(
     } else {
         crate::mail_request_observer::Operation::default()
     };
-    if review.draft.future_employers.is_none() && !mail.expiring_ready() {
+    if !kind_can_send(&review.draft, || mail.expiring_ready()) {
         return Ok(json!({"status":"held","reason":"mail_authority_unavailable"}));
     }
     let observed_clock = HandoffClock::sample();
@@ -687,16 +688,65 @@ async fn run(
     Ok(outcome)
 }
 
+/// How often a waiting approval's check time is written again.
+const CHECK_REFRESH_SECONDS: i64 = 60;
+
+/// A worker turn considers every approval it can serve, whether or not a vacancy
+/// is waiting. Record that, so that a person can tell the worker is running.
+fn record_checks(root: &Path, at: i64, expiring_ready: impl Fn(&str) -> bool) -> Result<()> {
+    let due: Vec<Mandate> = Store::new(root)
+        .read_history(|conn| {
+            if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2 {
+                return Ok(Vec::new());
+            }
+            let mut query = conn.prepare(
+                "SELECT id FROM gmail_mandates WHERE json_extract(record,'$.state')='active'
+                   AND json_extract(record,'$.review.draft.expiresAt')>?1",
+            )?;
+            let rows = query.query_map([at], |row| row.get::<_, String>(0))?;
+            rows.map(|row| load(conn, &row?)).collect()
+        })?
+        .unwrap_or_default();
+    let due: Vec<_> = due
+        .into_iter()
+        .filter(|mandate| {
+            checked_at(mandate)
+                .is_none_or(|checked| at.abs_diff(checked) >= CHECK_REFRESH_SECONDS as u64)
+                && kind_can_send(&mandate.review.draft, || {
+                    expiring_ready(&mandate.review.class.goal_id.to_string())
+                })
+        })
+        .collect();
+    if due.is_empty() {
+        return Ok(());
+    }
+    Store::new(root).write_history(|tx| {
+        for seen in &due {
+            let mut mandate = load(tx, &seen.id)?;
+            if mandate != *seen {
+                continue;
+            }
+            mandate.last_check.get_or_insert_with(|| json!({}))["checkedAt"] = json!(at);
+            save(tx, &mandate)?;
+        }
+        Ok(())
+    })
+}
+
 /// The runner supplies its own device/campaign admission fence around the
 /// synchronous claim callback. No provider future runs under that fence.
 pub(crate) async fn poll_ready(
     root: &Path,
     gate: impl FnOnce(&mut dyn FnMut() -> ClaimResult) -> Option<ClaimResult>,
 ) -> Result<Value> {
+    let expiring_ready = |goal: &str| Connections::new(root, goal).expiring_ready();
+    // A check which cannot be recorded leaves the approval shown as not running.
+    let _ = record_checks(root, time_now(), expiring_ready);
     let selected = select_ready(root, time_now(), |candidate| {
         let review = &candidate.mandate.review;
-        review.draft.future_employers.is_some()
-            || Connections::new(root, &review.class.goal_id.to_string()).expiring_ready()
+        kind_can_send(&review.draft, || {
+            expiring_ready(&review.class.goal_id.to_string())
+        })
     })?;
     poll_selected(root, selected, async |candidate, goal| {
         run(
@@ -810,8 +860,27 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// The same command on a build which still offered approvals for one employer.
+    pub(crate) fn network_earlier_command(
+        root: &Path,
+        goal: Uuid,
+        input: Value,
+        receiver: &Receiver,
+    ) -> Value {
+        let id = goal.to_string();
+        execute(
+            root,
+            serde_json::from_value(input).unwrap(),
+            &Connections::with_receiver(root, &id, receiver).offering_one_employer(),
+            time_now(),
+        )
+        .unwrap()
+    }
+
     pub(crate) fn network_status(root: &Path, goal: Uuid) -> Value {
-        list(root, goal, time_now()).unwrap()
+        let id = goal.to_string();
+        let installed = Connections::new(root, &id).expiring_ready();
+        list(root, goal, time_now(), installed).unwrap()
     }
 
     pub(crate) async fn network_poll(root: &Path, receiver: &Receiver) -> Result<Value> {
@@ -1151,7 +1220,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(authorized["mandate"]["used"], 0);
-        let after = list(root, goal, at).unwrap();
+        let after = list(root, goal, at, true).unwrap();
         let historical = after["mandates"]
             .as_array()
             .unwrap()
@@ -1311,7 +1380,7 @@ pub(crate) mod tests {
         assert_eq!(held["reason"], "original_required");
         assert_eq!(document_counts(root, mail), baseline);
         assert_eq!(
-            list(root, class.goal_id, at).unwrap()["mandates"][0]["used"],
+            list(root, class.goal_id, at, true).unwrap()["mandates"][0]["used"],
             ready.mandate.used
         );
         Store::new(root)
@@ -1458,6 +1527,20 @@ pub(crate) mod tests {
         check_readable_changed_original(root, goal, at, &mail, &staged);
         let id = new_id();
         let original_authorization = authorize(&staged, &id).unwrap();
+        let status = |when| {
+            list(root, goal, when, false).unwrap()["mandates"][0]["status"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        // Approved, but no worker has looked at it yet.
+        assert_eq!(original_authorization["mandate"]["status"], "not_running");
+        assert_eq!(status(at), "not_running");
+        let idle = poll_ready(root, |claim| Some(claim())).await.unwrap();
+        assert_eq!(idle["status"], "idle");
+        let checked = time_now();
+        assert_eq!(status(checked), "active");
+        assert_eq!(status(checked + CHECK_HOLDS_SECONDS + 60), "not_running");
         assert_eq!(
             authorize(&review(future), &new_id()).unwrap_err().code,
             "mandate_already_configured"
@@ -1504,7 +1587,7 @@ pub(crate) mod tests {
         }
         assert!(mail.messages.lock().unwrap().is_empty());
         assert_eq!(
-            list(root, goal, now()).unwrap()["mandates"][0]["attempts"],
+            list(root, goal, now(), true).unwrap()["mandates"][0]["attempts"],
             json!([])
         );
         let first = next_ready(root, now()).unwrap().unwrap();
@@ -1542,7 +1625,7 @@ pub(crate) mod tests {
         control("pause", 3);
         assert!(next_ready(root, at + 910).unwrap().is_none());
         assert_eq!(
-            list(root, goal, now()).unwrap()["mandates"][0]["attempts"][0]["status"],
+            list(root, goal, now(), true).unwrap()["mandates"][0]["attempts"][0]["status"],
             "uncertain"
         );
         control("resume", 4);
@@ -1556,7 +1639,7 @@ pub(crate) mod tests {
             |claim| {
                 let admitted = claim().unwrap();
                 let committed = &admitted.delivery.as_ref().unwrap().0;
-                let saved = list(root, goal, at + 910).unwrap();
+                let saved = list(root, goal, at + 910, true).unwrap();
                 assert_eq!(
                     saved["mandates"][0]["attempts"][0]["attemptId"],
                     committed.attempt_id
@@ -1600,7 +1683,7 @@ pub(crate) mod tests {
             "mandate_changed"
         );
         assert_eq!(document_counts(root, &mail), baseline);
-        let approval = list(root, goal, now()).unwrap()["mandates"]
+        let approval = list(root, goal, now(), true).unwrap()["mandates"]
             .as_array()
             .unwrap()
             .iter()
@@ -1640,7 +1723,7 @@ pub(crate) mod tests {
         let goal = Uuid::parse_str(&std::env::var("KAREERO_SYNTHETIC_GMAIL_FUTURE_GOAL").unwrap())
             .unwrap();
         let id = std::env::var("KAREERO_SYNTHETIC_GMAIL_FUTURE_MANDATE").unwrap();
-        let saved = list(Path::new(&root), goal, time_now()).unwrap();
+        let saved = list(Path::new(&root), goal, time_now(), true).unwrap();
         let row = saved["mandates"]
             .as_array()
             .unwrap()
@@ -1785,6 +1868,51 @@ pub(crate) mod tests {
             "mandate_already_configured"
         );
         authorize(&b, &second).unwrap();
+        // The installed sender cannot serve an approval which names one employer.
+        let owner = goal.to_string();
+        let installed = |input: Value| {
+            execute(
+                root,
+                serde_json::from_value(input).unwrap(),
+                &Connections::new(root, &owner),
+                at,
+            )
+        };
+        let listed = installed(json!({"version":1,"action":"list","goalId":goal})).unwrap();
+        assert_eq!(listed["oneEmployer"], false);
+        for row in listed["mandates"].as_array().unwrap() {
+            assert_eq!(row["status"], "cannot_send");
+        }
+        assert_eq!(
+            installed(
+                json!({"version":1,"action":"review","goalId":goal,"requestId":new_id(),
+                "draft":a["review"]["draft"]})
+            )
+            .unwrap_err()
+            .code,
+            "one_employer_cannot_send"
+        );
+        assert_eq!(
+            installed(
+                json!({"version":1,"action":"authorize","goalId":goal,"requestId":new_id(),
+                "reviewId":a["review"]["id"],"reviewDigest":a["reviewDigest"]})
+            )
+            .unwrap_err()
+            .code,
+            "one_employer_cannot_send"
+        );
+        // A kept approval can be paused or revoked, never resumed.
+        control("pause", &second, 1);
+        assert_eq!(
+            installed(
+                json!({"version":1,"action":"control","goalId":goal,"requestId":new_id(),
+                "mandateId":second,"expectedRevision":2,"change":"resume"})
+            )
+            .unwrap_err()
+            .code,
+            "one_employer_cannot_send"
+        );
+        control("resume", &second, 2);
         let overlapping = review(
             "first-bakery",
             "CV@first.example.invalid",
@@ -1819,7 +1947,7 @@ pub(crate) mod tests {
                 expected
             );
         }
-        let grants = list(root, goal, now()).unwrap();
+        let grants = list(root, goal, now(), true).unwrap();
         for (id, delta, status) in [(&first, 1800, "active"), (&second, 2700, "cap_reached")] {
             let row = grants["mandates"]
                 .as_array()
@@ -1833,7 +1961,60 @@ pub(crate) mod tests {
         }
         assert!(next_ready(root, now()).unwrap().is_none());
         control("revoke", &first, 3);
-        authorize(&overlapping, &new_id()).unwrap();
+        let held = |mandate: &str| {
+            Store::new(root)
+                .read_history(|db| {
+                    Ok(db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM gmail_mandates
+                            WHERE json_extract(record,'$.review.draft.tenant')='first-bakery'
+                              AND json_extract(record,'$.employerReleased') IS NOT 1)
+                         AND EXISTS(SELECT 1 FROM gmail_mandates WHERE id=?1)",
+                        [mandate],
+                        |row| row.get::<_, bool>(0),
+                    )?)
+                })
+                .unwrap()
+                .unwrap()
+        };
+        assert!(held(&first));
+        let include = |mandate: &str, revision: u64, request: &str| {
+            invoke(
+                json!({"version":1,"action":"control","goalId":goal,"requestId":request,
+                "mandateId":mandate,"expectedRevision":revision,"change":"include_employer"}),
+            )
+        };
+        let replacement = new_id();
+        authorize(&overlapping, &replacement).unwrap();
+        assert_eq!(
+            include(&first, 4, &new_id()).unwrap_err().code,
+            "employer_approval_still_open"
+        );
+        assert_eq!(
+            include(&replacement, 1, &new_id()).unwrap_err().code,
+            "mandate_unavailable"
+        );
+        control("revoke", &replacement, 1);
+        assert!(held(&first));
+        let before = document_counts(root, &mail);
+        let request = new_id();
+        let included = include(&first, 4, &request).unwrap();
+        assert_eq!(included["mandate"]["status"], "revoked");
+        assert_eq!(included["mandate"]["employerReleased"], true);
+        assert_eq!(include(&first, 4, &request).unwrap(), included);
+        assert_eq!(
+            include(&first, 5, &new_id()).unwrap_err().code,
+            "mandate_unavailable"
+        );
+        assert!(!held(&first));
+        assert_eq!(document_counts(root, &mail), before);
+        let fresh = review(
+            "first-bakery",
+            "cv@first.example.invalid",
+            60,
+            3,
+            "Fresh template",
+        );
+        authorize(&fresh, &new_id()).unwrap();
 
         // A new employer stays in the ordinary packet and individual Gmail-review path.
         let adopted = matching::adopt_for_packet(root, campaign, new_employer).unwrap();
@@ -1902,7 +2083,7 @@ pub(crate) mod tests {
         let expected: Value =
             serde_json::from_str(&std::env::var("KAREERO_GMAIL_ATTEMPTS_TEST_EXPECTED").unwrap())
                 .unwrap();
-        let reopened = list(Path::new(&root), goal, at).unwrap();
+        let reopened = list(Path::new(&root), goal, at, true).unwrap();
         assert_eq!(reopened["mandates"][0], expected);
     }
 
@@ -2079,7 +2260,7 @@ pub(crate) mod tests {
                 assert_eq!(envelope.attachments.len(), 1);
             }
         }
-        let recovered = list(root, goal, at + 2000).unwrap();
+        let recovered = list(root, goal, at + 2000, true).unwrap();
         assert_eq!(recovered["mandates"][0]["used"], 2);
         assert_eq!(recovered["mandates"][0]["status"], "cap_reached");
         let expected = json!([accepted["attempt"], unknown["attempt"]]);
@@ -2147,7 +2328,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(
-            list(root, goal, at + 2000).unwrap()["mandates"][0]["attempts"][0],
+            list(root, goal, at + 2000, true).unwrap()["mandates"][0]["attempts"][0],
             legacy
         );
         let mut legacy_readback = recovered["mandates"][0].clone();
@@ -2177,7 +2358,7 @@ pub(crate) mod tests {
             "duplicate_application"
         );
         invoke(control("revoke", 3), at + 2001).unwrap();
-        let revoked = &list(root, goal, at + 2002).unwrap()["mandates"][0];
+        let revoked = &list(root, goal, at + 2002, true).unwrap()["mandates"][0];
         assert_eq!(revoked["status"], "revoked");
         if instruction.is_none() {
             let replacement = review_replacement_after_original_is_unavailable(
@@ -2227,7 +2408,7 @@ pub(crate) mod tests {
                 document_counts(root, &mail),
                 (baseline.0, baseline.1 + 1, baseline.2, baseline.3)
             );
-            let listed = list(root, goal, clock()).unwrap();
+            let listed = list(root, goal, clock(), true).unwrap();
             assert_eq!(listed["mandates"][0]["used"], 1);
             assert_eq!(listed["mandates"][0]["attempts"][0], refused["attempt"]);
             assert_eq!(&listed["mandates"][1], revoked);

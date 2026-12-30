@@ -53,7 +53,7 @@ function setup(initial: 'new' | 'active', state: WorkerState | 'unsupported' | '
     expect(input.action).toBe('list');
     const review = { id: id(7), class: campaign, draft, accountLabel: account.label, confirmedFacts: [], documentBytes: 123 };
     const mandate = { id: id(8), review, used: 0, status: 'active', nextAt: 1900000000, attempts: [], revision: 1 };
-    return { status: 'listed', campaigns: [alternate, campaign], mandates: saved ? [mandate] : [] };
+    return { status: 'listed', oneEmployer: true, campaigns: [alternate, campaign], mandates: saved ? [mandate] : [] };
   });
   const host = document.body.appendChild(document.createElement('main'));
   const mount = () => mountCampaignGmailMandate(host, { goal, call: calls, makeId: () => id(9), back: vi.fn(),
@@ -164,4 +164,22 @@ it('keeps ordinary status for old, unknown, malformed or inactive worker receipt
     { ...worker, lastWorkerFailure: failure, registration: 'foreign' as const },
     { ...worker, lastWorkerFailure: failure, installedReleaseCurrent: false },
   ]) expect(workerRecoveryMessage(device, current)).toBeUndefined();
+});
+
+it('offers background search and the terminal command where no system starts the worker', async () => {
+  const command = `echo '{"version":1,"pollSeconds":30}' | ~/.local/bin/kareero-cli campaign worker`;
+  const { host, mount, calls } = setup('active', 'unsupported');
+  const native = calls.getMockImplementation()!;
+  calls.mockImplementation(async (name, args) => {
+    const reply = await native(name, args) as Record<string, unknown>;
+    return name === 'list_goal_campaign_controls' ? { ...reply, workerCommand: command } : reply;
+  });
+  const view = mount();
+  (await wait(host, 'Run settings')).click();
+  (await wait(host, 'Allow background search'));
+  const settings = Array.from(host.querySelectorAll('h1')).find(node => node.textContent === 'Campaign run settings')!.closest('section')!;
+  expect(settings.querySelector('code')?.textContent).toBe(command);
+  button(host, 'Allow background search')!.click();
+  await wait(host, 'Turn off background search');
+  view.dispose();
 });

@@ -465,6 +465,28 @@ fn future_employer_consent_uses_only_the_official_cv_mailbox() {
                 ids
             }
         ).await;
+        // What the person reads follows the check which makes the worker wait.
+        use crate::goal_agent::gmail_mandate::worker_tests::network_status;
+        let shown = |status: &str, hold: Value| {
+            let listed = network_status(root, goal);
+            let open: Vec<_> = listed["mandates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["status"] != "revoked")
+                .collect();
+            assert_eq!(open.len(), 1);
+            assert_eq!(open[0]["status"], status);
+            assert_eq!(open[0]["holdReason"], hold);
+        };
+        shown("not_running", Value::Null);
+        change_control(root, campaign, 1, 1, "disable_background").unwrap();
+        shown("held", json!("background_off"));
+        change_control(root, campaign, 1, 2, "enable_background").unwrap();
+        change_control(root, campaign, 1, 3, "pause").unwrap();
+        shown("held", json!("campaign_paused"));
+        change_control(root, campaign, 1, 4, "revoke").unwrap();
+        shown("held", json!("campaign_revoked"));
     });
 }
 

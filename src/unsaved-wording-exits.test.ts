@@ -210,7 +210,7 @@ async function openGmailApproval(review: Invoke = async () => { throw Error('Une
       if (command === 'list_career_documents') return { documents: [gmailCv], nextBefore: null };
       const input = args?.input as Record<string, unknown>;
       if (command === 'manage_goal_gmail_mandate' && input.action === 'list') {
-        return { status: 'listed', campaigns: [gmailCampaign], instructions, mandates };
+        return { status: 'listed', oneEmployer: true, campaigns: [gmailCampaign], instructions, mandates };
       }
       return review(command, args);
     },
@@ -657,7 +657,7 @@ it('keeps the return to the Gmail field until a running refresh ends', async () 
       if (command === 'list_career_documents') return { documents: [gmailCv], nextBefore: null };
       if ((args?.input as Record<string, unknown>).action !== 'list') throw Error('Unexpected approval write');
       if (hold) await new Promise<void>(resolve => { answer = resolve; });
-      return { status: 'listed', campaigns: [gmailCampaign], instructions: [], mandates: [] };
+      return { status: 'listed', oneEmployer: true, campaigns: [gmailCampaign], instructions: [], mandates: [] };
     },
   });
   await press(action('open-recent'));

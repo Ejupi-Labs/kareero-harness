@@ -44,6 +44,7 @@ pub(crate) use verify::public_openings::reviewed_application::{
     ReviewedApplication, with_reviewed_application,
 };
 pub(crate) mod worker;
+pub(crate) use worker::terminal_command as terminal_worker_command;
 
 use crate::vacancy_assessment;
 use provider_connections::{

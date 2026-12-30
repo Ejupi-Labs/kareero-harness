@@ -1858,7 +1858,7 @@ describe('goal agent session through the normal desktop shell', () => {
     const call = vi.fn<Call>(async (name, args) => {
       const input = args?.input as Record<string, unknown>;
       if (name === 'list_career_documents') return { documents: [alternative], nextBefore: null };
-      if (name === 'manage_goal_gmail_mandate' && input.action === 'list') return { status: 'listed', mandates: [saved], campaigns: [campaign] };
+      if (name === 'manage_goal_gmail_mandate' && input.action === 'list') return { status: 'listed', oneEmployer: true, mandates: [saved], campaigns: [campaign] };
       if (name === 'list_goal_campaign_controls') return { version: 1, nextAfterCampaignId: null,
         campaigns: [{ campaignId: applicationId, revision: 3, controlRevision: 1, backgroundEnabled: false,
           paused: false, revoked: false, unsettled: false }] };

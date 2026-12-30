@@ -5,7 +5,10 @@ use super::{
     types::{AgentError, Result, new_id, text, unavailable, uuid},
 };
 use crate::{
-    campaign::gmail_candidates::{self, Class, InstructionPolicy, ObservedInstruction},
+    campaign::{
+        self,
+        gmail_candidates::{self, CampaignHold, Class, InstructionPolicy, ObservedInstruction},
+    },
     career_documents::{DocumentMember, DocumentOrigin, DocumentStore, VerifiedMember},
     goal_store::GoalStore,
     profile_facts::ProfileFact,
@@ -199,6 +202,9 @@ struct Mandate {
     next_at: i64,
     cursor: i64,
     last_check: Option<Value>,
+    /// The person let new verified employers include this approval's board again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    employer_released: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -207,6 +213,7 @@ pub(crate) enum Control {
     Pause,
     Resume,
     Revoke,
+    IncludeEmployer,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -312,12 +319,19 @@ fn bound_account(review: &ClassReview, mail: &impl Mail) -> Result<Account> {
     Ok(account)
 }
 
+/// The worker serves an approval which names one employer only while it can guard
+/// the sending record up to the moment of sending.
+fn kind_can_send(draft: &Draft, expiring_ready: impl FnOnce() -> bool) -> bool {
+    draft.future_employers.is_some() || expiring_ready()
+}
+
 fn resolve(
     root: &Path,
     goal: Uuid,
     id: &str,
     draft: Draft,
     mail: &impl Mail,
+    one_employer_sends: bool,
     at: i64,
 ) -> Result<ClassReview> {
     uuid(&draft.account_id)?;
@@ -346,6 +360,9 @@ fn resolve(
         || !(at + 1..=at + 31 * 86400).contains(&draft.expires_at)
     {
         return Err(AgentError::new("invalid_mandate"));
+    }
+    if !kind_can_send(&draft, || one_employer_sends) {
+        return Err(AgentError::new("one_employer_cannot_send"));
     }
     let class = gmail_candidates::class(root, goal, draft.campaign_id, draft.campaign_revision)
         .map_err(|_| AgentError::new("campaign_changed"))?;
@@ -434,22 +451,101 @@ fn save(tx: &Transaction<'_>, mandate: &Mandate) -> Result<()> {
     Ok(())
 }
 
-fn view(mandate: &Mandate, at: i64) -> Value {
+/// How long a recorded worker check shows that something is running.
+const CHECK_HOLDS_SECONDS: i64 = 5 * 60;
+
+fn checked_at(mandate: &Mandate) -> Option<i64> {
+    let check = mandate.last_check.as_ref()?;
+    check["checkedAt"].as_i64().max(check["at"].as_i64())
+}
+
+/// What a person reads about an approval, from the checks the worker applies.
+fn standing(
+    root: &Path,
+    mandate: &Mandate,
+    at: i64,
+    one_employer_sends: bool,
+) -> (&'static str, Option<CampaignHold>) {
     let status = match mandate.state {
         State::Revoked => "revoked",
         _ if mandate.review.draft.expires_at <= at => "expired",
+        _ if !kind_can_send(&mandate.review.draft, || one_employer_sends) => "cannot_send",
         State::Paused => "paused",
         _ if mandate.used >= mandate.review.draft.max_attempts => "cap_reached",
-        _ => "active",
+        _ => {
+            // A campaign which cannot be read is never shown as able to send.
+            let hold = gmail_candidates::hold(root, &mandate.review.class, at)
+                .unwrap_or(Some(CampaignHold::CampaignChanged));
+            if hold.is_some() {
+                return ("held", hold);
+            }
+            if checked_at(mandate)
+                .is_some_and(|checked| at.abs_diff(checked) <= CHECK_HOLDS_SECONDS as u64)
+            {
+                "active"
+            } else {
+                "not_running"
+            }
+        }
     };
+    (status, None)
+}
+
+fn view(root: &Path, mandate: &Mandate, at: i64, one_employer_sends: bool) -> Value {
+    let (status, hold) = standing(root, mandate, at, one_employer_sends);
     json!({
         "id": mandate.id, "revision": mandate.revision, "status": status, "review": mandate.review,
         "authorizedAt": mandate.authorized_at, "used": mandate.used, "nextAt": mandate.next_at,
-        "lastCheck": mandate.last_check,
+        "lastCheck": mandate.last_check, "holdReason": hold,
+        "employerReleased": mandate.employer_released,
     })
 }
 
-fn list(root: &Path, goal: Uuid, at: i64) -> Result<Value> {
+/// Stop an earlier approval from keeping its board out of new verified employers.
+/// It only removes that exclusion: every released approval stays revoked.
+fn include_employer(tx: &Transaction<'_>, chosen: &Mandate, at: i64) -> Result<()> {
+    let ended = |mandate: &Mandate| {
+        mandate.state == State::Revoked || mandate.review.draft.expires_at <= at
+    };
+    if chosen.review.draft.future_employers.is_some() || chosen.employer_released || !ended(chosen)
+    {
+        return Err(AgentError::new("mandate_unavailable"));
+    }
+    let ids = tx
+        .prepare(
+            "SELECT id FROM gmail_mandates WHERE goal=?1 AND campaign=?2
+               AND json_type(record,'$.review.draft.futureEmployers') IS NULL
+               AND lower(json_extract(record,'$.review.draft.tenant'))=lower(?3)",
+        )?
+        .query_map(
+            params![
+                chosen.review.class.goal_id.to_string(),
+                chosen.review.class.campaign_id.to_string(),
+                chosen.review.draft.tenant
+            ],
+            |row| row.get::<_, String>(0),
+        )?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let approvals = ids
+        .iter()
+        .map(|id| load(tx, id))
+        .collect::<Result<Vec<_>>>()?;
+    if !approvals.iter().all(ended) {
+        return Err(AgentError::new("employer_approval_still_open"));
+    }
+    for mut mandate in approvals {
+        if mandate.employer_released {
+            continue;
+        }
+        mandate.state = State::Revoked;
+        mandate.employer_released = true;
+        mandate.revision = mandate.revision.checked_add(1).ok_or_else(unavailable)?;
+        save(tx, &mandate)?;
+    }
+    Ok(())
+}
+
+fn list(root: &Path, goal: Uuid, at: i64, one_employer_sends: bool) -> Result<Value> {
     let classes = gmail_candidates::options(root, goal).map_err(|_| unavailable())?;
     let rows = Store::new(root)
         .read_history(|conn| {
@@ -458,7 +554,10 @@ fn list(root: &Path, goal: Uuid, at: i64) -> Result<Value> {
             }
             let mut query = conn.prepare(
                 "SELECT id FROM gmail_mandates WHERE goal=?1 AND (
-                    json_extract(record,'$.state')!='revoked' OR id IN (
+                    json_extract(record,'$.state')!='revoked'
+                    OR (json_type(record,'$.review.draft.futureEmployers') IS NULL
+                        AND json_extract(record,'$.employerReleased') IS NOT 1)
+                    OR id IN (
                         SELECT id FROM gmail_mandates WHERE goal=?1
                           AND json_extract(record,'$.state')='revoked'
                         ORDER BY rowid DESC LIMIT 20
@@ -471,17 +570,24 @@ fn list(root: &Path, goal: Uuid, at: i64) -> Result<Value> {
                 if mandate.review.class.goal_id != goal {
                     return Err(unavailable());
                 }
-                let mut item = view(&mandate, at);
-                item["attempts"] = json!(worker::attempts(conn, &mandate.id)?);
-                out.push(item);
+                let attempts = worker::attempts(conn, &mandate.id)?;
+                out.push((mandate, attempts));
             }
             Ok(out)
         })?
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(mandate, attempts)| {
+            let mut item = view(root, &mandate, at, one_employer_sends);
+            item["attempts"] = json!(attempts);
+            item
+        })
+        .collect::<Vec<_>>();
     let instructions =
         gmail_candidates::examples(root, goal, &classes, at).map_err(|_| unavailable())?;
     Ok(
-        json!({"version":1,"status":"listed","campaigns":classes,"instructions":instructions,"mandates":rows}),
+        json!({"version":1,"status":"listed","campaigns":classes,"instructions":instructions,"mandates":rows,
+            "oneEmployer":one_employer_sends,"workerCommand":campaign::terminal_worker_command()}),
     )
 }
 
@@ -491,13 +597,22 @@ fn mutate(
     input: Input,
     goal: Uuid,
     mail: &impl Mail,
+    one_employer_sends: bool,
     at: i64,
 ) -> Result<Value> {
     match input {
         Input::Review {
             request_id, draft, ..
         } => {
-            let reviewed = resolve(root, goal, &request_id, *draft, mail, at)?;
+            let reviewed = resolve(
+                root,
+                goal,
+                &request_id,
+                *draft,
+                mail,
+                one_employer_sends,
+                at,
+            )?;
             Ok(
                 json!({"version":1,"status":"review","reviewDigest":digest(&reviewed)?,"review":reviewed}),
             )
@@ -521,7 +636,15 @@ fn mutate(
             {
                 return Err(AgentError::new("review_unavailable"));
             }
-            let mut current = resolve(root, goal, &review_id, reviewed.draft.clone(), mail, at)?;
+            let mut current = resolve(
+                root,
+                goal,
+                &review_id,
+                reviewed.draft.clone(),
+                mail,
+                one_employer_sends,
+                at,
+            )?;
             current.confirm_until = reviewed.confirm_until;
             // Legacy digests omit origin. Resolve still requires the live provided member.
             if reviewed.document_origin.is_none() {
@@ -569,6 +692,7 @@ fn mutate(
                 next_at: at,
                 cursor: 0,
                 last_check: None,
+                employer_released: false,
             };
             tx.execute(
                 "INSERT INTO gmail_mandates VALUES(?1,?2,?3,?4,?5)",
@@ -580,7 +704,8 @@ fn mutate(
                     encode(&mandate)?
                 ],
             )?;
-            Ok(json!({"version":1,"status":"authorized","mandate":view(&mandate, at)}))
+            let mandate = view(root, &mandate, at, one_employer_sends);
+            Ok(json!({"version":1,"status":"authorized","mandate":mandate}))
         }
         Input::Control {
             mandate_id,
@@ -596,17 +721,26 @@ fn mutate(
             if mandate.revision != expected_revision {
                 return Err(AgentError::stale(mandate.revision));
             }
-            mandate.state = match (mandate.state, change) {
-                (State::Active, Control::Pause) => State::Paused,
-                (State::Paused, Control::Resume) if mandate.review.draft.expires_at > at => {
-                    State::Active
-                }
-                (State::Active | State::Paused, Control::Revoke) => State::Revoked,
-                _ => return Err(AgentError::new("mandate_unavailable")),
-            };
-            mandate.revision = mandate.revision.checked_add(1).ok_or_else(unavailable)?;
-            save(tx, &mandate)?;
-            Ok(json!({"version":1,"status":"controlled","mandate":view(&mandate, at)}))
+            if matches!(change, Control::IncludeEmployer) {
+                include_employer(tx, &mandate, at)?;
+                mandate = load(tx, &mandate_id)?;
+            } else {
+                mandate.state = match (mandate.state, change) {
+                    (State::Active, Control::Pause) => State::Paused,
+                    (State::Paused, Control::Resume) if mandate.review.draft.expires_at > at => {
+                        if !kind_can_send(&mandate.review.draft, || one_employer_sends) {
+                            return Err(AgentError::new("one_employer_cannot_send"));
+                        }
+                        State::Active
+                    }
+                    (State::Active | State::Paused, Control::Revoke) => State::Revoked,
+                    _ => return Err(AgentError::new("mandate_unavailable")),
+                };
+                mandate.revision = mandate.revision.checked_add(1).ok_or_else(unavailable)?;
+                save(tx, &mandate)?;
+            }
+            let mandate = view(root, &mandate, at, one_employer_sends);
+            Ok(json!({"version":1,"status":"controlled","mandate":mandate}))
         }
         Input::List { .. } | Input::VerifyOriginal { .. } => Err(unavailable()),
     }
@@ -628,8 +762,10 @@ fn execute(root: &Path, input: Input, mail: &impl Mail, at: i64) -> Result<Value
     {
         return verify_original(root, document, *byte_length);
     }
+    // Asked before any history transaction opens: the answer needs the stores itself.
+    let one_employer_sends = mail.expiring_ready();
     let Some(request) = request.map(str::to_owned) else {
-        return list(root, goal, at);
+        return list(root, goal, at, one_employer_sends);
     };
     uuid(&request)?;
     let hash = digest(&input)?;
@@ -649,7 +785,7 @@ fn execute(root: &Path, input: Input, mail: &impl Mail, at: i64) -> Result<Value
                 Err(AgentError::new("request_conflict"))
             };
         }
-        let receipt = mutate(root, tx, input, goal, mail, at)?;
+        let receipt = mutate(root, tx, input, goal, mail, one_employer_sends, at)?;
         tx.execute(
             "INSERT INTO gmail_mandate_requests VALUES(?1,?2,?3)",
             params![request, hash, encode(&receipt)?],

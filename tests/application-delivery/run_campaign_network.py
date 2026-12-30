@@ -387,7 +387,7 @@ def ordinary_finite_receipt(work, server, cold, receiver_mode):
     original = cold["stored"]
     mandate = original["mandate"]
     require(mandate["review"] == scope["review"]["review"] and mandate["id"] == scope["grant"]["mandate"]["id"]
-            and mandate["status"] == "active" and mandate["used"] == 0 and mandate["attempts"] == [],
+            and mandate["status"] == "cannot_send" and mandate["used"] == 0 and mandate["attempts"] == [],
             "the ordinary finite mandate changed or charged an attempt")
     require(all(original[key] == 0 for key in ("attemptCount", "historyClaimCount", "deliveryClaimCount")),
             "the native cold read found a delivery claim")
