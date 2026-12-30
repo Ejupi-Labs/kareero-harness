@@ -53,6 +53,19 @@ fn outcomes(campaign: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// The only campaign of a store.
+fn saved_campaign(root: &Path) -> Uuid {
+    let input = Status {
+        version: 1,
+        ..Status::default()
+    };
+    status(root, input, FIRST).unwrap()["campaigns"][0]["campaignId"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 #[test]
 fn the_next_due_search_runs_after_a_lost_reply_and_both_stay_counted() {
     let dir = tempfile::tempdir().unwrap();
@@ -107,8 +120,10 @@ fn a_recent_claim_holds_back_an_occurrence_which_is_already_due() {
     input.interval_minutes = 1;
     authorize_plan(root, input, FIRST);
     claim(root, FIRST, worker::Mode::Manual).unwrap().unwrap();
-    // A second worker, at the due time and just inside the window. A clock
-    // moved back keeps the claim recent too.
+    // A clock moved back keeps the claim recent too.
+    let campaign = saved_campaign(root);
+    assert_eq!(saved(root, campaign, FIRST - 60)["status"], "uncertain");
+    // A second worker, at the due time and just inside the window.
     for at in [FIRST + 60, FIRST + RECENT - 1] {
         assert!(claim(root, at, worker::Mode::Manual).unwrap().is_none());
     }
@@ -187,16 +202,32 @@ fn a_plan_with_a_lost_reply_can_be_renewed_once_the_claim_is_old() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let campaign = planned(root, 2);
-    search(root, due(0), DiscoveryResult::Uncertain);
-    let goal = saved(root, campaign, due(0))["plan"]["goalId"]
+    // The process stops between the claim and the result.
+    drop(claim(root, due(0), worker::Mode::Manual).unwrap().unwrap());
+    let goal = goal_of(root, campaign);
+    assert_eq!(
+        renew(root, goal, campaign, due(0) + RECENT - 1),
+        Err(Error::UncertainAttempt)
+    );
+    assert_eq!(
+        renew(root, goal, campaign, due(0) + RECENT).unwrap()["revision"],
+        2
+    );
+}
+
+fn goal_of(root: &Path, campaign: Uuid) -> Uuid {
+    saved(root, campaign, FIRST)["plan"]["goalId"]
         .as_str()
         .unwrap()
         .parse()
-        .unwrap();
-    let mut input = review_input(goal, campaign, "day baker", "jobs.example.com", due(1));
+        .unwrap()
+}
+
+fn renew(root: &Path, goal: Uuid, campaign: Uuid, at: i64) -> Result<Value> {
+    let mut input = review_input(goal, campaign, "day baker", "jobs.example.com", at);
     input.expected_revision = 1;
-    let pending = review(root, input, due(1), accept).unwrap();
-    let renewed = authorize(
+    let pending = review(root, input, at, accept)?;
+    authorize(
         root,
         Authorize {
             version: 1,
@@ -205,11 +236,22 @@ fn a_plan_with_a_lost_reply_can_be_renewed_once_the_claim_is_old() {
             expected_revision: 1,
             review_digest: pending["reviewDigest"].as_str().unwrap().into(),
         },
-        due(1),
+        at,
         accept,
     )
-    .unwrap();
-    assert_eq!(renewed["revision"], 2);
+}
+
+#[test]
+fn a_late_unsent_result_of_an_old_plan_gives_no_run_to_the_renewed_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let campaign = planned(root, 2);
+    let old = claim(root, due(0), worker::Mode::Manual).unwrap().unwrap();
+    let goal = goal_of(root, campaign);
+    renew(root, goal, campaign, due(0) + RECENT).unwrap();
+    search(root, due(1), completed(Vec::new()));
+    finish(root, old, DiscoveryResult::NotConnected).unwrap();
+    assert_eq!(saved(root, campaign, due(1))["used"], 1);
 }
 
 #[test]
