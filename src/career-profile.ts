@@ -159,6 +159,7 @@ export function createCareerProfile(options: Options) {
         <span class="visually-hidden" role="status" data-applicant-return-announcement></span>
         <div class="actions form-actions">
           <span data-applicant-return-check hidden><button type="button" class="button button-primary" data-profile-action="check-applicant-return" data-focus="check-applicant-return" aria-describedby="${returnWorkspace}">Check applicant setup</button></span>
+          <span data-applicant-return-chosen></span>
           ${button('Back to Career profile', 'back-applicant-return', true)}
           ${button('Continue without applicant setup', 'leave-applicant-return', true)}
         </div>
@@ -497,6 +498,17 @@ export function createCareerProfile(options: Options) {
     return null;
   }
 
+  // A confirmed setup has nothing left to skip, so the way out becomes the way to the chosen page.
+  function showReturnExits(confirmed: boolean) {
+    const chosen = container?.querySelector<HTMLElement>('[data-applicant-return-chosen]');
+    const skip = container?.querySelector<HTMLButtonElement>('[data-profile-action="leave-applicant-return"]');
+    if (!chosen || !skip) return;
+    const heldFocus = skip === container?.ownerDocument.activeElement;
+    chosen.innerHTML = confirmed ? chosenPageAction() : '';
+    skip.hidden = confirmed;
+    if (confirmed && heldFocus) container?.querySelector<HTMLElement>('[data-focus="back-applicant-return"]')?.focus();
+  }
+
   function holdReturn() {
     const panel = returnPanel();
     retireReturn();
@@ -514,6 +526,7 @@ export function createCareerProfile(options: Options) {
     panel.status.setAttribute('role', 'status');
     panel.status.textContent = applicantReviewUnavailable;
     panel.status.hidden = false;
+    showReturnExits(false);
     if (ownedFocus) panel.status.focus();
   }
 
@@ -691,6 +704,7 @@ export function createCareerProfile(options: Options) {
       const outcome = result.current ? 'current' : 'historical';
       settleReturnProgress(attempt, panel.progress, panel.earlier);
       setupConfirmed = true;
+      showReturnExits(true);
       panel.status.textContent = returnOutcomeText[outcome];
       panel.status.hidden = false;
       void presentReturnOutcome(attempt, reading, panel.announcement, outcome);
@@ -726,7 +740,11 @@ export function createCareerProfile(options: Options) {
       applicantAttempt = null; applicantPresentation = null; workspaceHeld = false; setupPhase = 'choice';
       void checkApplicantWorkspace(); return;
     }
-    if (action === 'chosen-page') { options.onChosenPage?.(); return; }
+    if (action === 'chosen-page') {
+      // The earlier check is over once its page is left.
+      if (view === 'applicant-return') { changeView('list'); render(); }
+      options.onChosenPage?.(); return;
+    }
     if (action === 'leave-applicant-setup' && view === 'applicant-setup') {
       changeView('list'); render('applicant-setup'); return;
     }

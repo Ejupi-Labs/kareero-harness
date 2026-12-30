@@ -111,7 +111,7 @@ afterEach(() => {
 
 describe('controlled local letter disclosure', () => {
   it.each([
-    ['enrollment', 'Enroll the current applicant', 'Set up applicant enrollment', 'onEnrollment'],
+    ['enrollment', 'Finish applicant setup', 'Open applicant setup', 'onEnrollment'],
     ['selection', 'The current applicant or vacancy selection changed', 'Select applicant and vacancy again', 'onReselectApplicantOrVacancy'],
     ['capacity', 'Change inputs to reduce it', 'Change inputs', 'onChangeInputs'],
     ['modelChoice', 'Choose a local model for this letter', 'Choose a local model', 'onChooseModel'],
@@ -457,7 +457,7 @@ describe('controlled local letter disclosure', () => {
     }
     fixture.click('Choose a local model');
     expect(fixture.onChooseModel).not.toHaveBeenCalled();
-    fixture.click('Set up applicant enrollment');
+    fixture.click('Open applicant setup');
     expect(fixture.onEnrollment).toHaveBeenCalledOnce();
     expect(fixture.readDisclosure).not.toHaveBeenCalled();
     expect(oldChoice.hidden).toBe(true);
@@ -777,7 +777,7 @@ describe('current completed letter feedback', () => {
   });
 
   it.each([
-    ['enrollment', 'Set up applicant enrollment', 'onEnrollment'],
+    ['enrollment', 'Open applicant setup', 'onEnrollment'],
     ['selection', 'Select applicant and vacancy again', 'onReselectApplicantOrVacancy'],
     ['modelChoice', 'Choose a local model', 'onChooseModel'],
     ['modelProof', 'Choose a local model', 'onChooseModel'],

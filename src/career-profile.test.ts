@@ -913,6 +913,38 @@ describe('return to a previous applicant', () => {
     expect(onChosenPage).toHaveBeenCalledOnce();
   });
 
+  it('leads to the chosen page instead of past a confirmed setup, until the applicant is in doubt', async () => {
+    const onChosenPage = vi.fn(), returning = native();
+    returning.check.mockResolvedValueOnce(previous).mockResolvedValueOnce(null);
+    instance = createCareerProfile({ adapter: { list: async () => ({ ok: true, value: [] }), get: vi.fn(), confirm: vi.fn(), check: vi.fn() },
+      applicantEnrollment: null, applicantReturn: returning, onBack: vi.fn(),
+      chosenPage: () => 'followed companies', onChosenPage });
+    instance.mount(root); await flush();
+    action('return-applicant').click(); await flush();
+    expect(action('leave-applicant-return').hidden).toBe(false);
+    action('leave-applicant-return').focus();
+    action('check-applicant-return').click(); await flush();
+    expect(action('leave-applicant-return').hidden).toBe(true);
+    expect(document.activeElement).toBe(action('back-applicant-return'));
+    expect(action('chosen-page').textContent).toBe('Back to followed companies');
+    action('check-applicant-return').click(); await flush();
+    expect(action('leave-applicant-return').hidden).toBe(false);
+    expect(root.querySelector('[data-profile-action="chosen-page"]')).toBeNull();
+  });
+
+  it('opens the chosen page straight from a checked previous setup', async () => {
+    const onChosenPage = vi.fn();
+    instance = createCareerProfile({ adapter: { list: async () => ({ ok: true, value: [] }), get: vi.fn(), confirm: vi.fn(), check: vi.fn() },
+      applicantEnrollment: null, applicantReturn: native(), onBack: vi.fn(),
+      chosenPage: () => 'followed companies', onChosenPage });
+    instance.mount(root); await flush();
+    action('return-applicant').click(); await flush();
+    action('check-applicant-return').click(); await flush();
+    action('chosen-page').click();
+    expect(onChosenPage).toHaveBeenCalledOnce();
+    expect(root.querySelector('h1')?.textContent).toBe('Career profile');
+  });
+
   it('shows a previous setup result in the words the desktop speaks', async () => {
     const spoken = readFileSync('src-tauri/src/applicant_check_feedback.rs', 'utf8');
     for (const current of [true, false]) {

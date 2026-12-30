@@ -1,5 +1,6 @@
 import { captureDocumentScroll, watchDocumentRecoveryFocus } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
+import { openApplicantSetupLabel } from './applicant-profile-notice';
 
 type Hold = 'enrollment' | 'selection' | 'modelChoice' | 'modelProof' | 'inputs' | 'capacity';
 export type LocalLetterReadiness = 'ready' | Hold;
@@ -188,7 +189,7 @@ function describeProvidedSource(source: ProvidedSource) {
 }
 
 const statusText: Record<LocalLetterReadiness, string> = {
-  enrollment: 'Enroll the current applicant to review local model input.',
+  enrollment: 'Finish applicant setup to review local model input.',
   selection: 'The current applicant or vacancy selection changed. Select the intended applicant and vacancy again.',
   modelChoice: 'Choose a local model for this letter.',
   modelProof: 'The current local model is unverified. Check the selected model or choose another.',
@@ -259,7 +260,7 @@ function mountDisclosure(container: HTMLElement, options: Options, entryReadines
   }
 
   const openButton = button('Draft with a local model', () => void open());
-  const enrollment = button('Set up applicant enrollment', () => returnTo(options.onEnrollment));
+  const enrollment = button(openApplicantSetupLabel, () => returnTo(options.onEnrollment));
   const chooseModel = button('Choose a local model', () => returnTo(options.onChooseModel));
   const checkButton = button('Check local model', () => void check());
   const selectAgain = button('Select applicant and vacancy again', () => returnTo(options.onReselectApplicantOrVacancy));
