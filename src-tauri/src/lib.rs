@@ -80,6 +80,7 @@ mod manual_listing_commands;
 mod manual_listings;
 #[cfg(kareero_letter_model)]
 pub use letter_model_test::model_test_helper;
+mod data_folder;
 mod model_commands;
 #[cfg(test)]
 mod model_proposal_tests;
@@ -420,6 +421,100 @@ pub fn linux_package_diagnostic(
     Some(0)
 }
 
+/// What the desktop does once, before the person can use it.
+fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    app.manage(campaign_word_copy_commands::CommandOwner::default());
+    // Before the scheduler and the window, which would otherwise create the data folder
+    // with permissions that the stores refuse.
+    data_folder::prepare(&app.path().app_local_data_dir()?);
+    schedule_commands::start(app)?;
+    // Before any page can read them, end saves which a stop interrupted.
+    #[cfg(target_os = "linux")]
+    if let (Ok(config), Ok(profile)) =
+        (app.path().app_config_dir(), app.path().app_local_data_dir())
+    {
+        applicant_enrollment_bootstrap::linux::anchor::restore_stopped_saves(&config, &profile);
+    }
+    app.manage(Arc::new(SearchService::new(
+        app.path().app_local_data_dir()?,
+    )));
+    let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+    #[cfg(target_os = "linux")]
+    let main = {
+        let development = cfg!(debug_assertions)
+            && tauri::is_dev()
+            && app.config().build.dev_url.as_ref().is_some_and(|url| {
+                url.scheme() == "http"
+                    && url.host_str() == Some("127.0.0.1")
+                    && url.port() == Some(1420)
+            });
+        // These display markers advertise the adapter version. Native authority governs invokes.
+        main.initialization_script(format!(
+            r#"
+            if (window === window.top
+                && ((window.location.protocol === "tauri:" && window.location.host === "localhost")
+                    || ({development} && window.location.origin === "http://127.0.0.1:1420"))) {{
+                if ({arm} && window.location.protocol === "tauri:" && window.location.host === "localhost") {{
+                    Object.defineProperty(window, "__KAREERO_LETTER_MODEL_TEST__", {{
+                        value: 1, writable: false, configurable: false
+                    }});
+                }}
+                for (const name of ["__KAREERO_SAVED_MODEL_CHECK__", "__KAREERO_SAVED_PANTA_CRITERIA__",
+                    "__KAREERO_COMPANY_SOURCE_CHECK__", "__KAREERO_COMPANY_WEBSITE__",
+                    "__KAREERO_CAMPAIGN_EMAIL_HISTORY__", "__KAREERO_WRITING_PREFERENCES__",
+                    "__KAREERO_COMPANY_PRIORITIES__", "__KAREERO_OPEN_APPLICATION__",
+                    "__KAREERO_PRIVATE_COMPANY_NOTE__", "__KAREERO_APPLICANT_RECORDS__"]) {{
+                    Object.defineProperty(window, name, {{
+                        value: 1,
+                        writable: false,
+                        configurable: false
+                    }});
+                }}
+            }}
+            "#,
+            arm = cfg!(kareero_letter_model)
+        ))
+    };
+    #[cfg(target_os = "linux")]
+    let main = main.initialization_script(
+        "Object.defineProperty(window,'__KAREERO_CAMPAIGN_WORD_COPY__',{value:true});",
+    );
+    #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+    let main = main.initialization_script(
+        "Object.defineProperty(window,'__KAREERO_CV_INSPECTION_RECORDS__',{value:true});",
+    );
+    main.title("Kareero")
+        .inner_size(960.0, 700.0)
+        .min_inner_size(600.0, 480.0)
+        .on_page_load(|window, page| {
+            if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
+                if let Some(reviews) =
+                    window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>()
+                {
+                    reviews.page_replaced();
+                }
+                if let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>() {
+                    reviews.letter_files.page_replaced();
+                }
+            }
+        })
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_navigation(|url| {
+            let bundled = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+                || (matches!(url.scheme(), "http" | "https")
+                    && url.host_str() == Some("tauri.localhost")
+                    && url.port().is_none());
+            let development = cfg!(debug_assertions)
+                && url.scheme() == "http"
+                && url.host_str() == Some("127.0.0.1")
+                && url.port() == Some(1420);
+            bundled || development
+        })
+        .build()?;
+    Ok(())
+}
+
 pub fn run() {
     let applicant_reviews = applicant_enrollment_review::ApplicantSetupReviews::default();
     let builder = tauri::Builder::default().manage(applicant_reviews.clone());
@@ -511,96 +606,7 @@ pub fn run() {
         .manage(Arc::new(campaign_document_packet::Reviews::default()))
         .manage(Arc::new(campaign_materials::Reviews::default()))
         .manage(Arc::new(career_document_picker::SelectionOwner::default()))
-        .setup(|app| {
-            #[cfg(target_os = "linux")]
-            app.manage(campaign_word_copy_commands::CommandOwner::default());
-            schedule_commands::start(app)?;
-            // Before any page can read them, end saves which a stop interrupted.
-            #[cfg(target_os = "linux")]
-            if let (Ok(config), Ok(profile)) = (
-                app.path().app_config_dir(),
-                app.path().app_local_data_dir(),
-            ) {
-                applicant_enrollment_bootstrap::linux::anchor::restore_stopped_saves(
-                    &config, &profile,
-                );
-            }
-            app.manage(Arc::new(SearchService::new(
-                app.path().app_local_data_dir()?,
-            )));
-            let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
-            #[cfg(target_os = "linux")]
-            let main = {
-                let development = cfg!(debug_assertions)
-                    && tauri::is_dev()
-                    && app.config().build.dev_url.as_ref().is_some_and(|url| {
-                        url.scheme() == "http"
-                            && url.host_str() == Some("127.0.0.1")
-                            && url.port() == Some(1420)
-                    });
-                // These display markers advertise the adapter version. Native authority governs invokes.
-                main.initialization_script(format!(
-                    r#"
-                    if (window === window.top
-                        && ((window.location.protocol === "tauri:" && window.location.host === "localhost")
-                            || ({development} && window.location.origin === "http://127.0.0.1:1420"))) {{
-                        if ({arm} && window.location.protocol === "tauri:" && window.location.host === "localhost") {{
-                            Object.defineProperty(window, "__KAREERO_LETTER_MODEL_TEST__", {{
-                                value: 1, writable: false, configurable: false
-                            }});
-                        }}
-                        for (const name of ["__KAREERO_SAVED_MODEL_CHECK__", "__KAREERO_SAVED_PANTA_CRITERIA__",
-                            "__KAREERO_COMPANY_SOURCE_CHECK__", "__KAREERO_COMPANY_WEBSITE__",
-                            "__KAREERO_CAMPAIGN_EMAIL_HISTORY__", "__KAREERO_WRITING_PREFERENCES__",
-                            "__KAREERO_COMPANY_PRIORITIES__", "__KAREERO_OPEN_APPLICATION__",
-                            "__KAREERO_PRIVATE_COMPANY_NOTE__", "__KAREERO_APPLICANT_RECORDS__"]) {{
-                            Object.defineProperty(window, name, {{
-                                value: 1,
-                                writable: false,
-                                configurable: false
-                            }});
-                        }}
-                    }}
-                    "#,
-                    arm = cfg!(kareero_letter_model)
-                ))
-            };
-            #[cfg(target_os = "linux")]
-            let main = main.initialization_script(
-                "Object.defineProperty(window,'__KAREERO_CAMPAIGN_WORD_COPY__',{value:true});",
-            );
-            #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
-            let main = main.initialization_script(
-                "Object.defineProperty(window,'__KAREERO_CV_INSPECTION_RECORDS__',{value:true});",
-            );
-            main.title("Kareero")
-                .inner_size(960.0, 700.0)
-                .min_inner_size(600.0, 480.0)
-                .on_page_load(|window, page| {
-                    if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
-                        if let Some(reviews) = window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>() {
-                            reviews.page_replaced();
-                        }
-                        if let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>() {
-                            reviews.letter_files.page_replaced();
-                        }
-                    }
-                })
-                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-                .on_navigation(|url| {
-                    let bundled = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
-                        || (matches!(url.scheme(), "http" | "https")
-                            && url.host_str() == Some("tauri.localhost")
-                            && url.port().is_none());
-                    let development = cfg!(debug_assertions)
-                        && url.scheme() == "http"
-                        && url.host_str() == Some("127.0.0.1")
-                        && url.port() == Some(1420);
-                    bundled || development
-                })
-                .build()?;
-            Ok(())
-        })
+        .setup(|app| set_up(app))
         .invoke_handler(tauri::generate_handler![
             campaign::goal_campaign_search,
             campaign::packet_picker::manage_goal_packet_candidate,

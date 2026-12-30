@@ -762,6 +762,19 @@ class Window:
         self.wait(lambda tree: contribution in visible_text(tree, self.client()) and source in visible_text(tree, self.client())
                   and bool(controls(tree, "Check applicant for writing", BUTTONS)), "native-state", seconds=25)
 
+    def create_goal(self, title):
+        self.click("Today")
+        self.click("Create a goal")
+        self.type("Goal title", title)
+        self.click("Save goal")
+        self.texts(title, "Goal saved on this device")
+
+    def find_goal(self, title):
+        self.texts(title)
+        # The earlier-goals list is read through the data folder check; Today alone is not.
+        self.click("Find an earlier goal")
+        self.texts("No earlier goals to open.")
+
     def open_setup(self):
         self.click("Check applicant for writing")
         unavailable = "Applicant setup is unavailable in this workspace."
