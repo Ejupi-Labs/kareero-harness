@@ -123,3 +123,9 @@ Proposed clarification of FR-002, FR-004, FR-009 and SC-005 for [AC-003b](accept
 - For an official posting saved directly from a Campaign, read the saved version for the selected goal and assessment. The same title, employer or web address cannot choose a posting. The applicant can still recognize an otherwise verified original after the option to prepare an application expires.
 - Keep the original uncertain attempt and preview without a confirmed receipt. A namesake requires its own evidence. If a required original is missing, busy, inconsistent or changes during the read, withhold the response. A later successful read must establish the originals again.
 - Limit the comparison to existing synthetic records on Linux. Preserve the current report, eligibility, applicant and action boundaries. No new control or authority follows from this work.
+
+### Read a Campaign email attempt beside a personal report · 2026-12-24
+
+Proposed [AC-003c](acceptance-matrix.md) for FR-002, FR-004, FR-007 and FR-009. When I reopen **Application history** on a saved official Campaign posting, I can distinguish **Delivery uncertain** from a report I entered, even after restart. A namesake shows only its own verified evidence. If the email record cannot be verified, I can still work with my authorized reports.
+
+The [Linux read contract](contracts/read-the-original-campaign-email.md) adds only this channel to the real Direct personal view. The earlier controlled comparisons confer no ordinary permission. Complete History still requires all applicable channels. This proposal awaits independent review.

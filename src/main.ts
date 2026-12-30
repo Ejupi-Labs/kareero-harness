@@ -2,9 +2,10 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { CvDraftWorkspace, CvWordingDeparture, CvWordingDepartureApproval, LocalOrderIntent } from './campaign-cv-draft';
 import './styles.css';
 import './saved-application-packets.css';
+import './followed-companies.css';
 import { button, createStatusPublisher, escapeHtml } from './workspace-controls';
 import { watchPendingGoalFields } from './goal-field-position';
-import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
+import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, watchSavedGoalPress, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { createLocalLetterModelTest } from './local-letter-model-test';
 import { captureDocumentScroll } from './document-recovery-feedback';
@@ -35,8 +36,17 @@ import { createNativeApplicationDelivery, createNativeApplicationReadiness } fro
 import { mountVacancyAssessment } from './vacancy-assessment';
 import type { PreviousReportSaves } from './previous-report-saves';
 import { mountPriorApplicationHistory, type PriorApplicationReports, type SelectedHistoryPosting } from './prior-application-history';
+import { matchPersonalHistoryReply, mountPersonalHistoryReply } from './personal-history-reply';
+import type { HistoryReplyHandoff } from './campaign-history-replies';
 import { mountVerifiedOpeningHistory, type OriginalAssessment } from './verified-opening-assessment';
 import { mountVerifiedOpenings, verifiedOpeningActivationKey, type VerifiedOpeningReader } from './verified-openings';
+import { companyEntryUnavailable, companyOpeningStatus, companyRecordsUnavailable, mountFollowedCompaniesArrival, retainFollowedCompaniesOpener, stoppedFirstFollowNotice, type FollowedCompaniesOpener } from './followed-companies-arrival';
+import { createFollowedCompaniesNative } from './native-followed-companies';
+import { mountFollowedCompanies } from './followed-companies';
+import { createOpenApplicationNative } from './open-application-native';
+import { createCompanyPrioritiesNative } from './company-priorities-native';
+import { createCompanyNotePort } from './private-experience-native';
+import { mountExcludedEmployers, type ExcludedEmployersPort, type SavedEmployerExclusionPort } from './excluded-employers';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { createApplicationFollowup } from './application-followup';
 import { createApplicationFollowupAdapter, type ApplicationFollowupAdapter } from './local-application-followup';
@@ -46,6 +56,7 @@ import { mountEntrance } from './entrance';
 import { mountGoalDraftReview } from './goal-draft-review';
 import { createDraftAdapter, type DraftAdapter } from './local-goal-drafts';
 import { createCareerProfile } from './career-profile';
+import { applicantProfileNotice, applicantProfileProblem, applicantSetupAction } from './applicant-profile-notice';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview } from './native-applicant-review';
 import { mountWritingPreferences } from './writing-preferences';
 import { createWritingPreferenceAdapter } from './native-writing-preference-command';
@@ -72,25 +83,33 @@ import { createNativeCareerDocuments } from './native-career-documents';
 import { createGoalAdapter, isGoalId, newGoalId, validateDraft, validateGoalField, type Field, type Goal, type GoalAdapter, type GoalSummary, type Invoke } from './local-goals';
 
 type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
-type Detail = { entry?: RetainedSearchEntry; kind: 'detail'; expandedSources?: string[]; returnFocus?: string; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
+type Detail = { entry?: RetainedSearchEntry; kind: 'detail'; expandedSources?: string[]; returnFocus?: string; id: string; origin: DetailOrigin;
+  state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal; restoreHistoryAccess?: boolean };
 type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings'; from: Detail | null };
-type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView; historyReturnPress?: ListingEnterPress; returnAction?: 'open-saved-search' };
+type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView;
+  returnAction?: 'open-saved-search'; historyReturnPress?: ListingEnterPress };
 type AgentTool = { kind: 'verified-openings' } | { kind: 'verified-opening-history' } | { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
   | { kind: 'campaign-packet' } | { kind: 'gmail-approvals' } | { kind: 'assessment'; vacancyId: string }
   | { kind: 'packet'; vacancyId: string; captured?: Extract<CapturedPacketEntry, { origin: 'agent' }>; resume?: CapturedAttachments };
+type PriorHistoryChild = SavedGoalFeatureEntry<'prior_application_history'>;
 type PriorHistoryRoute = { kind: 'prior-application-history'; from: Detail; posting: SelectedHistoryPosting;
-  child: ReturnType<RetainedSearchEntry['openApplicationHistory']> };
+  child?: PriorHistoryChild; originalAcceptance?: string; restoreChild(child: PriorHistoryChild | undefined): void };
+type HistoryReplyRoute = Omit<Parameters<typeof mountPersonalHistoryReply>[1], 'back' | 'adapter' | 'makeId'> & {
+  kind: 'personal-history-reply'; from: Detail; entry: RetainedSearchEntry;
+};
 type VerifiedChild = SavedGoalFeatureEntry<'verified_openings'>;
 type AgentToolRoute = { child?: VerifiedChild; documentPacket?: boolean; entry?: RetainedSearchEntry; kind: 'agent-tool'; from: AgentRoute; tool: AgentTool;
   historyBack?: HTMLButtonElement; historyBackPress?: ListingEnterPress };
+type VerifiedOpeningsRoute = { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean; searchTerms?: string };
 type FollowedCompaniesRoute = {
   kind: 'followed-companies';
   from: Detail;
   goal: Goal;
   child?: SavedGoalFeatureEntry<'followed_companies'>;
   status: string;
+  searchTerms?: string;
 };
-type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; entry?: RetainedSearchEntry; letter?: HistoryLetterEntry; graphical?: HistoryGraphicalEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | { kind: 'campaign-activity'; todayTop: number } | Detail | AgentRoute | AgentToolRoute;
+type WorkRoute = PriorHistoryRoute | HistoryReplyRoute | FollowedCompaniesRoute | VerifiedOpeningsRoute | { kind: 'goal-material-history'; from: Detail; entry?: RetainedSearchEntry; letter?: HistoryLetterEntry; graphical?: HistoryGraphicalEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | { kind: 'campaign-activity'; todayTop: number } | Detail | AgentRoute | AgentToolRoute;
 type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' } | { kind: 'vacancy-sources' } | { kind: 'writing-preferences' })
   & { from: WorkRoute; entry?: RetainedSearchEntry; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
@@ -100,6 +119,14 @@ type Mounted = { dispose(): void; listRetainedCollections?: () => ReturnType<Ret
 type Options = {
   adapter?: GoalAdapter;
   retainedInvoke?: Invoke;
+  officialCompanyChecks?: boolean;
+  officialCompanyWebsites?: boolean;
+  openApplicationInvoke?: Invoke;
+  companyPrioritiesInvoke?: Invoke;
+  employerExclusion?: {
+    forGoal(entry: RetainedSearchEntry): ExcludedEmployersPort | undefined;
+    forSavedCompany(entry: SavedGoalFeatureEntry<'followed_companies'>): SavedEmployerExclusionPort | undefined;
+  };
   profileAdapter?: ProfileAdapter;
   writingPreferences?: WritingPreferenceAdapter;
   writingPreferenceInvoke?: Invoke;
@@ -109,6 +136,10 @@ type Options = {
   vacancyAdapter?: VacancyAdapter;
   readCampaignShortlist?: ReadCampaignShortlist;
   priorApplicationReports?: PriorApplicationReports;
+  campaignEmailHistory?: boolean;
+  /** Whether this host can ever read applicant records. */
+  applicantRecords?: boolean;
+  applicantProfile?: () => Promise<unknown>;
   previousReportSaves?: PreviousReportSaves;
   verifiedOpenings?: (goal: Goal, surface: 'direct' | 'agent') => VerifiedOpeningReader | undefined;
   inboxAdapter?: BrowserInbox;
@@ -132,7 +163,36 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const currentPantaForms = createCurrentPantaForms();
   const makeId = options.makeId ?? newGoalId;
   const doc = root.ownerDocument;
-  const hostWindow = doc.defaultView as (Window & { __KAREERO_WRITING_PREFERENCES__?: unknown }) | null;
+  const hostWindow = doc.defaultView as (Window & {
+    __KAREERO_APPLICANT_RECORDS__?: unknown;
+    __KAREERO_WRITING_PREFERENCES__?: unknown;
+    __KAREERO_CAMPAIGN_EMAIL_HISTORY__?: unknown;
+    __KAREERO_COMPANY_SOURCE_CHECK__?: unknown;
+    __KAREERO_COMPANY_WEBSITE__?: unknown;
+    __KAREERO_OPEN_APPLICATION__?: unknown;
+    __KAREERO_COMPANY_PRIORITIES__?: unknown;
+    __KAREERO_PRIVATE_COMPANY_NOTE__?: unknown;
+  }) | null;
+  // Only the native host states whether applicant records can ever be read here.
+  const applicantHost = hostWindow?.__KAREERO_APPLICANT_RECORDS__ === 1 && isTauri();
+  // Outside the desktop, in a browser preview or a component test, no native side speaks.
+  const desktop = !!(globalThis as { isTauri?: unknown }).isTauri;
+  const applicantRecords = options.applicantRecords ?? (!desktop || applicantHost);
+  const readApplicantProfile = options.applicantProfile ??
+    (applicantHost ? () => invoke('read_applicant_profile_state') : undefined);
+  let profileNotice: { route: Route; node: HTMLElement } | undefined;
+  let profileGoalReturn: { from: Detail; focus: string } | undefined;
+  const officialCompanyChecks = options.officialCompanyChecks ??
+    (hostWindow?.__KAREERO_COMPANY_SOURCE_CHECK__ === 1 && isTauri());
+  const officialCompanyWebsites = options.officialCompanyWebsites ??
+    (hostWindow?.__KAREERO_COMPANY_WEBSITE__ === 1 && isTauri());
+  const openApplicationInvoke = options.openApplicationInvoke ??
+    (hostWindow?.__KAREERO_OPEN_APPLICATION__ === 1 && isTauri() ? invoke : undefined);
+  const companyPrioritiesInvoke = options.companyPrioritiesInvoke ??
+    (hostWindow?.__KAREERO_COMPANY_PRIORITIES__ === 1 && isTauri() ? invoke : undefined);
+  const privateCompanyNotes = hostWindow?.__KAREERO_PRIVATE_COMPANY_NOTE__ === 1 && isTauri();
+  const campaignEmailHistory = options.campaignEmailHistory ??
+    (hostWindow?.__KAREERO_CAMPAIGN_EMAIL_HISTORY__ === 1 && isTauri());
   // The host marker advertises the command. Applicant authority is verified by native reads.
   const writingInvoke = options.writingPreferenceInvoke ?? (!options.writingPreferences &&
     hostWindow?.__KAREERO_WRITING_PREFERENCES__ === 1 && isTauri() ? invoke : undefined);
@@ -179,9 +239,20 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let inboxExitPress: ListingEnterPress | undefined;
   let returnedInboxPress: { key: string; modifierChanged: boolean; control: HTMLButtonElement } | undefined;
   const goalDepartureKeys = new Map<string, { start: KeyboardEvent; departure: boolean }>();
+  let companyEntryKey: string | undefined;
+  let companyArrival: ReturnType<typeof mountFollowedCompaniesArrival> | undefined;
+  let companyArrivalPage: FollowedCompaniesRoute | undefined;
+  let companyWorkspace: ReturnType<typeof mountFollowedCompanies> | undefined;
+  let exclusionsWorkspace: ReturnType<typeof mountExcludedEmployers> | undefined;
+  let exclusionsGoal: Detail | undefined;
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
+  const goalPress = watchSavedGoalPress(root, () => {
+    // Cancel a queued reveal and its resize follow-up on an already focused opener.
+    focusVersion++;
+    reading.trackFocus(null);
+  });
 
   root.innerHTML = `<div class="app-shell"><header class="app-header"><div class="brand"><img src="${markUrl}" alt="" width="32" height="32"><p>Kareero</p></div><nav class="workspace-nav" aria-label="Workspace"><button type="button" class="nav-current" data-action="today" data-focus="nav-today" aria-current="page">Today</button><button type="button" class="nav-link" data-action="settings" data-focus="nav-settings">Settings</button></nav></header><div class="workspace"><main id="main-content" class="content"></main><div class="entrance" aria-hidden="true"></div></div><footer class="app-footer"><details><summary>Artwork notice</summary><p>${escapeHtml(artworkNotice.replace(/^# Kareero artwork\s*/, ''))}</p></details></footer></div>`;
   const shell = root.querySelector<HTMLElement>('.app-shell')!;
@@ -199,7 +270,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let writingProfileReturn: { from: Route; destination: WritingProfileDestination; panel: HTMLElement;
     position: ReturnType<typeof captureDocumentScroll>; opener: HTMLElement | null; returnPreparation?: (restoreFocus: boolean) => void } | undefined;
   const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: returnFromCareerProfile,
-    returnTo: () => writingProfileReturn?.destination,
+    returnTo: () => writingProfileReturn?.destination ?? (profileGoalReturn ? 'goal' : undefined),
     ...(writingInvoke ? {
       reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
       applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),
@@ -250,7 +321,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   };
   let vacancies: ReturnType<typeof mountVacancySearch> | null = null;
   let campaignShortlist: Mounted | null = null;
-  let priorHistory: Mounted | null = null;
+  let priorHistory: ReturnType<typeof mountPriorApplicationHistory> | null = null;
+  let historyReply: ReturnType<typeof mountPersonalHistoryReply> | null = null;
   let schedule: ReturnType<typeof mountLocalSearchSchedule> | null = null;
   const inboxApi = options.inboxAdapter ?? createBrowserInbox();
   const manualApi = options.manualListingsAdapter ?? createManualListings();
@@ -333,7 +405,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         focusWithoutMovingReadingPosition(target);
         reading.trackFocus(null);
       }
-      else if (route.kind === 'today' || route.kind === 'editor' || route.kind === 'detail') {
+      else if (route.kind === 'today' || route.kind === 'editor' || route.kind === 'detail' || route.kind === 'followed-companies') {
         focusWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
         reading.revealed();
       } else {
@@ -347,13 +419,19 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function detailMarkup(view: Detail): string {
     const back = button('Back to Today', 'back-detail', { secondary: true, focus: 'back-detail' });
-    if (view.state === 'loading') return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Opening goal</h1><p class="supporting">Loading saved goal…</p>${back}</section>`;
-    if (view.state !== 'ready' || !view.goal) return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Goal unavailable</h1><div class="feedback"><p>${view.state === 'missing' ? 'This goal could not be found. Your saved work has not been changed.' : 'Can’t open this goal right now. Your saved work has not been changed.'}</p>${button('Try opening again', 'retry-detail', { focus: 'retry-detail' })}</div>${back}</section>`;
+    if (view.state === 'loading') return `<section class="detail" aria-labelledby="saved-goal-heading" aria-busy="true"><h1 id="saved-goal-heading" tabindex="-1" data-focus="detail-heading">Opening goal</h1><p class="supporting">Loading saved goal…</p>${back}</section>`;
+    if (view.state !== 'ready' || !view.goal) {
+      const historyUnavailable = view.restoreHistoryAccess && view.state !== 'missing';
+      const heading = historyUnavailable ? 'Application history unavailable' : 'Goal unavailable';
+      const reason = view.state === 'missing' ? 'This goal could not be found.'
+        : historyUnavailable ? 'Can’t restore application history for this goal right now.' : 'Can’t open this goal right now.';
+      return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">${heading}</h1><div class="feedback"><p>${reason} Your saved work has not been changed.</p>${button('Try opening again', 'retry-detail', { focus: 'retry-detail' })}</div>${back}</section>`;
+    }
     const { title, aim, createdAt } = view.goal;
-    return `<section class="goal-workspace">
+    return `<section class="goal-workspace" aria-labelledby="saved-goal-heading">
       <header class="goal-heading" data-focus-context>
         <div>
-          <h1 tabindex="-1" data-focus="detail-heading">${escapeHtml(title)}</h1>
+          <h1 id="saved-goal-heading" tabindex="-1" data-focus="detail-heading">${escapeHtml(title)}</h1>
           <p class="goal-date">Saved on this device · <time datetime="${escapeHtml(createdAt)}">${escapeHtml(savedTime(createdAt))}</time></p>
         </div>
         ${back}
@@ -375,21 +453,31 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           <div class="manual-shelf"></div>
           <div class="panta-shelf"></div>
         </div>
+        ${options.employerExclusion ? '<div data-excluded-employers></div>' : ''}
       </section>
       <div class="goal-task" data-focus-context>
         <div><h2>Add a listing</h2><p>Review a waiting browser listing or enter a posting yourself.</p></div>
         <div class="actions listing-entry"></div>
       </div>
       <div class="goal-shortlist"></div>
-      ${options.verifiedOpenings || view.entry ? `<div class="actions">${button('Requirements and evidence for previously verified openings', 'verified-opening-history', { secondary: true })}</div>` : ''}
+      ${applicantRecords && (options.verifiedOpenings || view.entry) ? `<div class="actions">${button('Requirements and evidence for previously verified openings', 'verified-opening-history', { secondary: true })}</div>` : ''}
       <div class="goal-panta"></div>
-      <div class="actions form-actions">
+      ${applicantRecords ? `<div class="actions form-actions">
         ${button('Previously verified openings', 'verified-openings', { secondary: true })}
         ${button('Followed companies', 'open-followed-companies', { secondary: true })}
-      </div>
+      </div>` : ''}
       <section class="local-search-schedule"></section>
       <div class="goal-search-host"></div>
     </section>`;
+  }
+
+  function mountGoalExclusions(view: Detail) {
+    if (!options.employerExclusion || !view.entry || exclusionsGoal === view) return;
+    const host = content.querySelector<HTMLElement>('[data-excluded-employers]');
+    const port = host && options.employerExclusion.forGoal(view.entry);
+    if (!host || !port) return;
+    exclusionsGoal = view;
+    exclusionsWorkspace = mountExcludedEmployers(host, port, () => !disposed && route === view);
   }
 
   function updateNavigation() {
@@ -401,19 +489,35 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
   }
 
-  function render(focus: string | null = null, position: { top?: number; preserve?: boolean; fallback?: string; preserveFocus?: boolean } = {}) {
+  function render(focus: string | null = null, position: {
+    top?: number; preserve?: boolean; fallback?: string; preserveFocus?: boolean;
+    historyReturn?: SelectedHistoryPosting;
+  } = {}, companyOpener?: FollowedCompaniesOpener) {
     if (route.kind !== 'inbox' || route.from) inboxExitPress = undefined;
     if (route.kind !== 'today') returnedInboxPress = undefined;
-    if (disposed) return;
+    if (disposed || companyArrivalPage === route) return;
     if (goalDeparture && goalDeparture.route !== route) cancelGoalDeparture();
+    companyArrival?.dispose();
+    companyArrival = undefined;
+    companyArrivalPage = undefined;
+    companyWorkspace?.dispose();
+    companyWorkspace = undefined;
+    if (route !== exclusionsGoal) {
+      exclusionsWorkspace?.dispose();
+      exclusionsWorkspace = undefined;
+      exclusionsGoal = undefined;
+    }
     if (writingProfileReturn) {
       if (route.kind === 'profile') return;
       closeWritingProfile();
     }
     stopCaretCorrection?.();
     stopCaretCorrection = undefined;
+    if (profileNotice && profileNotice.route !== route) { profileNotice.node.remove(); profileNotice = undefined; }
+    if (route.kind !== 'profile') profileGoalReturn = undefined;
     if (route.kind !== 'editor') releaseOpeningKey();
-    const entry = route.kind === 'detail' || route.kind === 'agent' || route.kind === 'agent-tool' || route.kind === 'goal-material-history' || isSettingsRoute(route) ? route.entry : undefined;
+    const entry = route.kind === 'detail' || route.kind === 'agent' || route.kind === 'agent-tool'
+      || route.kind === 'personal-history-reply' || route.kind === 'goal-material-history' || isSettingsRoute(route) ? route.entry : undefined;
     const child = route.kind === 'verified-openings' || route.kind === 'agent-tool' ? route.child : undefined;
     if (mountedVerifiedChild !== child) {
       mountedVerifiedChild?.close();
@@ -430,6 +534,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     const searchGoal = route.kind === 'detail' && route.state === 'ready' ? route.goal ?? null : null;
     if (searchGoal && searchGoal.id === mountedSearchGoal?.id && searchGoal.createdAt === mountedSearchGoal.createdAt) {
+      if (route.kind === 'detail') mountGoalExclusions(route);
       restoreFocus(focus);
       return;
     }
@@ -457,15 +562,26 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const selection: Parameters<typeof restoreFocus>[1] = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
       ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : undefined;
     updateNavigation();
+    if (historyReply && route.kind !== 'personal-history-reply') { historyReply.dispose(); historyReply = null; }
     if (priorHistory && route.kind !== 'prior-application-history') { priorHistory.dispose(); priorHistory = null; }
     if (route.kind === 'prior-application-history') {
       const page = route;
-      priorHistory ??= mountPriorApplicationHistory(content, page.posting.reference, page.child, () => {
-        if (route !== page) return;
-        page.from.entry = page.child?.returnToParent();
+      priorHistory ??= mountPriorApplicationHistory(content, page.posting.reference, page.child, (restorePosting?: boolean) => {
+        if (route !== page || !mayLeavePrivateExperience()) return;
+        const entry = page.child?.returnToParent(restorePosting === true ? true : undefined);
+        if (page.child && !entry) {
+          // A withdrawn child cannot return its parent. Reopen through the saved goal.
+          void openGoal(page.from.id, page.from.origin, 'campaign-shortlist-heading', page.from.expandedSources, { restoreHistoryAccess: true });
+          return;
+        }
+        page.from.entry = entry;
         route = page.from;
-        render('campaign-shortlist-heading');
-      }, options.priorApplicationReports, options.retainedInvoke, options.previousReportSaves);
+        render('campaign-shortlist-heading', restorePosting === true ? { historyReturn: page.posting } : {});
+      }, options.priorApplicationReports, options.retainedInvoke, options.previousReportSaves, campaignEmailHistory, {
+        originalAcceptance: page.originalAcceptance,
+        handoff: page.child && page.from.goal ? request => transferHistoryReply(page, request) : undefined,
+      });
+      offerApplicantSetup(page);
       return;
     }
     if (agentSession && route.kind !== 'agent') { agentSession.dispose(); agentSession = null; }
@@ -500,17 +616,26 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         };
         verifiedOpenings = page.history
           ? mountVerifiedOpeningHistory(content, page.goal, reader?.history ?? reader?.assessment, 'Back to goal', back)
-          : mountVerifiedOpenings(content, page.goal, reader, 'Back to goal', back, pendingAssessments(page.goal), verifiedEntryKey);
+          : mountVerifiedOpenings(content, page.goal, reader, 'Back to goal', back, pendingAssessments(page.goal), verifiedEntryKey, {
+            terms: page.searchTerms,
+            reviewCompanies: page.child ? terms => openFollowedCompanies(undefined, { page, terms }) : undefined,
+          });
+        offerApplicantSetup(page);
       }
       return;
     }
     if (route.kind === 'followed-companies') {
-      content.innerHTML = `<section class="detail" aria-labelledby="followed-companies-heading">
+      const shelf = `<section class="detail followed-companies" aria-labelledby="followed-companies-heading" aria-busy="${route.status === companyOpeningStatus}" data-focus-context>
         <h1 id="followed-companies-heading" tabindex="-1" data-focus="followed-companies-heading">Followed companies</h1>
-        <p class="supporting">${escapeHtml(route.goal.title)}</p>
-        <p id="followed-companies-status" class="supporting" role="status">${escapeHtml(route.status)}</p>
-        <div class="actions">${button('Back to goal', 'back-from-followed-companies', { secondary: true })}</div>
+        <p id="followed-companies-goal" class="followed-companies-goal">${escapeHtml(route.goal.title)}</p>
+        <div id="followed-companies-answer" role="status" aria-live="off" aria-atomic="true"><p id="followed-companies-status" class="followed-companies-status">${escapeHtml(route.status)}</p></div>
+        <div class="actions">${button(route.searchTerms === undefined ? 'Back to goal' : 'Back to search results', 'back-from-followed-companies', { secondary: true })}</div>
+        <div data-followed-companies-workspace></div>
       </section>`;
+      if (companyOpener) {
+        retainFollowedCompaniesOpener(content, companyOpener);
+        content.insertAdjacentHTML('beforeend', shelf);
+      } else content.innerHTML = shelf;
       restoreFocus(focus ?? oldKey);
       return;
     }
@@ -534,6 +659,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       }, !page.letter && !page.graphical);
       return;
     }
+    if (route.kind === 'personal-history-reply') {
+      const page = route;
+      historyReply ??= mountPersonalHistoryReply(content, {
+        ...page, adapter: agentAdapter, makeId,
+        back: () => { if (route === page) backToOriginalHistory(page); },
+      });
+      return;
+    }
     if (route.kind === 'agent') {
       if (!agentSession) {
         const session = route;
@@ -551,7 +684,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
             const saved = mail.review.packet;
             if (mail.origin === 'goal') {
               const { id, origin, expandedSources } = session.from;
-              void openGoal(id, origin, 'browser-documents', expandedSources, mail.review);
+              void openGoal(id, origin, 'browser-documents', expandedSources, { resume: mail.review });
             } else if (mail.vacancy && saved.operation.vacancyId === mail.vacancy.id) {
               openAgentTool(session, {
                 kind: 'packet', vacancyId: mail.vacancy.id, resume: mail.review,
@@ -567,8 +700,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           registerPacket: request => registerGoalPacket(session.goal.id, request),
           leave: (enter, opener, authority) => { if (route === session) leaveCurrentGoal(enter, opener, authority); },
           inbox: () => openAgentTool(session, { kind: 'browser-inbox' }),
-          verifiedOpenings: () => openAgentTool(session, { kind: 'verified-openings' }),
-          verifiedOpeningHistory: options.verifiedOpenings || session.entry
+          verifiedOpenings: applicantRecords ? () => openAgentTool(session, { kind: 'verified-openings' }) : undefined,
+          verifiedOpeningHistory: applicantRecords && (options.verifiedOpenings || session.entry)
             ? () => openAgentTool(session, { kind: 'verified-opening-history' }) : undefined,
           online: () => openAgentTool(session, { kind: 'online-discovery' }),
           panta: () => openAgentTool(session, { kind: 'panta' }),
@@ -583,6 +716,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (route.kind === 'agent-tool') {
       if (!agentTool) agentTool = mountAgentTool(route,
         route.tool.kind === 'browser-inbox' ? takeOpeningPress(active) : undefined);
+      if (route.tool.kind === 'verified-openings' || route.tool.kind === 'verified-opening-history') offerApplicantSetup(route);
       return;
     }
     if (route.kind === 'portal-passwords') {
@@ -629,7 +763,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           const from = page.from?.id === goal.id ? page.from : undefined;
           const expanded = [...new Set([...(from?.expandedSources ?? []), 'browser-shelf'])];
           const origin = from?.origin ?? (confirmed?.id === goal.id ? 'confirmed' : recent?.id === goal.id ? 'recent' : 'earlier');
-          void openGoal(goal.id, origin, 'browser-documents', expanded, undefined, { goal, listing });
+          void openGoal(goal.id, origin, 'browser-documents', expanded, { linked: { goal, listing } });
         },
       });
       return;
@@ -740,18 +874,26 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const registerPacket: RegisterGoalPacket = request => registerGoalPacket(searchGoal.id, request);
       const shortlist = place('.goal-shortlist');
       const origin = route;
+      const returnedEntry = position.historyReturn && origin.kind === 'detail' ? origin.entry : undefined;
+      if (origin.kind === 'detail') mountGoalExclusions(origin);
       campaignShortlist = mountCampaignShortlist(shortlist, searchGoal.id, options.readCampaignShortlist,
         (panel, row, back) => {
           if (origin.kind !== 'detail') throw new Error('Goal detail unavailable');
           return mountSessionPacket(panel, { kind: 'agent', from: origin, goal: searchGoal, view: {} }, back, row);
-        }, true, {
+        }, true, !applicantRecords ? undefined : {
           goalTitle: searchGoal.title,
+          returnTo: position.historyReturn,
+          async takeReturnedSummary() {
+            if (!returnedEntry || route !== origin || origin.kind !== 'detail' || origin.entry !== returnedEntry) return;
+            const summary = await returnedEntry.takePersonalHistoryReturn();
+            if (route === origin && origin.entry === returnedEntry) return summary;
+          },
           open(posting) {
             if (route !== origin || origin.kind !== 'detail') return;
             leaveCurrentGoal(() => {
               if (route !== origin) return;
-              const child = origin.entry?.openApplicationHistory({ campaignId: posting.campaignId, assessmentId: posting.assessmentId });
-              route = { kind: 'prior-application-history', from: rememberOpenSources(origin), posting, child };
+              const child = origin.entry?.openApplicationHistory(posting);
+              route = priorHistoryRoute(rememberOpenSources(origin), posting, child);
               render();
             });
           },
@@ -860,6 +1002,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     };
   }
 
+  function mayLeavePrivateExperience() {
+    if (route.kind === 'followed-companies') return companyWorkspace?.mayLeave() ?? true;
+    if (route === exclusionsGoal) return exclusionsWorkspace?.mayLeave() ?? true;
+    if (route.kind === 'prior-application-history') return priorHistory?.mayLeave() ?? true;
+    return true;
+  }
+
   function leaveCurrentGoal(enter: () => void,
     opener = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null,
     authority?: { signal: AbortSignal; current(): boolean; verify(): Promise<boolean> },
@@ -873,7 +1022,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     cancelGoalDeparture();
-    if (route.kind === 'agent' && agentSession?.canLeave() === false) return;
+    if (!mayLeavePrivateExperience()
+      || route.kind === 'agent' && agentSession?.canLeave() === false
+      || route.kind === 'personal-history-reply' && historyReply?.canLeave() === false) return;
     if (authority?.signal.aborted) return;
     const attempt = { route, opener, lifetime: new AbortController() };
     goalDeparture = attempt;
@@ -920,7 +1071,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const finish = (allowed: boolean) => {
       if (goalDeparture !== attempt) return;
       const canLeave = allowed && approvals.length === requests.length && (!wording || !!wordingApproval) && current()
-        && (route.kind !== 'agent' || agentSession?.canLeave() !== false);
+        && (route.kind !== 'agent' || agentSession?.canLeave() !== false)
+        && (route.kind !== 'personal-history-reply' || historyReply?.canLeave() !== false)
+        && mayLeavePrivateExperience();
       cancelGoalDeparture();
       if (canLeave) enter();
     };
@@ -978,43 +1131,204 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
   }
 
-  function openFollowedCompanies(opener: HTMLButtonElement) {
-    const from = route;
+  function openFollowedCompanies(opener?: HTMLButtonElement, reopening?: { page: VerifiedOpeningsRoute; terms: string }) {
+    if (reopening && (route !== reopening.page || reopening.page.history)) return;
+    const from = reopening?.page.from ?? route;
     if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) return;
     const goal = from.goal;
+    const active = doc.activeElement;
+    const initialFocus = focusVersion;
+    const stillReading = reading.capture();
     leaveCurrentGoal(() => {
+      const owns = focusVersion === initialFocus && doc.activeElement === active && stillReading() &&
+        !doc.hidden && doc.hasFocus();
       epoch++;
-      const child = from.entry?.openFeature('followed_companies');
-      const heldStatus = 'Followed companies are unavailable for this goal.';
+      const parent = reopening ? { ...from, entry: reopening.page.child?.returnToParent() } : rememberOpenSources(from);
+      const child = parent.entry?.openFeature('followed_companies');
+      const heldStatus = companyEntryUnavailable;
       const page: FollowedCompaniesRoute = {
-        kind: 'followed-companies', from: rememberOpenSources(from), goal, child,
-        status: child ? 'Opening followed companies…' : heldStatus,
+        kind: 'followed-companies', from: parent, goal, child, searchTerms: reopening?.terms,
+        status: child ? companyOpeningStatus : heldStatus,
       };
+      const wrapper = active instanceof HTMLButtonElement && active.matches('[data-action="open-followed-companies"]')
+        ? active.closest<HTMLElement>('.goal-workspace') : null;
+      const opener = owns && doc.getSelection()?.isCollapsed !== false && active instanceof HTMLButtonElement
+        && wrapper?.parentElement === content ? { control: active, wrapper } : undefined;
       route = page;
-      render('followed-companies-heading');
-      if (!child) return;
-
-      // The entry can be confirmed without accessing company records.
-      function showStatus(status: string) {
+      render(null, {}, opener);
+      if (opener) {
+        opener.control.getBoundingClientRect();
+        reading.trackFocus(opener.control);
+      }
+      const arrival = mountFollowedCompaniesArrival(content, owns, companyEntryKey, reading.capture(),
+        () => restoreFocus('followed-companies-heading'), opener);
+      companyArrival = arrival;
+      companyArrivalPage = page;
+      function showStatus(status: string, more?: () => void) {
         if (disposed || route !== page) return;
         page.status = status;
-        const liveStatus = content.querySelector('#followed-companies-status');
-        if (liveStatus) liveStatus.textContent = status;
+        arrival.settle(status, more);
       }
-      void child.useCurrent(async () => true).then(
-        admitted => showStatus(admitted ? 'Saved company records are unavailable.' : heldStatus),
-        () => showStatus(heldStatus),
-      );
+      let retired = false;
+      let entryHeld = false;
+      // The entry could not be opened. Say what is missing when the profile is the reason.
+      function holdEntry() {
+        if (!readApplicantProfile) { showStatus(heldStatus); return; }
+        if (entryHeld) return;
+        entryHeld = true;
+        void applicantProfileProblem(readApplicantProfile).then(problem => {
+          if (disposed || route !== page) return;
+          showStatus(problem ?? heldStatus);
+          if (problem) {
+            content.querySelector('#followed-companies-answer')?.after(applicantSetupAction(doc, openApplicantSetup));
+          }
+        });
+      }
+      const currentCompanyVisit = () => !disposed && route === page && !retired;
+      const retireVisit = () => {
+        if (!currentCompanyVisit()) return;
+        retired = true;
+        if (!companyWorkspace) { holdEntry(); return; }
+        const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
+        const restoreBack = workspace?.contains(doc.activeElement);
+        companyWorkspace.dispose();
+        companyWorkspace = undefined;
+        page.status = heldStatus;
+        content.querySelector('.followed-companies')?.removeAttribute('aria-busy');
+        const answer = content.querySelector<HTMLElement>('#followed-companies-answer');
+        const status = content.querySelector<HTMLElement>('#followed-companies-status');
+        answer?.setAttribute('role', 'status');
+        answer?.setAttribute('aria-live', 'polite');
+        if (status) status.textContent = heldStatus;
+        if (restoreBack && !doc.hidden) {
+          content.querySelector<HTMLButtonElement>('[data-action="back-from-followed-companies"]')?.focus();
+        }
+      };
+      if (!child) { holdEntry(); return; }
+      const native = createFollowedCompaniesNative(child, options.retainedInvoke, retireVisit,
+        officialCompanyChecks, officialCompanyWebsites, !!openApplicationInvoke);
+      const openApplication = openApplicationInvoke && createOpenApplicationNative(child, openApplicationInvoke, retireVisit);
+      const companyNote = privateCompanyNotes
+        ? createCompanyNotePort(options.retainedInvoke ?? invoke, work => child.useCurrent(work), doc, retireVisit)
+        : undefined;
+      const priorities = companyPrioritiesInvoke && {
+        create: createCompanyPrioritiesNative(child, companyPrioritiesInvoke, retireVisit),
+        goalDetail: [page.goal.aim, 'Saved on this device · ' + savedTime(page.goal.createdAt)].filter(Boolean).join(' · '),
+      };
+      void native.readShelf().then(result => {
+        if (!currentCompanyVisit()) return;
+        if (!result) { holdEntry(); return; }
+        if (result.status === 'unavailable') {
+          showStatus(companyRecordsUnavailable, () => {
+            const notice = doc.createElement('p');
+            notice.textContent = stoppedFirstFollowNotice;
+            content.querySelector('[data-followed-companies-workspace]')?.append(notice);
+          });
+          return;
+        }
+        const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
+        if (workspace && currentCompanyVisit()) {
+          companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit,
+            options.employerExclusion?.forSavedCompany(child), openApplication, companyNote, priorities);
+          showStatus(result.status === 'available' ? 'Choose a company to view its saved evidence.'
+            : 'You can follow a company for this goal.');
+        }
+      }, holdEntry);
     }, opener);
   }
 
   function returnFromFollowedCompanies() {
-    if (route.kind !== 'followed-companies') return;
-    const { from, child } = route;
+    if (route.kind !== 'followed-companies' || !mayLeavePrivateExperience()) return;
+    const { from, child, searchTerms, goal } = route;
     const entry = child ? child.returnToParent() : from.entry;
     epoch++;
+    if (searchTerms !== undefined) {
+      route = { kind: 'verified-openings', from: { ...from, entry }, goal, history: false, searchTerms,
+        child: entry?.openFeature('verified_openings') };
+      render();
+      return;
+    }
     route = { ...from, entry };
     render('open-followed-companies');
+  }
+
+  function priorHistoryRoute(from: Detail, posting: SelectedHistoryPosting, opening?: PriorHistoryChild,
+    originalAcceptance?: string): PriorHistoryRoute {
+    let owned = opening;
+    let closed = false;
+    const child: PriorHistoryChild | undefined = opening && {
+      feature: 'prior_application_history',
+      async useCurrent(work) { return owned?.useCurrent(work) ?? null; },
+      returnToParent(personalHistory) {
+        const previous = owned;
+        owned = undefined;
+        return previous?.returnToParent(personalHistory);
+      },
+      close() {
+        closed = true;
+        owned?.close();
+        owned = undefined;
+      },
+    };
+    return {
+      kind: 'prior-application-history', from, posting, child, originalAcceptance,
+      restoreChild(next) {
+        if (closed) { next?.close(); return; }
+        owned?.close();
+        owned = next;
+      },
+    };
+  }
+
+  function freshHistoryEntry(from: Detail, posting: SelectedHistoryPosting) {
+    const opening = openPersonGoal(from.id, options.retainedInvoke, true);
+    // The exact posting read also checks the saved goal title. Retire a failed
+    // opening through its child when the History visit is closed.
+    void opening.goal.catch(() => {});
+    return opening.entry.openApplicationHistory(posting);
+  }
+
+  async function transferHistoryReply(page: PriorHistoryRoute, request: Parameters<HistoryReplyHandoff>[0]):
+    ReturnType<HistoryReplyHandoff> {
+    const { reference, replies, signal } = request;
+    const goal = page.from.goal;
+    if (route !== page || disposed || signal.aborted || !page.child || !goal) return 'unavailable';
+    const hold = request.begin();
+    if (hold) return { hold };
+    const parent = page.child.returnToParent();
+    const entry = parent?.move('enter_person_agent');
+    if (!entry) {
+      parent?.close();
+      return 'unavailable';
+    }
+    let retired = false;
+    const recover = () => {
+      if (retired) return;
+      retired = true;
+      entry.close();
+      if (route === page && !disposed) page.restoreChild(freshHistoryEntry(page.from, page.posting));
+    };
+    signal.addEventListener('abort', recover, { once: true });
+    try {
+      const snapshot = await entry.takeRetainedAgentSession();
+      if (signal.aborted || route !== page || disposed) { recover(); return 'unavailable'; }
+      const application = snapshot && matchPersonalHistoryReply(snapshot, goal, page.posting, reference, replies);
+      if (!snapshot || !application) { recover(); return 'unavailable'; }
+      signal.removeEventListener('abort', recover);
+      epoch++;
+      route = { kind: 'personal-history-reply', from: page.from, goal, entry, posting: page.posting, reference, snapshot, application };
+      render();
+      return 'moved';
+    } finally {
+      signal.removeEventListener('abort', recover);
+    }
+  }
+
+  function backToOriginalHistory(page: HistoryReplyRoute) {
+    const child = freshHistoryEntry(page.from, page.posting);
+    epoch++;
+    route = priorHistoryRoute(page.from, page.posting, child, page.reference);
+    render();
   }
 
   function openAgent(opener: HTMLButtonElement, directSearch = false, prepare?: () => AgentView | undefined) {
@@ -1277,7 +1591,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         return;
       }
       const entry = from.kind === 'agent' || from.kind === 'agent-tool' ? from.entry?.move('suspend_person_agent_view') : undefined;
-      route = { kind, from: from.kind === 'prior-application-history' || from.kind === 'goal-material-history' ? from.from : from, focus: from.kind === 'goal-material-history' ? 'open-material-history' : focus, entry, direct: kind === 'connections' };
+      route = { kind, from: from.kind === 'prior-application-history' || from.kind === 'goal-material-history' || from.kind === 'personal-history-reply' ? from.from : from, focus: from.kind === 'goal-material-history' ? 'open-material-history' : focus, entry, direct: kind === 'connections' };
       render('settings-heading');
     }, opener, undefined, true);
   }
@@ -1296,7 +1610,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (fromWorkspaceSettings) delete from.view.returnFocus;
     else if (from.kind === 'agent') from.view.returnFocus = focus === 'verified-openings' || focus === 'verified-opening-history' ? focus : 'connections';
     if (from.kind === 'detail' && (from.state === 'loading' || from.entry || focus === 'verified-openings' || focus === 'verified-opening-history')) {
-      void openGoal(from.id, from.origin, focus ?? 'nav-settings', from.expandedSources);
+      void openGoal(from.id, from.origin, focus ?? 'nav-settings', from.expandedSources, { restoreHistoryAccess: from.restoreHistoryAccess });
       return;
     }
     if (from.kind === 'editor' && draft?.saved) render('open-saved', { top: 0 });
@@ -1356,7 +1670,42 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return held;
   }
 
+  /** Open the place where an applicant is confirmed, keeping the goal to come back to. */
+  function openApplicantSetup() {
+    let from: Detail, focus: string;
+    if (route.kind === 'followed-companies') [from, focus] = [route.from, 'open-followed-companies'];
+    else if (route.kind === 'verified-openings') [from, focus] = [route.from, route.history ? 'verified-opening-history' : 'verified-openings'];
+    else if (route.kind === 'prior-application-history') [from, focus] = [route.from, 'campaign-shortlist-heading'];
+    else if (route.kind === 'agent-tool') [from, focus] = [route.from.from, route.tool.kind];
+    else return;
+    leaveCurrentGoal(() => {
+      epoch++; refreshAfterToday = false;
+      profileGoalReturn = { from, focus };
+      route = { kind: 'profile' };
+      render();
+      profile.openApplicantSetup();
+    });
+  }
+
+  /** Verified openings and History explain their own state, so add only the missing profile. */
+  function offerApplicantSetup(page: Route) {
+    if (!readApplicantProfile || profileNotice?.route === page) return;
+    const node: HTMLElement = doc.createElement('div');
+    const held = profileNotice = { route: page, node };
+    void applicantProfileProblem(readApplicantProfile).then(problem => {
+      if (!problem || disposed || route !== page || profileNotice !== held) return;
+      held.node = applicantProfileNotice(doc, problem, openApplicantSetup);
+      content.append(held.node);
+    });
+  }
+
   function returnFromCareerProfile() {
+    if (!writingProfileReturn && profileGoalReturn) {
+      const { from, focus } = profileGoalReturn;
+      profileGoalReturn = undefined;
+      void openGoal(from.id, from.origin, focus, from.expandedSources);
+      return;
+    }
     if (!writingProfileReturn) { goToday('profile'); return; }
     const active = doc.activeElement;
     const ownsFocus = !doc.hidden && doc.hasFocus() && writingProfileReturn.panel.contains(active);
@@ -1406,6 +1755,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function enterEditor(resume: boolean) {
+    if (!mayLeavePrivateExperience()) return;
     if (!resume) {
       if (draft) return;
       draft = { title: '', aim: '', id: null, attempt: null, uncertain: false, conflict: false, saving: false, saved: null, message: '', error: null, discardPrompt: false };
@@ -1418,14 +1768,20 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   async function openGoal(id: string, origin: DetailOrigin, returnFocus?: string, expandedSources?: string[],
-    resume?: CapturedAttachments, linked?: { goal: Goal; listing: BrowserListing }) {
+    { restoreHistoryAccess = false, resume, linked }: {
+      restoreHistoryAccess?: boolean;
+      resume?: CapturedAttachments;
+      linked?: { goal: Goal; listing: BrowserListing };
+    } = {}) {
+    if (!mayLeavePrivateExperience()) return;
     epoch++;
     const owner = epoch;
     refreshAfterToday = false;
     if (route.kind === 'today') todayPosition = doc.scrollingElement?.scrollTop ?? 0;
     if (route.kind === 'editor' || route.kind === 'goal-draft') todayPosition = 0;
-    const native = options.retainedInvoke || !options.adapter ? openPersonGoal(id, options.retainedInvoke) : undefined;
-    route = { kind: 'detail', id, origin, state: 'loading', entry: native?.entry };
+    const native = restoreHistoryAccess || options.retainedInvoke || !options.adapter
+      ? openPersonGoal(id, options.retainedInvoke, restoreHistoryAccess) : undefined;
+    route = { kind: 'detail', id, origin, state: 'loading', entry: native?.entry, expandedSources, restoreHistoryAccess };
     render('detail-heading', { top: 0 });
     const linkedRead = linked && followLinkedPreparation(content);
     const stillReadingHere = reading.capture();
@@ -1440,7 +1796,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const opened = result.ok && result.value.id === id;
     if (result.ok && opened) route = { kind: 'detail', id, origin, state: 'ready', goal: result.value, expandedSources, entry: native?.entry };
     else route = {
-      kind: 'detail', id, origin, returnFocus, expandedSources,
+      kind: 'detail', id, origin, returnFocus, expandedSources, restoreHistoryAccess,
       state: !result.ok && result.code === 'goal_not_found' ? 'missing' : 'unavailable',
     };
     const active = doc.activeElement as HTMLElement | null;
@@ -1454,13 +1810,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     });
     if (stillHere && returnedFocus === 'browser-documents') {
       if (resume) goalListings?.resume(resume);
-      if (linked && continueToLinked && result.ok) {
+      else if (linked && continueToLinked && result.ok) {
         if (result.value.createdAt === linked.goal.createdAt && result.value.title === linked.goal.title)
           goalListings?.prepareLinked(linked.listing);
         else announce('Kareero could not confirm the linked listing and its goal.');
       }
     }
-    if (!opened) announce(!result.ok && result.code === 'goal_not_found' ? 'This goal could not be found.' : 'Can’t open this goal right now.');
+    if (!opened) announce(!result.ok && result.code === 'goal_not_found' ? 'This goal could not be found.'
+      : restoreHistoryAccess ? 'Can’t restore application history for this goal right now.' : 'Can’t open this goal right now.');
   }
 
   async function saveDraft() {
@@ -1658,15 +2015,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           render();
         }
         break;
-      case 'compare-directions': epoch++; refreshAfterToday = false; route = {kind: 'directions'}; render(); break;
+      case 'compare-directions':
+        if (mayLeavePrivateExperience()) { epoch++; refreshAfterToday = false; route = {kind: 'directions'}; render(); }
+        break;
       case 'today': if (route.kind !== 'today') goToday('nav', target); break;
-      case 'open-profile': epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); break;
+      case 'open-profile':
+        if (mayLeavePrivateExperience()) { epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); }
+        break;
       case 'create': enterEditor(false); break;
       case 'resume': enterEditor(true); break;
       case 'back-editor': goToday('editor', target); break;
       case 'back-detail': goToday('detail', target); break;
       case 'retry-today': if (todayRead !== 'loading') void loadToday(); break;
-      case 'open-goal-draft': epoch++; route = { kind: 'goal-draft' }; render(); break;
+      case 'open-goal-draft':
+        if (mayLeavePrivateExperience()) { epoch++; route = { kind: 'goal-draft' }; render(); }
+        break;
       case 'open-recent': if (recent) void openGoal(recent.id, 'recent'); break;
       case 'open-confirmed': if (confirmed) void openGoal(confirmed.id, 'confirmed'); break;
       case 'open-saved': if (draft?.saved) void openGoal(draft.saved.id, 'saved'); break;
@@ -1687,7 +2050,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         break;
       }
       case 'retry-detail':
-        if (route.kind === 'detail') void openGoal(route.id, route.origin, route.returnFocus, route.expandedSources);
+        if (route.kind === 'detail') void openGoal(route.id, route.origin, route.returnFocus, route.expandedSources, { restoreHistoryAccess: route.restoreHistoryAccess });
         break;
       case 'ask-discard': if (draft && !draft.saving) { draft.discardPrompt = true; render('keep-draft'); } break;
       case 'keep-draft': if (draft) { draft.discardPrompt = false; render('ask-discard'); } break;
@@ -1755,7 +2118,23 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       !event.repeat && !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled'))
       goalDepartureKeys.set(key, { start: event, departure: choice });
   }
+  const replyNavigationKeys = new Map<string, { opener: HTMLButtonElement; blocked: boolean }>();
+  const replyNavigationKey = (event: KeyboardEvent) => event.key === 'Enter' ? listingEnterKey(event)
+    : event.key === ' ' || event.key === 'Spacebar' ? 'Space' : null;
+  function onReplyNavigationKeyDown(event: KeyboardEvent) {
+    const key = replyNavigationKey(event);
+    const target = event.target;
+    if (!key || event.isComposing || !(target instanceof HTMLElement)) return;
+    const previous = replyNavigationKeys.get(key);
+    if (previous) { event.preventDefault(); return; }
+    if (!(target instanceof HTMLButtonElement) || !target.hasAttribute('data-reply-history-navigation')) return;
+    const blocked = event.repeat || !!target.closest('[hidden], [inert], [aria-disabled="true"], :disabled');
+    replyNavigationKeys.set(key, { opener: target, blocked });
+    if (blocked) event.preventDefault();
+  }
   function onOpeningKeyDown(event: KeyboardEvent) {
+    onReplyNavigationKeyDown(event);
+    if (event.defaultPrevented) return;
     if (event.target instanceof HTMLElement && event.target.closest('[hidden], [inert]')) return;
     if (event.key === 'Enter' && event.repeat && event.target instanceof HTMLButtonElement &&
       event.target.matches('[data-action="open-writing-preferences"]')) { event.preventDefault(); return; }
@@ -1766,6 +2145,17 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       verifiedEntryKey = verifiedOpeningActivationKey(event);
     }
     if (event.defaultPrevented || event.isComposing) return;
+    if (event.target instanceof HTMLButtonElement && event.target.matches('[data-action="open-followed-companies"], [data-review-followed-companies]')) {
+      const key = verifiedOpeningActivationKey(event);
+      if (key && event.repeat) { event.preventDefault(); return; }
+      if (key) companyEntryKey = key;
+    }
+    if (route.kind === 'followed-companies' && route.searchTerms !== undefined && event.target instanceof HTMLButtonElement
+      && event.target.matches('[data-action="back-from-followed-companies"]')) {
+      const key = verifiedOpeningActivationKey(event);
+      if (key && event.repeat) { event.preventDefault(); return; }
+      if (key) verifiedEntryKey = key;
+    }
     if (route.kind === 'agent-tool' && route.tool.kind === 'verified-opening-history') {
       const earlier = route.historyBackPress;
       if (earlier && isListingEnterModifier(event)) earlier.modifierChanged = true;
@@ -1789,8 +2179,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       ? { start: event, modifierChanged: false } : undefined;
   }
   function onOpeningKeyUp(event: KeyboardEvent) {
+    const key = replyNavigationKey(event);
+    const press = key && replyNavigationKeys.get(key);
+    if (key) replyNavigationKeys.delete(key);
+    if (press && (press.blocked || event.target !== press.opener)) event.preventDefault();
     onEditorKeyUp(event);
     if (verifiedEntryKey === verifiedOpeningActivationKey(event)) verifiedEntryKey = undefined;
+    if (companyEntryKey === verifiedOpeningActivationKey(event)) companyEntryKey = undefined;
     if (event.key === 'Enter') {
       if (inboxExitPress && listingEnterKey(event) === listingEnterKey(inboxExitPress.start)) inboxExitPress = undefined;
       if (returnedInboxPress && listingEnterKey(event) === returnedInboxPress.key) returnedInboxPress = undefined;
@@ -1822,8 +2217,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (event.target === returnedInboxPress?.control) returnedInboxPress = undefined;
   }
   function releaseOpeningKeys() {
+    replyNavigationKeys.clear();
     releaseOpeningKey();
     verifiedEntryKey = undefined;
+    companyEntryKey = undefined;
     pendingOpeningPress = undefined;
     releaseInboxExit();
     goalDepartureKeys.clear();
@@ -1832,6 +2229,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
   function onOpeningVisibility() {
     if (!doc.hidden) return;
+    companyEntryKey = undefined;
+    replyNavigationKeys.clear();
     releaseInboxExit();
     pendingOpeningPress = undefined;
     goalDepartureKeys.clear();
@@ -1856,20 +2255,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         '.goal-heading, .goal-actions, .goal-task, .saved-group > button, .saved-rows > .button, .saved-actions, ' +
         '.saved-pagination, .manual-shelf .vacancy-search, .captured-packet, .application-fact-visit, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
         '.panta-start, .vacancy-search .panta-fields, .vacancy-search .panta-review, .listing-workspace, ' +
-        '.agent-heading, .agent-saved, .campaign-publication-row'));
+        '.agent-heading, .agent-saved, .campaign-publication-row, .followed-companies'));
     const preserve = target instanceof HTMLElement && restoringReadingPosition(target);
     // A shortlist retry lands at the heading once. It must not scroll back there after publication.
     const temporaryHeading = tracked && target.matches('.campaign-shortlist > h2');
-    reading.trackFocus(tracked && !preserve && !temporaryHeading ? target : null);
+    const pressed = goalPress.active(target);
+    reading.trackFocus(tracked && !preserve && !temporaryHeading && !pressed ? target : null);
     if (restoringFocus || preserve) return;
     const version = ++focusVersion;
-    if (!tracked) return;
+    if (!tracked || pressed || companyArrival?.pointerActive(target)) return;
     // The captured editor reveals these with their labels and cancels late Tab movement on user input.
     if (target.closest('.captured-packet') && target.matches(
       '.packet-question > input, .packet-question > textarea, [data-packet-review-control], ' +
       '[data-packet-review-save], [data-packet-decision], .packet-document-heading')) return;
     queueMicrotask(() => {
-      if (disposed || version !== focusVersion || doc.activeElement !== target) return;
+      if (disposed || version !== focusVersion || doc.activeElement !== target || companyArrival?.pointerActive(target)) return;
       if (campaignControl && !doc.hasFocus()) return;
       // The campaign controls need only the three pixel outline and its three pixel offset.
       revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'), undefined, campaignControl ? 6 : undefined);
@@ -1896,6 +2296,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     priorHistory?.dispose();
     mountedVerifiedChild?.close();
     mountedFollowedCompanies?.close();
+    companyArrival?.dispose();
+    companyWorkspace?.dispose();
+    exclusionsWorkspace?.dispose();
     epoch++;
     todaySequence++;
     vacancies?.dispose();
@@ -1907,6 +2310,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     applications?.dispose();
     campaignActivity?.dispose();
     agentSession?.dispose();
+    historyReply?.dispose();
     materialHistory?.dispose();
     verifiedOpenings?.dispose();
     agentTool?.dispose();
@@ -1921,6 +2325,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     profile.dispose();
     draftReview?.dispose();
     stopEntrance();
+    goalPress.dispose();
     reading.dispose();
     doc.removeEventListener('focusin', onFocusIn, true);
     stopCaretCorrection?.();

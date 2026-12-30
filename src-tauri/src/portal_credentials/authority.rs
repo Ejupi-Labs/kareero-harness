@@ -391,9 +391,12 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::portal_credentials::{
-        Identity, Realm,
-        broker::{CredentialVersion, Dispatch, FormWitness, Intent, Purpose, Session},
+    use crate::{
+        lock_release::wait_for_lock_release,
+        portal_credentials::{
+            Identity, Realm,
+            broker::{CredentialVersion, Dispatch, FormWitness, Intent, Purpose, Session},
+        },
     };
     use uuid::Uuid;
 
@@ -462,6 +465,10 @@ mod tests {
         let db = AuthorityLedger::new(dir.path(), OwnerScope::Goal(&goal));
         let (intent, credential, dispatch) = fixture();
         let request = || sign_in(&intent, &credential, &dispatch);
+        // A claim on recorded authority takes this fence and drops it on return.
+        let fence = dir
+            .path()
+            .join(format!("portal-authority-{}.lock", intent.authority_ref));
         let expiry = dispatch.deadline;
         assert_eq!(
             db.with_claim(request(), |_| panic!("unreviewed effect")),
@@ -485,10 +492,12 @@ mod tests {
         );
         let other_goal = id_string();
         let other = AuthorityLedger::new(dir.path(), OwnerScope::Goal(&other_goal));
+        wait_for_lock_release(&fence);
         assert_eq!(
             other.with_claim(request(), |_| panic!("different goal")),
             Err::<(), _>(Failure::AuthorityRequired)
         );
+        wait_for_lock_release(&fence);
         let result = db.with_claim(request(), |access| {
             assert_eq!(access, Access::Person);
             let reopen = AuthorityLedger::new(dir.path(), OwnerScope::Goal(&goal));
@@ -504,6 +513,7 @@ mod tests {
         reopen
             .record_reviewed_claim(request(), Access::Person, expiry)
             .unwrap();
+        wait_for_lock_release(&fence);
         assert_eq!(
             reopen.with_claim(request(), |_| panic!("replayed effect")),
             Err::<(), _>(Failure::BudgetExhausted)

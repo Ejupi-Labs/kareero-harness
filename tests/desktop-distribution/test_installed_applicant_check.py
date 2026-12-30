@@ -1,9 +1,12 @@
 import copy
 import hashlib
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 import installed_applicant_check as check
 
@@ -22,6 +25,80 @@ def result(route):
 
 
 class RouteReceiptTests(unittest.TestCase):
+    def test_close_refusals_remain_failures_for_both_applicant_routes(self):
+        reasons = ("already-closed", "timeout", "exit", "group", "descendants", "image", "unclosed")
+        successful = {route: result(route) for route in check.ROUTES}
+        for route in check.ROUTES:
+            for fault in reasons:
+                with self.subTest(route=route, fault=fault):
+                    receipt = check.new_receipt(route, PINS)
+                    reason = "window-close-" + fault
+                    expected = check.required_observations(route)
+                    receipt.update(outcome="FAIL", reason=reason,
+                                   observations=list(expected[:expected.index("first-window-closed")]),
+                                   viewports=[{"width": 960, "height": 700}],
+                                   evidence={"fact": "e" * 64} if route == "existing-fact" else {})
+                    self.assertEqual(check.valid_receipt(receipt, route, PINS, 0), receipt)
+                    summary = check.summarize_routes(PINS, {**successful, route: receipt})
+                    self.assertEqual(summary["routes"][route]["reason"], reason)
+                    self.assertEqual(summary["outcome"], "FAIL")
+                    self.assertIsNone(check.valid_receipt({**receipt, "reason": reason + "-private"},
+                                                         route, PINS, 0))
+
+    def test_new_retirement_refusals_are_bound_to_the_actual_observation_boundary(self):
+        for route in check.ROUTES:
+            expected = check.required_observations(route)
+            for reason, boundary in (
+                ("window-retirement-ready", "first-window"),
+                ("window-close-preclose", "first-window-closed"),
+                ("window-close-adoption", "first-window-closed"),
+                ("window-close-adopted-owner", "first-window-closed"),
+                ("window-close-adopted-unknown", "first-window-closed"),
+                ("window-close-wait", "first-window-closed"),
+                *((f"window-close-wait-{suffix}", "first-window-closed")
+                  for suffix in ("identity", "failed", "status", "present", "pending")),
+                ("window-close-expiry", "first-window-closed"),
+            ):
+                with self.subTest(route=route, reason=reason):
+                    end = expected.index(boundary)
+                    receipt = check.new_receipt(route, PINS)
+                    receipt.update(outcome="FAIL", reason=reason, observations=list(expected[:end]),
+                                   viewports=[{"width": 960, "height": 700}] * int(boundary.endswith("closed")))
+                    self.assertEqual(check.valid_receipt(receipt, route, PINS, 0), receipt)
+                    self.assertIsNone(check.valid_receipt({**receipt, "outcome": "INCOMPLETE"}, route, PINS, 0))
+                    self.assertIsNone(check.valid_receipt({**receipt, "observations": list(expected[:end - 1])},
+                                                         route, PINS, 0))
+
+    def test_enrollment_close_failure_stops_each_route_before_opening_another_window(self):
+        for route in check.ROUTES:
+            with self.subTest(route=route):
+                app = Mock(viewport={"width": 960, "height": 700})
+                app.open_setup.return_value = True
+                app.close.side_effect = check.CheckFailure("window-close-timeout")
+                desktop = MagicMock()
+                desktop.__enter__.return_value = desktop
+                desktop.launch.return_value.__enter__.return_value = app
+                module = SimpleNamespace(Desktop=Mock(return_value=desktop))
+                receipt = check.new_receipt(route, PINS)
+                registry = Mock()
+                with patch.dict(sys.modules, {"installed_applicant_window": module}), \
+                        patch.dict(check.os.environ, {"XDG_CONFIG_HOME": "/synthetic/config",
+                                                      "XDG_DATA_HOME": "/synthetic/data"}), \
+                        patch.multiple(check, account_preflight=Mock(return_value=Path("/synthetic")),
+                                       install_package=Mock(return_value=Path("/synthetic/kareero")),
+                                       absent_enrollment=Mock(), fact_evidence=Mock(return_value="e" * 64),
+                                       original_registry=registry), \
+                        patch.object(check.os.path, "lexists", return_value=False), \
+                        self.assertRaises(check.CheckFailure) as failure:
+                    check.prove_route(SimpleNamespace(route=route), PINS, receipt)
+                registry.assert_not_called()
+                self.assertEqual(failure.exception.reason, "window-close-timeout")
+                self.assertEqual(receipt["observations"][-1], "enrollment-confirmed")
+                desktop.launch.assert_called_once_with()
+                app.confirm_applicant.assert_called_once_with()
+                app.close.assert_called_once_with()
+                self.assertEqual(app.create_fact.call_count, int(route == "existing-fact"))
+
     def test_complete_routes_require_every_positive_observation(self):
         for route in check.ROUTES:
             receipt = result(route)

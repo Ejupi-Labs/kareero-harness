@@ -31,12 +31,16 @@ read -r archive_sha desktop_sha <<<"$package_pins"
 test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$archive_sha"
 pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha" --desktopSha256 "$desktop_sha")
 
+sources=(installed_applicant_check.py installed_applicant_window.py linux_package_smoke.py linux_installed.py)
+
 reports=$(mktemp -d "${RUNNER_TEMP:?}/kareero-writing-reports.XXXXXXXXXX")
 trap 'rm -rf -- "$reports"' EXIT
 
 run_route() (
     set -euo pipefail
-    local route=$1 account=$2 stage= unit= created=no uid= service=no
+    # The private subshell outlives function locals on a redirected external failure.
+    route=$1 account=$2 stage= unit= created=no uid= service=no
+    expected_stage="^/var/lib/kareero-writing\\.[a-zA-Z0-9]{10}$"
     trap 'cleanup' EXIT
     cleanup() {
         local status=$? closed=yes
@@ -69,7 +73,7 @@ run_route() (
                 if getent passwd "$account" >/dev/null || getent group "$account" >/dev/null; then closed=no; fi
             fi
         fi
-        if [[ "$closed" == yes && "$stage" =~ ^/var/lib/kareero-writing\.[a-zA-Z0-9]{10}$ ]]; then
+        if [[ "$closed" == yes && "$stage" =~ $expected_stage ]]; then
             sudo -n rm -rf --one-file-system -- "$stage" >/dev/null 2>&1 || closed=no
         fi
         if [[ "$closed" != yes ]]; then exit 97; fi
@@ -78,7 +82,7 @@ run_route() (
 
     if getent passwd "$account" >/dev/null || getent group "$account" >/dev/null; then exit 1; fi
     stage=$(sudo -n mktemp -d /var/lib/kareero-writing.XXXXXXXXXX)
-    [[ "$stage" =~ ^/var/lib/kareero-writing\.[a-zA-Z0-9]{10}$ ]]
+    [[ "$stage" =~ $expected_stage ]]
     unit="kareero-writing-${stage##*.}.service"
     sudo -n /usr/sbin/useradd --system --no-create-home --no-log-init --user-group \
         --home-dir "$stage/home" --shell /usr/sbin/nologin "$account"
@@ -88,7 +92,7 @@ run_route() (
     sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home" \
         "$stage/home/.local" "$stage/home/.local/share" "$stage/home/config" "$stage/home/cache" \
         "$stage/home/state" "$stage/home/runtime"
-    for source in installed_applicant_check.py installed_applicant_window.py linux_package_smoke.py linux_installed.py; do
+    for source in "${sources[@]}"; do
         sudo -n install -m 0440 -g "$account" "$driver/$source" "$stage/$source"
     done
     sudo -n install -m 0440 -g "$account" "$archive" "$stage/$(basename "$archive")"

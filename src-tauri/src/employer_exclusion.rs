@@ -6,6 +6,8 @@ mod authority;
 #[allow(dead_code)]
 mod proposal_history;
 use authority::{ExclusionAccess, check_access};
+#[cfg(target_os = "linux")]
+pub(crate) use proposal_history::native_decisions;
 
 impl Serialize for ExclusionAccess {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

@@ -25,6 +25,8 @@ pub mod career_documents;
 pub mod career_history;
 pub mod career_history_drafts;
 mod companion_delivery_commands;
+#[cfg(target_os = "linux")]
+mod company_priorities;
 mod controlled_portal;
 mod cv_order_feedback;
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
@@ -72,6 +74,8 @@ fn the_foreground_test_rejects_raw_data_before_any_work() {
 pub mod listing_fixture;
 mod listing_review;
 mod local_search_sources;
+#[cfg(test)]
+mod lock_release;
 mod manual_listing_commands;
 mod manual_listings;
 #[cfg(kareero_letter_model)]
@@ -510,6 +514,16 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             app.manage(campaign_word_copy_commands::CommandOwner::default());
             schedule_commands::start(app)?;
+            // Before any page can read them, end saves which a stop interrupted.
+            #[cfg(target_os = "linux")]
+            if let (Ok(config), Ok(profile)) = (
+                app.path().app_config_dir(),
+                app.path().app_local_data_dir(),
+            ) {
+                applicant_enrollment_bootstrap::linux::anchor::restore_stopped_saves(
+                    &config, &profile,
+                );
+            }
             app.manage(Arc::new(SearchService::new(
                 app.path().app_local_data_dir()?,
             )));
@@ -535,7 +549,10 @@ pub fn run() {
                             }});
                         }}
                         for (const name of ["__KAREERO_SAVED_MODEL_CHECK__", "__KAREERO_SAVED_PANTA_CRITERIA__",
-                            "__KAREERO_WRITING_PREFERENCES__"]) {{
+                            "__KAREERO_COMPANY_SOURCE_CHECK__", "__KAREERO_COMPANY_WEBSITE__",
+                            "__KAREERO_CAMPAIGN_EMAIL_HISTORY__", "__KAREERO_WRITING_PREFERENCES__",
+                            "__KAREERO_COMPANY_PRIORITIES__", "__KAREERO_OPEN_APPLICATION__",
+                            "__KAREERO_PRIVATE_COMPANY_NOTE__", "__KAREERO_APPLICANT_RECORDS__"]) {{
                             Object.defineProperty(window, name, {{
                                 value: 1,
                                 writable: false,
@@ -728,10 +745,61 @@ pub fn run() {
             saved_goal_entries::enter_prior_application_history,
             saved_goal_entries::read_prior_application_posting,
             saved_goal_entries::read_prior_application_history,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_campaign_email,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_campaign_replies,
             saved_goal_entries::read_previous_application_report_saves,
             saved_goal_entries::offer_prior_application_report,
+            saved_goal_entries::read_personal_application_reports,
+            saved_goal_entries::save_prior_application_report,
+            saved_goal_entries::check_prior_application_report,
+            saved_goal_entries::prepare_prior_application_report_retry,
+            saved_goal_entries::retry_prior_application_report,
+            saved_goal_entries::read_prior_application_report_changes,
+            saved_goal_entries::offer_prior_application_report_change,
+            saved_goal_entries::save_prior_application_report_change,
+            saved_goal_entries::check_prior_application_report_change,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_application_report_responses,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::offer_prior_application_report_response,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::save_prior_application_report_response,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_prior_application_report_response,
+            saved_goal_entries::return_from_personal_application_history,
             saved_goal_entries::return_from_prior_application_history,
             saved_goal_entries::enter_followed_companies,
+            saved_goal_entries::read_followed_companies_shelf,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_followed_company,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_followed_company_history,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_saved_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::review_company_source,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::retire_company_review,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::submit_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_company_official_source,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::open_company_source_website,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::retire_company_evidence,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::visit_open_application,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::visit_my_application_history,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::visit_company_priorities,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::visit_company_note,
             saved_goal_entries::return_from_followed_companies,
             retained_entries::list_retained_panta_collections,
             saved_goal_entries::panta_criteria::read_panta_search_criteria,
@@ -747,6 +815,7 @@ pub fn run() {
             applicant_enrollment_commands::check_applicant_enrollment,
             applicant_enrollment_commands::confirm_local_applicant,
             applicant_enrollment_commands::check_local_applicant,
+            applicant_enrollment_commands::read_applicant_profile_state,
             applicant_enrollment_review::review_local_applicant,
             #[cfg(target_os = "linux")]
             applicant_enrollment_review::manage_writing_preference,

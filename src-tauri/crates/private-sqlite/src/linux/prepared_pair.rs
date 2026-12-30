@@ -48,8 +48,35 @@ pub enum PreparedPairResult<T> {
 
 /// The domain can bind values and read rows in one already-owned transaction.
 /// Only the facility can complete the transaction or change the connection.
-pub struct PreparedRows<'a>(&'a Connection);
+pub struct PreparedRows<'a>(&'a Connection, Option<&'a AtomicBool>);
+
+struct IndexFill<'a>(&'a AtomicBool);
+
+impl Drop for IndexFill<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 impl PreparedRows<'_> {
+    /// The schema verifier must require this exact definition on every reopen.
+    pub const ORIGINAL_FOLLOW_INDEX: &'static str = "CREATE UNIQUE INDEX followed_company_one_original_save ON followed_company_follow_outcomes (association) WHERE outcome = 'saved'";
+
+    /// SQLite checks REINDEX while preparing the initial CREATE INDEX even
+    /// on an empty table. Only this fixed statement can request its one fill.
+    pub fn create_original_follow_index(&self) -> Result<(), PrivateStoreUnavailable> {
+        let permit = self.1.ok_or(PrivateStoreUnavailable)?;
+        if permit.swap(true, Ordering::SeqCst) {
+            return Err(PrivateStoreUnavailable);
+        }
+        let _scope = IndexFill(permit);
+        self.0.execute(Self::ORIGINAL_FOLLOW_INDEX, [])?;
+        if permit.load(Ordering::SeqCst) {
+            return Err(PrivateStoreUnavailable);
+        }
+        Ok(())
+    }
+
     pub fn execute(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize> {
         self.0.execute(sql, params)
     }
@@ -218,8 +245,51 @@ pub fn write_prepared_pair<T>(
     guard: &impl PreparedPairCustody,
     change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
 ) -> PreparedPairResult<T> {
+    write_pair(pair, guard, None, change)
+}
+
+/// A positively unused employer owner can reoffer the same two originals
+/// after a rejected first decision. Other domains keep ordinary PERSIST.
+pub fn write_first_employer_pair<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
+    let Some(originals) = EmptyOriginals::hold(&pair) else {
+        return PreparedPairResult::CheckOriginal;
+    };
+    write_pair(pair, guard, Some(&originals), change)
+}
+
+struct EmptyOriginals([std::fs::File; 2]);
+
+impl EmptyOriginals {
+    fn hold(pair: &PreparedPair<'_>) -> Option<Self> {
+        // Keep both duplicates alive until after SQLite closes. Closing an
+        // ordinary main descriptor while locked can release process locks.
+        let held = Self([
+            pair.main.leaf.try_clone_to_owned().ok()?.into(),
+            pair.journal.try_clone_to_owned().ok()?.into(),
+        ]);
+        held.empty().then_some(held)
+    }
+
+    fn empty(&self) -> bool {
+        self.0
+            .iter()
+            .all(|file| file.metadata().is_ok_and(|m| m.is_file() && m.len() == 0))
+    }
+}
+
+fn write_pair<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    first: Option<&EmptyOriginals>,
+    change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
     fn transact<T>(
         mut connection: PairConnection<'_>,
+        first: Option<&EmptyOriginals>,
         change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
     ) -> Result<PreparedPairResult<T>, PrivateStoreUnavailable> {
         let db = &mut connection.db;
@@ -231,15 +301,30 @@ pub fn write_prepared_pair<T>(
         }
         let mode: String =
             db.query_row("PRAGMA main.journal_mode=PERSIST", [], |row| row.get(0))?;
-        if mode != "persist" {
+        if mode != "persist" || first.is_some_and(|files| !files.empty()) {
             return Err(PrivateStoreUnavailable);
         }
         db.execute_batch(
             "PRAGMA main.synchronous=FULL; PRAGMA main.journal_size_limit=-1; BEGIN EXCLUSIVE",
         )?;
         connection.scope.verify(db, &mut || true)?;
-        db.authorizer(Some(domain_write))?;
-        let candidate = change(&PreparedRows(db));
+        let index_fill = Arc::new(AtomicBool::new(false));
+        let active = Arc::clone(&index_fill);
+        db.authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Reindex {
+                    index_name: "followed_company_one_original_save",
+                }
+            ) && context.database_name == Some("main")
+                && context.accessor.is_none()
+                && active.swap(false, Ordering::SeqCst)
+            {
+                return Authorization::Allow;
+            }
+            domain_write(context)
+        }))?;
+        let candidate = change(&PreparedRows(db, Some(&index_fill)));
         db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
         connection.scope.verify(db, &mut || true)?;
         if db.is_autocommit() {
@@ -252,14 +337,27 @@ pub fn write_prepared_pair<T>(
                 Ok(PreparedPairResult::CommittedCandidate(value))
             }
             Err(_) => {
+                if first.is_some() {
+                    // BEGIN EXCLUSIVE can journal page one before the domain
+                    // accepts a row. Let SQLite itself truncate and sync its
+                    // original journal during this rollback under the lock.
+                    let limit: i64 =
+                        db.query_row("PRAGMA main.journal_size_limit=0", [], |row| row.get(0))?;
+                    if limit != 0 || db.is_autocommit() {
+                        return Err(PrivateStoreUnavailable);
+                    }
+                }
                 db.execute_batch("ROLLBACK")?;
                 connection.finish(false)?;
+                if first.is_some_and(|files| !files.empty()) {
+                    return Err(PrivateStoreUnavailable);
+                }
                 Ok(PreparedPairResult::RolledBack)
             }
         }
     }
     open_pair(pair, guard, true)
-        .and_then(|db| transact(db, change))
+        .and_then(|db| transact(db, first, change))
         .unwrap_or(PreparedPairResult::CheckOriginal)
 }
 
@@ -318,7 +416,7 @@ pub fn read_prepared_pair<T>(
         .query_row("PRAGMA main.schema_version", [], |row| row.get(0))?;
     connection.scope.verify(&connection.db, &mut || true)?;
     connection.db.authorizer(Some(domain_read))?;
-    let result = read(&PreparedRows(&connection.db))?;
+    let result = read(&PreparedRows(&connection.db, None))?;
     connection
         .db
         .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;

@@ -1,5 +1,6 @@
 use super::*;
 pub mod application_channel;
+mod employer_opening;
 pub(super) mod official_api;
 pub(super) mod public_opening_request;
 #[cfg(any(test, target_os = "linux"))]
@@ -7,11 +8,15 @@ pub(super) mod public_openings;
 use crate::vacancy_assessment::{
     matching::AssessmentBinding, official_observation::OfficialObservation,
 };
-use provider_connections::greenhouse::{PostingObservation, VerifyOutcome, VerifyRequest};
+use provider_connections::greenhouse::{
+    PostingObservation, ReportedPage, VerifyOutcome, VerifyRequest,
+};
 use provider_connections::job_posting::{ReadOutcome, ReadRequest};
+use serde_json::value::RawValue;
 
 const API_HOST: &str = "boards-api.greenhouse.io";
 const PRODUCER_KEY: &str = "campaign-publication-producer";
+const MAX_PRODUCER_BYTES: i64 = 16 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -38,14 +43,28 @@ pub(super) enum RouteRequest {
 }
 pub(super) enum RouteOutcome {
     Greenhouse(VerifyOutcome),
+    GreenhouseWithPage(VerifyOutcome, Option<Box<ReportedPage>>),
     JobPosting(ReadOutcome),
     OfficialApi(provider_connections::ats_posting::Outcome),
+}
+
+impl RouteOutcome {
+    pub(super) fn without_reported_page(self) -> Self {
+        match self {
+            Self::GreenhouseWithPage(outcome, _) => Self::Greenhouse(outcome),
+            ordinary => ordinary,
+        }
+    }
 }
 
 pub(super) async fn dispatch(request: RouteRequest) -> RouteOutcome {
     match request {
         RouteRequest::OfficialApi(target) => {
             RouteOutcome::OfficialApi(provider_connections::ats_posting::read(target).await)
+        }
+        RouteRequest::Greenhouse(request) if cfg!(feature = "verified-employer-openings") => {
+            let (outcome, page) = provider_connections::greenhouse::verify_with_page(request).await;
+            RouteOutcome::GreenhouseWithPage(outcome, page.map(Box::new))
         }
         RouteRequest::Greenhouse(request) => {
             RouteOutcome::Greenhouse(provider_connections::greenhouse::verify(request).await)
@@ -158,6 +177,8 @@ pub(super) struct PublicationProducer {
     approval: String,
     route: ProducerRoute,
     admission_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    employer_opening: Option<Box<RawValue>>,
 }
 
 impl PublicationProducer {
@@ -184,6 +205,7 @@ impl PublicationProducer {
             approval: approval.into(),
             route,
             admission_digest,
+            employer_opening: None,
         })
     }
 
@@ -273,8 +295,8 @@ pub(super) fn prove_historical_producer(
         && producer.matches_receipt(campaign, operation, &posting, producer.route)?)
 }
 
-fn stored_producer(value: &Value, digest: Option<&str>) -> Option<PublicationProducer> {
-    let record: PublicationProducer = serde_json::from_value(value.clone()).ok()?;
+fn stored_producer(raw: &str, digest: Option<&str>) -> Option<PublicationProducer> {
+    let record: PublicationProducer = stored(raw).ok()?;
     (digest == Some(record.admission_digest.as_str())).then_some(record)
 }
 
@@ -299,9 +321,7 @@ fn selected_producer(
         .optional()
         .map_err(database_error)?;
     saved
-        .map(|(digest, raw)| {
-            stored_producer(&stored(&raw)?, Some(&digest)).ok_or(Error::StoreUnavailable)
-        })
+        .map(|(digest, raw)| stored_producer(&raw, Some(&digest)).ok_or(Error::StoreUnavailable))
         .transpose()
 }
 
@@ -419,6 +439,26 @@ pub(super) struct Receipt {
 }
 
 impl Receipt {
+    fn complete_greenhouse_observation(&self) -> Option<&OfficialObservation> {
+        let Receipt {
+            state: State::Verified,
+            posting: Some(posting),
+            observation: Some(observation),
+            official_api: None,
+            generic_posting: None,
+            generic_channels: None,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        (greenhouse_target_matches(posting, &self.source_url)
+            && posting.agrees_with(observation, self, "greenhouse")
+            && observation.text_complete
+            && observation.transport.is_none())
+        .then_some(observation)
+    }
+
     pub(super) fn browser_posting(&self, id: Uuid) -> Option<super::browser::Posting> {
         let posting = self.posting.as_ref()?;
         if self.id != id || self.state != State::Verified {
@@ -701,6 +741,87 @@ pub(super) fn official_for_prior_application(
         .ok_or(Error::ReviewUnavailable)
 }
 
+fn prior_application_evidence(tx: &Connection, binding: &AssessmentBinding) -> Result<String> {
+    // The private read-only snapshot permits ordinary field reads. Decode the held
+    // plan's goal in Rust, without enabling SQLite JSON functions in that snapshot.
+    const MAX_ATTEMPT_BYTES: i64 = 8 * 1024 * 1024;
+    const MAX_PLAN_BYTES: i64 = 16 * 1024;
+    let original: Option<(String, String)> = tx.query_row(
+        "SELECT attempts.evidence, campaigns.plan FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
+         WHERE attempts.id=?1 AND attempts.campaign=?2 AND attempts.revision=?3 AND attempts.status='completed'
+           AND length(CAST(attempts.evidence AS BLOB)) <= ?4 AND length(CAST(campaigns.plan AS BLOB)) <= ?5",
+        params![binding.operation_id.to_string(), binding.campaign_id.to_string(), binding.revision, MAX_ATTEMPT_BYTES, MAX_PLAN_BYTES],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(database_error)?;
+    let (raw, plan) = original.ok_or(Error::ReviewUnavailable)?;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CampaignGoal {
+        goal_id: Uuid,
+    }
+    if stored::<CampaignGoal>(&plan)?.goal_id != binding.goal_id {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(raw)
+}
+
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(super) fn employer_opening_for_prior_application(
+    db: &Connection,
+    binding: &AssessmentBinding,
+    version: &crate::vacancy_assessment::matching::ObservationVersion,
+) -> Result<(
+    String,
+    String,
+    crate::vacancy_assessment::official_observation::ApplicationEmail,
+)> {
+    let full: Value = stored(&prior_application_evidence(db, binding)?)?;
+    let id = binding.verification_id.to_string();
+    let mut slots = full["postings"]
+        .as_array()
+        .ok_or(Error::StoreUnavailable)?
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row["id"] == id);
+    let (position, _) = slots.next().ok_or(Error::ReviewUnavailable)?;
+    if slots.next().is_some() {
+        return Err(Error::StoreUnavailable);
+    }
+    let producer = selected_producer(db, &full, binding)?.ok_or(Error::ReviewUnavailable)?;
+    let evidence = publication_evidence(full, &id)?;
+    let receipt = evidence
+        .postings
+        .iter()
+        .find(|receipt| receipt.id == binding.verification_id && receipt.state == State::Verified)
+        .ok_or(Error::ReviewUnavailable)?;
+    let observation = receipt
+        .observation
+        .as_ref()
+        .ok_or(Error::ReviewUnavailable)?;
+    if version != &crate::vacancy_assessment::matching::ObservationVersion::from(observation) {
+        return Err(Error::ReviewUnavailable);
+    }
+    let checked = employer_opening::checked(
+        employer_opening::ProducerSlot {
+            campaign: binding.campaign_id,
+            operation: binding.operation_id,
+            revision: binding.revision,
+            position,
+        },
+        &producer,
+        receipt,
+    )
+    .ok_or(Error::ReviewUnavailable)?;
+    let digest = observation
+        .application_email_digest()
+        .ok_or(Error::ReviewUnavailable)?;
+    let email = observation
+        .application_email
+        .clone()
+        .ok_or(Error::ReviewUnavailable)?;
+    Ok((checked.company_url().to_owned(), digest, email))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ObservationUse {
     Matching,
@@ -715,27 +836,7 @@ fn load_matching_observation(
     retained_browser: impl FnOnce() -> Result<Option<OfficialObservation>>,
 ) -> Result<Option<OfficialObservation>> {
     let raw = if purpose == ObservationUse::PriorApplication {
-        // The private read-only snapshot permits ordinary field reads. Decode the held
-        // plan's goal in Rust, without enabling SQLite JSON functions in that snapshot.
-        const MAX_ATTEMPT_BYTES: i64 = 8 * 1024 * 1024;
-        const MAX_PLAN_BYTES: i64 = 16 * 1024;
-        let original: Option<(String, String)> = tx.query_row(
-            "SELECT attempts.evidence, campaigns.plan FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
-             WHERE attempts.id=?1 AND attempts.campaign=?2 AND attempts.revision=?3 AND attempts.status='completed'
-               AND length(CAST(attempts.evidence AS BLOB)) <= ?4 AND length(CAST(campaigns.plan AS BLOB)) <= ?5",
-            params![binding.operation_id.to_string(), binding.campaign_id.to_string(), binding.revision, MAX_ATTEMPT_BYTES, MAX_PLAN_BYTES],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional().map_err(database_error)?;
-        let (raw, plan) = original.ok_or(Error::ReviewUnavailable)?;
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct CampaignGoal {
-            goal_id: Uuid,
-        }
-        if stored::<CampaignGoal>(&plan)?.goal_id != binding.goal_id {
-            return Err(Error::ReviewUnavailable);
-        }
-        raw
+        prior_application_evidence(tx, binding)?
     } else {
         tx.query_row(
             "SELECT attempts.evidence FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
@@ -971,7 +1072,9 @@ fn load_matching_observation(
             .as_deref()
             .and_then(|raw| serde_json::from_str(raw).ok())
             .unwrap_or_default();
-        let producer = stored_producer(&original, producer_digest.as_deref());
+        let producer = producer_receipt
+            .as_deref()
+            .and_then(|raw| stored_producer(raw, producer_digest.as_deref()));
         let original_source = original["sourceUrl"].as_str();
         let original_signal = original_source
             .is_some_and(|source| source_names_publication(source, authority, posting));
@@ -1141,19 +1244,20 @@ fn approved(input: &Input) -> Result<Option<RouteRequest>> {
     })))
 }
 
-fn evidence(tx: &Transaction<'_>, input: &Input) -> Result<Evidence> {
-    let saved: Option<String> = tx
+fn evidence(tx: &Transaction<'_>, input: &Input) -> Result<(i64, Evidence)> {
+    let saved: Option<(i64, String)> = tx
         .query_row(
-            "SELECT evidence FROM attempts WHERE campaign=?1 AND id=?2 AND status='completed'",
+            "SELECT revision,evidence FROM attempts WHERE campaign=?1 AND id=?2 AND status='completed'",
             params![
                 input.campaign_id.to_string(),
                 input.operation_id.to_string()
             ],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(database_error)?;
-    let saved = stored::<Evidence>(&saved.ok_or(Error::ReviewUnavailable)?)?;
+    let (revision, saved) = saved.ok_or(Error::ReviewUnavailable)?;
+    let saved = stored::<Evidence>(&saved)?;
     if saved.prior_response_rejection().is_some()
         || !saved
             .leads
@@ -1162,7 +1266,7 @@ fn evidence(tx: &Transaction<'_>, input: &Input) -> Result<Evidence> {
     {
         return Err(Error::ReviewUnavailable);
     }
-    Ok(saved)
+    Ok((revision, saved))
 }
 
 fn update(
@@ -1249,6 +1353,13 @@ where
     F: Future<Output = RouteOutcome>,
 {
     let request = approved(&input)?;
+    let original = if cfg!(any(test, feature = "verified-employer-openings"))
+        && matches!(&request, Some(RouteRequest::Greenhouse(_)))
+    {
+        StoreFile::bind(root, FILE, true).ok()
+    } else {
+        None
+    };
     let Some(mut db) = open(root, false)? else {
         return Err(Error::ReviewUnavailable);
     };
@@ -1258,7 +1369,7 @@ where
     if let Some(permit) = permit {
         permit.check(&tx, clock())?;
     }
-    let mut saved = evidence(&tx, &input)?;
+    let (admitted_revision, mut saved) = evidence(&tx, &input)?;
     let Some(request) = request else {
         return Ok(
             json!({"version":1,"status":"unsupported","campaignId":input.campaign_id,
@@ -1287,15 +1398,21 @@ where
         return Ok(view(&input, prior));
     }
     let id = Uuid::new_v4();
-    PublicationProducer::new(
+    let slot = employer_opening::ProducerSlot {
+        campaign: input.campaign_id,
+        operation: input.operation_id,
+        revision: admitted_revision,
+        position: saved.postings.len(),
+    };
+    let producer = PublicationProducer::new(
         input.campaign_id,
         input.operation_id,
         id,
         &input.source_url,
         &approval,
         route,
-    )?
-    .record(&tx, input.operation_id, saved.postings.len())?;
+    )?;
+    producer.record(&tx, slot.operation, slot.position)?;
     saved.postings.push(Receipt {
         id,
         approval,
@@ -1309,10 +1426,20 @@ where
     });
     update(tx, input.campaign_id, input.operation_id, &saved)?;
 
-    let (state, posting, observation, generic_posting, generic_channels) = match verify(request)
-        .await
+    let outcome = verify(request).await;
+    let company_url = match (&outcome, route) {
+        (
+            RouteOutcome::GreenhouseWithPage(VerifyOutcome::Verified(posting), Some(page)),
+            ProducerRoute::Greenhouse,
+        ) => page.company_url_for(posting).map(str::to_owned),
+        _ => None,
+    };
+    let (state, posting, observation, generic_posting, generic_channels) = match outcome
+        .without_reported_page()
     {
-        RouteOutcome::OfficialApi(_) => return Err(Error::StoreUnavailable),
+        RouteOutcome::OfficialApi(_) | RouteOutcome::GreenhouseWithPage(_, _) => {
+            return Err(Error::StoreUnavailable);
+        }
         RouteOutcome::Greenhouse(VerifyOutcome::Verified(value)) => {
             match posting(id, &input.source_url, *value, clock()) {
                 Some((posting, observation)) => {
@@ -1359,17 +1486,50 @@ where
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database_error)?;
-    let mut saved = evidence(&tx, &input)?;
-    let row = saved
+    let (settled_revision, mut saved) = evidence(&tx, &input)?;
+    let position = saved
         .postings
-        .iter_mut()
-        .find(|row| row.id == id && row.state == State::Pending)
+        .iter()
+        .position(|row| row.id == id && row.state == State::Pending)
         .ok_or(Error::StoreUnavailable)?;
+    let unique = company_url.is_some()
+        && saved
+            .postings
+            .iter()
+            .filter(|row| row.id == id)
+            .take(2)
+            .count()
+            == 1;
+    let row = &mut saved.postings[position];
+    let exact_pending = row.posting.is_none()
+        && row.observation.is_none()
+        && row.generic_posting.is_none()
+        && row.generic_channels.is_none()
+        && row.official_api.is_none();
     row.state = state;
     row.posting = posting;
     row.observation = observation;
     row.generic_posting = generic_posting;
     row.generic_channels = generic_channels;
+    if let Some(company_url) = company_url
+        && row.complete_greenhouse_observation().is_some()
+    {
+        if !unique
+            || !exact_pending
+            || slot.position != position
+            || slot.revision != settled_revision
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        let original = original.as_ref().ok_or(Error::StoreUnavailable)?;
+        original.recheck().map_err(|_| Error::StoreUnavailable)?;
+        revision(&tx, slot.campaign, slot.revision)?;
+        if let Some(permit) = permit {
+            permit.check(&tx, clock())?;
+        }
+        employer_opening::settle(&tx, slot, producer, row, &company_url)?;
+        original.recheck().map_err(|_| Error::StoreUnavailable)?;
+    }
     let reply = view(&input, row);
     update(tx, input.campaign_id, input.operation_id, &saved)?;
     Ok(reply)

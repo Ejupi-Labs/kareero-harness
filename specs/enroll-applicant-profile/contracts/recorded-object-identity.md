@@ -1,6 +1,6 @@
 # Recognize a recorded file or folder after a restart
 
-Some filesystems, btrfs among them, can give an unchanged file or folder another device number after a restart. A record that stored that number must stay usable. This contract applies to applicant enrollment on Linux, [saved Panta criteria](../../configurable-sources-and-mail/contracts/panta-criteria.md) on Linux, interrupted goal searches on every system, [assessments of previously verified openings](../../reuse-verified-vacancy-across-goals/spec.md) on Linux, [saved letter files](../../prepare-local-letter-draft/contracts/saved-letter-file.md) on every system and, with its own rule, [browser pairing](../../firefox-listing-recovery/contracts/paired-witness.md#installed-file-identity).
+Some filesystems, btrfs among them, can give an unchanged file or folder another device number after a restart. A record that stored that number must stay usable. This contract applies to applicant enrollment on Linux, [saved Panta criteria](../../configurable-sources-and-mail/contracts/panta-criteria.md) on Linux, interrupted goal searches on every system, [assessments of previously verified openings](../../reuse-verified-vacancy-across-goals/spec.md) on Linux, [saved letter files](../../prepare-local-letter-draft/contracts/saved-letter-file.md) on every system, followed companies and the applications recorded about them on Linux and, with its own rule, [browser pairing](../../firefox-listing-recovery/contracts/paired-witness.md#installed-file-identity).
 
 ## One comparison with a record
 
@@ -38,6 +38,16 @@ A writing direction can be saved, changed, withdrawn and checked after a renumbe
 
 Each saved assessment records the profile folder and the receipt file, and carries a digest of the profile folder. The folder and file are compared by this rule, with birth time and inode still required. The digest is recomputed from the folder recorded in the same receipt, so earlier assessments can be listed and read, and a new one saved beside them, without rewriting any. A copied profile folder, a copied receipt and another applicant's or goal's receipt stay refused.
 
+## Followed companies
+
+The preparation log records the writing folder and the company folder, database and journal. The registry row repeats them, and the scope of the company store is digested from them. They are compared by this rule. The row is matched and the scope recomputed with the recorded numbers, so the person can read their companies, follow another one, set priorities, keep drafts and record what happened to an application without rewriting an earlier frame or row. A copy of the database or journal, a second name for either and another folder stay refused.
+
+## Recorded applications, company notes and exclusions
+
+Applications recorded as sent elsewhere, private company notes and employer exclusions each have an owner record, a spent marker, a database and a journal. The owner record names the record itself, the profile, the writing folders, the database and the journal. All of them are compared by this rule. The recorded application store derives its scope from the recorded numbers, so earlier reports and their changes stay readable and can be corrected, withdrawn and answered. A copy of the record, database or journal, a second name for any of them and a missing marker stay refused.
+
+The protected campaign history, which only test builds create, names its original database without a device number.
+
 ## Saved search criteria
 
 Each goal's saved criteria record names the original profile folder. The folder is compared by this rule, so the person can still read, replace and remove the criteria. Reading changes no record. A deliberate change writes a new record with the numbers of that moment.
@@ -60,3 +70,6 @@ Tests run the writer, then read with other device numbers. A seam that exists on
 6. Writing storage set up under other device numbers opens, and a repeated setup opens the same store, without a change to any byte. An interrupted creation from before the renumbering is finished.
 7. Saved writing directions are read, changed and withdrawn after a renumbering, and a save stopped at each step is finished. Copied storage and another applicant's storage are refused without a change to any byte.
 8. An assessment saved before a renumbering is listed and read, and a new one is saved beside it. A copied profile folder with its receipts and another applicant's receipt are refused.
+9. After a renumbering the person's followed companies, drafts and application history are read. Another company is followed, and a note, priorities, a draft and an outcome are saved for it and read again. A copy of the company database or journal and a second name for either are refused.
+10. Applications recorded before a renumbering are read, corrected, withdrawn and answered, and read again. A copy of the owner record, database or journal and a second name for any of them are refused.
+11. A private company note saved before a renumbering is read and saved again. A copy of its owner record, database or journal and a second name for any of them are refused.

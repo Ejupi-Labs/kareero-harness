@@ -244,7 +244,7 @@ fn same_display_original_receipt_keeps_b_selected_until_deliberate_return_to_a()
     let journal = files.journal(false);
     let reader = files.pair(&journal);
     let returning_a = reader
-        .read_returning_enrollment(&ControlledOriginal, &a, &evidence, |_| Ok(()), false)
+        .read_returning_enrollment(&ControlledOriginal, &a, &evidence, |_| Ok(()), false, None)
         .unwrap();
     assert_eq!(returning_a.presentation, presentation);
     assert_eq!(returning_a.active, b_original);
@@ -326,7 +326,7 @@ fn same_display_original_receipt_keeps_b_selected_until_deliberate_return_to_a()
     let journal = files.journal(false);
     let returned_a = files
         .pair(&journal)
-        .read_returning_enrollment(&ControlledOriginal, &a, &evidence, |_| Ok(()), false)
+        .read_returning_enrollment(&ControlledOriginal, &a, &evidence, |_| Ok(()), false, None)
         .unwrap();
     assert_eq!(returned_a.active, selected_a);
     assert_ne!(
@@ -390,6 +390,7 @@ fn a_renumbered_disk_keeps_the_recorded_enrollment_readable() {
             &evidence(writing),
             |_| Ok(()),
             false,
+            None,
         )
     };
     let recorded = root.original().clone();

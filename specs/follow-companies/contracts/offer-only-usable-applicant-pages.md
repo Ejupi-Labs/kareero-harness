@@ -1,0 +1,37 @@
+# Offer only usable applicant pages
+
+## Scope
+
+Followed companies, Previously verified openings, Requirements and evidence for them, and Application history of a shortlisted job read the original applicant's records. They need Linux and a confirmed applicant profile. A person must never meet one of these entries without a way to use it.
+
+Open applications, company priorities and private company notes are reached only through a followed company. Personal application reports and their responses are reached only through Application history. They follow the same rule through their parent entry. Employer replies on a sent application, and the accepted applications of a saved listing in an agent session, read the session's own records. They need no applicant profile and stay as they are.
+
+## Behavior
+
+The native host states whether applicant records can ever be read here. A Linux build sets the `__KAREERO_APPLICANT_RECORDS__` marker on the local main window. The interface does not infer this from the browser.
+
+Without the marker, a desktop build does not show these four entries, on a saved goal or in an agent session.
+
+With the marker, the entries stay. When one of their pages opens, a passive native read states the profile as `confirmed`, `needed` or `unverified`. The read creates and changes nothing and returns no identity.
+
+- `needed`: the page says that a confirmed Career profile is needed.
+- `unverified`, or a read that fails: the page says that the Career profile is saved but could not be verified.
+- `confirmed`: the page is unchanged.
+
+Both messages come with **Open Career profile setup**. It opens the place in Career profile where an applicant is confirmed or checked. Career profile then offers **Back to goal**, which reopens the same saved goal, with focus on the entry that was used, or on the shortlist for Application history.
+
+## Profiles confirmed with an earlier version
+
+The records which let a person keep private company notes and report applications sent elsewhere are issued only while a profile is being confirmed. A profile confirmed by an earlier version has none, and they cannot be issued later. When a private note or this history cannot be read, the page also says that such a profile cannot use it yet and that nothing saved is removed. Checked by renderer tests.
+
+## After a stop during a first save
+
+Kareero keeps a partial first save and does not rebuild it, so a stop during the first follow, the first private note or the first report can leave that record unavailable in this version. The page does not know which cause made a record unavailable, so it names this one as a possibility. When followed companies, a private note or this history cannot be read, the page says that it can stay unavailable after such a stop and that nothing saved is removed. Checked by renderer tests.
+
+## Acceptance
+
+1. Without the marker the four entries are absent. Checked by a renderer test.
+2. With the marker and no confirmed profile, each page shows the message and the action. Followed companies announces the message once. Checked by renderer tests.
+3. The action opens applicant setup in Career profile, and Back to goal reopens the same goal and restores focus. Checked by a renderer test with the keyboard activating native buttons.
+4. The native read returns `needed` before an enrollment, `confirmed` after it and `unverified` when the original receipt no longer passes its checks. Checked by a native fixture test.
+5. The command is registered with a permission for the local main window only. Checked by `renderer_command_permissions`.

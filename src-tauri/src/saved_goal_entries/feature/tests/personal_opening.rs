@@ -115,35 +115,7 @@ impl<'a> NativeVisit<'a> {
     }
 
     fn personal(&self, child: Uuid, request: Value) -> std::result::Result<Value, CampaignError> {
-        let purpose = match request["action"].as_str().unwrap() {
-            "facts" => ApplicantPurpose::OpeningFacts,
-            "review" | "retire" => ApplicantPurpose::OpeningReview,
-            "assess" => ApplicantPurpose::OpeningCommit,
-            "check" | "history" => ApplicantPurpose::OpeningHistory,
-            _ => panic!("unknown personal fixture action"),
-        };
-        let pending = self
-            .entries
-            .compute_with_purpose(
-                self.caller.clone(),
-                child,
-                FEATURE,
-                purpose,
-                self.issuer,
-                |held| ComputedPersonalOpening::compute_json(held, request),
-            )
-            .map_err(|_| CampaignError::StaleParent)?;
-        let wire = self
-            .entries
-            .release_for(
-                &self.caller,
-                FEATURE,
-                pending,
-                self.issuer,
-                |held, computed| Ok(computed.release(held)),
-            )
-            .map_err(|_| CampaignError::StaleParent)??;
-        serde_json::from_str(&wire).map_err(|_| CampaignError::ReviewUnavailable)
+        personal_request(&self.entries, &self.caller, self.issuer, child, request)
     }
 
     fn preview(&self, child: Uuid) -> (String, Value) {
@@ -189,7 +161,38 @@ impl<'a> NativeVisit<'a> {
     }
 }
 
-fn fact_input(years: u8, source: &str) -> ConfirmationInput {
+pub(super) fn personal_request(
+    entries: &Entries,
+    caller: &Caller,
+    issuer: &FirstApplicantAuthority,
+    child: Uuid,
+    request: Value,
+) -> std::result::Result<Value, CampaignError> {
+    let purpose = match request["action"].as_str().unwrap() {
+        "facts" => ApplicantPurpose::OpeningFacts,
+        "review" => ApplicantPurpose::OpeningReview,
+        #[cfg(feature = "protected-employer-discovery")]
+        "retire" => ApplicantPurpose::OpeningRetire,
+        #[cfg(not(feature = "protected-employer-discovery"))]
+        "retire" => ApplicantPurpose::OpeningReview,
+        "assess" => ApplicantPurpose::OpeningCommit,
+        "check" | "history" => ApplicantPurpose::OpeningHistory,
+        _ => panic!("unknown personal fixture action"),
+    };
+    let pending = entries
+        .compute_with_purpose(caller.clone(), child, FEATURE, purpose, issuer, |held| {
+            ComputedPersonalOpening::compute_json(held, request)
+        })
+        .map_err(|_| CampaignError::StaleParent)?;
+    let wire = entries
+        .release_for(caller, FEATURE, pending, issuer, |held, computed| {
+            Ok(computed.release(held))
+        })
+        .map_err(|_| CampaignError::StaleParent)??;
+    serde_json::from_str(&wire).map_err(|_| CampaignError::ReviewUnavailable)
+}
+
+pub(super) fn fact_input(years: u8, source: &str) -> ConfirmationInput {
     ConfirmationInput {
         request_id: Uuid::new_v4().to_string(),
         fact_id: None,
@@ -200,14 +203,14 @@ fn fact_input(years: u8, source: &str) -> ConfirmationInput {
     }
 }
 
-fn confirmed(store: &ProfileFactStore, input: ConfirmationInput) -> ProfileFact {
+pub(super) fn confirmed(store: &ProfileFactStore, input: ConfirmationInput) -> ProfileFact {
     let ConfirmationResult::Committed { current_fact, .. } = store.confirm(input).unwrap() else {
         panic!("synthetic confirmed contribution required")
     };
     current_fact
 }
 
-fn plan(fact: Option<&ProfileFact>) -> MatchingPlan {
+pub(super) fn plan(fact: Option<&ProfileFact>) -> MatchingPlan {
     MatchingPlan {
         criteria: vec![Criterion {
             key: "firmware_experience".into(),
@@ -250,7 +253,7 @@ fn plan(fact: Option<&ProfileFact>) -> MatchingPlan {
     }
 }
 
-fn review_request(reference: &str, plan: &MatchingPlan, complete: bool) -> Value {
+pub(super) fn review_request(reference: &str, plan: &MatchingPlan, complete: bool) -> Value {
     let completeness = if complete {
         json!([{"criterion":"firmware_experience","selectedFacts":plan.selected_facts}])
     } else {
@@ -259,15 +262,15 @@ fn review_request(reference: &str, plan: &MatchingPlan, complete: bool) -> Value
     json!({"action":"review","reference":reference,"criteria":plan,"completeness":completeness})
 }
 
-fn reviewed_original(review: &Value) -> Value {
+pub(super) fn reviewed_original(review: &Value) -> Value {
     json!({"review":review["receipt"]["review"],"reviewDigest":review["receipt"]["reviewDigest"]})
 }
 
-fn assess_request(original: &Value) -> Value {
+pub(super) fn assess_request(original: &Value) -> Value {
     json!({"action":"assess","original":original})
 }
 
-fn check_request(original: &Value) -> Value {
+pub(super) fn check_request(original: &Value) -> Value {
     json!({"action":"check","original":original})
 }
 

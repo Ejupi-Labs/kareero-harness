@@ -88,11 +88,28 @@ impl ReportWritingNamespace for FixtureNamespace {
     fn selection(&self) -> ApplicantSelection {
         self.selected
     }
+    fn original_profile(&self) -> &File {
+        &self.workspace
+    }
     fn original_workspace(&self) -> &File {
         &self.workspace
     }
     fn committed_writing_directory(&self) -> &File {
         &self.child
+    }
+}
+
+impl OriginalReportForm {
+    fn claim_fixture_request(
+        &self,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+        custody: &impl ReportWritingNamespace,
+        pair: &PreparedPair<'_>,
+        request: &ReportRequest,
+    ) -> Result<ReportAdmission, PrivateStoreUnavailable> {
+        self.validate_save(held, posting, request)?;
+        self.claim(held, posting, custody, pair, request)
     }
 }
 
@@ -435,6 +452,12 @@ fn deliberate_reports_preserve_original_requests_dates_and_each_namesake_after_c
                 }
                 let read = namespace.files(false);
                 let write = namespace.files(true);
+                if row == 0 {
+                    assert_eq!(
+                        initialize_original(namespace.pair(&write), &namespace, held, posting),
+                        PreparedPairResult::CommittedCandidate(()),
+                    );
+                }
                 if row == 1 {
                     let unrelated =
                         read_existing(Some(namespace.pair(&read)), &namespace, held, posting, None)
@@ -446,7 +469,13 @@ fn deliberate_reports_preserve_original_requests_dates_and_each_namesake_after_c
                 )
                 .unwrap();
                 let claim = |value: &ReportRequest| {
-                    form.claim(held, posting, &namespace, &namespace.pair(&read), value)
+                    form.claim_fixture_request(
+                        held,
+                        posting,
+                        &namespace,
+                        &namespace.pair(&read),
+                        value,
+                    )
                 };
                 let mut wrong = json!(request);
                 wrong["requestId"] = json!(Uuid::new_v4());
@@ -549,7 +578,7 @@ fn deliberate_reports_preserve_original_requests_dates_and_each_namesake_after_c
         )
         .unwrap();
         let ReportAdmission::First(save) = form
-            .claim(
+            .claim_fixture_request(
                 held,
                 posting,
                 &namespace,
@@ -592,7 +621,7 @@ fn deliberate_reports_preserve_original_requests_dates_and_each_namesake_after_c
             )
             .unwrap();
             let ReportAdmission::First(save) = form
-                .claim(held, posting, &namespace, &namespace.pair(&read), &request)
+                .claim_fixture_request(held, posting, &namespace, &namespace.pair(&read), &request)
                 .unwrap()
             else {
                 panic!("expected first claim");
@@ -607,7 +636,13 @@ fn deliberate_reports_preserve_original_requests_dates_and_each_namesake_after_c
                 ReportResult::Unavailable
             ));
             assert!(matches!(
-                form.claim(held, posting, &namespace, &namespace.pair(&read), &request),
+                form.claim_fixture_request(
+                    held,
+                    posting,
+                    &namespace,
+                    &namespace.pair(&read),
+                    &request
+                ),
                 Ok(ReportAdmission::ReadOriginal)
             ));
         },
@@ -709,7 +744,7 @@ fn navigation_and_selection_withdrawal_at_report_settlement_preserve_the_exact_o
             )
             .unwrap();
             let ReportAdmission::First(admitted) = form
-                .claim(held, posting, &namespace, &namespace.pair(&read), &request)
+                .claim_fixture_request(held, posting, &namespace, &namespace.pair(&read), &request)
                 .unwrap()
             else {
                 panic!("expected first claim")
@@ -846,7 +881,7 @@ fn previous_saves_hold_when_an_earlier_recorded_operation_has_no_admission() {
                 application_date: Some("2028-02-29".into()),
             };
             let ReportAdmission::First(save) = form
-                .claim(held, posting, &namespace, &namespace.pair(&read), &later)
+                .claim_fixture_request(held, posting, &namespace, &namespace.pair(&read), &later)
                 .unwrap()
             else {
                 panic!("expected the later deliberate Save")
@@ -911,13 +946,25 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
             namespace.create_pair();
             let read = namespace.files(false);
             let write = namespace.files(true);
+            assert_eq!(
+                initialize_original(namespace.pair(&write), &namespace, held, posting),
+                PreparedPairResult::CommittedCandidate(()),
+            );
             let form = &original.form;
             let request = ReportRequest {
                 request_id: form.offer(held, posting).unwrap(),
                 reported_channel: ReportedChannel::Email,
                 application_date: Some("2028-02-29".into()),
             };
-            let claim = || form.claim(held, posting, &namespace, &namespace.pair(&read), &request);
+            let claim = || {
+                form.claim_fixture_request(
+                    held,
+                    posting,
+                    &namespace,
+                    &namespace.pair(&read),
+                    &request,
+                )
+            };
             let ReportAdmission::First(admitted) = claim().unwrap() else {
                 panic!("expected the original deliberate Save");
             };
@@ -936,37 +983,44 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
                     .reports
                     .is_empty()
             };
-            let settle = |id| {
-                settle_unconfirmed_report(
+            let prepare = |id| {
+                serde_json::to_value(prepare_report_retry(
                     &namespace,
                     &lease,
+                    form,
                     namespace.pair(&write),
                     namespace.pair(&read),
-                    id,
-                )
+                    &ReportRequest {
+                        request_id: id,
+                        ..request.clone()
+                    },
+                    1,
+                ))
+                .unwrap()
             };
 
             let before = file_bytes(&store);
             assert!(empty_history());
             assert!(matches!(check(), ReportResult::Unconfirmed));
             assert!(matches!(claim(), Ok(ReportAdmission::ReadOriginal)));
-            assert!(
-                form.offer_fenced_retry(
+            assert!(matches!(
+                retry_report(
                     &namespace,
-                    held,
-                    posting,
+                    &lease,
+                    form,
+                    namespace.pair(&write),
                     namespace.pair(&read),
-                    request.request_id,
-                )
-                .is_err()
-            );
-            assert!(matches!(settle(Uuid::new_v4()), ReportResult::Unconfirmed));
+                    &request,
+                    1,
+                    Uuid::new_v4(),
+                ),
+                ReportResult::Unavailable
+            ));
+            assert_eq!(prepare(Uuid::new_v4())["kind"], "unavailable");
             assert_eq!(file_bytes(&store), before);
 
-            assert!(matches!(
-                settle(request.request_id),
-                ReportResult::ProvedAbsent
-            ));
+            let offered = prepare(request.request_id);
+            assert_eq!(offered["kind"], "retry_offered");
             assert!(matches!(check(), ReportResult::ProvedAbsent));
             assert!(empty_history());
             assert!(matches!(
@@ -989,15 +1043,7 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
                     "reportedChannel": "email", "applicationDate": "2028-02-29", "receipt": null,
                 }])
             );
-            let old_consent = form
-                .offer_fenced_retry(
-                    &namespace,
-                    held,
-                    posting,
-                    namespace.pair(&read),
-                    request.request_id,
-                )
-                .unwrap();
+            let old_consent: Uuid = serde_json::from_value(offered["consentId"].clone()).unwrap();
             (request, old_consent, held.child_generation)
         },
         |held, posting, original, (request, old_consent, earlier_child)| {
@@ -1013,23 +1059,32 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
                 read_recorded_original(namespace.pair(&read), &namespace, held, posting, submitted)
             };
             let retry = |consent, submitted: &ReportRequest| {
-                form.retry_fenced_report(
+                retry_report(
                     &namespace,
                     &lease,
+                    form,
                     namespace.pair(&write),
                     namespace.pair(&read),
-                    consent,
                     submitted,
+                    1,
+                    consent,
                 )
             };
-            let offer = || {
-                form.offer_fenced_retry(
+            let prepare = || {
+                serde_json::to_value(prepare_report_retry(
                     &namespace,
-                    held,
-                    posting,
+                    &lease,
+                    form,
+                    namespace.pair(&write),
                     namespace.pair(&read),
-                    request.request_id,
-                )
+                    &request,
+                    1,
+                ))
+                .unwrap()
+            };
+            let consent_of = |response: Value| {
+                assert_eq!(response["kind"], "retry_offered");
+                serde_json::from_value::<Uuid>(response["consentId"].clone()).unwrap()
             };
 
             let fenced = file_bytes(&store);
@@ -1038,9 +1093,9 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
                 retry(old_consent, &request),
                 ReportResult::Unavailable
             ));
-            let consent = offer().unwrap();
+            let consent = consent_of(prepare());
             assert_ne!(consent, old_consent);
-            assert_eq!(offer().unwrap(), consent);
+            assert_eq!(consent_of(prepare()), consent);
             assert!(matches!(
                 retry(old_consent, &request),
                 ReportResult::Unavailable
@@ -1087,10 +1142,16 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
             let committed = file_bytes(&store);
             assert_eq!(json!(check(&request)), receipt);
             assert_eq!(json!(retry(consent, &request)), receipt);
-            assert!(offer().is_err());
+            assert_eq!(prepare(), receipt);
             assert!(
-                form.claim(held, posting, &namespace, &namespace.pair(&read), &request)
-                    .is_err()
+                form.claim_fixture_request(
+                    held,
+                    posting,
+                    &namespace,
+                    &namespace.pair(&read),
+                    &request
+                )
+                .is_err()
             );
             let page = read_existing(Some(namespace.pair(&read)), &namespace, held, posting, None)
                 .unwrap();
@@ -1111,4 +1172,610 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
         },
     );
     assert_eq!(file_bytes(profile), baseline);
+}
+
+/// A fresh owner-only test profile containing two independently saved synthetic
+/// official occurrences. The report tests never depend on an external fixture
+/// or a current real applicant.
+fn personal_report_fixture() -> (tempfile::TempDir, PathBuf, Value) {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let base = std::env::var_os("KAREERO_TEST_OWNER_DIRECTORY")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let scratch = tempfile::Builder::new()
+        .prefix("personal-report-storage-")
+        .tempdir_in(base)
+        .unwrap();
+    let profile = scratch.path().join("profile");
+    fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let (goal, occurrences) = crate::campaign::save_personal_report_occurrences(&profile);
+    let owner = json!({
+        "owner": Uuid::new_v4(),
+        "goal": goal,
+        "occurrences": occurrences.map(|row| json!({"candidate": {
+            "campaignId": row.campaign_id,
+            "assessmentId": row.assessment_id,
+        }})),
+    });
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(profile.join("report-writer"))
+        .unwrap();
+    (scratch, profile, owner)
+}
+
+#[test]
+fn report_retention_refuses_replacement_and_the_twenty_first_original() {
+    let (_scratch, profile, owner) = personal_report_fixture();
+    let profile = profile.as_path();
+    let directory = "report-writer";
+
+    use crate::saved_goal_entries::with_fixture_reopened_history;
+
+    with_fixture_reopened_history(
+        profile,
+        &owner,
+        |held, posting, original| {
+            let form = &original.form;
+            let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+            let unused = read_personal_reports(None, &namespace, held, posting).unwrap();
+            assert_eq!(json!(unused)["newReport"], "offered");
+            assert!(file_bytes(&profile.join(directory)).is_empty());
+            namespace.create_pair();
+            let read = namespace.files(false);
+            let write = namespace.files(true);
+            assert_eq!(
+                initialize_original(namespace.pair(&write), &namespace, held, posting),
+                PreparedPairResult::CommittedCandidate(()),
+            );
+            let lease = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
+            let read_personal = || {
+                let mut projection =
+                    read_personal_reports(Some(namespace.pair(&read)), &namespace, held, posting)
+                        .unwrap();
+                form.limit_offer_to_current(held, posting, &mut projection)
+                    .unwrap();
+                projection
+            };
+            let claim_bypassing_offer = || {
+                let form = OriginalReportForm::default();
+                let request = ReportRequest {
+                    request_id: form.offer(held, posting).unwrap(),
+                    reported_channel: ReportedChannel::Unknown,
+                    application_date: None,
+                };
+                let ReportAdmission::First(admission) = form
+                    .claim_fixture_request(
+                        held,
+                        posting,
+                        &namespace,
+                        &namespace.pair(&read),
+                        &request,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected a new native claim")
+                };
+                (request, admission)
+            };
+            let mut requests = Vec::new();
+            for number in 1..=20 {
+                let projection = read_personal();
+                let request = ReportRequest {
+                    request_id: form.offer_fresh(held, posting, &projection).unwrap(),
+                    reported_channel: ReportedChannel::Unknown,
+                    application_date: None,
+                };
+                assert_eq!(
+                    form.offer_fresh(held, posting, &projection).unwrap(),
+                    request.request_id
+                );
+                let invalid = ReportRequest {
+                    application_date: Some("2029-02-29".into()),
+                    ..request.clone()
+                };
+                assert!(form.validate_save(held, posting, &invalid).is_err());
+                assert!(form.validate_save(held, posting, &request).unwrap());
+                assert!(!form.validate_save(held, posting, &request).unwrap());
+                assert!(
+                    form.validate_save(
+                        held,
+                        posting,
+                        &ReportRequest {
+                            reported_channel: ReportedChannel::Email,
+                            ..request.clone()
+                        }
+                    )
+                    .is_err()
+                );
+                assert!(!read_personal().new_report_offered());
+                let ReportAdmission::First(admission) = form
+                    .claim(held, posting, &namespace, &namespace.pair(&read), &request)
+                    .unwrap()
+                else {
+                    panic!("expected a new native claim")
+                };
+                let retained = admission
+                    .retain(&namespace, &lease, namespace.pair(&write))
+                    .ok()
+                    .expect("an admission at or below the bound should be durable");
+                if number == 1 {
+                    let before_replacement = file_bytes(&profile.join(directory));
+                    let pending = read_personal();
+                    assert!(!pending.new_report_offered());
+                    assert_eq!(json!(pending)["originals"][0]["state"], "unconfirmed");
+                    assert!(form.offer_fresh(held, posting, &read_personal()).is_err());
+                    let (_, replacement) = claim_bypassing_offer();
+                    assert!(matches!(
+                        replacement.retain(&namespace, &lease, namespace.pair(&write)),
+                        Err(AdmissionFailure::Unavailable)
+                    ));
+                    assert_eq!(file_bytes(&profile.join(directory)), before_replacement);
+                }
+                if number == 20 {
+                    let before_twentieth = json!(read_personal());
+                    assert!(before_twentieth.get("newReport").is_none());
+                    let offered = json!(prepare_report_retry(
+                        &namespace,
+                        &lease,
+                        form,
+                        namespace.pair(&write),
+                        namespace.pair(&read),
+                        &request,
+                        20,
+                    ));
+                    assert_eq!(offered["kind"], "retry_offered");
+                    let consent = serde_json::from_value(offered["consentId"].clone()).unwrap();
+                    let receipt = json!(retry_report(
+                        &namespace,
+                        &lease,
+                        form,
+                        namespace.pair(&write),
+                        namespace.pair(&read),
+                        &request,
+                        20,
+                        consent,
+                    ));
+                    assert_eq!(receipt["kind"], "committed_original");
+                    assert_eq!(
+                        json!(retained.record(
+                            &namespace,
+                            &lease,
+                            namespace.pair(&write),
+                            namespace.pair(&read),
+                        )),
+                        receipt
+                    );
+                } else {
+                    assert!(matches!(
+                        retained.record(
+                            &namespace,
+                            &lease,
+                            namespace.pair(&write),
+                            namespace.pair(&read)
+                        ),
+                        ReportResult::CommittedOriginal { .. }
+                    ));
+                }
+                requests.push(request);
+            }
+            let before_extra = file_bytes(&profile.join(directory));
+            assert!(!read_personal().new_report_offered());
+            assert!(form.offer_fresh(held, posting, &read_personal()).is_err());
+            let (_, extra) = claim_bypassing_offer();
+            assert!(matches!(
+                extra.retain(&namespace, &lease, namespace.pair(&write)),
+                Err(AdmissionFailure::Unavailable)
+            ));
+            assert_eq!(file_bytes(&profile.join(directory)), before_extra);
+            (requests, held.applicant)
+        },
+        |held, posting, _, (requests, enrolled)| {
+            assert_eq!(held.applicant, enrolled);
+            let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+            let read = namespace.files(false);
+            let previous =
+                read_previous_report_saves(namespace.pair(&read), &namespace, held, posting)
+                    .expect("all original operations remain reachable at the admission bound");
+            let previous = json!(previous);
+            let personal = json!(
+                read_personal_reports(Some(namespace.pair(&read)), &namespace, held, posting)
+                    .unwrap()
+            );
+            assert_eq!(personal["kind"], "available");
+            assert!(personal.get("newReport").is_none());
+            assert_eq!(personal["originals"], previous);
+            let reports = personal["reports"].as_array().unwrap();
+            assert_eq!(reports.len(), 20);
+            assert!(
+                reports
+                    .windows(2)
+                    .all(|pair| pair[0]["reportId"].as_str() < pair[1]["reportId"].as_str())
+            );
+            for (index, request) in requests.iter().enumerate() {
+                assert_eq!(previous[index]["saveNumber"], index + 1);
+                assert_eq!(previous[index]["requestId"], json!(request.request_id));
+                let checked = json!(read_admitted_original(
+                    namespace.pair(&read),
+                    &namespace,
+                    held,
+                    posting,
+                    request
+                ));
+                assert_eq!(previous[index]["receipt"], checked);
+                assert_eq!(checked["kind"], "committed_original");
+            }
+        },
+    );
+}
+
+#[test]
+fn first_report_format_holds_the_live_posting_at_the_pager_commit_cut() {
+    use std::{
+        cell::Cell,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    struct RevokePosting<'a> {
+        namespace: &'a FixtureNamespace,
+        active: &'a AtomicBool,
+        reached: &'a AtomicBool,
+    }
+    impl PreparedPairCustody for RevokePosting<'_> {
+        fn originals_current(&self, at: PreparedPairUse) -> bool {
+            if at == PreparedPairUse::BeforeHeaderInvalidation {
+                self.reached.store(true, Ordering::Release);
+                self.active.store(false, Ordering::Release);
+            }
+            // File and writing-owner custody remain valid. Only the original
+            // selected posting is lost at this pager cut.
+            self.namespace.originals_current(at)
+        }
+    }
+    impl ReportWritingNamespace for RevokePosting<'_> {
+        fn selection(&self) -> ApplicantSelection {
+            self.namespace.selection()
+        }
+        fn original_profile(&self) -> &File {
+            self.namespace.original_profile()
+        }
+        fn original_workspace(&self) -> &File {
+            self.namespace.original_workspace()
+        }
+        fn committed_writing_directory(&self) -> &File {
+            self.namespace.committed_writing_directory()
+        }
+    }
+
+    let (_scratch, profile, owner) = personal_report_fixture();
+    let profile = profile.as_path();
+    let directory = "report-writer";
+
+    let reached = AtomicBool::new(false);
+    let original_enrollment = Cell::new(None);
+    let released = with_fixture_report_form(profile, &owner, 0, |held, posting, _, active| {
+        original_enrollment.set(Some(held.applicant));
+        let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+        namespace.create_pair();
+        let files = namespace.files(true);
+        let custody = RevokePosting {
+            namespace: &namespace,
+            active,
+            reached: &reached,
+        };
+        assert_ne!(
+            initialize_original(namespace.pair(&files), &custody, held, posting),
+            PreparedPairResult::CommittedCandidate(()),
+        );
+    });
+    assert!(released.is_err() && reached.load(Ordering::Acquire));
+    // The vanished posting cannot complete a valid schema even for the same
+    // original physical pair and enrollment; no later fixture can mask success.
+    let enrolled = original_enrollment
+        .get()
+        .expect("the original enrollment was held");
+    {
+        let namespace = FixtureNamespace::new(profile, directory, enrolled);
+        let files = namespace.files(false);
+        let pair = namespace.pair(&files);
+        let physical = physical_scope(&pair, &namespace).unwrap();
+        assert!(
+            read_prepared_pair(pair, &namespace, |rows| {
+                schema::validate(rows, enrolled.applicant_id, &physical)
+            })
+            .is_err()
+        );
+    }
+    // Independently obtain a fresh selected posting after the refused operation.
+    with_fixture_selected_posting(profile, &owner, 0, |held, posting| {
+        let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+        let files = namespace.files(false);
+        assert!(
+            read_existing(
+                Some(namespace.pair(&files)),
+                &namespace,
+                held,
+                posting,
+                None
+            )
+            .is_err(),
+            "lost posting authority cannot complete the first schema"
+        );
+    });
+}
+
+#[test]
+fn ordinary_check_requires_its_original_admission_but_preserves_legacy_receipts() {
+    let (_scratch, profile, owner) = personal_report_fixture();
+    let profile = profile.as_path();
+    let directory = "report-writer";
+
+    use crate::saved_goal_entries::with_fixture_reopened_history;
+
+    with_fixture_reopened_history(
+        profile,
+        &owner,
+        |held, posting, _| {
+            let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+            namespace.create_pair();
+            let read = namespace.files(false);
+            let write = namespace.files(true);
+            assert_eq!(
+                initialize_original(namespace.pair(&write), &namespace, held, posting),
+                PreparedPairResult::CommittedCandidate(()),
+            );
+            let settlement = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
+            let mut receipts = Vec::new();
+            for channel in [ReportedChannel::Email, ReportedChannel::Other] {
+                let form = OriginalReportForm::default();
+                let request = ReportRequest {
+                    request_id: form.offer(held, posting).unwrap(),
+                    reported_channel: channel,
+                    application_date: Some("2028-02-29".into()),
+                };
+                let ReportAdmission::First(admitted) = form
+                    .claim_fixture_request(
+                        held,
+                        posting,
+                        &namespace,
+                        &namespace.pair(&read),
+                        &request,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected a deliberate native admission")
+                };
+                let receipt = json!(admitted.record(
+                    &namespace,
+                    &settlement,
+                    namespace.pair(&write),
+                    namespace.pair(&read)
+                ));
+                assert_eq!(receipt["kind"], "committed_original");
+                receipts.push((request, receipt));
+            }
+            (receipts, held.applicant)
+        },
+        |held, posting, _, (receipts, enrolled)| {
+            assert_eq!(held.applicant, enrolled);
+            let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+            let read = namespace.files(false);
+            let write = namespace.files(true);
+            let ordinary_check = |request: &ReportRequest| {
+                json!(read_admitted_original(
+                    namespace.pair(&read),
+                    &namespace,
+                    held,
+                    posting,
+                    request
+                ))
+            };
+            let historical_check = |request: &ReportRequest| {
+                json!(recover_recorded_original(
+                    namespace.pair(&read),
+                    &namespace,
+                    held,
+                    posting,
+                    request.request_id
+                ))
+            };
+            let legacy_submitted_check = |request: &ReportRequest| {
+                json!(read_recorded_original(
+                    namespace.pair(&read),
+                    &namespace,
+                    held,
+                    posting,
+                    request
+                ))
+            };
+            for (request, receipt) in &receipts {
+                assert_eq!(ordinary_check(request), *receipt);
+                assert_eq!(historical_check(request), *receipt);
+                let changed = ReportRequest {
+                    application_date: None,
+                    ..request.clone()
+                };
+                assert_eq!(ordinary_check(&changed)["kind"], "unavailable");
+            }
+
+            let damage_cases = [
+                "DELETE FROM report_admissions WHERE request=?1",
+                "UPDATE report_admissions SET enrollment=NULL,selection=NULL,window=NULL,parent=NULL,
+                    child=NULL,channel=NULL,application_date=NULL WHERE request=?1",
+            ];
+            for ((request, receipt), damage) in receipts.iter().zip(damage_cases) {
+                assert_eq!(
+                    write_prepared_pair(namespace.pair(&write), &namespace, |rows| {
+                        Ok(rows.execute(damage, [request.request_id.as_bytes()])?)
+                    }),
+                    PreparedPairResult::CommittedCandidate(1),
+                );
+                let before = file_bytes(&profile.join(directory));
+                assert!(
+                    read_personal_reports(Some(namespace.pair(&read)), &namespace, held, posting)
+                        .is_err()
+                );
+                assert_eq!(ordinary_check(request)["kind"], "unavailable");
+                assert_eq!(historical_check(request), *receipt);
+                assert_eq!(legacy_submitted_check(request), *receipt);
+                assert_eq!(file_bytes(&profile.join(directory)), before);
+            }
+        },
+    );
+}
+
+#[path = "amendment_tests.rs"]
+mod amendment;
+
+#[test]
+fn explicit_report_resolution_preserves_writer_order_and_rolls_back_a_spent_fence_with_its_insert()
+{
+    for original_wins in [true, false] {
+        let (_scratch, profile, owner) = personal_report_fixture();
+        let (original, posting_reference) = with_fixture_report_form(&profile, &owner, 0, |held, posting, form, _| {
+            let namespace = FixtureNamespace::new(&profile, "report-writer", held.applicant);
+            namespace.create_pair();
+            let read = namespace.files(false);
+            let write = namespace.files(true);
+            assert_eq!(
+                initialize_original(namespace.pair(&write), &namespace, held, posting),
+                PreparedPairResult::CommittedCandidate(())
+            );
+            let lease = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
+            let request = ReportRequest {
+                request_id: form.offer(held, posting).unwrap(),
+                reported_channel: ReportedChannel::Email,
+                application_date: Some("2028-02-29".into()),
+            };
+            assert!(form.validate_save(held, posting, &request).unwrap());
+            let ReportAdmission::First(admission) = form
+                .claim(held, posting, &namespace, &namespace.pair(&read), &request)
+                .unwrap()
+            else {
+                panic!("expected deliberate original admission");
+            };
+            let retained = admission.retain(&namespace, &lease, namespace.pair(&write)).ok().unwrap();
+            let prepare = |submitted: &ReportRequest, number| {
+                serde_json::to_value(prepare_report_retry(
+                    &namespace, &lease, form, namespace.pair(&write), namespace.pair(&read), submitted, number,
+                )).unwrap()
+            };
+            let retry = |submitted: &ReportRequest, number, consent| {
+                serde_json::to_value(retry_report(
+                    &namespace, &lease, form, namespace.pair(&write), namespace.pair(&read), submitted, number, consent,
+                )).unwrap()
+            };
+            let previous = || {
+                serde_json::to_value(read_previous_report_saves(namespace.pair(&read), &namespace, held, posting).unwrap()).unwrap()
+            };
+            let counts = || {
+                read_prepared_pair(namespace.pair(&read), &namespace, |rows| {
+                    let has_fences = schema::has_invocation_fences(rows)?;
+                    let (requests, reports, revisions) = rows.query_row(
+                        "SELECT (SELECT count(*) FROM report_admissions),
+                                (SELECT count(*) FROM applicant_reports), (SELECT count(*) FROM report_revisions)",
+                        [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+                    )?;
+                    let (fences, spent): (i64, i64) = if has_fences {
+                        rows.query_row(
+                            "SELECT count(*), count(retry_invocation) FROM report_invocation_fences",
+                            [], |r| Ok((r.get(0)?, r.get(1)?)),
+                        )?
+                    } else { (0, 0) };
+                    Ok((requests, reports, revisions, fences, spent))
+                }).unwrap()
+            };
+            let bytes = || file_bytes(&profile.join("report-writer"));
+            let pending = bytes();
+            let unavailable = json!({"kind":"unavailable"});
+            assert_eq!(previous()[0]["state"], "unconfirmed");
+            assert_eq!(counts(), (1, 0, 0, 0, 0));
+            for crossed in [
+                ReportRequest { request_id: Uuid::new_v4(), ..request.clone() },
+                ReportRequest { reported_channel: ReportedChannel::Unknown, ..request.clone() },
+                ReportRequest { application_date: None, ..request.clone() },
+            ] {
+                assert_eq!(prepare(&crossed, 1), unavailable);
+            }
+            for number in [0, 2, i64::MAX] {
+                assert_eq!(prepare(&request, number), unavailable);
+            }
+            assert_eq!(retry(&request, 1, Uuid::new_v4()), unavailable);
+            assert_eq!(bytes(), pending);
+
+            if original_wins {
+                let receipt = serde_json::to_value(retained.record(
+                    &namespace, &lease, namespace.pair(&write), namespace.pair(&read)
+                )).unwrap();
+                assert_eq!(receipt["kind"], "committed_original");
+                assert_eq!(prepare(&request, 1), receipt);
+                assert_eq!(counts(), (1, 1, 1, 0, 0));
+                assert_eq!(previous()[0]["receipt"], receipt);
+                return (request, json!(posting.reference(held.goal)));
+            }
+
+            let offered = prepare(&request, 1);
+            let consent: Uuid = serde_json::from_value(offered["consentId"].clone()).unwrap();
+            assert_eq!(offered, json!({
+                "kind":"retry_offered","posting":posting.reference(held.goal),
+                "request":request,"saveNumber":1,"consentId":consent
+            }));
+            assert_eq!(counts(), (1, 0, 0, 1, 0));
+            assert_eq!(previous()[0]["state"], "proved_absent");
+            let fenced = bytes();
+            assert_eq!(retry(&request, 2, consent), unavailable);
+            assert_eq!(retry(&ReportRequest { application_date: None, ..request.clone() }, 1, consent), unavailable);
+            assert_eq!(bytes(), fenced);
+            assert!(matches!(retained.record(
+                &namespace, &lease, namespace.pair(&write), namespace.pair(&read)
+            ), ReportResult::ProvedAbsent));
+
+            assert!(matches!(rollback_retry_before_insert(
+                &namespace, &lease, form, namespace.pair(&write), namespace.pair(&read),
+                RetryInput { request: &request, save_number: 1, consent_id: consent },
+            ), ReportResult::ProvedAbsent));
+            assert_eq!(counts(), (1, 0, 0, 1, 0));
+            assert_eq!(previous()[0]["state"], "proved_absent");
+            assert_eq!(retry(&request, 1, consent)["kind"], "proved_absent");
+            let new_consent: Uuid = serde_json::from_value(prepare(&request, 1)["consentId"].clone()).unwrap();
+            assert_ne!(new_consent, consent);
+            assert_eq!(retry(&request, 1, consent), unavailable);
+            let receipt = retry(&request, 1, new_consent);
+            assert_eq!(receipt["kind"], "committed_original");
+            assert_eq!(receipt["requestId"], json!(request.request_id));
+            assert_eq!(receipt["report"]["reportedChannel"], "email");
+            assert_eq!(receipt["report"]["applicationDate"], "2028-02-29");
+            assert_eq!(retry(&request, 1, new_consent), receipt);
+            assert_eq!(prepare(&request, 1), receipt);
+            assert_eq!(counts(), (1, 1, 1, 1, 1));
+            assert_eq!(previous()[0]["saveNumber"], 1);
+            assert_eq!(previous()[0]["receipt"], receipt);
+            (request, json!(posting.reference(held.goal)))
+        }).unwrap();
+        let before_namesake = file_bytes(&profile.join("report-writer"));
+        with_fixture_report_form(&profile, &owner, 1, |held, posting, form, _| {
+            let other = json!(posting.reference(held.goal));
+            assert_eq!(other["title"], posting_reference["title"]);
+            assert_ne!(other["sourceUrl"], posting_reference["sourceUrl"]);
+            let namespace = FixtureNamespace::new(&profile, "report-writer", held.applicant);
+            let lease = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
+            let read = namespace.files(false);
+            let write = namespace.files(true);
+            assert_eq!(
+                json!(prepare_report_retry(
+                    &namespace,
+                    &lease,
+                    form,
+                    namespace.pair(&write),
+                    namespace.pair(&read),
+                    &original,
+                    1,
+                ))["kind"],
+                "unavailable"
+            );
+        })
+        .unwrap();
+        assert_eq!(file_bytes(&profile.join("report-writer")), before_namesake);
+    }
 }

@@ -405,6 +405,30 @@ fn withheld_committed_response_recovers_scope_until_owning_page_is_replaced() {
     assert_eq!(original_bytes(&config), before);
 }
 
+#[test]
+fn a_profile_is_needed_until_confirmed_and_unverified_once_its_receipt_fails() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    println!("FIXTURE_ENTERED");
+    use crate::applicant_enrollment_commands::{ApplicantProfileState, applicant_profile_state};
+    let state = || applicant_profile_state(&config, &location);
+    assert_eq!(state(), ApplicantProfileState::Needed);
+    assert!(!config.join("applicant-enrollment").exists());
+    let reviews = ApplicantSetupReviews::default();
+    let (_, original) = begin_named_window(&reviews, &location, &config);
+    assert_eq!(state(), ApplicantProfileState::Needed);
+    assert!(matches!(
+        reviews.confirm_named(&config, &location, original.review_id),
+        NamedEnrollmentResult::Confirmed { .. }
+    ));
+    drop(reviews);
+    assert_eq!(state(), ApplicantProfileState::Confirmed);
+    let receipt = config.join("applicant-enrollment/original.json");
+    fs::set_permissions(&receipt, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(state(), ApplicantProfileState::Unverified);
+}
+
 fn begin_named_window(
     reviews: &ApplicantSetupReviews,
     location: &Path,

@@ -9,7 +9,9 @@ use crate::applicant_enrollment_bootstrap::linux::{
     Cut, Unconfirmed,
     anchor::{
         PassiveRegistryConsent, PreparedRegistryContent, SettledNamedEnrollment, WritingAccess,
-        enroll_named_registry, read_named_receipt, with_protected_writing,
+        enroll_named_registry, exclusion_store, read_named_receipt, report_store,
+        report_store::experience_store,
+        with_protected_writing,
         writing_store::{self, WritingStoreRequest, WritingStoreState},
     },
 };
@@ -54,7 +56,7 @@ struct LiveWritingSetup {
 }
 
 impl LiveWritingSetup {
-    fn current(&self) -> bool {
+    fn current_for(&self, writing_only: bool) -> bool {
         let Some(owner) = self.owner.upgrade() else {
             return false;
         };
@@ -73,9 +75,13 @@ impl LiveWritingSetup {
                 .is_some_and(|active| Arc::ptr_eq(active, &self.proposal));
         drop(current);
         exact
-            && self.proposal.writing_requested
+            && (!writing_only || self.proposal.writing_requested)
             && self.proposal.intent.permits_new_admission()
             && self.proposal.workspace.is_current(&self.workspace)
+    }
+
+    fn current(&self) -> bool {
+        self.current_for(true)
     }
 }
 
@@ -89,6 +95,33 @@ impl FreshWritingSetup {
             WritingSetupCustody::Live(live) => live.current(),
             #[cfg(test)]
             WritingSetupCustody::Fixture => true,
+        }
+    }
+    /// Only the live original setup can issue an unused employer owner.
+    /// No later recovery or writing-preference change can grant first use.
+    pub(crate) fn current_for_employer_decisions(&self) -> bool {
+        match &self.custody {
+            WritingSetupCustody::Live(live) => live.current_for(false),
+            #[cfg(test)]
+            WritingSetupCustody::Fixture => false,
+        }
+    }
+
+    /// The report-specific first-use witness is independent of writing preferences.
+    /// A recovered or test-derived writing setup is not a fresh report enrollment.
+    pub(crate) fn current_for_reports(&self) -> bool {
+        match &self.custody {
+            WritingSetupCustody::Live(live) => live.current_for(false),
+            #[cfg(test)]
+            WritingSetupCustody::Fixture => false,
+        }
+    }
+
+    pub(crate) fn current_for_private_experiences(&self) -> bool {
+        match &self.custody {
+            WritingSetupCustody::Live(live) => live.current_for(false),
+            #[cfg(test)]
+            WritingSetupCustody::Fixture => false,
         }
     }
 }
@@ -707,6 +740,9 @@ impl ApplicantSetupReviews {
             return (result, None);
         };
         before_initialization();
+        let _ = report_store::issue_unused(config, location, &setup);
+        let _ = exclusion_store::issue_unused(config, location, &setup);
+        let _ = experience_store::issue_unused(config, location, &setup);
         let prepared = Self::prepare_empty_writing_store(config, location, setup).is_ok();
         (result, Some(prepared))
     }
@@ -784,8 +820,16 @@ impl ApplicantSetupReviews {
         review_id: Uuid,
         observe: impl FnMut(Cut),
     ) -> NamedEnrollmentResult {
-        self.confirm_named_with_fresh_proof(config, location, review_id, false, observe)
-            .0
+        let (result, setup) =
+            self.confirm_named_with_fresh_proof(config, location, review_id, false, observe);
+        if let Some(setup) = setup {
+            // Issue independent unused witnesses. Neither creates a database
+            // until the person confirms the first action in that domain.
+            let _ = report_store::issue_unused(config, location, &setup);
+            let _ = exclusion_store::issue_unused(config, location, &setup);
+            let _ = experience_store::issue_unused(config, location, &setup);
+        }
+        result
     }
 
     fn confirm_named_with_fresh_proof(
@@ -861,7 +905,7 @@ impl ApplicantSetupReviews {
             && let Ok(mut root) = proposal.intent.writing_root.lock()
             && let Some(root) = root.as_mut()
         {
-            if writing_requested && completed_fresh {
+            if completed_fresh {
                 fresh_receipt = Some(settled.receipt.clone());
             }
             root.settled = Some(settled);
@@ -891,7 +935,7 @@ impl ApplicantSetupReviews {
                             workspace: location.to_owned(),
                         }),
                     };
-                    setup.current().then_some(setup)
+                    setup.current_for_reports().then_some(setup)
                 }
                 _ => None,
             };

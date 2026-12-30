@@ -102,11 +102,11 @@ fn assert_independent_readers(
     assert!(native.permits(ApplicantPurpose::Feature(
         SavedGoalFeature::VerifiedOpenings
     )));
-    assert!(!native.permits(ApplicantPurpose::Feature(
+    assert!(native.permits(ApplicantPurpose::Feature(
         SavedGoalFeature::FollowedCompanies
     )));
     assert!(!native.permits(ApplicantPurpose::AssessmentHistory));
-    assert!(!native.permits(ApplicantPurpose::PriorApplicationHistory));
+    assert!(native.permits(ApplicantPurpose::PriorApplicationHistory));
     let returning = ApplicantSetupReviews::default();
     if let Some(receipt) = expected {
         assert_eq!(

@@ -5,6 +5,7 @@ pub mod actions;
 pub mod ats_posting;
 #[cfg(feature = "campaign-network-fixture")]
 pub mod campaign_fixture;
+pub mod company_source;
 pub mod config;
 pub mod copilot;
 pub mod discovery;
@@ -18,6 +19,7 @@ mod gmail_handoff_transport;
 pub mod greenhouse;
 pub mod job_posting;
 pub mod oauth;
+pub mod official_employer;
 mod official_get;
 pub mod source_text;
 pub mod sqlite_header;

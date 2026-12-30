@@ -4,6 +4,12 @@
 
 An applicant can explicitly exclude a verified employer from active searches and new applications, including spontaneous contacts. They choose the scope, find the original decision after restarting Kareero, consult their original applications in History and deliberately reinstate the employer.
 
+## Availability
+
+**Excluding an employer is not available.** An ordinary build shows no Excluded employers screen or Exclude employer action and registers no command which saves or reinstates an exclusion. Nothing that searches or sends is offered an exclusion to respect. The screens and native owners described here are exercised only by controlled tests until every route in this specification honors the decision.
+
+A saved decision cannot exist in an ordinary workspace, so preparing an open application never answers that the employer is excluded.
+
 ## User Scenarios & Testing
 
 ### User Story 1 — Exclude the intended employer for my chosen scope (P1)

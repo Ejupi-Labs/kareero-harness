@@ -22,3 +22,8 @@ commands.allow = ["confirm_local_applicant"]
 identifier = "allow-check-local-applicant"
 description = "Passively check local applicant setup or return to an independently verified enrollment."
 commands.allow = ["check_local_applicant"]
+
+[[permission]]
+identifier = "allow-read-applicant-profile-state"
+description = "State whether the main window can read the applicant's own records, without creating anything or disclosing an identity."
+commands.allow = ["read_applicant_profile_state"]

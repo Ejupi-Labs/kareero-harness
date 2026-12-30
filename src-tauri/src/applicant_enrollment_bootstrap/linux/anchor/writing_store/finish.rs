@@ -1,13 +1,8 @@
 //! A save that stopped between its history entries, finished at the current
 //! applicant's explicit request. Every step is taken only when the database is
 //! exactly what the last history entry, or the one change it started, leaves.
+use super::super::stopped_save::{end_stopped_transaction, journal_active};
 use super::{direction::OperationStep, *};
-use private_sqlite::restore_prepared_pair;
-
-const JOURNAL_HEADER_BYTES: usize = 28;
-// SQLite writes this signature when it syncs the journal, before it changes any
-// database page.
-const JOURNAL_SIGNATURE_BYTES: usize = 8;
 
 /// What the last history entry and the database still lack.
 #[derive(Clone, Copy)]
@@ -75,16 +70,6 @@ fn remaining(
     }
 }
 
-// The same test the pinned database layer applies before it admits a journal.
-fn journal_active(journal: &File) -> Result<bool, Unconfirmed> {
-    if journal.metadata()?.len() == 0 {
-        return Ok(false);
-    }
-    let mut header = [0; JOURNAL_HEADER_BYTES];
-    journal.read_exact_at(&mut header, 0)?;
-    Ok(header != [0; JOURNAL_HEADER_BYTES])
-}
-
 struct Stopped {
     last: LastEntry,
     /// The history ends in part of an entry.
@@ -134,19 +119,13 @@ fn restore(ready: &ReadyStore<'_>) -> Result<(), Unconfirmed> {
     if !content.begin_pager_write() {
         return Err(Unconfirmed);
     }
-    let mut signature = [0; JOURNAL_SIGNATURE_BYTES];
-    ready.journal.read_exact_at(&mut signature, 0)?;
-    if signature == [0; JOURNAL_SIGNATURE_BYTES] {
-        journal.write_all_at(&[0; JOURNAL_HEADER_BYTES], 0)?;
-        journal.sync_all()?;
-        return ready
-            .custody(&journal, PairContent::Writing(&content))
-            .current()
-            .then_some(())
-            .ok_or(Unconfirmed);
-    }
     let custody = ready.custody(&journal, PairContent::Writing(&content));
-    restore_prepared_pair(custody.prepared(&journal), &custody).map_err(|_| Unconfirmed)
+    end_stopped_transaction(
+        &ready.journal,
+        &journal,
+        custody.prepared(&journal),
+        &custody,
+    )
 }
 
 // Restore an unfinished transaction and remove part of an entry, each only

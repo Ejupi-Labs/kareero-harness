@@ -1,5 +1,9 @@
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(super) mod protected_application;
+
 use super::{
     delivery::ExpiringAccountVerification,
+    employer_replies,
     gmail_mandate::SCHEMA as MANDATE_SCHEMA,
     history_storage::{LEGACY_DATABASE, LegacyHistoryAdmission},
     material_claim::MaterialClaim,
@@ -159,7 +163,7 @@ impl<'a> Store<'a> {
             }
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if !matches!(header, (APPLICATION_ID, 1..=3)) {
+        } else if !matches!(header, (APPLICATION_ID, 1..=4)) {
             return Err(unavailable());
         }
         verify_schema(&tx, header.1)?;
@@ -253,7 +257,7 @@ impl<'a> Store<'a> {
                         "SELECT application_id,user_version FROM pragma_application_id,pragma_user_version",
                         [], |row| Ok((row.get(0)?, row.get(1)?)),
                     )?;
-                        if application_id != APPLICATION_ID || !(1..=3).contains(&version) {
+                        if application_id != APPLICATION_ID || !(1..=4).contains(&version) {
                             return Err(unavailable());
                         }
                         verify_schema(conn, version)?;
@@ -288,23 +292,36 @@ impl<'a> Store<'a> {
 
     #[cfg(target_os = "linux")]
     fn read_compatible<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<Option<T>> {
-        self.with_compatible_history(|| true, |db, _| read(db))
+        self.with_compatible_history(None, || true, |db, _| read(db))
     }
 
     #[cfg(target_os = "linux")]
     fn with_compatible_history<T>(
         &self,
+        original_directory: Option<&std::fs::File>,
         is_current: impl Fn() -> bool,
         read: impl FnOnce(&Connection, &dyn Fn() -> Result<()>) -> Result<T>,
     ) -> Result<Option<T>> {
-        use std::os::fd::AsFd;
+        use std::os::{fd::AsFd, unix::fs::MetadataExt};
         let Some(admission) = LegacyHistoryAdmission::acquire(self.root)? else {
             return Ok(None);
         };
         let Some(original) = admission.hold_legacy_main()? else {
             return Ok(None);
         };
-        let current = || is_current() && admission.check().is_ok();
+        let same_directory = || {
+            original_directory.is_none_or(|directory| {
+                let (Ok(expected), Ok(actual)) =
+                    (directory.metadata(), admission.held_directory().metadata())
+                else {
+                    return false;
+                };
+                expected.is_dir()
+                    && expected.dev() == actual.dev()
+                    && expected.ino() == actual.ino()
+            })
+        };
+        let current = || is_current() && same_directory() && admission.check().is_ok();
         let result = private_sqlite::read_application_history_with_file_check(
             self.root,
             admission.held_directory().as_fd(),
@@ -362,10 +379,11 @@ impl<'a> Store<'a> {
         .map(Option::flatten)
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(super) fn with_complete_mail_population<T>(
         &self,
         goal: &str,
+        original_directory: Option<&std::fs::File>,
         is_current: impl Fn() -> bool,
         read: impl FnOnce(
             &Connection,
@@ -377,7 +395,7 @@ impl<'a> Store<'a> {
         if !is_current() {
             return Err(unavailable());
         }
-        self.with_compatible_history(is_current, |conn, still_original| {
+        self.with_compatible_history(original_directory, is_current, |conn, still_original| {
             if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
                 return Err(unavailable());
             }
@@ -388,10 +406,32 @@ impl<'a> Store<'a> {
         .ok_or_else(unavailable)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn with_complete_campaign_reply_session<T>(
+        &self,
+        goal: &str,
+        is_current: impl Fn() -> bool,
+        read: impl FnOnce(&Connection, &Session, &dyn Fn() -> Result<()>) -> Result<T>,
+    ) -> Result<T> {
+        uuid(goal)?;
+        if !is_current() {
+            return Err(unavailable());
+        }
+        self.with_compatible_history(None, is_current, |conn, still_original| {
+            if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
+                return Err(unavailable());
+            }
+            let session = complete_campaign_reply_session(conn, goal)?;
+            still_original()?;
+            read(conn, &session, still_original)
+        })?
+        .ok_or_else(unavailable)
+    }
+
     pub fn read(&self, goal: &str) -> Result<Session> {
         uuid(goal)?;
         Ok(self
-            .read_compatible(|conn| load(conn, goal))?
+            .read_compatible(|conn| load_ordinary_session(conn, goal))?
             .unwrap_or_else(|| Session::empty(goal)))
     }
 
@@ -406,7 +446,12 @@ impl<'a> Store<'a> {
         self.read_compatible(|conn| {
             let hash = digest(&(command, input))?;
             if replay(conn, request, &hash)? {
-                return load(conn, request.goal).map(Some);
+                let session = load_ordinary_session(conn, request.goal)?;
+                return if session.reported_replies.is_some() {
+                    Ok(Some(session))
+                } else {
+                    Err(unavailable())
+                };
             }
             Ok(None)
         })
@@ -425,6 +470,18 @@ impl<'a> Store<'a> {
         })
     }
 
+    pub(super) fn apply_existing<T>(
+        &self,
+        request: Request<'_>,
+        command: &str,
+        input: &impl Serialize,
+        action: impl FnOnce(&Transaction<'_>, &mut Session) -> Result<T>,
+    ) -> Result<Mutation<T>> {
+        self.apply_session(request, command, input, false, |tx, session, _| {
+            action(tx, session)
+        })
+    }
+
     pub(super) fn apply_with_materials<T>(
         &self,
         request: Request<'_>,
@@ -432,14 +489,29 @@ impl<'a> Store<'a> {
         input: &impl Serialize,
         action: impl FnOnce(&Transaction<'_>, &mut Session, &mut MaterialClaim) -> Result<T>,
     ) -> Result<Mutation<T>> {
+        self.apply_session(request, command, input, true, action)
+    }
+
+    fn apply_session<T>(
+        &self,
+        request: Request<'_>,
+        command: &str,
+        input: &impl Serialize,
+        create: bool,
+        action: impl FnOnce(&Transaction<'_>, &mut Session, &mut MaterialClaim) -> Result<T>,
+    ) -> Result<Mutation<T>> {
         uuid(request.goal)?;
         uuid(request.id)?;
         let hash = digest(&(command, input))?;
-        let mut opened = self.open(true)?.ok_or_else(unavailable)?;
+        let mut opened = self.open(create)?.ok_or_else(unavailable)?;
         let tx = opened
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut session = load(&tx, request.goal)?;
+        verified_application_history_version(&tx)?;
+        let mut session = load_ordinary_session(&tx, request.goal)?;
+        if session.reported_replies.is_none() {
+            return Err(unavailable());
+        }
         if replay(&tx, request, &hash)? {
             opened.admission.check()?;
             opened.file.recheck().map_err(|_| unavailable())?;
@@ -455,11 +527,13 @@ impl<'a> Store<'a> {
         persist(&tx, &mut session)?;
         let mut materials = MaterialClaim::default();
         let effect = action(&tx, &mut session, &mut materials)?;
-        write_state(&tx, &session)?;
         tx.execute(
             "INSERT INTO requests VALUES (?1,?2,?3)",
             params![request.id, request.goal, hash.as_slice()],
         )?;
+        // The report decoder verifies the exact original request binding. Both
+        // rows are present in this transaction before final state is published.
+        write_state(&tx, &mut session)?;
         opened.admission.check()?;
         opened.file.recheck().map_err(|_| unavailable())?;
         materials.commit(self.root, || {
@@ -492,8 +566,9 @@ impl<'a> Store<'a> {
     ) -> Result<(Session, T)> {
         self.with_history_writer(false, verification, |conn, current| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let mut session = load(&tx, goal)?;
-            if session.revision == 0 {
+            verified_application_history_version(&tx)?;
+            let mut session = load_ordinary_session(&tx, goal)?;
+            if session.revision == 0 || session.reported_replies.is_none() {
                 return Err(unavailable());
             }
             let mut result = action(&tx, &mut session)?;
@@ -512,12 +587,18 @@ fn verify_schema(conn: &Connection, version: i64) -> Result<()> {
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let extensions: &[(&str, &str)] = if version >= 2 { &HISTORY_SCHEMA } else { &[] };
-    let mandates: &[(&str, &str)] = if version == 3 { &MANDATE_SCHEMA } else { &[] };
-    if schema.len() != SCHEMA.len() + extensions.len() + mandates.len()
+    let mandates: &[(&str, &str)] = if version >= 3 { &MANDATE_SCHEMA } else { &[] };
+    let reports: &[(&str, &str)] = if version >= 4 {
+        &employer_replies::SCHEMA
+    } else {
+        &[]
+    };
+    if schema.len() != SCHEMA.len() + extensions.len() + mandates.len() + reports.len()
         || !SCHEMA
             .iter()
             .chain(extensions)
             .chain(mandates)
+            .chain(reports)
             .all(|(name, sql)| {
                 schema
                     .iter()
@@ -531,7 +612,7 @@ fn verify_schema(conn: &Connection, version: i64) -> Result<()> {
 
 pub(super) fn verify_mail_history(conn: &Connection, delegated: bool) -> Result<()> {
     let version = verified_application_history_version(conn)?;
-    if version < 2 || (delegated && version != 3) {
+    if version < 2 || (delegated && version < 3) {
         return Err(unavailable());
     }
     Ok(())
@@ -540,7 +621,7 @@ pub(super) fn verify_mail_history(conn: &Connection, delegated: bool) -> Result<
 pub(super) fn verified_application_history_version(conn: &Connection) -> Result<i64> {
     let app: i64 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if app != APPLICATION_ID || !matches!(version, 1..=3) {
+    if app != APPLICATION_ID || !matches!(version, 1..=4) {
         return Err(unavailable());
     }
     verify_schema(conn, version)?;
@@ -568,6 +649,17 @@ pub(super) fn ensure_mandates(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn ensure_employer_replies(tx: &Transaction<'_>) -> Result<()> {
+    ensure_mandates(tx)?;
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 3 {
+        for (_, schema) in employer_replies::SCHEMA {
+            tx.execute(schema, [])?;
+        }
+        tx.pragma_update(None, "user_version", 4)?;
+    }
+    Ok(())
+}
+
 pub(super) fn prior_delivery_from_sessions(conn: &Connection, source: &str) -> Result<bool> {
     let mut statement = conn.prepare(
         "SELECT state FROM sessions WHERE json_array_length(json_extract(state,'$.applications')) > 0"
@@ -589,41 +681,39 @@ pub(super) fn prior_delivery_from_sessions(conn: &Connection, source: &str) -> R
     Ok(false)
 }
 
-pub(super) fn load(conn: &Connection, goal: &str) -> Result<Session> {
-    let Some((revision, state)): Option<(i64, String)> = conn
-        .query_row(
-            "SELECT revision,state FROM sessions WHERE goal_id=?1",
-            [goal],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?
-    else {
-        return Ok(Session::empty(goal));
+// The owner supplies its query after validating its layout in this snapshot.
+// Both layouts require the original row's goal and revision.
+fn read_session_row(conn: &Connection, goal: &str, query: &str) -> Result<Option<Session>> {
+    let original: Option<(i64, String)> = conn
+        .query_row(query, [goal], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((revision, state)) = original else {
+        return Ok(None);
     };
     let revision = u64::try_from(revision).map_err(|_| unavailable())?;
     let session: Session = serde_json::from_str(&state).map_err(|_| unavailable())?;
     if session.goal_id != goal || session.revision != revision || revision == 0 {
         return Err(unavailable());
     }
+    Ok(Some(session))
+}
+
+pub(super) fn load_ordinary_session(conn: &Connection, goal: &str) -> Result<Session> {
+    let mut session = read_session_row(
+        conn,
+        goal,
+        "SELECT revision,state FROM sessions WHERE goal_id=?1",
+    )?
+    .unwrap_or_else(|| Session::empty(goal));
+    session.reported_replies = employer_replies::read(conn, &session).ok();
     Ok(session)
 }
 
-#[cfg(all(test, target_os = "linux"))]
-fn complete_mail_population(
-    conn: &Connection,
-    goal: &str,
-) -> Result<Vec<super::types::Application>> {
+#[cfg(target_os = "linux")]
+fn bounded_campaign_session_state(conn: &Connection, goal: &str) -> Result<(i64, String)> {
     // Refuse an incomplete projection before allocation. The ordinary goal
     // session API may synthesize an empty session for an absent original.
     const MAX_STATE_BYTES: i64 = 24 * 1024 * 1024;
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Population {
-        goal_id: String,
-        revision: i64,
-        applications: Vec<super::types::Application>,
-    }
-
     let (revision, state): (i64, Option<String>) = conn
         .query_row(
             "SELECT revision, CASE WHEN length(CAST(state AS BLOB)) <= ?2 THEN state END \
@@ -633,24 +723,105 @@ fn complete_mail_population(
         )
         .optional()?
         .ok_or_else(unavailable)?;
-    let state = state.ok_or_else(unavailable)?;
-    let population: Population = serde_json::from_str(&state).map_err(|_| unavailable())?;
+    Ok((revision, state.ok_or_else(unavailable)?))
+}
+
+#[cfg(target_os = "linux")]
+fn check_campaign_population(
+    actual_goal: &str,
+    goal: &str,
+    actual_revision: i64,
+    revision: i64,
+    applications: usize,
+) -> Result<()> {
     if revision <= 0
-        || population.revision != revision
-        || population.goal_id != goal
-        || population.applications.len() > super::delivery::MAX_SESSION_APPLICATIONS
+        || actual_revision != revision
+        || actual_goal != goal
+        || applications > super::delivery::MAX_SESSION_APPLICATIONS
     {
         return Err(unavailable());
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn complete_mail_population(
+    conn: &Connection,
+    goal: &str,
+) -> Result<Vec<super::types::Application>> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Population {
+        goal_id: String,
+        revision: i64,
+        applications: Vec<super::types::Application>,
+    }
+    let (revision, state) = bounded_campaign_session_state(conn, goal)?;
+    let population: Population = serde_json::from_str(&state).map_err(|_| unavailable())?;
+    check_campaign_population(
+        &population.goal_id,
+        goal,
+        population.revision,
+        revision,
+        population.applications.len(),
+    )?;
     Ok(population.applications)
 }
 
-fn write_state(tx: &Transaction<'_>, session: &Session) -> Result<()> {
-    let revision = i64::try_from(session.revision).map_err(|_| unavailable())?;
-    let state = serde_json::to_string(session).map_err(|_| unavailable())?;
+#[cfg(target_os = "linux")]
+fn complete_campaign_reply_session(conn: &Connection, goal: &str) -> Result<Session> {
+    let (revision, state) = bounded_campaign_session_state(conn, goal)?;
+    // Session only deserializes the persistent count. The reply projection is
+    // assembled from the independent ledger in this same held snapshot.
+    let session: Session = serde_json::from_str(&state).map_err(|_| unavailable())?;
+    check_campaign_population(
+        &session.goal_id,
+        goal,
+        i64::try_from(session.revision).map_err(|_| unavailable())?,
+        revision,
+        session.applications.len(),
+    )?;
+    Ok(session)
+}
+
+fn session_fields(session: &Session) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let serde_json::Value::Object(mut fields) =
+        serde_json::to_value(session).map_err(|_| unavailable())?
+    else {
+        return Err(unavailable());
+    };
+    fields.remove("reportedReplies");
+    Ok(fields)
+}
+
+fn write_session_row(
+    tx: &Transaction<'_>,
+    goal: &str,
+    revision: i64,
+    fields: serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
+    let state = serde_json::to_string(&fields).map_err(|_| unavailable())?;
     tx.execute("INSERT INTO sessions VALUES (?1,?2,?3) ON CONFLICT(goal_id) DO UPDATE SET revision=excluded.revision,state=excluded.state",
-        params![session.goal_id,revision,state])?;
+        params![goal, revision, state])?;
     Ok(())
+}
+
+fn write_state(tx: &Transaction<'_>, session: &mut Session) -> Result<()> {
+    let revision = i64::try_from(session.revision).map_err(|_| unavailable())?;
+    // Re-establish every retained report against the same transaction before
+    // writing state. Persist the count, never the derived text or projection.
+    let reports = employer_replies::read(tx, session)?;
+    session.reported_replies = None;
+    let fields = session_fields(session);
+    session.reported_replies = Some(reports);
+    let mut fields = fields?;
+    if session.employer_reply_count != 0 {
+        fields.insert(
+            "employerReplyCount".into(),
+            serde_json::json!(session.employer_reply_count),
+        );
+    }
+    write_session_row(tx, &session.goal_id, revision, fields)
 }
 
 fn persist(tx: &Transaction<'_>, session: &mut Session) -> Result<()> {
@@ -707,3 +878,6 @@ pub(super) fn release(tx: &Transaction<'_>, goal: &str, attempt: &str) -> Result
     }
     Ok(())
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod campaign_reply_tests;

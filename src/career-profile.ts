@@ -19,7 +19,7 @@ type ApplicantReturnAttempt = {
   reading?: AbortController;
   selectedProgress?: AbortController;
 };
-type ProfileDestination = 'cv-wording' | 'writing-settings' | 'writing-letter';
+type ProfileDestination = 'cv-wording' | 'writing-settings' | 'writing-letter' | 'goal';
 type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof createApplicantReview>; applicantEnrollment?: ReturnType<typeof createApplicantEnrollment> | null; applicantReturn?: ReturnType<typeof createApplicantReturn> | null; makeId?: () => string; deadlineMs?: number; onBack: () => void; returnTo?: ProfileDestination | (() => ProfileDestination | undefined); announce?: (message: string) => void };
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const button = (text: string, action: string, secondary = false, focus = action) => `<button type="button" class="button ${secondary ? 'button-secondary' : 'button-primary'}" data-profile-action="${action}" data-focus="${focus}">${text}</button>`;
@@ -119,7 +119,8 @@ export function createCareerProfile(options: Options) {
       const destination = typeof options.returnTo === 'function' ? options.returnTo() : options.returnTo;
       const backLabel = destination === 'cv-wording' ? 'Back to CV wording'
         : destination === 'writing-settings' ? 'Back to Settings'
-        : destination === 'writing-letter' ? 'Back to Cover letter preparation' : 'Back to Today';
+        : destination === 'writing-letter' ? 'Back to Cover letter preparation'
+        : destination === 'goal' ? 'Back to goal' : 'Back to Today';
       const returnAction = returning && !applicationReturn ? `<span data-applicant-return-entry${returnEntry ? '' : ' hidden'}>${button('Check a previous enrollment', 'return-applicant', true)}</span>` : '';
       const addFact = !draft ? button('Add a fact', 'add', returnAfterSave) : '';
       const navigation = applicationReturn ? applicationBack :
@@ -144,7 +145,9 @@ export function createCareerProfile(options: Options) {
     } else if (view === 'applicant-setup') {
       const reviewing = setupPhase === 'reviewing';
       const status = reviewing ? 'Checking this workspace…' : setupPhase === 'held' ? applicantReviewUnavailable : '';
-      const leave = button(enrollment ? 'Continue without writing preferences' : 'Back to Career profile', 'leave-applicant-setup', true);
+      const returnsToGoal = (typeof options.returnTo === 'function' ? options.returnTo() : options.returnTo) === 'goal';
+      const leave = button(enrollment ? 'Continue without writing preferences' : 'Back to Career profile', 'leave-applicant-setup', true)
+        + (returnsToGoal ? button('Back to goal', 'back', true) : '');
       const discloseWriting = enrollment?.preparesWriting && applicantPresentation && !applicantAttempt;
       const proposalCues = 'applicant-proposal-name applicant-proposal-workspace'
         + (discloseWriting ? ' applicant-writing-disclosure' : '');
@@ -685,12 +688,7 @@ export function createCareerProfile(options: Options) {
     if ((action === 'back-applicant-return' || action === 'leave-applicant-return') && view === 'applicant-return') {
       changeView('list'); render('profile-heading'); return;
     }
-    if (action === 'applicant-setup' && view === 'list') {
-      ++epoch; editLoading = false; changeView('applicant-setup');
-      if (enrollment) void checkApplicantWorkspace();
-      else render('applicant-setup-heading');
-      return;
-    }
+    if (action === 'applicant-setup' && view === 'list') { openSetup(); return; }
     if (action === 'leave-applicant-setup' && view === 'applicant-setup') {
       changeView('list'); render('applicant-setup'); return;
     }
@@ -800,8 +798,15 @@ export function createCareerProfile(options: Options) {
       });
     });
   }
+  function openSetup() {
+    ++epoch; editLoading = false; changeView('applicant-setup');
+    if (enrollment) void checkApplicantWorkspace();
+    else render('applicant-setup-heading');
+  }
   return {
     readFact: adapter.get,
+    /** Show the place where an applicant is confirmed, after the profile is mounted. */
+    openApplicantSetup() { if (container && !disposed && view !== 'applicant-setup') openSetup(); },
     factVisitState(): 'new' | 'resume' | 'review' {
       if (attempt) return 'review';
       return draft ? 'resume' : 'new';

@@ -34,10 +34,27 @@ FIRST_USE_HELD = START + ("setup-held", "first-window-closed", "absence-verified
 ENROLLMENT = ("setup-ready", "review-no-effects", "enrollment-confirmed", "first-window-closed", "genesis-verified")
 WRITER = ("writing-window", "empty-visible", "direction-reviewed", "direction-saved", "writer-closed", "save-verified")
 READER = ("reader-window", "current-discovered", "source-read", "source-focus-returned", "check-confirmed", "reader-closed", "unchanged-after-read")
+WRITING_FORM_REFUSALS = {
+    "writing-add", "writing-text", "writing-italian", "writing-review", "writing-save-confirmation",
+    "writing-italian-binding", "writing-italian-focus", "writing-italian-visibility", "writing-italian-readback",
+}
+WINDOW_CLOSE_REFUSALS = {
+    "window-close-already-closed", "window-close-timeout", "window-close-exit", "window-close-group",
+    "window-close-descendants", "window-close-image", "window-close-unclosed",
+}
+RETIREMENT_READY = "window-retirement-ready"
+RETIREMENT_CLOSE_REFUSALS = {
+    "window-close-preclose", "window-close-adoption", "window-close-adopted-owner",
+    "window-close-adopted-unknown", "window-close-wait", "window-close-expiry",
+    "window-close-wait-identity", "window-close-wait-failed", "window-close-wait-status",
+    "window-close-wait-present", "window-close-wait-pending",
+}
+WINDOW_CLOSE_REFUSALS |= RETIREMENT_CLOSE_REFUSALS | {RETIREMENT_READY}
 REASONS = {"complete", "first-use-unavailable", "account-preflight", "package-verification", "occupied-workspace",
            "session-start", "window-start", "window-identity", "accessibility-unavailable", "control-unavailable",
            "review-association", "setup-unavailable", "enrollment-unavailable", "writing-unavailable",
            "native-state", "window-close", "scope-retirement", "unexpected-failure", "carrier-incomplete"}
+REASONS |= WINDOW_CLOSE_REFUSALS
 PIN_LENGTHS = {"sourceRevision": 40, "tree": 40, "archiveSha256": 64, "desktopSha256": 64}
 MAX_OUTPUT = 16384
 RESULT_NAME = "installed-applicant-result.json"
@@ -106,7 +123,8 @@ def new_receipt(route, pins):
 def valid_receipt(receipt, route, pins, returncode):
     if returncode or not isinstance(receipt, dict) or set(receipt) != set(new_receipt(route, pins)):
         return None
-    if (receipt["schema"] != "installed-applicant-route-v1" or receipt["route"] != route
+    if (set(pins) != set(PIN_LENGTHS) or receipt["schema"] != new_receipt(route, pins)["schema"]
+            or receipt["route"] != route
             or receipt["platform"] != "linux-x86_64"
             or any(not exact_hex(receipt[key], size) or receipt[key] != pins[key] for key, size in PIN_LENGTHS.items())):
         return None
@@ -119,12 +137,28 @@ def valid_receipt(receipt, route, pins, returncode):
             and 600 <= item["width"] <= 1280 and 480 <= item["height"] <= 800 for item in viewports):
         return None
     expected = required_observations(route)
-    allowed = set(required_evidence(route)) | {"absence"}
+    allowed = set(required_evidence(route))
+    if route == "first-launch":
+        allowed.add("absence")
     if not all(key in allowed and exact_hex(value, 64) for key, value in evidence.items()):
         return None
     reason, outcome = receipt["reason"], receipt["outcome"]
-    if not isinstance(reason, str) or reason not in REASONS:
+    if not isinstance(reason, str) or reason not in REASONS | WRITING_FORM_REFUSALS:
         return None
+    if reason in WINDOW_CLOSE_REFUSALS and outcome != "FAIL":
+        return None
+    if reason == RETIREMENT_READY or reason in RETIREMENT_CLOSE_REFUSALS:
+        boundaries = ({"first-window", "writing-window", "reader-window"} if reason == RETIREMENT_READY else
+                      {"first-window-closed", "writer-closed", "reader-closed"})
+        prefixes = (expected, FIRST_USE_HELD) if route == "first-launch" else (expected,)
+        if not any(len(events) < len(prefix) and tuple(events) == prefix[:len(events)]
+                   and prefix[len(events)] in boundaries for prefix in prefixes):
+            return None
+    if reason in WRITING_FORM_REFUSALS:
+        at_review = expected[:expected.index("empty-visible") + 1]
+        originals = set(required_evidence(route)) - {"saved", "afterRead"}
+        if outcome != "FAIL" or tuple(events) != at_review or set(evidence) != originals:
+            return None
     if outcome == "PASS":
         if (reason != "complete" or tuple(events) != expected or set(evidence) != set(required_evidence(route))
                 or evidence["afterRead"] != evidence["saved"]):
@@ -639,7 +673,7 @@ def main():
         result = summarize_routes(pins, {"first-launch": read_route(args.blank, args.blank_status, "first-launch", pins),
                                          "existing-fact": read_route(args.fact, args.fact_status, "existing-fact", pins)})
         print(json.dumps(result, sort_keys=True))
-        return 0 if result["outcome"] == "PASS" else 1
+        return 0 if result["outcome"] == "PASS" and not (args.blank_status or args.fact_status) else 1
     if args.action == "recover":
         try:
             data = read_private_result(registered_home(args.route))
@@ -653,7 +687,7 @@ def main():
     try:
         prove_route(args, pins, receipt)
     except CheckFailure as failed:
-        reason = failed.reason if failed.reason in REASONS else "unexpected-failure"
+        reason = failed.reason if failed.reason in REASONS | WRITING_FORM_REFUSALS else "unexpected-failure"
         receipt.update(outcome="FAIL", reason=reason)
     except Exception:
         receipt.update(outcome="INCOMPLETE", reason="unexpected-failure")

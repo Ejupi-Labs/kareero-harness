@@ -48,3 +48,17 @@ T001 establishes the runner. T002 can prepare the store tests while runner avail
 - [ ] Reproduce the active transaction window through the actual history writer. Verify a concurrent held admission before commit and before a deliberate rollback.
 - [ ] Preserve the simultaneous start. Check the exact winner, the only allowed refusal states during overlap, the definite post-commit duplicate and successful post-rollback admission. Verify all settled rows and the earlier recovery cases with no transport.
 - [ ] Obtain independent review and record the precise revision and native workspace and hosted results. Keep installed delivery qualification separate.
+
+## Record responses on the accepted application
+
+- [ ] Verify and store one person's reports on the exact accepted attempt with the existing mutation and replay rules. Cover earlier databases, rollback, cold reads, claim conflicts and concurrent changes.
+- [ ] Validate the typed session projection, capture a request once and keep passive Check distinct from Save. Exercise unavailable history and an unrelated later report.
+- [ ] Integrate the form and dated list in Applications. Keep original evidence, mail drafts, reminder and follow-up separate. Verify delayed outcomes, keyboard behavior and compact use.
+- [ ] Independently verify the [recovery walkthrough](quickstart.md#record-and-reopen-two-replies), exact integration candidate, no outbound effects, hosted checks, local analysis and installed reopen.
+
+## Return to accepted applications from the saved Browser listing
+
+- [ ] Obtain independent specification approval, then bind the reviewed personal saved-search integration and employer reply recorder.
+- [ ] Reproduce the missing entry with mounted local search and accepted receipt fixtures. Cover exact and conflicting identities, several accepted sends, an uncertain sibling, aged activity, absent reply projection, current selection and drafts, stale visit, delayed refresh, and Back.
+- [ ] Implement the compact history action and exact card/return navigation within the existing Agent session. Reuse the established acceptance proof, reply history and application controls. Preserve original source, focus and authority boundaries.
+- [ ] Run the [joined acceptance](quickstart.md#return-to-accepted-applications-from-a-saved-browser-listing), existing search, application, delivery and employer reply suites. Obtain independent functional, interaction and installed evidence on the assembled candidate before qualification.

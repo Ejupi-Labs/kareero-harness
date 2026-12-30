@@ -63,7 +63,7 @@ impl<'a> Candidate<'a> {
     }
 }
 
-fn first_original() -> Option<(PathBuf, PathBuf, EnrollmentReceipt)> {
+pub(super) fn first_original() -> Option<(PathBuf, PathBuf, EnrollmentReceipt)> {
     let (location, config) = fixture()?;
     let owner = ApplicantSetupReviews::default();
     let (_, proposal) = begin_named_window(&owner, &location, &config);

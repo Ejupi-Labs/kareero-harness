@@ -46,7 +46,7 @@ pub(crate) struct PostingReference {
 }
 
 impl OwnedPosting {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn direct_vacancy(&self) -> Result<&crate::vacancies::SavedVacancy, Unavailable> {
         self.direct.as_ref().ok_or(Unavailable)
     }
@@ -92,6 +92,7 @@ fn resolve(
     db: &Connection,
     goal: Uuid,
     row: ShortlistRow,
+    require_latest: bool,
     read_rows: impl FnOnce() -> Result<Vec<private_sqlite::AssessmentReceiptRow>, Unavailable>,
 ) -> Result<OwnedPosting, Unavailable> {
     super::validate_campaign_store(db).map_err(|_| Unavailable)?;
@@ -120,9 +121,10 @@ fn resolve(
         let assessment = matching::shortlist_receipt(&newer.request_id, &newer.receipt, goal)
             .map_err(|_| Unavailable)?
             .assessment;
-        if assessment
-            .observation
-            .is_some_and(|newer| newer.identity == version.identity)
+        if require_latest
+            && assessment
+                .observation
+                .is_some_and(|newer| newer.identity == version.identity)
         {
             return Err(Unavailable);
         }
@@ -142,9 +144,31 @@ fn resolve(
     })
 }
 
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) struct OriginalEmployerOpening {
+    company_url: String,
+    email_digest: String,
+    email: crate::vacancy_assessment::official_observation::ApplicationEmail,
+}
+
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+impl OriginalEmployerOpening {
+    pub(crate) fn company_url(&self) -> &str {
+        &self.company_url
+    }
+
+    pub(crate) fn matches_mail(&self, digest: &str, excerpt: &str, recipient: &str) -> bool {
+        self.email_digest == digest
+            && self.email.excerpt == excerpt
+            && self.email.mailbox == recipient
+    }
+}
+
 pub(crate) struct OriginalPosting {
     #[cfg(target_os = "linux")]
     pub(crate) form: crate::prior_application_history::OriginalReportForm,
+    #[cfg(target_os = "linux")]
+    pub(crate) changes: crate::prior_application_history::ReportChangeForm,
     #[cfg(target_os = "linux")]
     pub(crate) pages: crate::prior_application_history::HistoryContinuations,
     #[cfg(target_os = "linux")]
@@ -168,6 +192,32 @@ impl OriginalPosting {
         row: ShortlistRow,
         current: &dyn Fn() -> Result<(), Unavailable>,
     ) -> Result<Self, Unavailable> {
+        let (parent, campaign) = Self::open_handles(profile, original_profile, current)?;
+        let selected = Self::snapshot(
+            profile,
+            original_profile,
+            (&parent, &campaign),
+            (goal, row, true),
+            current,
+            current,
+            |selected, _, _, _| Ok(selected),
+        )?;
+        Ok(Self {
+            form: Default::default(),
+            changes: Default::default(),
+            pages: Default::default(),
+            parent,
+            campaign,
+            row,
+            selected,
+        })
+    }
+
+    fn open_handles(
+        profile: &Path,
+        original_profile: &File,
+        current: &dyn Fn() -> Result<(), Unavailable>,
+    ) -> Result<(File, File), Unavailable> {
         use std::{
             fs::OpenOptions,
             os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
@@ -187,34 +237,67 @@ impl OriginalPosting {
                     .join(super::FILE),
             )
             .map_err(|_| Unavailable)?;
-        let selected = Self::snapshot(
+        Ok((parent, campaign))
+    }
+
+    #[cfg(feature = "protected-employer-discovery")]
+    pub(crate) fn with_exact_mail_posting<T>(
+        profile: &Path,
+        original_profile: &File,
+        goal: Uuid,
+        row: ShortlistRow,
+        current: &dyn Fn() -> Result<(), Unavailable>,
+        project: impl FnOnce(
+            &OwnedPosting,
+            &OriginalEmployerOpening,
+            &dyn Fn() -> Result<(), Unavailable>,
+        ) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        let (parent, campaign) = Self::open_handles(profile, original_profile, current)?;
+        Self::snapshot(
             profile,
             original_profile,
             (&parent, &campaign),
-            goal,
-            row,
+            (goal, row, false),
             current,
-            |selected, _| Ok(selected),
-        )?;
-        Ok(Self {
-            form: Default::default(),
-            pages: Default::default(),
-            parent,
-            campaign,
-            row,
-            selected,
-        })
+            current,
+            |posting, db, snapshot, witness| {
+                let check = || {
+                    snapshot()?;
+                    witness()
+                };
+                posting.direct_vacancy()?;
+                check()?;
+                let (company_url, email_digest, email) =
+                    verify::employer_opening_for_prior_application(
+                        db,
+                        &posting.binding,
+                        &posting.version,
+                    )
+                    .map_err(|_| Unavailable)?;
+                let opening = OriginalEmployerOpening {
+                    company_url,
+                    email_digest,
+                    email,
+                };
+                let result = project(&posting, &opening, &check)?;
+                check()?;
+                Ok(result)
+            },
+        )
     }
 
     fn snapshot<T>(
         profile: &Path,
         original_profile: &File,
         handles: (&File, &File),
-        goal: Uuid,
-        row: ShortlistRow,
+        (goal, row, require_latest): (Uuid, ShortlistRow, bool),
         current: &dyn Fn() -> Result<(), Unavailable>,
+        held_current: &dyn Fn() -> Result<(), Unavailable>,
         project: impl FnOnce(
             OwnedPosting,
+            &Connection,
+            &dyn Fn() -> Result<(), Unavailable>,
             &dyn Fn() -> Result<(), Unavailable>,
         ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
@@ -230,21 +313,26 @@ impl OriginalPosting {
             leaf_name: super::FILE,
             leaf: handles.1.as_fd(),
         };
-        private_sqlite::read_snapshot_with_campaign_assessments(
+        private_sqlite::read_snapshot_with_campaign_held_witness(
             store,
             || current().is_ok(),
-            |db, verify, assessments| {
+            |db, verify, witness, assessments| {
                 let check = || {
                     current()?;
                     verify().map_err(|_| Unavailable)
                 };
                 check()?;
-                let selected = resolve(db, goal, row, || {
+                let selected = resolve(db, goal, row, require_latest, || {
                     assessments
                         .read(goal, row.assessment_id)
                         .map_err(|_| Unavailable)
                 })?;
-                let result = project(selected, &check)?;
+                let check_held = || {
+                    held_current()?;
+                    witness().map_err(|_| Unavailable)
+                };
+                check()?;
+                let result = project(selected, db, &check, &check_held)?;
                 check()?;
                 Ok(result)
             },
@@ -257,8 +345,10 @@ impl OriginalPosting {
         original_profile: &File,
         goal: Uuid,
         current: &dyn Fn() -> Result<(), Unavailable>,
+        held_current: &dyn Fn() -> Result<(), Unavailable>,
         use_posting: impl FnOnce(
             &OwnedPosting,
+            &dyn Fn() -> Result<(), Unavailable>,
             &dyn Fn() -> Result<(), Unavailable>,
         ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
@@ -266,14 +356,17 @@ impl OriginalPosting {
             profile,
             original_profile,
             (&self.parent, &self.campaign),
-            goal,
-            self.row,
+            (goal, self.row, true),
             current,
-            |selected, check| {
+            held_current,
+            |selected, _, check, held_check| {
                 if selected != self.selected {
                     return Err(Unavailable);
                 }
-                use_posting(&self.selected, check)
+                held_check()?;
+                let result = use_posting(&self.selected, check, held_check)?;
+                held_check()?;
+                Ok(result)
             },
         )
     }
@@ -296,7 +389,12 @@ impl OriginalPosting {
         _: &File,
         _: Uuid,
         _: &dyn Fn() -> Result<(), Unavailable>,
-        _: impl FnOnce(&OwnedPosting, &dyn Fn() -> Result<(), Unavailable>) -> Result<T, Unavailable>,
+        _: &dyn Fn() -> Result<(), Unavailable>,
+        _: impl FnOnce(
+            &OwnedPosting,
+            &dyn Fn() -> Result<(), Unavailable>,
+            &dyn Fn() -> Result<(), Unavailable>,
+        ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         Err(Unavailable)
     }
