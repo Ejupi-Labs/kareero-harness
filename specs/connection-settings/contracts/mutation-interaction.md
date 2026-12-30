@@ -19,9 +19,11 @@ OAuth project. Cancel closes the confirmation without an operation.
 
 Each deliberate action has a fresh correlation identity. A waiting or unknown
 operation blocks duplicate or conflicting actions across view navigation; a
-generic status refresh is not proof of its settlement. A supported explicit check
-uses the original identity and accepts only its authoritative native result. A
-late, malformed, mismatched or unavailable result never enables another write.
+generic status refresh is not proof of its settlement. The reply to the original
+request settles that request whenever it arrives, also after the wait has passed.
+A supported explicit check uses the original identity and accepts only its
+authoritative native result. A reply for another request, a malformed or
+mismatched result, or an unavailable one never enables another write.
 The native owner is responsible for a durable or process-owned fence appropriate
 to the final lifecycle contract, including restart behavior.
 
@@ -32,6 +34,30 @@ error, secret, token, authorization URL or private identity is rendered or
 announced. Successful changes are displayed only after authoritative settlement
 and a fresh validated snapshot. Failed and cancelled operations retain the last
 independently confirmed data and state their actual limits.
+
+## Actions that wait for a person
+
+The Gmail sign-in and the entry of a key in the native protected window wait for
+the person. The page waits for them at least as long as the native side can take
+after it sends the person to Google: the time allowed for consent, then the two
+requests to Google that complete the sign-in. That limit is one named value in
+the interface, and a test compares it with the native limits. Every other action
+keeps the short limit. A person typing in a protected window has no time limit,
+so the reply that follows the wait still settles the request.
+
+While the page waits it says what to do: in the browser, sign in, allow the
+permission or cancel there; or enter the key in the window Kareero opened. A
+cancelled, refused, expired or failed sign-in says that Gmail was not connected
+and what to do next. When no reply arrives within the limit, the page offers the
+explicit check.
+
+Leaving the page during the wait neither cancels nor repeats the action. On
+return the page shows that it is still waiting, or the outcome with a fresh
+inventory. An outcome that arrived while the page was closed is acknowledged
+only after it has been shown.
+
+A saved connection that the native side has not tested is shown as set up, with
+its availability not checked. It is not called unconfirmed or unavailable.
 
 Synthetic tests must cover separate local disconnect and Google revoke, exact
 connection/generation and operation correlation, consent and cancellation,
