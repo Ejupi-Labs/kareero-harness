@@ -65,7 +65,7 @@ import { createDirectionComparison } from './compare-directions';
 import type { DirectionAdapter } from './local-directions';
 import { savedTime } from './saved-opportunities';
 import { createBrowserInbox, type BrowserInbox, type BrowserListing } from './browser-listings';
-import { followLinkedPreparation, mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
+import { followLinkedPreparation, mountBrowserInbox, mountGoalBrowserListings, type BrowserAssignment } from './browser-inbox';
 import { isListingEnterModifier, listingEnterKey, type ListingEnterPress } from './listing-decision';
 import { createManualListings, type ManualListings } from './local-manual-listings';
 import { mountGoalManualListings, mountManualListings } from './manual-listings';
@@ -325,6 +325,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let historyReply: ReturnType<typeof mountPersonalHistoryReply> | null = null;
   let schedule: ReturnType<typeof mountLocalSearchSchedule> | null = null;
   const inboxApi = options.inboxAdapter ?? createBrowserInbox();
+  const browserAssignments: BrowserAssignment[] = [];
   const manualApi = options.manualListingsAdapter ?? createManualListings();
   let inbox: ReturnType<typeof mountBrowserInbox> | null = null;
   let manualListings: ReturnType<typeof mountManualListings> | null = null;
@@ -765,7 +766,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           const origin = from?.origin ?? (confirmed?.id === goal.id ? 'confirmed' : recent?.id === goal.id ? 'recent' : 'earlier');
           void openGoal(goal.id, origin, 'browser-documents', expanded, { linked: { goal, listing } });
         },
-      });
+      }, browserAssignments);
       return;
     }
     if (route.kind === 'listings') {
@@ -1518,7 +1519,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const registerPacket: RegisterGoalPacket = request => registerGoalPacket(from.goal.id, request);
     if (tool.kind === 'browser-inbox') return mountBrowserInbox(content, inboxApi, {
       sessionGoalId: from.goal.id, get: id => adapter.get(id),
-    }, () => back(), openingPress, { get: id => adapter.get(id), profile, registerPacket });
+    }, () => back(), openingPress, { get: id => adapter.get(id), profile, registerPacket }, browserAssignments);
 
     const panel = doc.createElement('section');
     panel.className = 'detail';
