@@ -10,7 +10,7 @@ Returning goes back to the row that opened the picker. Reopening from either lis
 
 A vacancy can be prepared at any age. A reviewed send needs an official check of the posting less than 24 hours old. This covers the review, approval and sending of an application email and of a paired-browser application for a campaign vacancy. The limit is one day because Kareero already treats an official public listing as current for one day, and a person who reviews and sends on the day of the check is not asked twice.
 
-The time of the last check is the time of the read that found the posting, or of a later check that found it unchanged. The shortlist and the application review show it. A check in the future of the device clock counts as not recent, so the person checks again.
+The time of the last check is the time of the read that found the posting, or of a later check that found it unchanged. The shortlist and the application review show it. A check dated more than 10 minutes after the device clock counts as not recent, so a clock moved back cannot keep an old check current.
 
 A refused send names its reason: the last check is older than 24 hours, the posting changed, or the official source no longer lists it. Nothing was sent, the typed words stay, and the reviewed application can be sent after a new check found the posting unchanged. An automatic Gmail approval is bounded by its own expiry instead, and also refuses a changed or closed posting.
 
