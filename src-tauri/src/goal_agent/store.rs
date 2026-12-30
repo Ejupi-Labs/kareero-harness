@@ -9,7 +9,7 @@ use super::{
     material_claim::MaterialClaim,
     types::{AgentError, Request, Result, Session, unavailable, uuid},
 };
-use crate::{store_file, vacancy_store::open_private_database};
+use crate::{stopped_save, store_file, vacancy_store::open_private_database};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -52,6 +52,24 @@ pub(super) fn digest(value: &impl Serialize) -> Result<[u8; 32]> {
 
 pub(super) fn sha_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Let SQLite undo a save which a stopped process left unfinished, so that the history
+/// opens again. A save another process is making, and files which are not provably this
+/// history's, stay as they are and the history stays refused.
+pub(crate) fn end_stopped_save(root: &Path) {
+    let Ok(Some(_admission)) = LegacyHistoryAdmission::acquire(root) else {
+        return;
+    };
+    if stopped_save::end_stopped_save(root, LEGACY_DATABASE, APPLICATION_ID).is_err() {
+        return;
+    }
+    // A stop during the first save leaves a file without tables, which reads refuse.
+    // It gets the tables its next save would give it; any other store is only checked.
+    let store = Store::new(root);
+    if store.open(false).is_err() {
+        let _ = store.open(true);
+    }
 }
 
 pub(super) struct Store<'a> {

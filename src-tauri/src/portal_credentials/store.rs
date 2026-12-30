@@ -148,7 +148,7 @@ impl Store {
             if !write {
                 return Ok(None);
             }
-            fs::create_dir_all(profile).map_err(|_| Failure::Unavailable)?;
+            crate::data_folder::create(profile).map_err(|_| Failure::Unavailable)?;
             if !directory_exists(profile).map_err(|_| Failure::Unavailable)? {
                 return Err(Failure::Unavailable);
             }
@@ -588,5 +588,31 @@ mod tests {
             .unwrap();
         assert_eq!(retained, encoded);
         assert!(migrated.attempt(&fresh()).unwrap().is_none());
+    }
+
+    /// The umask belongs to a process, so the first save has one of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_first_password_in_a_group_writable_session_gets_a_private_data_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        const PROFILE: &str = "KAREERO_FIRST_PASSWORD_PROFILE";
+        if let Some(profile) = std::env::var_os(PROFILE) {
+            unsafe { libc::umask(0o002) };
+            assert!(Store::open(Path::new(&profile), true).unwrap().is_some());
+            return;
+        }
+        let parent = tempfile::tempdir().unwrap();
+        let profile = parent.path().join("data");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "portal_credentials::store::tests::a_first_password_in_a_group_writable_session_gets_a_private_data_folder",
+            ])
+            .env(PROFILE, &profile)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mode = fs::metadata(&profile).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 }

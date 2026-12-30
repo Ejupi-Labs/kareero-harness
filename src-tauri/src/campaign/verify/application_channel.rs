@@ -934,6 +934,7 @@ mod tests {
                 |_| panic!("placement replay reached the browser"),
             )
             .unwrap();
+        crate::goal_agent::tests::before_submission(root, reference.goal_id, review.attempt_id);
         let send_id = Uuid::new_v4();
         let sent = session
             .submit(
@@ -943,6 +944,7 @@ mod tests {
                 |attempt, disclosures| {
                     assert_eq!(attempt, review.attempt_id);
                     assert_eq!(disclosures.len(), 2);
+                    crate::goal_agent::tests::provider_reached();
                     Some(ProviderReceipt {
                         attempt_id: if accepted { attempt } else { Uuid::new_v4() },
                         provider_reference: "synthetic-acceptance".into(),

@@ -115,4 +115,4 @@ fn refusal(error: rusqlite::Error) -> Refusal {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

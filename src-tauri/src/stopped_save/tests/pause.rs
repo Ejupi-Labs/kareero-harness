@@ -6,19 +6,29 @@ use rusqlite::ffi;
 use std::{
     ffi::{CStr, c_char, c_int},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 struct Target {
     name: String,
     journal: bool,
     signal: PathBuf,
+    /// Syncs to let through first, so that a later save of the same file is held.
+    skip: AtomicUsize,
 }
 static TARGET: OnceLock<Target> = OnceLock::new();
 static BASE: OnceLock<usize> = OnceLock::new();
 
 /// Only connections opened after this call are held.
-pub(super) fn arm(leaf: &str, cut: Cut, signal: &Path) {
+pub(crate) fn arm(leaf: &str, cut: Cut, signal: &Path) {
+    arm_after(0, leaf, cut, signal);
+}
+
+/// Hold the sync which follows the first `skip` of them.
+pub(crate) fn arm_after(skip: usize, leaf: &str, cut: Cut, signal: &Path) {
     let journal = cut == Cut::Journal;
     let name = if journal {
         format!("{leaf}-journal")
@@ -29,6 +39,7 @@ pub(super) fn arm(leaf: &str, cut: Cut, signal: &Path) {
         name,
         journal,
         signal: signal.to_owned(),
+        skip: AtomicUsize::new(skip),
     };
     assert!(TARGET.set(target).is_ok(), "one pause per process");
     // SAFETY: the default VFS is a static SQLite object. The copy is leaked, so
@@ -82,6 +93,17 @@ unsafe extern "C" fn open(
 
 /// Say that the cut is reached and wait to be killed.
 unsafe extern "C" fn sync(_file: *mut ffi::sqlite3_file, _flags: c_int) -> c_int {
+    let skipped =
+        TARGET
+            .get()
+            .unwrap()
+            .skip
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            });
+    if skipped.is_ok() {
+        return ffi::SQLITE_OK;
+    }
     std::fs::write(&TARGET.get().unwrap().signal, b"paused").unwrap();
     loop {
         std::thread::sleep(std::time::Duration::from_secs(60));

@@ -14,7 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 
-mod pause;
+pub(crate) mod pause;
 
 const DOCUMENTS: &str = "career-documents.sqlite3";
 const HISTORY: &str = "history-mapping-drafts.sqlite3";
@@ -30,15 +30,15 @@ const GOAL: &str = "KAREERO_STOPPED_SAVE_GOAL";
 const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Cut {
+pub(crate) enum Cut {
     /// The journal has been written and not yet synced; the store is untouched.
     Journal,
     /// The journal is synced and the pages are in the store; the save is not finished.
     Pages,
 }
 impl Cut {
-    const BOTH: [Self; 2] = [Self::Journal, Self::Pages];
-    fn name(self) -> &'static str {
+    pub(crate) const BOTH: [Self; 2] = [Self::Journal, Self::Pages];
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Journal => "journal",
             Self::Pages => "pages",

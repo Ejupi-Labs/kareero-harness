@@ -421,6 +421,12 @@ pub fn linux_package_diagnostic(
     Some(0)
 }
 
+/// End a save of the Agent session and application history which a stopped process left
+/// unfinished. A process calls this once, when it starts.
+pub fn recover_stopped_application_history(root: &std::path::Path) {
+    goal_agent::end_stopped_history_save(root);
+}
+
 /// What the desktop does once, before the person can use it.
 fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
@@ -428,6 +434,8 @@ fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std:
     // Before the scheduler and the window, which would otherwise create the data folder
     // with permissions that the stores refuse.
     data_folder::prepare(&app.path().app_local_data_dir()?);
+    // Before anything reads the history, which a save left unfinished keeps closed.
+    recover_stopped_application_history(&app.path().app_local_data_dir()?);
     schedule_commands::start(app)?;
     // Before any page can read them, end saves which a stop interrupted.
     #[cfg(target_os = "linux")]
