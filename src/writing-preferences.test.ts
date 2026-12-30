@@ -42,7 +42,9 @@ function service(state = empty(), visit = 'visit-one') {
   };
 }
 const disposers: Array<() => void> = [];
+let sequence = 0;
 afterEach(() => {
+  sequence = 0;
   for (const dispose of disposers.splice(0)) dispose();
   document.body.replaceChildren();
   vi.restoreAllMocks();
@@ -56,7 +58,6 @@ function parent(origin: WritingPreferenceViewOptions['origin'], adapter: Writing
   unrelated.textContent = 'Read another part of the parent';
   host.append(opener, unrelated, panel); document.body.append(host);
   let instance: ReturnType<MountWritingPreferences> | undefined;
-  let sequence = 0;
   let retired = false;
   const leave = vi.fn(() => {
     close(); opener.focus();
@@ -460,6 +461,111 @@ describe.each(['settings', 'letter'] as const)('a direction whose save failed, f
     const view = await returnTo(api, origin);
     expect(view.panel.querySelector('textarea')?.value).toBe(changed);
     expect(message(view)).toContain(notSaved);
+  });
+
+  it('does not offer a saved revision again', async () => {
+    const api = service(snapshot(first));
+    const change = await saveAndLeave(api, origin, 'never');
+    const saved: DirectionRevision = { ...revised, id: 'revision-held' };
+    api.open.mockResolvedValue({ kind: 'available', visit: 'visit-one', applicantLabel: 'Example applicant',
+      snapshot: { ...snapshot(saved, [reference(first)]), recentChange: change } });
+    expectNothingKept(await returnTo(api, origin));
+  });
+
+  it('gives back a change which storage refused, to be reviewed against the saved direction', async () => {
+    const api = service(snapshot(first));
+    const change = await saveAndLeave(api, origin, 'never');
+    const other: DirectionRevision = { ...first, id: 'competing-revision', text: 'Keep the greeting formal.' };
+    api.open.mockResolvedValue({ kind: 'available', visit: 'visit-one', applicantLabel: 'Example applicant',
+      snapshot: { ...snapshot(other, [reference(first)]), recentChange: change } });
+    const view = await returnTo(api, origin);
+    expect(view.panel.querySelector('textarea')?.value).toBe(changed);
+    expect(message(view)).toContain('This direction was not saved, because the saved direction changed.');
+    view.click('Review direction');
+    expect(view.panel.textContent).toContain(other.text);
+    view.click('Save direction');
+    expect(api.commit.mock.calls.at(-1)![1]).toMatchObject({ action: 'revise', base: other.id, text: changed });
+  });
+
+  it('gives a refused first direction back although another one is saved', async () => {
+    const api = service();
+    const change = await saveAndLeave(api, origin, 'never');
+    api.open.mockResolvedValue({ kind: 'available', visit: 'visit-one', applicantLabel: 'Example applicant',
+      snapshot: { ...snapshot(first), recentChange: change } });
+    const view = await returnTo(api, origin);
+    expect(view.panel.querySelector('textarea')?.value).toBe(changed);
+    expect(message(view)).toContain('because the saved direction changed');
+  });
+
+  it.each(['Back', 'Cancel'] as const)('forgets words emptied by hand and left with %s', async exit => {
+    const api = service();
+    await saveAndLeave(api, origin, 'busy');
+    const view = await returnTo(api, origin);
+    view.enter('');
+    view.click(exit);
+    expect(view.panel.textContent).not.toContain('Discard unsaved wording?');
+    expect(view.leave).toHaveBeenCalledTimes(exit === 'Back' ? 1 : 0);
+    expectNothingKept(await returnTo(api, origin));
+  });
+
+  it('does not open older words over a later withdrawal after the saved text was typed back', async () => {
+    const api = service(snapshot(first));
+    await saveAndLeave(api, origin, 'busy');
+    const view = await returnTo(api, origin);
+    view.enter(first.text);
+    view.choice('Italian').click();
+    view.click('Cancel');
+    api.commit.mockImplementationOnce(async (_, change) =>
+      result('visit-one', change, withdrawnFirst, snapshot(withdrawnFirst, [reference(first)])));
+    view.click('Withdraw direction'); view.click('Confirm withdrawal'); await flush();
+    view.click('Back');
+    api.open.mockResolvedValue({ kind: 'available', visit: 'visit-one', applicantLabel: 'Example applicant',
+      snapshot: snapshot(withdrawnFirst, [reference(first)]) });
+    const later = await returnTo(api, origin);
+    expectNothingKept(later);
+    expect(later.panel.textContent).toContain('This direction is withdrawn.');
+  });
+
+  it('forgets unchanged words submitted again once the page is left', async () => {
+    const api = service(snapshot(first));
+    api.commit.mockImplementationOnce(async (_, change) => ({ kind: 'busy', visit: 'visit-one', change }));
+    const view = await returnTo(api, origin);
+    view.click('Edit direction'); view.click('Review direction'); view.click('Save direction'); await flush();
+    view.click('Back');
+    expect(view.leave).toHaveBeenCalledTimes(1);
+    expectNothingKept(await returnTo(api, origin));
+  });
+
+  it('gives the words back after finishing a save which did not hold them', async () => {
+    const api = service();
+    await saveAndLeave(api, origin, 'never');
+    api.open.mockResolvedValueOnce({ kind: 'interrupted' });
+    const view = await returnTo(api, origin);
+    view.click('Finish the interrupted save'); await flush();
+    expect(view.panel.querySelector('textarea')?.value).toBe(changed);
+    expect(message(view)).toContain(notSaved);
+  });
+
+  it('holds the words back while another change is pending', async () => {
+    const api = service();
+    await saveAndLeave(api, origin, 'never');
+    api.open.mockResolvedValueOnce({ kind: 'available', visit: 'visit-one', applicantLabel: 'Example applicant',
+      snapshot: { ...empty(), pending: { ...original, operation: 'another-change', text: 'Keep the greeting formal.' } } });
+    const held = await returnTo(api, origin);
+    expect(held.panel.textContent).toContain('Change unconfirmed');
+    expect(held.panel.textContent).not.toContain(changed);
+    held.click('Back');
+    expect((await returnTo(api, origin)).panel.querySelector('textarea')?.value).toBe(changed);
+  });
+
+  it('keeps nothing of a withdrawal whose answer never came', async () => {
+    const api = service(snapshot(first));
+    api.commit.mockReturnValueOnce(new Promise<DirectionOutcome>(() => {}));
+    const view = await returnTo(api, origin);
+    view.click('Withdraw direction'); view.click('Confirm withdrawal');
+    view.click('Back');
+    expect(view.leave).toHaveBeenCalledTimes(1);
+    expectNothingKept(await returnTo(api, origin));
   });
 
   it.each(['another name', 'the same name and saved directions'] as const)('never shows a first direction to an applicant with %s', async who => {

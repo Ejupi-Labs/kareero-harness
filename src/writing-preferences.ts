@@ -38,8 +38,13 @@ let nextView = 0;
 // Words handed to storage whose result is not known, by applicant. They outlive the
 // page which submitted them, in memory only, and share the adapter's lifetime.
 const unsavedSubmissions = new WeakMap<WritingPreferenceAdapter, Map<string, DirectionChange>>();
-const storageHolds = (snapshot: DirectionSnapshot, operation: string) =>
-  snapshot.pending?.operation === operation || snapshot.recentChange?.operation === operation;
+// Storage also records a change which it refused as a conflict. That one is not what is saved now.
+const storageRefused = (snapshot: DirectionSnapshot, { operation, text, languages }: DirectionChange) =>
+  snapshot.recentChange?.operation === operation && snapshot.pending?.operation !== operation &&
+  !!snapshot.current && !(snapshot.current.state === 'current' && snapshot.current.text === text &&
+    sameLanguages([...snapshot.current.languages].sort(), [...languages].sort()));
+const storageHolds = (snapshot: DirectionSnapshot, change: DirectionChange) => !storageRefused(snapshot, change) &&
+  (snapshot.pending?.operation === change.operation || snapshot.recentChange?.operation === change.operation);
 // The name must match where the words are looked up. A version they started from
 // must also be in this history. Without one, nothing may be saved yet.
 const startedHere = (snapshot: DirectionSnapshot, change: DirectionChange) => change.base === null
@@ -181,8 +186,14 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     opening.abort();
     if (old) adapter.retire(old);
   }
+  // Leaving with nothing at stake means that the person has emptied the words, typed them back
+  // to the saved direction or left it unchanged. Older words must not return over that.
+  function forgetSettledWords() {
+    if (!saving && inHand && !unsavedWording()) forget(inHand);
+  }
   function dispose() {
     if (!alive) return;
+    forgetSettledWords();
     alive = false; serial++; listeners.abort(); retire();
     releaseDeparture?.(); releaseOpenWording(); unsaved.dispose();
     pressedReturns.clear(); state = null; proposal = null; pending = null; confirmed = null; page.remove();
@@ -192,6 +203,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     const owned = body.contains(doc.activeElement);
     // Words submitted from this page were already on it, and stay readable.
     const words = inHand && unsavedWording() ? proposal ?? pending : null;
+    if (inHand && !words && !busy) forget(inHand);
     serial++; retire(); state = null; proposal = null; pending = null; confirmed = null; busy = false; inHand = null;
     context.textContent = '';
     const kept = !words ? [] : [make('p', 'Kareero could not confirm that this direction was saved. You can select and copy your words. Until you close Kareero, it shows them again if it can verify this applicant and they were not saved.'),
@@ -257,15 +269,21 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
   function giveBack(focus: boolean) {
     const change = submissions.get(applicant);
     if (!state || !change) return;
-    if (storageHolds(state, change.operation)) { forget(change.operation); return; }
-    if (pending || !startedHere(state, change)) return;
+    if (storageHolds(state, change)) { forget(change.operation); return; }
+    // A refusal which this history records is this applicant's own, whatever it started from.
+    const refused = storageRefused(state, change);
+    if (pending || !refused && !startedHere(state, change)) return;
     const current = state.current;
-    opened = current?.state === 'current' && current.id === change.base
+    // A refused change is reviewed against what is saved now.
+    const base = refused ? current!.id : change.base;
+    opened = current?.state === 'current' && current.id === base
       ? { text: current.text, languages: current.languages } : { text: '', languages: [] };
-    proposal = { action: change.action, base: change.base, text: change.text, languages: [...change.languages] };
+    proposal = { action: refused ? 'revise' : change.action, base, text: change.text, languages: [...change.languages] };
     inHand = change.operation;
     form(focus);
-    status.textContent = 'This direction was not saved. Review it to save it again.';
+    status.textContent = refused
+      ? 'This direction was not saved, because the saved direction changed. Review it to save it again.'
+      : 'This direction was not saved. Review it to save it again.';
   }
   function actions(...controls: HTMLElement[]) {
     const group = make('div', undefined, 'writing-preferences-actions'); group.append(...controls); return group;
@@ -455,7 +473,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
       field.setAttribute('aria-invalid', String(!!draft.text && !valid));
     }
     field.addEventListener('input', update); update();
-    show([name, make('p', beforeSave), fieldLabel, hint, field, validation, choices, actions(next, button('Cancel', () => unsaved.requestLeave(() => { clearStatus(); home(true); })))], focus ? field : undefined);
+    show([name, make('p', beforeSave), fieldLabel, hint, field, validation, choices, actions(next, button('Cancel', () => unsaved.requestLeave(() => { forgetSettledWords(); clearStatus(); home(true); })))], focus ? field : undefined);
   }
   function review() {
     if (!proposal || !validText(proposal.text) || !proposal.languages.length) return;
