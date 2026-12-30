@@ -203,6 +203,20 @@ async function openGmailApproval(review: Invoke = async () => { throw Error('Une
   return document.querySelector<HTMLTextAreaElement>('form textarea')!;
 }
 
+// An approval whose original could not be verified, which offers a fresh review of a copy.
+const savedApproval = { id: 'mandate', revision: 1, status: 'active', used: 0, nextAt: 1900000000, attempts: [],
+  lastCheck: { reason: 'stale_packet' }, review: { id: 'review', class: gmailCampaign, documentBytes: 123,
+    accountLabel: 'Synthetic Gmail', confirmedFacts: [], draft: { campaignId: gmailCampaign.campaignId, campaignRevision: 1,
+      accountId: 'account', accountGeneration: 'generation', document: gmailCv, tenant: 'synthetic',
+      mailbox: 'applications@example.invalid', subject: 'Application', body: 'Saved message.', intervalMinutes: 45,
+      maxAttempts: 2, expiresAt: 2000000000 } } };
+const messageField = () => document.querySelector<HTMLTextAreaElement>('form textarea')!;
+function choose(select: HTMLSelectElement, value: string) {
+  select.value = value; select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+const heldEnter = (target: Element) =>
+  !target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }));
+
 type Screen = {
   name: string;
   /** Reach the screen, leaving its editor open and untouched. */
@@ -224,8 +238,8 @@ const screens: Screen[] = [
     exits: ['Today', 'Settings', 'Back to document preparation'] },
   { name: 'cover letter on the goal page', open: () => openLetter(),
     editor: 'section[aria-labelledby="campaign-letter-wording"]', exits: goalPageExits },
-  { name: 'Gmail approval form', open: () => openGmailApproval(), editor: 'form',
-    exits: ['Today', 'Settings', 'Back to agent session'] },
+  { name: 'Gmail approval form', open: () => openGmailApproval(undefined, [savedApproval]), editor: 'form',
+    exits: ['Today', 'Settings', 'Back to agent session', 'Choose an original for fresh review'] },
 ];
 const exits = screens.flatMap(screen => screen.exits.map(exit => [screen.name, exit, screen] as const));
 async function write(screen: Screen) {
@@ -241,6 +255,8 @@ it.each(exits)('asks once on the %s before "%s", and keeps, withdraws or discard
   await press(leave());
   expect(asking()).toBe(1);
   expect(document.activeElement).toBe(named('Keep editing')[0]);
+  // The Enter which chose the exit, still held, does not answer the question.
+  expect(heldEnter(named('Keep editing')[0])).toBe(true);
   await press(named('Keep editing')[0]);
   expect(asking()).toBe(0);
   expect(document.activeElement).toBe(written);
@@ -308,24 +324,6 @@ it('asks every screen holding words, one at a time, and keeps them all until the
   await press(named('Discard unsaved wording')[0]);
   expect(written.map(target => target.isConnected)).toEqual([false, false]);
   expect(document.querySelector('[data-focus="settings-heading"]')).toBeTruthy();
-});
-
-it('holds nothing when the Gmail form repeats a saved approval, until it is changed', async () => {
-  const saved = { id: 'mandate', revision: 1, status: 'active', used: 0, nextAt: 1900000000, attempts: [],
-    lastCheck: { reason: 'stale_packet' }, review: { id: 'review', class: gmailCampaign, documentBytes: 123,
-      accountLabel: 'Synthetic Gmail', confirmedFacts: [], draft: { campaignId: gmailCampaign.campaignId, campaignRevision: 1,
-        document: gmailCv, tenant: 'synthetic', mailbox: 'applications@example.invalid', subject: 'Application',
-        body: 'Saved message.', intervalMinutes: 45, maxAttempts: 2, expiresAt: 2000000000 } } };
-  for (const change of [false, true]) {
-    await openGmailApproval(undefined, [saved]);
-    await press(named('Choose an original for fresh review')[0]);
-    const written = document.querySelector<HTMLTextAreaElement>('form textarea')!;
-    expect(written.value).toBe('Saved message.');
-    if (change) type(words, written);
-    await press(named('Back to agent session')[0]);
-    expect(asking()).toBe(change ? 1 : 0);
-    expect(written.isConnected).toBe(change);
-  }
 });
 
 it('makes an exit wait while the cover letter draft is being saved', async () => {
@@ -505,3 +503,189 @@ it.each(['Escape', 'Today'] as const)(
     expect(document.activeElement).toBe(named('Keep editing')[0]);
     expect(written.value).toBe(words);
   });
+
+const reviewCopy: Invoke = async (command, args) => {
+  const input = args?.input as Record<string, unknown>;
+  if (input?.action === 'verify_original') {
+    return { status: 'original_verified', document: { ...gmailCv, byteLength: input.byteLength } };
+  }
+  if (input?.action !== 'review') throw Error(`Unexpected native action ${command}`);
+  return { status: 'review', reviewDigest: 'b'.repeat(64), review: { id: input.requestId, draft: input.draft,
+    class: gmailCampaign, documentBytes: 123, documentOrigin: 'provided', accountLabel: 'Synthetic Gmail',
+    confirmedFacts: [], confirmUntil: 2000000000 } };
+};
+async function reviewFreshCopy(change = false) {
+  await openGmailApproval(reviewCopy, [savedApproval]);
+  await press(named('Choose an original for fresh review')[0]);
+  expect(messageField().value).toBe('Saved message.');
+  if (change) type(words, messageField());
+  choose(all<HTMLSelectElement>('form select')[3], gmailCv.fileVersionId);
+  await settle();
+  document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await settle();
+  expect(named('Back to settings')).toHaveLength(1);
+}
+
+it('asks about a changed copy of a saved approval, under review and back on its form', async () => {
+  await reviewFreshCopy(true);
+  await press(named('Back to agent session')[0]);
+  expect(asking()).toBe(1);
+  await press(named('Keep editing')[0]);
+  await press(named('Back to settings')[0]);
+  await press(named('Back to agent session')[0]);
+  expect(asking()).toBe(1);
+  expect(messageField().value).toBe(words);
+});
+
+it.each(['under review', 'back on its form'] as const)(
+  'holds nothing for an unchanged copy of a saved approval %s', async state => {
+    await reviewFreshCopy();
+    if (state === 'back on its form') await press(named('Back to settings')[0]);
+    await press(named('Back to agent session')[0]);
+    expect(asking()).toBe(0);
+    expect(document.querySelector('form')).toBeNull();
+  });
+
+it('keeps the return to the Gmail field until a running refresh ends', async () => {
+  let answer!: () => void, hold = false;
+  await mount({
+    readAgentChoices: async () => ({ models: [], accounts: [{ id: 'account', generation: 'generation', label: 'Synthetic Gmail' }] }),
+    careerDocumentsInvoke: async (command, args) => {
+      if (command === 'list_career_documents') return { documents: [gmailCv], nextBefore: null };
+      if ((args?.input as Record<string, unknown>).action !== 'list') throw Error('Unexpected approval write');
+      if (hold) await new Promise<void>(resolve => { answer = resolve; });
+      return { status: 'listed', campaigns: [gmailCampaign], instructions: [], mandates: [] };
+    },
+  });
+  await press(action('open-recent'));
+  await press(action('open-agent'));
+  await press(named('Review Gmail approvals')[0]);
+  const written = messageField();
+  type(words, written);
+  hold = true;
+  await press(named('Refresh')[0]);
+  expect(written.disabled).toBe(true);
+  await press(named('Back to agent session')[0]);
+  await press(named('Keep editing')[0]);
+  expect(document.activeElement).toBe(named('Back to agent session')[0]);
+  answer();
+  await settle();
+  expect(document.activeElement).toBe(written);
+});
+
+it('drops the reason to return from Run settings once the person has returned', async () => {
+  await openGmailApproval(async (command, args) => {
+    if (command === 'list_goal_campaign_controls') {
+      return { version: 1, nextAfterCampaignId: null, campaigns: [{ campaignId: gmailCampaign.campaignId, revision: 1,
+        controlRevision: 1, backgroundEnabled: false, paused: false, revoked: false, unsettled: false }] };
+    }
+    if (command === 'manage_installed_campaign_worker') throw 'platform_unsupported';
+    throw Error(`Unexpected native action ${command} ${JSON.stringify(args)}`);
+  });
+  type(words, messageField());
+  await press(named('Run settings')[0]);
+  await press(named('Today')[0]);
+  const reason = 'Return to Gmail approvals from Run settings before leaving.';
+  expect(document.body.textContent).toContain(reason);
+  await press(named('Back to Gmail approvals')[0]);
+  expect(document.body.textContent).not.toContain(reason);
+});
+
+it.each(['refused', 'saved'] as const)('frees a letter whose save was %s while a candidate covered it', async answer => {
+  const native = letterNative();
+  let settleSave!: () => void;
+  native.save.mockImplementationOnce((_, args) => new Promise((resolve, reject) => {
+    const input = (args as { input: { requestId: string; expectedParent: null; wording: object } }).input;
+    settleSave = () => answer === 'refused' ? reject(Error('Synthetic refusal'))
+      : resolve({ requestId: input.requestId, original: native.operation, expectedParent: null, intended: input.wording,
+        outcome: { status: 'saved', revision: { id: fixtureId(40), original: native.operation, parent: null, ordinal: 1,
+          author: 'local_person', savedAt: '2026-12-01T10:00:00Z', before: { opening: '', motivation: '', closing: '' },
+          wording: input.wording, changedSlots: ['opening'] } } });
+  }));
+  replaced.picker = false;
+  await openRetainedCandidates({ careerDocumentsInvoke: native.call });
+  await openPreparation();
+  const written = await openLetterFromPreparation(native);
+  type(words, written);
+  await press(named('Save letter draft')[0]);
+  await press(named('Prepare application')[0]);
+  await press(named('Today')[0]);
+  expect(document.body.textContent).toContain('Wait for this draft save to finish, then leave.');
+  settleSave();
+  await settle();
+  expect(document.body.textContent).not.toContain('Wait for this draft save to finish');
+  await press(named('Back to candidates')[0]);
+  expect(written.isConnected).toBe(true);
+  expect(written.value).toBe(words);
+  expect(document.body.textContent).toContain(answer === 'saved' ? 'Draft saved.' : 'The draft save could not be confirmed.');
+  await press(named('Today')[0]);
+  expect(asking()).toBe(answer === 'saved' ? 0 : 1);
+  if (answer === 'refused') await press(named('Discard unsaved wording')[0]);
+  expect(written.isConnected).toBe(false);
+});
+
+it.each(['Today', 'Settings', 'Back to agent session'])(
+  'asks again by "%s" after returning to the covered letter left its question open', async exit => {
+    const native = letterNative();
+    replaced.picker = false;
+    await openRetainedCandidates({ careerDocumentsInvoke: native.call });
+    await openPreparation();
+    const written = await openLetterFromPreparation(native);
+    type(words, written);
+    await press(named('Prepare application')[0]);
+    await press(named(exit)[0]);
+    expect(asking()).toBe(1);
+    await press(named('Back to candidates')[0]);
+    expect(asking()).toBe(0);
+    await press(named(exit)[0]);
+    expect(asking()).toBe(1);
+    await press(named('Keep editing')[0]);
+    expect(written.value).toBe(words);
+  });
+
+// A letter typed into below the candidates, and a second one opened above it.
+async function openTwoLetters() {
+  const native = letterNative();
+  replaced.picker = false;
+  await openRetainedCandidates({ careerDocumentsInvoke: native.call });
+  await openPreparation();
+  const covered = await openLetterFromPreparation(native);
+  type(words, covered);
+  await press(named('Prepare application')[0]);
+  await openPreparation();
+  return { covered, above: await openLetterFromPreparation(native) };
+}
+
+it('shows one question at a time across a covered letter and one above it', async () => {
+  const { above } = await openTwoLetters();
+  type(words, above);
+  await press(named('Back to agent session')[0]);
+  await press(named('Back to document preparation')[0]);
+  expect(asking()).toBe(1);
+});
+
+it.each(['was untouched', 'had already answered'] as const)(
+  'asks about words typed above a covered letter into a letter which %s', async state => {
+    const { covered, above } = await openTwoLetters();
+    if (state === 'had already answered') type(words, above);
+    await press(named('Back to agent session')[0]);
+    if (state === 'had already answered') await press(named('Discard unsaved wording')[0]);
+    expect(document.body.textContent).toContain('The cover letter of the covered application has not been saved.');
+    type(words + ' More.', above);
+    await settle();
+    await press(named('Discard unsaved wording')[0]);
+    expect(asking()).toBe(1);
+    expect(above.isConnected).toBe(true);
+    await press(named('Keep editing')[0]);
+    expect(above.value).toBe(words + ' More.');
+    expect(covered.value).toBe(words);
+  });
+
+it('holds nothing when the Gmail form repeats a saved approval', async () => {
+  await openGmailApproval(undefined, [savedApproval]);
+  await press(named('Choose an original for fresh review')[0]);
+  expect(messageField().value).toBe('Saved message.');
+  await press(named('Back to agent session')[0]);
+  expect(asking()).toBe(0);
+  expect(document.querySelector('form')).toBeNull();
+});

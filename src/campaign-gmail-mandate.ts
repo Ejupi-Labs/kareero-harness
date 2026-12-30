@@ -132,6 +132,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   let storedWording: string[] = [];
   let lastTyped: HTMLElement | undefined;
   let saving = false;
+  // Keep editing was chosen while a refresh had the field disabled.
+  let wordingFocusDue = false;
   let setupScope: (() => string) | undefined;
 
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, value?: string, className?: string): HTMLElementTagNameMap[K] {
@@ -167,15 +169,21 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   shell.append(back, el('h1', 'Gmail application approvals'), el('p', options.goal.title, 'supporting'),
     status, refresh, formHost, approvals);
   const typed = () => formWording?.() ?? [];
-  const unsavedWording = () => staged !== null || typed().some((value, index) => value !== (storedWording[index] ?? ''));
+  const unsavedWording = () => typed().some((value, index) => value !== (storedWording[index] ?? ''));
   const unsaved = unsavedWordingDeparture({
     host, panel: shell, identity: 'gmail-approval',
     unsaved: unsavedWording,
     held: () => saving ? 'Wait for this approval check or save to finish, then leave.'
       : shell.hidden && unsavedWording() ? 'Return to Gmail approvals from Run settings before leaving. Your approval is not saved.' : null,
     atStake: () => [staged, JSON.stringify(typed())],
-    focusWording: () => (!staged && lastTyped?.isConnected && !lastTyped.closest('[hidden]') ? lastTyped : recoveryTarget?.())?.focus(),
+    focusWording,
   });
+  function focusWording() {
+    const target = !staged && lastTyped?.isConnected && !lastTyped.closest('[hidden]') ? lastTyped : recoveryTarget?.();
+    wordingFocusDue = !!target?.matches(':disabled');
+    // Focus waits on Back, which stays usable, and returns when the refresh ends.
+    (wordingFocusDue ? back : target)?.focus();
+  }
   // The question stays outside the page, which Run settings can hide.
   host.replaceChildren(shell, unsaved.leavePanel);
   const lifetime = new AbortController();
@@ -199,8 +207,12 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   doc.defaultView?.addEventListener('blur', recordFocus);
   doc.addEventListener('visibilitychange', recordVisibility);
   const execution = createGmailExecutionView(host, shell, options.goal.id, createCampaignRunSettings(call), options.makeId,
-    captureFocus => perform(() => reload(true), captureFocus && (() => { refresh.focus(); captureFocus(); }),
-      () => !!captureFocus && hasDocumentFocus()),
+    captureFocus => {
+      // The form is on screen again, so a reason to return to it no longer applies.
+      unsaved.clearHoldNotice();
+      return perform(() => reload(true), captureFocus && (() => { refresh.focus(); captureFocus(); }),
+        () => !!captureFocus && hasDocumentFocus());
+    },
     () => hasDocumentFocus() ? focusVersion : null);
 
   function notice(message = '') {
@@ -233,6 +245,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         execution.setBusy(false);
         renderPicker?.();
         if (canRestore && focusVersion === enteredWithFocus && (canRestoreFocus?.() ?? true)) focusAfter?.();
+        if (wordingFocusDue && doc.activeElement === back) focusWording();
+        wordingFocusDue = false;
       }
       focusAfter = undefined;
     }
@@ -565,17 +579,20 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         const problem = fileProblem({ code: reason });
         entry.append(el('p', errors[reason] ?? 'The latest vacancy needs review.'));
         if (approvalsCurrent && problem && mandate.status !== 'revoked') {
+          // The copy replaces the form, so typed wording is asked about first.
           entry.append(button('Choose an original for fresh review', () => {
             if (busy) return;
-            staged = null;
-            stagedProblem = undefined;
-            confirmId = null;
-            selectedOriginal = null;
-            originalHold = null;
-            selectionRevision++;
-            showForm(draft, true);
-            notice('Choose an eligible original and review it. Revoke the earlier approval before approving a replacement for the same scope.');
-            recoveryTarget?.().focus();
+            unsaved.requestLeave(() => {
+              staged = null;
+              stagedProblem = undefined;
+              confirmId = null;
+              selectedOriginal = null;
+              originalHold = null;
+              selectionRevision++;
+              showForm(draft, 'copy');
+              notice('Choose an eligible original and review it. Revoke the earlier approval before approving a replacement for the same scope.');
+              recoveryTarget?.().focus();
+            });
           }));
         }
       }
@@ -636,7 +653,9 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     if (!staged) return;
     const review = staged;
     renderPicker = refreshSetup = setupScope = undefined;
-    formWording = undefined;
+    // The review replaces the fields. What they held stays at stake.
+    const reviewedWording = typed();
+    formWording = () => reviewedWording;
     const future = !!review.review.draft.futureEmployers;
     const heading = el('h2', future ? 'Review sending to new employers' : 'Review Gmail approval');
     heading.tabIndex = -1;
@@ -686,7 +705,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     if (focusHeading) focusAfter = () => heading.focus();
   }
 
-  function showForm(previous?: Draft, stored = false) {
+  /** `copy` starts from a saved approval. A `previous` draft alone redraws what was typed. */
+  function showForm(previous?: Draft, origin?: 'copy') {
     renderPicker = refreshSetup = setupScope = undefined;
     setupAvailable = false;
     setupProblem = '';
@@ -1035,7 +1055,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     unavailable.append(unavailableExecution);
     formHost.append(form, unavailable);
     refreshSetup();
-    storedWording = stored ? formWording() : [];
+    if (origin === 'copy') storedWording = formWording();
+    else if (!previous) storedWording = [];
     renderPicker(true);
   }
 

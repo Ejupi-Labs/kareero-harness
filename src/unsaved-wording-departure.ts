@@ -14,7 +14,14 @@ export function focusWordingControl(control: HTMLElement) {
 }
 
 /** An editor without `close` keeps its words while another view covers it. */
-type OpenEditor = { requestLeave(next: () => void): void; close?(): void };
+type OpenEditor = {
+  requestLeave(next: () => void): void;
+  /** What an answer was given for. A later change of any of these needs a new answer. */
+  atStake(): unknown[];
+  close?(): void;
+};
+// The one question a page shows. Another one takes its place.
+const openQuestions = new WeakMap<Document, { panel: HTMLElement; withdraw(): void }>();
 const openEditors = new WeakMap<Element, OpenEditor>();
 // The views taken out of the page while another covers them, and where each one was.
 const coveredViews = new WeakMap<Element, Element>();
@@ -28,10 +35,17 @@ function openWithin(within: Element): OpenEditor[] {
   ];
 }
 
-function askEach(editors: OpenEditor[], next: () => void) {
-  const [editor, ...rest] = editors;
-  if (editor) editor.requestLeave(() => askEach(rest, next));
-  else next();
+/** Ask until every editor `find` still returns has answered for the words it holds now. */
+function askEach(find: () => OpenEditor[], next: () => void, answered = new Map<OpenEditor, unknown[]>()) {
+  const editor = find().find(candidate => {
+    const given = answered.get(candidate);
+    return !given || candidate.atStake().some((value, index) => value !== given[index]);
+  });
+  if (!editor) return next();
+  editor.requestLeave(() => {
+    answered.set(editor, editor.atStake());
+    askEach(find, next, answered);
+  });
 }
 
 /** The connected place where a view covering `panel` can show what concerns it. */
@@ -55,12 +69,12 @@ export function holdOpenWording(panel: HTMLElement, editor: OpenEditor) {
 
 /** Run `next` once every wording editor inside `within`, shown or covered, allows it to be removed. */
 export function leaveOpenWording(within: Element, next: () => void) {
-  askEach(openWithin(within), next);
+  askEach(() => openWithin(within), next);
 }
 
 /** Take `view` out of `place` for what `next` shows there, once the editors which cannot stay covered allow it. */
 export function coverOpenWording(place: HTMLElement, view: Element, next: () => void) {
-  askEach(openWithin(view).filter(editor => editor.close), () => {
+  askEach(() => openWithin(view).filter(editor => editor.close), () => {
     place.dataset.coversWording = '';
     coveredViews.set(place, view);
     coveredPlaces.set(view, place);
@@ -70,6 +84,9 @@ export function coverOpenWording(place: HTMLElement, view: Element, next: () => 
 
 /** The covered view of `place` is shown again, or is gone. */
 export function uncoverWording(place: HTMLElement) {
+  // A question shown here leaves with what covered the editor, so it is withdrawn.
+  const question = openQuestions.get(place.ownerDocument);
+  if (question && place.contains(question.panel)) question.withdraw();
   delete place.dataset.coversWording;
   coveredViews.delete(place);
 }
@@ -131,6 +148,7 @@ export function unsavedWordingDeparture(options: Options) {
   function closeLeave(choice: LeaveChoice) {
     if (leave !== choice) return false;
     leave = null;
+    if (openQuestions.get(doc) === question) openQuestions.delete(doc);
     leavePanel.hidden = true;
     bringHome();
     if (choice.signal)
@@ -141,6 +159,7 @@ export function unsavedWordingDeparture(options: Options) {
     const choice = leave;
     if (choice && closeLeave(choice)) choice.keep?.();
   }
+  const question = { panel: leavePanel, withdraw };
   function leaveControls(readChoice: () => LeaveChoice | null) {
     const keepControl = markCvWordingOpener(control('Keep editing', () => {
       const choice = readChoice();
@@ -153,6 +172,10 @@ export function unsavedWordingDeparture(options: Options) {
       const choice = readChoice();
       if (choice && closeLeave(choice)) choice.discard();
     });
+    // A held Enter from the exit must not answer the question which took its focus.
+    for (const node of [keepControl, discardControl]) node.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && event.repeat) event.preventDefault();
+    });
     keepControl.setAttribute('aria-describedby', leavePrompt.id);
     discardControl.setAttribute('aria-describedby', leavePrompt.id);
     return { keepControl, discardControl };
@@ -162,7 +185,11 @@ export function unsavedWordingDeparture(options: Options) {
     if (!intent.signal) localQuestions++;
     const controls = intent.signal ? leaveControls(() => choice) : localLeaveControls;
     const choice: LeaveChoice = { ...intent, ...controls };
+    const other = openQuestions.get(doc);
+    if (other !== question) other?.withdraw();
+    openQuestions.set(doc, question);
     leave = choice;
+    clearHoldNotice();
     askedFrom = doc.activeElement;
     const place = shownPlace(panel);
     if (place) {
@@ -184,6 +211,7 @@ export function unsavedWordingDeparture(options: Options) {
   }
   // An exit supersedes work that only informs this editor, and any earlier question.
   function prepareLeave() {
+    clearHoldNotice();
     options.beforeLeaving?.();
     withdraw();
   }
@@ -234,9 +262,11 @@ export function unsavedWordingDeparture(options: Options) {
   return {
     leavePanel, departure, requestLeave, withdraw, clearHoldNotice,
     asking: () => !!leave,
+    atStake: () => options.atStake(),
     dispose() {
       disposed = true;
       leave?.keep?.(); leave = null;
+      if (openQuestions.get(doc) === question) openQuestions.delete(doc);
       if (home) { leavePanel.remove(); home = null; }
       clearHoldNotice();
     },

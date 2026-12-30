@@ -8,15 +8,15 @@ Every action that would remove an editor does exactly one of three things.
 
 1. **Leave**, when nothing would be lost.
 2. **Ask**, with **Keep editing** focused first and **Discard unsaved wording** second. One question is shown at a time. A later exit replaces the earlier destination. Choosing the same exit again returns to the question already asked.
-3. **Say why I must stay**, while a save or check of this wording is unfinished, or while Career profile is open to correct its source. The reason disappears when it no longer applies.
+3. **Say why I must stay**, while a save or check of this wording is unfinished, or while Career profile is open to correct its source. The reason disappears when it no longer applies, also when the save or check answers while another view covers the editor.
 
 The covered exits include Today, Settings, the goal's own actions, the Back actions of the draft, **Cancel edit**, Escape, and the Back, check and processing actions of a candidate list that surrounds an open application.
 
-Several screens can hold typed words at once, for example one that an application covers and one opened above it. Every exit asks each of them that has words at stake, one question at a time. Keeping at any question cancels the whole departure, and nothing is discarded until every question is answered. Closing one screen never removes the protection of another.
+Several screens can hold typed words at once, for example one that an application covers and one opened above it. Every exit asks each of them that has words at stake, one question at a time. Keeping at any question cancels the whole departure, and nothing is discarded until every question is answered. Words typed into any of them after it answered are asked about again before the departure happens. Closing one screen never removes the protection of another.
 
 ## A question lasts only as long as its reason
 
-**Keep editing** cancels the whole departure and returns to the field with its selection. Typing, restoring, reviewing or using another control of the editor answers an open question the same way. So does a save that leaves nothing unsaved. Moving focus from the field to the question is not an edit, including when the field reports its change at that moment. Losing the window cancels a departure.
+**Keep editing** cancels the whole departure and returns to the field with its selection. Typing, restoring, reviewing or using another control of the editor answers an open question the same way. So does a save that leaves nothing unsaved. Moving focus from the field to the question is not an edit, including when the field reports its change at that moment. Losing the window cancels a departure. So does returning to a covered application while its question is shown. A held Enter on the exit does not answer the question it opens.
 
 Discarding takes effect only when the departure happens. If another check refuses the departure, or the wording changes while a check is waiting, the editor and its words remain.
 
@@ -56,7 +56,7 @@ Verify each place that opens the form, each exit with and without typed text, ke
 
 ## Gmail approval message
 
-What I type while setting up a Gmail approval is held in the same way: subject, message, board, application address, permitted domains, attempt limits and expiry date. It stays at stake while the approval is being reviewed, until the approval is saved. **Back to agent session**, Today and Settings ask first. While the approval is being checked or saved, they say to wait. While **Run settings** covers the form, they say to return to it first. **Keep editing** returns to the field last typed in, or to **Back to settings** during a review. Choosing a campaign, account or document is not typed wording. Wording copied from a saved approval for a fresh review is already saved until I change it.
+What I type while setting up a Gmail approval is held in the same way: subject, message, board, application address, permitted domains, attempt limits and expiry date. It stays at stake while the approval is being reviewed, until the approval is saved. **Back to agent session**, Today, Settings and **Choose an original for fresh review**, which would replace the form, ask first. While the approval is being checked or saved, they say to wait. While **Run settings** covers the form, they say to return to it first. **Keep editing** returns to the field last typed in, or to **Back to settings** during a review. While a refresh has that control disabled, focus waits on **Back to agent session** and returns when the refresh ends. Choosing a campaign, account or document is not typed wording. Wording copied from a saved approval for a fresh review is already saved until I change it, also while it is under review and after **Back to settings**.
 
 ## Verification
 

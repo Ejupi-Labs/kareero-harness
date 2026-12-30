@@ -192,7 +192,9 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       unsaved.withdraw();
     }, { capture: true, signal: selectionEvents.signal });
     // A covered application keeps its letter, so opening another one does not close it.
-    const releaseOpen = holdOpenWording(pane, { requestLeave: next => unsaved.requestLeave(next) });
+    const releaseOpen = holdOpenWording(pane, {
+      requestLeave: next => unsaved.requestLeave(next), atStake: unsaved.atStake,
+    });
     const releaseExits = options.workspace?.holdLeave(unsaved.departure);
     releaseWording = () => { releaseExits?.(); releaseOpen(); unsaved.dispose(); };
     for (const slot of names) {
@@ -498,7 +500,8 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       const ownsResult = isMounted() && reader.waiting();
       selectionEvents.signal.removeEventListener('abort', stopReading);
       stopReading();
-      if (!isMounted()) return;
+      // A covered letter is out of the page and still takes its answer. A closed one does not.
+      if (selectionEvents.signal.aborted || pane.parentElement !== host) return;
       busy = false;
       unsaved.clearHoldNotice();
       retry = undefined;
