@@ -932,6 +932,17 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     restoreFocus(focus ?? oldKey, focus ? undefined : selection, position.preserve, showProblem, position.fallback);
   }
 
+  /** The button often rests on the lower edge of the window, and what it opened starts below it. */
+  function revealEarlierGoals(paging: boolean) {
+    const toggle = content.querySelector<HTMLElement>('[data-focus="toggle-earlier-goals"]');
+    const active = doc.activeElement;
+    // Some WebKit views leave the page itself focused after a pointer press on a button.
+    if (!toggle || (active !== toggle && (paging || active !== doc.body))) return;
+    const [first, ...others] = content.querySelectorAll<HTMLElement>('[data-saved-row], .earlier-actions > *');
+    revealWorkspaceControl(toggle, first, others);
+    reading.revealed();
+  }
+
   async function loadEarlierGoals(afterGoalId?: string) {
     if (route.kind !== 'today' || earlier.state === 'loading') return;
     const sequence = ++earlierSequence;
@@ -942,6 +953,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     earlier = { state: 'loading', goals: before, nextGoalId: afterGoalId ?? null, retrying: earlier.state === 'unavailable' };
     announce('Checking earlier goals…');
     render();
+    revealEarlierGoals(!!afterGoalId);
     const stillReadingHere = reading.capture();
     let result;
     try { result = await adapter.listSavedGoals(afterGoalId); }
@@ -955,6 +967,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (!page) {
       earlier.state = 'unavailable';
       render(retainsFocus && key === 'load-earlier-goals' ? 'retry-earlier-goals' : null, { preserve });
+      if (!preserve) revealEarlierGoals(!!afterGoalId);
       announce('Can’t check earlier goals right now.');
       return;
     }
@@ -964,6 +977,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const added = page.goals.find(({ id }) => isEarlierGoal(id, recent, confirmed));
     const fromPageControl = key === 'load-earlier-goals' || key === 'retry-earlier-goals';
     render(retainsFocus && fromPageControl ? (added ? earlierGoalFocus(added.id) : 'toggle-earlier-goals') : null, { preserve });
+    if (!preserve) revealEarlierGoals(!!afterGoalId);
   }
 
   async function loadToday() {
