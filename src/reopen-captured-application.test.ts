@@ -1688,7 +1688,7 @@ it.each(['Direct', 'Agent'] as const)('confirms the first career fact in a %s Br
   const profileVisit = first.root.querySelector<HTMLElement>('.application-fact-visit')!;
   expect(profileVisit.textContent).toContain(goal.title + ' · ' + publicOriginal.payload.title);
   expect(profileVisit.textContent).toContain('Confirming a fact saves it to Career profile only.');
-  expect(profileVisit.textContent).not.toContain('Set up writing for this workspace');
+  expect(profileVisit.textContent).not.toContain('Open applicant setup');
   setText(profileVisit, 'What did you do?', project.contribution);
   await press(button(first.root, 'Back to application'));
   assertFirstCapturedAnswers(first);

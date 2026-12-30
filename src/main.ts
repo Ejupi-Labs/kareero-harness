@@ -181,7 +181,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const readApplicantProfile = options.applicantProfile ??
     (applicantHost ? () => invoke('read_applicant_profile_state') : undefined);
   let profileNotice: { route: Route; node: HTMLElement } | undefined;
-  let profileGoalReturn: { from: Detail; focus: string } | undefined;
+  let profileGoalReturn: { from: Detail; focus: string; page: string; posting?: SelectedHistoryPosting } | undefined;
   const officialCompanyChecks = options.officialCompanyChecks ??
     (hostWindow?.__KAREERO_COMPANY_SOURCE_CHECK__ === 1 && isTauri());
   const officialCompanyWebsites = options.officialCompanyWebsites ??
@@ -271,6 +271,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     position: ReturnType<typeof captureDocumentScroll>; opener: HTMLElement | null; returnPreparation?: (restoreFocus: boolean) => void } | undefined;
   const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: returnFromCareerProfile,
     returnTo: () => writingProfileReturn?.destination ?? (profileGoalReturn ? 'goal' : undefined),
+    applicantSetup: applicantRecords || !!writingInvoke,
+    chosenPage: () => profileGoalReturn?.page,
+    onChosenPage: () => { void reopenChosenPage(); },
+    onImportCv: openCvImport,
     ...(writingInvoke ? {
       reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
       applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),
@@ -367,14 +371,18 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let portalMounted = false;
   const careerDocumentsScreen = createNativeCareerDocuments({
     call: options.careerDocumentsInvoke,
-    announce,
+    announce: message => { if (writingProfileReturn) publishStatus(message); else announce(message); },
     onBack: () => {
+      if (cvImport) { returnFromCvImport(); return; }
       if (route.kind !== 'career-documents') return;
       route = { ...route, kind: 'settings' };
       render('open-career-documents');
     },
   });
   let careerDocumentsMounted = false;
+  // The import opens over the page which asked for it, so that page keeps what was typed or chosen there.
+  let cvImport: { route: Route; page: HTMLElement; panel: HTMLElement; returned: () => void;
+    position: ReturnType<typeof captureDocumentScroll> } | undefined;
   let goalListings: ReturnType<typeof mountGoalBrowserListings> | null = null;
 
   const publishStatus = createStatusPublisher(live);
@@ -512,6 +520,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       exclusionsWorkspace = undefined;
       exclusionsGoal = undefined;
     }
+    if (cvImport && cvImport.route !== route) closeCvImport();
     if (writingProfileReturn) {
       if (route.kind === 'profile') return;
       closeWritingProfile();
@@ -790,7 +799,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
               !('campaignId' in target) || target.goalId !== goal.id) throw new Error('Review unavailable');
           const origin = route;
           return mountCampaignPacketPicker(host, {
-            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
+            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, onImportCv: openCvImport, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
             call: options.careerDocumentsInvoke, cvDraftWorkspace, writingPreferences,
             onWritingCareerProfile(current, holdPreparation) {
               if (route === origin && host.isConnected && current()) {
@@ -1248,7 +1257,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
         if (workspace && currentCompanyVisit()) {
           companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit,
-            options.employerExclusion?.forSavedCompany(child), openApplication, companyNote, priorities);
+            options.employerExclusion?.forSavedCompany(child), openApplication, companyNote, priorities, openCvImport);
           showStatus(result.status === 'available' ? 'Choose a company to view its saved evidence.'
             : 'You can follow a company for this goal.');
         }
@@ -1419,7 +1428,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       leaveCurrentGoal(handback);
     }
     return mountCampaignPacketPicker(host, {
-      goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,
+      goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, onImportCv: openCvImport, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,
       writingPreferences,
       onWritingCareerProfile(current, holdPreparation) {
         if (route === origin && host.isConnected && current()) {
@@ -1692,21 +1701,67 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return held;
   }
 
-  /** Open the place where an applicant is confirmed, keeping the goal to come back to. */
+  function openCvImport(returned: () => void) {
+    if (disposed || cvImport) return;
+    cancelGoalDeparture();
+    const page = writingProfileReturn?.panel ?? content;
+    const panel = doc.createElement('main'); panel.className = content.className; panel.id = 'main-content';
+    cvImport = { route, page, panel, returned, position: captureDocumentScroll(doc) };
+    page.hidden = true; page.setAttribute('inert', ''); page.removeAttribute('id');
+    page.after(panel);
+    careerDocumentsScreen.mount(panel);
+  }
+
+  function closeCvImport() {
+    const held = cvImport;
+    if (!held) return;
+    cvImport = undefined;
+    careerDocumentsScreen.unmount();
+    held.panel.remove();
+    held.page.id = 'main-content'; held.page.hidden = false; held.page.removeAttribute('inert');
+    return held;
+  }
+
+  function returnFromCvImport() {
+    const held = closeCvImport();
+    held?.position.restore();
+    held?.returned();
+  }
+
+  /** Open the place where an applicant is confirmed, keeping the goal and page to come back to. */
   function openApplicantSetup() {
-    let from: Detail, focus: string;
-    if (route.kind === 'followed-companies') [from, focus] = [route.from, 'open-followed-companies'];
-    else if (route.kind === 'verified-openings') [from, focus] = [route.from, route.history ? 'verified-opening-history' : 'verified-openings'];
-    else if (route.kind === 'prior-application-history') [from, focus] = [route.from, 'campaign-shortlist-heading'];
-    else if (route.kind === 'agent-tool') [from, focus] = [route.from.from, route.tool.kind];
+    const verified = (history: boolean) => history
+      ? { focus: 'verified-opening-history', page: 'requirements and evidence' }
+      : { focus: 'verified-openings', page: 'previously verified openings' };
+    let back: NonNullable<typeof profileGoalReturn>;
+    if (route.kind === 'followed-companies') back = { from: route.from, focus: 'open-followed-companies', page: 'followed companies' };
+    else if (route.kind === 'verified-openings') back = { from: route.from, ...verified(route.history) };
+    else if (route.kind === 'prior-application-history') back = { from: route.from, focus: 'campaign-shortlist-heading',
+      page: 'application history', posting: route.posting };
+    else if (route.kind === 'agent-tool') back = { from: route.from.from, ...verified(route.tool.kind === 'verified-opening-history') };
     else return;
     leaveCurrentGoal(() => {
       epoch++; refreshAfterToday = false;
-      profileGoalReturn = { from, focus };
+      profileGoalReturn = back;
       route = { kind: 'profile' };
       render();
       profile.openApplicantSetup();
     });
+  }
+
+  /** Reopen the saved goal, then the page which asked for applicant setup. */
+  async function reopenChosenPage() {
+    if (!profileGoalReturn) return;
+    const { from, focus, posting } = profileGoalReturn;
+    profileGoalReturn = undefined;
+    const opening = openGoal(from.id, from.origin, focus, from.expandedSources);
+    const owner = epoch;
+    await opening;
+    if (disposed || epoch !== owner || route.kind !== 'detail' || route.state !== 'ready') return;
+    if (!posting) { content.querySelector<HTMLButtonElement>(`[data-action="${focus}"]`)?.click(); return; }
+    const child = route.entry?.openApplicationHistory(posting);
+    route = priorHistoryRoute(rememberOpenSources(route), posting, child);
+    render();
   }
 
   /** Verified openings and History explain their own state, so add only the missing profile. */
@@ -1975,6 +2030,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function onClick(event: Event) {
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-action]') : null;
     if (!target || !root.contains(target) || target.closest('[hidden], [inert]')) return;
+    // These exits leave from the page under the import, so its own questions can be seen.
+    if (target.dataset.action === 'today' || target.dataset.action === 'settings') closeCvImport();
     switch (target.dataset.action) {
       case 'verified-opening-history':
       case 'verified-openings': {
@@ -2312,6 +2369,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     schedule?.dispose();
     disposed = true;
     releaseInspectionNavigation?.();
+    closeCvImport();
     closeWritingProfile();
     cancelGoalDeparture();
     mountedEntry?.close();

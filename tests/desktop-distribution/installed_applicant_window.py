@@ -750,7 +750,7 @@ class Window:
 
     def open_profile(self):
         self.click("Career profile")
-        self.texts("Career profile", "Check applicant for writing")
+        self.texts("Career profile", "Open applicant setup")
 
     def create_fact(self, contribution, source):
         self.click("Add a fact")
@@ -760,7 +760,7 @@ class Window:
         self.texts(contribution, source)
         self.click("Confirm and save")
         self.wait(lambda tree: contribution in visible_text(tree, self.client()) and source in visible_text(tree, self.client())
-                  and bool(controls(tree, "Check applicant for writing", BUTTONS)), "native-state", seconds=25)
+                  and bool(controls(tree, "Open applicant setup", BUTTONS)), "native-state", seconds=25)
 
     def create_goal(self, title):
         self.click("Today")
@@ -776,7 +776,7 @@ class Window:
         self.texts("No earlier goals to open.")
 
     def open_setup(self):
-        self.click("Check applicant for writing")
+        self.click("Open applicant setup")
         unavailable = "Applicant setup is unavailable in this workspace."
         tree = self.wait(lambda rows: bool(controls(rows, "Display name", ENTRIES)) or unavailable in visible_text(rows, self.client()),
                          "setup-unavailable", seconds=25)

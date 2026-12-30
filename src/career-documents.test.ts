@@ -13,7 +13,7 @@ function button(name: string) { const result = root.querySelector<HTMLButtonElem
 function setup() {
   const list = vi.fn<DocumentService['list']>().mockResolvedValue({ outcome: 'available', documents: [], nextBefore: null });
   const choose = vi.fn<DocumentService['choose']>().mockResolvedValue({ outcome: 'inspected', document: sample });
-  const save = vi.fn<DocumentService['import']>().mockResolvedValue({ outcome: 'saved', document: { fileVersionId: version, filename: sample.filename, format: sample.format, contentDigest: sample.contentDigest, byteLength: sample.byteLength, interpretation: 'fact_candidate', parentVersionId: null } });
+  const save = vi.fn<DocumentService['import']>().mockResolvedValue({ outcome: 'saved', document: { fileVersionId: version, filename: sample.filename, format: sample.format, contentDigest: sample.contentDigest, byteLength: sample.byteLength, interpretation: 'narrative', parentVersionId: null } });
   const checkImport = vi.fn<DocumentService['checkImport']>().mockResolvedValue({ outcome: 'pending' });
   controller = createCareerDocuments({ service: { list, choose, import: save, checkImport }, onBack: vi.fn(), makeId: () => operation, deadlineMs: 20 });
   controller.mount(root); return { list, choose, save, checkImport };
@@ -22,14 +22,34 @@ beforeEach(() => { root = document.createElement('main'); document.body.append(r
 afterEach(() => { controller?.dispose(); document.body.replaceChildren(); vi.useRealTimers(); });
 
 describe('career document import', () => {
-  it('reviews a text candidate without interpreting markup or confirming a fact', async () => {
+  it('offers text only as a text source and says what it is for', async () => {
     const api = setup(); button('choose').click(); await flush();
     expect(root.querySelector('em')).toBeNull(); expect(root.textContent).toContain('<em>text</em>');
     expect(root.textContent).toContain('not a confirmed fact'); expect(api.save).not.toHaveBeenCalled();
-    const select = root.querySelector('select')!; select.value = 'fact_candidate'; select.dispatchEvent(new Event('change'));
+    expect(root.querySelector('select')).toBeNull();
+    expect(root.textContent).not.toMatch(/fact candidate/iu);
+    expect(root.textContent).toContain('A packet takes PDF or Word files only.');
     button('import').click(); await flush();
-    expect(api.save).toHaveBeenCalledWith({ token, contentDigest: sample.contentDigest, interpretation: 'fact_candidate', parentVersionId: null, operationId: operation });
+    expect(api.save).toHaveBeenCalledWith({ token, contentDigest: sample.contentDigest, interpretation: 'narrative', parentVersionId: null, operationId: operation });
     expect(root.textContent).toContain('Nothing has been sent');
+  });
+  it('says in the list what a text and a personal letter can be used for today', async () => {
+    const api = setup();
+    const row = (tail: number, filename: string, extra: object) => ({ fileVersionId: `123e4567-e89b-42d3-a456-${String(tail).padStart(12, '0')}`,
+      filename, format: 'docx' as const, contentDigest: 'a'.repeat(64), byteLength: 10, interpretation: 'document' as const, parentVersionId: null, ...extra });
+    api.list.mockResolvedValue({ outcome: 'available', nextBefore: null, documents: [
+      row(1, 'Personal letter.docx', { origin: 'generated', personalLetter: true }),
+      row(2, 'Ordinary letter.docx', { origin: 'generated' }),
+      row(3, 'notes.txt', { format: 'text', interpretation: 'narrative' }),
+      row(4, 'facts.md', { format: 'markdown', interpretation: 'fact_candidate' }),
+    ] });
+    controller.unmount(); controller.mount(root); await flush();
+    const [personal, ordinary, text, held] = [...root.querySelectorAll('.career-library-row')].map(item => item.textContent!);
+    expect(personal).toContain('Personal letter: Kareero cannot send it yet.');
+    expect(ordinary).not.toContain('cannot send');
+    expect(text).toContain('Text source. Passages from it can go into a document prepared from confirmed facts.');
+    expect(held).toContain('Kareero cannot use this text');
+    expect(held).toContain('bring the same file in again');
   });
   it('keeps an uncertain import fenced and checks the same operation without replay', async () => {
     vi.useFakeTimers(); const api = setup(); api.save.mockImplementation(() => new Promise(() => {}));
