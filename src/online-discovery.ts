@@ -150,6 +150,9 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
       const read = await (options.profile ?? createProfileAdapter()).list();
       if (active && read.ok) {
         factList = read.value;
+        // A kept search can name contributions which have changed since they were ticked.
+        matching.selectedFacts = matching.selectedFacts.filter(ref =>
+          read.value.some(fact => fact.id === ref.id && fact.revision === ref.revision));
         if (!candidateView && !busy && !review) {
           const panel = body.querySelector<HTMLElement>('[data-matching-facts]');
           const updated = formForMatching().querySelector('[data-matching-facts]');
@@ -462,6 +465,7 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
   }
   void operation('Checking this goal…', async () => { state = await load(); return ''; },
     'The campaign could not be read. Check again.', false, 'preserve');
+  if (matching.enabled) void loadFacts();
   return { dispose() {
     active = false;
     // Kept unless the person chose to discard it.

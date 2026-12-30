@@ -35,7 +35,8 @@ export function mountGoalDraftReview(
     host: root, panel: body, identity: 'goal-draft', workspace,
     unsaved: () => !sending && [...edits.values()].some(edit => edit.changed),
     typed: () => [...edits],
-    fallback: () => body.querySelector<HTMLElement>('textarea, button') ?? heading,
+    fallback: () => body.querySelector<HTMLElement>('[data-return-to-edits]') ??
+      body.querySelector<HTMLElement>('textarea, button') ?? heading,
   });
   heading.focus();
 
@@ -84,6 +85,18 @@ export function mountGoalDraftReview(
     details.append(summary, label, button);
     return details;
   }
+  /** The way back to words typed for a request which is not the one shown. */
+  function returns(shownId: string | null | undefined) {
+    const waiting = [...edits].filter(([id, edit]) => edit.changed && id !== shownId);
+    return waiting.map(([id]) => {
+      const button = control('Return to your edited request' + (waiting.length > 1 ? ' ' + id : ''), () => {
+        remembered.requestId = id;
+        void load();
+      });
+      button.dataset.returnToEdits = '';
+      return button;
+    });
+  }
   function show(row: DraftReceipt | null, message: string) {
     record = row;
     uncertain = false;
@@ -97,6 +110,7 @@ export function mountGoalDraftReview(
           void load();
         }),
         lookup(),
+        ...returns(null),
       );
       return;
     }
@@ -106,13 +120,14 @@ export function mountGoalDraftReview(
       aim.className = 'goal-aim';
       body.append(text('Title', row.title), aim);
       if (row.status === 'confirmed')
-        body.append(control('Open saved goal', () => openGoal(row.goalId), true));
+        body.append(control('Open saved goal', () => unsaved.requestLeave(() => openGoal(row.goalId)), true));
       body.append(
         control('Check for another draft', () => {
           remembered.requestId = null;
           void load();
         }),
         lookup(),
+        ...returns(row.requestId),
       );
       return;
     }
@@ -147,7 +162,7 @@ export function mountGoalDraftReview(
     actions.className = 'form-actions actions';
     actions.append(confirm, decline);
     form.append(titleLabel, aimLabel, actions);
-    body.append(form, lookup());
+    body.append(form, lookup(), ...returns(row.requestId));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       void resolve('confirm');
@@ -224,7 +239,7 @@ export function mountGoalDraftReview(
     } catch {
       if (!active) return;
       const retry = control('Try checking again', () => void load());
-      body.replaceChildren(retry, lookup());
+      body.replaceChildren(retry, lookup(), ...returns(requestId));
       status.textContent = 'Couldn’t check the requested local draft.';
       if (doc.activeElement === doc.body || doc.activeElement === heading) retry.focus();
     } finally {

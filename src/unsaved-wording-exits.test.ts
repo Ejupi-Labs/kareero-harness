@@ -18,11 +18,17 @@ import { activateWritingControl, initialDirection, revisedDirection, writingPref
 // editor the pages between the origin and the editor are replaced: the packet
 // picker, and for two origins the page that opens it.
 const replaced = vi.hoisted(() => ({ picker: true, activityScreens: 1 }));
+// Settles the recording of a local search permission, while one is being recorded.
+const recording = vi.hoisted(() => ({ answers: false, finish: () => {} }));
 // The local search schedule reads through the desktop bridge. Nothing else here does.
 vi.mock('@tauri-apps/api/core', async () => ({
   ...await vi.importActual<typeof import('@tauri-apps/api/core')>('@tauri-apps/api/core'),
-  invoke: async (command: string, args: { goalId: string }) => {
+  invoke: async (command: string, args: { goalId: string; input: object }) => {
     if (command === 'get_local_search_schedule') return { goalId: args.goalId, grant: null, attempts: [], findings: [] };
+    if (command === 'prepare_local_search_grant' && recording.answers)
+      return { reviewId: '123e4567-e89b-42d3-a456-426614174009', goalTitle: 'Review my application', input: args.input };
+    if (command === 'dismiss_local_search_grant') return true;
+    if (command === 'grant_local_search') return new Promise<void>(resolve => { recording.finish = resolve; });
     throw new Error('Unexpected bridge command ' + command);
   },
 }));
@@ -88,7 +94,7 @@ type Field = HTMLInputElement | HTMLTextAreaElement;
 let dispose: (() => void) | undefined;
 afterEach(() => {
   dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.restoreAllMocks();
-  replaced.picker = true; replaced.activityScreens = 1;
+  replaced.picker = true; replaced.activityScreens = 1; recording.answers = false;
 });
 const settle = async () => { for (let turn = 0; turn < 4; turn++) await new Promise(resolve => setTimeout(resolve, 0)); };
 
@@ -972,4 +978,179 @@ it('leaves a manual listing at once while its save is retained for checking', as
   expect(asking()).toBe(0);
   expect(action('listings')).toBeTruthy();
   localStorage.clear();
+});
+
+const savedCampaign = { campaignId: fixtureId(20), revision: 1, status: 'active', used: 0, nextDue: 0, attempts: [],
+  effectiveSearchBudget: { maxWebCalls: 1, maxOutputTokens: 2048 },
+  plan: { goalId: goal.id, connectionId: discoveryConnection.id, connectionGeneration: discoveryConnection.generation,
+    query: 'saved search', allowedDomains: [], maxCandidates: 5, maxRuns: 1, intervalMinutes: 60, expiresAt: 2000000000 } };
+const campaigns = () => ({ status: async () => ({ campaigns: [savedCampaign], connections: [discoveryConnection] }),
+  campaignPage: async () => ({ campaigns: [], next: null }), runSettings: {} }) as unknown as OnlineDiscovery;
+async function newCampaign() {
+  await openOnlineSearch(campaigns());
+  await press(named('New campaign')[0]);
+  type(words, element<HTMLInputElement>('#online-discovery-query'));
+}
+
+it('makes an exit wait while Run settings covers the online search', async () => {
+  await newCampaign();
+  await press(named('Run settings')[0]);
+  await press(named('Today')[0]);
+  expect(asking()).toBe(0);
+  expect(document.body.textContent).toContain('Return to Search online from Run settings');
+  await press(named('Back to search')[0]);
+  expect(element<HTMLInputElement>('#online-discovery-query').value).toBe(words);
+});
+
+it('shows a kept search again beside saved campaigns', async () => {
+  let connected = true;
+  await openOnlineSearch({ ...campaigns(), status: async () =>
+    ({ campaigns: [savedCampaign], connections: connected ? [discoveryConnection] : [] }) } as unknown as OnlineDiscovery);
+  await press(named('New campaign')[0]);
+  type(words, element<HTMLInputElement>('#online-discovery-query'));
+  connected = false;
+  await press(named('Check campaigns')[0]);
+  await press(named('Open Connections')[0]);
+  connected = true;
+  await press(named('Back to Settings')[0]);
+  expect(element<HTMLInputElement>('#online-discovery-query').value).toBe(words);
+});
+
+it('loads the ticked contributions of a kept search and drops a changed one', async () => {
+  const fact = (contribution: string, revision: number) => ({ id: fixtureId(30 + contribution.length), kind: 'skill',
+    contribution, source: 'Own words', revision: fixtureId(revision), confirmedAt: '2026-12-01T10:00:00Z' });
+  let facts = [fact('Kept', 40), fact('Changed', 41)];
+  let connected = true;
+  await mount({ onlineDiscovery: discovery(() => connected),
+    profileAdapter: { list: async () => ({ ok: true, value: facts }) } as never });
+  await press(action('open-recent'));
+  await press(action('open-agent'));
+  await press(named('Search online')[0]);
+  type(words, element<HTMLInputElement>('#online-discovery-query'));
+  element<HTMLInputElement>('#enable-vacancy-matching').click();
+  await settle();
+  const ticks = () => all<HTMLInputElement>('[data-matching-facts] input');
+  for (const tick of ticks()) tick.click();
+  connected = false;
+  await press(named('Check campaigns')[0]);
+  await press(named('Open Connections')[0]);
+  facts = [facts[0], fact('Changed', 42)];
+  connected = true;
+  await press(named('Back to Settings')[0]);
+  expect(ticks().map(tick => tick.checked)).toEqual([true, false]);
+  facts = [fact('Kept', 40), fact('Changed', 41)];
+  connected = false;
+  await press(named('Check campaigns')[0]);
+  await press(named('Open Connections')[0]);
+  connected = true;
+  await press(named('Back to Settings')[0]);
+  // The revision dropped above is not ticked again when it is offered once more.
+  expect(ticks().map(tick => tick.checked)).toEqual([true, false]);
+});
+
+it('leaves a reminder save awaiting confirmation without a question', async () => {
+  await openFollowup(followupAdapter(() => new Promise<void>(() => {})));
+  type('2027-02-20', element<HTMLInputElement>('#followup-due-on'));
+  type(words, element<HTMLInputElement>('#followup-next-step'));
+  await press(named('Save reminder')[0]);
+  await press(named('Back to applications')[0]);
+  expect(asking()).toBe(0);
+  expect(all('.application-list button')).toHaveLength(1);
+});
+
+// A reminder kept by the device, which each confirmed save replaces.
+function remindersAdapter(first: { dueOn: string; nextStep: string } | null) {
+  let reminder = first;
+  const state = {
+    adapter: { ...followupAdapter(),
+      read: async () => ({ responses: [], reminder, reminderRevision: reminder ? 'b'.repeat(64) : null }),
+      save: async (_: unknown, request: Parameters<ApplicationFollowupAdapter['save']>[1]) => {
+        const change = request.change;
+        if (state.refuse) { reminder = state.refuse; state.refuse = null; throw 'reminder_changed'; }
+        reminder = change.kind === 'set_reminder' ? { dueOn: change.dueOn, nextStep: change.nextStep } : null;
+      } } as ApplicationFollowupAdapter,
+    refuse: null as { dueOn: string; nextStep: string } | null,
+  };
+  return state;
+}
+const day = () => element<HTMLInputElement>('#followup-due-on');
+const step = () => element<HTMLInputElement>('#followup-next-step');
+
+it.each(['date', 'next step'] as const)('forgets a %s saved alone once the reminder is cleared', async field => {
+  await openFollowup(remindersAdapter({ dueOn: '2027-01-10', nextStep: 'First step' }).adapter);
+  if (field === 'date') type('2027-02-20', day());
+  else type('Second step', step());
+  await press(named('Save reminder')[0]);
+  await press(named('Clear reminder')[0]);
+  expect([day().value, step().value]).toEqual(['', '']);
+  await press(named('Back to applications')[0]);
+  expect(asking()).toBe(0);
+});
+
+it.each(['stayed', 'left and reopened'] as const)(
+  'puts only the typed date over a reminder changed elsewhere, having %s', async visit => {
+    const kept = remindersAdapter({ dueOn: '2027-01-10', nextStep: 'Old step' });
+    let refuse = () => {};
+    const save = kept.adapter.save;
+    kept.adapter.save = (...request) => new Promise((resolve, reject) => {
+      refuse = () => { save(...request).then(resolve, reject); };
+    });
+    await openFollowup(kept.adapter);
+    type('2027-02-20', day());
+    await press(named('Save reminder')[0]);
+    if (visit === 'left and reopened') {
+      await press(named('Back to applications')[0]);
+      await press(all<HTMLButtonElement>('.application-list button')[0]);
+    }
+    kept.refuse = { dueOn: '2027-03-03', nextStep: 'Newer step' };
+    refuse();
+    await settle();
+    expect([day().value, step().value]).toEqual(['2027-02-20', 'Newer step']);
+  });
+
+it('leaves a goal decision already sent without a question', async () => {
+  await mount({ draftAdapter: { ...proposals, confirm: () => new Promise<never>(() => {}) } });
+  await press(action('open-goal-draft'));
+  type(words, element<HTMLTextAreaElement>('form textarea'));
+  await press(named('Confirm and save goal')[0]);
+  await press(named('Back to Today')[0]);
+  expect(asking()).toBe(0);
+  expect(action('open-goal-draft')).toBeTruthy();
+});
+
+async function grantSchedule() {
+  recording.answers = true;
+  type(words, await openSchedule());
+  await press(named('Review local search')[0]);
+  await press(named('Grant local search')[0]);
+}
+
+it('leaves at once while a local search permission is being recorded', async () => {
+  await grantSchedule();
+  await press(named('Back to Today')[0]);
+  expect(asking()).toBe(0);
+  expect(action('open-recent')).toBeTruthy();
+});
+
+it('forgets the title words once the local search permission is recorded', async () => {
+  await grantSchedule();
+  recording.finish();
+  await settle();
+  await press(named('Back to Today')[0]);
+  expect(asking()).toBe(0);
+  expect(action('open-recent')).toBeTruthy();
+});
+
+it('keeps words typed in a reopened schedule while permission is being recorded', async () => {
+  await grantSchedule();
+  const section = element<HTMLDetailsElement>('.local-search-schedule details');
+  section.open = false;
+  await settle();
+  section.open = true;
+  await settle();
+  type('second words', element<HTMLInputElement>('.local-search-schedule input:not([type])'));
+  recording.finish();
+  await settle();
+  await press(named('Back to Today')[0]);
+  expect(asking()).toBe(1);
 });

@@ -13,13 +13,15 @@ const delivery = {
   sent: 'Sent. The destination confirmed this application.',
 };
 const utc = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC'});
-type Pending = { request: FollowupRequest; busy: boolean; retry: boolean };
+/** The fields of the two forms which differ from what is saved. */
+type Typed = { kind?: string; note?: string; day?: string; step?: string };
+type Pending = { request: FollowupRequest; typed: Typed; busy: boolean; retry: boolean };
 
 export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeId = newGoalId) {
   const pending = new Map<string, Pending>();
   let observing: { attemptId: string; refresh: () => void } | null = null;
   // The words of a refused save, until a form shows them again.
-  const refused = new Map<string, FollowupChange>();
+  const refused = new Map<string, Typed>();
   return function mount(host: HTMLElement, backToToday: () => void, workspace?: Pick<CvDraftWorkspace, 'holdLeave'>) {
     const doc = host.ownerDocument;
     function make<K extends keyof HTMLElementTagNameMap>(tag: K, copy = '') {
@@ -241,7 +243,7 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
         () => unsaved.requestLeave(() => void list(attempt.attemptId)))));
 
       // Unset fields show what is saved. A save covers only the words it was made from.
-      const draft: { kind?: string; note?: string; day?: string; step?: string } = {};
+      const draft: Typed = {};
       let saved: Followup | null = null;
       forms = {
         typed: () => draft,
@@ -284,8 +286,9 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
             pending.delete(attempt.attemptId);
             const change = intent.request.change;
             if (change.kind === 'record_response' && draft.note === change.note) { delete draft.note; delete draft.kind; }
-            if (change.kind === 'set_reminder' && draft.step === change.nextStep && draft.day === change.dueOn) {
-              delete draft.step; delete draft.day;
+            if (change.kind === 'set_reminder') {
+              if (draft.day === change.dueOn) delete draft.day;
+              if (draft.step === change.nextStep) delete draft.step;
             }
             if (current(owner)) await refresh('Saved on this device.');
           } else {
@@ -296,7 +299,7 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
           intent.busy = false;
           if (error === 'reminder_changed' || error === 'operation_conflict' || error === 'invalid_input') {
             pending.delete(attempt.attemptId);
-            refused.set(attempt.attemptId, intent.request.change);
+            refused.set(attempt.attemptId, intent.typed);
             if (current(owner)) await refresh(error === 'reminder_changed'
               ? 'The reminder changed in another view. Check the current next step before editing.'
               : 'Kareero could not save these changes. Review your follow-up and try again.');
@@ -333,7 +336,13 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
 
         function submit(change: FollowupChange) {
           if (!current(owner) || pending.has(attempt.attemptId)) return;
-          const intent = {request: {attemptId: attempt.attemptId, operationId: makeId(), change}, busy: false, retry: false};
+          // A refused save puts back only these, so the rest shows what is saved by then.
+          const typed: Typed = change.kind === 'record_response' ? {kind: change.response, note: change.note}
+            : change.kind === 'set_reminder' ? {
+              day: change.dueOn === snapshot.reminder?.dueOn ? undefined : change.dueOn,
+              step: change.nextStep === snapshot.reminder?.nextStep ? undefined : change.nextStep,
+            } : {};
+          const intent = {request: {attemptId: attempt.attemptId, operationId: makeId(), change}, typed, busy: false, retry: false};
           pending.set(attempt.attemptId, intent);
           void settle(snapshot, intent, false);
         }
@@ -357,8 +366,12 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
         } else {
           const back = refused.get(attempt.attemptId);
           refused.delete(attempt.attemptId);
-          if (back?.kind === 'record_response') { draft.note ??= back.note; draft.kind ??= back.response; }
-          if (back?.kind === 'set_reminder') { draft.step ??= back.nextStep; draft.day ??= back.dueOn; }
+          if (back) {
+            draft.note ??= back.note;
+            draft.kind ??= back.kind;
+            draft.day ??= back.day;
+            draft.step ??= back.step;
+          }
           const kind = make('select');
           kind.append(new Option('Reply', 'reply'), new Option('Interview', 'interview'));
           const note = make('textarea');
@@ -395,12 +408,16 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
           day.type = 'date';
           day.required = true;
           day.value = draft.day ?? snapshot.reminder?.dueOn ?? '';
-          day.addEventListener('input', () => { draft.day = day.value; });
+          day.addEventListener('input', () => {
+            draft.day = day.value === (snapshot.reminder?.dueOn ?? '') ? undefined : day.value;
+          });
           const step = make('input');
           step.required = true;
           step.maxLength = 240;
           step.value = draft.step ?? snapshot.reminder?.nextStep ?? '';
-          step.addEventListener('input', () => { draft.step = step.value; });
+          step.addEventListener('input', () => {
+            draft.step = step.value === (snapshot.reminder?.nextStep ?? '') ? undefined : step.value;
+          });
           const saveReminder = save('Save reminder');
           const controls = actions(saveReminder);
           if (snapshot.reminder && snapshot.reminderRevision) {

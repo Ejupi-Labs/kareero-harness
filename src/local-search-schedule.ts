@@ -77,11 +77,12 @@ export function mountLocalSearchSchedule(
     unlisten: (() => void) | undefined;
   // What the form holds until permission is recorded or the person cancels it.
   const blank = { terms: '', minutes: '60', cap: '5' };
-  let typed: typeof blank | null = null, granting = false;
+  // The entries of a permission being recorded are on their way to storage.
+  let typed: typeof blank | null = null, recording: string | null = null;
   const hasEntries = () => !!typed && (typed.terms.trim() !== '' || typed.minutes !== blank.minutes || typed.cap !== blank.cap);
   const unsaved = holdTypedForm({
     host, panel, identity: 'local-search', workspace,
-    unsaved: () => !granting && hasEntries(),
+    unsaved: () => hasEntries() && JSON.stringify(typed) !== recording,
     typed: () => typed,
     fallback() {
       panel.open = true;
@@ -123,12 +124,17 @@ export function mountLocalSearchSchedule(
   async function perform(command: string, args: Record<string, unknown>, success: string) {
     if (busy) return;
     busy = true;
-    granting = command === 'grant_local_search';
+    const sent = command === 'grant_local_search' ? JSON.stringify(typed) : null;
+    if (sent) recording = sent;
     const token = ++sequence;
     explain('Checking local records…');
     try {
       await call(command, args);
-      if (granting) { typed = null; granting = false; }
+      if (sent) {
+        recording = null;
+        // Words typed since the permission was sent stay.
+        if (JSON.stringify(typed) === sent) typed = null;
+      }
       if (!live || token !== sequence) return;
       if (command === 'check_saved_listings') manualIntent = null;
       draft = null;
@@ -136,7 +142,7 @@ export function mountLocalSearchSchedule(
       busy = false;
       await refresh(success, true);
     } catch (e) {
-      granting = false;
+      if (sent) recording = null;
       if (!live || token !== sequence) return;
       busy = false;
       mode = 'home';
