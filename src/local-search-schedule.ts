@@ -87,7 +87,8 @@ export function mountLocalSearchSchedule(
     fallback() {
       panel.open = true;
       if (mode === 'home') edit();
-      return body.querySelector<HTMLElement>('input, button');
+      // A review returns to its way back, never to the button which records the permission.
+      return body.querySelector<HTMLElement>(mode === 'review' ? '[data-schedule-action="Edit settings"]' : 'input, button');
     },
   });
   function button(label: string, fn: () => void) {
@@ -133,7 +134,18 @@ export function mountLocalSearchSchedule(
       if (sent) {
         recording = null;
         // Words typed since the permission was sent stay.
-        if (JSON.stringify(typed) === sent) typed = null;
+        if (JSON.stringify(typed) === sent) {
+          typed = null;
+          // A reopened section showed these words again, so it now shows what was saved.
+          if (live && token !== sequence && panel.open && mode !== 'home') {
+            dismissReview();
+            draft = null;
+            mode = 'home';
+            busy = false;
+            ++sequence;
+            void refresh(success, true);
+          }
+        }
       }
       if (!live || token !== sequence) return;
       if (command === 'check_saved_listings') manualIntent = null;

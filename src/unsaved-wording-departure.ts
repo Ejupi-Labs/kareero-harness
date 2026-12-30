@@ -108,6 +108,8 @@ type Options = {
   /** What an approval was given for. A later change of any of these needs a new answer. */
   atStake(): unknown[];
   focusWording(): void;
+  /** Forget what the editor holds apart from the screen, as a discard is chosen. */
+  discarded?(): void;
   /** What the question says while another view covers the editor. */
   coveredPrompt?: string;
   /** Retire work which only informs the editor, as an exit supersedes it. */
@@ -186,6 +188,7 @@ export function unsavedWordingDeparture(options: Options) {
       if (!choice || !closeLeave(choice)) return;
       // Another editor may now ask, or say why to stay. Both belong to the exit, not to this hidden control.
       if (askedFrom instanceof HTMLElement && askedFrom.isConnected) askedFrom.focus({ preventScroll: true });
+      options.discarded?.();
       choice.discard();
     });
     // A held Enter must not answer the question which took its focus. WebKit can drop
@@ -292,11 +295,11 @@ export function unsavedWordingDeparture(options: Options) {
   };
 }
 
-type FormOptions = Pick<Options, 'host' | 'panel' | 'identity' | 'unsaved' | 'coveredPrompt'> & {
+type FormOptions = Pick<Options, 'host' | 'panel' | 'identity' | 'unsaved' | 'discarded' | 'coveredPrompt'> & {
   held?: Options['held'];
   /** Everything typed. A change after an answer needs a new one. */
   typed(): unknown;
-  /** Where the return goes once the field last typed in is gone. */
+  /** Where the return goes once the field last typed in is gone or switched off. */
   fallback(): HTMLElement | null;
   workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
 };
@@ -309,12 +312,13 @@ export function holdTypedForm(options: FormOptions) {
   let lastTyped: HTMLElement | null = null;
   const unsaved = unsavedWordingDeparture({
     host, panel, identity: options.identity, unsaved: options.unsaved, coveredPrompt: options.coveredPrompt,
+    discarded: options.discarded,
     held: options.held ?? (() => null),
     atStake: () => [JSON.stringify(options.typed())],
     focusWording() {
       // A redraw replaces a field but keeps its ID.
       const again = lastTyped?.isConnected ? lastTyped : lastTyped?.id ? host.ownerDocument.getElementById(lastTyped.id) : null;
-      (again ?? options.fallback())?.focus();
+      (again && !again.matches(':disabled') ? again : options.fallback())?.focus();
     },
   });
   // The question stays outside the form, which a redraw can replace.

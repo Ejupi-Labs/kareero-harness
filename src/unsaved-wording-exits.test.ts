@@ -19,7 +19,7 @@ import { activateWritingControl, initialDirection, revisedDirection, writingPref
 // picker, and for two origins the page that opens it.
 const replaced = vi.hoisted(() => ({ picker: true, activityScreens: 1 }));
 // Settles the recording of a local search permission, while one is being recorded.
-const recording = vi.hoisted(() => ({ answers: false, finish: () => {} }));
+const recording = vi.hoisted(() => ({ answers: false, finish: () => {}, fail: () => {} }));
 // The local search schedule reads through the desktop bridge. Nothing else here does.
 vi.mock('@tauri-apps/api/core', async () => ({
   ...await vi.importActual<typeof import('@tauri-apps/api/core')>('@tauri-apps/api/core'),
@@ -28,7 +28,9 @@ vi.mock('@tauri-apps/api/core', async () => ({
     if (command === 'prepare_local_search_grant' && recording.answers)
       return { reviewId: '123e4567-e89b-42d3-a456-426614174009', goalTitle: 'Review my application', input: args.input };
     if (command === 'dismiss_local_search_grant') return true;
-    if (command === 'grant_local_search') return new Promise<void>(resolve => { recording.finish = resolve; });
+    if (command === 'grant_local_search') return new Promise<void>((resolve, reject) => {
+      recording.finish = resolve; recording.fail = () => reject('grant_unavailable');
+    });
     throw new Error('Unexpected bridge command ' + command);
   },
 }));
@@ -1153,4 +1155,125 @@ it('keeps words typed in a reopened schedule while permission is being recorded'
   await settle();
   await press(named('Back to Today')[0]);
   expect(asking()).toBe(1);
+});
+
+async function reviewSchedule() {
+  recording.answers = true;
+  type(words, await openSchedule());
+  await press(named('Review local search')[0]);
+}
+async function reviewManualListing() {
+  await openManualListing();
+  type('Inspector', element<HTMLInputElement>('#manual-listing-title'));
+  type('https://example.test/jobs/1', element<HTMLTextAreaElement>('#manual-listing-url'));
+  await press(named('Review listing')[0]);
+}
+
+it.each([
+  ['local search', reviewSchedule, 'Edit settings', 'Grant local search'],
+  ['manual listing', reviewManualListing, 'Back to editing', 'Save listing'],
+] as const)('returns from the question to the way back from the %s review', async (_, review, back, commit) => {
+  await review();
+  expect(named(commit)).toHaveLength(1);
+  await press(named('Today')[0]);
+  await press(named('Keep editing')[0]);
+  expect(document.activeElement).toBe(named(back)[0]);
+});
+
+it('shows the recorded permission in a section reopened while it was being recorded', async () => {
+  await grantSchedule();
+  const section = element<HTMLDetailsElement>('.local-search-schedule details');
+  section.open = false;
+  await settle();
+  section.open = true;
+  await settle();
+  expect(element<HTMLInputElement>('.local-search-schedule input:not([type])').value).toBe(words);
+  recording.finish();
+  await settle();
+  expect(element('.local-search-schedule input')).toBeNull();
+  expect(section.textContent).toContain('Grant recorded. Its current status is shown here.');
+});
+
+it('asks about the words again after a permission could not be recorded', async () => {
+  await grantSchedule();
+  recording.fail();
+  await settle();
+  await press(named('Back to Today')[0]);
+  expect(asking()).toBe(1);
+});
+
+it.each(['Back to applications', 'Today'])('forgets the refused words discarded by "%s"', async exit => {
+  let unreadable = false;
+  const adapter = followupAdapter(async () => { unreadable = true; throw 'invalid_input'; });
+  const read = adapter.read;
+  adapter.read = async attempt => {
+    if (unreadable) throw Error('Unavailable');
+    return read(attempt);
+  };
+  type(words, await openFollowup(adapter));
+  await press(named('Save response')[0]);
+  await press(named(exit)[0]);
+  await press(named('Discard unsaved wording')[0]);
+  unreadable = false;
+  if (exit === 'Today') await press(action('applications'));
+  await press(all<HTMLButtonElement>('.application-list button')[0]);
+  expect(element<HTMLTextAreaElement>('#followup-response-note').value).toBe('');
+});
+
+it('leaves a date untouched after a refusal when only the step was typed', async () => {
+  const kept = remindersAdapter({ dueOn: '2027-01-10', nextStep: 'Old step' });
+  await openFollowup(kept.adapter);
+  type('My step', step());
+  kept.refuse = { dueOn: '2027-03-03', nextStep: 'Newer step' };
+  await press(named('Save reminder')[0]);
+  expect([day().value, step().value]).toEqual(['2027-03-03', 'My step']);
+});
+
+it('counts a step typed back to its saved value as untouched', async () => {
+  const kept = remindersAdapter({ dueOn: '2027-01-10', nextStep: 'Old step' });
+  await openFollowup(kept.adapter);
+  type('My step', step());
+  type('Old step', step());
+  kept.refuse = { dueOn: '2027-03-03', nextStep: 'Newer step' };
+  type(words, element<HTMLTextAreaElement>('#followup-response-note'));
+  await press(named('Save response')[0]);
+  expect(step().value).toBe('Newer step');
+});
+
+it('reviews a kept search only once its ticked contributions were read again', async () => {
+  const fact = (contribution: string, revision: number) => ({ id: fixtureId(30 + contribution.length), kind: 'skill',
+    contribution, source: 'Own words', revision: fixtureId(revision), confirmedAt: '2026-12-01T10:00:00Z' });
+  let connected = true;
+  let read = async () => ({ ok: true, value: [fact('Kept', 40), fact('Changed', 41)] });
+  const review = vi.fn<(request: { matching: { selectedFacts: unknown[] } }) => Promise<never>>(
+    () => new Promise(() => {}));
+  await mount({ onlineDiscovery: { ...discovery(() => connected), review } as unknown as OnlineDiscovery,
+    profileAdapter: { list: () => read() } as never });
+  await press(action('open-recent'));
+  await press(action('open-agent'));
+  await press(named('Search online')[0]);
+  type(words, element<HTMLInputElement>('#online-discovery-query'));
+  element<HTMLInputElement>('#enable-vacancy-matching').click();
+  await settle();
+  type('night shift', all<HTMLInputElement>('[data-matching-form] input:not([type="checkbox"])')
+    .find(input => input.closest('label')?.textContent?.startsWith('Describe the working condition'))!);
+  for (const tick of all<HTMLInputElement>('[data-matching-facts] input')) tick.click();
+  connected = false;
+  await press(named('Check campaigns')[0]);
+  await press(named('Open Connections')[0]);
+  let answer = () => {};
+  const later = new Promise<Awaited<ReturnType<typeof read>>>(resolve => {
+    answer = () => resolve({ ok: true, value: [fact('Kept', 40), fact('Changed', 42)] });
+  });
+  read = () => later;
+  connected = true;
+  await press(named('Back to Settings')[0]);
+  choose(element<HTMLSelectElement>('#online-discovery-connection'),
+    discoveryConnection.id + ':' + discoveryConnection.generation);
+  await press(named('Review search')[0]);
+  expect(review).not.toHaveBeenCalled();
+  answer();
+  await settle();
+  expect(review).toHaveBeenCalledTimes(1);
+  expect(review.mock.calls[0][0].matching.selectedFacts).toEqual([{ id: fact('Kept', 40).id, revision: fixtureId(40) }]);
 });
