@@ -1271,7 +1271,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   if (source) focusProposal();
   else if (lookupScope) focusWorkspaceControl(checkButton, actions);
   else focusWordingControl(checkButton);
-  const release = holdOpenWording(panel, { requestLeave, close: returnToDraft });
+  const release = holdOpenWording(panel, { requestLeave, atStake: unsaved.atStake, close: returnToDraft });
   return { requestLeave, departure: unsaved.departure, dispose() {
     release();
     disposed = true; pendingPublication = undefined; comparisonPublication = undefined; clearedPublisher = undefined;

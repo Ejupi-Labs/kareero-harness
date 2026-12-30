@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isGoalId } from './local-goals';
+import type { CvDraftWorkspace } from './campaign-cv-draft';
+import { holdTypedForm } from './unsaved-wording-departure';
 
 type Grant = {
   id: string;
@@ -50,6 +52,7 @@ export function mountLocalSearchSchedule(
   host: HTMLElement,
   goal: { id: string; title: string },
   call: Call = invoke,
+  workspace?: Pick<CvDraftWorkspace, 'holdLeave'>,
 ) {
   const doc = host.ownerDocument;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) => {
@@ -72,6 +75,21 @@ export function mountLocalSearchSchedule(
     reviewed: ReviewedGrant | null = null,
     manualIntent: string | null = null,
     unlisten: (() => void) | undefined;
+  // What the form holds until permission is recorded or the person cancels it.
+  const blank = { terms: '', minutes: '60', cap: '5' };
+  // The entries of a permission being recorded are on their way to storage.
+  let typed: typeof blank | null = null, recording: string | null = null;
+  const hasEntries = () => !!typed && (typed.terms.trim() !== '' || typed.minutes !== blank.minutes || typed.cap !== blank.cap);
+  const unsaved = holdTypedForm({
+    host, panel, identity: 'local-search', workspace,
+    unsaved: () => hasEntries() && JSON.stringify(typed) !== recording,
+    typed: () => typed,
+    fallback() {
+      panel.open = true;
+      if (mode === 'home') edit();
+      return body.querySelector<HTMLElement>('input, button');
+    },
+  });
   function button(label: string, fn: () => void) {
     const b = el('button', label);
     b.type = 'button';
@@ -106,10 +124,17 @@ export function mountLocalSearchSchedule(
   async function perform(command: string, args: Record<string, unknown>, success: string) {
     if (busy) return;
     busy = true;
+    const sent = command === 'grant_local_search' ? JSON.stringify(typed) : null;
+    if (sent) recording = sent;
     const token = ++sequence;
     explain('Checking local records…');
     try {
       await call(command, args);
+      if (sent) {
+        recording = null;
+        // Words typed since the permission was sent stay.
+        if (JSON.stringify(typed) === sent) typed = null;
+      }
       if (!live || token !== sequence) return;
       if (command === 'check_saved_listings') manualIntent = null;
       draft = null;
@@ -117,6 +142,7 @@ export function mountLocalSearchSchedule(
       busy = false;
       await refresh(success, true);
     } catch (e) {
+      if (sent) recording = null;
       if (!live || token !== sequence) return;
       busy = false;
       mode = 'home';
@@ -263,21 +289,25 @@ export function mountLocalSearchSchedule(
     explain('');
     const words = el('input');
     words.required = true;
-    words.value = draft?.terms ?? '';
+    typed ??= { ...blank };
+    words.value = typed.terms;
     const minutes = el('select');
     for (const m of [1, 15, 60, 1440]) {
       const opt = el('option', interval(m));
       opt.value = String(m);
       minutes.append(opt);
     }
-    minutes.value = String(draft?.intervalMinutes ?? 60);
+    minutes.value = typed.minutes;
     const cap = el('input');
     cap.type = 'number';
     cap.min = '1';
     cap.max = '100';
-    cap.value = String(draft?.attemptCap ?? 5);
+    cap.value = typed.cap;
+    const keep = () => { typed = { terms: words.value, minutes: minutes.value, cap: cap.value }; };
+    for (const control of [words, minutes, cap]) control.addEventListener(control === minutes ? 'change' : 'input', keep);
     const review = button('Review local search', async () => {
       if (busy) return;
+      keep();
       const terms = words.value.trim().split(/\s+/u).join(' '),
         count = cap.valueAsNumber;
       if (!terms || terms.split(' ').length > 12 || new TextEncoder().encode(terms).length > 200) {
@@ -341,14 +371,15 @@ export function mountLocalSearchSchedule(
       label('Frequency', minutes),
       label('Total attempt cap', cap),
       review,
-      button('Cancel', () => {
+      button('Cancel', () => unsaved.requestLeave(() => {
+        typed = null;
         ++sequence;
         busy = false;
         dismissReview();
         draft = null;
         mode = 'home';
         void refresh('', true);
-      }),
+      })),
     );
     words.focus();
   }
@@ -382,10 +413,13 @@ export function mountLocalSearchSchedule(
       button('Edit settings', edit),
       button('Cancel', () => {
         if (busy) return;
-        dismissReview();
-        draft = null;
-        mode = 'home';
-        void refresh('', true);
+        unsaved.requestLeave(() => {
+          typed = null;
+          dismissReview();
+          draft = null;
+          mode = 'home';
+          void refresh('', true);
+        });
       }),
     );
     focusFirst();
@@ -398,8 +432,10 @@ export function mountLocalSearchSchedule(
     mode = 'home';
     draft = null;
     explain('');
-    if (panel.open) void refresh();
-    else body.replaceChildren();
+    // Closing the section keeps what was typed, and opening it shows it again.
+    if (!panel.open) body.replaceChildren();
+    else if (hasEntries()) edit();
+    else void refresh();
   });
   if ('__TAURI_INTERNALS__' in window)
     void listen<string>('local-search-completed', (e) => {
@@ -413,6 +449,7 @@ export function mountLocalSearchSchedule(
   return {
     dispose() {
       dismissReview();
+      unsaved.dispose();
       live = false;
       ++sequence;
       unlisten?.();

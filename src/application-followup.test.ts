@@ -461,3 +461,29 @@ test.each(['close', 'back', 'dispose'])('a late approval cannot cross a %s bound
   expect(output()).not.toContain('The approved application is unavailable.');
   if (action === 'close') expect(output()).toContain('Reading the approved application');
 });
+
+test('a refused save puts its words back after the application was left and reopened', async () => {
+  let refuse: (reason: string) => void = () => {};
+  const call = vi.fn(async (command: string) => {
+    if (command === 'list_application_followup_history') return {applications: [approved], reminders: {}};
+    if (command === 'get_application_followup') return {attemptId: id(1), previewId: id(2), followup: blank};
+    if (command === 'save_application_followup') return new Promise((_, reject) => { refuse = reject; });
+    throw new Error(command);
+  });
+  mount(call);
+  const open = async () => {
+    await vi.waitFor(() => expect(button('Data intern · Campus internship · attempt 1')).toBeTruthy());
+    button('Data intern · Campus internship · attempt 1').click();
+  };
+  const note = () => document.querySelector<HTMLTextAreaElement>('#followup-response-note');
+  await open();
+  await vi.waitFor(() => expect(note()).toBeTruthy());
+  note()!.value = 'Kept after a refusal.';
+  note()!.dispatchEvent(new Event('input', {bubbles: true}));
+  button('Save response').click();
+  button('Back to applications').click();
+  await open();
+  await vi.waitFor(() => expect(button('Check save')).toBeTruthy());
+  refuse('invalid_input');
+  await vi.waitFor(() => expect(note()?.value).toBe('Kept after a refusal.'));
+});

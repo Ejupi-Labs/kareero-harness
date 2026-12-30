@@ -100,6 +100,8 @@ type ListingPreparation = {
   editor: HTMLElement;
   takePersonalWording?(): PersonalPacketWord[];
   requestLeave?(from: HTMLElement, leave: () => void, destination: string): void;
+  holdsWords?(): boolean;
+  nothingEntered?(): boolean;
   dispose(): void;
 };
 let nextPersonalReference = 0;
@@ -1013,7 +1015,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     Object.assign(mailDraft, { binding: null, accountGeneration: '', recipient: '', subject: '', body: '' });
   }
   function canLeave() {
-    if (activePersonalPreparation()) {
+    // An assessment with nothing entered, such as one still being read, can be left.
+    if (activePersonalPreparation() && !listingInspection!.preparation!.nothingEntered?.()) {
       const message = 'Return from the current application or assessment before leaving this session.';
       listingInspection!.message.textContent = message;
       setStatus(message, true);
@@ -1392,7 +1395,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const query = request.mutation.action.terms;
     const initiating = doc.activeElement;
     const origin = !returning && initiating instanceof HTMLElement && searchArea.contains(initiating) ? initiating : null;
-    if (listingInspection) closeInspection();
+    // A listing holding typed words stays open over the new results.
+    if (listingInspection && !listingInspection.preparation?.holdsWords?.()) closeInspection();
     mutating = true;
     savedSearchFeedback = {
       kind: 'loading', terms: query, retrying: control === retrySearch,
@@ -1447,6 +1451,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     draw(focusResult);
     if (!superseded && (!focusResult || doc.activeElement !== outcome)) {
       setStatus(advanced ? laterSessionResults : outcome.textContent || '', true);
+    }
+    if (listingInspection) {
+      setStatus(status.textContent + ' What you typed stays open. Back to saved results shows the results.', true);
     }
     scheduleRead();
   }
@@ -2386,7 +2393,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         beginCaptured();
       }
       try {
-        const instance = kind === 'assessment'
+        const instance: Pick<ListingPreparation, 'dispose' | 'holdsWords' | 'nothingEntered'> = kind === 'assessment'
           ? mountVacancyAssessment(editor, scope, back, undefined,
             options.registerPacket && { register: options.registerPacket })
           : mountApplicationPacket(editor, scope, back, undefined, undefined,
@@ -2396,6 +2403,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           return;
         }
         mounted = instance;
+        visit.holdsWords = instance.holdsWords;
+        visit.nothingEntered = instance.nothingEntered;
       } catch {
         if (!ownsPreparation()) return;
         retirePreparation(inspection);
@@ -2456,7 +2465,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         preparation.show(true);
         restorePreparationControl(origin, top);
       };
-      const instance: Pick<ListingPreparation, 'dispose' | 'takePersonalWording' | 'requestLeave'> = kind === 'assessment'
+      const instance: Pick<ListingPreparation, 'dispose' | 'takePersonalWording' | 'requestLeave' | 'holdsWords'> = kind === 'assessment'
         ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected),
           options.registerPacket && { register: options.registerPacket })
         : mountEnteredApplication(editor, scope, back, expected, options.profile,
@@ -2466,6 +2475,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         mounted = instance;
         if (instance.takePersonalWording) visit.takePersonalWording = instance.takePersonalWording;
         if (instance.requestLeave) visit.requestLeave = instance.requestLeave;
+        visit.holdsWords = instance.holdsWords;
       } else instance.dispose();
     };
     const assess = button('Assess for this goal', 'manual-assess-' + listing.listingId, () => prepare('assessment', assess));
@@ -3408,9 +3418,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     drawSavedResults(focusSearchResult);
     const inspection = listingInspection;
     const preparation = inspection?.preparation;
-    if (inspection && preparation && !inspection.browserPersonal &&
-      !shownVacancies().some(row => sameSummary(inspection.item, row))) {
-      invalidateInspection(preparation.kind === 'manual-packet' ? preparation.editor : detail);
+    if (inspection && preparation && !inspection.browserPersonal) {
+      const absent = 'This listing is not in the current results. What you typed stays open.';
+      if (shownVacancies().some(row => sameSummary(inspection.item, row))) {
+        if (inspection.message.textContent === absent) inspection.message.textContent = 'Saved listing loaded.';
+      } else if (preparation.holdsWords?.()) updateText(inspection.message, absent);
+      else invalidateInspection(preparation.kind === 'manual-packet' ? preparation.editor : detail);
     }
     updateAssessment();
     preserveFocus(recovery, () => {

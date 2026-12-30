@@ -121,7 +121,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     unsaved.withdraw();
   }, { capture: true, signal: listeners.signal });
   const releaseOpenWording = holdOpenWording(page, {
-    requestLeave: next => unsaved.requestLeave(next), close: () => leave(options.onReturn),
+    requestLeave: next => unsaved.requestLeave(next), atStake: unsaved.atStake, close: () => leave(options.onReturn),
   });
   const releaseDeparture = options.workspace?.holdLeave(unsaved.departure);
   heading.focus();

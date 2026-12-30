@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { isGoalId } from './local-goals';
+import { isGoalId, waitForNativeResponse } from './local-goals';
 import { isManualListing, sameManualObservation, type ManualListing } from './local-manual-listings';
 import type { Posting } from './vacancy-reads';
 import { validBrowserListing, browserAssessmentId, type BrowserListing } from './browser-listings';
@@ -199,9 +199,11 @@ export function exactEvidence(a: unknown, b: unknown): boolean {
 }
 export class AssessmentError extends Error {}
 export function createAssessmentAdapter(call: Call = invoke, expected?: ManualEvidenceExpectation) {
-  async function send(command: string, input: object) {
+  // A read that never answers must end in a view with a way on. A write is awaited.
+  async function send(command: string, input: object, limit?: number) {
     try {
-      return await call(command, { input });
+      const reply = call(command, { input });
+      return await (limit ? waitForNativeResponse(reply, limit) : reply);
     } catch (e) {
       throw new AssessmentError(obj(e) && typeof e.code === 'string' ? e.code : 'unknown_response');
     }
@@ -213,7 +215,7 @@ export function createAssessmentAdapter(call: Call = invoke, expected?: ManualEv
   }
   return {
     async choices(scope: AssessmentScope): Promise<PostingChoice[]> {
-      const v = await send('list_assessment_postings', scope);
+      const v = await send('list_assessment_postings', scope, 10_000);
       if (
         !Array.isArray(v) ||
         !v.length ||
@@ -238,11 +240,11 @@ export function createAssessmentAdapter(call: Call = invoke, expected?: ManualEv
       return verify(await send('save_vacancy_assessment', request), request);
     },
     async check(request: SaveAssessment): Promise<Assessment | null> {
-      const v = await send('check_vacancy_assessment', request);
+      const v = await send('check_vacancy_assessment', request, 10_000);
       return v === null ? null : verify(v, request);
     },
     async history(scope: AssessmentScope): Promise<Assessment[]> {
-      const rows = await send('list_vacancy_assessments', scope);
+      const rows = await send('list_vacancy_assessments', scope, 10_000);
       if (!Array.isArray(rows) || !rows.every((row) => result(row, scope) && matchesManualEvidence(row.preview.source, expected)))
         throw new AssessmentError('invalid_response');
       return rows;

@@ -142,6 +142,7 @@ describe('manual listing import in the normal desktop renderer', () => {
     await app.click('Back to editing');
     expect(app.root.querySelector<HTMLTextAreaElement>('#manual-listing-excerpt')?.value).toBe(fields.excerpt);
     await app.click('Cancel import');
+    await app.click('Discard unsaved wording');
     expect(f.calls('save_manual_listing')).toHaveLength(0);
     expect(f.browser).not.toHaveBeenCalled();
     expect(document.activeElement?.textContent).toBe('Listings');
