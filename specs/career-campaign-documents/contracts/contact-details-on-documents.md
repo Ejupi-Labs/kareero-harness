@@ -1,0 +1,165 @@
+# Contact details on documents
+
+I type my name and how an employer can reach me once, in Career profile. New CVs and letters carry them, and every screen which shows a document shows them. Documents which I saved earlier keep their bytes and their meaning.
+
+This contract holds for any job in any country. No field, format or order belongs to one country.
+
+## What is built
+
+| Part | State |
+|---|---|
+| Saving, changing and clearing the details in Career profile, kept on this device | Built |
+| Writing the details into a Word file and reading them back | Not built yet |
+| Checking saved documents which hold the details | Not built yet |
+| The details in edited and personal letters | Not built yet |
+| New details in a CV which was already edited | Not built yet |
+| The details on the two-column CV | Not built yet |
+| Showing the details on the pages which show a document | Not built yet |
+| Preparing new documents with the details, and saying what was not added | Not built yet |
+| Asking before an application goes out without name or contact details | Not built yet |
+
+Until new documents are prepared with the details, no page says that documents carry them.
+
+## The details
+
+There is one name, one email, one phone, one place and up to three free lines, for a link, a messenger name or anything else. Every field is optional. Kareero writes no labels beside them, so nothing needs translating, and it checks no format. Kareero fills in nothing by itself.
+
+| Field | Longest value, in characters |
+|---|---|
+| Name | 150 |
+| Email | 254 |
+| Phone | 60 |
+| Place | 150 |
+| Each free line | 200 |
+
+Email, phone, place and the free lines together stay within 600 characters, counting one line break between each two of them. A character is one Unicode scalar value.
+
+Each value is one line. White space at its two ends is removed, and nothing else in it is changed. A value which is empty after that is absent, and empty free lines are dropped while the others keep their order. A value may not hold a control character, a line or paragraph separator (U+2028, U+2029), a direction override or isolate (U+202A to U+202E, U+2066 to U+2069), U+FFFE or U+FFFF. Zero-width joiners and non-joiners stay.
+
+A refusal names the field and says what to change. Nothing typed is removed or shortened.
+
+## Where they are kept
+
+`contact-details.json` in the local data folder, and in no other store:
+
+```json
+{"version":"1","revision":"…","savedAt":"2026-01-01T00:00:00.000Z","details":{"name":"…","email":"…","phone":"…","place":"…","lines":["…"]}}
+```
+
+An absent value has no member. `lines` is always there and may be empty. The record is closed: an unknown member, an unknown version or a value which the rules above would not have written makes the file unreadable.
+
+- A save writes a temporary file beside it, syncs it and renames it over the file. A stop during a save leaves the old or the new details.
+- A separate `contact-details.lock` file is locked while a save reads, compares and renames. A save which cannot take the lock in two seconds writes nothing.
+- A save names what it replaces: nothing, a revision, or an unreadable file by the digest of its bytes. If the file is no longer that, nothing is written and the person is told. Of two processes saving from the same revision, one wins and the other is told.
+- The new revision is the ID of the save request. Repeating a request which already took effect answers as saved and writes nothing again.
+- Reading takes no lock and creates no file or folder.
+- A damaged file is reported as unreadable, never as empty. The person can type the details again and choose to replace it. A file which cannot be opened at all is left as it is.
+- Clearing every field saves a record with no details.
+
+The details are not kept with the confirmed facts, because an earlier version of Kareero would then refuse to open them.
+
+## The Career profile page
+
+Career profile offers **Name and contact details**. The page says in one sentence that these are the name and the ways an employer can reach the person, and that they stay on this device. It says that contact details typed inside a fact are part of that fact and go with it, also to the model which assesses a job.
+
+- Nothing is saved until the person presses the save button.
+- Changes which are not saved stay while Kareero is open, also after leaving the page, and Career profile says that they are not saved. They are lost when Kareero closes, which the page says.
+- A save which is refused, fails or cannot be confirmed keeps every typed word. After a lost reply the page reads the saved details to learn whether the save took effect.
+- When the details were changed elsewhere, the page shows the saved ones and asks whether to replace them or to drop what was typed.
+- When the saved file is damaged, the page says so and the save button says that it replaces them.
+
+Keyboard focus moves to the heading on arrival, to the first refused field after a refusal, and to the outcome after a save, unless the person has moved on in the meantime.
+
+## The details in a document
+
+Not built yet.
+
+A draft gets one optional last field, `contactDetails`:
+
+```json
+{"version":"1","name":"…","email":"…","phone":"…","place":"…","lines":["…"]}
+```
+
+It is a closed, versioned type with the rules of the details above. It is absent when skipped. No saved details gives no block, and then the record and the file are the same bytes as without this feature. An empty block is refused. The block is not part of the preparation request, which comes from the page, and not part of the document's paragraphs, because positions there anchor the photo, the column break and history titles. A record which holds the block must equal its decoded form.
+
+## The Word file
+
+Not built yet.
+
+The present way of writing stays byte for byte, and is used for every draft without the block. A second way is used only when the block is present.
+
+- CV: the name as the title, one body line for each detail, then the job title as the smaller heading, then the rest.
+- Letter: as today, then after the closing the name and the details, one line each.
+- Two-column CV: the same lines first, across the full width, then the lines which were there before.
+- Every paragraph whose first strong letter is right to left is marked so, and complex scripts get the same size and weight. Direction comes from Unicode data.
+- Block version 1 is written this way forever. A later change of look needs version 2.
+- The text reader learns exactly this markup and nothing else. The block has room for 7 lines beside the present limit of lines.
+- Long values stay whole. There is no hyperlink part.
+
+One native function returns the document's lines in order, with style and source, and both the writer and the retained text use it. One page function does the same for every page which counts or compares lines.
+
+## Checking saved documents
+
+Not built yet.
+
+- The block is a required argument of every function which rebuilds a draft. New preparations pass the saved details of that moment. A check of a saved draft passes that draft's own block.
+- Comparing two drafts for damage ignores the block, because new details saved between staging and saving are not damage.
+- A personal letter takes the block of its frozen source draft. An edited letter's contents get it, and are unchanged without it.
+- Documents, packets, histories and approvals saved earlier open with the same bytes, digests and meaning.
+- A draft with a block which some part cannot yet carry is refused, never written without its details.
+
+## New details in a CV which was already edited
+
+Not built yet.
+
+The person can give an edited CV the new details, or none, and keep its order, wording and left-out sections. The request holds the exact new block, or an explicit null. It is compared with the saved details only when it is staged, so a later change cannot leave it stuck. The new revision records which request last set the block, and later revisions inherit that. A block which differs from the original review's without such a recorded request is refused. A letter is prepared again from a new original.
+
+## What the person reads
+
+Not built yet.
+
+| Situation | Words | Way forward |
+|---|---|---|
+| No block | Kareero did not add your name or contact details to this document. | Add contact details |
+| No name | Kareero did not add your name to this document. | Add contact details |
+| No email and no phone | Kareero did not add an email or phone to this document. | Add contact details |
+| Details changed since | Your contact details changed after this document was prepared. | Prepare again, or for an edited CV: Use my new contact details |
+| A text line is exactly the saved name | Your name is also in the text, so it appears twice. | Change the text |
+| Imported file | Kareero does not check what this file contains. | none |
+| Details unreadable | Kareero could not read your contact details. | Open Career profile |
+
+The words say what Kareero did, because a name may already stand in the person's own text. Add contact details returns to the same review. An unsaved review with older details can still be saved. When the details cannot be read, preparing stops with that reason. When the details do not fit in a long CV, the page says so.
+
+## Sending without details
+
+Not built yet.
+
+Among the prepared files which go out, each must have a name, and an email or a phone. Imported files are not checked.
+
+- Gmail approval without them changes nothing and offers Add contact details, Approve as it is, and Keep reviewing. Approve as it is applies to that one approval.
+- A browser form is checked before any file is placed.
+- A batch never goes on without them.
+- The session stores nothing new. Approvals given earlier can still be sent, with the notice beside sending and revoking.
+- Automatic Gmail approvals accept imported files only. A change which lets prepared files into them must add this check.
+- The older application packet counts a blank name or contact as missing, and offers to fill its two fields from the saved details.
+
+## Never in a request
+
+The details never enter a request to a model, a search or a provider. Nothing built so far reads the file except Career profile. When documents carry the block, a test with unusual marker text captures every request and finds no marker.
+
+## Older versions
+
+The details file is ignored by earlier versions. A document which holds the block cannot be read by an earlier version, which leaves the record unchanged; returning to the newer version makes it readable again. Before new documents carry the block, one unreadable record must not close the whole document history.
+
+## Verification of what is built
+
+| Behavior | Check |
+|---|---|
+| Save, change and clear every field, and find them again in a new process | Native store tests |
+| Reading creates no file or folder | Native store test on an empty and on a missing folder |
+| A stop during a save leaves the old or the new details | Native test which kills a second process during a save |
+| Two processes from the same revision: one wins, the other is told | Native test with a second process |
+| A damaged or newer file is unreadable and can be replaced | Native store tests and page tests |
+| Limits and refused characters | Native and page tests with invented values in several scripts |
+| Typed text stays after leaving, a refusal, a lost reply and a change elsewhere | Page tests |
+| Both commands are granted to the main window and nothing else is changed | Renderer command permission test |
