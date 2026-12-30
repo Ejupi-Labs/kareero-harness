@@ -274,6 +274,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     applicantSetup: applicantRecords || !!writingInvoke,
     chosenPage: () => profileGoalReturn?.page,
     onChosenPage: () => { void reopenChosenPage(); },
+    onImportCv: openCvImport,
     ...(writingInvoke ? {
       reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
       applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),
@@ -370,14 +371,18 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let portalMounted = false;
   const careerDocumentsScreen = createNativeCareerDocuments({
     call: options.careerDocumentsInvoke,
-    announce,
+    announce: message => { if (writingProfileReturn) publishStatus(message); else announce(message); },
     onBack: () => {
+      if (cvImport) { returnFromCvImport(); return; }
       if (route.kind !== 'career-documents') return;
       route = { ...route, kind: 'settings' };
       render('open-career-documents');
     },
   });
   let careerDocumentsMounted = false;
+  // The import opens over the page which asked for it, so that page keeps what was typed or chosen there.
+  let cvImport: { route: Route; page: HTMLElement; panel: HTMLElement; returned: () => void;
+    position: ReturnType<typeof captureDocumentScroll> } | undefined;
   let goalListings: ReturnType<typeof mountGoalBrowserListings> | null = null;
 
   const publishStatus = createStatusPublisher(live);
@@ -515,6 +520,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       exclusionsWorkspace = undefined;
       exclusionsGoal = undefined;
     }
+    if (cvImport && cvImport.route !== route) closeCvImport();
     if (writingProfileReturn) {
       if (route.kind === 'profile') return;
       closeWritingProfile();
@@ -793,7 +799,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
               !('campaignId' in target) || target.goalId !== goal.id) throw new Error('Review unavailable');
           const origin = route;
           return mountCampaignPacketPicker(host, {
-            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
+            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, onImportCv: openCvImport, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
             call: options.careerDocumentsInvoke, cvDraftWorkspace, writingPreferences,
             onWritingCareerProfile(current, holdPreparation) {
               if (route === origin && host.isConnected && current()) {
@@ -1422,7 +1428,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       leaveCurrentGoal(handback);
     }
     return mountCampaignPacketPicker(host, {
-      goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,
+      goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, onImportCv: openCvImport, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,
       writingPreferences,
       onWritingCareerProfile(current, holdPreparation) {
         if (route === origin && host.isConnected && current()) {
@@ -1693,6 +1699,33 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     held.panel.remove();
     content.id = 'main-content'; content.hidden = false; content.removeAttribute('inert');
     return held;
+  }
+
+  function openCvImport(returned: () => void) {
+    if (disposed || cvImport) return;
+    cancelGoalDeparture();
+    const page = writingProfileReturn?.panel ?? content;
+    const panel = doc.createElement('main'); panel.className = content.className; panel.id = 'main-content';
+    cvImport = { route, page, panel, returned, position: captureDocumentScroll(doc) };
+    page.hidden = true; page.setAttribute('inert', ''); page.removeAttribute('id');
+    page.after(panel);
+    careerDocumentsScreen.mount(panel);
+  }
+
+  function closeCvImport() {
+    const held = cvImport;
+    if (!held) return;
+    cvImport = undefined;
+    careerDocumentsScreen.unmount();
+    held.panel.remove();
+    held.page.id = 'main-content'; held.page.hidden = false; held.page.removeAttribute('inert');
+    return held;
+  }
+
+  function returnFromCvImport() {
+    const held = closeCvImport();
+    held?.position.restore();
+    held?.returned();
   }
 
   /** Open the place where an applicant is confirmed, keeping the goal and page to come back to. */
@@ -1997,6 +2030,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function onClick(event: Event) {
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-action]') : null;
     if (!target || !root.contains(target) || target.closest('[hidden], [inert]')) return;
+    // These exits leave from the page under the import, so its own questions can be seen.
+    if (target.dataset.action === 'today' || target.dataset.action === 'settings') closeCvImport();
     switch (target.dataset.action) {
       case 'verified-opening-history':
       case 'verified-openings': {
@@ -2334,6 +2369,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     schedule?.dispose();
     disposed = true;
     releaseInspectionNavigation?.();
+    closeCvImport();
     closeWritingProfile();
     cancelGoalDeparture();
     mountedEntry?.close();

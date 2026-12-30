@@ -25,7 +25,9 @@ type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof c
   /** False where applicant records can never be read; the step is then not named at all. */
   applicantSetup?: boolean;
   /** The page which asked for applicant setup, offered again once it is confirmed. */
-  chosenPage?: () => string | undefined; onChosenPage?: () => void; announce?: (message: string) => void };
+  chosenPage?: () => string | undefined; onChosenPage?: () => void;
+  /** Open the import over this page. Call the argument when the person comes back. */
+  onImportCv?: (returned: () => void) => void; announce?: (message: string) => void };
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const button = (text: string, action: string, secondary = false, focus = action) => `<button type="button" class="button ${secondary ? 'button-secondary' : 'button-primary'}" data-profile-action="${action}" data-focus="${focus}">${text}</button>`;
 const label = (kind: FactKind) => kind === 'project' ? 'Project' : 'Employment';
@@ -139,9 +141,12 @@ export function createCareerProfile(options: Options) {
         : destination === 'goal' ? 'Back to goal' : 'Back to Today';
       const returnAction = returning && !applicationReturn ? `<span data-applicant-return-entry${returnEntry ? '' : ' hidden'}>${button('Check a previous applicant setup', 'return-applicant', true)}</span>` : '';
       const addFact = !draft ? button('Add a fact', 'add', returnAfterSave) : '';
+      const offersImport = !applicationReturn && !!options.onImportCv;
+      const importCv = offersImport ? button('Bring in a CV', 'import-cv', true) : '';
+      const importNote = offersImport ? '<p class="supporting">A CV file which you bring in is kept in Career documents. Its text is not added to your confirmed facts.</p>' : '';
       const navigation = applicationReturn ? applicationBack :
         `${setupOffered ? button(openApplicantSetupLabel,'applicant-setup',true) : ''}${returnAction}${chosenPageAction()}${button(backLabel,'back',true)}`;
-      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">${applicationReturn ? 'Choose what to include when you return.' : 'Keep what you have done alongside its source. You can start before choosing a goal.'}</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${returnAfterSave ? navigation + addFact : addFact + navigation}</div>${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
+      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">${applicationReturn ? 'Choose what to include when you return.' : 'Keep what you have done alongside its source. You can start before choosing a goal.'}</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${returnAfterSave ? navigation + addFact : addFact + importCv + navigation}</div>${importNote}${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
     } else if (view === 'applicant-return') {
       body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-return-heading">
         <h1 id="applicant-return-heading" tabindex="-1" data-focus="applicant-return-heading">Check a previous applicant setup</h1>
@@ -713,6 +718,7 @@ export function createCareerProfile(options: Options) {
       changeView('list'); render('profile-heading'); return;
     }
     if (action === 'applicant-setup' && view === 'list') { openSetup(); return; }
+    if (action === 'import-cv' && view === 'list') { options.onImportCv?.(() => render('import-cv')); return; }
     if (action === 'retry-applicant-setup' && view === 'applicant-setup') {
       if (checkingWorkspace) return;
       repeatingCheck = true;

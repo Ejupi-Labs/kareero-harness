@@ -13,7 +13,7 @@ import type { CvDraftWorkspace } from './campaign-cv-draft';
 import type { WritingPreferenceAccess } from './writing-preference-view-contract';
 
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
-type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; publication?: PacketPublication; letterPublication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
+type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; onImportCv?: (returned: () => void) => void; announce?: (message: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; publication?: PacketPublication; letterPublication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const receipt = (value: unknown): value is PacketReceipt => object(value) && object(value.operation) && object(value.binding);
 
@@ -118,7 +118,7 @@ export function createNativeCampaignPacket(options: Options) {
       material = next;
       next.mount(host);
     },
-    onReviewEmail: options.onReviewEmail, onReviewDelivery: options.onReviewDelivery, announce: options.announce });
+    onReviewEmail: options.onReviewEmail, onReviewDelivery: options.onReviewDelivery, onImportCv: options.onImportCv, announce: options.announce });
   return {
     mount(target: HTMLElement) {
       if (disposed) return;

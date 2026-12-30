@@ -47,6 +47,8 @@ type Options = {
   onPrepareMaterial?: (refuse: (message: string) => void, currentEntry: () => boolean) => void;
   onReviewEmail?: (packet: PacketReceipt) => void;
   onReviewDelivery?: (packet: PacketReceipt) => void;
+  /** Open the import over this page. Call the argument when the person comes back. */
+  onImportCv?: (returned: () => void) => void;
   announce?: (message: string) => void;
   deadlineMs?: number;
 };
@@ -511,7 +513,11 @@ export function createCampaignPacket(options: Options) {
     }
     if (loading) { const p = doc.createElement('p'); p.textContent = 'Loading saved documents and reviews…'; library.append(p); }
     else if (!docsAvailable) { const p = doc.createElement('p'); p.textContent = 'Saved documents could not be loaded.'; library.append(p); }
-    else if (!documents.length) { const p = doc.createElement('p'); p.textContent = 'No saved PDF or Word documents were found.'; library.append(p); }
+    else if (!documents.length) {
+      const p = doc.createElement('p'); p.textContent = 'No saved PDF or Word documents were found.'; library.append(p);
+      const open = options.onImportCv;
+      if (open) library.append(button(doc, 'Bring in a CV', 'import-cv', () => open(returnFromImport), working || checking));
+    }
     for (const choice of choices.held()) {
       const d = choice.document, id = d.fileVersionId;
       const row = doc.createElement('div'); row.className = 'packet-file packet-held';
@@ -679,7 +685,7 @@ export function createCampaignPacket(options: Options) {
     const target = previous || force ? focus ?? previous : undefined;
     if (target) {
       const find = (key: string) => root.querySelector<HTMLElement>(`[data-packet-focus="${key}"]`);
-      const fallback = target === 'more-documents' || target.startsWith('doc-') || target.startsWith('role-') || target.startsWith('clear-role-') || target.startsWith('remove-')
+      const fallback = target === 'import-cv' || target === 'more-documents' || target.startsWith('doc-') || target.startsWith('role-') || target.startsWith('clear-role-') || target.startsWith('remove-')
         ? 'library' : 'history';
       const control = find(target);
       if (control && reason) {
@@ -726,7 +732,13 @@ export function createCampaignPacket(options: Options) {
       return !passive && !!owns?.();
     };
   }
-  async function load(passive = false, seek = false) {
+  function returnFromImport() {
+    if (disposed || !host) return;
+    (host.querySelector<HTMLElement>('[data-packet-focus="import-cv"]') ??
+      host.querySelector<HTMLElement>('[data-packet-focus="library"]'))?.focus({ preventScroll: true });
+    void load(false, false, 'import-cv');
+  }
+  async function load(passive = false, seek = false, settled?: string) {
     if (!contextValid || disposed || !host) return;
     if (locator) locator.result = 'loading';
     const finish = beginPage('The refresh is unavailable. Try again.', 'refresh-all', passive);
@@ -776,7 +788,7 @@ export function createCampaignPacket(options: Options) {
       loadFailure('reviews', 'Saved reviews are unavailable. Refresh to try again.', current);
     }
     locateOnPage(docs?.outcome === 'available' ? docs.value?.documents : undefined, docsAvailable);
-    render(current && seek && locator ? 'locate' : undefined, false, !current);
+    render(current ? seek && locator ? 'locate' : settled : undefined, false, !current);
   }
   function belongs(p: PacketReceipt) { return p.binding.campaignId === context.campaignId && p.binding.pantaContextId === context.pantaContextId && p.binding.selection.vacancyId === context.selection.vacancyId; }
   function validDocumentPage(page: { documents: SavedDocument[]; nextBefore: string | null }) {
