@@ -68,7 +68,7 @@ Career profile offers **Name and contact details**. The page says in one sentenc
 - When the details were changed elsewhere, the page shows the saved ones and asks whether to replace them or to drop what was typed.
 - When the saved file is damaged, the page says so and the save button says that it replaces them.
 
-Keyboard focus moves to the heading on arrival, to the first refused field after a refusal, and to the outcome after a save, unless the person has moved on in the meantime.
+Keyboard focus moves to the heading on arrival and to the first refused field after a refusal. After a save made with the button it moves to the outcome, unless the person has moved on in the meantime; a save made with Enter from a field leaves the focus in that field and announces the outcome.
 
 ## The details in a document
 
