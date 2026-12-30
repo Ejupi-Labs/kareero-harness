@@ -1003,7 +1003,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .listing-workspace [hidden] { display: none; }
 .listing-decision { min-width: 0; }
 .listing-decision .saved-caption { margin-block-start: .3rem; }
-.listing-status { max-width: 68ch; line-height: 1.55; }
+.listing-status, .listing-explanation { max-width: 68ch; line-height: 1.55; }
 .browser-inbox-arrival-result {
   display: block;
   max-width: 68ch;

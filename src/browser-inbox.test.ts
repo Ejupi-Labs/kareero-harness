@@ -3,7 +3,7 @@ import { savedTime } from './saved-opportunities';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
-import { browserListingEvidence, mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
+import { browserListingEvidence, mountBrowserInbox, mountGoalBrowserListings, type BrowserAssignment } from './browser-inbox';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { browserAssessmentId, createBrowserInbox, type BrowserListing } from './browser-listings';
 import type { Goal, GoalAdapter } from './local-goals';
@@ -281,6 +281,386 @@ describe('reviewing a listing received from the browser', () => {
     await view.click('Check assignment');
     expect(view.root.textContent).toContain('Reference ' + first.id + ' on this device');
     expect(view.native.mock.calls.filter(([name]) => name === 'assign_browser_listing')).toHaveLength(1);
+  });
+
+  const assignmentCalls = (view: ReturnType<typeof setup>) =>
+    view.native.mock.calls.filter(([name]) => name === 'assign_browser_listing').length;
+  const chosen = () => 'Environmental research · saved ' + preciseTime(first) + ' · Reference ' + first.id;
+  const offered = (view: ReturnType<typeof setup>) => [...view.root.querySelectorAll('button')].map(node => node.textContent);
+
+  it.each(['lost', 'silent'] as const)('confirms on return a link whose reply was %s when the person left', async mode => {
+    const view = setup(mode);
+    await settle(); await view.click('Browser inbox'); await view.pickEarlier(); await view.click('Back');
+    await view.click('Browser inbox');
+    expect(view.root.textContent).toContain('Linked to ' + chosen() + ' on this device.');
+    expect(view.root.textContent).toContain(listing.payload.title);
+    expect(offered(view)).toContain('Prepare or reopen CV and letter');
+    await view.click('Check again');
+    expect(view.root.textContent).toContain('No browser listing is waiting');
+    expect(assignmentCalls(view)).toBe(1);
+  });
+
+  it('keeps a failed link for its chosen goal and retries it only after a fresh check and press', async () => {
+    const view = setup('busy');
+    await settle(); await view.click('Browser inbox'); await view.pickEarlier(); await view.click('Back');
+    await view.click('Browser inbox');
+    expect(view.root.textContent).toContain('could not confirm whether this listing was linked to ' + chosen());
+    expect(offered(view)).not.toContain('Choose a goal');
+    expect(offered(view)).not.toContain('Review the waiting listing');
+    await view.click('Back'); await view.click('Browser inbox');
+    await view.click('Check assignment');
+    expect(assignmentCalls(view)).toBe(1);
+    await view.click('Back'); await view.click('Browser inbox');
+    expect(assignmentCalls(view)).toBe(1);
+    await view.click('Check assignment');
+    await view.click('Retry linking to ' + chosen());
+    expect(assignmentCalls(view)).toBe(2);
+    expect(view.assigned.get(first.id)).toEqual([listing]);
+    await view.click('Back'); await view.click('Browser inbox');
+    expect(view.root.textContent).toContain('No browser listing is waiting');
+  });
+
+  it('reaches the return check from the keyboard and leaves the focus on the retry', async () => {
+    const view = setup('busy');
+    await settle(); await view.click('Browser inbox'); await view.pickEarlier(); await view.click('Back');
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    cleanup.push(() => focused.mockRestore());
+    await view.click('Browser inbox');
+    expect(document.activeElement?.tagName).toBe('H1');
+    expect(document.activeElement?.textContent).toContain('could not confirm');
+    const check = [...view.root.querySelectorAll('button')].find(node => node.textContent === 'Check assignment')!;
+    check.focus(); check.click(); await settle();
+    expect(document.activeElement?.textContent).toBe('Retry linking to ' + chosen());
+    expect(assignmentCalls(view)).toBe(1);
+  });
+
+  it.each(['still unconfirmed', 'confirmed'] as const)('does not let an earlier %s link hide a newer waiting listing', async outcome => {
+    const host = document.body.appendChild(document.createElement('main'));
+    const next: BrowserListing = { ...listing, operationId: '00000000-0000-4000-8000-000000000005',
+      commitReceiptId: '00000000-0000-4000-8000-000000000006', payload: { ...listing.payload, title: 'A newer role' } };
+    let waiting = listing;
+    const assign = vi.fn(async () => { waiting = next; throw new Error('Reply lost'); });
+    const api = { pending: async () => waiting, assign,
+      forGoal: async () => outcome === 'confirmed' ? [listing] : [] };
+    const goals = { listSavedGoals: async () => ({ ok: true as const, value: { goals: [first], nextGoalId: null } }) };
+    const assignments: BrowserAssignment[] = [];
+    const click = async (label: string) => {
+      [...host.querySelectorAll('button')].find(node => node.textContent === label)!.click(); await settle();
+    };
+    const open = async () => {
+      const panel = mountBrowserInbox(host, api, goals, () => {}, undefined, undefined, assignments);
+      cleanup.push(panel.dispose); await settle(); return panel;
+    };
+    const visit = await open();
+    await click('Choose a goal');
+    const select = host.querySelector('select')!;
+    select.value = first.id; select.dispatchEvent(new Event('change'));
+    await click('Link to selected goal');
+    visit.dispose();
+    await open();
+    expect(host.textContent).toContain(listing.payload.title);
+    await click(outcome === 'confirmed' ? 'Check again' : 'Review the waiting listing');
+    expect(host.textContent).toContain('A newer role');
+    expect([...host.querySelectorAll('button')].map(node => node.textContent)).toContain('Choose a goal');
+    expect(assignments).toHaveLength(outcome === 'confirmed' ? 0 : 1);
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  const newer: BrowserListing = { ...listing, operationId: '00000000-0000-4000-8000-000000000005',
+    commitReceiptId: '00000000-0000-4000-8000-000000000006', payload: { ...listing.payload, title: 'A newer role' } };
+
+  function kept(assignments: BrowserAssignment[] = [], session?: string, saved = [second, first]) {
+    const host = document.body.appendChild(document.createElement('main'));
+    const store = { waiting: listing as BrowserListing | null };
+    const pending = vi.fn(async () => store.waiting);
+    const assign = vi.fn(async (_item: BrowserListing, _goal: string) => {});
+    const forGoal = vi.fn(async (_goal: string): Promise<BrowserListing[]> => []);
+    const goals = session
+      ? { sessionGoalId: session, get: vi.fn() }
+      : { listSavedGoals: async () => ({ ok: true as const, value: { goals: saved, nextGoalId: null } }) };
+    const buttons = () => [...host.querySelectorAll('button')];
+    const labels = () => buttons().map(node => node.textContent);
+    const click = async (label: string) => {
+      const target = buttons().find(node => node.textContent === label);
+      if (!target) throw new Error('Missing ' + label);
+      target.click(); await settle();
+    };
+    const open = async () => {
+      const panel = mountBrowserInbox(host, { pending, assign, forGoal }, goals, () => {}, undefined, undefined, assignments);
+      cleanup.push(panel.dispose); await settle(); return panel;
+    };
+    const link = async (goal: Goal) => {
+      const select = host.querySelector('select')!;
+      select.value = goal.id; select.dispatchEvent(new Event('change'));
+      await click('Link to selected goal');
+    };
+    return { host, store, pending, assign, forGoal, assignments, labels, click, open, link };
+  }
+  const tiedTo = (goal: Goal, item = listing): BrowserAssignment => ({ item, goal, label: goal.title + ' ' + goal.id });
+
+  it('offers another goal once a check reads the listing as absent and still waiting', async () => {
+    const view = kept([tiedTo(first)]);
+    await view.open();
+    expect(view.labels()).not.toContain('Choose another goal');
+    await view.click('Check assignment');
+    expect(view.labels()).toEqual(['Retry linking to ' + first.title + ' ' + first.id, 'Choose another goal', 'Back']);
+    await view.click('Choose another goal');
+    expect([...view.host.querySelectorAll('option')].map(node => node.value)).toEqual(['', second.id]);
+    expect(view.assign).not.toHaveBeenCalled();
+    view.assign.mockImplementationOnce(async () => { view.store.waiting = null; });
+    await view.link(second);
+    expect(view.host.textContent).toContain('Linked to ' + second.title);
+    expect(view.assign.mock.calls).toEqual([[listing, second.id]]);
+    expect(view.assignments).toEqual([]);
+  });
+
+  it('says the listing is already linked to the first goal when another goal is refused', async () => {
+    const view = kept([tiedTo(first)]);
+    await view.open(); await view.click('Check assignment'); await view.click('Choose another goal');
+    view.assign.mockImplementationOnce(async () => {
+      view.store.waiting = null; view.forGoal.mockImplementation(async id => id === first.id ? [listing] : []);
+      throw 'stale_item';
+    });
+    await view.link(second);
+    expect(view.host.textContent).toContain('already linked to ' + first.title + ' ' + first.id + ', so it was not linked to ' + second.title);
+    expect(view.assignments.map(choice => choice.goal.id)).toEqual([first.id]);
+    await view.click('Check assignment');
+    expect(view.host.textContent).toContain('Linked to ' + first.title);
+    expect(view.assignments).toEqual([]);
+  });
+
+  it.each([undefined, first.id])('offers no other goal while the linked listings cannot be read, session=%s', async session => {
+    const view = kept([tiedTo(first)], session);
+    view.forGoal.mockRejectedValue(new Error('Unavailable'));
+    await view.open();
+    view.store.waiting = null;
+    for (const step of ['on return', 'after a check']) {
+      if (step === 'after a check') await view.click('Check assignment');
+      expect(view.host.textContent).toContain('listings of the goal you chose cannot be read');
+      expect(view.host.textContent).toContain('Try Check assignment again later');
+      expect(view.host.textContent).toContain('still held safely on this device');
+      expect(view.host.textContent?.includes('Another goal is not offered')).toBe(session === undefined);
+      expect(view.labels()).toEqual(['Check assignment', 'Back']);
+    }
+  });
+
+  it.each([undefined, first.id])('treats an exact waiting listing as unlinked when its goal cannot be read, session=%s', async session => {
+    const view = kept([tiedTo(first)], session);
+    view.forGoal.mockRejectedValue(new Error('Unavailable'));
+    await view.open();
+    await view.click('Check assignment');
+    expect(view.host.textContent).toContain('This listing is still waiting');
+    expect(view.labels()).toEqual(['Retry linking to ' + first.title + ' ' + first.id,
+      ...(session ? [] : ['Choose another goal']), 'Back']);
+    expect(view.assign).not.toHaveBeenCalled();
+  });
+
+  it.each(['another excerpt', 'another payload'])('keeps the link unconfirmed when the waiting listing has %s', async change => {
+    const view = kept([tiedTo(first)]);
+    view.store.waiting = change === 'another payload' ? { ...listing, payloadSha256: 'b'.repeat(64) }
+      : { ...listing, payload: { ...listing.payload, excerpt: 'Changed' } };
+    view.forGoal.mockRejectedValue(new Error('Unavailable'));
+    await view.open(); await view.click('Check assignment');
+    expect(view.host.textContent).toContain('listings of the goal you chose cannot be read');
+    expect(view.labels()).toEqual(['Check assignment', 'Back']);
+  });
+
+  it.each([undefined, first.id])('names the check by the listing and goal and describes why it is unconfirmed, session=%s', async session => {
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    cleanup.push(() => focused.mockRestore());
+    const view = kept([tiedTo(first)], session);
+    view.store.waiting = null;
+    view.forGoal.mockRejectedValue(new Error('Unavailable'));
+    await view.open();
+    const byId = (node: Element, name: string) => node.getAttribute(name)?.split(' ').map(id => document.getElementById(id)!.textContent);
+    const check = () => [...view.host.querySelectorAll('button')].find(node => node.textContent === 'Check assignment')!;
+    const why = () => view.host.querySelector('.listing-explanation')!;
+    expect(byId(check(), 'aria-describedby')).toEqual([why().textContent]);
+    check().focus(); await view.click('Check assignment');
+    expect(document.activeElement).toBe(check());
+    expect(byId(check(), 'aria-labelledby')).toEqual(['Check assignment',
+      'Kareero could not confirm whether this listing was linked to ' + first.title + ' ' + first.id + '.']);
+    expect(byId(check(), 'aria-describedby')).toEqual([why().textContent]);
+    expect(why().textContent).toContain('still held safely on this device');
+    view.forGoal.mockResolvedValue([listing]);
+    await view.click('Check assignment');
+    expect(view.host.querySelector('.listing-explanation')).toBeNull();
+    expect(view.host.querySelector('[aria-describedby]')).toBeNull();
+  });
+
+  const third: Goal = { ...first, id: '23456789-0000-4000-8000-000000000001', title: 'Field work' };
+
+  it.each([first, second])('checks every earlier choice after a refused new goal and shows $id', async holder => {
+    const view = kept([tiedTo(first), tiedTo(second)], undefined, [second, first, third]);
+    await view.open(); await view.click('Check assignment'); await view.click('Choose another goal');
+    view.assign.mockImplementationOnce(async () => {
+      view.store.waiting = null; view.forGoal.mockImplementation(async id => id === holder.id ? [listing] : []);
+      throw 'stale_item';
+    });
+    await view.link(third);
+    expect(view.host.textContent).toContain('already linked to a goal you chose earlier');
+    await view.click('Check assignment');
+    expect(view.host.textContent).toContain('Linked to ' + holder.title + ' ' + holder.id);
+    expect(view.assignments).toEqual([]);
+  });
+
+  it('moves the keyboard focus to the next unconfirmed link', async () => {
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    cleanup.push(() => focused.mockRestore());
+    const other: BrowserListing = { ...newer, payload: { ...newer.payload, title: 'A second earlier role' } };
+    const view = kept([tiedTo(first), tiedTo(second, other)]);
+    view.store.waiting = null;
+    await view.open();
+    const next = [...view.host.querySelectorAll('button')].find(node => node.textContent === 'Review the next unconfirmed link')!;
+    next.focus(); next.click(); await settle();
+    expect(view.host.textContent).toContain('A second earlier role');
+    expect(document.activeElement?.textContent).toBe('Check assignment');
+  });
+
+  it('offers the newer listing that arrives during the same visit', async () => {
+    const view = kept([tiedTo(first)]);
+    await view.open();
+    expect(view.labels()).not.toContain('Review the waiting listing');
+    view.store.waiting = newer;
+    await view.click('Check assignment');
+    expect(view.labels()).toEqual(['Check assignment', 'Review the waiting listing', 'Back']);
+  });
+
+  it('keeps a single choice when the same goal is chosen again through Choose another goal', async () => {
+    const view = kept([tiedTo(first)]);
+    view.assign.mockRejectedValue('busy');
+    await view.open();
+    for (const goal of [second, first]) {
+      await view.click('Check assignment'); await view.click('Choose another goal');
+      await view.link(goal);
+    }
+    expect(view.assignments.map(choice => choice.goal.id)).toEqual([second.id, first.id]);
+  });
+
+  it('offers no other goal in an Agent session', async () => {
+    const view = kept([tiedTo(second)], second.id);
+    await view.open(); await view.click('Check assignment');
+    expect(view.labels()).toEqual(['Retry linking to ' + second.title + ' ' + second.id, 'Back']);
+  });
+
+  it.each(['cannot be read', 'does not hold it'])('keeps the newer listing reachable when the earlier goal %s', async answer => {
+    const view = kept([tiedTo(first)]);
+    view.store.waiting = newer;
+    if (answer === 'cannot be read') view.forGoal.mockRejectedValue(new Error('Unavailable'));
+    await view.open();
+    await view.click('Check assignment');
+    expect(view.labels()).toEqual(['Check assignment', 'Review the waiting listing', 'Back']);
+    await view.click('Review the waiting listing');
+    expect(view.host.textContent).toContain('A newer role');
+  });
+
+  it('reaches each earlier choice past one that can never be confirmed', async () => {
+    const other: BrowserListing = { ...newer, payload: { ...newer.payload, title: 'A second earlier role' } };
+    const view = kept([tiedTo(first), tiedTo(second, other)]);
+    view.store.waiting = null;
+    view.forGoal.mockImplementation(async id => {
+      if (id === first.id) throw new Error('Unavailable');
+      return [];
+    });
+    await view.open();
+    expect(view.host.textContent).toContain(listing.payload.title);
+    await view.click('Check assignment');
+    await view.click('Review the next unconfirmed link');
+    expect(view.host.textContent).toContain('A second earlier role');
+    await view.click('Review the next unconfirmed link');
+    expect(view.host.textContent).toContain(listing.payload.title);
+    expect(view.assignments).toHaveLength(2);
+  });
+
+  it.each(['on return', 'after a check'])('keeps the choice while selected heading text holds back the confirmation %s', async stage => {
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    cleanup.push(() => focus.mockRestore());
+    const view = kept([tiedTo(first)]);
+    let release!: (items: BrowserListing[]) => void;
+    const held = () => new Promise<BrowserListing[]>(resolve => { release = resolve; });
+    view.store.waiting = null;
+    if (stage === 'on return') view.forGoal.mockImplementationOnce(held);
+    const panel = await view.open();
+    if (stage === 'after a check') {
+      view.forGoal.mockImplementationOnce(held);
+      await view.click('Check assignment');
+    }
+    const selection = document.getSelection()!;
+    const passage = view.host.querySelector(stage === 'on return' ? 'h1' : '.listing-status')!;
+    selection.selectAllChildren(passage);
+    document.dispatchEvent(new Event('selectionchange'));
+    release([listing]); await settle();
+    expect(view.host.textContent).not.toContain('Linked to');
+    expect(view.assignments).toHaveLength(1);
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange')); await settle();
+    expect(view.host.textContent).toContain('Linked to ' + first.title);
+    expect(view.assignments).toEqual([]);
+    panel.dispose();
+  });
+
+  it('reaches the Agent session choice from the screen about another goal', async () => {
+    const own: BrowserListing = { ...newer, operationId: '00000000-0000-4000-8000-000000000007',
+      commitReceiptId: '00000000-0000-4000-8000-000000000008', payload: { ...newer.payload, title: 'The session role' } };
+    const view = kept([tiedTo(second, own), tiedTo(first)], second.id);
+    await view.open();
+    expect(view.host.textContent).toContain('unconfirmed link to another goal');
+    await view.click('Review the next unconfirmed link');
+    expect(view.host.textContent).toContain('The session role');
+    expect(view.host.textContent).toContain(second.title + ' ' + second.id);
+  });
+
+  it('neither names nor checks the other goal when an Agent retry is refused', async () => {
+    const view = kept([tiedTo(second)], second.id);
+    await view.open(); await view.click('Check assignment');
+    view.assignments.push(tiedTo(first));
+    view.assign.mockRejectedValueOnce('stale_item');
+    await view.click('Retry linking to ' + second.title + ' ' + second.id);
+    expect(view.host.textContent).toContain('already linked to another goal, so it was not linked to ' + second.title);
+    expect(view.host.textContent).not.toContain(first.id);
+    expect(view.labels()).toEqual(['Back']);
+    expect(view.assignments.map(choice => choice.goal.id)).toEqual([first.id]);
+  });
+
+  it('offers no Agent retry while the listing has an unconfirmed link to another goal', async () => {
+    const view = kept([tiedTo(first), tiedTo(second)], second.id);
+    await view.open(); await view.click('Check assignment');
+    expect(view.host.textContent).toContain('still waiting. It has an unconfirmed link to another goal');
+    expect(view.host.textContent).not.toContain(first.id);
+    expect(view.labels()).toEqual(['Check assignment', 'Back']);
+  });
+
+  it.each([first, second])('returns to the confirmation whichever of two choices holds the listing, $id', async holder => {
+    const view = kept([tiedTo(first), tiedTo(second)]);
+    view.store.waiting = null;
+    view.forGoal.mockImplementation(async id => id === holder.id ? [listing] : []);
+    await view.open();
+    expect(view.host.textContent).toContain('Linked to ' + holder.title + ' ' + holder.id);
+    expect(view.assignments).toEqual([]);
+  });
+
+  it('says the listing is still waiting when no other goal is saved', async () => {
+    const view = kept([tiedTo(first)], undefined, [first]);
+    await view.open(); await view.click('Check assignment'); await view.click('Choose another goal');
+    expect(view.host.textContent).toContain('This listing is still waiting. To choose another goal, create one in Today');
+  });
+
+  it.each([first, second])('offers in an Agent session only a choice made for its goal $id', async session => {
+    const host = document.body.appendChild(document.createElement('main'));
+    const assignments: BrowserAssignment[] = [{ item: listing, goal: first, label: first.title }];
+    const assign = vi.fn();
+    cleanup.push(mountBrowserInbox(host, { pending: async () => listing, assign, forGoal: async () => [] },
+      { sessionGoalId: session.id, get: vi.fn() }, () => {}, undefined, undefined, assignments).dispose);
+    await settle();
+    const actions = [...host.querySelectorAll('button')].map(node => node.textContent);
+    expect(actions).not.toContain('Choose a goal');
+    if (session === first) expect(actions).toContain('Check assignment');
+    else {
+      expect(actions).toEqual(['Back']);
+      expect(host.textContent).toContain('unconfirmed link to another goal. Open Browser inbox from Today');
+      expect(host.textContent).not.toContain(first.title);
+    }
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it('restores focus on a repeated inbox read and leaves a later keyboard move alone', async () => {
@@ -1778,7 +2158,10 @@ describe('deciding where a browser listing belongs', () => {
       view.assign.mockRejectedValueOnce(new Error('reply lost'));
       await view.click('Link to selected goal');
       const conflicting = { ...listing, payloadSha256: 'b'.repeat(64) };
-      if (situation === 'unavailable') view.forGoal.mockRejectedValueOnce(new Error('store unavailable'));
+      if (situation === 'unavailable') {
+        view.forGoal.mockRejectedValueOnce(new Error('store unavailable'));
+        view.pending.mockRejectedValueOnce(new Error('inbox unavailable'));
+      }
       if (situation === 'duplicate') view.forGoal.mockResolvedValueOnce([listing, listing]);
       if (situation === 'changed payload') view.forGoal.mockResolvedValueOnce([{ ...listing, payload: { ...listing.payload, title: 'Other listing' } }]);
       if (situation === 'conflict') view.forGoal.mockResolvedValueOnce([conflicting]);
