@@ -1097,7 +1097,7 @@ def prove_case(home, binary, case):
         raise CheckFailed()
 
 
-def prove_all_cases(home, binary):
+def prove_part_cases(home, binary, part):
     original_home = home.lstat()
     company_failed = False
 
@@ -1106,7 +1106,7 @@ def prove_all_cases(home, binary):
         require(os.path.samestat(original_home, home.lstat()) and not any(home.iterdir()))
 
     for case in CASES:
-        if case in (*REPORT_RETURN, *ACCEPTED_RETURN, *EMPLOYER_RETURN, *OPTED_IN_CASES):
+        if case not in PART_CASES[part]:
             continue
         print("Checking", case, flush=True)
         try:
@@ -1129,7 +1129,6 @@ def prove_all_cases(home, binary):
                 print(COLD_EMPLOYER, flush=True)
     if company_failed:
         readmit_home()
-        prove_personal_history(home, binary)
         raise CheckFailed()
 
 
@@ -1146,6 +1145,23 @@ def prove_history_cases(home, binary):
     prove_accepted_mail_return(home, binary)
     for case in ACCEPTED_RETURN:
         print(CHECKS[case], flush=True)
+
+
+# Each hosted part runs one of these lists in its own private service. Together
+# they name every case exactly once.
+PART_CASES = {
+    "records": ("two-goals", "fresh-reader", "late-names", *COMMANDS, *SETUP, *COEXISTENCE,
+                "writing-return", *LOCAL_LETTER_CASES,
+                *(name for names in (*RENUMBERED.values(), *PERSONAL_REFUSAL.values()) for name in names),
+                *REPORT_STORAGE),
+    "company": (*(case for case in COMPANY_CASES if case != SELECTED_EMPLOYER), *PRIVATE_EXPERIENCE_CASES),
+    "employer": (SELECTED_EMPLOYER, *EMPLOYER_STORAGE),
+    "history": (*REPORT_RETURN, *ACCEPTED_RETURN),
+    "protected": OPTED_IN_CASES,
+    "reinstatement": EMPLOYER_RETURN,
+}
+# These parts install only the protected discovery program.
+DISCOVERY_PARTS = ("protected", "reinstatement")
 
 
 # These controls need the non-default binary but do not claim enrollment.
@@ -1196,6 +1212,12 @@ def prove_opening_cases(home, binary):
         prove_case(home, binary, case)
         print(CHECKS[case], flush=True)
     check_home_identity(home, os.geteuid(), identity)
+
+
+def prove_reinstatement_case(home, binary):
+    original_home = home.lstat()
+    identity = f"{original_home.st_dev}:{original_home.st_ino}"
+    check_home_identity(home, os.geteuid(), identity)
     print("Checking original interview after employer reinstatement", flush=True)
     prove_history_return(home, binary, EMPLOYER_RETURN, ACCEPTED_EVIDENCE, check_accepted_mail_record,
                          "Restored employer application restart")
@@ -1216,16 +1238,22 @@ def main():
         print(binary)
         return
     require(len(arguments) == 3 and arguments[0] == "prove"
-            and arguments[1] in ("default", "history", "protected") and re.fullmatch(r"[0-9]+:[0-9]+", arguments[2]))
-    _, mode, expected_identity = arguments
+            and arguments[1] in PART_CASES and re.fullmatch(r"[0-9]+:[0-9]+", arguments[2]))
+    _, part, expected_identity = arguments
     os.umask(0o077)
     home = checked_home(expected_identity)
-    if mode == "default":
-        prove_all_cases(home, home.parent / "assessment-tests")
-    elif mode == "history":
-        prove_history_cases(home, home.parent / "assessment-tests")
+    program = "assessment-tests"
+    if part in DISCOVERY_PARTS:
+        program += "-" + DISCOVERY_FEATURE
+    binary = home.parent / program
+    if part == "history":
+        prove_history_cases(home, binary)
+    elif part == "protected":
+        prove_opening_cases(home, binary)
+    elif part == "reinstatement":
+        prove_reinstatement_case(home, binary)
     else:
-        prove_opening_cases(home, home.parent / "assessment-tests-protected-employer-discovery")
+        prove_part_cases(home, binary, part)
     require(checked_home(expected_identity) == home)
 
 
