@@ -495,6 +495,58 @@ describe.each(['settings', 'letter'] as const)('a direction whose save failed, f
     const view = await returnTo(api, origin);
     expect(view.panel.querySelector('textarea')?.value).toBe(changed);
     expect(message(view)).toContain('because the saved direction changed');
+    view.click('Review direction'); view.click('Save direction');
+    expect(api.commit.mock.calls.at(-1)![1]).toMatchObject({ action: 'revise', base: first.id, text: changed });
+  });
+
+  async function compareRefusal() {
+    const api = service(snapshot(first));
+    const other: DirectionRevision = { ...first, id: 'competing-revision', text: 'Keep the greeting formal.' };
+    let refused!: DirectionChange;
+    api.commit.mockImplementationOnce(async (visit, change) => { refused = change; return { kind: 'conflict', visit, change }; });
+    api.current.mockImplementation(async () => ({ kind: 'available', visit: 'visit-one',
+      snapshot: { ...snapshot(other, [reference(first)]), recentChange: refused } }));
+    const view = parent(origin, api);
+    await flush();
+    view.click('Edit direction'); view.enter(changed);
+    view.click('Review direction'); view.click('Save direction'); await flush();
+    view.click('Compare with saved direction'); await flush();
+    return { api, view, other };
+  }
+
+  it('still asks before leaving a compared refusal, and gives nothing back once discarded', async () => {
+    const { api, view } = await compareRefusal();
+    view.click('Back');
+    expect(view.leave).not.toHaveBeenCalled();
+    view.click('Discard unsaved wording');
+    expect(view.leave).toHaveBeenCalledTimes(1);
+    expectNothingKept(await returnTo(api, origin));
+  });
+
+  it('keeps the words of a compared refusal when access is lost', async () => {
+    const { api, view } = await compareRefusal();
+    api.source.mockResolvedValueOnce({ kind: 'unavailable', visit: 'visit-one' });
+    view.click('View source'); await flush();
+    expect(view.panel.textContent).toContain('Writing preferences are unavailable.');
+    expect(view.panel.textContent).toContain(changed);
+  });
+
+  it('forgets words which storage turned out to hold when access is lost', async () => {
+    const api = service(snapshot(first));
+    let change!: DirectionChange;
+    const saved: DirectionRevision = { ...first, id: 'revision-held', text: changed };
+    api.commit.mockImplementationOnce(async (visit, sent) => { change = sent; return { kind: 'conflict', visit, change: sent }; });
+    api.current.mockImplementation(async () => ({ kind: 'available', visit: 'visit-one',
+      snapshot: { ...snapshot(saved, [reference(first)]), recentChange: change } }));
+    const view = parent(origin, api);
+    await flush();
+    view.click('Edit direction'); view.enter(changed);
+    view.click('Review direction'); view.click('Save direction'); await flush();
+    view.click('Compare with saved direction'); await flush();
+    api.source.mockResolvedValueOnce({ kind: 'unavailable', visit: 'visit-one' });
+    view.click('View source'); await flush();
+    expect(view.panel.textContent).not.toContain(changed);
+    expectNothingKept(await returnTo(api, origin));
   });
 
   it.each(['Back', 'Cancel'] as const)('forgets words emptied by hand and left with %s', async exit => {

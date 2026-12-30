@@ -115,8 +115,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
   // A change waiting on storage, or already held there, is not lost by leaving.
   function unsavedWording() {
     if (saving) return false;
-    if (pending) return pending.action !== 'withdraw' && state?.pending?.operation !== pending.operation &&
-      state?.recentChange?.operation !== pending.operation;
+    if (pending) return pending.action !== 'withdraw' && !(state && storageHolds(state, pending));
     if (!proposal || proposal.action === 'withdraw') return false;
     return proposal.text !== opened.text ||
       !!proposal.text && !sameLanguages([...proposal.languages].sort(), [...opened.languages].sort());

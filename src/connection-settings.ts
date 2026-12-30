@@ -68,7 +68,7 @@ const signInFailures: Partial<Record<ActionResult['outcome'], string>> = {
   cancelled: 'The sign-in was cancelled. Gmail was not connected. Choose Set up to try again.',
   refused: 'Google did not give Kareero the permission, so Gmail was not connected. Choose Set up to try again.',
   expired: 'The sign-in was not finished in time. Gmail was not connected. Choose Set up to try again.',
-  unavailable: 'Gmail could not be connected. Check your internet connection, that your computer’s password store is unlocked, and your Google client ID and secret.',
+  unavailable: 'Gmail could not be connected. Check your internet connection, that a web browser can open, that your computer’s password store is unlocked, and your Google client ID and secret.',
 };
 // The native side answers "refused" also for a secret it cannot use, before Google is contacted.
 const secretRefused = 'Gmail was not connected. The client secret entered in the window Kareero opened was empty or held a space or another character which cannot be used, or Google did not give Kareero the permission. Choose Set up to try again.';
@@ -279,7 +279,7 @@ export function createConnectionSettings(options: {
     if ((resolvedResult.outcome === 'disconnected' || resolvedResult.outcome === 'revoked') && (nativePending.action.kind === 'disconnect' || nativePending.action.kind === 'revoke')) { const id = nativePending.action.id; return !value.entries.some(row => row.id === id); }
     return true;
   };
-  const refresh = async (allowBusy = false) => {
+  const refresh = async (allowBusy = false, callerAnnounces = false) => {
     if (disposed || loading || (markerReading && !allowBusy) || (busy && !uncertain && !allowBusy)) return false;
     const serial = ++readSerial, owner = epoch; loading = true; if (recoveryId || resolvedNative) inventoryReviewed = false; message = 'Checking connection status…'; render();
     let result: ConnectionSnapshot | null = null;
@@ -317,7 +317,7 @@ export function createConnectionSettings(options: {
     else { uncertain = true; message = 'Connection status is unavailable. Try again.'; }
     render();
     // The page which shows a known result announces it once, after this read.
-    if (!allowBusy || !resolvedNative) announce(message);
+    if (!callerAnnounces) announce(message);
     return !!result;
   };
   const act = async (kind: ConnectionKind, operation: ConnectionOperation) => {
@@ -375,7 +375,10 @@ export function createConnectionSettings(options: {
     recoveryId = latest.requestId; recoveryState = latest.state; uncertain = true; actionUnconfirmed = true;
     const read = await refresh(true);
     if (disposed || owner !== epoch || !read) return;
-    message = latest.state === 'pending' ? 'A previous connection action is still in progress. Check it again.' : 'A previous connection action needs review. Review the current connections before continuing.';
+    // A known result keeps what the read said about it.
+    if (latest.state === 'pending') message = 'A previous connection action is still in progress. Check it again.';
+    else if (!resolvedNative) message = 'A previous connection action needs review. Review the current connections before continuing.';
+    else return;
     render(); announce(message);
   };
   const settleNative = async (pending: NonNullable<typeof nativePending>, result: ActionResult) => {
@@ -426,7 +429,7 @@ export function createConnectionSettings(options: {
   const showOutcome = async (pending: NonNullable<typeof nativePending>) => {
     const owner = epoch;
     ++readSerial; loading = false;
-    const read = await refresh(true);
+    const read = await refresh(true, true);
     if (disposed || nativePending !== pending || owner !== epoch) return;
     message = !read ? 'The action returned a result, but connection status could not be refreshed.' : !inventoryReviewed ? 'Current connection status does not match the action result. Refresh it before continuing.' : notice + (reviewNeeded ? ' Review the current connections before continuing.' : ''); render(); announce(message);
     if (read && inventoryReviewed && !reviewNeeded && host) await acknowledgeMarker(pending.requestId, true);
