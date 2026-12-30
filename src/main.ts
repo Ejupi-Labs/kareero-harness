@@ -1393,7 +1393,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         render();
         doc.getElementById('agent-applications')?.focus();
       };
-      if (origin.kind === 'detail') leaveCurrentGoal(handback); else handback();
+      // It removes this application and any one it covers, so it asks like the other exits.
+      leaveCurrentGoal(handback);
     }
     return mountCampaignPacketPicker(host, {
       goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,

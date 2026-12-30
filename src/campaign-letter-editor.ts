@@ -79,7 +79,8 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
     text('p', `Goal ${options.goalTitle ?? source.goalId} · ${source.listingTitle}`, true),
     text('p', `Verified opportunity · ${authority} / ${tenant} / ${postingId}`, true));
   let recoverSubmitted: ((input: LetterDraftInput, outcome: LetterDraftOutcome) => void) | undefined;
-  const recovery = options.recovery && letterRecoveryPanel(doc, options.recovery, (input, outcome) => recoverSubmitted?.(input, outcome));
+  const recovery = options.recovery && letterRecoveryPanel(doc, options.recovery, (input, outcome) => recoverSubmitted?.(input, outcome),
+    selectionEvents.signal);
   if (!editable) {
     pane.append(text('p', 'Editing is held. The original opportunity or its source could not be confirmed. You can still read this letter.'));
     if (options.onHistory) {

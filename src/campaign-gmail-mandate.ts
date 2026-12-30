@@ -127,9 +127,9 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   let renderPicker: ((announcePage?: boolean) => void) | undefined;
   let recoveryTarget: (() => HTMLElement) | undefined;
   // What the person has typed into the approval, and where Keep editing returns.
-  let formWording: (() => string[]) | undefined;
+  let formWording: (() => (string | null)[]) | undefined;
   // What the form held from a saved approval. Storage already has it.
-  let storedWording: string[] = [];
+  let storedWording: (string | null)[] = [];
   let lastTyped: HTMLElement | undefined;
   let saving = false;
   // Keep editing was chosen while a refresh had the field disabled.
@@ -169,7 +169,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   shell.append(back, el('h1', 'Gmail application approvals'), el('p', options.goal.title, 'supporting'),
     status, refresh, formHost, approvals);
   const typed = () => formWording?.() ?? [];
-  const unsavedWording = () => typed().some((value, index) => value !== (storedWording[index] ?? ''));
+  const unsavedWording = () => typed().some((value, index) => value !== null && value !== (storedWording[index] ?? ''));
   const unsaved = unsavedWordingDeparture({
     host, panel: shell, identity: 'gmail-approval',
     unsaved: unsavedWording,
@@ -794,7 +794,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     // Only what the person typed: an example's own address and the starting limits are not theirs.
     formWording = () => [
       ...[subject, body, domains].map(node => node.value),
-      ...[tenant, mailbox].map(node => node.value === node.dataset.filled ? '' : node.value),
+      ...[tenant, mailbox].map(node => node.value === node.dataset.filled ? null : node.value),
       ...([[interval, '60'], [cap, '1'], [expiry, '']] as const).map(([node, start]) => node.value === start ? '' : node.value || 'cleared'),
     ];
     function showSetupExecution() {

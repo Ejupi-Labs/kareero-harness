@@ -118,6 +118,14 @@ export function unsavedWordingDeparture(options: Options) {
   const { host, panel } = options;
   const doc = host.ownerDocument;
   let leave: LeaveChoice | null = null, disposed = false, localQuestions = 0;
+  // An Enter still down when a question appears chose the exit, so it cannot also answer.
+  let enterDown = false, enterFromExit = false;
+  const events = new AbortController();
+  const releaseEnter = () => { enterDown = enterFromExit = false; };
+  doc.addEventListener('keydown', event => { if (event.key === 'Enter') enterDown = true; },
+    { capture: true, signal: events.signal });
+  doc.addEventListener('keyup', event => { if (event.key === 'Enter') releaseEnter(); },
+    { capture: true, signal: events.signal });
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, value?: string) => {
     const node = doc.createElement(tag);
     if (value !== undefined) node.textContent = value;
@@ -160,6 +168,11 @@ export function unsavedWordingDeparture(options: Options) {
     if (choice && closeLeave(choice)) choice.keep?.();
   }
   const question = { panel: leavePanel, withdraw };
+  // Losing the window cancels a departure. The app cancels the ones it approves itself.
+  doc.defaultView?.addEventListener('blur', () => {
+    releaseEnter();
+    if (leave && !leave.signal) withdraw();
+  }, { signal: events.signal });
   function leaveControls(readChoice: () => LeaveChoice | null) {
     const keepControl = markCvWordingOpener(control('Keep editing', () => {
       const choice = readChoice();
@@ -170,11 +183,15 @@ export function unsavedWordingDeparture(options: Options) {
     }));
     const discardControl = control('Discard unsaved wording', () => {
       const choice = readChoice();
-      if (choice && closeLeave(choice)) choice.discard();
+      if (!choice || !closeLeave(choice)) return;
+      // Another editor may now ask, or say why to stay. Both belong to the exit, not to this hidden control.
+      if (askedFrom instanceof HTMLElement && askedFrom.isConnected) askedFrom.focus({ preventScroll: true });
+      choice.discard();
     });
-    // A held Enter from the exit must not answer the question which took its focus.
+    // A held Enter must not answer the question which took its focus. WebKit can drop
+    // the repeat mark after a modifier tap, so the key must first be released.
     for (const node of [keepControl, discardControl]) node.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && event.repeat) event.preventDefault();
+      if (event.key === 'Enter' && (event.repeat || enterFromExit)) event.preventDefault();
     });
     keepControl.setAttribute('aria-describedby', leavePrompt.id);
     discardControl.setAttribute('aria-describedby', leavePrompt.id);
@@ -189,6 +206,7 @@ export function unsavedWordingDeparture(options: Options) {
     if (other !== question) other?.withdraw();
     openQuestions.set(doc, question);
     leave = choice;
+    enterFromExit = enterDown;
     clearHoldNotice();
     askedFrom = doc.activeElement;
     const place = shownPlace(panel);
@@ -265,6 +283,7 @@ export function unsavedWordingDeparture(options: Options) {
     atStake: () => options.atStake(),
     dispose() {
       disposed = true;
+      events.abort();
       leave?.keep?.(); leave = null;
       if (openQuestions.get(doc) === question) openQuestions.delete(doc);
       if (home) { leavePanel.remove(); home = null; }
