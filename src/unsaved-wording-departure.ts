@@ -1,7 +1,7 @@
 // The one question asked before unsaved wording would be lost. See
 // specs/career-campaign-documents/contracts/leave-with-unsaved-wording.md.
 import { markCvWordingOpener } from './campaign-cv-decision-key';
-import type { CvWordingDeparture, CvWordingDepartureApproval } from './campaign-cv-draft';
+import type { CvDraftWorkspace, CvWordingDeparture, CvWordingDepartureApproval } from './campaign-cv-draft';
 
 type LeaveIntent = { discard(): void; keep?(): void; signal?: AbortSignal };
 type LeaveChoice = LeaveIntent & { keepControl: HTMLButtonElement; discardControl: HTMLButtonElement };
@@ -289,5 +289,48 @@ export function unsavedWordingDeparture(options: Options) {
       if (home) { leavePanel.remove(); home = null; }
       clearHoldNotice();
     },
+  };
+}
+
+type FormOptions = Pick<Options, 'host' | 'panel' | 'identity' | 'unsaved' | 'coveredPrompt'> & {
+  held?: Options['held'];
+  /** Everything typed. A change after an answer needs a new one. */
+  typed(): unknown;
+  /** Where the return goes once the field last typed in is gone. */
+  fallback(): HTMLElement | null;
+  workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
+};
+
+/** The question for a form drawn inside `panel`. Exits of the app find it, and any
+ * other use of the form answers it. */
+export function holdTypedForm(options: FormOptions) {
+  const { host, panel } = options;
+  const lifetime = new AbortController();
+  let lastTyped: HTMLElement | null = null;
+  const unsaved = unsavedWordingDeparture({
+    host, panel, identity: options.identity, unsaved: options.unsaved, coveredPrompt: options.coveredPrompt,
+    held: options.held ?? (() => null),
+    atStake: () => [JSON.stringify(options.typed())],
+    focusWording() {
+      // A redraw replaces a field but keeps its ID.
+      const again = lastTyped?.isConnected ? lastTyped : lastTyped?.id ? host.ownerDocument.getElementById(lastTyped.id) : null;
+      (again ?? options.fallback())?.focus();
+    },
+  });
+  // The question stays outside the form, which a redraw can replace.
+  host.append(unsaved.leavePanel);
+  panel.addEventListener('input', event => { if (event.target instanceof HTMLElement) lastTyped = event.target; },
+    { capture: true, signal: lifetime.signal });
+  for (const type of ['click', 'input', 'change']) panel.addEventListener(type, event => {
+    const target = event.target;
+    // A field reports each edit as input. Its change also arrives as focus leaves for the question.
+    if (!(target instanceof Element) || type === 'change' && !(target instanceof HTMLSelectElement) ||
+        type === 'click' && !target.closest('button:not(:disabled)')) return;
+    unsaved.withdraw();
+  }, { capture: true, signal: lifetime.signal });
+  const release = options.workspace?.holdLeave(unsaved.departure);
+  return {
+    ...unsaved,
+    dispose() { release?.(); lifetime.abort(); unsaved.dispose(); unsaved.leavePanel.remove(); },
   };
 }

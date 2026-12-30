@@ -4,6 +4,10 @@ import { mountApp } from './main';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import type { CvDraftService } from './campaign-cv-draft';
 import { draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
+import type { ApplicationFollowupAdapter } from './local-application-followup';
+import type { DraftAdapter, DraftReceipt } from './local-goal-drafts';
+import type { ManualListings } from './local-manual-listings';
+import type { OnlineDiscovery } from './local-online-discovery';
 import type { CampaignShortlist } from './campaign-shortlist';
 import type { Goal, GoalAdapter, Invoke } from './local-goals';
 import type { MaterialReview } from './campaign-reviewed-material';
@@ -14,6 +18,14 @@ import { activateWritingControl, initialDirection, revisedDirection, writingPref
 // editor the pages between the origin and the editor are replaced: the packet
 // picker, and for two origins the page that opens it.
 const replaced = vi.hoisted(() => ({ picker: true, activityScreens: 1 }));
+// The local search schedule reads through the desktop bridge. Nothing else here does.
+vi.mock('@tauri-apps/api/core', async () => ({
+  ...await vi.importActual<typeof import('@tauri-apps/api/core')>('@tauri-apps/api/core'),
+  invoke: async (command: string, args: { goalId: string }) => {
+    if (command === 'get_local_search_schedule') return { goalId: args.goalId, grant: null, attempts: [], findings: [] };
+    throw new Error('Unexpected bridge command ' + command);
+  },
+}));
 vi.mock('./campaign-packet-picker', async () => {
   const { mountCampaignCvDraft } = await vi.importActual<typeof import('./campaign-cv-draft-editor')>('./campaign-cv-draft-editor');
   const { draftFixture, fixtureId } = await vi.importActual<typeof import('./campaign-cv-draft.test-fixture')>('./campaign-cv-draft.test-fixture');
@@ -226,7 +238,64 @@ type Screen = {
   editor: string;
   /** The buttons which must ask. */
   exits: string[];
+  /** The field again, where the screen redraws it. */
+  current?(): Field;
 };
+
+const application = { attemptId: fixtureId(1), previewId: fixtureId(2), goalId: goal.id, goalTitle: goal.title,
+  vacancyId: 'listing', packetVersion: fixtureId(3), role: 'Inspector', source: 'Bulletin', destination: 'Test destination',
+  destinationId: fixtureId(4), payloadSha256: 'a'.repeat(64), approvedAt: '2026-12-01T10:00:00Z',
+  observedAt: '2026-12-01T10:00:00Z', state: 'unconfirmed' as const, receipt: null };
+function followupAdapter(save: () => Promise<void> = async () => {}): ApplicationFollowupAdapter {
+  return { list: async () => ({ applications: [application], reminders: {} }),
+    read: async () => ({ responses: [], reminder: null, reminderRevision: null }),
+    readOriginal: async () => { throw Error('Unavailable'); }, save, check: async () => false };
+}
+const listingsAdapter = { list: async () => ({ listings: [], nextAfterListingId: null }) } as unknown as ManualListings;
+const discoveryConnection = { id: fixtureId(5), generation: fixtureId(6), model: 'Synthetic model' };
+function discovery(connected = () => true) {
+  return { status: async () => ({ campaigns: [], connections: connected() ? [discoveryConnection] : [] }),
+    campaignPage: async () => ({ campaigns: [], next: null }) } as unknown as OnlineDiscovery;
+}
+const proposal: DraftReceipt = { version: 1, requestId: fixtureId(8), goalId: fixtureId(9), title: 'Proposed',
+  aim: null, status: 'pending' };
+const proposals = { pending: async () => proposal, check: async () => proposal,
+  confirm: async () => { throw Error('Unexpected goal write'); },
+  decline: async () => { throw Error('Unexpected goal write'); } } as DraftAdapter;
+const element = <T extends Element>(selector: string) => document.querySelector<T>(selector)!;
+
+async function openManualListing() {
+  await mount({ manualListingsAdapter: listingsAdapter });
+  await press(action('listings'));
+  await press(named('Add listing manually')[0]);
+  return element<HTMLTextAreaElement>('#manual-listing-excerpt');
+}
+async function openOnlineSearch(service = discovery()) {
+  await mount({ onlineDiscovery: service, profileAdapter: { list: async () => ({ ok: true, value: [] }) } as never });
+  await press(action('open-recent'));
+  await press(action('open-agent'));
+  await press(named('Search online')[0]);
+  return element<HTMLInputElement>('#online-discovery-query');
+}
+async function openSchedule() {
+  await mount();
+  await press(action('open-recent'));
+  element<HTMLDetailsElement>('.local-search-schedule details').open = true;
+  await settle();
+  await press(named('Set up local search')[0]);
+  return element<HTMLInputElement>('.local-search-schedule input:not([type])');
+}
+async function openGoalDraft() {
+  await mount({ draftAdapter: proposals });
+  await press(action('open-goal-draft'));
+  return element<HTMLTextAreaElement>('form textarea');
+}
+async function openFollowup(adapter = followupAdapter()) {
+  await mount({ applicationFollowupAdapter: adapter });
+  await press(action('applications'));
+  await press(all<HTMLButtonElement>('.application-list button')[0]);
+  return element<HTMLTextAreaElement>('#followup-response-note');
+}
 const goalPageExits = ['Today', 'Settings', 'Back to Today', 'Open agent session', 'Search saved vacancies',
   'Document review history', 'Back to document preparation'];
 // A later screen with typed wording adds a row here.
@@ -241,6 +310,16 @@ const screens: Screen[] = [
     editor: 'section[aria-labelledby="campaign-letter-wording"]', exits: goalPageExits },
   { name: 'Gmail approval form', open: () => openGmailApproval(undefined, [savedApproval]), editor: 'form',
     exits: ['Today', 'Settings', 'Back to agent session', 'Choose an original for fresh review'] },
+  // Cancel and Back belong to these forms and must ask, so only the fields are named as the editor.
+  { name: 'manual listing form', open: openManualListing, editor: '.field',
+    exits: ['Today', 'Settings', 'Back to Today', 'Cancel import'] },
+  { name: 'online search form', open: () => openOnlineSearch(), editor: 'form',
+    current: () => element<HTMLInputElement>('#online-discovery-query'), exits: ['Today', 'Settings', 'Back to agent session'] },
+  { name: 'local search schedule', open: openSchedule, editor: '.local-search-schedule label',
+    exits: ['Today', 'Settings', 'Back to Today', 'Cancel', 'Open agent session'] },
+  { name: 'proposed goal', open: openGoalDraft, editor: 'form', exits: ['Today', 'Settings', 'Back to Today'] },
+  { name: 'application follow-up', open: () => openFollowup(), editor: 'form',
+    exits: ['Today', 'Settings', 'Back to applications'] },
 ];
 const exits = screens.flatMap(screen => screen.exits.map(exit => [screen.name, exit, screen] as const));
 async function write(screen: Screen) {
@@ -311,8 +390,9 @@ it.each(screens.map(screen => [screen.name, screen] as const))(
       const control = around()[index];
       if (!control) continue;
       await press(control);
-      expect(written.isConnected, control.textContent ?? '').toBe(true);
-      expect(written.value).toBe(words);
+      const shown = screen.current?.() ?? written;
+      expect(shown.isConnected, control.textContent ?? '').toBe(true);
+      expect(shown.value).toBe(words);
       expect(asking(), control.textContent ?? '').toBeLessThanOrEqual(1);
       if (asking()) asked.push(control.textContent!);
     }
@@ -808,4 +888,88 @@ it('holds nothing when the Gmail form repeats a saved approval', async () => {
   await press(named('Back to agent session')[0]);
   expect(asking()).toBe(0);
   expect(document.querySelector('form')).toBeNull();
+});
+
+it('keeps the online search and its criteria while a connection is set up', async () => {
+  let connected = true;
+  type('quality inspector', await openOnlineSearch(discovery(() => connected)));
+  const enable = all<HTMLInputElement>('[data-matching-form] input[type="checkbox"]')[0];
+  enable.click();
+  await settle();
+  const accepted = () => all<HTMLInputElement>('[data-matching-form] input:not([type="checkbox"])');
+  type('night shift', accepted()[0]);
+  const typed = accepted().map(input => input.value);
+  connected = false;
+  await press(named('Check campaigns')[0]);
+  await press(named('Open Connections')[0]);
+  expect(asking()).toBe(0);
+  expect(element('#online-discovery-query')).toBeNull();
+  connected = true;
+  await press(named('Back to Settings')[0]);
+  expect(element<HTMLInputElement>('#online-discovery-query').value).toBe('quality inspector');
+  expect(accepted().map(input => input.value)).toEqual(typed);
+});
+
+it.each(['Today', 'Back to agent session'])('forgets the online search discarded by "%s"', async exit => {
+  type(words, await openOnlineSearch());
+  await press(named(exit)[0]);
+  await press(named('Discard unsaved wording')[0]);
+  if (exit === 'Today') await press(action('open-recent'));
+  if (exit === 'Today') await press(action('open-agent'));
+  await press(named('Search online')[0]);
+  expect(element<HTMLInputElement>('#online-discovery-query').value).toBe('');
+});
+
+it('shows the schedule words again when the section is closed and reopened', async () => {
+  type(words, await openSchedule());
+  const section = element<HTMLDetailsElement>('.local-search-schedule details');
+  section.open = false;
+  await settle();
+  section.open = true;
+  await settle();
+  expect(element<HTMLInputElement>('.local-search-schedule input:not([type])').value).toBe(words);
+});
+
+it.each(['Check request', 'Check this request'])('keeps the edited aim after "%s"', async exit => {
+  type(words, await openGoalDraft());
+  if (exit === 'Check request') {
+    type(proposal.requestId, element<HTMLInputElement>('details input'));
+    await press(named(exit)[0]);
+  } else {
+    await press(named('Confirm and save goal')[0]);
+    await press(named(exit)[0]);
+  }
+  expect(asking()).toBe(0);
+  expect(element<HTMLTextAreaElement>('form textarea').value).toBe(words);
+});
+
+it.each(['saved', 'refused'] as const)('keeps the next step when the reply note is %s', async outcome => {
+  const note = await openFollowup(followupAdapter(async () => {
+    if (outcome === 'refused') throw 'invalid_input';
+  }));
+  type('Send the portfolio.', element<HTMLInputElement>('#followup-next-step'));
+  type(words, note);
+  await press(named('Save response')[0]);
+  expect(element<HTMLInputElement>('#followup-next-step').value).toBe('Send the portfolio.');
+  expect(element<HTMLTextAreaElement>('#followup-response-note').value).toBe(outcome === 'saved' ? '' : words);
+  await press(named('Back to applications')[0]);
+  expect(asking()).toBe(1);
+});
+
+it('leaves a manual listing at once while its save is retained for checking', async () => {
+  await mount({ manualListingsAdapter: { ...listingsAdapter, save: async () => { throw 'unavailable'; } } });
+  const enter = async () => {
+    await press(action('listings'));
+    const resume = named('Add listing manually')[0];
+    if (resume) await press(resume);
+  };
+  await enter();
+  type('Inspector', element<HTMLInputElement>('#manual-listing-title'));
+  type('https://example.test/jobs/1', element<HTMLTextAreaElement>('#manual-listing-url'));
+  await press(named('Review listing')[0]);
+  await press(named('Save listing')[0]);
+  await press(named('Today')[0]);
+  expect(asking()).toBe(0);
+  expect(action('listings')).toBeTruthy();
+  localStorage.clear();
 });

@@ -17,7 +17,7 @@ import { createNativeConnectionActions } from './native-connection-actions';
 import { mountAgentSession, type AgentView } from './agent-session';
 import { createAgentAdapter, createAgentChoices, type AgentAction, type AgentAdapter, type ReadAgentChoices } from './local-agent-session';
 import { createOnlineDiscovery, type OnlineDiscovery } from './local-online-discovery';
-import { mountOnlineDiscovery } from './online-discovery';
+import { mountOnlineDiscovery, type KeptSearch } from './online-discovery';
 import { mountCampaignActivity } from './campaign-activity';
 import { createLocalCampaignActivity } from './local-campaign-activity';
 import { createCampaignRunSettings } from './local-campaign-run-settings';
@@ -304,6 +304,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   // Every screen holding typed wording. An exit asks each of them.
   const wordingDepartures = new Set<CvWordingDeparture>();
   const localCvOrder = new Map<string, LocalOrderIntent>();
+  // Each goal's unfinished online search, for this run of the app.
+  const keptSearches = new Map<string, KeptSearch>();
+  function keptSearch(goalId: string) {
+    const kept = keptSearches.get(goalId) ?? {};
+    keptSearches.set(goalId, kept);
+    return kept;
+  }
   const cvDraftWorkspace: CvDraftWorkspace = {
     holdLeave(owner) {
       cancelGoalDeparture();
@@ -766,11 +773,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'listings') {
-      if (!manualListings) manualListings = mountManualListings(content, manualApi, adapter, leaveListingRoute, route.from?.goal ?? null, makeId);
+      if (!manualListings) manualListings = mountManualListings(content, manualApi, adapter, leaveListingRoute, route.from?.goal ?? null, makeId, cvDraftWorkspace);
       return;
     }
     if (route.kind === 'applications') {
-      if (!applications) applications = mountApplications(content, () => showToday('applications'));
+      if (!applications) applications = mountApplications(content, () => showToday('applications'), cvDraftWorkspace);
       return;
     }
     if (route.kind === 'campaign-activity') {
@@ -798,7 +805,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (!draftReview) {
         draftReview = mountGoalDraftReview(
           content, options.draftAdapter ?? createDraftAdapter(), () => goToday('goal-draft'),
-          id => { void openGoal(id, 'confirmed'); }, draftRequest,
+          id => { void openGoal(id, 'confirmed'); }, draftRequest, cvDraftWorkspace,
         );
       }
       return;
@@ -915,7 +922,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         goalManualListings.setExpanded(expanded.includes('manual-shelf'));
         vacancies.setExpanded(expanded.includes('panta-shelf'));
       }
-      schedule = mountLocalSearchSchedule(place('.local-search-schedule'), searchGoal);
+      schedule = mountLocalSearchSchedule(place('.local-search-schedule'), searchGoal, undefined, cvDraftWorkspace);
       mountedSearchGoal = searchGoal;
       search.mount(place('.goal-search-host'), searchGoal);
     }
@@ -1490,6 +1497,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (tool.kind === 'online-discovery') return mountOnlineDiscovery(content, {
       goal: from.goal, service: onlineDiscovery, makeId, back,
       profile: options.profileAdapter, readShortlist: options.readCampaignShortlist,
+      workspace: cvDraftWorkspace, kept: keptSearch(from.goal.id),
       openPacket: (host, row, onBack) => {
         // A row opened while another stays mounted beneath it shares that row's documents entry, which the one beneath returns.
         if (!materialsNavigationEnabled() || page.documentPacket) return mountSessionPacket(host, from, onBack, row);

@@ -192,3 +192,23 @@ it('can check an earlier confirmed request after restart while another draft is 
     ]);
   } finally { review.dispose(); }
 });
+
+it('asks before leaving while another request hides my edits to the first', async () => {
+  document.body.append(root);
+  const other = { ...pending, requestId: '8a1f33c0-1d3d-41de-8625-467ae2f927ef', title: 'Other' };
+  const back = vi.fn();
+  let approve: ((signal: AbortSignal) => unknown) | undefined;
+  mountGoalDraftReview(root, { pending: async () => pending, check: async () => other,
+    confirm: vi.fn(), decline: vi.fn() } as never, back, vi.fn(), { requestId: null },
+  { holdLeave: owner => { approve = owner.approve; return () => {}; } });
+  await flush();
+  const aim = root.querySelector('textarea')!;
+  aim.value = 'My aim';
+  aim.dispatchEvent(new Event('input', { bubbles: true }));
+  root.querySelector<HTMLInputElement>('details input')!.value = other.requestId;
+  byText('Check request').click();
+  await flush();
+  expect(root.querySelector<HTMLInputElement>('form input')!.value).toBe('Other');
+  void approve!(new AbortController().signal);
+  expect(byText('Keep editing')).toBeTruthy();
+});

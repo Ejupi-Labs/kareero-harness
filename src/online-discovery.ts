@@ -1,9 +1,10 @@
 import type { RowPacketMount } from './campaign-packet-row';
-import { leaveOpenWording } from './unsaved-wording-departure';
+import { holdTypedForm, leaveOpenWording } from './unsaved-wording-departure';
+import type { CvDraftWorkspace } from './campaign-cv-draft';
 import type { Goal } from './local-goals';
 import { mountCampaignRunSettings } from './campaign-run-settings';
 import { createProfileAdapter, type Fact, type ProfileAdapter } from './local-profile-facts';
-import { newMatching, prepareMatching } from './campaign-matching';
+import { newMatching, prepareMatching, type MatchingDraft } from './campaign-matching';
 import { matchingForm, matchingSummary } from './campaign-matching-form';
 import { mountCandidateReview } from './campaign-candidate-review';
 import type { ReadCampaignShortlist } from './campaign-shortlist';
@@ -15,7 +16,18 @@ import {
 type Options = {
   goal: Goal; service: OnlineDiscovery; makeId: () => string; back: () => void; connections: () => void;
   openPacket?: RowPacketMount; profile?: Pick<ProfileAdapter, 'list'>; readShortlist?: ReadCampaignShortlist;
+  /** Where the search being typed stays while this page is away. */
+  kept?: KeptSearch; workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
 };
+const emptyDraft = () => ({ connection: '', query: '', domains: '', officialBoards: false,
+  maxCandidates: '5', maxWebCalls: '1', maxOutputTokens: '2048', maxRuns: '1', intervalMinutes: '60', expiresIn: '24' });
+export type KeptSearch = { value?: { draft: ReturnType<typeof emptyDraft>; matching: MatchingDraft } };
+/** The typed parts of a search. A chosen connection or tick box is not wording. */
+function typedSearch(draft: ReturnType<typeof emptyDraft>, matching: MatchingDraft) {
+  return [draft.query, draft.domains, ...fields.map(([key]) => draft[key]), matching.headings, matching.markers,
+    matching.maxInterpretations, ...matching.criteria.flatMap(item =>
+      [item.label, item.accepted, item.unit, item.rangeSeparator, item.postingPrefix, item.factPrefix].filter(Boolean))];
+}
 const fields = [
   ['maxCandidates', 'Maximum leads per run', 1, 20],
   ['maxWebCalls', 'Maximum web searches per run', 1, 8],
@@ -36,9 +48,14 @@ function connectionKey(connection: DiscoveryConnection) {
 export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
   const { goal, service, makeId } = options;
   const doc = host.ownerDocument;
-  const emptyDraft = () => ({ connection: '', query: '', domains: '', officialBoards: false,
-    maxCandidates: '5', maxWebCalls: '1', maxOutputTokens: '2048', maxRuns: '1', intervalMinutes: '60', expiresIn: '24' });
-  let draft = emptyDraft(), matching = newMatching(), showNew = false;
+  const kept = options.kept ?? {};
+  let { draft, matching } = kept.value ?? { draft: emptyDraft(), matching: newMatching() };
+  // A kept search shows its form again, also beside saved campaigns.
+  let showNew = !!kept.value;
+  const typed = () => typedSearch(draft, matching);
+  const unsavedSearch = () => JSON.stringify(typed()) !== JSON.stringify(typedSearch(emptyDraft(), newMatching()));
+  // What was typed when a discard was chosen, and whether the exit is the step to Connections.
+  let discarded: string | null = null, toConnections = false;
   let factList: Fact[] | null = null, loadingFacts = false;
   let candidateView: ReturnType<typeof mountCandidateReview> | null = null;
   let catalogPage: { after: string | null; next: string | null; campaigns: Campaign[] } | null = null;
@@ -87,8 +104,29 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
   const notice = el('p', '', 'supporting');
   notice.setAttribute('role', 'status');
   const body = el('div');
-  root.append(heading, el('p', goal.title), notice, body, actions(button('Back to agent session', () => leaveOpenWording(root, options.back))));
+  root.append(heading, el('p', goal.title), notice, body, actions(button('Back to agent session', () =>
+    leaveOpenWording(root, () => {
+      discarded = null;
+      unsaved.requestLeave(() => { discarded = JSON.stringify(typed()); options.back(); });
+    }))));
   host.replaceChildren(root);
+  const unsaved = holdTypedForm({
+    host, panel: root, identity: 'online-search', typed,
+    unsaved: () => !toConnections && unsavedSearch(),
+    held: () => root.hidden && !toConnections && unsavedSearch()
+      ? 'Return to Search online from Run settings before leaving. Your search is not saved.' : null,
+    fallback: () => body.querySelector<HTMLElement>('#online-discovery-query') ?? heading,
+    workspace: options.workspace && { holdLeave: departure => options.workspace!.holdLeave({
+      ...departure,
+      approve(signal) {
+        discarded = null;
+        const answer = departure.approve(signal);
+        // Only a question is answered later, so a later yes chose to discard.
+        if (answer instanceof Promise) void answer.then(yes => { if (yes) discarded = JSON.stringify(typed()); });
+        return answer;
+      },
+    }) },
+  });
   heading.focus();
 
   function visibleCampaigns() {
@@ -245,6 +283,7 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
           closeSettings?.();
           closeSettings = null;
           root.hidden = false;
+          unsaved.clearHoldNotice();
           check.focus();
           checkState();
         },
@@ -415,9 +454,18 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
     }
     if (!state.connections?.length) body.append(
       el('p', state.connections === null ? 'Discovery connections could not be checked.' : 'Configure an API connection to search online.'),
-      actions(button('Open Connections', options.connections, false, busy)));
+      actions(button('Open Connections', () => {
+        // A step of the same task, so it keeps the search and asks nothing.
+        toConnections = true;
+        try { options.connections(); } finally { toConnections = false; }
+      }, false, busy)));
   }
   void operation('Checking this goal…', async () => { state = await load(); return ''; },
     'The campaign could not be read. Check again.', false, 'preserve');
-  return { dispose() { active = false; candidateView?.dispose(); closeSettings?.(); root.remove(); } };
+  return { dispose() {
+    active = false;
+    // Kept unless the person chose to discard it.
+    kept.value = discarded === JSON.stringify(typed()) || !unsavedSearch() ? undefined : { draft, matching };
+    unsaved.dispose(); candidateView?.dispose(); closeSettings?.(); root.remove();
+  } };
 }

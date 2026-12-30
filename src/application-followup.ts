@@ -1,4 +1,6 @@
 import { newGoalId } from './local-goals';
+import type { CvDraftWorkspace } from './campaign-cv-draft';
+import { holdTypedForm } from './unsaved-wording-departure';
 import { revealWorkspaceControl } from './workspace-focus';
 import type { ApplicationFollowupAdapter, ApplicationSummary, Followup, FollowupChange, FollowupRequest } from './local-application-followup';
 import './application-followup.css';
@@ -16,7 +18,9 @@ type Pending = { request: FollowupRequest; busy: boolean; retry: boolean };
 export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeId = newGoalId) {
   const pending = new Map<string, Pending>();
   let observing: { attemptId: string; refresh: () => void } | null = null;
-  return function mount(host: HTMLElement, backToToday: () => void) {
+  // The words of a refused save, until a form shows them again.
+  const refused = new Map<string, FollowupChange>();
+  return function mount(host: HTMLElement, backToToday: () => void, workspace?: Pick<CvDraftWorkspace, 'holdLeave'>) {
     const doc = host.ownerDocument;
     function make<K extends keyof HTMLElementTagNameMap>(tag: K, copy = '') {
       const node = doc.createElement(tag);
@@ -31,6 +35,14 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
     body.className = 'application-followup';
     host.replaceChildren(heading, status, body);
     heading.focus();
+    // The open application's two forms, held here so that a redraw keeps them.
+    let forms: { typed(): unknown; unsaved(): boolean } | null = null;
+    const unsaved = holdTypedForm({
+      host, panel: body, identity: 'application-followup', workspace,
+      unsaved: () => !!forms?.unsaved(),
+      typed: () => forms?.typed(),
+      fallback: () => body.querySelector<HTMLElement>('textarea, button') ?? heading,
+    });
 
     function button(copy: string, action: () => void) {
       const node = make('button', copy);
@@ -75,6 +87,7 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
     async function list(returnTo?: string) {
       const owner = ++generation;
       observing = null;
+      forms = null;
       const previous = doc.activeElement;
       heading.textContent = 'Applications';
       status.textContent = 'Reading applications on this device…';
@@ -224,7 +237,24 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
       }
       const local = make('div');
       local.className = 'application-followup-local';
-      body.replaceChildren(facts, originalApplication(attempt, owner), local, actions(button('Back to applications', () => void list(attempt.attemptId))));
+      body.replaceChildren(facts, originalApplication(attempt, owner), local, actions(button('Back to applications',
+        () => unsaved.requestLeave(() => void list(attempt.attemptId)))));
+
+      // Unset fields show what is saved. A save covers only the words it was made from.
+      const draft: { kind?: string; note?: string; day?: string; step?: string } = {};
+      let saved: Followup | null = null;
+      forms = {
+        typed: () => draft,
+        unsaved() {
+          const change = pending.get(attempt.attemptId)?.request.change;
+          const note = draft.note?.trim() ? draft.note : null;
+          const day = draft.day ?? saved?.reminder?.dueOn ?? '';
+          const step = draft.step ?? saved?.reminder?.nextStep ?? '';
+          const reminderChanged = day !== (saved?.reminder?.dueOn ?? '') || step !== (saved?.reminder?.nextStep ?? '');
+          return note !== null && !(change?.kind === 'record_response' && change.note === note)
+            || reminderChanged && !(change?.kind === 'set_reminder' && change.dueOn === day && change.nextStep === step);
+        },
+      };
 
       observing = {attemptId: attempt.attemptId, refresh: () => { if (current(owner)) void refresh(); }};
       async function refresh(message = '') {
@@ -252,6 +282,11 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
           intent.busy = false;
           if (confirmed) {
             pending.delete(attempt.attemptId);
+            const change = intent.request.change;
+            if (change.kind === 'record_response' && draft.note === change.note) { delete draft.note; delete draft.kind; }
+            if (change.kind === 'set_reminder' && draft.step === change.nextStep && draft.day === change.dueOn) {
+              delete draft.step; delete draft.day;
+            }
             if (current(owner)) await refresh('Saved on this device.');
           } else {
             intent.retry = true;
@@ -261,6 +296,7 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
           intent.busy = false;
           if (error === 'reminder_changed' || error === 'operation_conflict' || error === 'invalid_input') {
             pending.delete(attempt.attemptId);
+            refused.set(attempt.attemptId, intent.request.change);
             if (current(owner)) await refresh(error === 'reminder_changed'
               ? 'The reminder changed in another view. Check the current next step before editing.'
               : 'Kareero could not save these changes. Review your follow-up and try again.');
@@ -273,6 +309,7 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
       function render(snapshot: Followup, message: string) {
         const previous = doc.activeElement;
         const hadFocus = local.contains(previous);
+        saved = snapshot;
         const responses = make('section');
         responses.append(make('h2', 'Replies and interviews'));
         if (snapshot.responses.length) {
@@ -318,11 +355,19 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
           if (!check.disabled) focus = check;
           if (!message) message = intent.busy ? 'Saving on this device…' : 'This save still needs confirmation.';
         } else {
+          const back = refused.get(attempt.attemptId);
+          refused.delete(attempt.attemptId);
+          if (back?.kind === 'record_response') { draft.note ??= back.note; draft.kind ??= back.response; }
+          if (back?.kind === 'set_reminder') { draft.step ??= back.nextStep; draft.day ??= back.dueOn; }
           const kind = make('select');
           kind.append(new Option('Reply', 'reply'), new Option('Interview', 'interview'));
           const note = make('textarea');
           note.required = true;
           note.maxLength = 2000;
+          kind.value = draft.kind ?? 'reply';
+          note.value = draft.note ?? '';
+          kind.addEventListener('change', () => { draft.kind = kind.value; });
+          note.addEventListener('input', () => { draft.note = note.value; });
           const form = make('form');
           function field(id: string, label: string, input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement) {
             const fieldLabel = make('label', label);
@@ -349,11 +394,13 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
           const day = make('input');
           day.type = 'date';
           day.required = true;
-          day.value = snapshot.reminder?.dueOn ?? '';
+          day.value = draft.day ?? snapshot.reminder?.dueOn ?? '';
+          day.addEventListener('input', () => { draft.day = day.value; });
           const step = make('input');
           step.required = true;
           step.maxLength = 240;
-          step.value = snapshot.reminder?.nextStep ?? '';
+          step.value = draft.step ?? snapshot.reminder?.nextStep ?? '';
+          step.addEventListener('input', () => { draft.step = step.value; });
           const saveReminder = save('Save reminder');
           const controls = actions(saveReminder);
           if (snapshot.reminder && snapshot.reminderRevision) {
@@ -376,6 +423,7 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
     }
     void list();
     return {dispose() {
+      unsaved.dispose();
       active = false;
       generation++;
       observing = null;

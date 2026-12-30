@@ -54,9 +54,21 @@ Each original posting keeps its own entries. Choosing another posting and return
 
 In an Agent session, a saved search or a session read that no longer lists the row keeps the open listing while its assessment holds typed words. The session says that they are still there.
 
-Opening the form never traps me. **Back to vacancy** is shown during the first read of the postings and history. A read or a check of a save that does not answer in ten seconds ends in a view with a way to try again. While nothing has been entered, an assessment above a browser listing does not stop Settings or Today.
+Opening the form never traps me. **Back to vacancy** is shown during the first read of the postings and history. A read or a check of a save that does not answer in ten seconds ends in a view with a way to try again. Until a form has been shown, an assessment above a browser listing does not stop Settings or Today.
 
 Verify each place that opens the form, each exit with and without typed text, keep and discard; a save that never answers; a change of posting and back; a changed posting; a search and a read in an Agent session; and reads that never answer.
+
+## Listing, search, schedule, goal draft and follow-up forms
+
+The same question protects a listing I am adding by hand, a new online search, the title words of a local search, my edits to a proposed goal, and a reply note or next step on an application. Words are at stake while a field differs from what it started with and no storage holds it. An empty or untouched form is left at once. Choosing a connection, a response type or a tick box is not typed wording.
+
+- **Add listing manually** asks before **Cancel import**, **Back to goal** or **Back to Today**, Today and Settings, while the form is shown, reviewed or held for **Resume listing draft**. A save recorded on this device for checking covers the entries it was made from.
+- **Search online** asks before **Back to agent session**, Today and Settings. **Open Connections** is a step of the same task and does not ask: the query, limits and matching criteria are there on return, and stay for this run of the app until the search is authorized or discarded. While **Run settings** covers the form, the other exits say to return to it first.
+- **Local search schedule** asks before **Cancel**, Today, Settings and the goal's other exits. Closing the section keeps the words, and opening it again shows them. Permission being recorded does not ask.
+- **Review goal draft** asks before **Back to Today**, Today and Settings. **Check request** and **Check this request** keep my title and aim for the same request. A decision already sent does not ask.
+- **Applications** asks before **Back to applications**, Today and Settings. Saving one form, a refused or unconfirmed save and a redraw keep what is typed in both. A save retained for checking covers only its own words.
+
+Verify each form with every exit, with and without typed text, keep and discard; a search left for Connections and returned to; a section closed and reopened; a checked goal request; and one application form saved while the other holds words.
 
 ## Cover letter wording
 
@@ -70,4 +82,4 @@ What I type while setting up a Gmail approval is held in the same way: subject, 
 
 Mounted tests enter from a goal, an Agent session, Document review history and Campaign activity with unsaved wording, try the exits, keep, discard and withdraw, and count the native writes.
 
-One table of screens, one row each, types into the screen, presses every visible button outside its editor and expects the words to remain with at most one question. A new screen with typed wording adds a row. The CV editor, the cover letter and the Gmail approval form are rows, and keep, discard, nothing typed and a letter opened above **Writing preferences** are verified.
+One table of screens, one row each, types into the screen, presses every visible button outside its editor and expects the words to remain with at most one question. A new screen with typed wording adds a row. The CV editor, the cover letter, the Gmail approval form, the manual listing, the online search, the local search schedule, the goal draft and the application follow-up are rows, and keep, discard, nothing typed and a letter opened above **Writing preferences** are verified.
