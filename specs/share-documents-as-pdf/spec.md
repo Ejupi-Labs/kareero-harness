@@ -26,13 +26,14 @@ and turning an imported file into another format.
 
 ## What this first part delivers
 
-Proof material only, in `src-tauri/crates/pdf-document/tests/`. The folder has no
-package file, is not part of the Rust workspace and the application does not use it.
+Proof material only, in `src-tauri/crates/pdf-document/`: the tests and the list of
+font files. The folder has no package file, is not part of the Rust workspace and the application does not use it.
 
 | Item | State |
 | --- | --- |
 | Sample CVs and letters in the scripts of [PDF pages](contracts/pdf-pages.md#samples), as data | Built |
-| A measurement of what four PDF readers give back, with the order in the tags, PDF/UA-1, size and equal bytes | Built |
+| A measurement of what four PDF readers give back, with the order in the tags, extra text, PDF/UA-1, size and equal bytes | Built |
+| The exact font files named by project, commit, file and SHA-256, without the files | Built |
 | The same samples saved as PDF by LibreOffice, and their measured result, the mark to beat | Built |
 | Kareero's own PDF writer, its fonts inside the program, and the ways of saying which character a glyph stands for | Not built |
 | A reader which checks a finished PDF, the page view, the saved record, sending and every screen | Not built |
@@ -41,9 +42,12 @@ package file, is not part of the Rust workspace and the application does not use
 
 | Result | How it is verified |
 | --- | --- |
-| Every sample has a CV and a letter and holds the hard cases it names, at the line it names. | `python3 -B -m unittest -v test_measure_extraction` in the test folder |
+| Every sample has a CV and a letter, holds the hard cases it names, at the line it names, and keeps the hard cases the tests require of it. | `python3 -B -m unittest -v test_measure_extraction` in the test folder |
 | The measurement notices a changed letter, a lost or added space, two swapped lines and a missing joiner. | The same tests |
-| All samples are written by LibreOffice with only the approved fonts and measured by one command each, in under a few minutes. | [How to repeat the measurement](contracts/pdf-pages.md#repeat-the-measurement) |
+| The order in the tags is that of the tag tree, also with nested pieces, replacement text and reversed words, and text beside the expected lines is counted. | The same tests, with `pypdf` |
+| Only the order of sara am and its tone mark is added to the leniency of the readers of the character map. | The same tests |
+| A verdict of veraPDF belongs to the complete path of a file. | The same tests |
+| All samples are written by LibreOffice with only the named fonts and measured by one command each, in under a few minutes. | [How to repeat the measurement](contracts/pdf-pages.md#repeat-the-measurement) |
 | The result is recorded with the exact version of every reader. | [The mark to beat](contracts/pdf-pages.md#the-mark-to-beat) |
 
 ## Order of the work

@@ -11,8 +11,9 @@ Many documents, listed in a manifest as the LibreOffice writer makes it:
 
 The readers are poppler (pdftotext), Chrome's engine (pypdfium2), the pdf.js
 inside the installed Firefox (run by Node) and pypdf. pypdfium2 and pypdf must be
-importable. pdfinfo gives the order in the tags and veraPDF, when its program is
-named, checks PDF/UA-1. The answer is one JSON report, and with --table also two Markdown tables.
+importable. The order in the tags is read from the tag tree itself (tag_tree.py)
+and veraPDF, when its program is named, checks PDF/UA-1. The answer is one JSON
+report, and with --table also two Markdown tables.
 
 A line counts when the reader gives it back as a whole line, in its place among
 the others. Two columns are compared with no more leniency than their name says:
@@ -22,6 +23,9 @@ the others. Two columns are compared with no more leniency than their name says:
     marks   the rule, and direction control characters removed (looser)
     letters the rule, and direction controls, joiners and all spaces removed
             (looser, only to see whether the letters came back)
+
+A reader is judged by the column JUDGED names. Extracted lines which belong to
+no expected line are counted as extra, under the same column.
 """
 
 import argparse
@@ -32,6 +36,8 @@ import sys
 import unicodedata
 import zipfile
 from pathlib import Path
+
+from tag_tree import tag_texts
 
 JOINERS = "\u200c\u200d"
 DIRECTION_CONTROLS = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
@@ -45,6 +51,14 @@ RULES = {
     "pypdf": ("NFKD", ""),
 }
 COLUMNS = ("exact", "rule", "marks", "letters")
+# Poppler and Chrome's engine are judged without the direction controls a reader
+# adds by itself. No sample holds one, so every one of them was added.
+JUDGED = {"poppler": "marks", "pdfium": "marks", "pdf.js": "rule", "pypdf": "rule"}
+# Thai and Lao sara am is a round mark above and a tail, and a tone mark above it
+# is the same visible text whether it is stored before or after the round part.
+# A character map lists the parts, in either order.
+CHARACTER_MAP_READERS = ("pdf.js", "pypdf")
+SARA_AM_TONE = re.compile("(\u0e4d)([\u0e48-\u0e4b])(?=\u0e32)|(\u0ecd)([\u0ec8-\u0ecb])(?=\u0eb2)")
 MOST_PIECES_OF_A_WRAPPED_LINE = 12
 
 
@@ -60,6 +74,8 @@ def transformation(reader, column):
 
     def apply(text):
         text = unicodedata.normalize(form, text).translate(table)
+        if reader in CHARACTER_MAP_READERS:
+            text = SARA_AM_TONE.sub(lambda found: "".join(filter(None, found.group(2, 1, 4, 3))), text)
         return "".join(text.split()) if column == "letters" else text
 
     return apply
@@ -193,45 +209,23 @@ def versions(firefox, pdfjs_version, verapdf):
     return found
 
 
-def tag_texts(path):
-    """The text of each block of the tag tree, in the order of the tree."""
-    said = subprocess.run(
-        ["pdfinfo", "-struct-text", str(path)], check=True, capture_output=True
-    ).stdout.decode("utf-8")
-    blocks = []
-    for line in said.split("\n"):
-        stripped = line.strip()
-        if stripped.endswith("(block)"):
-            blocks.append("")
-        elif blocks and stripped.startswith('"') and stripped.endswith('"'):
-            blocks[-1] += stripped[1:-1]
-    return [block for block in blocks if block.strip()]
-
-
-def tag_order(expected, blocks, right_to_left):
-    """Lines found in the tags, as printed and, for a right-to-left document,
-    also with the characters of every block turned round."""
+def tag_order(expected, blocks):
+    """Which expected lines the blocks of the tag tree hold, in order."""
     apply = transformation("poppler", "rule")
     wanted = [(apply(line).strip(), False) for line, _ in expected]
-    found = {}
-    readings = {"as_printed": blocks}
-    if right_to_left:
-        readings["turned_round"] = [block[::-1] for block in blocks]
-    for name, reading in readings.items():
-        missing, _ = compare(wanted, [apply(block).strip() for block in reading])
-        found[name] = len(wanted) - len(missing)
-    return found
+    missing, extra = compare(wanted, [apply(block).strip() for block in blocks])
+    return {"found": len(wanted) - len(missing), "missing": missing, "extra": extra}
 
 
 def check_ua(paths, verapdf):
-    """The veraPDF verdict of every file, with the rules which failed."""
+    """The veraPDF verdict of every file, by its complete path, with the rules which failed."""
     answer = subprocess.run(
         [str(verapdf), "-f", "ua1", "--format", "json", *map(str, paths)], capture_output=True
     ).stdout
     verdicts = {}
     for job in json.loads(answer)["report"]["jobs"]:
         result = job["validationResult"][0]
-        verdicts[Path(job["itemDetails"]["name"]).name] = {
+        verdicts[Path(job["itemDetails"]["name"]).resolve()] = {
             "compliant": result["compliant"],
             "failed": [
                 f"{rule['clause']}-{rule['testNumber']}" for rule in result["details"]["ruleSummaries"]
@@ -244,8 +238,22 @@ def expected_lines(sample, document):
     return [(line["text"], line.get("may_wrap", False)) for line in sample[document]]
 
 
+def read_back(reader, expected, text, without_space):
+    """The count of lines under every column, and the judged result."""
+    result = {}
+    for column in COLUMNS:
+        missing, extra = score(reader, expected, text, without_space, column)
+        result[column] = len(expected) - len(missing)
+        if column == JUDGED[reader]:
+            result.update(judged=result[column], missing=missing, extra=extra)
+    return result
+
+
 def measure(entries, work, firefox=Path("/usr/lib64/firefox"), verapdf=None, again=None):
     """entries: dicts with name, pdf, sample (a path) and document."""
+    # The names of the text files and of the second run come from these.
+    if len({entry["name"] for entry in entries}) != len(entries):
+        raise ValueError("two entries have the same name")
     work = Path(work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     paths = [Path(entry["pdf"]).resolve() for entry in entries]
@@ -263,13 +271,7 @@ def measure(entries, work, firefox=Path("/usr/lib64/firefox"), verapdf=None, aga
         }
         readers = {}
         for reader, text in texts.items():
-            result = {}
-            for column in COLUMNS:
-                missing, extra = score(reader, expected, text, sample["breaks_without_space"], column)
-                result[column] = len(expected) - len(missing)
-                if column == "rule":
-                    result["missing"], result["extra"] = missing, extra
-            readers[reader] = result
+            readers[reader] = read_back(reader, expected, text, sample["breaks_without_space"])
             (work / f"{entry['name']}.{reader}.txt").write_text(text, encoding="utf-8")
         second = Path(again[entry["name"]]) if again else None
         documents.append(
@@ -280,8 +282,8 @@ def measure(entries, work, firefox=Path("/usr/lib64/firefox"), verapdf=None, aga
                 "lines": len(expected),
                 "bytes": path.stat().st_size,
                 "same_bytes_twice": path.read_bytes() == second.read_bytes() if second else None,
-                "tags": tag_order(expected, tag_texts(path), sample["direction"] == "rtl"),
-                "ua1": verdicts.get(path.name),
+                "tags": tag_order(expected, tag_texts(path)),
+                "ua1": verdicts[path] if verapdf else None,
                 "readers": readers,
             }
         )
@@ -297,14 +299,19 @@ def tables(report):
     def total(documents, reader, column):
         return sum(d["readers"][reader][column] for d in documents)
 
-    rule = ["| Sample | Lines | " + " | ".join(RULES) + " | Tags | PDF/UA-1 | Largest bytes | Same bytes twice |",
-            "|" + " --- |" * (len(RULES) + 6)]
+    rule = ["| Sample | Lines | " + " | ".join(RULES)
+            + " | Tags | Extra lines | PDF/UA-1 | Largest bytes | Same bytes twice |",
+            "|" + " --- |" * (len(RULES) + 7)]
     other = ["| Sample | Lines | " + " | ".join(RULES) + " |", "|" + " --- |" * (len(RULES) + 2)]
     for name, documents in samples.items():
         lines = sum(d["lines"] for d in documents)
-        tags = str(sum(d["tags"]["as_printed"] for d in documents))
-        if documents[0]["direction"] == "rtl":
-            tags += f" ({sum(d['tags']['turned_round'] for d in documents)} turned round)"
+        cells = []
+        for reader in RULES:
+            judged, given = total(documents, reader, "judged"), total(documents, reader, "rule")
+            cells.append(str(judged) if judged == given else f"{judged} ({given})")
+        extra = [total(documents, reader, "extra") for reader in RULES]
+        extra.append(sum(d["tags"]["extra"] for d in documents))
+        tags = sum(d["tags"]["found"] for d in documents)
         verdicts = [d["ua1"] for d in documents if d["ua1"]]
         ua = "not run"
         if verdicts:
@@ -313,9 +320,8 @@ def tables(report):
         same = {d["same_bytes_twice"] for d in documents}
         same = "not tried" if None in same else "yes" if same == {True} else "no"
         rule.append(
-            f"| {name} | {lines} | "
-            + " | ".join(str(total(documents, reader, "rule")) for reader in RULES)
-            + f" | {tags} | {ua} | {max(d['bytes'] for d in documents)} | {same} |"
+            f"| {name} | {lines} | " + " | ".join(cells)
+            + f" | {tags} | {' / '.join(map(str, extra))} | {ua} | {max(d['bytes'] for d in documents)} | {same} |"
         )
         other.append(
             f"| {name} | {lines} | "

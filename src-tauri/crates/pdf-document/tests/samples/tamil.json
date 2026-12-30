@@ -27,5 +27,7 @@
   {"style": "body", "text": "இப்படிக்கு,"},
   {"style": "body", "text": "கவிதா வனமாலை"}
  ],
- "hard_cases": []
+ "hard_cases": [
+    {"name": "a vowel sign written on both sides", "code_points": "U+0BCB", "document": "cv", "line": 1}
+  ]
 }

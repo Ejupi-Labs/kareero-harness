@@ -27,5 +27,7 @@
   {"style": "body", "text": "ବିନୀତ,"},
   {"style": "body", "text": "ସସ୍ମିତା ବନମାଳୀ"}
  ],
- "hard_cases": []
+ "hard_cases": [
+    {"name": "a conjunct with a virama", "code_points": "U+0B4D", "document": "cv", "line": 0}
+  ]
 }

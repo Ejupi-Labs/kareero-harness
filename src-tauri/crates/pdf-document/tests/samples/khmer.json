@@ -27,5 +27,7 @@
   {"style": "body", "text": "ដោយក្ដីគោរព"},
   {"style": "body", "text": "សុខា ព្រៃមាស"}
  ],
- "hard_cases": []
+ "hard_cases": [
+    {"name": "a subscript ro written before its consonant", "code_points": "U+1796 U+17D2 U+179A", "document": "cv", "line": 0}
+  ]
 }
