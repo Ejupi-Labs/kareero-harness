@@ -925,6 +925,36 @@ fn assert_local_presentation_command(permission: &str, command: &str) {
 }
 
 #[test]
+fn contact_details_have_one_local_main_permission_for_reading_and_saving() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-contact-details";
+    let commands = ["read_contact_details", "save_contact_details"];
+    assert!(permission_ids(&capabilities).contains(permission));
+    assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), commands);
+    for command in commands {
+        assert!(registered_main_commands().contains(command));
+        let grants = manifests["__app-acl__"]["permissions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|id| allow(&manifests, id).any(|name| name == command))
+            .collect::<Vec<_>>();
+        assert_eq!(grants, [permission]);
+    }
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            assert!(
+                cap["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| item != permission && item["identifier"] != permission)
+            );
+        }
+    }
+}
+
+#[test]
 fn saved_cv_binding_has_one_local_main_read_permission() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-read-saved-campaign-cv-binding";

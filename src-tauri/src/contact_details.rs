@@ -1,0 +1,382 @@
+//! The person's name and contact details, kept in one file of their own.
+//!
+//! A save writes beside the file and renames over it, under a lock on a separate
+//! file, so a stop leaves the old or the new details and two processes cannot
+//! both replace the same revision. Reading takes no lock and creates nothing.
+
+use crate::{
+    data_folder,
+    profile_facts::{ProfileField, validate_uuid},
+};
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Read, Write},
+    path::Path,
+    time::{Duration, Instant},
+};
+use tauri::Manager;
+use time::{OffsetDateTime, format_description::FormatItem, macros::format_description};
+
+const FILE: &str = "contact-details.json";
+const UNFINISHED: &str = "contact-details.json.new";
+const LOCK: &str = "contact-details.lock";
+/// Far more than the longest record which the limits below allow.
+const LARGEST_FILE: u64 = 64 * 1024;
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+const TIMESTAMP: &[FormatItem<'_>] =
+    format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
+
+const NAME_LIMIT: usize = 150;
+const EMAIL_LIMIT: usize = 254;
+const PHONE_LIMIT: usize = 60;
+const PLACE_LIMIT: usize = 150;
+const LINE_LIMIT: usize = 200;
+const FREE_LINES: usize = 3;
+/// Email, phone, place and free lines, with one line break between each two.
+const CONTACT_LIMIT: usize = 600;
+
+/// The saved values. An absent value has no member.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Details {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Record {
+    version: String,
+    pub revision: String,
+    saved_at: String,
+    pub details: Details,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum Stored {
+    None,
+    Saved {
+        #[serde(flatten)]
+        record: Record,
+    },
+    /// `replaces` names the damaged bytes. Without it the file could not be opened.
+    Unreadable {
+        replaces: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Code {
+    Validation,
+    Changed,
+    NotWritten,
+    OutcomeUnknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Field {
+    RequestId,
+    Name,
+    Email,
+    Phone,
+    Place,
+    Line1,
+    Line2,
+    Line3,
+    Together,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct Refusal {
+    pub code: Code,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<Field>,
+}
+
+impl Refusal {
+    fn code(code: Code) -> Self {
+        Self { code, field: None }
+    }
+    fn field(field: Field) -> Self {
+        Self {
+            code: Code::Validation,
+            field: Some(field),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TypedDetails {
+    pub name: String,
+    pub email: String,
+    pub phone: String,
+    pub place: String,
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct SaveInput {
+    /// Also the revision which this save makes.
+    pub request_id: String,
+    /// Nothing, a saved revision, or the name of a damaged file.
+    #[serde(deserialize_with = "stated")]
+    pub replaces: Option<String>,
+    pub details: TypedDetails,
+}
+
+fn stated<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(deserializer)
+}
+
+fn refused_character(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{fffe}'
+                | '\u{ffff}'
+        )
+}
+
+/// One line, trimmed at its ends and otherwise exactly as typed.
+fn value(typed: &str, limit: usize, field: Field) -> Result<Option<String>, Refusal> {
+    let value = typed.trim();
+    if value.chars().count() > limit || value.chars().any(refused_character) {
+        return Err(Refusal::field(field));
+    }
+    Ok((!value.is_empty()).then(|| value.to_owned()))
+}
+
+fn normalize(typed: &TypedDetails) -> Result<Details, Refusal> {
+    let name = value(&typed.name, NAME_LIMIT, Field::Name)?;
+    let email = value(&typed.email, EMAIL_LIMIT, Field::Email)?;
+    let phone = value(&typed.phone, PHONE_LIMIT, Field::Phone)?;
+    let place = value(&typed.place, PLACE_LIMIT, Field::Place)?;
+    if typed.lines.len() > FREE_LINES {
+        return Err(Refusal::field(Field::Line3));
+    }
+    let mut lines = Vec::new();
+    for (line, field) in typed
+        .lines
+        .iter()
+        .zip([Field::Line1, Field::Line2, Field::Line3])
+    {
+        lines.extend(value(line, LINE_LIMIT, field)?);
+    }
+    let contact: Vec<_> = [&email, &phone, &place]
+        .into_iter()
+        .flatten()
+        .chain(&lines)
+        .collect();
+    let together = contact
+        .iter()
+        .map(|line| line.chars().count())
+        .sum::<usize>()
+        + contact.len().saturating_sub(1);
+    if together > CONTACT_LIMIT {
+        return Err(Refusal::field(Field::Together));
+    }
+    Ok(Details {
+        name,
+        email,
+        phone,
+        place,
+        lines,
+    })
+}
+
+/// The record which these bytes hold, only if a save could have written it.
+fn decode(bytes: &[u8]) -> Option<Record> {
+    let raw: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let record: Record = serde_json::from_slice(bytes).ok()?;
+    let details = &record.details;
+    let typed = TypedDetails {
+        name: details.name.clone().unwrap_or_default(),
+        email: details.email.clone().unwrap_or_default(),
+        phone: details.phone.clone().unwrap_or_default(),
+        place: details.place.clone().unwrap_or_default(),
+        lines: details.lines.clone(),
+    };
+    (record.version == "1"
+        && validate_uuid(&record.revision, ProfileField::RequestId).is_ok()
+        && OffsetDateTime::parse(
+            &record.saved_at,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .is_ok()
+        && normalize(&typed).as_ref() == Ok(details)
+        && serde_json::to_value(&record).ok()? == raw)
+        .then_some(record)
+}
+
+pub(crate) fn read(folder: &Path) -> Stored {
+    let unopened = Stored::Unreadable { replaces: None };
+    let path = folder.join(FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(found) if found.is_file() => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Stored::None,
+        _ => return unopened,
+    }
+    let mut bytes = Vec::new();
+    if File::open(&path)
+        .and_then(|file| file.take(LARGEST_FILE + 1).read_to_end(&mut bytes))
+        .is_err()
+    {
+        return unopened;
+    }
+    match decode(&bytes) {
+        Some(record) if bytes.len() as u64 <= LARGEST_FILE => Stored::Saved { record },
+        _ => Stored::Unreadable {
+            replaces: Some(format!("unreadable:{:x}", Sha256::digest(&bytes))),
+        },
+    }
+}
+
+fn private_file() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options
+}
+
+/// Held until the returned file is closed.
+fn lock(folder: &Path) -> Result<File, Refusal> {
+    let not_written = Refusal::code(Code::NotWritten);
+    let file = private_file()
+        .create(true)
+        .truncate(false)
+        .open(folder.join(LOCK))
+        .map_err(|_| not_written)?;
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return Err(not_written),
+        }
+    }
+}
+
+pub(crate) fn save(folder: &Path, input: &SaveInput) -> Result<Stored, Refusal> {
+    save_pausing(folder, input, || {})
+}
+
+/// `before_replacing` runs after the new file is complete and before it takes the
+/// old one's place, which is where a stop or a second writer must do no harm.
+fn save_pausing(
+    folder: &Path,
+    input: &SaveInput,
+    before_replacing: impl FnOnce(),
+) -> Result<Stored, Refusal> {
+    validate_uuid(&input.request_id, ProfileField::RequestId)
+        .map_err(|_| Refusal::field(Field::RequestId))?;
+    let details = normalize(&input.details)?;
+    let not_written = Refusal::code(Code::NotWritten);
+    data_folder::create(folder).map_err(|_| not_written)?;
+    let _lock = lock(folder)?;
+    let replaces = input.replaces.as_deref();
+    match read(folder) {
+        // A repeated request whose first answer was lost.
+        Stored::Saved { record }
+            if record.revision == input.request_id && record.details == details =>
+        {
+            return Ok(Stored::Saved { record });
+        }
+        Stored::None if replaces.is_none() => {}
+        Stored::Saved { record } if replaces == Some(record.revision.as_str()) => {}
+        Stored::Unreadable {
+            replaces: Some(damaged),
+        } if replaces == Some(damaged.as_str()) => {}
+        Stored::Unreadable { replaces: None } => return Err(not_written),
+        _ => return Err(Refusal::code(Code::Changed)),
+    }
+    let record = Record {
+        version: "1".into(),
+        revision: input.request_id.clone(),
+        saved_at: OffsetDateTime::now_utc()
+            .format(TIMESTAMP)
+            .map_err(|_| not_written)?,
+        details,
+    };
+    let bytes = serde_json::to_vec(&record).map_err(|_| not_written)?;
+    let unfinished = folder.join(UNFINISHED);
+    // Only the holder of the lock writes this name, so one left by a stop is stale.
+    match fs::remove_file(&unfinished) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(not_written),
+        _ => {}
+    }
+    let replaced = private_file()
+        .create_new(true)
+        .open(&unfinished)
+        .and_then(|mut file| {
+            file.write_all(&bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| {
+            before_replacing();
+            fs::rename(&unfinished, folder.join(FILE))
+        });
+    if replaced.is_err() {
+        let _ = fs::remove_file(&unfinished);
+        return Err(not_written);
+    }
+    #[cfg(unix)]
+    File::open(folder)
+        .and_then(|folder| folder.sync_all())
+        .map_err(|_| Refusal::code(Code::OutcomeUnknown))?;
+    Ok(Stored::Saved { record })
+}
+
+#[tauri::command]
+pub(crate) async fn read_contact_details(app: tauri::AppHandle) -> Result<Stored, Refusal> {
+    let unopened = Stored::Unreadable { replaces: None };
+    let Ok(folder) = app.path().app_local_data_dir() else {
+        return Ok(unopened);
+    };
+    Ok(tauri::async_runtime::spawn_blocking(move || read(&folder))
+        .await
+        .unwrap_or(unopened))
+}
+
+#[tauri::command]
+pub(crate) async fn save_contact_details(
+    app: tauri::AppHandle,
+    input: serde_json::Value,
+) -> Result<Stored, Refusal> {
+    let input: SaveInput =
+        serde_json::from_value(input).map_err(|_| Refusal::code(Code::NotWritten))?;
+    let folder = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| Refusal::code(Code::NotWritten))?;
+    tauri::async_runtime::spawn_blocking(move || save(&folder, &input))
+        .await
+        .map_err(|_| Refusal::code(Code::OutcomeUnknown))?
+}
+
+#[cfg(test)]
+#[path = "contact_details_tests.rs"]
+mod tests;

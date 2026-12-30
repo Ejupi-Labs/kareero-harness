@@ -27,6 +27,7 @@ pub mod career_history_drafts;
 mod companion_delivery_commands;
 #[cfg(target_os = "linux")]
 mod company_priorities;
+mod contact_details;
 mod controlled_portal;
 mod cv_order_feedback;
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
@@ -835,6 +836,8 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             applicant_enrollment_review::manage_writing_preference,
             applicant_enrollment_bootstrap::prepare_applicant_registry,
+            contact_details::read_contact_details,
+            contact_details::save_contact_details,
             list_profile_facts,
             get_profile_fact,
             confirm_profile_fact,
