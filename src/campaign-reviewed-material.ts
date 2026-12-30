@@ -1828,6 +1828,7 @@ export function createCampaignReviewedMaterial(options: Options) {
         ? options.writingPreferences : undefined,
       file: options.letterFile?.(original),
       recovery, earlierLetters, checkEmptyLetter,
+      workspace: options.cvDraftWorkspace,
       save: options.saveLetterDraft && (input => options.saveLetterDraft!(structuredClone(context), original.operation, input)),
       onHistory: options.onLetterHistory && (() => showLetterHistory(original)),
       onBack() {

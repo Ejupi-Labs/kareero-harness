@@ -5,16 +5,22 @@ import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import type { CvDraftService } from './campaign-cv-draft';
 import { draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import type { CampaignShortlist } from './campaign-shortlist';
-import type { Goal, GoalAdapter } from './local-goals';
+import type { Goal, GoalAdapter, Invoke } from './local-goals';
+import type { MaterialReview } from './campaign-reviewed-material';
+import { activateWritingControl, initialDirection, revisedDirection, writingPreferenceFixture } from './writing-preference-parent.test-fixture';
 
-// Each origin reaches the real CV editor, mounted by the app's own routes with
-// its own departure owner. Only the pages between the origin and the editor are
-// replaced: the packet picker here, and for two origins the page that opens it.
+// Each screen is reached through the app's own routes with its own departure
+// owner. The cover letter and the Gmail approval run the real pages. For the CV
+// editor the pages between the origin and the editor are replaced: the packet
+// picker, and for two origins the page that opens it.
+const replaced = vi.hoisted(() => ({ picker: true, activityScreens: 1 }));
 vi.mock('./campaign-packet-picker', async () => {
   const { mountCampaignCvDraft } = await vi.importActual<typeof import('./campaign-cv-draft-editor')>('./campaign-cv-draft-editor');
   const { draftFixture, fixtureId } = await vi.importActual<typeof import('./campaign-cv-draft.test-fixture')>('./campaign-cv-draft.test-fixture');
+  const real = await vi.importActual<typeof import('./campaign-packet-picker')>('./campaign-packet-picker');
   return {
     mountCampaignPacketPicker(host: HTMLElement, options: Parameters<typeof import('./campaign-packet-picker').mountCampaignPacketPicker>[1]) {
+      if (!replaced.picker) return real.mountCampaignPacketPicker(host, options);
       const panel = host.appendChild(document.createElement('div'));
       panel.dataset.testEditor = '';
       let next = 900;
@@ -33,7 +39,7 @@ vi.mock('./campaign-packet-picker', async () => {
   };
 });
 vi.mock('./agent-session', () => ({
-  mountAgentSession(host: HTMLElement, options: { campaignPacket(): void; online(): void; back(): void }) {
+  mountAgentSession(host: HTMLElement, options: { campaignPacket(): void; online(): void; gmailApprovals(): void; back(): void }) {
     host.replaceChildren();
     const open = host.appendChild(document.createElement('button'));
     open.dataset.action = 'open-campaign-packet'; open.textContent = 'Review campaign documents';
@@ -41,17 +47,20 @@ vi.mock('./agent-session', () => ({
     const search = host.appendChild(document.createElement('button'));
     search.textContent = 'Search online';
     search.onclick = () => options.online();
+    const mail = host.appendChild(document.createElement('button'));
+    mail.textContent = 'Review Gmail approvals';
+    mail.onclick = () => options.gmailApprovals();
     return { dispose() {}, canLeave: () => true };
   },
 }));
 vi.mock('./campaign-activity', () => ({
   mountCampaignActivity(host: HTMLElement, options: { prepare(goal: unknown, panel: HTMLElement, target: unknown, back: () => void): { dispose(): void } }) {
     host.replaceChildren();
-    const panel = host.appendChild(document.createElement('div'));
     const goalId = '123e4567-e89b-42d3-a456-426614174000';
-    const child = options.prepare({ id: goalId, title: 'Review my application' }, panel,
-      { goalId, campaignId: '123e4567-e89b-42d3-a456-426614174001', assessmentId: '123e4567-e89b-42d3-a456-426614174002' }, () => {});
-    return { dispose() { child.dispose(); } };
+    const children = Array.from({ length: replaced.activityScreens }, () => options.prepare(
+      { id: goalId, title: 'Review my application' }, host.appendChild(document.createElement('div')),
+      { goalId, campaignId: '123e4567-e89b-42d3-a456-426614174001', assessmentId: '123e4567-e89b-42d3-a456-426614174002' }, () => {}));
+    return { dispose() { for (const child of children) child.dispose(); } };
   },
 }));
 
@@ -61,12 +70,14 @@ const shortlist: CampaignShortlist = { goalId: goal.id, otherDecisions: [], elig
   campaignId: '123e4567-e89b-42d3-a456-426614174001', assessmentId: '123e4567-e89b-42d3-a456-426614174002',
   title: 'Inspector', disposition: 'eligible', location: null, sourceHost: 'boards.greenhouse.io', rank: 1,
   findings: [], holds: [], unresolvedCitations: [] }] };
-const origins = ['goal page', 'Agent page', 'Campaign activity'] as const;
-type Origin = typeof origins[number];
 const words = 'Kept until I decide.';
+type Field = HTMLInputElement | HTMLTextAreaElement;
 
 let dispose: (() => void) | undefined;
-afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.restoreAllMocks(); });
+afterEach(() => {
+  dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.restoreAllMocks();
+  replaced.picker = true; replaced.activityScreens = 1;
+});
 const settle = async () => { for (let turn = 0; turn < 4; turn++) await new Promise(resolve => setTimeout(resolve, 0)); };
 
 const all = <T extends Element>(selector: string) => [...document.querySelectorAll<T>(selector)];
@@ -77,21 +88,27 @@ async function press(control: HTMLButtonElement | undefined) {
   expect(control).toBeTruthy();
   control!.focus(); control!.click(); await settle();
 }
-function type(value: string) {
-  field()!.value = value; field()!.dispatchEvent(new Event('input', { bubbles: true }));
+function type(value: string, target: Field = field()!) {
+  target.value = value; target.dispatchEvent(new Event('input', { bubbles: true }));
 }
+const asking = () => named('Keep editing').length;
 
-async function writeFrom(origin: Origin) {
+const goalAdapter: GoalAdapter = { today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
+  listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
+  create: async () => { throw Error('Unexpected goal write'); } };
+async function mount(options: Partial<NonNullable<Parameters<typeof mountApp>[1]>> = {}) {
   dispose?.(); document.body.replaceChildren();
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-  const adapter: GoalAdapter = { today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
-    listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
-    create: async () => { throw Error('Unexpected goal write'); } };
   const root = document.body.appendChild(document.createElement('div'));
-  dispose = mountApp(root, { adapter, entrance: false, readCampaignShortlist: async () => shortlist,
-    careerDocumentsInvoke: async () => { throw Error('Unexpected document operation'); } }).dispose;
+  dispose = mountApp(root, { adapter: goalAdapter, entrance: false, readCampaignShortlist: async () => shortlist,
+    careerDocumentsInvoke: async () => { throw Error('Unexpected document operation'); }, ...options }).dispose;
   await settle();
-  const action = (name: string) => root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!;
+  return root;
+}
+const action = (name: string) => document.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!;
+
+async function openCvEditor(origin: 'goal page' | 'Agent page' | 'Campaign activity') {
+  await mount();
   if (origin === 'Campaign activity') await press(action('campaign-activity'));
   else {
     await press(action('open-recent'));
@@ -99,70 +116,265 @@ async function writeFrom(origin: Origin) {
     else { await press(action('open-agent')); await press(action('open-campaign-packet')); }
   }
   await press(document.querySelector<HTMLButtonElement>('[data-cv-focus^="edit-wording"]')!);
-  type(words);
+  return field()!;
 }
 
-const exits: Record<Origin, string[]> = {
-  'goal page': ['Today', 'Settings', 'Back to Today', 'Open agent session', 'Search saved vacancies',
-    'Document review history', 'Back to document preparation'],
-  // The campaign document tool replaces the Agent page; its only exits are these.
-  'Agent page': ['Today', 'Settings', 'Back to document preparation'],
-  'Campaign activity': ['Today', 'Settings', 'Back to document preparation'],
+// A saved cover letter of the shortlisted row, served to the real preparation pages.
+function letterNative() {
+  const [row] = shortlist.eligible;
+  const selection = { goalId: goal.id, vacancyId: '4'.repeat(64), revision: '5'.repeat(64), postingIndex: 2 };
+  const identity = { authority: 'greenhouse', tenant: 'sample', postingId: '42' };
+  const cv = draftFixture({ campaignId: row.campaignId, assessmentId: row.assessmentId!, selection }, identity).review;
+  const narrative = { excerpt: 'Recounted the inventory.', fileVersionId: fixtureId(7), contentDigest: 'f'.repeat(64) };
+  const operation = { operationId: fixtureId(10), reviewDigest: '1'.repeat(64) };
+  const letter: MaterialReview = { ...cv, operation, state: 'saved',
+    document: { fileVersionId: fixtureId(14), contentDigest: cv.contentDigest, filename: 'Cover letter.docx', format: 'docx',
+      interpretation: 'document', byteLength: 248, parentVersionId: null },
+    draft: { ...cv.draft, request: { ...cv.draft.request, operationId: operation.operationId, kind: 'letter', narrative },
+      paragraphs: [cv.draft.paragraphs[0], { text: narrative.excerpt, provenance: { kind: 'narrative',
+        fileVersionId: narrative.fileVersionId, contentDigest: narrative.contentDigest } }, ...cv.draft.paragraphs.slice(1)] } };
+  const candidateDigest = '9'.repeat(64);
+  const item = { version: 1, title: cv.draft.source.listingTitle, organization: 'Sample', assessmentId: row.assessmentId,
+    officialIdentity: identity, candidateDigest, campaignId: row.campaignId };
+  const save = vi.fn<Invoke>(async () => { throw Error('Unexpected draft write'); });
+  const call = vi.fn<Invoke>(async (command, args) => {
+    const input = args?.input as Record<string, unknown> | undefined;
+    switch (command) {
+      case 'manage_goal_packet_candidate': {
+        const adopted = { ...item, goalId: goal.id, vacancyId: selection.vacancyId, selection,
+          eligibility: { goalId: goal.id, assessmentId: row.assessmentId, vacancySourceIdentity: identity,
+            observationRevision: cv.draft.eligibility.observationRevision } };
+        if (input?.action === 'list') return { version: 1, status: 'candidates', goalId: goal.id, candidates: [item], nextBefore: null };
+        return { ...adopted, status: input?.action === 'adopt' ? 'adopted' : 'candidate' };
+      }
+      case 'list_career_documents': return { documents: [], nextBefore: null };
+      case 'list_campaign_document_packets': return { packets: [], nextBefore: null };
+      case 'list_profile_facts': return { facts: cv.draft.facts };
+      case 'list_campaign_materials': return { reviews: [letter], nextBefore: null };
+      case 'present_campaign_material': return letter;
+      case 'read_campaign_cv_draft': return null;
+      case 'read_campaign_standalone_letter': return { status: 'editable', original: letter };
+      case 'save_campaign_letter_draft': return save(command, args);
+    }
+    throw Error(`Unexpected native action ${command}`);
+  });
+  return { call, save, operation };
+}
+const material = (key: string) =>
+  document.querySelector<HTMLButtonElement>(`[data-material-focus="${key}"], [data-packet-focus="${key}"]`)!;
+async function openPreparation() {
+  await press(named('Review documents for this vacancy')[0]);
+  await press(material('prepare-material'));
+}
+async function openLetterFromPreparation(native: ReturnType<typeof letterNative>) {
+  await press(material(`open-${native.operation.operationId}`));
+  await press(material('edit-letter'));
+  return document.querySelector<HTMLTextAreaElement>('section[aria-labelledby="campaign-letter-wording"] textarea')!;
+}
+async function openLetter(native = letterNative()) {
+  replaced.picker = false;
+  await mount({ careerDocumentsInvoke: native.call });
+  await press(action('open-recent'));
+  await press(named('Prepare application')[0]);
+  await openPreparation();
+  return openLetterFromPreparation(native);
+}
+
+const gmailCv = { fileVersionId: 'original-2026', filename: 'synthetic-cv.pdf', contentDigest: 'a'.repeat(64), format: 'pdf',
+  interpretation: 'document', byteLength: 123, origin: 'provided', gmailOriginalEligible: true };
+const gmailCampaign = { campaignId: shortlist.eligible[0].campaignId, goalId: goal.id, revision: 1, query: 'Inspector',
+  expiresAt: 2000000000, matching: { criteria: [] } };
+async function openGmailApproval(review: Invoke = async () => { throw Error('Unexpected approval write'); },
+  mandates: object[] = []) {
+  await mount({
+    readAgentChoices: async () => ({ models: [], accounts: [{ id: 'account', generation: 'generation', label: 'Synthetic Gmail' }] }),
+    careerDocumentsInvoke: async (command, args) => {
+      if (command === 'list_career_documents') return { documents: [gmailCv], nextBefore: null };
+      const input = args?.input as Record<string, unknown>;
+      if (command === 'manage_goal_gmail_mandate' && input.action === 'list') {
+        return { status: 'listed', campaigns: [gmailCampaign], instructions: [], mandates };
+      }
+      return review(command, args);
+    },
+  });
+  await press(action('open-recent'));
+  await press(action('open-agent'));
+  await press(named('Review Gmail approvals')[0]);
+  return document.querySelector<HTMLTextAreaElement>('form textarea')!;
+}
+
+type Screen = {
+  name: string;
+  /** Reach the screen, leaving its editor open and untouched. */
+  open(): Promise<Field>;
+  /** The editor's own controls. Every other visible button is pressed. */
+  editor: string;
+  /** The buttons which must ask. */
+  exits: string[];
 };
+const goalPageExits = ['Today', 'Settings', 'Back to Today', 'Open agent session', 'Search saved vacancies',
+  'Document review history', 'Back to document preparation'];
+// A later screen with typed wording adds a row here.
+const screens: Screen[] = [
+  { name: 'CV editor on the goal page', open: () => openCvEditor('goal page'), editor: '[data-test-editor]', exits: goalPageExits },
+  // The campaign document tool replaces the Agent page; its only exits are these.
+  { name: 'CV editor on the Agent page', open: () => openCvEditor('Agent page'), editor: '[data-test-editor]',
+    exits: ['Today', 'Settings', 'Back to document preparation'] },
+  { name: 'CV editor in Campaign activity', open: () => openCvEditor('Campaign activity'), editor: '[data-test-editor]',
+    exits: ['Today', 'Settings', 'Back to document preparation'] },
+  { name: 'cover letter on the goal page', open: () => openLetter(),
+    editor: 'section[aria-labelledby="campaign-letter-wording"]', exits: goalPageExits },
+  { name: 'Gmail approval form', open: () => openGmailApproval(), editor: 'form',
+    exits: ['Today', 'Settings', 'Back to agent session'] },
+];
+const exits = screens.flatMap(screen => screen.exits.map(exit => [screen.name, exit, screen] as const));
+async function write(screen: Screen) {
+  const written = await screen.open();
+  type(words, written);
+  return written;
+}
 
-it.each(origins.flatMap(origin => exits[origin].map(exit => [origin, exit] as const)))(
-  'asks once on the %s before "%s", and keeps, withdraws or discards as chosen', async (origin, exit) => {
-    await writeFrom(origin);
-    const written = field()!;
-    const leave = () => named(exit)[0];
+it.each(exits)('asks once on the %s before "%s", and keeps, withdraws or discards as chosen', async (_, exit, screen) => {
+  const written = await write(screen);
+  const leave = () => named(exit)[0];
 
-    await press(leave());
-    expect(named('Keep editing')).toHaveLength(1);
-    expect(document.activeElement).toBe(named('Keep editing')[0]);
-    await press(named('Keep editing')[0]);
-    expect(named('Keep editing')).toHaveLength(0);
-    expect(document.activeElement).toBe(written);
-    expect(written.value).toBe(words);
+  await press(leave());
+  expect(asking()).toBe(1);
+  expect(document.activeElement).toBe(named('Keep editing')[0]);
+  await press(named('Keep editing')[0]);
+  expect(asking()).toBe(0);
+  expect(document.activeElement).toBe(written);
+  expect(written.value).toBe(words);
 
-    await press(leave());
-    type(words + ' More.');
-    await settle();
-    expect(named('Keep editing')).toHaveLength(0);
-    expect(written.isConnected).toBe(true);
+  await press(leave());
+  type(words + ' More.', written);
+  await settle();
+  expect(asking()).toBe(0);
+  expect(written.isConnected).toBe(true);
 
-    await press(leave());
-    expect(named('Keep editing')).toHaveLength(1);
-    await press(named('Discard unsaved wording')[0]);
-    expect(written.isConnected).toBe(false);
-    expect(named('Keep editing')).toHaveLength(0);
+  await press(leave());
+  expect(asking()).toBe(1);
+  await press(named('Discard unsaved wording')[0]);
+  expect(written.isConnected).toBe(false);
+  expect(asking()).toBe(0);
+});
+
+it.each(exits)('leaves the untouched %s at once by "%s"', async (_, exit, screen) => {
+  const written = await screen.open();
+  await press(named(exit)[0]);
+  expect(asking()).toBe(0);
+  expect(written.isConnected).toBe(false);
+});
+
+it.each(screens.map(screen => [screen.name, screen] as const))(
+  'never drops the words silently for any button around the %s', async (_, screen) => {
+    let written = await write(screen);
+    const around = () => all<HTMLButtonElement>('button')
+      .filter(node => !node.closest(`${screen.editor}, [hidden], [inert]`) && !node.hidden);
+    const count = around().length;
+    const asked: string[] = [];
+    for (let index = 0; index < count; index++) {
+      if (index) written = await write(screen);
+      const control = around()[index];
+      if (!control) continue;
+      await press(control);
+      expect(written.isConnected, control.textContent ?? '').toBe(true);
+      expect(written.value).toBe(words);
+      expect(asking(), control.textContent ?? '').toBeLessThanOrEqual(1);
+      if (asking()) asked.push(control.textContent!);
+    }
+    // Back to document preparation can belong to the editor itself.
+    expect(asked).toEqual(expect.arrayContaining(screen.exits.filter(exit => exit !== 'Back to document preparation')));
   });
 
-it.each(origins)('never drops the words silently for any button around the editor on the %s', async origin => {
-  await writeFrom(origin);
-  const around = () => all<HTMLButtonElement>('button')
-    .filter(node => !node.closest('[data-test-editor], [hidden], [inert]') && !node.hidden);
-  const count = around().length;
-  const asked: string[] = [];
-  for (let index = 0; index < count; index++) {
-    if (index) await writeFrom(origin);
-    const control = around()[index];
-    if (!control) continue;
-    const written = field()!;
-    await press(control);
-    expect(written.isConnected, control.textContent ?? '').toBe(true);
-    expect(written.value).toBe(words);
-    expect(named('Keep editing').length, control.textContent ?? '').toBeLessThanOrEqual(1);
-    if (named('Keep editing').length) asked.push(control.textContent!);
+it('asks every screen holding words, one at a time, and keeps them all until the last answer', async () => {
+  replaced.activityScreens = 2;
+  await mount();
+  await press(action('campaign-activity'));
+  for (const edit of all<HTMLButtonElement>('[data-cv-focus^="edit-wording"]')) await press(edit);
+  const written = all<HTMLTextAreaElement>('#campaign-cv-wording-proposal');
+  expect(written).toHaveLength(2);
+  for (const target of written) type(words, target);
+
+  await press(named('Today')[0]);
+  expect(asking()).toBe(1);
+  await press(named('Discard unsaved wording')[0]);
+  expect(asking()).toBe(1);
+  await press(named('Keep editing')[0]);
+  expect(written.map(target => [target.isConnected, target.value])).toEqual([[true, words], [true, words]]);
+
+  await press(named('Settings')[0]);
+  await press(named('Discard unsaved wording')[0]);
+  await press(named('Discard unsaved wording')[0]);
+  expect(written.map(target => target.isConnected)).toEqual([false, false]);
+  expect(document.querySelector('[data-focus="settings-heading"]')).toBeTruthy();
+});
+
+it('holds nothing when the Gmail form repeats a saved approval, until it is changed', async () => {
+  const saved = { id: 'mandate', revision: 1, status: 'active', used: 0, nextAt: 1900000000, attempts: [],
+    lastCheck: { reason: 'stale_packet' }, review: { id: 'review', class: gmailCampaign, documentBytes: 123,
+      accountLabel: 'Synthetic Gmail', confirmedFacts: [], draft: { campaignId: gmailCampaign.campaignId, campaignRevision: 1,
+        document: gmailCv, tenant: 'synthetic', mailbox: 'applications@example.invalid', subject: 'Application',
+        body: 'Saved message.', intervalMinutes: 45, maxAttempts: 2, expiresAt: 2000000000 } } };
+  for (const change of [false, true]) {
+    await openGmailApproval(undefined, [saved]);
+    await press(named('Choose an original for fresh review')[0]);
+    const written = document.querySelector<HTMLTextAreaElement>('form textarea')!;
+    expect(written.value).toBe('Saved message.');
+    if (change) type(words, written);
+    await press(named('Back to agent session')[0]);
+    expect(asking()).toBe(change ? 1 : 0);
+    expect(written.isConnected).toBe(change);
   }
-  expect(asked).toEqual(expect.arrayContaining(exits[origin].filter(exit => exit !== 'Back to document preparation')));
+});
+
+it('makes an exit wait while the cover letter draft is being saved', async () => {
+  const native = letterNative();
+  let fail!: (reason: Error) => void;
+  native.save.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  const written = await openLetter(native);
+  type(words, written);
+  await press(named('Save letter draft')[0]);
+  await press(named('Today')[0]);
+  expect(asking()).toBe(0);
+  expect(document.body.textContent).toContain('Wait for this draft save to finish, then leave.');
+  fail(Error('Synthetic refusal'));
+  await settle();
+  expect(document.body.textContent).not.toContain('Wait for this draft save to finish');
+  await press(named('Today')[0]);
+  expect(asking()).toBe(1);
+  expect(written.value).toBe(words);
+});
+
+it('makes an exit wait for a Gmail approval check, then asks for the reviewed wording', async () => {
+  let fail!: (reason: Error) => void;
+  const written = await openGmailApproval(() => new Promise((_, reject) => { fail = reject; }));
+  const [campaign, account, , cvChoice] = all<HTMLSelectElement>('form select');
+  for (const [select, value] of [[campaign, gmailCampaign.campaignId], [account, 'account'], [cvChoice, gmailCv.fileVersionId]] as const) {
+    select.value = value!; select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const [tenant, mailbox, subject, , , expiry] = all<HTMLInputElement>('form input');
+  tenant.value = 'synthetic'; mailbox.value = 'applications@example.invalid'; subject.value = 'Application';
+  expiry.value = '2029-01-03T11:00';
+  type(words, written);
+  document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await settle();
+  await press(named('Back to agent session')[0]);
+  expect(asking()).toBe(0);
+  expect(document.body.textContent).toContain('Wait for this approval check or save to finish, then leave.');
+  fail(Error('Synthetic refusal'));
+  await settle();
+  await press(named('Back to agent session')[0]);
+  expect(asking()).toBe(1);
+  await press(named('Keep editing')[0]);
+  expect(written.value).toBe(words);
 });
 
 const candidate = (assessmentId: string, title: string) => ({ title, sourceUrl: `https://boards.greenhouse.io/sample/${assessmentId}`,
   apiUrl: null, stage: 'eligible', reason: 'eligible', verificationId: assessmentId, assessmentId, rank: 1 });
 
 // The retained candidates of a search list their own rows above a shortlist whose row holds the editor.
-async function writeBelowRetainedCandidates() {
-  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+async function openRetainedCandidates(options: Partial<NonNullable<Parameters<typeof mountApp>[1]>> = {}) {
   const [first] = shortlist.eligible;
   const expiresAt = Math.floor(Date.now() / 1000) + 9000;
   const campaign = { campaignId: first.campaignId, revision: 1, nextDue: expiresAt, used: 1, status: 'budget_exhausted',
@@ -177,19 +389,18 @@ async function writeBelowRetainedCandidates() {
       hasMatching: false, matching: null, reviewDigest: 'a'.repeat(64), expiresAt,
       candidates: [candidate(first.assessmentId!, 'Inspector')], shortlist: [first.assessmentId] }),
   } as unknown as NonNullable<Parameters<typeof mountApp>[1]>['onlineDiscovery'];
-  const adapter: GoalAdapter = { today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
-    listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
-    create: async () => { throw Error('Unexpected goal write'); } };
-  const root = document.body.appendChild(document.createElement('div'));
-  dispose = mountApp(root, { adapter, entrance: false, onlineDiscovery, readCampaignShortlist: async () => shortlist,
-    careerDocumentsInvoke: async () => { throw Error('Unexpected document operation'); } }).dispose;
-  await settle();
+  const root = await mount({ onlineDiscovery, ...options });
   await press(root.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!);
   await press(root.querySelector<HTMLButtonElement>('[data-action="open-agent"]')!);
   await press(named('Search online')[0]);
   await press(named('Open retained candidates')[0]);
   expect(named('Prepare application')).toHaveLength(2);
+  // The second row belongs to the shortlist below the candidates.
   await press(named('Prepare application')[1]);
+  return root;
+}
+async function writeBelowRetainedCandidates() {
+  const root = await openRetainedCandidates();
   await press(document.querySelector<HTMLButtonElement>('[data-cv-focus^="edit-wording"]')!);
   return root;
 }
@@ -217,10 +428,73 @@ it.each(['typed wording', 'an untouched editor'] as const)(
     expect(root.querySelector('.app-shell')!.getAttribute('data-route')).toBe('today');
   });
 
+it.each(['with nothing typed', 'with a typed direction'] as const)(
+  'protects a letter opened above Writing preferences %s', async kind => {
+    const native = letterNative();
+    replaced.picker = false;
+    const root = await openRetainedCandidates({ careerDocumentsInvoke: native.call,
+      writingPreferences: writingPreferenceFixture().adapter });
+    await openPreparation();
+    activateWritingControl(root, 'Writing preferences'); await settle();
+    const page = root.querySelector<HTMLElement>('section.writing-preferences')!;
+    expect(page.textContent).toContain(initialDirection.text);
+    if (kind === 'with a typed direction') {
+      activateWritingControl(page, 'Edit direction');
+      const proposal = page.querySelector('textarea')!;
+      type(revisedDirection, proposal);
+      await press(named('Prepare application')[0]);
+      expect(asking()).toBe(1);
+      await press(named('Keep editing')[0]);
+      expect(proposal.value).toBe(revisedDirection);
+      await press(named('Prepare application')[0]);
+      await press(named('Discard unsaved wording')[0]);
+    } else await press(named('Prepare application')[0]);
+    expect(page.isConnected).toBe(false);
+
+    await openPreparation();
+    const written = await openLetterFromPreparation(native);
+    type(words, written);
+    await press(named('Today')[0]);
+    expect(asking()).toBe(1);
+    await press(named('Keep editing')[0]);
+    expect(written.value).toBe(words);
+    await press(named('Settings')[0]);
+    await press(named('Discard unsaved wording')[0]);
+    expect(document.querySelector('[data-focus="settings-heading"]')).toBeTruthy();
+  });
+
+it.each(['Today', 'Settings', 'Back to agent session'])(
+  'asks before "%s" loses a letter which a candidate application covers', async exit => {
+    const native = letterNative();
+    replaced.picker = false;
+    await openRetainedCandidates({ careerDocumentsInvoke: native.call });
+    await openPreparation();
+    const written = await openLetterFromPreparation(native);
+    type(words, written);
+    await press(named('Prepare application')[0]);
+    expect(asking()).toBe(0);
+    expect(written.isConnected).toBe(false);
+
+    await press(named(exit)[0]);
+    expect(asking()).toBe(1);
+    expect(document.activeElement).toBe(named('Keep editing')[0]);
+    expect(document.body.textContent).toContain('The cover letter of the covered application has not been saved.');
+    await press(named('Keep editing')[0]);
+    expect(asking()).toBe(0);
+    await press(named('Back to candidates')[0]);
+    expect(written.isConnected).toBe(true);
+    expect(written.value).toBe(words);
+
+    await press(named('Prepare application')[0]);
+    await press(named(exit)[0]);
+    await press(named('Discard unsaved wording')[0]);
+    expect(asking()).toBe(0);
+    expect(named('Back to candidates')).toHaveLength(0);
+  });
+
 it.each(['Escape', 'Today'] as const)(
   'keeps the question after %s when the field reports its change as focus leaves it', async exit => {
-    await writeFrom('goal page');
-    const written = field()!;
+    const written = await write(screens[0]);
     // A browser fires the pending change of an edited field when focus moves away. jsdom does not.
     written.addEventListener('blur', () => written.dispatchEvent(new Event('change', { bubbles: true })), { once: true });
     written.focus();

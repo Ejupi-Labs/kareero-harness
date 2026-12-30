@@ -1,16 +1,18 @@
-# Leave with unsaved CV wording
+# Leave with unsaved wording
 
-I am rewriting a paragraph of my CV and choose to go somewhere else. My words stay until I decide to discard them, wherever I opened the editor from: a goal, an Agent session, Document review history, Campaign activity or an earlier two-column review.
+I am rewriting a paragraph of my CV, a cover letter or the message of a Gmail approval and choose to go somewhere else. My words stay until I decide to discard them, wherever I opened the editor from: a goal, an Agent session, Document review history, Campaign activity or an earlier two-column review.
 
 ## One rule for every exit
 
-Every action that would remove the editor does exactly one of three things.
+Every action that would remove an editor does exactly one of three things.
 
 1. **Leave**, when nothing would be lost.
 2. **Ask**, with **Keep editing** focused first and **Discard unsaved wording** second. One question is shown at a time. A later exit replaces the earlier destination. Choosing the same exit again returns to the question already asked.
 3. **Say why I must stay**, while a save or check of this wording is unfinished, or while Career profile is open to correct its source. The reason disappears when it no longer applies.
 
 The covered exits include Today, Settings, the goal's own actions, the Back actions of the draft, **Cancel edit**, Escape, and the Back, check and processing actions of a candidate list that surrounds an open application.
+
+Several screens can hold typed words at once, for example one that an application covers and one opened above it. Every exit asks each of them that has words at stake, one question at a time. Keeping at any question cancels the whole departure, and nothing is discarded until every question is answered. Closing one screen never removes the protection of another.
 
 ## A question lasts only as long as its reason
 
@@ -48,10 +50,16 @@ Verify with a Panta listing on an Agent page: each Back exit with and without ty
 
 Verify each place that opens the form, each exit with and without typed text, keep and discard.
 
-## Not covered
+## Cover letter wording
 
-The cover letter editor keeps its own behaviour.
+**Back to document preparation**, Today, Settings, the goal's other exits and the actions of a surrounding candidate list follow the same rule for **Opening**, **Motivation** and **Closing**. Opening another candidate does not ask, because the covered application keeps its letter. An exit taken from the application above asks about the covered letter where I am, and keeping leaves both as they were. Words are at stake while a field differs from the saved draft, including a save that was refused or left unconfirmed. An unfinished save says to wait. **Keep editing** returns to the field with its selection. With nothing typed, after a save that leaves nothing unsaved, or after Undo back to the saved wording, the exit leaves at once. A letter which is only read holds nothing.
+
+## Gmail approval message
+
+What I type while setting up a Gmail approval is held in the same way: subject, message, board, application address, permitted domains, attempt limits and expiry date. It stays at stake while the approval is being reviewed, until the approval is saved. **Back to agent session**, Today and Settings ask first. While the approval is being checked or saved, they say to wait. While **Run settings** covers the form, they say to return to it first. **Keep editing** returns to the field last typed in, or to **Back to settings** during a review. Choosing a campaign, account or document is not typed wording. Wording copied from a saved approval for a fresh review is already saved until I change it.
 
 ## Verification
 
 Mounted tests enter from a goal, an Agent session, Document review history and Campaign activity with unsaved wording, try the exits, keep, discard and withdraw, and count the native writes.
+
+One table of screens, one row each, types into the screen, presses every visible button outside its editor and expects the words to remain with at most one question. A new screen with typed wording adds a row. The CV editor, the cover letter and the Gmail approval form are rows, and keep, discard, nothing typed and a letter opened above **Writing preferences** are verified.

@@ -1,4 +1,6 @@
 import { createGmailExecutionView } from './campaign-gmail-execution';
+import type { CvDraftWorkspace } from './campaign-cv-draft';
+import { unsavedWordingDeparture } from './unsaved-wording-departure';
 import { createCampaignRunSettings } from './local-campaign-run-settings';
 import { invoke } from '@tauri-apps/api/core';
 import type { SavedDocument } from './career-documents';
@@ -44,7 +46,11 @@ type Mandate = {
 };
 type List = { status: 'listed'; campaigns: CampaignClass[]; instructions?: ObservedInstruction[]; mandates: Mandate[] };
 type ReviewReply = { status: 'review'; reviewDigest: string; review: Review };
-type Options = { goal: Goal; readChoices: ReadAgentChoices; makeId: () => string; back: () => void; call?: Invoke };
+type Options = {
+  goal: Goal; readChoices: ReadAgentChoices; makeId: () => string; back: () => void; call?: Invoke;
+  /** Where exits outside this page find its unsaved wording. */
+  workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
+};
 
 const command = 'manage_goal_gmail_mandate';
 const futureScope = 'future-verified-employers';
@@ -120,6 +126,12 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   let setupProblem = '';
   let renderPicker: ((announcePage?: boolean) => void) | undefined;
   let recoveryTarget: (() => HTMLElement) | undefined;
+  // What the person has typed into the approval, and where Keep editing returns.
+  let formWording: (() => string[]) | undefined;
+  // What the form held from a saved approval. Storage already has it.
+  let storedWording: string[] = [];
+  let lastTyped: HTMLElement | undefined;
+  let saving = false;
   let setupScope: (() => string) | undefined;
 
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, value?: string, className?: string): HTMLElementTagNameMap[K] {
@@ -146,7 +158,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   }
 
   const shell = el('section', undefined, 'detail agent-session');
-  const back = button('Back to agent session', options.back);
+  const back = button('Back to agent session', () => unsaved.requestLeave(options.back));
   const status = el('p', 'Loading Gmail approvals…', 'supporting');
   status.setAttribute('role', 'status');
   const formHost = el('div');
@@ -154,7 +166,29 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   const refresh = button('Refresh', () => void load());
   shell.append(back, el('h1', 'Gmail application approvals'), el('p', options.goal.title, 'supporting'),
     status, refresh, formHost, approvals);
-  host.replaceChildren(shell);
+  const typed = () => formWording?.() ?? [];
+  const unsavedWording = () => staged !== null || typed().some((value, index) => value !== (storedWording[index] ?? ''));
+  const unsaved = unsavedWordingDeparture({
+    host, panel: shell, identity: 'gmail-approval',
+    unsaved: unsavedWording,
+    held: () => saving ? 'Wait for this approval check or save to finish, then leave.'
+      : shell.hidden && unsavedWording() ? 'Return to Gmail approvals from Run settings before leaving. Your approval is not saved.' : null,
+    atStake: () => [staged, JSON.stringify(typed())],
+    focusWording: () => (!staged && lastTyped?.isConnected && !lastTyped.closest('[hidden]') ? lastTyped : recoveryTarget?.())?.focus(),
+  });
+  // The question stays outside the page, which Run settings can hide.
+  host.replaceChildren(shell, unsaved.leavePanel);
+  const lifetime = new AbortController();
+  // Using another control of the page answers an open question.
+  for (const type of ['click', 'input', 'change']) shell.addEventListener(type, event => {
+    const target = event.target;
+    // A field reports each edit as input. Its change also arrives as focus leaves for the question.
+    if (!(target instanceof Element) ||
+        type === 'change' && !(target instanceof HTMLSelectElement) ||
+        type === 'click' && !target.closest('button:not(:disabled)')) return;
+    unsaved.withdraw();
+  }, { capture: true, signal: lifetime.signal });
+  const releaseExits = options.workspace?.holdLeave(unsaved.departure);
   back.focus();
   let focusVersion = 0;
   const recordFocus = () => { focusVersion++; };
@@ -416,6 +450,14 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     return approvalsCurrent && accountsReadable && !stagedProblem && !originalHold && (!verification || !!restored);
   }
   function load() { return perform(async () => { await reload(); }); }
+  /** A check or save of the typed approval, which holds every exit until it answers. */
+  function performHeld(action: () => Promise<void>) {
+    return perform(async () => {
+      saving = true;
+      try { await action(); }
+      finally { saving = false; unsaved.clearHoldNotice(); }
+    });
+  }
   function announceHold() {
     notice(originalHold + (staged ? ' Use Back to settings for recovery.'
       : setupAvailable ? ' Retry original verification or choose another eligible original, then review the approval again.'
@@ -531,7 +573,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
             selectedOriginal = null;
             originalHold = null;
             selectionRevision++;
-            showForm(draft);
+            showForm(draft, true);
             notice('Choose an eligible original and review it. Revoke the earlier approval before approving a replacement for the same scope.');
             recoveryTarget?.().focus();
           }));
@@ -594,13 +636,14 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     if (!staged) return;
     const review = staged;
     renderPicker = refreshSetup = setupScope = undefined;
+    formWording = undefined;
     const future = !!review.review.draft.futureEmployers;
     const heading = el('h2', future ? 'Review sending to new employers' : 'Review Gmail approval');
     heading.tabIndex = -1;
     const actions = el('div', undefined, 'actions');
     const canConfirm = () => approvalsCurrent && accountsReadable && staged === review && !stagedProblem && !originalHold
       && reviewWindowOpen(review.review) && matchesReview(selectedOriginal, review.review);
-    const confirm = button(future ? 'Approve sending to new verified employers' : 'Approve automatic Gmail applications', () => void perform(async () => {
+    const confirm = button(future ? 'Approve sending to new verified employers' : 'Approve automatic Gmail applications', () => void performHeld(async () => {
       if (!canConfirm()) {
         showReview(false);
         focusAfter = () => recoveryTarget?.().focus();
@@ -643,7 +686,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     if (focusHeading) focusAfter = () => heading.focus();
   }
 
-  function showForm(previous?: Draft) {
+  function showForm(previous?: Draft, stored = false) {
     renderPicker = refreshSetup = setupScope = undefined;
     setupAvailable = false;
     setupProblem = '';
@@ -695,7 +738,10 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       const example = examples.find(row => row.assessmentId === wording.value);
       tenant.readOnly = !!example;
       mailbox.readOnly = !!example;
-      if (example) { tenant.value = example.tenant; mailbox.value = example.mailbox; }
+      if (example) {
+        tenant.value = tenant.dataset.filled = example.tenant;
+        mailbox.value = mailbox.dataset.filled = example.mailbox;
+      }
     }
     function loadWording(selected?: string) {
       const choice = selected ?? (wording.value === futureScope ? futureScope : '');
@@ -725,6 +771,12 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     };
     if (previous && Number.isFinite(previous.expiresAt)) expiry.value = localDate(new Date(previous.expiresAt * 1000));
     const executionHost = el('div');
+    // Only what the person typed: an example's own address and the starting limits are not theirs.
+    formWording = () => [
+      ...[subject, body, domains].map(node => node.value),
+      ...[tenant, mailbox].map(node => node.value === node.dataset.filled ? '' : node.value),
+      ...([[interval, '60'], [cap, '1'], [expiry, '']] as const).map(([node, start]) => node.value === start ? '' : node.value || 'cleared'),
+    ];
     function showSetupExecution() {
       const campaigns = currentCampaigns();
       const current = selectedCampaign() ?? (!setupAvailable && campaigns.length === 1 ? campaigns[0] : undefined);
@@ -792,6 +844,9 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       field('Recipient and application scope', wording), destinationFields,
       field('Subject', subject), field('Message', body), field('CV original', document), identitySlot, listStatus, more, retry,
       field('Minimum minutes between attempts', interval), field('Maximum attempts', cap), field('Expires at', expiry));
+    for (const node of [tenant, mailbox, domains, subject, body, interval, cap, expiry]) {
+      for (const type of ['focus', 'input']) node.addEventListener(type, () => { lastTyped = node; });
+    }
     const submit = el('button', 'Review approval', 'button button-primary'); submit.type = 'submit';
     form.append(submit);
     function showSetupProblem(message = '') {
@@ -921,7 +976,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         domains.focus();
         return;
       }
-      void perform(async () => {
+      void performHeld(async () => {
         const selected = selectedCampaign();
         const sender = selectedAccount();
         const cv = loadedSelection();
@@ -980,12 +1035,15 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     unavailable.append(unavailableExecution);
     formHost.append(form, unavailable);
     refreshSetup();
+    storedWording = stored ? formWording() : [];
     renderPicker(true);
   }
 
   void load();
   return { dispose() {
     disposed = true;
+    lifetime.abort();
+    releaseExits?.(); unsaved.dispose(); unsaved.leavePanel.remove();
     doc.removeEventListener('focusin', recordFocus);
     doc.removeEventListener('blur', recordFocus);
     doc.defaultView?.removeEventListener('blur', recordFocus);

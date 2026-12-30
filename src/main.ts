@@ -301,17 +301,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let mountedSearchGoal: GoalSummary | null = null;
   let goalDeparture: { route: Route; opener: HTMLElement | null; lifetime: AbortController } | undefined;
   const goalPackets = new Map<PacketDepartureRequest, string>();
-  let cvWordingDeparture: CvWordingDeparture | undefined;
+  // Every screen holding typed wording. An exit asks each of them.
+  const wordingDepartures = new Set<CvWordingDeparture>();
   const localCvOrder = new Map<string, LocalOrderIntent>();
   const cvDraftWorkspace: CvDraftWorkspace = {
     holdLeave(owner) {
       cancelGoalDeparture();
-      cvWordingDeparture = owner;
-      return () => {
-        if (cvWordingDeparture !== owner) return;
-        cvWordingDeparture = undefined;
-        cancelGoalDeparture();
-      };
+      wordingDepartures.add(owner);
+      return () => { if (wordingDepartures.delete(owner)) cancelGoalDeparture(); };
     },
     orderIntent(binding) { return localCvOrder.get(binding.draftId); },
     rememberOrder(binding, intent) {
@@ -1018,7 +1015,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (goalDeparture && goalDeparture.route === route && goalDeparture.opener === opener) {
       // Choosing the same exit again returns to the question already asked.
-      cvWordingDeparture?.showChoice(goalDeparture.lifetime.signal);
+      for (const wording of wordingDepartures) wording.showChoice(goalDeparture.lifetime.signal);
       return;
     }
     cancelGoalDeparture();
@@ -1036,11 +1033,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       : route.kind === 'agent' ? route.goal.id : route.kind === 'agent-tool' ? route.from.goal.id : null;
     const requests = [...goalPackets].filter(([, owner]) => owner === goalId).map(([request]) => request);
     const approvals: PacketDepartureApproval[] = [];
-    const wording = cvWordingDeparture;
-    let wordingApproval: CvWordingDepartureApproval | undefined;
+    const wording = [...wordingDepartures];
+    const wordingApprovals: CvWordingDepartureApproval[] = [];
     const current = () => goalDeparture === attempt && !disposed && route === attempt.route && epoch === sequence
       && (!opener || opener.isConnected && root.contains(opener)) && approvals.every(approval => approval.current())
-      && cvWordingDeparture === wording && (!wordingApproval || wordingApproval.current())
+      && wordingDepartures.size === wording.length && wording.every(owner => wordingDepartures.has(owner))
+      && wordingApprovals.every(approval => approval.current())
       && (!authority || authority.current());
     function checkPackets(index = 0): boolean | Promise<boolean> {
       for (; index < requests.length; index++) {
@@ -1056,21 +1054,20 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       }
       return current();
     }
-    const checkExistingDeparture = () => {
+    function checkWording(index = 0): boolean | Promise<boolean> {
       if (!current()) return false;
-      const leaveSearch = () => mountedSearchGoal ? search.beforeLeave() : true;
-      if (!wording) return leaveSearch();
+      if (index === wording.length) return mountedSearchGoal ? search.beforeLeave() : true;
       const check = (approval: CvWordingDepartureApproval | false) => {
         if (!approval || !current() || !approval.current()) return false;
-        wordingApproval = approval;
-        return leaveSearch();
+        wordingApprovals.push(approval);
+        return checkWording(index + 1);
       };
-      const approval = wording.approve(attempt.lifetime.signal);
+      const approval = wording[index].approve(attempt.lifetime.signal);
       return approval instanceof Promise ? approval.then(check) : check(approval);
-    };
+    }
     const finish = (allowed: boolean) => {
       if (goalDeparture !== attempt) return;
-      const canLeave = allowed && approvals.length === requests.length && (!wording || !!wordingApproval) && current()
+      const canLeave = allowed && approvals.length === requests.length && wordingApprovals.length === wording.length && current()
         && (route.kind !== 'agent' || agentSession?.canLeave() !== false)
         && (route.kind !== 'personal-history-reply' || historyReply?.canLeave() !== false)
         && mayLeavePrivateExperience();
@@ -1084,11 +1081,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         // attachment return remains available.
         void Promise.resolve(checked)
           .then(allowed => allowed && current() && authority.verify())
-          .then(verified => verified && checkExistingDeparture())
+          .then(verified => verified && checkWording())
           .then(finish, () => finish(false));
       } else {
-        const decision = typeof checked === 'boolean' ? checked && checkExistingDeparture()
-          : checked.then(allowed => allowed && checkExistingDeparture());
+        const decision = typeof checked === 'boolean' ? checked && checkWording()
+          : checked.then(allowed => allowed && checkWording());
         if (typeof decision === 'boolean') finish(decision);
         else void decision.then(finish, () => finish(false));
       }
@@ -1513,6 +1510,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     });
     if (tool.kind === 'gmail-approvals') return mountCampaignGmailMandate(content, {
       goal: from.goal, readChoices: readAgentChoices, makeId, back: () => back(), call: options.careerDocumentsInvoke,
+      workspace: cvDraftWorkspace,
     });
     if (tool.kind === 'campaign-packet') return mountSessionPacket(content, from, () => back());
     const registerPacket: RegisterGoalPacket = request => registerGoalPacket(from.goal.id, request);
@@ -2094,10 +2092,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
   function isGoalDepartureChoice(target: HTMLButtonElement) {
     return !!goalDeparture && (target.hasAttribute('data-packet-departure') ||
-      cvWordingDeparture?.ownsChoice(target, goalDeparture.lifetime.signal) === true);
+      [...wordingDepartures].some(owner => owner.ownsChoice(target, goalDeparture!.lifetime.signal)));
   }
   function canStartGoalDeparture() {
-    return cvWordingDeparture !== undefined ||
+    return wordingDepartures.size > 0 ||
       route.kind === 'agent' || route.kind === 'agent-tool' || (route.kind === 'detail' && route.state === 'ready');
   }
   function trackGoalDepartureKey(event: KeyboardEvent, target: EventTarget | null) {

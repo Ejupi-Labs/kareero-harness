@@ -13,12 +13,37 @@ export function focusWordingControl(control: HTMLElement) {
   }
 }
 
-type OpenEditor = { requestLeave(next: () => void): void; close(): void };
+/** An editor without `close` keeps its words while another view covers it. */
+type OpenEditor = { requestLeave(next: () => void): void; close?(): void };
 const openEditors = new WeakMap<Element, OpenEditor>();
+// The views taken out of the page while another covers them, and where each one was.
+const coveredViews = new WeakMap<Element, Element>();
+const coveredPlaces = new WeakMap<Element, Element>();
 
-function openEditor(within: Element) {
-  const panel = within.querySelector('[data-unsaved-wording]');
-  return panel ? openEditors.get(panel) : undefined;
+function openWithin(within: Element): OpenEditor[] {
+  const covering = [within, ...within.querySelectorAll('[data-covers-wording]')];
+  return [
+    ...[...within.querySelectorAll('[data-unsaved-wording]')].flatMap(panel => openEditors.get(panel) ?? []),
+    ...covering.flatMap(place => { const view = coveredViews.get(place); return view ? openWithin(view) : []; }),
+  ];
+}
+
+function askEach(editors: OpenEditor[], next: () => void) {
+  const [editor, ...rest] = editors;
+  if (editor) editor.requestLeave(() => askEach(rest, next));
+  else next();
+}
+
+/** The connected place where a view covering `panel` can show what concerns it. */
+function shownPlace(panel: Element) {
+  let top = panel;
+  for (;;) {
+    while (top.parentElement) top = top.parentElement;
+    const place = top.isConnected ? undefined : coveredPlaces.get(top);
+    if (!place) return undefined;
+    if (place.isConnected) return place;
+    top = place;
+  }
 }
 
 /** Let the surrounding view find this editor before removing it. Returns how to stop. */
@@ -28,16 +53,31 @@ export function holdOpenWording(panel: HTMLElement, editor: OpenEditor) {
   return () => { openEditors.delete(panel); };
 }
 
-/** Run `next` once the wording editor shown inside `within`, if any, allows it to be removed. */
+/** Run `next` once every wording editor inside `within`, shown or covered, allows it to be removed. */
 export function leaveOpenWording(within: Element, next: () => void) {
-  const editor = openEditor(within);
-  if (editor) editor.requestLeave(next);
-  else next();
+  askEach(openWithin(within), next);
 }
 
-/** Return the editor inside `within` to what opened it. Only for a departure `leaveOpenWording` has allowed. */
+/** Take `view` out of `place` for what `next` shows there, once the editors which cannot stay covered allow it. */
+export function coverOpenWording(place: HTMLElement, view: Element, next: () => void) {
+  askEach(openWithin(view).filter(editor => editor.close), () => {
+    place.dataset.coversWording = '';
+    coveredViews.set(place, view);
+    coveredPlaces.set(view, place);
+    next();
+  });
+}
+
+/** The covered view of `place` is shown again, or is gone. */
+export function uncoverWording(place: HTMLElement) {
+  delete place.dataset.coversWording;
+  coveredViews.delete(place);
+}
+
+/** Return the editors inside `within` which cannot stay covered to what opened them.
+ * Only for a departure `coverOpenWording` or `leaveOpenWording` has allowed. */
 export function closeOpenWording(within: Element) {
-  openEditor(within)?.close();
+  for (const editor of openWithin(within)) editor.close?.();
 }
 
 type Options = {
@@ -51,6 +91,8 @@ type Options = {
   /** What an approval was given for. A later change of any of these needs a new answer. */
   atStake(): unknown[];
   focusWording(): void;
+  /** What the question says while another view covers the editor. */
+  coveredPrompt?: string;
   /** Retire work which only informs the editor, as an exit supersedes it. */
   beforeLeaving?(): void;
 };
@@ -71,7 +113,8 @@ export function unsavedWordingDeparture(options: Options) {
     return node;
   };
   const leavePanel = make('div'); leavePanel.className = 'feedback'; leavePanel.hidden = true;
-  const leavePrompt = make('p', 'Your wording has not been saved.');
+  const prompt = 'Your wording has not been saved.';
+  const leavePrompt = make('p', prompt);
   leavePrompt.id = `${options.identity}-leave`;
   const localLeaveControls = leaveControls(() => leave?.signal ? null : leave);
   leavePanel.append(leavePrompt, localLeaveControls.keepControl, localLeaveControls.discardControl);
@@ -79,10 +122,17 @@ export function unsavedWordingDeparture(options: Options) {
   const holdNotice = make('p'); holdNotice.className = 'feedback';
   holdNotice.setAttribute('role', 'status');
 
+  // A covered editor asks where the person is, and the question then returns to the editor.
+  let home: Element | null = null, askedFrom: Element | null = null;
+  function bringHome() {
+    home?.append(leavePanel); home = null;
+    leavePrompt.textContent = prompt;
+  }
   function closeLeave(choice: LeaveChoice) {
     if (leave !== choice) return false;
     leave = null;
     leavePanel.hidden = true;
+    bringHome();
     if (choice.signal)
       leavePanel.replaceChildren(leavePrompt, localLeaveControls.keepControl, localLeaveControls.discardControl);
     return true;
@@ -95,7 +145,8 @@ export function unsavedWordingDeparture(options: Options) {
     const keepControl = markCvWordingOpener(control('Keep editing', () => {
       const choice = readChoice();
       if (!choice || !closeLeave(choice)) return;
-      options.focusWording();
+      if (panel.isConnected) options.focusWording();
+      else if (askedFrom instanceof HTMLElement) askedFrom.focus();
       choice.keep?.();
     }));
     const discardControl = control('Discard unsaved wording', () => {
@@ -112,6 +163,13 @@ export function unsavedWordingDeparture(options: Options) {
     const controls = intent.signal ? leaveControls(() => choice) : localLeaveControls;
     const choice: LeaveChoice = { ...intent, ...controls };
     leave = choice;
+    askedFrom = doc.activeElement;
+    const place = shownPlace(panel);
+    if (place) {
+      home = leavePanel.parentElement;
+      leavePrompt.textContent = options.coveredPrompt ?? prompt;
+      place.append(leavePanel);
+    }
     if (intent.signal) leavePanel.replaceChildren(leavePrompt, controls.keepControl, controls.discardControl);
     leavePanel.hidden = false;
     focusWordingControl(controls.keepControl);
@@ -120,7 +178,7 @@ export function unsavedWordingDeparture(options: Options) {
   function clearHoldNotice() { holdNotice.remove(); holdNotice.textContent = ''; }
   function explainStay(reason: string) {
     // The exit keeps focus. An empty status is connected first so that its reason is spoken.
-    host.prepend(holdNotice);
+    (shownPlace(panel) ?? host).prepend(holdNotice);
     holdNotice.textContent = reason;
     holdNotice.scrollIntoView?.({ block: 'nearest' });
   }
@@ -139,7 +197,7 @@ export function unsavedWordingDeparture(options: Options) {
   }
   const departure: CvWordingDeparture = {
     approve(signal) {
-      const owned = () => !signal.aborted && !disposed && panel.isConnected && panel.parentElement === host;
+      const owned = () => !signal.aborted && !disposed && panel.parentElement === host;
       if (!owned()) return false;
       const reason = options.held();
       if (reason !== null) { explainStay(reason); return false; }
@@ -179,6 +237,7 @@ export function unsavedWordingDeparture(options: Options) {
     dispose() {
       disposed = true;
       leave?.keep?.(); leave = null;
+      if (home) { leavePanel.remove(); home = null; }
       clearHoldNotice();
     },
   };
