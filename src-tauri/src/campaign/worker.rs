@@ -284,7 +284,11 @@ pub(super) fn pause(db: &Connection, campaign: &str, plan_revision: i64) -> Resu
 }
 
 /// Whether the pause of a paused plan came from lost replies.
-pub(super) fn paused_after_losses(db: &Connection, campaign: &str, plan_revision: i64) -> Result<bool> {
+pub(super) fn paused_after_losses(
+    db: &Connection,
+    campaign: &str,
+    plan_revision: i64,
+) -> Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM attempts WHERE campaign=?1 AND revision=?2
          AND CASE WHEN json_valid(evidence) THEN json_extract(evidence,'$.lossPause') END='paused')",

@@ -596,7 +596,10 @@ fn direct_campaign_history_follows_actual_starts_up_to_the_exact_selected_run() 
             }
             tx.execute(
                 "UPDATE campaigns SET used=?1,next_due=?2",
-                params![position - i64::from(change == "unsent stretch"), selected + 5 + step],
+                params![
+                    position - i64::from(change == "unsent stretch"),
+                    selected + 5 + step
+                ],
             )
             .unwrap();
             tx.commit().unwrap();

@@ -1281,9 +1281,7 @@ fn claim_in_goal(
         ).optional().map_err(database_error)?;
         // A process which stopped before recording its third lost reply.
         match &row {
-            Some((campaign, revision, ..))
-                if pause_after_losses(&tx, campaign, *revision, at)? =>
-            {
+            Some((campaign, revision, ..)) if pause_after_losses(&tx, campaign, *revision, at)? => {
                 paused_any = true;
             }
             _ => break row,

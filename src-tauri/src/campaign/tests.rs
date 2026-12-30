@@ -2457,7 +2457,10 @@ fn a_durable_claim_prevents_another_dispatch_across_reopen() {
     let next = claim(dir.path(), 2500, worker::Mode::Manual)
         .unwrap()
         .unwrap();
-    assert_ne!(snapshot["campaigns"][0]["attempts"][0]["operationId"], next.id.to_string());
+    assert_ne!(
+        snapshot["campaigns"][0]["attempts"][0]["operationId"],
+        next.id.to_string()
+    );
 }
 
 #[test]

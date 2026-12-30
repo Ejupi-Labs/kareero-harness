@@ -69,7 +69,10 @@ fn the_next_due_search_runs_after_a_lost_reply_and_both_stay_counted() {
     assert_eq!(campaign["attempts"][1]["operationId"], lost["operationId"]);
     assert_eq!(campaign["attempts"][1]["startedAt"], due(0));
     // The approved number of runs still holds.
-    assert_eq!(search(root, due(2), DiscoveryResult::Uncertain)["status"], "idle");
+    assert_eq!(
+        search(root, due(2), DiscoveryResult::Uncertain)["status"],
+        "idle"
+    );
 }
 
 #[test]
@@ -111,11 +114,17 @@ fn three_lost_replies_in_a_row_pause_the_plan_and_resume_starts_it_again() {
     assert_eq!(paused["pausedAfterLostReplies"], true);
     assert_eq!(paused["revision"], 1);
     assert_eq!(paused["used"], 3);
-    assert_eq!(search(root, due(3), completed(Vec::new()))["status"], "idle");
+    assert_eq!(
+        search(root, due(3), completed(Vec::new()))["status"],
+        "idle"
+    );
 
     let control = paused["control"]["controlRevision"].as_i64().unwrap();
     change_control(root, campaign, 1, control, "resume").unwrap();
-    assert_eq!(saved(root, campaign, due(3))["pausedAfterLostReplies"], false);
+    assert_eq!(
+        saved(root, campaign, due(3))["pausedAfterLostReplies"],
+        false
+    );
     // The count starts again: two more losses do not pause, a third does.
     search(root, due(3), DiscoveryResult::Uncertain);
     search(root, due(4), DiscoveryResult::Uncertain);
@@ -145,11 +154,7 @@ fn claims_left_without_results_count_toward_the_pause() {
     for n in 0..3 {
         claim(root, due(n), worker::Mode::Manual).unwrap().unwrap();
     }
-    assert!(
-        claim(root, due(3), worker::Mode::Manual)
-            .unwrap()
-            .is_none()
-    );
+    assert!(claim(root, due(3), worker::Mode::Manual).unwrap().is_none());
     let paused = saved(root, campaign, due(3));
     assert_eq!(paused["status"], "paused");
     assert_eq!(paused["pausedAfterLostReplies"], true);
@@ -201,8 +206,14 @@ fn a_connection_which_never_opened_uses_no_run_and_never_pauses() {
     assert_eq!(offline["pausedAfterLostReplies"], false);
     // One record stands for the whole stretch.
     assert_eq!(outcomes(&offline), ["not_sent"]);
-    assert_eq!(search(root, due(3), completed(Vec::new()))["status"], "completed");
-    assert_eq!(search(root, due(4), completed(Vec::new()))["status"], "completed");
+    assert_eq!(
+        search(root, due(3), completed(Vec::new()))["status"],
+        "completed"
+    );
+    assert_eq!(
+        search(root, due(4), completed(Vec::new()))["status"],
+        "completed"
+    );
     let online = saved(root, campaign, due(4));
     assert_eq!(online["used"], 2);
     assert_eq!(outcomes(&online), ["completed", "completed", "not_sent"]);
