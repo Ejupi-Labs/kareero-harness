@@ -48,8 +48,17 @@ so the reply that follows the wait still settles the request.
 While the page waits it says what to do: in the browser, sign in, allow the
 permission or cancel there; or enter the key in the window Kareero opened. A
 cancelled, refused, expired or failed sign-in says that Gmail was not connected
-and what to do next. When no reply arrives within the limit, the page offers the
-explicit check.
+and what to do next. When the person chose to enter the client secret in the
+protected window, a refusal names both possible causes: the secret was not usable,
+or Google did not give the permission. A failure which the native side cannot tell
+apart names the network, the computer's password store and the Google client ID and
+secret. When no reply arrives within the limit, the page offers the explicit check.
+
+A known result stays known. When the connection list cannot be read after it,
+refreshing the status shows that result again and never calls it unconfirmed.
+Checking the previous action while a review is being saved, and leaving and
+returning during the check which follows a busy reply, both end in a page which
+accepts the next action.
 
 Leaving the page during the wait neither cancels nor repeats the action. On
 return the page shows that it is still waiting, or the outcome with a fresh
@@ -57,7 +66,9 @@ inventory. An outcome that arrived while the page was closed is acknowledged
 only after it has been shown.
 
 A saved connection that the native side has not tested is shown as set up, with
-its availability not checked. It is not called unconfirmed or unavailable.
+its availability not checked. It is not called unconfirmed or unavailable. This
+holds only while the saved connections are in the current format. Connections in
+an older format cannot be used and keep **Not confirmed** and **Unavailable**.
 
 Synthetic tests must cover separate local disconnect and Google revoke, exact
 connection/generation and operation correlation, consent and cancellation,
