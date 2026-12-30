@@ -46,9 +46,17 @@ Verify with a Panta listing on an Agent page: each Back exit with and without ty
 
 ## Excerpts and interpretations typed into an assessment
 
-**Assess for this goal** holds what was typed until a save: excerpts, amounts and day counts. Its **Back to vacancy**, the **Back to saved results** above a listing in an Agent session, **Back to agent session**, Settings, Today and the goal's other exits follow the same rule, wherever the form was opened. The question names the destination and the listing. With nothing typed, after a save, or while a reviewed save request is retained on this device for checking, the exit leaves at once. **Back to assessments** from a saved assessment returns to the typed entries.
+**Assess for this goal** holds what was typed until a save: excerpts, amounts and day counts. Its **Back to vacancy**, the **Back to saved results** above a listing in an Agent session, **Back to agent session**, Settings, Today and the goal's other exits follow the same rule, wherever the form was opened. The question names the destination and the listing. With nothing typed, or after a save, the exit leaves at once. A save request retained on this device for checking covers only the entries it was made from: with those unchanged the exit leaves at once, and anything typed since is asked about. **Back to assessments** from a saved assessment returns to the typed entries.
 
-Verify each place that opens the form, each exit with and without typed text, keep and discard.
+A save that has not answered does not hold the form. I can go on typing, and its reply is still recorded. A reply never replaces what I typed since, or another posting I have moved to: the page says that the earlier review was saved and leaves me where I am. Saving again while a request is unsettled shows **Check this save** and keeps the new entries, with a way back to them.
+
+Each original posting keeps its own entries. Choosing another posting and returning shows them again. **Review the current posting** and **Review a new assessment** fill the form for the same posting with what I typed, beside the current evidence, to be reviewed again. When that posting is no longer offered, what I typed stays readable on the page and is still asked about on leaving.
+
+In an Agent session, a saved search or a session read that no longer lists the row keeps the open listing while its assessment holds typed words. The session says that they are still there.
+
+Opening the form never traps me. **Back to vacancy** is shown during the first read of the postings and history. A read or a check of a save that does not answer in ten seconds ends in a view with a way to try again. While nothing has been entered, an assessment above a browser listing does not stop Settings or Today.
+
+Verify each place that opens the form, each exit with and without typed text, keep and discard; a save that never answers; a change of posting and back; a changed posting; a search and a read in an Agent session; and reads that never answer.
 
 ## Cover letter wording
 

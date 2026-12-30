@@ -33,7 +33,14 @@ export function mountVacancyAssessment(
     busy = false;
   let choices: PostingChoice[] = [],
     picked: PostingChoice | null = null,
-    form: HTMLFormElement | null = null;
+    pickedKey: string | null = null;
+  // One form for each posting, so that nothing typed leaves with a change of posting.
+  // `kept` is what a save has stored or retained; `untouched` is the empty form.
+  type Entry = { form: HTMLFormElement; untouched: string; kept: string; title: string };
+  const entered = new Map<string, Entry>();
+  // The entries of the save request this view sent.
+  let sent: { operationId: string; key: string; values: string } | null = null;
+  let checkingSave = false;
   let draft: Criteria | null = null,
     reviewed: Preview | null = null,
     attempt: SaveAssessment | null = null;
@@ -41,8 +48,7 @@ export function mountVacancyAssessment(
     historyError = false,
     readyToResend = false;
   const storageKey = 'kareero.assessment.pending.' + scope.goalId + '.' + scope.vacancyId;
-  let untypedForm = '',
-    nextQuestion = 0,
+  let nextQuestion = 0,
     cancelQuestion: (() => void) | undefined;
   const registration = goalOwner?.register(approveDeparture);
 
@@ -50,9 +56,17 @@ export function mountVacancyAssessment(
     const fields = f.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[type="text"], textarea');
     return JSON.stringify([...fields].map((n) => n.value.trim()));
   }
-  // A save request retained on this device keeps the reviewed entries.
+  // Every value of a form, to tell whether it changed after a save was sent.
+  function values(f: HTMLFormElement) {
+    const fields = f.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('[name]');
+    return JSON.stringify([...fields].map((n) => [n.name, 'checked' in n && n.type === 'checkbox' ? n.checked : n.value]));
+  }
+  function allTyped() {
+    return JSON.stringify([...entered.values()].map((e) => typed(e.form)));
+  }
+  // A save request keeps only the entries it was made from.
   function unsaved() {
-    return !attempt && !!form && typed(form) !== untypedForm;
+    return [...entered.values()].some((e) => typed(e.form) !== e.kept);
   }
   // Typing or moving to another view answers an open question.
   function answerQuestion() {
@@ -69,8 +83,8 @@ export function mountVacancyAssessment(
   ) {
     cancelQuestion?.();
     goalOwner?.reveal?.();
-    const entries = typed(form!);
-    const current = () => !signal.aborted && live && panel.isConnected && !!form && typed(form) === entries;
+    const entries = allTyped();
+    const current = () => !signal.aborted && live && panel.isConnected && allTyped() === entries;
     const group = el('div', undefined, 'packet-confirm');
     const finish = (approval: PacketDepartureApproval | false) => {
       if (cancelQuestion !== cancel) return;
@@ -102,7 +116,7 @@ export function mountVacancyAssessment(
     });
     const warning = el(
       'p',
-      departure + ' will discard what you typed in the assessment of ' + picked!.source.listingTitle + '.',
+      departure + ' will discard what you typed in the assessment of ' + [...entered.values()][0].title + '.',
     );
     warning.id = 'assessment-departure-' + scope.vacancyId + '-' + ++nextQuestion;
     for (const control of [keep, discard]) {
@@ -162,6 +176,7 @@ export function mountVacancyAssessment(
   }
   function title(label: string) {
     answerQuestion();
+    checkingSave = false;
     const h = el('h2', label);
     h.tabIndex = -1;
     panel.replaceChildren(h);
@@ -339,13 +354,24 @@ export function mountVacancyAssessment(
     if (busy) return;
     const seq = begin();
     title('Assess for this goal');
-    panel.append(el('p', 'Opening the saved evidence…'));
+    panel.append(el('p', 'Opening the saved evidence…'), backButton());
     const [c, h] = await Promise.allSettled([api.choices(scope), api.history(scope)]);
     if (!end(seq)) return;
     historyError = h.status === 'rejected';
     history = h.status === 'fulfilled' ? h.value : null;
     choices = c.status === 'fulfilled' ? c.value : [];
     title('Assess for this goal');
+    draft = null;
+    reviewed = null;
+    if (choices.length) {
+      const offered = new Map(choices.map((c) => [keyOf(c), c]));
+      for (const [key, entry] of entered) {
+        const choice = offered.get(key);
+        if (choice) refresh(entry, choice);
+      }
+      picked = (pickedKey !== null && offered.get(pickedKey)) || (choices.length === 1 ? choices[0] : null);
+      pickedKey = picked && keyOf(picked);
+    } else picked = null;
     try {
       attempt = readPending();
     } catch {
@@ -361,8 +387,10 @@ export function mountVacancyAssessment(
       return;
     }
     if (!choices.length) {
+      const earlier = earlierWords();
       panel.append(
         el('p', 'Could not open the saved posting for review.'),
+        ...(earlier ? [earlier] : []),
         historyPanel(),
         row(
           button('Try opening the posting again', () => void start()),
@@ -371,10 +399,6 @@ export function mountVacancyAssessment(
       );
       return;
     }
-    picked = choices.length === 1 ? choices[0] : null;
-    form = null;
-    draft = null;
-    reviewed = null;
     editor(host.contains(d.activeElement));
   }
   function field(text: string, control: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) {
@@ -528,7 +552,6 @@ export function mountVacancyAssessment(
       ),
       row(submit, backButton()),
     );
-    untypedForm = typed(f);
     f.oninput = () => {
       answerQuestion();
       if (busy) {
@@ -543,8 +566,58 @@ export function mountVacancyAssessment(
     };
     return f;
   }
+  // Two postings saved with one vacancy are told apart by where they came from, not by their evidence.
+  function keyOf(choice: PostingChoice) {
+    const identity = (c: PostingChoice) => {
+      const p = c.source.source;
+      return JSON.stringify([c.source.provider, p?.sourceName, p?.sourceId, p?.postingId, p?.sourceUrl,
+        c.source.browserObservation?.payload.source.originalUrl,
+        !!(p || c.source.browserObservation || c.source.manualObservation?.excerpt)]);
+    };
+    const own = identity(choice);
+    return own + choices.slice(0, choices.indexOf(choice)).filter((c) => identity(c) === own).length;
+  }
+  function entryFor(key: string, choice: PostingChoice) {
+    let entry = entered.get(key);
+    if (!entry) {
+      const f = makeForm(choice);
+      entry = { form: f, untouched: typed(f), kept: typed(f), title: choice.source.listingTitle };
+      entered.set(key, entry);
+    }
+    return entry;
+  }
+  // Put what was typed into a form made from the posting as it reads now.
+  function refresh(entry: Entry, choice: PostingChoice) {
+    const next = makeForm(choice);
+    type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+    for (const old of entry.form.querySelectorAll<Control>('[name]')) {
+      const control = next.querySelector<Control>('[name=' + old.name + ']')!;
+      if (old.type === 'checkbox') (control as HTMLInputElement).checked = (old as HTMLInputElement).checked;
+      else control.value = old.value;
+      control.dispatchEvent(new Event('change'));
+    }
+    entry.form = next;
+  }
+  // Words whose posting is no longer offered stay readable.
+  function earlierWords() {
+    const offered = new Set(choices.map(keyOf));
+    const lost = [...entered].filter(([key, e]) => !offered.has(key) && typed(e.form) !== e.kept);
+    if (!lost.length) return null;
+    const area = el('section', undefined, 'vacancy-evidence');
+    area.append(el('h3', 'What you typed for an earlier version of this posting'));
+    for (const [, entry] of lost) {
+      const pairs: [string, string][] = [];
+      for (const control of entry.form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+        'input[type="text"], textarea'))
+        if (control.value.trim())
+          pairs.push([entry.form.querySelector('label[for="' + control.id + '"]')!.textContent!, control.value]);
+      area.append(facts(pairs));
+    }
+    return area;
+  }
   function editor(moveFocus: boolean) {
     answerQuestion();
+    checkingSave = false;
     if (moveFocus) title('Assess for this goal');
     else panel.replaceChildren(el('h2', 'Assess for this goal'));
     const options = el('select');
@@ -587,16 +660,17 @@ export function mountVacancyAssessment(
       sequence++;
       busy = false;
       picked = options.value === '' ? null : choices[Number(options.value)];
-      form = null;
+      pickedKey = picked && keyOf(picked);
       editor(false);
       panel.querySelector('select')?.focus();
     };
     panel.append(field('Original posting for this assessment', options));
     if (picked) {
       panel.append(provenance(picked.source));
-      form ??= makeForm(picked);
-      panel.append(form);
+      panel.append(entryFor(pickedKey!, picked).form);
     } else panel.append(backButton());
+    const earlier = earlierWords();
+    if (earlier) panel.append(earlier);
     panel.append(historyPanel());
   }
   async function compare(f: HTMLFormElement, choice: PostingChoice) {
@@ -678,6 +752,7 @@ export function mountVacancyAssessment(
       const out = await api.preview(current, choice.source);
       if (!end(seq)) return;
       picked = choice;
+      pickedKey = keyOf(choice);
       reviewed = out;
       title('Review findings');
       panel.append(
@@ -697,26 +772,35 @@ export function mountVacancyAssessment(
   }
   function pendingView() {
     title('Check assessment save');
+    checkingSave = true;
+    const actions = row(
+      button(
+        readyToResend ? 'Retry this save' : 'Check this save',
+        () => (readyToResend ? void persist() : void checkSaved()),
+        true,
+      ),
+      backButton(),
+    );
+    // Entries typed after the save was sent are not part of it.
+    if (unsaved()) actions.append(button('Back to what you typed', () => editor(true)));
     panel.append(
       el('p', 'An earlier save needs checking on this device. Your original review is retained.'),
-      row(
-        button(
-          readyToResend ? 'Retry this save' : 'Check this save',
-          () => (readyToResend ? void persist() : void checkSaved()),
-          true,
-        ),
-        backButton(),
-      ),
+      actions,
       historyPanel(),
     );
   }
   async function saveNew() {
-    if (busy || !picked || !draft || !reviewed || attempt) return;
+    if (busy || !picked || !draft || !reviewed) return;
+    if (attempt) {
+      pendingView();
+      return;
+    }
     const request = {
       operationId: crypto.randomUUID(),
       draft: { selection: picked.selection, criteria: draft },
       interpretedAt: reviewed.interpretedAt,
     };
+    const entry = entryFor(pickedKey!, picked);
     try {
       const previous = readPending();
       if (previous) {
@@ -732,13 +816,43 @@ export function mountVacancyAssessment(
       return;
     }
     attempt = request;
+    entry.kept = typed(entry.form);
+    sent = { operationId: request.operationId, key: pickedKey!, values: values(entry.form) };
     await persist();
   }
+  /** The entry a request was made from, when this view sent it. */
+  function sentEntry(request: SaveAssessment) {
+    return sent?.operationId === request.operationId ? entered.get(sent.key) : undefined;
+  }
+  // Whether the person has gone on to other words, which a reply must not take from the screen.
+  function movedOn(request: SaveAssessment) {
+    const entry = sentEntry(request);
+    return entry ? values(entry.form) !== sent!.values || pickedKey !== sent!.key : unsaved();
+  }
+  // A request that stored nothing keeps nothing.
+  function release(request: SaveAssessment) {
+    const entry = sentEntry(request);
+    if (entry) entry.kept = entry.untouched;
+    clearPending(request);
+    attempt = null;
+    readyToResend = false;
+  }
   function savedResult(a: Assessment) {
+    const entry = sentEntry(a.request);
+    const moved = movedOn(a.request);
+    if (entry && values(entry.form) === sent!.values) entered.delete(sent!.key);
     clearPending(a.request);
     attempt = null;
     readyToResend = false;
-    form = null;
+    if (moved) {
+      history = [a, ...(history ?? []).filter((item) => item.request.operationId !== a.request.operationId)];
+      if (checkingSave) editor(true);
+      else panel.querySelector('.vacancy-shelf')?.replaceWith(historyPanel());
+      notice.textContent = 'Your earlier review was saved on this device. What you typed since is not part of it.';
+      return;
+    }
+    sequence++;
+    busy = false;
     title('Assessment saved');
     panel.append(
       el('p', 'Saved on this device ' + a.savedAt, 'supporting'),
@@ -749,28 +863,32 @@ export function mountVacancyAssessment(
       ),
     );
   }
+  // A save does not hold the form: typing goes on, and the reply is still recorded.
   async function persist() {
     if (busy || !attempt) return;
-    const request = attempt,
-      seq = begin();
+    const request = attempt;
+    const awaited = () => live && attempt?.operationId === request.operationId;
     notice.textContent = 'Saving assessment…';
     try {
       const a = await api.save(request);
-      if (!end(seq)) return;
-      savedResult(a);
+      if (awaited()) savedResult(a);
     } catch (e) {
-      if (!end(seq)) return;
+      if (!awaited()) return;
+      const moved = movedOn(request);
       if (e instanceof AssessmentError && ['stale_evidence', 'invalid_criteria'].includes(e.message)) {
-        clearPending(request);
-        attempt = null;
-        readyToResend = false;
-        editor(true);
+        release(request);
+        if (!moved || checkingSave) editor(true);
         notice.textContent = errorMessage(e);
         if (e.message === 'stale_evidence')
           panel.append(button('Review the current posting', () => void start()));
         return;
       }
       readyToResend = false;
+      if (moved && !checkingSave) {
+        notice.textContent =
+          'Your earlier save could not be confirmed. Review the findings and choose Save assessment to check it.';
+        return;
+      }
       pendingView();
       notice.textContent = errorMessage(e);
     }
@@ -781,6 +899,8 @@ export function mountVacancyAssessment(
     try {
       const a = await api.check(attempt);
       if (!end(seq)) return;
+      // The save's own reply may have arrived first.
+      if (!attempt) return;
       if (a) savedResult(a);
       else {
         readyToResend = true;
@@ -788,14 +908,13 @@ export function mountVacancyAssessment(
         notice.textContent = 'No saved record for this exact request was found. You can retry it safely.';
       }
     } catch (e) {
-      if (!end(seq)) return;
+      if (!end(seq) || !attempt) return;
       notice.textContent = errorMessage(e);
-      if (e instanceof AssessmentError && e.message === 'assessment_conflict' && attempt) {
+      if (e instanceof AssessmentError && e.message === 'assessment_conflict') {
         const conflict = attempt;
         panel.append(
           button('Review a new assessment', () => {
-            clearPending(conflict);
-            attempt = null;
+            release(conflict);
             void start();
           }),
         );
@@ -805,6 +924,9 @@ export function mountVacancyAssessment(
   void start();
   return {
     requestLeave,
+    holdsWords: unsaved,
+    /** No form has been shown, or everything shown was saved: there is nothing to lose. */
+    nothingEntered: () => entered.size === 0,
     interruptGoalDeparture: answerQuestion,
     dispose() {
       cancelQuestion?.();
