@@ -2,7 +2,9 @@ import { letterSlots, type LetterDraftInput, type LetterDraftOutcome, type Lette
 import type { LetterRecovery } from './campaign-letter-recovery';
 
 export function letterRecoveryPanel(doc: Document, service: LetterRecovery,
-  onRecorded?: (input: LetterDraftInput, outcome: LetterDraftOutcome) => void) {
+  onRecorded?: (input: LetterDraftInput, outcome: LetterDraftOutcome) => void,
+  /** When given, a panel which is only out of the page still takes its answer until this aborts. */
+  closed?: AbortSignal) {
   const panel = doc.createElement('section'), rows = doc.createElement('ul'), detail = doc.createElement('section');
   const historyHeading = doc.createElement('h2');
   historyHeading.textContent = 'Draft save history';
@@ -94,7 +96,7 @@ export function letterRecoveryPanel(doc: Document, service: LetterRecovery,
       resume.setAttribute('aria-disabled', 'true');
       status.textContent = continuing ? 'Continuing this draft save…' : 'Checking this draft save…';
       const result = await (continuing ? service.continue(input) : service.check(input)).catch(() => ({ status: 'unavailable' as const }));
-      if (!panel.isConnected || version !== generation) return;
+      if ((closed ? closed.aborted : !panel.isConnected) || version !== generation) return;
       busy = false;
       owner.removeAttribute('aria-busy');
       allowed = result.status === 'recorded' && result.canContinue && !continuing;

@@ -106,7 +106,7 @@ impl Drop for ScheduleLifetime {
         let _ = self.0.send(());
     }
 }
-pub fn start(app: &tauri::App) -> tauri::Result<()> {
+pub fn start<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
     app.manage(GrantReviews::default());
     let dir = app.path().app_local_data_dir()?;
     let handle = app.handle().clone();

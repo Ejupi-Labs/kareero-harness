@@ -24,6 +24,7 @@ pub(crate) fn material_claim_refusal(
 }
 mod providers;
 mod store;
+pub(crate) use store::end_stopped_save as end_stopped_history_save;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]

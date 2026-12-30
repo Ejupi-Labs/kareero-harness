@@ -578,3 +578,174 @@ describe('Assessment of a saved posting', () => {
     expect(await answer).toBe(false);
   });
 });
+
+describe('Words typed into an assessment stay until they are discarded', () => {
+  const write = (root: HTMLElement, name: string, value: string) => {
+    const field = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name=${name}]`)!;
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const read = (root: HTMLElement, name: string) =>
+    root.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name=${name}]`)?.value;
+  const another: PostingChoice = {
+    selection: { ...choice.selection, postingIndex: 1, revision: 'b'.repeat(64) },
+    source: { ...source, postingIndex: 1, source: { ...posting, sourceName: 'Second posting', postingId: 'second' } },
+  };
+  function choose(root: HTMLElement, value: string) {
+    const picker = root.querySelector<HTMLSelectElement>('[aria-label="Original posting"]')!;
+    picker.value = value;
+    picker.dispatchEvent(new Event('change'));
+  }
+  async function unansweredSave() {
+    const s = setup();
+    s.mount.dispose();
+    const back = vi.fn();
+    let answer!: () => void;
+    const save = vi.fn((request: SaveAssessment) => new Promise<Assessment>(resolve => {
+      answer = () => resolve({ request, preview, savedAt: when });
+    }));
+    mounted.push(mountVacancyAssessment(s.el, scope, back, { ...s.api, save }).dispose);
+    await flush();
+    fill(s.el);
+    await flush();
+    action(s.el, 'Save assessment').click();
+    await flush();
+    return { el: s.el, back, save, answer: () => answer() };
+  }
+
+  it('asks about words typed after a save that has not answered, and offers to check that save', async () => {
+    const s = await unansweredSave();
+    action(s.el, 'Back to vacancy').click();
+    expect(s.back).toHaveBeenCalledTimes(1);
+    action(s.el, 'Edit criteria').click();
+    write(s.el, 'payQuote', 'A later excerpt.');
+    action(s.el, 'Back to vacancy').click();
+    expect(s.back).toHaveBeenCalledTimes(1);
+    action(s.el, 'Keep editing').click();
+    s.el.querySelector('form')!.requestSubmit();
+    await flush();
+    action(s.el, 'Save assessment').click();
+    expect(s.el.textContent).toContain('Check this save');
+    expect(s.save).toHaveBeenCalledTimes(1);
+    action(s.el, 'Back to what you typed').click();
+    expect(read(s.el, 'payQuote')).toBe('A later excerpt.');
+  });
+
+  it('records the reply of a save without replacing what was typed since', async () => {
+    const s = await unansweredSave();
+    action(s.el, 'Edit criteria').click();
+    write(s.el, 'payQuote', 'A later excerpt.');
+    s.answer();
+    await flush();
+    expect(read(s.el, 'payQuote')).toBe('A later excerpt.');
+    expect(s.el.textContent).toContain('Your earlier review was saved');
+    expect(localStorage.length).toBe(0);
+    action(s.el, 'Back to vacancy').click();
+    expect(s.back).not.toHaveBeenCalled();
+    s.el.querySelector('form')!.requestSubmit();
+    await flush();
+    action(s.el, 'Save assessment').click();
+    expect(s.save).toHaveBeenCalledTimes(2);
+  });
+
+  it('says what to do when a save cannot be confirmed after more was typed', async () => {
+    const s = setup();
+    s.mount.dispose();
+    let fail!: () => void;
+    const save = () => new Promise<Assessment>((_, reject) => { fail = () => reject(new Error('lost')); });
+    mounted.push(mountVacancyAssessment(s.el, scope, () => {}, { ...s.api, save }).dispose);
+    await flush();
+    fill(s.el);
+    await flush();
+    action(s.el, 'Save assessment').click();
+    action(s.el, 'Edit criteria').click();
+    write(s.el, 'payQuote', 'A later excerpt.');
+    fail();
+    await flush();
+    expect(read(s.el, 'payQuote')).toBe('A later excerpt.');
+    expect(s.el.textContent).toContain('Your earlier save could not be confirmed');
+  });
+
+  it('shows the saved assessment when nothing was typed since the save', async () => {
+    const s = await unansweredSave();
+    action(s.el, 'Edit criteria').click();
+    s.answer();
+    await flush();
+    expect(s.el.querySelector('h2')?.textContent).toBe('Assessment saved');
+  });
+
+  it('keeps the words of each posting across a change of posting', async () => {
+    const s = setup();
+    s.mount.dispose();
+    const back = vi.fn();
+    mounted.push(mountVacancyAssessment(s.el, scope, back,
+      { ...s.api, choices: async () => [choice, another] }).dispose);
+    await flush();
+    choose(s.el, '0');
+    write(s.el, 'payQuote', 'Words for the first posting.');
+    choose(s.el, '1');
+    expect(read(s.el, 'payQuote')).toBe('');
+    action(s.el, 'Back to vacancy').click();
+    expect(back).not.toHaveBeenCalled();
+    action(s.el, 'Keep editing').click();
+    choose(s.el, '');
+    action(s.el, 'Back to vacancy').click();
+    action(s.el, 'Keep editing').click();
+    choose(s.el, '0');
+    expect(read(s.el, 'payQuote')).toBe('Words for the first posting.');
+  });
+
+  it.each(['the same posting', 'a posting no longer offered'])(
+    'keeps the words when reviewing the current evidence of %s', async kind => {
+    const s = setup();
+    s.mount.dispose();
+    const changed: PostingChoice = kind === 'the same posting'
+      ? { ...choice, selection: { ...choice.selection, revision: 'c'.repeat(64) } }
+      : another;
+    let current = choice;
+    const reviewed = vi.fn(async (_draft: AssessmentDraft) => { throw new Error('stale'); });
+    mounted.push(mountVacancyAssessment(s.el, scope, () => {}, createAssessmentAdapter(async (command, args) => {
+      if (command === 'list_assessment_postings') return [current];
+      if (command === 'list_vacancy_assessments') return [];
+      await reviewed(args.input as AssessmentDraft).catch(() => {});
+      current = changed;
+      throw { code: 'stale_evidence' };
+    })).dispose);
+    await flush();
+    fill(s.el);
+    await flush();
+    action(s.el, 'Review the current posting').click();
+    await flush();
+    if (kind === 'the same posting') {
+      expect(read(s.el, 'payQuote')).toBe('Gross allowance CHF 2,000 per month.');
+      expect(s.el.querySelector<HTMLInputElement>('[name=hasPay]')!.checked).toBe(true);
+      s.el.querySelector('form')!.requestSubmit();
+      await flush();
+      expect(reviewed.mock.calls[1][0].selection).toEqual(changed.selection);
+      expect(reviewed.mock.calls[1][0].criteria).toEqual(reviewed.mock.calls[0][0].criteria);
+    } else {
+      expect(read(s.el, 'payQuote')).toBe('');
+      expect(s.el.textContent).toContain('What you typed for an earlier version of this posting');
+      expect(s.el.textContent).toContain('Gross allowance CHF 2,000 per month.');
+      action(s.el, 'Back to vacancy').click();
+      expect(action(s.el, 'Keep editing')).toBeTruthy();
+    }
+  });
+
+  it('offers Back during a first read that never answers, and ends it with a way to try again', async () => {
+    vi.useFakeTimers();
+    try {
+      const s = setup();
+      s.mount.dispose();
+      const back = vi.fn();
+      mounted.push(mountVacancyAssessment(s.el, scope, back,
+        createAssessmentAdapter(() => new Promise(() => {}))).dispose);
+      action(s.el, 'Back to vacancy').click();
+      expect(back).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(s.el.textContent).toContain('Could not open the saved posting');
+      expect(action(s.el, 'Try opening the posting again')).toBeTruthy();
+      expect(s.el.textContent).toContain('Could not check assessment history');
+    } finally { vi.useRealTimers(); }
+  });
+});

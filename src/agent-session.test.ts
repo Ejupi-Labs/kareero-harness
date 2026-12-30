@@ -920,6 +920,7 @@ describe('direct saved-search arrival in the goal session', () => {
     expect(input.value).toBe('My retained query');
     expect(screen.button('Search saved vacancies').getAttribute('aria-disabled')).toBe('true');
     expect(screen.host.textContent).toContain('Kareero could not check the saved session');
+    expect(screen.host.textContent).toContain('close Kareero and open it again');
     enter(input, 'NumpadEnter');
     expect(native).toHaveBeenCalledTimes(1);
     const check = screen.button('Check session');
@@ -2603,6 +2604,79 @@ describe('agent review through the existing Panta flow', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it.each(['saved search', 'session read without the row'])(
+    'keeps what was typed into the assessment of a listing through a %s', async change => {
+    const manualPosting = {
+      selection: { goalId, vacancyId: manualVacancy.id, postingIndex: null, revision: 'a'.repeat(64) },
+      source: { goalId, vacancyId: manualVacancy.id, goalTitle: earlier.title, listingId: manualId,
+        listingTitle: manualVacancy.title, provider: 'Manual', postingIndex: null, source: null, observedAt: at,
+        lastCheckedAt: null, referenceState: 'entered', advertisedType: null, manualObservation: manualEvidence },
+    };
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn<Call>(async command => {
+      if (command === 'list_assessment_postings') return [manualPosting];
+      if (command === 'list_vacancy_assessments') return [];
+      throw new Error('Unexpected request');
+    }) });
+    let state: AgentSnapshot = { ...withApplication('review', 3), vacancies: [manualVacancy] };
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return structuredClone(state);
+      if (name === 'update_goal_agent_session') {
+        state = { ...state, revision: state.revision + 1, vacancies: [] };
+        return structuredClone(state);
+      }
+      return manualEvidence;
+    });
+    const view = setup(native);
+    try {
+      await view.open();
+      view.button('View saved listing').click();
+      await flush();
+      view.button('Assess for this goal').click();
+      await flush();
+      view.root.querySelector<HTMLInputElement>('[name=wantPay]')!.click();
+      const minimum = view.root.querySelector<HTMLInputElement>('[name=minimum]')!;
+      minimum.value = '2400';
+      minimum.dispatchEvent(new Event('input', { bubbles: true }));
+      if (change === 'saved search') {
+        view.button('Search saved vacancies').click();
+      } else {
+        state = { ...state, revision: 4, vacancies: [] };
+        view.button('Check session').click();
+      }
+      await flush();
+      expect(minimum.isConnected && minimum.value).toBe('2400');
+      expect(view.root.textContent).toContain('What you typed stays open');
+      view.button('Back to saved results').click();
+      view.button('Discard edits and go back').click();
+      await flush();
+      expect(minimum.isConnected).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('lets Settings open above a browser listing whose assessment has nothing entered yet', async () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn(() => new Promise(() => {})) });
+    const listing: BrowserListing = { commitReceiptId: requestId, operationId, payloadSha256: 'c'.repeat(64),
+      payload: { schemaVersion: 1, title: manualVacancy.title, employer: null, observedAt: at, excerpt: null,
+        source: { kind: 'odoo-recruitment', origin: 'https://shore.example', listingId: '45',
+          originalUrl: 'https://shore.example/jobs/coastal-research-45' } } };
+    const row = { ...manualVacancy, id: 'browser:' + requestId + ':' + operationId + ':' + listing.payloadSha256,
+      provider: 'Browser' };
+    const native = vi.fn<Call>(async () => ({ ...empty(), revision: 3, vacancies: [row] }));
+    const view = setup(native, undefined, { inboxAdapter: {
+      forGoal: async () => [listing], pending: async () => null, assign: vi.fn() } });
+    try {
+      await view.open();
+      view.button('View browser listing').click();
+      await flush();
+      view.button('Assess for this goal').click();
+      await flush();
+      expect(view.button('Back to vacancy')).toBeTruthy();
+      view.action('settings').click();
+      await flush();
+      expect(view.root.querySelector('.agent-listing-detail')).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('asks before Back to agent session discards answers opened from the Panta search', async () => {
     localPackets();
     const provider = vi.fn<Call>(async name => {
@@ -3767,7 +3841,8 @@ describe('inspecting local saved vacancies from the current session', () => {
   it('opens the exact linked Browser assessment as a separate personal action and retires it when the session closes', async () => {
     const view = await opened();
     const retire = vi.fn();
-    const install = vi.spyOn(vacancyAssessment, 'mountVacancyAssessment').mockImplementation(() => ({ dispose: retire, requestLeave: vi.fn(), interruptGoalDeparture: vi.fn() }));
+    const install = vi.spyOn(vacancyAssessment, 'mountVacancyAssessment').mockImplementation(() => ({ dispose: retire, requestLeave: vi.fn(), interruptGoalDeparture: vi.fn(),
+      holdsWords: () => false, nothingEntered: () => false }));
     try {
       view.button('View browser listing').click(); await flush();
       const assess = view.button('Assess for this goal');

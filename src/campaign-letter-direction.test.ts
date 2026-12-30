@@ -251,6 +251,8 @@ describe('consult a personal direction from an editable Campaign letter', () => 
       expect(api.retire).toHaveBeenCalledExactlyOnceWith('first-visit');
       expect(api.open.mock.calls[0][0]?.aborted).toBe(true);
       await app.choose('Back to document preparation');
+      expect(field(app.host, 'Opening')).toBe(opening);
+      await app.choose('Discard unsaved wording');
       await app.choose('Edit letter');
       expect(api.open).toHaveBeenCalledTimes(1);
       assertNoWords(app.host);

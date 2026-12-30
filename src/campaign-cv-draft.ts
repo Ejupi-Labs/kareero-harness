@@ -24,6 +24,7 @@ export type CvWordingDeparture = {
   showChoice(signal: AbortSignal): void;
 };
 export type CvDraftWorkspace = {
+  /** Make exits ask this screen until the returned function releases it. Several screens can hold one. */
   holdLeave(owner: CvWordingDeparture): () => void;
   orderIntent(binding: DraftBinding): LocalOrderIntent | undefined;
   rememberOrder(binding: DraftBinding, intent: LocalOrderIntent | undefined): void;

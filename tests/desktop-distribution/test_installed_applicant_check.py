@@ -81,19 +81,23 @@ class RouteReceiptTests(unittest.TestCase):
                 module = SimpleNamespace(Desktop=Mock(return_value=desktop))
                 receipt = check.new_receipt(route, PINS)
                 registry = Mock()
+                shared = Mock()
                 with patch.dict(sys.modules, {"installed_applicant_window": module}), \
                         patch.dict(check.os.environ, {"XDG_CONFIG_HOME": "/synthetic/config",
                                                       "XDG_DATA_HOME": "/synthetic/data"}), \
                         patch.multiple(check, account_preflight=Mock(return_value=Path("/synthetic")),
                                        install_package=Mock(return_value=Path("/synthetic/kareero")),
                                        absent_enrollment=Mock(), fact_evidence=Mock(return_value="e" * 64),
+                                       leave_shared_folder=shared, private_object=Mock(),
                                        original_registry=registry), \
                         patch.object(check.os.path, "lexists", return_value=False), \
                         self.assertRaises(check.CheckFailure) as failure:
                     check.prove_route(SimpleNamespace(route=route), PINS, receipt)
                 registry.assert_not_called()
                 self.assertEqual(failure.exception.reason, "window-close-timeout")
-                self.assertEqual(receipt["observations"][-1], "enrollment-confirmed")
+                self.assertEqual(receipt["observations"][-1], "goal-saved")
+                app.create_goal.assert_called_once_with(check.GOAL)
+                self.assertEqual(shared.call_count, int(route == "existing-fact"))
                 desktop.launch.assert_called_once_with()
                 app.confirm_applicant.assert_called_once_with()
                 app.close.assert_called_once_with()
@@ -194,6 +198,14 @@ class RouteReceiptTests(unittest.TestCase):
 
 
 class NativeRecordTests(unittest.TestCase):
+    def test_the_folder_left_before_a_visit_is_open_to_its_group(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "data"
+            check.leave_shared_folder(folder)
+            self.assertEqual(folder.stat().st_mode & 0o7777, 0o775)
+            with self.assertRaises(check.CheckFailure):
+                check.private_object(folder, True)
+
     def test_only_on_screen_review_values_and_exact_native_confirmation_time_qualify(self):
         def node(text, rect, role="paragraph"):
             return {"name": text, "text": "", "role": role, "states": {"VISIBLE", "SHOWING"}, "rect": rect}

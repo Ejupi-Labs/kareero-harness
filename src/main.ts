@@ -17,7 +17,7 @@ import { createNativeConnectionActions } from './native-connection-actions';
 import { mountAgentSession, type AgentView } from './agent-session';
 import { createAgentAdapter, createAgentChoices, type AgentAction, type AgentAdapter, type ReadAgentChoices } from './local-agent-session';
 import { createOnlineDiscovery, type OnlineDiscovery } from './local-online-discovery';
-import { mountOnlineDiscovery } from './online-discovery';
+import { mountOnlineDiscovery, type KeptSearch } from './online-discovery';
 import { mountCampaignActivity } from './campaign-activity';
 import { createLocalCampaignActivity } from './local-campaign-activity';
 import { createCampaignRunSettings } from './local-campaign-run-settings';
@@ -301,17 +301,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let mountedSearchGoal: GoalSummary | null = null;
   let goalDeparture: { route: Route; opener: HTMLElement | null; lifetime: AbortController } | undefined;
   const goalPackets = new Map<PacketDepartureRequest, string>();
-  let cvWordingDeparture: CvWordingDeparture | undefined;
+  // Every screen holding typed wording. An exit asks each of them.
+  const wordingDepartures = new Set<CvWordingDeparture>();
   const localCvOrder = new Map<string, LocalOrderIntent>();
+  // Each goal's unfinished online search, for this run of the app.
+  const keptSearches = new Map<string, KeptSearch>();
+  function keptSearch(goalId: string) {
+    const kept = keptSearches.get(goalId) ?? {};
+    keptSearches.set(goalId, kept);
+    return kept;
+  }
   const cvDraftWorkspace: CvDraftWorkspace = {
     holdLeave(owner) {
       cancelGoalDeparture();
-      cvWordingDeparture = owner;
-      return () => {
-        if (cvWordingDeparture !== owner) return;
-        cvWordingDeparture = undefined;
-        cancelGoalDeparture();
-      };
+      wordingDepartures.add(owner);
+      return () => { if (wordingDepartures.delete(owner)) cancelGoalDeparture(); };
     },
     orderIntent(binding) { return localCvOrder.get(binding.draftId); },
     rememberOrder(binding, intent) {
@@ -770,11 +774,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'listings') {
-      if (!manualListings) manualListings = mountManualListings(content, manualApi, adapter, leaveListingRoute, route.from?.goal ?? null, makeId);
+      if (!manualListings) manualListings = mountManualListings(content, manualApi, adapter, leaveListingRoute, route.from?.goal ?? null, makeId, cvDraftWorkspace);
       return;
     }
     if (route.kind === 'applications') {
-      if (!applications) applications = mountApplications(content, () => showToday('applications'));
+      if (!applications) applications = mountApplications(content, () => showToday('applications'), cvDraftWorkspace);
       return;
     }
     if (route.kind === 'campaign-activity') {
@@ -802,7 +806,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (!draftReview) {
         draftReview = mountGoalDraftReview(
           content, options.draftAdapter ?? createDraftAdapter(), () => goToday('goal-draft'),
-          id => { void openGoal(id, 'confirmed'); }, draftRequest,
+          id => { void openGoal(id, 'confirmed'); }, draftRequest, cvDraftWorkspace,
         );
       }
       return;
@@ -919,13 +923,24 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         goalManualListings.setExpanded(expanded.includes('manual-shelf'));
         vacancies.setExpanded(expanded.includes('panta-shelf'));
       }
-      schedule = mountLocalSearchSchedule(place('.local-search-schedule'), searchGoal);
+      schedule = mountLocalSearchSchedule(place('.local-search-schedule'), searchGoal, undefined, cvDraftWorkspace);
       mountedSearchGoal = searchGoal;
       search.mount(place('.goal-search-host'), searchGoal);
     }
     if (position.top !== undefined && doc.scrollingElement) doc.scrollingElement.scrollTop = position.top;
     const showProblem = route.kind === 'editor' && draft?.error?.field === focus;
     restoreFocus(focus ?? oldKey, focus ? undefined : selection, position.preserve, showProblem, position.fallback);
+  }
+
+  /** The button often rests on the lower edge of the window, and what it opened starts below it. */
+  function revealEarlierGoals(paging: boolean) {
+    const toggle = content.querySelector<HTMLElement>('[data-focus="toggle-earlier-goals"]');
+    const active = doc.activeElement;
+    // Some WebKit views leave the page itself focused after a pointer press on a button.
+    if (!toggle || (active !== toggle && (paging || active !== doc.body))) return;
+    const [first, ...others] = content.querySelectorAll<HTMLElement>('[data-saved-row], .earlier-actions > *');
+    revealWorkspaceControl(toggle, first, others);
+    reading.revealed();
   }
 
   async function loadEarlierGoals(afterGoalId?: string) {
@@ -938,6 +953,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     earlier = { state: 'loading', goals: before, nextGoalId: afterGoalId ?? null, retrying: earlier.state === 'unavailable' };
     announce('Checking earlier goals…');
     render();
+    revealEarlierGoals(!!afterGoalId);
     const stillReadingHere = reading.capture();
     let result;
     try { result = await adapter.listSavedGoals(afterGoalId); }
@@ -951,6 +967,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (!page) {
       earlier.state = 'unavailable';
       render(retainsFocus && key === 'load-earlier-goals' ? 'retry-earlier-goals' : null, { preserve });
+      if (!preserve) revealEarlierGoals(!!afterGoalId);
       announce('Can’t check earlier goals right now.');
       return;
     }
@@ -960,6 +977,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const added = page.goals.find(({ id }) => isEarlierGoal(id, recent, confirmed));
     const fromPageControl = key === 'load-earlier-goals' || key === 'retry-earlier-goals';
     render(retainsFocus && fromPageControl ? (added ? earlierGoalFocus(added.id) : 'toggle-earlier-goals') : null, { preserve });
+    if (!preserve) revealEarlierGoals(!!afterGoalId);
   }
 
   async function loadToday() {
@@ -1019,7 +1037,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (goalDeparture && goalDeparture.route === route && goalDeparture.opener === opener) {
       // Choosing the same exit again returns to the question already asked.
-      cvWordingDeparture?.showChoice(goalDeparture.lifetime.signal);
+      for (const wording of wordingDepartures) wording.showChoice(goalDeparture.lifetime.signal);
       return;
     }
     cancelGoalDeparture();
@@ -1037,11 +1055,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       : route.kind === 'agent' ? route.goal.id : route.kind === 'agent-tool' ? route.from.goal.id : null;
     const requests = [...goalPackets].filter(([, owner]) => owner === goalId).map(([request]) => request);
     const approvals: PacketDepartureApproval[] = [];
-    const wording = cvWordingDeparture;
-    let wordingApproval: CvWordingDepartureApproval | undefined;
+    const wording = [...wordingDepartures];
+    const wordingApprovals: CvWordingDepartureApproval[] = [];
     const current = () => goalDeparture === attempt && !disposed && route === attempt.route && epoch === sequence
       && (!opener || opener.isConnected && root.contains(opener)) && approvals.every(approval => approval.current())
-      && cvWordingDeparture === wording && (!wordingApproval || wordingApproval.current())
+      && wordingDepartures.size === wording.length && wording.every(owner => wordingDepartures.has(owner))
+      && wordingApprovals.every(approval => approval.current())
       && (!authority || authority.current());
     function checkPackets(index = 0): boolean | Promise<boolean> {
       for (; index < requests.length; index++) {
@@ -1057,21 +1076,20 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       }
       return current();
     }
-    const checkExistingDeparture = () => {
+    function checkWording(index = 0): boolean | Promise<boolean> {
       if (!current()) return false;
-      const leaveSearch = () => mountedSearchGoal ? search.beforeLeave() : true;
-      if (!wording) return leaveSearch();
+      if (index === wording.length) return mountedSearchGoal ? search.beforeLeave() : true;
       const check = (approval: CvWordingDepartureApproval | false) => {
         if (!approval || !current() || !approval.current()) return false;
-        wordingApproval = approval;
-        return leaveSearch();
+        wordingApprovals.push(approval);
+        return checkWording(index + 1);
       };
-      const approval = wording.approve(attempt.lifetime.signal);
+      const approval = wording[index].approve(attempt.lifetime.signal);
       return approval instanceof Promise ? approval.then(check) : check(approval);
-    };
+    }
     const finish = (allowed: boolean) => {
       if (goalDeparture !== attempt) return;
-      const canLeave = allowed && approvals.length === requests.length && (!wording || !!wordingApproval) && current()
+      const canLeave = allowed && approvals.length === requests.length && wordingApprovals.length === wording.length && current()
         && (route.kind !== 'agent' || agentSession?.canLeave() !== false)
         && (route.kind !== 'personal-history-reply' || historyReply?.canLeave() !== false)
         && mayLeavePrivateExperience();
@@ -1085,11 +1103,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         // attachment return remains available.
         void Promise.resolve(checked)
           .then(allowed => allowed && current() && authority.verify())
-          .then(verified => verified && checkExistingDeparture())
+          .then(verified => verified && checkWording())
           .then(finish, () => finish(false));
       } else {
-        const decision = typeof checked === 'boolean' ? checked && checkExistingDeparture()
-          : checked.then(allowed => allowed && checkExistingDeparture());
+        const decision = typeof checked === 'boolean' ? checked && checkWording()
+          : checked.then(allowed => allowed && checkWording());
         if (typeof decision === 'boolean') finish(decision);
         else void decision.then(finish, () => finish(false));
       }
@@ -1397,7 +1415,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         render();
         doc.getElementById('agent-applications')?.focus();
       };
-      if (origin.kind === 'detail') leaveCurrentGoal(handback); else handback();
+      // It removes this application and any one it covers, so it asks like the other exits.
+      leaveCurrentGoal(handback);
     }
     return mountCampaignPacketPicker(host, {
       goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,
@@ -1493,6 +1512,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (tool.kind === 'online-discovery') return mountOnlineDiscovery(content, {
       goal: from.goal, service: onlineDiscovery, makeId, back,
       profile: options.profileAdapter, readShortlist: options.readCampaignShortlist,
+      workspace: cvDraftWorkspace, kept: keptSearch(from.goal.id),
       openPacket: (host, row, onBack) => {
         // A row opened while another stays mounted beneath it shares that row's documents entry, which the one beneath returns.
         if (!materialsNavigationEnabled() || page.documentPacket) return mountSessionPacket(host, from, onBack, row);
@@ -1514,6 +1534,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     });
     if (tool.kind === 'gmail-approvals') return mountCampaignGmailMandate(content, {
       goal: from.goal, readChoices: readAgentChoices, makeId, back: () => back(), call: options.careerDocumentsInvoke,
+      workspace: cvDraftWorkspace,
     });
     if (tool.kind === 'campaign-packet') return mountSessionPacket(content, from, () => back());
     const registerPacket: RegisterGoalPacket = request => registerGoalPacket(from.goal.id, request);
@@ -2095,10 +2116,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
   function isGoalDepartureChoice(target: HTMLButtonElement) {
     return !!goalDeparture && (target.hasAttribute('data-packet-departure') ||
-      cvWordingDeparture?.ownsChoice(target, goalDeparture.lifetime.signal) === true);
+      [...wordingDepartures].some(owner => owner.ownsChoice(target, goalDeparture!.lifetime.signal)));
   }
   function canStartGoalDeparture() {
-    return cvWordingDeparture !== undefined ||
+    return wordingDepartures.size > 0 ||
       route.kind === 'agent' || route.kind === 'agent-tool' || (route.kind === 'detail' && route.state === 'ready');
   }
   function trackGoalDepartureKey(event: KeyboardEvent, target: EventTarget | null) {
