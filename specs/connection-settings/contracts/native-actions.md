@@ -9,6 +9,11 @@ owns protected key entry, official runtime selection and OAuth authorization.
   `{kind:'api_key',model}`, `{kind:'local_server',port,model}`, or
   `{kind:'copilot_subscription',model}`.
 - `connect_gmail_account`: `{requestId,clientId,useNativeClientSecret}`.
+- `stop_gmail_sign_in`: `{input:{requestId}}`, returning `{requestId,stopped}`.
+  It ends a wait for Google, as the [native contract](../../provider-connections/contracts/native-connections.md#signing-in-to-google)
+  describes. It is not a mutation with its own request ID.
+- `get_secret_entry` has no arguments and returns `{nativeEntry,terminalEntry}`,
+  both booleans, as the portal password list does. It is a read-only check.
 - `disconnect_provider_connection`: `{requestId,id,generation,kind}` where
   `kind` is `provider` or `gmail`.
 - `revoke_google_grant`: `{requestId,id,generation}`. Revocation is distinct
@@ -28,8 +33,12 @@ owns protected key entry, official runtime selection and OAuth authorization.
 A mutation result is `{requestId,outcome,connection}`. Its outcome is one of
 `configured`, `connected`, `disconnected`, `revoked`,
 `revocation_unconfirmed`, `cancelled`, `expired`, `refused`, `unsupported`,
-`unavailable`, `connection_changed` or `busy`; `connection` is either one
-validated `ConnectionStatus` or null. Invalid input fails with a fixed
+`unavailable`, `connection_changed`, `busy`, `store_missing`, `store_locked`,
+`store_timeout`, `not_stored`, `secret_unusable`, `entry_unavailable`,
+`no_browser`, `client_refused` or `google_unreachable`; `connection` is either one
+validated `ConnectionStatus` or null. The last three belong to a Gmail
+connection only, and the six before them to a Gmail or API-key connection. One
+which answers another action is a mismatched result. Invalid input fails with a fixed
 `invalid_input`. Unknown fields, uncorrelated results and malformed projections
 are rejected. Provider output, credential values and authorization URLs are not
 part of these responses.

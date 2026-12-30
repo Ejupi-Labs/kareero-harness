@@ -35,6 +35,83 @@ announced. Successful changes are displayed only after authoritative settlement
 and a fresh validated snapshot. Failed and cancelled operations retain the last
 independently confirmed data and state their actual limits.
 
+## Entering a secret
+
+The page reads `get_secret_entry` once with the connection list, and again on
+refresh until it has a valid answer. The native window wins over the terminal.
+
+| Answer | API key card | Gmail card |
+| --- | --- | --- |
+| Window | **Set up**. The key is asked in a separate window | **Set up**. A tick box, ticked at first: **Google gave me a client secret. Kareero will ask for it in a separate window, not on this page.** |
+| Terminal only | No **Set up**. The card shows the terminal command | **Set up** without the tick box. The editor shows the terminal command for a person who has a secret |
+| Neither | **Kareero has no protected way to enter a secret on this computer, so this connection cannot be set up here.** | The same sentence |
+| Not readable | **Kareero could not check how a secret is entered on this computer. Choose Refresh status.** | The same sentence |
+
+On a terminal system the API key card says **On this computer Kareero takes the
+key in Terminal, not on this page. Run this command as the same user, then choose
+Refresh status.**, shows
+`~/Applications/Kareero.app/Contents/MacOS/kareero-connection-secret add-openai --model MODEL_ID`
+and adds **Replace MODEL_ID with the name of the model. If Kareero is in another
+folder, change the start of the command.** The Gmail editor says **Here Kareero
+can only try without the client secret. To use the secret, run this in Terminal
+as the same user, then choose Refresh status.**, shows
+`~/Applications/Kareero.app/Contents/MacOS/kareero-connection-secret connect-gmail --client-id CLIENT_ID`
+and adds **Replace CLIENT_ID with your client ID. If Kareero is in another folder,
+change the start of the command.**
+
+## What the two editors explain
+
+The API key editor on a window system says **You need an API key from your OpenAI
+project and the name of a model it can use. OpenAI bills use of the key to that
+project. Models: https://developers.openai.com/api/docs/models** and **Kareero
+asks for the key in a separate window, not on this page, and keeps it in your
+computer’s password store.**
+
+The Gmail editor has the heading **Get a client ID from Google** and four numbered
+steps, with addresses as selectable text.
+
+1. Open https://console.developers.google.com/apis/library, choose or create a
+   project, search for the Gmail API and choose Enable.
+2. Open https://console.developers.google.com/auth/clients. If Google asks you to
+   register your app first, follow its steps. A name such as Kareero helps you
+   recognise it.
+3. Choose Create client, then the type Desktop app. Give it a name and choose
+   Create.
+4. Copy the client ID into the field below. Keep the client secret too: Google
+   shows it in full only once.
+
+It then says **Kareero then opens Google in your browser. Sign in there and give
+the permission to see your email address and to send email. Google may warn that
+it has not verified the app.** and **If your Google project is External and in
+Testing, Google ends this permission after 7 days. You then need to connect Gmail
+again.**
+
+The client ID, the model name and the tick box stay as chosen until a connection
+succeeds, so **Set up** shows them again after a failure.
+
+## What a failed connection says
+
+Each sentence states what happened and what to do. `unavailable` is followed by
+the request to review the current connections. N is the native consent limit in
+minutes.
+
+| Outcome | API key card | Gmail card |
+| --- | --- | --- |
+| `cancelled` | The key window was closed. OpenAI was not connected. Choose Set up to try again. | The sign-in was cancelled. Gmail was not connected. Choose Set up to try again. |
+| `secret_unusable` | The key was empty, too long, or had a space or a character that cannot be used. OpenAI was not connected. Choose Set up and enter the key again. | The client secret was empty, too long, the client ID itself, or had a space or a character that cannot be used. Gmail was not connected. Choose Set up and enter the secret again. |
+| `store_missing` | Kareero found no password store it can use, so it did not ask for your key. OpenAI was not connected. On Linux this means your desktop’s password store is not running or has no default keyring. Set that up, then choose Set up to try again. | Kareero found no password store it can use, so it did not open Google. Gmail was not connected. On Linux this means your desktop’s password store is not running or has no default keyring. Set that up, then choose Set up to try again. |
+| `store_locked` | Your computer’s password store stayed locked or refused Kareero, so Kareero did not ask for your key. OpenAI was not connected. Unlock the store, then choose Set up to try again. | Your computer’s password store stayed locked or refused Kareero, so Kareero did not open Google. Gmail was not connected. Unlock the store, then choose Set up to try again. |
+| `store_timeout` | Your computer’s password store did not answer in time, so Kareero did not ask for your key. OpenAI was not connected. Choose Set up to try again. | Your computer’s password store did not answer in time, so Kareero did not open Google. Gmail was not connected. Choose Set up to try again. |
+| `not_stored` | Kareero could not confirm that your computer’s password store saved the key, so OpenAI was not connected. Check that the store is unlocked, then choose Set up to try again. | Kareero could not confirm that your computer’s password store saved what Gmail needs, so Gmail was not connected. A permission you already gave may remain in your Google Account. Check that the store is unlocked, then choose Set up to try again. |
+| `entry_unavailable` | Kareero could not open its window for your key, so OpenAI was not connected. Keep Kareero’s window open and choose Set up to try again. | Kareero could not open its window for the client secret, so Gmail was not connected. Keep Kareero’s window open and choose Set up to try again. |
+| `no_browser` | Not used | Kareero could not open your web browser, so Gmail was not connected. Choose a default browser in your system settings, then choose Set up to try again. |
+| `expired` | Not used | The sign-in was not finished within N minutes. Gmail was not connected. If Google showed an error, follow what its page says. Then choose Set up to try again. |
+| `refused` | Kareero refused this setup, so OpenAI was not connected. Choose Set up to try again. | Google did not give Kareero the permission, so Gmail was not connected. Choose Set up to try again. |
+| `client_refused` | Not used | Google refused to finish the sign-in, so Gmail was not connected. Check that the client is a Desktop app, that the client ID is complete, and that you entered its client secret. If you no longer have the secret, add a new one on the client’s page at Google. Then choose Set up to try again. |
+| `google_unreachable` | Not used | Google could not be reached or could not finish the sign-in just now. Gmail was not connected. Check your internet connection, then choose Set up to try again. |
+| `unsupported` | Kareero cannot make this connection on this computer, so OpenAI was not connected. You can set up a local AI model instead. | Kareero cannot make this connection on this computer, so Gmail was not connected. Check for a newer version of Kareero. |
+| `unavailable` | OpenAI was not connected, and Kareero could not find out why. | Gmail was not connected, and Kareero could not find out why. |
+
 ## Actions that wait for a person
 
 The Gmail sign-in and the entry of a key in the native protected window wait for
@@ -45,14 +122,18 @@ the interface, and a test compares it with the native limits. Every other action
 keeps the short limit. A person typing in a protected window has no time limit,
 so the reply that follows the wait still settles the request.
 
-While the page waits it says what to do: in the browser, sign in, allow the
-permission or cancel there; or enter the key in the window Kareero opened. A
-cancelled, refused, expired or failed sign-in says that Gmail was not connected
-and what to do next. When the person chose to enter the client secret in the
-protected window, a refusal names both possible causes: the secret was not usable,
-or Google did not give the permission. A failure which the native side cannot tell
-apart names the network, the web browser which should open, the computer's password
-store and the Google client ID and secret. When no reply arrives within the limit, the page offers the explicit check.
+While the page waits it says what to do. For a key: enter it in the window
+Kareero opened, after unlocking the password store if the computer asks. For
+Gmail: enter the client secret in the window when one was chosen, then in the
+browser sign in and give the permission within the stated minutes. The minutes
+the page states are the native limit, and a test compares them.
+
+While a Gmail sign-in is not settled the page offers **Stop sign-in** beside the
+message. A previous action found still in progress when the page opens offers it
+too, and says it applies to a sign-in. The reply to the original request, or the
+explicit check, then reports the outcome. When the native side answers that it is
+not waiting for Google, or does not answer, the page says so and keeps waiting.
+When no reply arrives within the limit, the page offers the explicit check.
 
 A known result stays known. When the connection list cannot be read after it,
 refreshing the status or checking the previous action shows that result again and
@@ -71,7 +152,8 @@ its availability not checked. It is not called unconfirmed or unavailable. This
 holds only while the saved connections are in the current format. Connections in
 an older format cannot be used and keep **Not confirmed** and **Unavailable**.
 
-Synthetic tests must cover separate local disconnect and Google revoke, exact
+Synthetic tests must cover every outcome on both cards, each answer about secret
+entry, stopping a sign-in, separate local disconnect and Google revoke, exact
 connection/generation and operation correlation, consent and cancellation,
 focus ownership, duplicate activation, unknown and delayed results, navigation,
 restart recovery, malformed responses, unsupported capabilities and secret-free

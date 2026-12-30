@@ -4,7 +4,7 @@
 
 Include the existing `kareero-connection-secret` executable in the native Linux and Apple Silicon macOS packages. On Linux, the per-user installer exposes it in `~/.local/bin` through the active release. On macOS, the installed app includes it at `Kareero.app/Contents/MacOS/kareero-connection-secret`. The helper belongs to the same locked source build as the desktop. On macOS it receives an ad hoc signature before the enclosing bundle is signed and verified.
 
-The terminal command uses the same local provider catalog and action ledger as Settings. It obtains an OpenAI API key through its existing hidden terminal prompt and stores it in the current user's system credential store. The guide identifies the catalog path, the required Secret Service session or Keychain, and the recorded connection ID and generation needed to disconnect. Terminal entry grants no model request and preserves the existing connection recovery behavior. This distribution change leaves platform prompts, native command semantics, provider transport and Windows packaging as they are.
+The terminal command uses the same local provider catalog and action ledger as Settings. It obtains an OpenAI API key through its existing hidden terminal prompt and stores it in the current user's system credential store. The guide identifies the catalog path, the required Secret Service session or Keychain, and the recorded connection ID and generation needed to disconnect. Terminal entry grants no model request and preserves the existing connection recovery behavior. This distribution change leaves platform prompts, native command semantics, provider transport and Windows packaging as they are. [Connecting from the terminal](#connecting-from-the-terminal) describes the later change to what the helper does.
 
 ## Implementation plan
 
@@ -20,3 +20,57 @@ The terminal command uses the same local provider catalog and action ledger as S
 - The Apple Silicon archive contains the expected helper bytes before signing. The helper is signed before the enclosing app, and the installed bundle passes signature verification. The terminal command can be found next to the executable from the installed app path.
 - In a disposable account or credential-store session, run the installed helper on a synthetic key without echo, confirm the matching connection and vault item, then disconnect it. The item is absent afterward and neither the terminal output nor the catalog files disclose the key. Test the actual Linux Secret Service and macOS Keychain independently. Only a platform with an observed runtime result is marked as verified.
 - Describe the tested macOS installed scope in the README and terminal guide. Report opening the installed app and rollback, the installed ARM64 helper's entry and disconnection, and the limit of Keychain evidence separately. The independent value read timed out and the app's own key read and request path remain unqualified by that test. Review both documents against the fixed results without inferring an error in the app.
+
+## Connecting from the terminal
+
+The helper connects and disconnects both OpenAI and Gmail, through the same native
+steps and [outcomes](contracts/native-connections.md#outcomes-of-a-new-connection)
+as Settings.
+
+- `add-openai --model ID` and `connect-gmail --client-id ID`. At the Google prompt,
+  Enter alone means there is no client secret.
+- `disconnect` accepts OpenAI and Gmail connections and reads the kind from the
+  saved list.
+- `--store` is optional. The default is `provider-connections.sqlite3` in the data
+  folder the app uses. A path whose folder does not exist, or whose file has
+  another name, is refused before any prompt, with nothing created.
+- One order: is another change open, can the password store save, prompt, start.
+  A busy helper and a missing store never prompt.
+- The secret is read before the operation is recorded, so ending the program at
+  the prompt leaves no marker. Ctrl+C while the helper waits for Google stops the
+  sign-in, removes the new client secret and clears the marker.
+- The machine-readable JSON stays on standard output as it is. Sentences go to
+  standard error.
+- After a clear failure the helper prints its sentence and clears its own marker.
+  After `unavailable` or `busy` it prints the `acknowledge` command with the ID
+  that `status` reports.
+
+| Case | Sentence |
+| --- | --- |
+| OpenAI prompt | OpenAI API key (input hidden): |
+| Google prompt | Google client secret (input hidden, press Enter if you have none): |
+| Success | Connected. In Kareero, open Settings, then Connections, and choose Refresh status. |
+| Data folder missing | Kareero has no data folder at PATH. Open Kareero once as this user, then run this command again. If Kareero is started with another XDG_DATA_HOME, set the same value here. Nothing was saved. |
+| Wrong file name | The store must be the file provider-connections.sqlite3 in Kareero's data folder. Leave out --store to use the usual place. Nothing was saved. |
+| `cancelled` | The sign-in was stopped. Nothing was connected. Run the command again when you are ready. |
+| `secret_unusable` | The value was empty, too long, the client ID itself, or had a space or a character that cannot be used. Nothing was connected. Run the command again. |
+| `store_missing` | Kareero found no password store it can use, so it asked for nothing. On Linux this means your desktop's password store is not running or has no default keyring. Set that up, then run the command again. |
+| `store_locked` | Your computer's password store stayed locked or refused Kareero, so it asked for nothing. Unlock the store, then run the command again. |
+| `store_timeout` | Your computer's password store did not answer in time, so Kareero asked for nothing. Run the command again. |
+| `not_stored` | Kareero could not confirm that your computer's password store saved what was needed, so nothing was connected. A permission you already gave may remain in your Google Account. Check that the store is unlocked, then run the command again. |
+| `no_browser` | Kareero could not open your web browser. Choose a default browser, then run the command again. |
+| `expired` | The sign-in was not finished within 5 minutes. If Google showed an error, follow what its page says. Then run the command again. |
+| `refused` | Google did not give Kareero the permission. Run the command again. |
+| `client_refused` | Google refused to finish the sign-in. Check that the client is a Desktop app, that the client ID is complete, and that you entered its client secret. Then run the command again. |
+| `google_unreachable` | Google could not be reached or could not finish the sign-in just now. Check your internet connection, then run the command again. |
+| `unsupported` | Kareero cannot make this connection on this computer. |
+| `busy` | Another connection change is open or waits for your review. Finish it in Kareero under Settings, Connections. If none is open, review the connections, then run: kareero-connection-secret acknowledge --request-id ID |
+| `unavailable` | Kareero could not find out why this failed. Review the connections in Settings, Connections, then run: kareero-connection-secret acknowledge --request-id ID |
+
+Acceptance, with synthetic values, a fake or disposable store and loopback
+addresses: without `--store` the helper uses the folder of the app identifier; a
+missing folder or another file name is refused before the prompt; a clear failure
+is followed by a second attempt which is not busy; after `unavailable` or `busy`
+the printed command carries the ID that `status` reports; ending the program at
+the prompt leaves no marker; an interrupt during the browser wait removes the
+secret and the marker; `disconnect` removes a synthetic Gmail connection.
