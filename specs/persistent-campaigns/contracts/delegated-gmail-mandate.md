@@ -153,7 +153,7 @@ While that check fails:
 Show the first of these that applies, with what the person can do:
 
 - revoked, expired, paused or attempt cap reached, as before;
-- **Approved, cannot send now** when the worker's campaign check refuses the approved campaign revision. Say which: background search is off, the campaign is paused, the campaign revision is revoked or expired, or the campaign or its criteria changed;
+- **Approved, cannot send now** when the worker's campaign check refuses the approved campaign revision. Say which: background search is off, the campaign is paused, the campaign revision is revoked or expired, or the campaign or its criteria changed. When the campaign cannot be read, say so and ask for a refresh; do not report a change;
 - **Approved, nothing is running** until the worker has recorded a check of this approval within the last five minutes;
 - **Active** otherwise.
 
