@@ -51,11 +51,12 @@ cancelled, refused, expired or failed sign-in says that Gmail was not connected
 and what to do next. When the person chose to enter the client secret in the
 protected window, a refusal names both possible causes: the secret was not usable,
 or Google did not give the permission. A failure which the native side cannot tell
-apart names the network, the computer's password store and the Google client ID and
-secret. When no reply arrives within the limit, the page offers the explicit check.
+apart names the network, the web browser which should open, the computer's password
+store and the Google client ID and secret. When no reply arrives within the limit, the page offers the explicit check.
 
 A known result stays known. When the connection list cannot be read after it,
-refreshing the status shows that result again and never calls it unconfirmed.
+refreshing the status or checking the previous action shows that result again and
+never calls it unconfirmed. A check which cannot read the list says so aloud.
 Checking the previous action while a review is being saved, and leaving and
 returning during the check which follows a busy reply, both end in a page which
 accepts the next action.
