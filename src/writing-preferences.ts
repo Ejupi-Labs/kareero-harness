@@ -196,7 +196,7 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     context.textContent = '';
     const kept = !words ? [] : [make('p', 'Kareero could not confirm that this direction was saved. You can select and copy your words. Until you close Kareero, it shows them again if it can verify this applicant and they were not saved.'),
       wording(words.text), make('p', languageNames(words.languages), 'writing-preferences-meta')];
-    body.replaceChildren(make('p', 'Kareero could not verify the current applicant or writing preferences. You can open Career profile to review the applicant.'),
+    body.replaceChildren(make('p', 'Kareero could not verify the current applicant or writing preferences. You can open Career profile to check applicant setup.'),
       ...kept, button('Open Career profile', () => leave(options.onCareerProfile), true));
     status.textContent = 'Writing preferences are unavailable.';
     if (owned) heading.focus({ preventScroll: true });
@@ -214,8 +214,8 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
         ? 'Kareero stopped while saving a writing direction. Your saved directions and earlier letters are unavailable until that save is finished. Finishing completes the change you confirmed if it had reached storage.'
         : kind === 'failed'
           ? finishing
-            ? 'Kareero could not confirm that the save was finished. You can try again, or open Career profile to review the applicant.'
-            : 'Kareero could not confirm that writing preferences were set up. You can try again, or open Career profile to review the applicant.'
+            ? 'Kareero could not confirm that the save was finished. You can try again, or open Career profile to check applicant setup.'
+            : 'Kareero could not confirm that writing preferences were set up. You can try again, or open Career profile to check applicant setup.'
           : 'Kareero found no saved writing directions for this applicant. Setting up creates empty storage on this computer. It does not change your profile or letters.';
     context.textContent = '';
     body.replaceChildren(make('p', text), refused

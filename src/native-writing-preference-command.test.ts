@@ -1319,7 +1319,7 @@ describe('reviewing the applicant from the current writing preferences entry', (
     return { call, firstUse, confirm, check };
   }
   async function review(app: App) {
-    await app.click('Check applicant for writing');
+    await app.click('Open applicant setup');
     const input = app.root.querySelector<HTMLInputElement>('#applicant-display-name')!;
     expect(input).toBeTruthy(); input.focus(); input.value = proposed.displayName;
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1331,8 +1331,9 @@ describe('reviewing the applicant from the current writing preferences entry', (
     expect(button.getAttribute('aria-describedby')).toContain('applicant-writing-disclosure');
     return button;
   }
-  async function leaveProfile(app: App, destination: 'Back to Settings' | 'Back to Cover letter preparation' | 'Back to Today') {
-    await app.click('Continue without writing preferences');
+  async function leaveProfile(app: App, destination: 'Back to Settings' | 'Back to Cover letter preparation' | 'Back to Today',
+    confirmed = true) {
+    await app.click(confirmed ? 'Back to Career profile' : 'Continue without applicant setup');
     expect(visibleButton(app.root, destination)).toBeDefined();
     await app.click(destination);
   }
@@ -1354,23 +1355,23 @@ describe('reviewing the applicant from the current writing preferences entry', (
     expect(app.actualHeading('No saved preferences')).toBe(false);
     await app.activate('Open Career profile');
     expect(visibleButton(app.root, 'Add a fact')).toBeDefined();
-    expect(visibleButton(app.root, 'Set up writing for this workspace')).toBeUndefined();
+    expect(visibleButton(app.root, 'Open applicant setup')).toBeDefined();
     expect(nativeApplicant.firstUse).not.toHaveBeenCalled();
     expect(nativeApplicant.call.mock.calls.filter(([name]) => name === 'review_local_applicant')).toEqual([]);
-    await app.click('Check applicant for writing');
+    await app.click('Open applicant setup');
     expect(nativeApplicant.firstUse).toHaveBeenCalledTimes(1);
     expect(app.root.querySelector('#applicant-display-name')).toBeNull();
     expect(visibleButton(app.root, 'Review a separate new applicant')).toBeUndefined();
     expect(visibleButton(app.root, 'Confirm this applicant')).toBeUndefined();
     if (outcome === 'original') {
-      await app.click('Check enrollment');
+      await app.click('Check applicant setup');
       expect(app.root.textContent).toContain('Applicant confirmed for this workspace.');
       expect(app.root.textContent).not.toContain('You can now set writing preferences');
       expect(nativeApplicant.check).toHaveBeenCalledTimes(1);
       expect(visibleButton(app.root, 'Confirm this applicant')).toBeUndefined();
       expect(visibleButton(app.root, 'Review a separate new applicant')).toBeUndefined();
     }
-    await app.click('Continue without writing preferences');
+    await app.click(outcome === 'original' ? 'Back to Career profile' : 'Continue without applicant setup');
     expect(visibleButton(app.root, 'Add a fact')).toBeDefined();
     await app.click(origin === 'letter' ? 'Back to Cover letter preparation' : 'Back to Settings');
     expect(document.activeElement).toBe(origin === 'letter' ? opener : visibleButton(app.root, 'Writing preferences'));
@@ -1430,7 +1431,7 @@ describe('reviewing the applicant from the current writing preferences entry', (
         expect(nativeApplicant.confirm).toHaveBeenCalledExactlyOnceWith('confirm_local_applicant', { input: { version: 2, reviewId: proposed.reviewId } });
         expect(app.root.querySelector('[data-focus="applicant-enrollment-status"]')?.textContent).toContain('You can now set writing preferences');
       }
-      await leaveProfile(app, 'Back to Cover letter preparation');
+      await leaveProfile(app, 'Back to Cover letter preparation', confirm);
       stale.click(); await flush();
       expect(preparation).toBe(app.root.querySelector('.material-preparation'));
       expect(app.field('language')).toBe(language); expect(language.value).toBe(' fr- ');
@@ -1456,7 +1457,7 @@ describe('reviewing the applicant from the current writing preferences entry', (
     await app.activate('Open Career profile'); const stale = await review(app);
     await app.click('Confirm this applicant'); stale.click(); await flush();
     expect(nativeApplicant.confirm).toHaveBeenCalledExactlyOnceWith('confirm_local_applicant', { input: { version: 2, reviewId: proposed.reviewId } });
-    await leaveProfile(app, 'Back to Settings');
+    await leaveProfile(app, 'Back to Settings', false);
     expect(document.activeElement).toBe(visibleButton(app.root, 'Writing preferences'));
     const before = app.root.textContent, focus = document.activeElement;
     response.resolve(confirmed); await flush(); stale.click();

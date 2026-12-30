@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { applicantProfileNeeded, applicantProfileUnverified } from './applicant-profile-notice';
+import { applicantProfileNeeded, applicantProfileUnverified, applicantSetupUnlocks } from './applicant-profile-notice';
 import type { CampaignShortlist } from './campaign-shortlist';
 import type { Goal, GoalAdapter, Invoke } from './local-goals';
 import { mountApp } from './main';
@@ -32,7 +32,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function openGoal(options: { applicantRecords?: boolean; applicantProfile?: () => Promise<unknown> } = {}) {
+async function openGoal(options: { applicantRecords?: boolean; applicantProfile?: () => Promise<unknown>;
+  writingPreferenceInvoke?: Invoke } = {}) {
   const adapter: GoalAdapter = {
     today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
     listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
@@ -85,10 +86,11 @@ it.each([
   for (const [entry, back] of pages) {
     find(entry)!.click();
     await vi.waitFor(() => expect(messages(message), entry).toHaveLength(1));
-    expect(button('Open Career profile setup'), entry).toBeTruthy();
+    expect(button('Open applicant setup'), entry).toBeTruthy();
+    expect(root.textContent, entry).toContain(applicantSetupUnlocks);
     button(back)!.click();
     await vi.waitFor(() => expect(find(entry), entry).toBeTruthy());
-    expect(button('Open Career profile setup')).toBeUndefined();
+    expect(button('Open applicant setup')).toBeUndefined();
   }
 });
 
@@ -99,8 +101,8 @@ it.each([
 ])('opens applicant setup from $entry and returns to the same goal', async ({ entry, focused }) => {
   await openGoal({ applicantProfile: async () => 'needed' });
   find(entry)!.click();
-  await vi.waitFor(() => expect(button('Open Career profile setup')).toBeTruthy());
-  button('Open Career profile setup')!.click();
+  await vi.waitFor(() => expect(button('Open applicant setup')).toBeTruthy());
+  button('Open applicant setup')!.click();
   await vi.waitFor(() => expect(document.activeElement?.id).toBe('applicant-setup-heading'));
   button('Back to goal')!.click();
   await vi.waitFor(() => expect(root.querySelector('#saved-goal-heading')?.textContent).toBe(goal.title));
@@ -113,5 +115,62 @@ it('keeps the ordinary unavailable wording when the profile is confirmed', async
   find('[data-action="open-followed-companies"]')!.click();
   await vi.waitFor(() => expect(messages('Followed companies are unavailable for this goal.')).toHaveLength(1));
   expect(read).toHaveBeenCalledTimes(1);
-  expect(button('Open Career profile setup')).toBeUndefined();
+  expect(button('Open applicant setup')).toBeUndefined();
+});
+
+it('says nothing about applicant setup on a desktop which cannot read applicant records', async () => {
+  vi.stubGlobal('isTauri', true);
+  const invoked = vi.fn(async () => ({ status: 'held' }));
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke: invoked });
+  await openGoal();
+  find('[data-action="today"]')!.click();
+  await vi.waitFor(() => expect(button('Career profile')).toBeTruthy());
+  button('Career profile')!.click();
+  await vi.waitFor(() => expect(root.querySelector('#profile-heading')).toBeTruthy());
+  expect(root.querySelector('[data-profile-action="applicant-setup"]')).toBeNull();
+  expect(root.querySelector('[data-profile-action="return-applicant"]')).toBeNull();
+  expect(root.querySelector('main')!.textContent).not.toMatch(/applicant/i);
+  expect(invoked.mock.calls.filter(call => /applicant/.test(String((call as unknown[])[0])))).toEqual([]);
+});
+
+const review = id(3);
+const presentation = { reviewId: review, displayName: 'Synthetic applicant', workspaceCode: 'abc123-def456' };
+const enrollingInvoke: Invoke = async (command, args) => {
+  const input = (args as { input: { action?: string } }).input;
+  if (command === 'check_local_applicant') return { status: 'ready' };
+  if (command === 'review_local_applicant') return input.action === 'read_generation'
+    ? { status: 'generation', generation: id(4) } : { status: 'named_proposal', presentation };
+  if (command === 'confirm_local_applicant') return { status: 'confirmed', reviewId: review, presentation,
+    restartVerified: true, writingPrepared: true,
+    receipt: { operationId: id(5), applicantId: id(6), enrollmentGeneration: id(7), selectionGeneration: id(10) } };
+  throw new Error('Unavailable');
+};
+
+it.each([
+  { entry: '[data-action="open-followed-companies"]', back: 'Back to followed companies', heading: 'Followed companies' },
+  { entry: '[data-action="verified-openings"]', back: 'Back to previously verified openings', heading: 'Previously verified openings' },
+  { entry: '[data-action="verified-opening-history"]', back: 'Back to requirements and evidence', heading: 'Requirements and evidence' },
+  { entry: '[aria-label^="Application history"]', back: 'Back to application history', heading: 'Application history' },
+])('returns to the chosen page after setup: $heading', async ({ entry, back, heading }) => {
+  let state = 'needed';
+  await openGoal({ applicantProfile: async () => state, writingPreferenceInvoke: enrollingInvoke });
+  find(entry)!.click();
+  await vi.waitFor(() => expect(button('Open applicant setup')).toBeTruthy());
+  button('Open applicant setup')!.click();
+  await vi.waitFor(() => expect(button('Review a separate new applicant')).toBeTruthy());
+  expect(root.textContent).toContain(applicantSetupUnlocks);
+  expect(button(back)).toBeUndefined();
+  const name = root.querySelector<HTMLInputElement>('#applicant-display-name')!;
+  name.value = presentation.displayName;
+  name.dispatchEvent(new Event('input', { bubbles: true }));
+  button('Review a separate new applicant')!.click();
+  await vi.waitFor(() => expect(button('Confirm this applicant')).toBeTruthy());
+  state = 'confirmed';
+  button('Confirm this applicant')!.click();
+  await vi.waitFor(() => expect(button(back)).toBeTruthy());
+  expect(button('Back to goal')).toBeTruthy();
+  button(back)!.click();
+  await vi.waitFor(() => expect(root.querySelector('main:not([hidden]) h1')?.textContent).toContain(heading));
+  await vi.waitFor(() => expect(document.activeElement?.tagName).toBe('H1'));
+  expect(document.activeElement?.textContent).toContain(heading);
 });

@@ -181,7 +181,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const readApplicantProfile = options.applicantProfile ??
     (applicantHost ? () => invoke('read_applicant_profile_state') : undefined);
   let profileNotice: { route: Route; node: HTMLElement } | undefined;
-  let profileGoalReturn: { from: Detail; focus: string } | undefined;
+  let profileGoalReturn: { from: Detail; focus: string; page: string; posting?: SelectedHistoryPosting } | undefined;
   const officialCompanyChecks = options.officialCompanyChecks ??
     (hostWindow?.__KAREERO_COMPANY_SOURCE_CHECK__ === 1 && isTauri());
   const officialCompanyWebsites = options.officialCompanyWebsites ??
@@ -271,6 +271,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     position: ReturnType<typeof captureDocumentScroll>; opener: HTMLElement | null; returnPreparation?: (restoreFocus: boolean) => void } | undefined;
   const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: returnFromCareerProfile,
     returnTo: () => writingProfileReturn?.destination ?? (profileGoalReturn ? 'goal' : undefined),
+    applicantSetup: applicantRecords || !!writingInvoke,
+    chosenPage: () => profileGoalReturn?.page,
+    onChosenPage: () => { void reopenChosenPage(); },
     ...(writingInvoke ? {
       reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
       applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),
@@ -1692,21 +1695,40 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return held;
   }
 
-  /** Open the place where an applicant is confirmed, keeping the goal to come back to. */
+  /** Open the place where an applicant is confirmed, keeping the goal and page to come back to. */
   function openApplicantSetup() {
-    let from: Detail, focus: string;
-    if (route.kind === 'followed-companies') [from, focus] = [route.from, 'open-followed-companies'];
-    else if (route.kind === 'verified-openings') [from, focus] = [route.from, route.history ? 'verified-opening-history' : 'verified-openings'];
-    else if (route.kind === 'prior-application-history') [from, focus] = [route.from, 'campaign-shortlist-heading'];
-    else if (route.kind === 'agent-tool') [from, focus] = [route.from.from, route.tool.kind];
+    const verified = (history: boolean) => history
+      ? { focus: 'verified-opening-history', page: 'requirements and evidence' }
+      : { focus: 'verified-openings', page: 'previously verified openings' };
+    let back: NonNullable<typeof profileGoalReturn>;
+    if (route.kind === 'followed-companies') back = { from: route.from, focus: 'open-followed-companies', page: 'followed companies' };
+    else if (route.kind === 'verified-openings') back = { from: route.from, ...verified(route.history) };
+    else if (route.kind === 'prior-application-history') back = { from: route.from, focus: 'campaign-shortlist-heading',
+      page: 'application history', posting: route.posting };
+    else if (route.kind === 'agent-tool') back = { from: route.from.from, ...verified(route.tool.kind === 'verified-opening-history') };
     else return;
     leaveCurrentGoal(() => {
       epoch++; refreshAfterToday = false;
-      profileGoalReturn = { from, focus };
+      profileGoalReturn = back;
       route = { kind: 'profile' };
       render();
       profile.openApplicantSetup();
     });
+  }
+
+  /** Reopen the saved goal, then the page which asked for applicant setup. */
+  async function reopenChosenPage() {
+    if (!profileGoalReturn) return;
+    const { from, focus, posting } = profileGoalReturn;
+    profileGoalReturn = undefined;
+    const opening = openGoal(from.id, from.origin, focus, from.expandedSources);
+    const owner = epoch;
+    await opening;
+    if (disposed || epoch !== owner || route.kind !== 'detail' || route.state !== 'ready') return;
+    if (!posting) { content.querySelector<HTMLButtonElement>(`[data-action="${focus}"]`)?.click(); return; }
+    const child = route.entry?.openApplicationHistory(posting);
+    route = priorHistoryRoute(rememberOpenSources(route), posting, child);
+    render();
   }
 
   /** Verified openings and History explain their own state, so add only the missing profile. */
