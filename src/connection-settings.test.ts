@@ -664,11 +664,12 @@ describe('signing in to Gmail', () => {
     const ui = await signingIn();
     await vi.advanceTimersByTimeAsync(600_000);
     ui.click('native-check'); await tick();
-    await ui.answer('connected');
-    expectConnected(ui);
+    await ui.answer('unavailable');
+    const shown = ui.message();
+    expect(shown).toContain('Gmail could not be connected.'); expect(ui.element('native-ack')).not.toBeNull();
     // The check which never answered changes nothing afterwards.
     await vi.advanceTimersByTimeAsync(60_000);
-    expectConnected(ui);
+    expect(ui.message()).toBe(shown);
     ui.controller.dispose();
   });
 
