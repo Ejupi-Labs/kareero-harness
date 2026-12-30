@@ -23,7 +23,7 @@ The answer is one of:
 | The characters no font can show, each with its line | a character is in no font of the set, or a control or other sign which cannot be written |
 | The exact forms no font has, each with its line | a variation selector asks for a form the font of its character does not hold |
 | A regional form is needed, with the lines | there are Chinese characters and no regional form |
-| Too large, with the limit | more than 2,000 lines, 100,000 characters, 10,000 characters in a line, 32 marks on one letter, 100 pages or 1 MiB |
+| Too large, with the limit | more than 2,000 lines, 100,000 characters, 10,000 characters in a line, 64 characters in one cluster such as a letter with its marks, 100 pages or 1 MiB |
 
 A language tag which is not well formed, an empty title, no text at all and a
 failure inside a library are errors. A failure inside a library is caught, so that
@@ -54,7 +54,8 @@ are filled and also drawn with a thin outline of the same colour.
 ## Pages
 
 - A4, margins of 25.4 mm, colour 222222, no header, footer or page number.
-- Title 20 pt, heading 13 pt, body 10.5 pt, line height 1.3, 6 pt after a
+- Title 20 pt, heading 13 pt, body 10.5 pt, line height 1.3 (2.0 in Nastaliq,
+  whose lines otherwise run into each other), 6 pt after a
   paragraph. Each line of the input is aligned to the start side of its direction.
   No justification and no hyphenation. A word wider than the page is broken.
 - A title or heading stays with what follows. At least two lines of a paragraph

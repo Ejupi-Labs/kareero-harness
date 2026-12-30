@@ -1,0 +1,16 @@
+[package]
+license = "AGPL-3.0-only"
+name = "pdf-document"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+krilla = { version = "=0.8.2", default-features = false }
+parley = { version = "=0.14.0", default-features = false, features = ["std", "complex-scripts"] }
+skrifa = "=0.42.1"
+icu_properties = "=2.4.0"
+sha2 = "0.10"
+serde_json = "1"
+
+[workspace]
