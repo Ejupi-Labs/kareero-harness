@@ -1653,6 +1653,10 @@ impl Mail for CampaignMailFixture {
     }
 }
 
+/// The posting a returning person checks again before sending, when the
+/// journey has one.
+type Returning<'a> = Option<&'a dyn Fn() -> provider_connections::greenhouse::PostingObservation>;
+
 pub(crate) async fn exercise_campaign_gmail(
     root: &Path,
     goal: &str,
@@ -1660,8 +1664,7 @@ pub(crate) async fn exercise_campaign_gmail(
     source: &crate::vacancy_assessment::EvidenceSource,
     letter_version: &str,
     documents: [&[u8]; 2],
-    lost: bool,
-    returning: Option<&dyn Fn() -> provider_connections::greenhouse::PostingObservation>,
+    (lost, returning): (bool, Returning<'_>),
 ) {
     exercise_scoped_gmail(
         root,
@@ -1670,8 +1673,7 @@ pub(crate) async fn exercise_campaign_gmail(
         source,
         (letter_version, "letter.docx"),
         documents,
-        lost,
-        returning,
+        (lost, returning),
     )
     .await;
 }
@@ -2047,8 +2049,7 @@ pub(crate) async fn exercise_panta_gmail(
         source,
         (letter_version, "Cover letter.docx"),
         documents,
-        lost,
-        None,
+        (lost, None),
     )
     .await;
 }
@@ -2060,8 +2061,7 @@ async fn exercise_scoped_gmail(
     source: &crate::vacancy_assessment::EvidenceSource,
     (letter_version, letter_filename): (&str, &str),
     documents: [&[u8]; 2],
-    lost: bool,
-    returning: Option<&dyn Fn() -> provider_connections::greenhouse::PostingObservation>,
+    (lost, returning): (bool, Returning<'_>),
 ) {
     use crate::campaign::source_check;
     let store = Store::new(root);

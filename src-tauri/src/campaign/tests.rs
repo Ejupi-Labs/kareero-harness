@@ -1507,8 +1507,7 @@ fn exercise_document_handoff(mail_response_lost: Option<bool>, returning: bool) 
                 receipt.source(),
                 &saved.file_version_id,
                 [original.as_slice(), docx.as_slice()],
-                lost,
-                returning.then_some(&posting as &dyn Fn() -> _),
+                (lost, returning.then_some(&posting as &dyn Fn() -> _)),
             )
             .await;
             return;
