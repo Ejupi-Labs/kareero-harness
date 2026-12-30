@@ -6,9 +6,52 @@ An applicant can explicitly exclude a verified employer from active searches and
 
 ## Availability
 
-**Excluding an employer is not available.** An ordinary build shows no Excluded employers screen or Exclude employer action and registers no command which saves or reinstates an exclusion. Nothing that searches or sends is offered an exclusion to respect. The screens and native owners described here are exercised only by controlled tests until every route in this specification honors the decision.
+**Kareero offers a narrower decision than the one this specification designs: Never apply to this employer.** It is described in the next section and is available in every build. The rest of this document, from **User Scenarios & Testing** on, designs the larger feature with verified companies, private notes and filtered search. That feature is **not available**: an ordinary build shows no screen and registers no command for it, and its records are not read by anything that sends.
 
-A saved decision cannot exist in an ordinary workspace, so preparing an open application never answers that the employer is excluded.
+## Never apply to this employer
+
+### The promise
+
+Kareero will not send an application to an excluded employer or fill in its form. It applies to every route which sends: one Gmail application, a list of Gmail applications, a recurring approval, filling and submitting a form in the browser, the test portal, and a retry of any of them, including approvals given before the exclusion. Jobs stay visible. Kareero cannot recognise an employer which a listing does not name, a recruiter who posts on its behalf, or another legal name, board account and web domain.
+
+### What a person does
+
+- Chooses **Never apply to this employer** on a reviewed application or on a saved vacancy, or **Excluded employers** on a goal, and saves a name with **This goal** or **All my goals**. Neither is preselected. A web domain is optional. The job board account is taken from the job when there is one.
+- Reads the list of exclusions which apply to the goal, with scope and date, and removes one with **Allow this employer again**. Vacancies which automatic sending already passed by are not sent later.
+- When Kareero asks whether a job belongs to an excluded employer, can answer **This job is not from an excluded employer**. The answer covers that job and the exclusions saved at that moment only. It never changes a match on the job itself, the job board account or the web domain.
+
+### Matching
+
+One check, made where the sending record is claimed and therefore before any row is written or any personal data leaves, decides for every route.
+
+| What matches | A send the person reviews | An automatic send |
+| --- | --- | --- |
+| The job the exclusion was made on, its job board account, or its web domain (also a subdomain) in the recipient address or the posting address | Refused | Refused |
+| The name alone, ignoring case, spacing and punctuation | Asks | Waits |
+| A name which contains the excluded name, or is contained in it | Proceeds | Waits |
+| The job names no employer while an exclusion applies | Says so and asks | Waits |
+| A recurring approval for new employers which accepts any email domain, while an exclusion applies | Not applicable | Waits |
+| The list cannot be read | Refused | Waits |
+
+Shared job boards and public mail providers never count as an employer's web domain. A refusal or wait says what happened and what the person can do. For the background worker every one of them is a recorded hold on that approval: it goes on to other work. An excluded vacancy, or one which needs an answer, is passed by. A recurring approval which waits because it accepts any domain, or because the list cannot be read, keeps its place. A recurring approval which the check would always refuse or hold does not read **Active**.
+
+### Records
+
+Exclusions and answers are stored with the application history on this device. The history gains schema version 5 when the first one is saved, in one transaction: every earlier record is kept, a stop at any point leaves either the old history or the new one, and an earlier Kareero refuses the newer history instead of sending without the exclusions. Below version 5 the list is empty.
+
+### Limits
+
+An application already claimed when the exclusion is saved can still leave. A form already filled in the browser keeps what was filled in; Kareero will not submit it, and the person still can.
+
+### Acceptance
+
+| Criterion | Verified by |
+| --- | --- |
+| On the single Gmail, list, recurring, form placement, form claim and test portal routes: approve, exclude, send. The exact refusal, no new sending row, no use counted and no provider call, while another employer is sent exactly once. | Native tests with counting transports |
+| The history of versions 1 to 4 upgrades without loss; a stop during the upgrade leaves a readable history; a version above 5 is refused. | Native tests |
+| An unreadable list refuses to send. After a hold the worker serves the next approval. | Native tests |
+| A source file which hands an application to a provider without claiming it fails a test. | Native source test |
+| The list, adding, removing and the answer can be reached and name their outcome. | Mounted interface tests |
 
 ## User Scenarios & Testing
 
