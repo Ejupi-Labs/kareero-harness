@@ -514,7 +514,7 @@ const saved = (kind: 'gmailSend' | 'apiKey') => ({
   model: kind === 'apiKey' ? 'example' : null, endpoint:null, credentialPresent:null, accountLabel: kind === 'gmailSend' ? 'person@example.invalid' : null,
 });
 
-async function signingIn() {
+async function signingIn({clientSecret = false, unreadable = () => false} = {}) {
   vi.useFakeTimers();
   const pending = deferred<unknown>(); let requestId = ''; let rows: unknown[] = [];
   const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name, args) => {
@@ -522,13 +522,17 @@ async function signingIn() {
     if (name === 'connect_gmail_account') { requestId = id!; return pending.promise; }
     if (name === 'acknowledge_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
     if (name === 'read_provider_connection_action' && id === null) return Promise.resolve({requestId:null,state:'none',result:null});
+    if (name === 'read_provider_connection_action') return Promise.resolve(checked);
     throw new Error('unexpected');
   });
-  const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => rows), withCatalog(invoke)), null);
+  let checked: unknown = new Promise(() => {});
+  const reader = createConnectionStatusReader(async () => { if (unreadable()) throw new Error('unavailable'); return rows; });
+  const ui = setup(createNativeConnectionSettingsService(reader, withCatalog(invoke)), null);
   await tick(); await tick();
   ui.click('native-edit','gmail');
   const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="clientId"]')!;
   field.value = 'synthetic.apps.googleusercontent.com'; field.dispatchEvent(new Event('input',{bubbles:true}));
+  if (clientSecret) ui.host.querySelector<HTMLInputElement>('[data-connection-field="nativeSecret"]')!.click();
   ui.click('native-submit','gmail');
   const calls = (name: string) => invoke.mock.calls.filter(([command]) => command === name).length;
   const answer = async (outcome: string, id = requestId) => {
@@ -536,9 +540,15 @@ async function signingIn() {
     pending.resolve({requestId:id, outcome, connection: outcome === 'connected' ? saved('gmailSend') : null});
     for (let i = 0; i < 4; i++) await tick();
   };
+  // What the explicit check of the same request reports.
+  const checkFinds = (outcome: string | null) => {
+    if (outcome === 'connected') rows = [saved('gmailSend')];
+    checked = outcome === null ? new Promise(() => {}) : Promise.resolve({requestId, state:'settled',
+      result:{requestId, outcome, connection: outcome === 'connected' ? saved('gmailSend') : null}});
+  };
   const blocked = () => ui.element('native-edit','api-key')?.getAttribute('aria-disabled') === 'true';
   const focused = () => document.activeElement?.getAttribute('data-focus');
-  return {...ui, calls, answer, blocked, focused, message: () => ui.host.querySelector('.feedback')?.textContent ?? ''};
+  return {...ui, calls, answer, checkFinds, blocked, focused, message: () => ui.host.querySelector('.feedback')?.textContent ?? ''};
 }
 
 function expectConnected(ui: Awaited<ReturnType<typeof signingIn>>) {
@@ -592,7 +602,7 @@ describe('signing in to Gmail', () => {
     ['cancelled', 'The sign-in was cancelled. Gmail was not connected.'],
     ['refused', 'Google did not give Kareero the permission, so Gmail was not connected.'],
     ['expired', 'The sign-in was not finished in time. Gmail was not connected.'],
-    ['unavailable', 'Gmail could not be connected. Check your internet connection and your browser.'],
+    ['unavailable', 'Gmail could not be connected. Check your internet connection, that your computer’s password store is unlocked, and your Google client ID and secret.'],
   ])('says what happened and what to do when the sign-in is %s', async (outcome, text) => {
     const ui = await signingIn();
     await vi.advanceTimersByTimeAsync(60_000); await ui.answer(outcome);
@@ -638,6 +648,112 @@ describe('signing in to Gmail', () => {
     expect(card.querySelector('.connection-status')?.textContent).toBe('Status: Set up');
     expect(card.querySelector('.connection-entry')?.textContent).toContain('Configured. Availability not checked');
     expect(card.textContent).not.toMatch(/Not confirmed|Unavailable/);
+    ui.controller.dispose();
+  });
+
+  it('asks for a review of a result learned through the explicit check', async () => {
+    const ui = await signingIn();
+    await vi.advanceTimersByTimeAsync(600_000);
+    ui.checkFinds('connected'); ui.click('native-check'); for (let i = 0; i < 4; i++) await tick();
+    expect(ui.message()).toBe('Gmail connection authorized. Review the current connections before continuing.');
+    expect(ui.calls('acknowledge_provider_connection_action')).toBe(0); expect(ui.element('native-ack')).not.toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('accepts the reply which arrives while a check of it is open', async () => {
+    const ui = await signingIn();
+    await vi.advanceTimersByTimeAsync(600_000);
+    ui.click('native-check'); await tick();
+    await ui.answer('connected');
+    expectConnected(ui);
+    // The check which never answered changes nothing afterwards.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expectConnected(ui);
+    ui.controller.dispose();
+  });
+
+  it('says where to enter the client secret while it waits', async () => {
+    const ui = await signingIn({clientSecret: true});
+    expect(ui.message()).toContain('Enter the client secret in the window Kareero opened. Then finish in your browser');
+    ui.controller.dispose();
+  });
+
+  it('names both possible causes of a refusal when a client secret was entered', async () => {
+    const ui = await signingIn({clientSecret: true});
+    await ui.answer('refused');
+    expect(ui.message()).toContain('Gmail was not connected. The client secret entered in the window Kareero opened was empty or held a space');
+    expect(ui.message()).toContain('or Google did not give Kareero the permission. Choose Set up to try again.');
+    ui.controller.dispose();
+  });
+
+  it('keeps a known result known when the inventory is read on a second try', async () => {
+    let unreadable = false;
+    const ui = await signingIn({unreadable: () => unreadable});
+    unreadable = true; await ui.answer('connected');
+    expect(ui.message()).toContain('connection status could not be refreshed');
+    unreadable = false; ui.click('refresh'); for (let i = 0; i < 4; i++) await tick();
+    expect(ui.message()).toBe('Gmail connection authorized. Review the current connections before continuing.');
+    ui.click('native-ack'); for (let i = 0; i < 4; i++) await tick();
+    expect(ui.blocked()).toBe(false);
+    ui.controller.dispose();
+  });
+
+  it('accepts the next action after a check overtook the review being saved', async () => {
+    let release!: (value: unknown) => void; let acknowledgements = 0, reads = 0;
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name, args) => {
+      if (name === 'acknowledge_provider_connection_action') return ++acknowledgements === 1
+        ? new Promise(resolve => { release = resolve; }) : Promise.resolve({requestId:null,state:'none',result:null});
+      if (name === 'read_provider_connection_action') { reads++; return Promise.resolve({requestId:null,state:'none',result:null}); }
+      return Promise.resolve({requestId:(args!.input as {requestId:string}).requestId,outcome:'cancelled',connection:null});
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), withCatalog(invoke))); await tick(); await tick();
+    const configure = async () => {
+      ui.click('native-edit','api-key'); const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+      field.value = 'example'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','api-key');
+      for (let i = 0; i < 4; i++) await tick();
+    };
+    await configure();
+    ui.click('native-recover'); for (let i = 0; i < 4; i++) await tick();
+    expect(reads).toBe(2);
+    release({requestId:null,state:'none',result:null}); await tick();
+    await configure();
+    expect(acknowledgements).toBe(2);
+    expect(ui.host.textContent).not.toContain('Saving review');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).not.toBe('true');
+    ui.controller.dispose();
+  });
+
+  it('does not stay checking when the person returns during the check after a busy answer', async () => {
+    const pending = deferred<unknown>(), stale = deferred<unknown>(); let requestId = '', reads = 0;
+    const none = {requestId:null,state:'none',result:null};
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name, args) => {
+      if (name === 'read_provider_connection_action') return ++reads === 2 ? stale.promise : Promise.resolve(none);
+      requestId = (args!.input as {requestId:string}).requestId; return pending.promise;
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), withCatalog(invoke))); await tick(); await tick();
+    ui.click('native-edit','api-key'); const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+    field.value = 'example'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','api-key');
+    ui.controller.unmount(); pending.resolve({requestId,outcome:'busy',connection:null}); await tick();
+    ui.controller.mount(ui.host); for (let i = 0; i < 4; i++) await tick();
+    stale.resolve(none); for (let i = 0; i < 4; i++) await tick();
+    expect(ui.host.textContent).not.toContain('Checking previous action');
+    expect(ui.element('refresh')?.getAttribute('aria-disabled')).not.toBe('true');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).not.toBe('true');
+    ui.controller.dispose();
+  });
+
+  it('keeps the earlier words for connections in an older format', async () => {
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async name => name === 'get_provider_catalog_state'
+      ? 'legacyReconnectionRequired' : {requestId:null,state:'none',result:null});
+    const native = createNativeConnectionActions(invoke);
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => [saved('gmailSend'), {...saved('apiKey'), id:'33333333-3333-4333-8333-333333333333'}]), native));
+    for (let i = 0; i < 4; i++) await tick();
+    for (const kind of ['gmail', 'api-key']) {
+      const card = ui.host.querySelector(`[aria-labelledby="connection-${kind}"]`)!;
+      expect(card.querySelector('.connection-status')?.textContent).toBe('Status: Not confirmed');
+      expect(card.querySelector('.connection-entry')?.textContent).toContain('Unavailable');
+      expect(card.textContent).not.toMatch(/Set up$|Configured\. Availability/);
+    }
     ui.controller.dispose();
   });
 });
