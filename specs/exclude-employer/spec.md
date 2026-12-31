@@ -18,7 +18,10 @@ Kareero will not send an application to an excluded employer or fill in its form
 
 - Chooses **Never apply to this employer** on a reviewed application or on a saved vacancy, or **Excluded employers** on a goal, and saves a name with **This goal** or **All my goals**. Neither is preselected. A web domain is optional. The job board account is taken from the job when there is one.
 - Reads the list of exclusions which apply to the goal, with scope and date, and removes one with **Allow this employer again**. On a job, each entry which matches the saved job says how: the job itself, the job board account, the web domain or the name. An entry which cannot be read is listed as such and can be removed; nothing is sent while it is there. Vacancies which automatic sending already passed by are not sent later.
-- When Kareero asks whether a job belongs to an excluded employer, can answer **This job is not from an excluded employer**. The answer covers that job and the exclusions saved at that moment only. It never changes a match on the job itself, the job board account or the web domain. The answer is offered beside the refusal which asks for it: when a Gmail application is approved or sent, when a browser form is reviewed or filled in, and on the test portal.
+- When Kareero asks whether a job belongs to an excluded employer, can answer **This job is not from an excluded employer**. The answer covers that job and the exclusions saved at that moment only. It never changes a match on the job itself, the job board account or the web domain. The answer is offered beside the refusal which asks for it: when a Gmail application is approved or sent, when a browser form is opened, reviewed or filled in, and on the test portal.
+- A browser form asks when it is opened, before anything is typed into Kareero. A refusal at opening or at the review of the entries leaves the screen as it was, with what was typed. What was typed is filled in again when a new form of the same screen has a field with the same label and kind.
+- On a recurring approval, reads which vacancies an exclusion or an unanswered question made automatic sending pass by, with title, employer and reason, the latest twenty.
+- Reads in the panel that a recurring approval for new employers which accepts any email domain waits while an exclusion applies.
 - After the browser form refuses to fill in, the form stays reserved until it expires, within five minutes, and the refusal says so: then the person checks the browser status and reviews the form again. After it refuses to submit, Kareero cannot submit that form again. The refusal says that what was filled in stays in the browser and that the person can submit it there, and offers no answer.
 
 ### Matching
@@ -55,6 +58,8 @@ An application already claimed when the exclusion is saved can still leave. A fo
 | No command opens another data folder for the list than the one senders read. | Native source test |
 | A source file which hands an application to a provider without claiming it fails a test. | Native source test |
 | The list, adding, removing and the answer can be reached and name their outcome. A refused send can be tried again after the answer. | Mounted interface tests |
+| Typed form entries survive a refusal and a new form session. After an action in the panel the keyboard focus stays in the panel. | Mounted interface tests |
+| A form is refused at opening before anything is typed. A vacancy passed by is listed on its approval. A job board account is recognised in every address form which official checks read. | Native tests |
 
 ## User Scenarios & Testing
 
