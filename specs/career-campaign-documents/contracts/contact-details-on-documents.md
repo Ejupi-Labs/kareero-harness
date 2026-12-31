@@ -10,7 +10,7 @@ This contract holds for any job in any country. No field, format or order belong
 |---|---|
 | Saving, changing and clearing the details in Career profile, kept on this device | Built |
 | Writing the details into a Word file and reading them back | Built, not used yet |
-| Checking saved documents which hold the details | Not built yet |
+| Checking saved CVs and ordinary letters which hold the details | Built, not used yet |
 | The details in edited and personal letters | Not built yet |
 | New details in a CV which was already edited | Not built yet |
 | The details on the two-column CV | Not built yet |
@@ -72,7 +72,7 @@ Keyboard focus moves to the heading on arrival and to the first refused field af
 
 ## The details in a document
 
-Not built yet.
+Read and checked, not used yet: nothing prepares a document with the block.
 
 A draft gets one optional last field, `contactDetails`:
 
@@ -80,7 +80,7 @@ A draft gets one optional last field, `contactDetails`:
 {"version":"1","name":"…","email":"…","phone":"…","place":"…","lines":["…"]}
 ```
 
-It is a closed, versioned type with the rules of the details above. It is absent when skipped. No saved details gives no block, and then the record and the file are the same bytes as without this feature. An empty block is refused. The block is not part of the preparation request, which comes from the page, and not part of the document's paragraphs, because positions there anchor the photo, the column break and history titles. A record which holds the block must equal its decoded form.
+It is a closed, versioned type with the rules of the details above. It is absent when skipped. No saved details gives no block, and then the record and the file are the same bytes as without this feature. An empty block is refused. The block is not part of the preparation request, which comes from the page, and not part of the document's paragraphs, because positions there anchor the photo, the column break and history titles. A record which holds the block must equal its decoded form. A block with another version than the ones which this Kareero writes is refused with an error of its own, `later_version`, and not as damage, and the record stays as it is.
 
 ## The Word file
 
@@ -123,18 +123,20 @@ Block version 1 is written this way forever. A later change of look, or of the r
 - What stands around the paragraphs, the other package parts and the ways of writing a character in XML are read as in files without contact details. There the reader checks the shape and not every value, for example of the page size.
 - A review with contact lines accepts only the second form, and a review without them only the first.
 - The contact lines have room for 7 lines beside the 64 lines of the rest.
+- A contact line says that it comes from the contact details, not from a fact, the narrative or the job title. In the inspection of a saved CV the person can mark it as a required passage, the name in the title style too, and a position or a list of passages may reach the 71st line.
 
-One native function, not built yet, returns a draft's lines in order with style and source, and both the writer and the retained text use it. One page function does the same for every page which counts or compares lines.
+One native function returns a draft's lines in order with style and source, and both the writer and the retained text use it. One page function does the same for every page which counts or compares lines.
 
 ## Checking saved documents
 
-Not built yet.
+Built for CVs and ordinary letters, not used yet.
 
-- The block is a required argument of every function which rebuilds a draft. New preparations pass the saved details of that moment. A check of a saved draft passes that draft's own block.
+- The block is a required argument of every function which rebuilds a draft. New preparations will pass the saved details of that moment, and pass none today. A check of a saved draft passes that draft's own block, through review, reopening, reorder, wording, sections, the saved Word file, packets and claims.
 - Comparing two drafts for damage ignores the block, because new details saved between staging and saving are not damage.
-- A personal letter takes the block of its frozen source draft. An edited letter's contents get it, and are unchanged without it.
+- A personal letter takes the block of its frozen source draft. An edited letter's contents get it, and are unchanged without it. Neither is built yet.
 - Documents, packets, histories and approvals saved earlier open with the same bytes, digests and meaning.
-- A draft with a block which some part cannot yet carry is refused, never written without its details.
+- A draft with a block which some part cannot yet carry is refused, never written without its details. Today these are a file from an edited letter, a personal letter and the two-column CV.
+- A revision of a CV keeps the block of the revision before it.
 
 ## New details in a CV which was already edited
 
@@ -196,4 +198,9 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | One side for the whole document, decided by the job title and text, also when Latin names inside right-to-left lines outnumber the other letters | Native writer and reader tests with mixed scripts |
 | Name, details, job title and text are written once each and read back as typed, in several scripts and at the longest lengths | Native writer and reader tests with invented values |
 | Markup outside the two forms is refused | Native reader tests which change one thing at a time |
+| Stores written before the block keep their records, bytes, digests and text | Native test which reads stores of invented CVs and letters kept in the repository |
+| A CV with a block is reviewed, reopened, saved, reordered, reworded, shortened and restored, saved as a file, added to a packet and claimed, and each revision keeps the block | Native journey tests with invented details |
+| An ordinary letter with a block is reviewed, reopened and saved | Native test |
+| A later block version is its own error, and a changed or empty block is refused | Native store and decoding tests |
+| An edited letter, a personal letter and a two-column CV with a block are refused | Native tests |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |
