@@ -139,6 +139,19 @@ pub(crate) fn questions<T>(run: impl FnOnce() -> T) -> (T, usize) {
     (value, answers.len())
 }
 
+/// As `few_in_each_answer`, and say which question of `run`, counted from zero,
+/// is the first to admit a change of content, and how many there are. The question before it belongs
+/// to the same write, which has not changed anything yet.
+pub(crate) fn first_change<T>(run: impl FnOnce() -> T) -> (T, usize, usize) {
+    let (value, answers) = answers(run);
+    require_few(&answers);
+    let first = answers
+        .iter()
+        .position(|answer| answer.question == Question::ContentWrites)
+        .expect("the run admits no change");
+    (value, first, answers.len())
+}
+
 /// Which of SQLite's questions during `run`, counted from zero, read a store's
 /// own facts between two route checks.
 #[cfg(feature = "protected-employer-discovery")]

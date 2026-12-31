@@ -159,6 +159,7 @@ SOURCE_PROCESS_CASES = (
 )
 COMPANY_PAGE_FACTS = "each_fact_of_a_company_page_guard_refuses_in_its_own_answer"
 NOTE_EDITOR_FACTS = "each_fact_of_a_note_editor_refuses_in_its_own_answer"
+PAGE_SAVE_FACTS = "each_fact_of_a_company_page_save_refuses_in_its_own_answer"
 SELECTED_EMPLOYER = "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal"
 COLD_EMPLOYER = "KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1"
 SOURCE_CHECKS = {
@@ -171,11 +172,12 @@ SOURCE_CHECKS = {
     NAMED_PAGE: "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
     COMPANY_PAGE_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + COMPANY_PAGE_FACTS,
     NOTE_EDITOR_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + NOTE_EDITOR_FACTS,
+    PAGE_SAVE_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + PAGE_SAVE_FACTS,
 }
 CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASES else "") + name
               for name in SOURCE_CHECKS})
 CASES.update({name: SOURCE_OWNER + "held_pair::" + name
-              for name in (COMPANY_PAGE_FACTS, NOTE_EDITOR_FACTS)})
+              for name in (COMPANY_PAGE_FACTS, NOTE_EDITOR_FACTS, PAGE_SAVE_FACTS)})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
 DISCOVERY_FEATURE = "protected-employer-discovery"

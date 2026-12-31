@@ -106,18 +106,34 @@ The checks of the shared answer, the report store and the command order were swi
 
 Each own fact of the other stores was switched off in the same way. The case named here fails without it.
 
+The open application is saved through its command, and each change is made while SQLite reads before the write, at the last question before its first change and at the question which admits it. The writing preference pair and the writes of the three company pages are also changed at the last question before SQLite's first change, where the write holds a guard of its own.
+
 | Own fact | Case which notices |
 | --- | --- |
 | The decision request is undisputed, its review is live, the exact original is kept and it belongs to the same applicant. | `each_fact_of_a_decision_write_refuses_in_its_own_answer` |
 | A first report save belongs to the same applicant, its goal and Campaign files are held and its settlement holds in the last step. | `each_fact_of_a_first_report_save_refuses_in_its_own_answer` |
-| The watches of the writing preference pair. | `each_fact_of_the_writing_pair_refuses_in_its_own_answer` |
+| The watches of the writing preference pair, while the store is opened and while a preference is saved. | `each_fact_of_the_writing_pair_refuses_in_its_own_answer` |
 | The visit, the watches of the pair and the review of a company page, and the owner and original files of the employer behind it. | `each_fact_of_a_company_page_guard_refuses_in_its_own_answer` |
 | A note editor lapses, or the employer behind a note changes. | `each_fact_of_a_note_editor_refuses_in_its_own_answer` |
+| The employer decision store stays unchanged and the chosen CV document stays the original while an open application is saved. The saved goal stays unchanged in that save and in a priorities save. | `each_fact_of_a_company_page_save_refuses_in_its_own_answer` |
+| The visit of an employer decision which a command records. | `only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal` |
 | The visit of a note opened from History. | `only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal` |
 | The goal and the decision visit around the company read while earlier mail is read, in the protected discovery build. | `return_to_the_original_interview_after_restoring_the_employer` |
 
-No case notices the following when it alone is left out:
+No case notices the following. Left out together, the ordinary account cases still pass. A complete check is the same guard with the route included. It runs between file operations and after an action, so a lost fact still keeps the action from being reported as saved.
 
-- The files of the writing preference pair, and the files of a company page pair when it is read or written. The watches of the same answer cover the same files. With both missing, the case fails.
-- The continuity of the company root's review. It holds the identity of the same originals which the route checks verify.
-- The directories of the decision owner while earlier mail is read, which the route checks also verify, and the view and company root of that read, which the same visit verifies again outside the answers of SQLite.
+| Own fact left out | Why no case notices it | What still refuses |
+| --- | --- | --- |
+| The files of the writing preference pair, and of a company page pair when it is read or written. | The watches of the same answer cover the same files. With both left out, the cases fail. | Those watches, in the same answer. |
+| The continuity of the company root's review, for a company read and for the writes and visits of the three company pages, with the owner behind those writes and visits. | It holds the identity of the originals which the route checks verify, so no case can change it alone. | The route checks of the same answer, and the complete check. |
+| The owners of the detail shown, in the visit of a company page. | They hold the same identities. | The route checks of the same answer, and the complete check after the command. |
+| The visit and the shown detail of the Application history. | Its commands answer on a worker, and a test can change something only during an answer on its own thread. | The complete check of the visit before and after each read or write. |
+| The review shown beside an open application draft. | The command holds the company records while it saves, so no case can end the review during an answer. A changed company file is also refused by the pair's own facts. | The review is required again before the write opens its journal. Once SQLite's own change is admitted it is no longer required. |
+| The review shown beside an employer decision or a company note. | The only change which a case makes to it is a changed company file, which the other facts of the same answer refuse. | Those facts, and the complete check of the visit. |
+| The selection of the applicant compared inside an answer. | No case can change the selection without changing the route. | The route checks prove the selection, and the complete check compares it again. |
+| The directories and the running person of the owner in the writing, company page and decision guards. | The route checks verify the same directories, and a test cannot change the running person. | The route checks, and the complete check of the owner. |
+| The account which a decision request names, and the request file while a draft save reads the exclusions. | No case asks with the account of another enrollment, and the open application is saved where no request is stored. | The request file compares the account again when a request is staged or settled. The complete check of the exclusions reads the request file again. |
+| The review in the visit of a first decision. | The store's own fact about the same review is read in the same answer. | That fact. |
+| The entry and the settlement of a report before the last route check. | The last step of the same answer reads both again. | That step. |
+
+While earlier mail is read in the protected discovery build, no case notices the directories of the decision owner, which the route checks also verify, nor the view and company root of that read, which the same visit verifies again outside the answers of SQLite.

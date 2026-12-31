@@ -6,8 +6,9 @@ use crate::{
         anchor::{
             FirstApplicantAuthority, HeldWritingOwner, WritingAccess, route_checks,
             writing_store::{
-                self, PendingWritingStore, WritingStoreInitialization, WritingStoreObservation,
-                WritingStorePoint, WritingStoreRequest, WritingStoreState,
+                self, DirectionAction, DirectionContent, DirectionIntent, PendingWritingStore,
+                WritingStoreInitialization, WritingStoreObservation, WritingStorePoint,
+                WritingStoreRequest, WritingStoreState,
             },
         },
     },
@@ -337,6 +338,44 @@ impl<'a> Candidate<'a> {
         self.run(WritingAccess::Read, Request::Check(Uuid::new_v4()))
     }
 
+    /// Save a writing preference through the protected store, and return the
+    /// direction which it settled.
+    fn save_preference(&self, base: u64, direction: Option<Uuid>) -> Option<Uuid> {
+        let content = DirectionContent {
+            wording: "Keep it short.".into(),
+            languages: vec!["it".into()],
+        };
+        let intent = DirectionIntent {
+            operation: Uuid::new_v4(),
+            expected_base: base,
+            action: match direction {
+                Some(direction) => DirectionAction::Revise { direction, content },
+                None => DirectionAction::Save(content),
+            },
+        };
+        let visit = self
+            .owner
+            .enter_writing_visit(self.owner.writing_document().unwrap())
+            .unwrap();
+        let pending = self.owner.use_protected_writing(
+            self.config,
+            self.location,
+            visit,
+            WritingAccess::Write,
+            |held| writing_store::prepare(held, WritingStoreRequest::Commit(intent), |_| Ok(())),
+        );
+        let released = self.owner.deliver_protected_writing_with(
+            self.config,
+            self.location,
+            pending,
+            |held, pending| pending.release(held),
+        );
+        match released?.outcome().ok()?.outcome {
+            WritingStoreState::Settled { current, .. } => Some(current.direction),
+            _ => None,
+        }
+    }
+
     /// Open the store with `change` made at `between` of one answer, and say
     /// whether that answer allowed the file operation.
     fn answer_while_opening(
@@ -484,6 +523,38 @@ fn each_fact_of_the_writing_pair_refuses_in_its_own_answer() {
             );
         }
     }
+    // A save watches the contents until SQLite is admitted to change them. Its
+    // last question before that must see a database which grew.
+    let save =
+        |base, direction| Candidate::new(&config, &location).save_preference(base, direction);
+    let (saved, first, _) = route_checks::first_change(|| save(0, None));
+    let direction = saved.expect("the first preference was not saved");
+    let files = [&paths.record, &history, &paths.main];
+    for between in [Between::RouteAndOwnFacts, Between::OwnFactsAndRoute] {
+        let originals = files.map(|path| fs::read(path).unwrap());
+        let candidate = Candidate::new(&config, &location);
+        let (saved, allowed) = route_checks::answer_to_a_later_change(
+            first - 1,
+            between,
+            add_one_byte(paths.main.clone()),
+            || candidate.save_preference(1, Some(direction)),
+        );
+        assert!(!allowed, "a save accepted a longer database {between:?}");
+        assert!(
+            saved.is_none(),
+            "a preference was saved into a longer database"
+        );
+        let mut longer = originals[2].clone();
+        longer.push(b' ');
+        assert!(
+            fs::read(&paths.main).unwrap() == longer,
+            "SQLite wrote the database"
+        );
+        for (path, bytes) in files.into_iter().zip(originals) {
+            fs::write(path, bytes).unwrap();
+        }
+    }
+    assert!(save(1, Some(direction)).is_some());
     println!("\nKAREERO_WRITING_CHECK each_fact_of_the_writing_pair_refuses_in_its_own_answer");
 }
 

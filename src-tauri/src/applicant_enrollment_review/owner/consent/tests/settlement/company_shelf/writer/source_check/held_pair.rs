@@ -112,8 +112,15 @@ impl Held<'_> {
     }
 
     /// Make each change at both points of one answer during `run`, which must
-    /// be refused in that answer and leave the store as it was.
-    fn refuse<T>(&self, what: &str, changes: &[Changes], run: impl Fn() -> Result<T, ()>) {
+    /// be refused in that answer and leave the store as it was. `earlier`
+    /// questions of SQLite are answered first.
+    fn refuse<T>(
+        &self,
+        what: &str,
+        earlier: usize,
+        changes: &[Changes],
+        run: impl Fn() -> Result<T, ()>,
+    ) {
         let database = self.fixture.pair.join(DATABASE);
         let journal = self.fixture.pair.join(JOURNAL);
         for between in [Between::RouteAndOwnFacts, Between::OwnFactsAndRoute] {
@@ -128,7 +135,8 @@ impl Held<'_> {
                     self.away.clone(),
                     database.clone(),
                 );
-                let (outcome, allowed) = route_checks::answer_to_a_change(
+                let (outcome, allowed) = route_checks::answer_to_a_later_change(
+                    earlier,
                     between,
                     move || match change {
                         Changes::LongerDatabase => fs::OpenOptions::new()
@@ -145,7 +153,10 @@ impl Held<'_> {
                     },
                     &run,
                 );
-                assert!(!allowed, "{what} accepted {change:?} {between:?}");
+                assert!(
+                    !allowed,
+                    "{what} accepted {change:?} {between:?} after {earlier} questions"
+                );
                 assert!(outcome.is_err(), "{what} went on after {change:?}");
                 if matches!(change, Changes::LongerDatabase) {
                     fs::write(&database, &before[0]).unwrap();
@@ -178,6 +189,27 @@ fn each_fact_of_a_note_editor_refuses_in_its_own_answer() {
         &fixture.pair.join(DATABASE),
     );
     println!("\nKAREERO_COMPANY_WRITE_CHECK each_fact_of_a_note_editor_refuses_in_its_own_answer");
+}
+
+#[test]
+fn each_fact_of_a_company_page_save_refuses_in_its_own_answer() {
+    let page = "https://alder.example/works";
+    let Some(fixture) =
+        OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"))
+    else {
+        return;
+    };
+    crate::saved_goal_entries::Entries::refuse_each_fact_of_a_company_page_save(
+        &fixture.location,
+        &FirstApplicantAuthority::new(fixture.config.clone()),
+        fixture.original.goal(),
+        fixture.original.request(),
+        &fixture.config,
+        &fixture.pair.join(DATABASE),
+    );
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK each_fact_of_a_company_page_save_refuses_in_its_own_answer"
+    );
 }
 
 #[test]
@@ -306,27 +338,47 @@ fn each_fact_of_a_company_page_guard_refuses_in_its_own_answer() {
         })
     };
 
-    holds.refuse(
-        "a draft save",
-        &[
-            Changes::LongerDatabase,
-            Changes::JournalMovedAwayAndBack,
-            Changes::VisitEnds,
-            Changes::ReviewEnds,
-        ],
-        || draft(0),
-    );
-    draft(0).unwrap();
+    let every = [
+        Changes::LongerDatabase,
+        Changes::JournalMovedAwayAndBack,
+        Changes::VisitEnds,
+        Changes::ReviewEnds,
+    ];
+    // A save reads before it writes, and the write holds its own guard. The
+    // counted save also shows where the write is, before its first change.
+    holds.refuse("a draft save", 0, &every, || draft(0));
+    let (saved, first, _) = route_checks::first_change(|| draft(0));
+    saved.unwrap();
+    holds.refuse("a draft write", first - 1, &every, || draft(1));
 
-    holds.refuse("a priorities read", &HELD_FILES_AND_VISIT, || basis(None));
+    holds.refuse("a priorities read", 0, &HELD_FILES_AND_VISIT, || {
+        basis(None)
+    });
     let compared = compare().unwrap();
-    holds.refuse("a priorities save", &HELD_FILES_AND_VISIT, || {
+    holds.refuse("a priorities save", 0, &HELD_FILES_AND_VISIT, || {
         prioritise(&compared)
     });
-    prioritise(&compared).unwrap();
+    let (saved, first, _) = route_checks::first_change(|| prioritise(&compared));
+    saved.unwrap();
+    let next = Change::decode(
+        r#"{"kind":"criteria","criteria":[{"text":"Short commute","team":null,"importance":2}]}"#,
+    )
+    .unwrap();
+    let shown = basis(None).unwrap().basis;
+    let (following, _) = basis(Some(&shown))
+        .unwrap()
+        .review(&shown, next, 1_700_000_150)
+        .map_err(|_| ())
+        .unwrap();
+    holds.refuse(
+        "a priorities write",
+        first - 1,
+        &HELD_FILES_AND_VISIT,
+        || prioritise(&following),
+    );
 
     // The history commands answer on a worker, so their guards are counted here.
-    holds.refuse("a history read", &HELD_FILES_AND_VISIT, history);
+    holds.refuse("a history read", 0, &HELD_FILES_AND_VISIT, history);
     let shown = route_checks::few_in_each_answer(history).unwrap();
     let applied = EventRequest {
         request: Uuid::new_v4(),
@@ -336,11 +388,26 @@ fn each_fact_of_a_company_page_guard_refuses_in_its_own_answer() {
         kind: EventKind::Applied,
         date: None,
     };
-    holds.refuse("an outcome save", &HELD_FILES_AND_VISIT, || {
+    holds.refuse("an outcome save", 0, &HELD_FILES_AND_VISIT, || {
         record(&applied)
     });
-    route_checks::few_in_each_answer(|| record(&applied)).unwrap();
-    assert_eq!(history().unwrap().events.len(), 1);
+    let (saved, first, _) = route_checks::first_change(|| record(&applied));
+    saved.unwrap();
+    let shown = history().unwrap();
+    assert_eq!(shown.events.len(), 1);
+    let offer = EventRequest {
+        request: Uuid::new_v4(),
+        draft: shown.draft,
+        expected_head: shown.head,
+        report: Some(1),
+        kind: EventKind::Offer,
+        date: None,
+    };
+    holds.refuse("an outcome write", first - 1, &HELD_FILES_AND_VISIT, || {
+        record(&offer)
+    });
+    record(&offer).unwrap();
+    assert_eq!(history().unwrap().events.len(), 2);
 
     // A draft holds the displayed employer between the two route checks.
     holds.writing(WritingAccess::Read, |root, _| {
