@@ -117,11 +117,10 @@ reader repeats it, and a font may draw two letters with one glyph.
   font of the set can draw instead. A reader of the map from glyphs to text,
   Firefox and pypdf among them, then gives the first one used in the document for
   both: the wave dash U+301C and the full-width tilde U+FF5E; the middle dot
-  U+00B7 and the katakana middle dot U+30FB in Chinese; the em space and the
-  ideographic space; the ellipsis signs and dashes of the list above where no
-  other font holds them; and many Chinese characters and their radical or
-  compatibility forms, such as U+2ED1 and 長, which text copied from another PDF
-  can hold. poppler, Chrome's engine and the tags are right.
+  U+00B7 and the katakana middle dot U+30FB in Chinese; and many Chinese
+  characters and their radical or compatibility forms, such as U+2ED1 and 長, which
+  text copied from another PDF can hold. poppler, Chrome's engine and the tags are
+  right.
 
 The same rule holds for every script. The shapes on the page do not change. A font
 counts widths in whole units; what rounding adds up over a line is taken back, so
