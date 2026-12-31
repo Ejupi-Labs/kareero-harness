@@ -5,13 +5,13 @@
 //! This is version 1 of the details in a document. A saved file is checked by
 //! writing it again, so these bytes stay as they are forever.
 //!
-//! The whole document stands on the side of its text. Each paragraph keeps the
-//! reading direction of its own first letter.
+//! The whole document stands on the side of its text. Each paragraph keeps its
+//! own reading direction.
 use super::{DOCUMENT_END, DOCUMENT_START, escaped, package};
 use crate::{
     application_packet::{Paragraph, ParagraphStyle},
     contact_details::Details,
-    saved_cv_inspection::plain_content::{right_to_left, text_reads_right_to_left},
+    saved_cv_inspection::plain_content::{reads_right_to_left, text_reads_right_to_left},
 };
 use std::io;
 
@@ -74,7 +74,7 @@ fn line(style: ParagraphStyle, text: &str) -> Paragraph {
 }
 
 /// Writes lines which already hold the contact details. Each run states the size
-/// of complex scripts, and a paragraph which starts from right to left says so.
+/// of complex scripts, and a paragraph which reads from right to left says so.
 /// A paragraph which reads against the side of the document is aligned to its far
 /// end, which is that side.
 pub(crate) fn doc_bytes(contents: &Document) -> io::Result<Vec<u8>> {
@@ -86,7 +86,7 @@ pub(crate) fn doc_bytes(contents: &Document) -> io::Result<Vec<u8>> {
             ParagraphStyle::Heading => ("Heading1", r#"<w:bCs/><w:szCs w:val="28"/>"#),
             ParagraphStyle::Body => ("Normal", r#"<w:szCs w:val="24"/>"#),
         };
-        let marked = right_to_left(&paragraph.text);
+        let marked = reads_right_to_left(&paragraph.text);
         let (bidi, rtl) = if marked {
             ("<w:bidi/>", "<w:rtl/>")
         } else {

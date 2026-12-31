@@ -138,6 +138,16 @@ const HEBREW_TECHNICAL: &[&str] = &[
     "ניטור מערכות באמצעות Prometheus ו-Grafana.",
 ];
 
+/// Right-to-left lines which begin with the Latin name of a tool, and one Latin
+/// list with a single Hebrew word.
+const LATIN_FIRST: &[&str] = &[
+    "Excel ברמת מומחה.",
+    "Python לניתוח נתונים.",
+    "Power BI לבניית דוחות.",
+    "Tableau للوحات المعلومات.",
+    "Tools: Excel, Python, Power BI, חשבשבת",
+];
+
 fn samples() -> Vec<Sample> {
     let long_name = of_length("Maximiliane Example-Testperson ", 150);
     let unbroken_name = of_length("Examplename", 150);
@@ -196,6 +206,12 @@ fn samples() -> Vec<Sample> {
             details: saved("נועה לדוגמה", "noa@example.invalid", "+00 123", "", &[]),
             title: "Backend Developer",
             body: HEBREW_TECHNICAL,
+        },
+        Sample {
+            case: "latin-first",
+            details: saved("נועה לדוגמה", "noa@example.invalid", "+00 123", "", &[]),
+            title: "Data Analyst",
+            body: LATIN_FIRST,
         },
         Sample {
             case: "persian",
@@ -437,7 +453,18 @@ fn each_paragraph_reads_its_own_way_and_stands_on_the_side_of_the_document() {
     // far end, which is the right side.
     let contents = cv_lines(
         &details,
-        &cv("2024: מאפייה", &["I logged 01.", "שמרתי על המלאי."]),
+        &cv(
+            "2024: מאפייה",
+            &[
+                "I logged 01.",
+                "שמרתי על המלאי.",
+                // Most of its letters are Hebrew, though the first is not.
+                "Excel ברמת מומחה.",
+                // Half of its letters are not most of them.
+                "ab אב",
+                "Tools: Excel, חשבשבת",
+            ],
+        ),
     );
     assert!(contents.right_to_left);
     let bytes = with_contact_details::doc_bytes(&contents).unwrap();
@@ -451,6 +478,9 @@ fn each_paragraph_reads_its_own_way_and_stands_on_the_side_of_the_document() {
         paragraph("Heading1", 28, true, false, "2024: מאפייה"),
         paragraph("Normal", 24, false, true, "I logged 01."),
         paragraph("Normal", 24, true, false, "שמרתי על המלאי."),
+        paragraph("Normal", 24, true, false, "Excel ברמת מומחה."),
+        paragraph("Normal", 24, false, true, "ab אב"),
+        paragraph("Normal", 24, false, true, "Tools: Excel, חשבשבת"),
     ] {
         assert!(document.contains(&expected), "{expected}");
     }
@@ -511,7 +541,14 @@ fn the_job_title_and_text_decide_the_side_and_the_contact_details_do_not() {
             true,
         ),
         // And right-to-left words for the left-to-right sentence which holds them.
-        (&hebrew, "Baker", "Sold: חלות, לחמניות ועוגיות.", false),
+        (&hebrew, "Baker", "Sold: soft rolls, buns and חלה.", false),
+        (&hebrew, "Baker שלום", "לחם טרי חם", false),
+        // A sentence which begins with a Latin name counts as right to left
+        // when most of its letters are.
+        (&latin, "Developer", "Excel ברמת מומחה.", true),
+        (&latin, "Developer", "Tools: Excel, Python, חשבשבת", false),
+        // Digits and punctuation count for neither side.
+        (&latin, "אבגדה: 100 000 000 – 2024/2025!", "Bakers.", false),
     ] {
         let text = cv(title, &[body]);
         let cv = cv_lines(details, &text);
@@ -595,7 +632,12 @@ fn files_with_contact_details_keep_their_bytes() {
         &cv("Frontend Developer", ARABIC_TECHNICAL),
     );
     assert!(arabic_cv_file.right_to_left);
-    for (name, contents, saved) in [
+    let latin_first_file = cv_lines(
+        &saved("נועה לדוגמה", "noa@example.invalid", "+00 123", "", &[]),
+        &cv("Data Analyst", LATIN_FIRST),
+    );
+    assert!(latin_first_file.right_to_left);
+    let written: Vec<_> = [
         (
             "contact-cv-arabic.docx",
             arabic_cv_file,
@@ -611,9 +653,20 @@ fn files_with_contact_details_keep_their_bytes() {
             letter_file,
             &include_bytes!("saved_word_files/contact-letter.docx")[..],
         ),
-    ] {
+        (
+            "contact-cv-latin-first.docx",
+            latin_first_file,
+            &include_bytes!("saved_word_files/contact-cv-latin-first.docx")[..],
+        ),
+    ]
+    .into_iter()
+    .map(|(name, contents, saved)| {
         let bytes = with_contact_details::doc_bytes(&contents).unwrap();
         keep(name, &bytes);
+        (name, bytes, saved)
+    })
+    .collect();
+    for (name, bytes, saved) in written {
         assert_eq!(bytes, saved, "{name}");
     }
 }

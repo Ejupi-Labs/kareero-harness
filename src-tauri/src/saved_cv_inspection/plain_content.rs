@@ -192,7 +192,7 @@ pub(crate) fn compare_retained_text(
         if parsed
             .iter()
             .zip(far_end)
-            .any(|(paragraph, far_end)| far_end != (right_to_left(&paragraph.text) != side))
+            .any(|(paragraph, far_end)| far_end != (reads_right_to_left(&paragraph.text) != side))
         {
             return Err(ContentError::UnsupportedDocument);
         }
@@ -404,13 +404,19 @@ fn contact_form_paragraph(body: &str) -> Option<(Paragraph, bool, &str)> {
     let rest = rest.strip_prefix("</w:t></w:r></w:p>")?;
     let mut text = String::new();
     append_xml_text(raw, &mut text)?;
-    (right_to_left(&text) == marked).then_some((Paragraph { style, text }, far_end, rest))
+    (reads_right_to_left(&text) == marked).then_some((Paragraph { style, text }, far_end, rest))
 }
 
-/// Whether the first strong letter reads from right to left, by the Unicode
-/// bidirectional classes L, R and AL. A text without one does not.
-pub(crate) fn right_to_left(text: &str) -> bool {
-    strong_letters(text).next() == Some(true)
+/// Whether a paragraph reads from right to left, by the Unicode bidirectional
+/// classes L, R and AL of its strong letters: the first one does, or more than
+/// half of them do. A text without one does not.
+pub(crate) fn reads_right_to_left(text: &str) -> bool {
+    let mut letters = strong_letters(text);
+    let Some(first) = letters.next() else {
+        return false;
+    };
+    let balance: i64 = letters.map(|right| if right { 1 } else { -1 }).sum();
+    first || balance > 1
 }
 
 /// Whether the paragraphs which read from right to left hold more strong letters
@@ -422,7 +428,7 @@ pub(crate) fn text_reads_right_to_left<'a>(lines: impl IntoIterator<Item = &'a s
         .into_iter()
         .map(|line| {
             let letters = strong_letters(line).count() as i64;
-            if right_to_left(line) {
+            if reads_right_to_left(line) {
                 letters
             } else {
                 -letters
