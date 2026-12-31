@@ -65,7 +65,9 @@ The details are not kept with the confirmed facts, because an earlier version of
 Career profile offers **Name and contact details**. The page says in one sentence that these are the name and the ways an employer can reach the person, and that they stay on this device. It says that contact details typed inside a fact are part of that fact and go with it, also to the model which assesses a job.
 
 - Nothing is saved until the person presses the save button.
-- **Discard changes** stands beside it, as in the fact editor. It drops what was typed since the details were last saved and returns to Career profile, which says so. The next visit shows the saved details. It is not offered while a save is running, nor while the page asks about details which were changed elsewhere, where the question has its own choice to drop what was typed.
+- **Discard changes** stands beside it, as in the fact editor. It drops what was typed since the details were last saved and returns to Career profile, which says so. The next visit shows the saved details. It is not offered while the page waits for the answer to a save, nor while the page asks about details which were changed elsewhere, where the question has its own choice to drop what was typed.
+- A save which could not be confirmed may already have taken effect, or may still do so. Until a later save succeeds or the saved details are read again, **Discard changes** asks first: the last save may already have taken effect, and discarding does not undo saved details. **Keep what I typed** keeps every word. **Discard what I typed** drops them, and Career profile then says that the last save may still have taken effect and where to see what is saved. It does not say that nothing was saved.
+- What Career profile says about discarded changes leaves it when the page of details is opened again.
 - Changes which are not saved stay while Kareero is open, also after leaving the page, and Career profile says that they are not saved. They are lost when Kareero closes, which the page says.
 - A save which is refused, fails or cannot be confirmed keeps every typed word. After a lost reply the page reads the saved details to learn whether the save took effect.
 - A refusal says what happened and what the person can do. For a full disk: free some space. For a missing permission: give the account permission to read or write in Kareero's data folder. For something standing in a file's place: move away the folder or link named after the contact details. Without a known reason the page offers to try again.
@@ -193,6 +195,7 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | A value without a visible character is absent | Native store and page tests |
 | A full disk, a missing permission and something in a file's place are told apart, and each refusal says what to do | Native store tests, the full disk by its system error codes, and page tests |
 | Discard changes drops what was typed, returns to Career profile and places the focus | Page tests |
+| After a save which answers after the deadline, discarding asks first and claims nothing about what is saved, and the sentence about discarding does not outlive the next visit | Page tests with Career profile and a late save |
 | Leaving through Today, Settings or Back keeps what was typed, without a question | Test through the application |
 | Reading creates no file or folder | Native store test on an empty and on a missing folder |
 | A stop during a save leaves the old or the new details | Native test which kills a second process during a save |
@@ -212,7 +215,8 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | An ordinary letter with a block is reviewed, reopened and saved | Native test |
 | A later block version is its own error, and a changed or empty block is refused | Native store and decoding tests |
 | A two-column CV with a block is refused | Native test |
-| A saved two-column record with a block is refused, and one with a later block version has its own error | Native test which alters a kept store |
+| A saved two-column record with a block is refused although its digests, file and source agree | Native test which keeps such a record beside a CV with details |
+| A saved two-column record with a later block version has its own error | Native test which alters a kept store |
 | A saved personal letter whose record holds a later block version has its own error | Native test which alters a kept store |
 | A personal letter which fits its limits only without its details is refused with its own reason, at the check and at preparation, and nothing is kept | Native test with an invented applicant, page test for the words |
 | An edited letter with a block survives a stop inside the claim, after the reservation, before and after the import | Native test which stops a second process |
