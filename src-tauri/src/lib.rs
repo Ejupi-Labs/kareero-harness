@@ -101,6 +101,7 @@ mod saved_cv_inspection;
 mod schedule_commands;
 mod search_schedule;
 mod search_schedule_store;
+mod secret_entry;
 mod sqlite_header;
 mod stopped_save;
 #[cfg_attr(unix, path = "store_file_unix.rs")]
@@ -708,6 +709,8 @@ pub fn run() {
             provider_connection_commands::get_provider_catalog_state,
             provider_connection_actions::configure_provider_connection,
             provider_connection_actions::connect_gmail_account,
+            provider_connection_actions::stop_gmail_sign_in,
+            secret_entry::get_secret_entry,
             provider_connection_actions::disconnect_provider_connection,
             provider_connection_actions::revoke_google_grant,
             provider_connection_actions::prepare_provider_legacy_reconnection,

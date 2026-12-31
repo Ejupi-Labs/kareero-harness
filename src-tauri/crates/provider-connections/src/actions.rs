@@ -2,9 +2,12 @@
 //! settings; secrets, executable paths and OAuth callbacks remain native.
 use std::{
     collections::HashMap,
+    future::Future,
     io::Read,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
+    task::Poll,
+    time::Duration,
 };
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -15,8 +18,9 @@ use uuid::Uuid;
 use crate::{
     Failure,
     config::{ConnectionStatus, ProviderConnection, ProviderRoute, ProviderStore},
+    connection_setup::{ConnectFailure, EnteredSecret, SignInStop},
     copilot, generation, gmail, oauth,
-    vault::SystemVault,
+    vault::{SecretPurpose, SystemVault, Vault, usable_secret},
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -114,10 +118,28 @@ pub struct ModelList {
     pub models: Vec<copilot::ReportedModel>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StopInput {
+    pub request_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopReply {
+    pub request_id: String,
+    pub stopped: bool,
+}
+
 struct Entry {
     fingerprint: [u8; 32],
     result: Option<ConnectionAction>,
     process_lock: Option<Connection>,
+    catalog: PathBuf,
+    /// Whether the durable marker was written. A request which only asked for
+    /// something leaves nothing behind.
+    recorded: bool,
+    stop: SignInStop,
 }
 #[derive(Default)]
 struct Ledger {
@@ -165,6 +187,8 @@ fn marker_read(catalog: &Path) -> Result<Option<Uuid>, &'static str> {
     let path = marker_path(catalog)?;
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // Left by an interrupted first write: it records nothing.
+        Ok(meta) if meta.is_file() && meta.len() == 0 => return Ok(None),
         Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => (),
         _ => return Err("connection_status_unavailable"),
     }
@@ -214,50 +238,90 @@ fn marker_read(catalog: &Path) -> Result<Option<Uuid>, &'static str> {
         .transpose()
 }
 
-fn marker_write(catalog: &Path, id: Uuid) -> Result<(), &'static str> {
+/// Change the marker by writing a complete new file beside it and renaming that
+/// over it, so an interruption leaves the old file or the new one. The caller
+/// holds the process lock.
+fn replace_marker(
+    catalog: &Path,
+    change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    const FAILED: &str = "connection_status_unavailable";
     let path = marker_path(catalog)?;
-    std::fs::create_dir_all(path.parent().ok_or("invalid_input")?)
-        .map_err(|_| "connection_status_unavailable")?;
+    std::fs::create_dir_all(path.parent().ok_or("invalid_input")?).map_err(|_| FAILED)?;
+    let existing = match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Ok(meta) if meta.is_file() => meta.len() > 0,
+        _ => return Err(FAILED),
+    };
+    let mut new = path.as_os_str().to_os_string();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    let mut journal = new.as_os_str().to_os_string();
+    journal.push("-journal");
+    for left in [new.as_path(), Path::new(&journal)] {
+        match std::fs::remove_file(left) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(FAILED),
+            _ => (),
+        }
+    }
+    if existing {
+        std::fs::copy(&path, &new).map_err(|_| FAILED)?;
+    }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let mut db =
-        Connection::open_with_flags(path, flags).map_err(|_| "connection_status_unavailable")?;
+    let mut db = Connection::open_with_flags(&new, flags).map_err(|_| FAILED)?;
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_| "connection_status_unavailable")?;
-    let app: i64 = tx
-        .pragma_query_value(None, "application_id", |row| row.get(0))
-        .map_err(|_| "connection_status_unavailable")?;
-    let version: i64 = tx
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(|_| "connection_status_unavailable")?;
-    if (app, version) == (0, 0) {
-        let count: i64 = tx
-            .query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
-                [],
-                |row| row.get(0),
-            )
+        .map_err(|_| FAILED)?;
+    change(&tx)?;
+    tx.commit().map_err(|_| FAILED)?;
+    db.close().map_err(|_| FAILED)?;
+    // Windows does not rename over a file which a reader has open for a moment.
+    for _ in 0..50 {
+        if std::fs::rename(&new, &path).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(FAILED)
+}
+
+fn marker_write(catalog: &Path, id: Uuid) -> Result<(), &'static str> {
+    replace_marker(catalog, |tx| {
+        let app: i64 = tx
+            .pragma_query_value(None, "application_id", |row| row.get(0))
             .map_err(|_| "connection_status_unavailable")?;
-        if count != 0 {
+        let version: i64 = tx
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|_| "connection_status_unavailable")?;
+        if (app, version) == (0, 0) {
+            let count: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| "connection_status_unavailable")?;
+            if count != 0 {
+                return Err("connection_status_unavailable");
+            }
+            tx.execute_batch("CREATE TABLE marker(singleton INTEGER PRIMARY KEY CHECK(singleton=1),request_id TEXT NOT NULL) STRICT; CREATE TABLE used_ids(request_id TEXT PRIMARY KEY NOT NULL) STRICT; PRAGMA application_id=1263551567; PRAGMA user_version=1;").map_err(|_| "connection_status_unavailable")?;
+        } else if (app, version) != (1263551567, 1) {
             return Err("connection_status_unavailable");
         }
-        tx.execute_batch("CREATE TABLE marker(singleton INTEGER PRIMARY KEY CHECK(singleton=1),request_id TEXT NOT NULL) STRICT; CREATE TABLE used_ids(request_id TEXT PRIMARY KEY NOT NULL) STRICT; PRAGMA application_id=1263551567; PRAGMA user_version=1;").map_err(|_| "connection_status_unavailable")?;
-    } else if (app, version) != (1263551567, 1) {
-        return Err("connection_status_unavailable");
-    }
-    let inserted = tx
-        .execute(
-            "INSERT OR IGNORE INTO used_ids(request_id) VALUES(?1)",
-            [id.to_string()],
-        )
-        .map_err(|_| "connection_status_unavailable")?;
-    if inserted != 1 {
-        return Err("invalid_input");
-    }
-    tx.execute("INSERT INTO marker(singleton,request_id) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET request_id=excluded.request_id", [id.to_string()]).map_err(|_| "connection_status_unavailable")?;
-    tx.commit().map_err(|_| "connection_status_unavailable")
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO used_ids(request_id) VALUES(?1)",
+                [id.to_string()],
+            )
+            .map_err(|_| "connection_status_unavailable")?;
+        if inserted != 1 {
+            return Err("invalid_input");
+        }
+        tx.execute("INSERT INTO marker(singleton,request_id) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET request_id=excluded.request_id", [id.to_string()]).map_err(|_| "connection_status_unavailable")?;
+        Ok(())
+    })
 }
 
 pub fn read_action(catalog: &Path, input: ReadInput) -> Result<ActionStatus, &'static str> {
@@ -268,6 +332,12 @@ pub fn read_action(catalog: &Path, input: ReadInput) -> Result<ActionStatus, &'s
     let ledger = ledger()
         .lock()
         .map_err(|_| "connection_status_unavailable")?;
+    // A request which is still asking has no marker yet.
+    let id = id.or_else(|| {
+        ledger
+            .running
+            .filter(|id| ledger.entries.get(id).is_some_and(|e| e.catalog == catalog))
+    });
     let Some(id) = id else {
         return Ok(ActionStatus {
             request_id: None,
@@ -278,7 +348,11 @@ pub fn read_action(catalog: &Path, input: ReadInput) -> Result<ActionStatus, &'s
     match ledger.entries.get(&id) {
         Some(entry) if entry.result.is_none() => Ok(ActionStatus {
             request_id: Some(id.to_string()),
-            state: "pending",
+            state: if entry.stop.waiting() {
+                "waiting"
+            } else {
+                "pending"
+            },
             result: None,
         }),
         Some(entry) => Ok(ActionStatus {
@@ -301,6 +375,17 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
     let guard = ledger()
         .lock()
         .map_err(|_| "connection_status_unavailable")?;
+    if guard
+        .entries
+        .get(&id)
+        .is_some_and(|entry| !entry.recorded && entry.result.is_some())
+    {
+        return Ok(ActionStatus {
+            request_id: None,
+            state: "none",
+            result: None,
+        });
+    }
     if let Some(running) = guard.running {
         return Ok(ActionStatus {
             request_id: Some(id.to_string()),
@@ -322,23 +407,18 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
             result: None,
         });
     }
-    let path = marker_path(catalog)?;
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let mut db =
-        Connection::open_with_flags(path, flags).map_err(|_| "connection_status_unavailable")?;
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_| "connection_status_unavailable")?;
-    let deleted = tx
-        .execute(
-            "DELETE FROM marker WHERE singleton=1 AND request_id=?1",
-            [id.to_string()],
-        )
-        .map_err(|_| "connection_status_unavailable")?;
-    if deleted != 1 {
-        return Err("connection_status_unavailable");
-    }
-    tx.commit().map_err(|_| "connection_status_unavailable")?;
+    replace_marker(catalog, |tx| {
+        let deleted = tx
+            .execute(
+                "DELETE FROM marker WHERE singleton=1 AND request_id=?1",
+                [id.to_string()],
+            )
+            .map_err(|_| "connection_status_unavailable")?;
+        if deleted != 1 {
+            return Err("connection_status_unavailable");
+        }
+        Ok(())
+    })?;
     drop(guard);
     Ok(ActionStatus {
         request_id: None,
@@ -347,8 +427,23 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
     })
 }
 
+/// Ends a wait for Google which this request has open, and nothing else.
+pub fn stop_gmail_sign_in(input: StopInput) -> Result<StopReply, &'static str> {
+    let id = uuid(&input.request_id)?;
+    let stopped = ledger()
+        .lock()
+        .map_err(|_| "connection_status_unavailable")?
+        .entries
+        .get(&id)
+        .is_some_and(|entry| entry.result.is_none() && entry.stop.stop());
+    Ok(StopReply {
+        request_id: input.request_id,
+        stopped,
+    })
+}
+
 enum Admission {
-    Start(Uuid),
+    Start(Uuid, SignInStop),
     Cached(ConnectionAction),
     Busy,
 }
@@ -377,11 +472,18 @@ fn acquire_process_lock(catalog: &Path) -> Result<Option<Connection>, &'static s
         Err(_) => Err("connection_status_unavailable"),
     }
 }
+/// Whether a change is running in this or another process, such as a sign-in
+/// which still waits for Google.
+pub fn change_in_progress(catalog: &Path) -> bool {
+    matches!(acquire_process_lock(catalog), Ok(None))
+}
+
 fn admit<T: Serialize>(
     catalog: &Path,
     request_id: &str,
     operation: &str,
     input: &T,
+    record_now: bool,
 ) -> Result<Admission, &'static str> {
     let id = uuid(request_id)?;
     let encoded = serde_json::to_vec(&(operation, input)).map_err(|_| "invalid_input")?;
@@ -407,18 +509,38 @@ fn admit<T: Serialize>(
     if marker_read(catalog)?.is_some() {
         return Ok(Admission::Busy);
     }
-    marker_write(catalog, id)?;
+    if record_now {
+        marker_write(catalog, id)?;
+    }
+    let stop = SignInStop::default();
     ledger.entries.insert(
         id,
         Entry {
             fingerprint,
             result: None,
             process_lock: Some(process_lock),
+            catalog: catalog.to_owned(),
+            recorded: record_now,
+            stop: stop.clone(),
         },
     );
     ledger.running = Some(id);
-    Ok(Admission::Start(id))
+    Ok(Admission::Start(id, stop))
 }
+
+/// Write the durable marker of a request which has finished asking.
+fn record(catalog: &Path, id: Uuid) -> Result<(), ConnectFailure> {
+    marker_write(catalog, id).map_err(|_| ConnectFailure::Unavailable)?;
+    let mut ledger = ledger().lock().map_err(|_| ConnectFailure::Unavailable)?;
+    let entry = ledger
+        .entries
+        .get_mut(&id)
+        .ok_or(ConnectFailure::Unavailable)?;
+    entry.recorded = true;
+    Ok(())
+}
+
+type Outcome = (&'static str, Option<ConnectionStatus>);
 
 async fn execute<T, F, Fut>(
     catalog: &Path,
@@ -430,19 +552,65 @@ async fn execute<T, F, Fut>(
 where
     T: Serialize,
     F: FnOnce() -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = (&'static str, Option<ConnectionStatus>)> + Send + 'static,
+    Fut: std::future::Future<Output = Outcome> + Send + 'static,
 {
-    match admit(catalog, &request_id, operation, &input)? {
+    let admission = admit(catalog, &request_id, operation, &input, true)?;
+    settle(admission, request_id, |_, _| work()).await
+}
+
+/// A request which asks for a secret is recorded only when it has one, so
+/// ending Kareero while it asks leaves nothing behind. The work runs outside
+/// the asynchronous runtime, where a window or a terminal can be waited for.
+async fn execute_asking<T, F>(
+    catalog: &Path,
+    input: T,
+    request_id: String,
+    operation: &'static str,
+    work: F,
+) -> Result<ConnectionAction, &'static str>
+where
+    T: Serialize,
+    F: FnOnce(Uuid, SignInStop) -> Result<ConnectionStatus, ConnectFailure> + Send + 'static,
+{
+    let done = if operation == "connect_gmail" {
+        "connected"
+    } else {
+        "configured"
+    };
+    let admission = admit(catalog, &request_id, operation, &input, false)?;
+    settle(admission, request_id, move |id, stop| async move {
+        match tokio::task::spawn_blocking(move || work(id, stop)).await {
+            Ok(Ok(status)) => (done, Some(status)),
+            Ok(Err(failure)) => (failure.outcome(), None),
+            Err(_) => ("unavailable", None),
+        }
+    })
+    .await
+}
+
+async fn settle<F, Fut>(
+    admission: Admission,
+    request_id: String,
+    work: F,
+) -> Result<ConnectionAction, &'static str>
+where
+    F: FnOnce(Uuid, SignInStop) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Outcome> + Send + 'static,
+{
+    match admission {
         Admission::Cached(value) => Ok(value),
         Admission::Busy => Ok(ConnectionAction {
             request_id,
             outcome: "busy",
             connection: None,
         }),
-        Admission::Start(id) => {
+        Admission::Start(id, stop) => {
             // Dropping the IPC waiter does not cancel the native worker.
             tokio::spawn(async move {
-                let (outcome, connection) = work().await;
+                // A worker which panics still ends the running request.
+                let (outcome, connection) = tokio::spawn(async move { work(id, stop).await })
+                    .await
+                    .unwrap_or(("unavailable", None));
                 let result = ConnectionAction {
                     request_id,
                     outcome,
@@ -471,9 +639,100 @@ fn store(path: &Path) -> crate::Result<ProviderStore> {
     ProviderStore::open(path)
 }
 
+/// Check what was asked for. A window may already have refused a value in
+/// place; this is the same check for every way in.
+fn checked(purpose: SecretPurpose, entered: &str) -> EnteredSecret {
+    usable_secret(purpose, entered).map_err(|_| ConnectFailure::SecretUnusable)
+}
+
+fn configure_openai<V: Vault>(
+    path: &Path,
+    id: Uuid,
+    model: String,
+    vault: &V,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret,
+    asked: impl FnOnce(),
+) -> Result<ConnectionStatus, ConnectFailure> {
+    vault.check_store()?;
+    let purpose = SecretPurpose::OpenAiApiKey;
+    let key = checked(purpose, &ask(purpose)?)?;
+    asked();
+    record(path, id)?;
+    store(path)?.configure_openai(model, &key, vault)
+}
+
+/// `ask` shows a protected window or a hidden terminal prompt. Only the API key
+/// route calls it, after the password store is known to save.
 pub async fn configure(
     path: PathBuf,
     input: ConfigureInput,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    configure_with(path, input, SystemVault::default(), ask, || ()).await
+}
+
+/// The terminal helper's setup. `interrupt` is first polled once Kareero has
+/// what it asked for, and from then on does not end the program before the save
+/// is finished.
+pub async fn configure_from_terminal(
+    path: PathBuf,
+    input: ConfigureInput,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+    interrupt: impl Future<Output = ()> + Send + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    let vault = SystemVault::default();
+    configure_interruptible(path, input, vault, ask, interrupt).await
+}
+
+async fn configure_interruptible<V: Vault + 'static>(
+    path: PathBuf,
+    input: ConfigureInput,
+    vault: V,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+    interrupt: impl Future<Output = ()> + Send + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    let (asked, held) = hold_interrupt(interrupt, async {});
+    let result = configure_with(path, input, vault, ask, asked).await;
+    held.abort();
+    result
+}
+
+/// Listen for an interrupt from the moment `asked` is called, so that it no
+/// longer ends the program, and run `then` when one arrives. `asked` must be
+/// called outside the asynchronous runtime; it returns once it is listened to.
+fn hold_interrupt(
+    interrupt: impl Future<Output = ()> + Send + 'static,
+    then: impl Future<Output = ()> + Send + 'static,
+) -> (impl FnOnce() + Send + 'static, tokio::task::JoinHandle<()>) {
+    let (asked, has_asked) = tokio::sync::oneshot::channel();
+    let (listening, is_listening) = std::sync::mpsc::sync_channel(1);
+    let held = tokio::spawn(async move {
+        if has_asked.await.is_err() {
+            return;
+        }
+        let mut interrupt = Box::pin(interrupt);
+        let first =
+            std::future::poll_fn(|context| Poll::Ready(interrupt.as_mut().poll(context))).await;
+        let _ = listening.send(());
+        if first.is_pending() {
+            interrupt.await;
+        }
+        then.await;
+    });
+    let asked = move || {
+        if asked.send(()).is_ok() {
+            let _ = is_listening.recv();
+        }
+    };
+    (asked, held)
+}
+
+async fn configure_with<V: Vault + 'static>(
+    path: PathBuf,
+    input: ConfigureInput,
+    vault: V,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+    asked: impl FnOnce() + Send + 'static,
 ) -> Result<ConnectionAction, &'static str> {
     uuid(&input.request_id)?;
     let check = match &input.route {
@@ -504,6 +763,12 @@ pub async fn configure(
     let request_id = input.request_id.clone();
     let route = input.route.clone();
     let marker = path.clone();
+    if let ConfigureRoute::ApiKey { model } = route {
+        return execute_asking(&marker, input, request_id, "configure", move |id, _| {
+            configure_openai(&path, id, model, &vault, ask, asked)
+        })
+        .await;
+    }
     execute(
         &marker,
         input,
@@ -512,10 +777,6 @@ pub async fn configure(
         move || async move {
             let task = tokio::task::spawn_blocking(move || {
                 let mut store = store(&path)?;
-                let vault = SystemVault::default();
-                if let ConfigureRoute::ApiKey { model } = route {
-                    return store.configure_openai(model, &vault);
-                }
                 let route = match route {
                     ConfigureRoute::LocalServer { port, model } => {
                         ProviderRoute::LocalServer { port, model }
@@ -572,81 +833,74 @@ pub async fn configure(
     .await
 }
 
-/// Terminal-only API-key setup. The secret is read without echo from the
-/// controlling terminal and never included in the operation fingerprint.
-pub async fn configure_openai_from_terminal(
-    path: PathBuf,
-    input: ConfigureInput,
-) -> Result<ConnectionAction, &'static str> {
-    use crate::vault::{SecretRef, Vault};
-    use zeroize::Zeroizing;
-    uuid(&input.request_id)?;
-    let ConfigureRoute::ApiKey { model } = &input.route else {
-        return Err("invalid_input");
-    };
-    let model = model.clone();
-    let reference = SecretRef::fresh();
-    let value = ProviderConnection {
-        id: Uuid::new_v4(),
-        generation: Uuid::new_v4(),
-        route: ProviderRoute::OpenAiApi {
-            model,
-            credential_ref: reference.id(),
-        },
-    };
-    value.validate().map_err(|_| "invalid_input")?;
-    let request_id = input.request_id.clone();
-    let marker = path.clone();
-    execute(
-        &marker,
-        input,
-        request_id,
-        "configure_openai_terminal",
-        move || async move {
-            let task = tokio::task::spawn_blocking(move || -> crate::Result<ConnectionStatus> {
-                let key = Zeroizing::new(
-                    rpassword::prompt_password("OpenAI API key (input hidden): ")
-                        .map_err(|_| Failure::Unavailable)?,
-                );
-                if key.is_empty() || key.len() > 4096 || !key.bytes().all(|b| b.is_ascii_graphic())
-                {
-                    return Err(Failure::InvalidInput);
-                }
-                let mut store = store(&path)?;
-                let vault = SystemVault::default();
-                vault.put(&reference, key.as_bytes())?;
-                if let Err(error) = store.save(&value, None) {
-                    vault.remove(&reference)?;
-                    return Err(error);
-                }
-                let ProviderRoute::OpenAiApi { model, .. } = value.route else {
-                    unreachable!()
-                };
-                Ok(ConnectionStatus {
-                    id: value.id,
-                    generation: value.generation,
-                    kind: "apiKey",
-                    state: "unavailable",
-                    model: Some(model),
-                    endpoint: None,
-                    credential_present: None,
-                    account_label: None,
-                })
-            })
-            .await;
-            match task {
-                Ok(Ok(status)) => ("configured", Some(status)),
-                Ok(Err(error)) => (fail(error), None),
-                Err(_) => panic!("native settings worker failed"),
-            }
-        },
-    )
-    .await
-}
-
 pub async fn connect_gmail(
     path: PathBuf,
     input: ConnectGmailInput,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    let vault = SystemVault::default();
+    connect_gmail_with(path, input, vault, oauth::Google::default(), ask).await
+}
+
+/// The terminal helper's sign-in. Its prompt has no tick box, so Enter alone
+/// means there is no client secret, and its own interrupt stops the wait for
+/// Google. `interrupt` is first polled once Kareero has what it asked for, so an
+/// interrupt before that ends the program and leaves nothing behind.
+pub async fn connect_gmail_from_terminal(
+    path: PathBuf,
+    input: ConnectGmailInput,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+    interrupt: impl Future<Output = ()> + Send + 'static,
+    open: impl Fn(&str) -> bool + Send + Sync + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    let vault = SystemVault::default();
+    let google = oauth::Google {
+        open: Box::new(move |url| open(url.as_str())),
+        ..Default::default()
+    };
+    connect_gmail_interruptible(path, input, vault, google, ask, interrupt).await
+}
+
+async fn connect_gmail_interruptible<V: Vault + 'static>(
+    path: PathBuf,
+    input: ConnectGmailInput,
+    vault: V,
+    google: oauth::Google,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+    interrupt: impl Future<Output = ()> + Send + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    let request_id = input.request_id.clone();
+    let (asked, stopper) = hold_interrupt(interrupt, async move {
+        // The wait for Google may not have begun yet, so ask until it has.
+        while let Ok(StopReply { stopped: false, .. }) = stop_gmail_sign_in(StopInput {
+            request_id: request_id.clone(),
+        }) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let result = sign_in(path, input, vault, google, true, asked, ask).await;
+    stopper.abort();
+    result
+}
+
+async fn connect_gmail_with<V: Vault + 'static>(
+    path: PathBuf,
+    input: ConnectGmailInput,
+    vault: V,
+    google: oauth::Google,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    sign_in(path, input, vault, google, false, || (), ask).await
+}
+
+async fn sign_in<V: Vault + 'static>(
+    path: PathBuf,
+    input: ConnectGmailInput,
+    vault: V,
+    google: oauth::Google,
+    empty_means_none: bool,
+    asked: impl FnOnce() + Send + 'static,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
 ) -> Result<ConnectionAction, &'static str> {
     uuid(&input.request_id)?;
     if !crate::gmail::valid_client_id(&input.client_id) {
@@ -656,29 +910,31 @@ pub async fn connect_gmail(
     let client_id = input.client_id.clone();
     let prompt = input.use_native_client_secret;
     let marker = path.clone();
-    execute(
+    execute_asking(
         &marker,
         input,
         request_id,
         "connect_gmail",
-        move || async move {
-            let task = tokio::task::spawn_blocking(move || {
-                let mut store = store(&path)?;
-                let vault = SystemVault::default();
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|_| Failure::Unavailable)?;
-                runtime.block_on(oauth::authorize_and_save(
-                    client_id, prompt, &vault, &mut store,
-                ))
-            })
-            .await;
-            match task {
-                Ok(Ok(status)) => ("connected", Some(status)),
-                Ok(Err(error)) => (fail(error), None),
-                Err(_) => panic!("native settings worker failed"),
+        move |id, stop| {
+            vault.check_store()?;
+            let mut secret = None;
+            if prompt {
+                let purpose = SecretPurpose::GoogleClientSecret;
+                let entered = ask(purpose)?;
+                if !(empty_means_none && entered.trim_matches(' ').is_empty()) {
+                    secret = Some(checked(purpose, &entered)?);
+                }
             }
+            asked();
+            record(&path, id)?;
+            let mut store = store(&path)?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| ConnectFailure::Unavailable)?;
+            runtime.block_on(oauth::authorize_and_save(
+                client_id, secret, &vault, &mut store, &google, &stop,
+            ))
         },
     )
     .await
@@ -687,6 +943,14 @@ pub async fn connect_gmail(
 pub async fn disconnect(
     path: PathBuf,
     input: DisconnectInput,
+) -> Result<ConnectionAction, &'static str> {
+    disconnect_with(path, input, SystemVault::default()).await
+}
+
+async fn disconnect_with<V: Vault + 'static>(
+    path: PathBuf,
+    input: DisconnectInput,
+    vault: V,
 ) -> Result<ConnectionAction, &'static str> {
     let id = uuid(&input.id)?;
     let generation = uuid(&input.generation)?;
@@ -703,14 +967,13 @@ pub async fn disconnect(
             let Ok(mut store) = store(&path) else {
                 return ("unavailable", None);
             };
-            let vault = SystemVault::default();
             let result = match kind {
                 ConnectionKind::Provider => store.disconnect_provider(id, generation, &vault),
                 ConnectionKind::Gmail => store.disconnect_gmail(id, generation, &vault),
             };
             match result {
                 Ok(()) => ("disconnected", None),
-                Err(error) => (fail(error), None),
+                Err(failure) => (failure.outcome(), None),
             }
         },
     )
@@ -720,6 +983,21 @@ pub async fn disconnect(
 pub async fn revoke_google(
     path: PathBuf,
     input: RevokeInput,
+) -> Result<ConnectionAction, &'static str> {
+    revoke_google_with(
+        path,
+        input,
+        SystemVault::default(),
+        gmail::REVOKE.to_owned(),
+    )
+    .await
+}
+
+async fn revoke_google_with<V: Vault + 'static>(
+    path: PathBuf,
+    input: RevokeInput,
+    vault: V,
+    endpoint: String,
 ) -> Result<ConnectionAction, &'static str> {
     let id = uuid(&input.id)?;
     let generation = uuid(&input.generation)?;
@@ -735,14 +1013,17 @@ pub async fn revoke_google(
             let Ok(mut store) = store(&path) else {
                 return ("unavailable", None);
             };
-            match gmail::revoke_google_grant(&mut store, id, generation, &SystemVault::default())
-                .await
-            {
-                Ok(result) if result.remote_confirmed && result.local_secret_removed => {
-                    ("revoked", None)
-                }
-                Ok(_) => ("revocation_unconfirmed", None),
-                Err(error) => (fail(error), None),
+            match gmail::revoke_at(&mut store, id, generation, &vault, &endpoint).await {
+                Ok(result) => (
+                    match (result.remote_confirmed, result.local_secret_removed) {
+                        (true, true) => "revoked",
+                        (false, true) => "revocation_unconfirmed",
+                        (true, false) => "revoked_left_in_store",
+                        (false, false) => "revocation_unconfirmed_left_in_store",
+                    },
+                    None,
+                ),
+                Err(failure) => (failure.outcome(), None),
             }
         },
     )
@@ -796,6 +1077,10 @@ pub async fn list_models(input: ModelListInput) -> Result<ModelList, &'static st
 }
 
 #[cfg(test)]
+#[path = "connection_setup_tests.rs"]
+mod connection_setup_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{
@@ -806,7 +1091,27 @@ mod tests {
         time::Duration,
     };
     use tokio::sync::Notify;
-    static TEST_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(super) static TEST_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn no_secret(_: SecretPurpose) -> EnteredSecret {
+        panic!("this route has no secret")
+    }
+
+    struct UntouchedVault;
+    impl Vault for UntouchedVault {
+        fn put(&self, _: &crate::vault::SecretRef, _: &[u8]) -> crate::Result<()> {
+            panic!("must not touch the vault")
+        }
+        fn get(&self, _: &crate::vault::SecretRef) -> crate::Result<zeroize::Zeroizing<Vec<u8>>> {
+            panic!("must not touch the vault")
+        }
+        fn remove(&self, _: &crate::vault::SecretRef) -> crate::Result<()> {
+            panic!("must not touch the vault")
+        }
+        fn check_store(&self) -> Result<(), crate::vault::StoreProblem> {
+            panic!("must not touch the vault")
+        }
+    }
 
     #[test]
     fn closed_inputs_refuse_unknown_fields_and_noncanonical_ids() {
@@ -961,7 +1266,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(other.outcome, "busy");
-        let terminal = configure_openai_from_terminal(
+        let asking = configure_with(
             path.clone(),
             ConfigureInput {
                 request_id: Uuid::new_v4().to_string(),
@@ -969,10 +1274,13 @@ mod tests {
                     model: "fixture".into(),
                 },
             },
+            UntouchedVault,
+            |_| panic!("must not ask while another change is open"),
+            || (),
         )
         .await
         .unwrap();
-        assert_eq!(terminal.outcome, "busy"); // no terminal prompt or vault access
+        assert_eq!(asking.outcome, "busy"); // no prompt and no vault access
         task.abort();
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -1066,10 +1374,14 @@ mod tests {
                 model: "local-test".into(),
             },
         };
-        let original = configure(path.clone(), input.clone()).await.unwrap();
+        let original = configure(path.clone(), input.clone(), no_secret)
+            .await
+            .unwrap();
         assert_eq!(original.outcome, "configured");
         let connection = original.connection.unwrap();
-        let replay = configure(path.clone(), input.clone()).await.unwrap();
+        let replay = configure(path.clone(), input.clone(), no_secret)
+            .await
+            .unwrap();
         assert_eq!(replay.connection.unwrap().id, connection.id);
         let status = read_action(
             &path,

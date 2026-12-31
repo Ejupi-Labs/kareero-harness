@@ -9,6 +9,11 @@ owns protected key entry, official runtime selection and OAuth authorization.
   `{kind:'api_key',model}`, `{kind:'local_server',port,model}`, or
   `{kind:'copilot_subscription',model}`.
 - `connect_gmail_account`: `{requestId,clientId,useNativeClientSecret}`.
+- `stop_gmail_sign_in`: `{input:{requestId}}`, returning `{requestId,stopped}`.
+  It ends a wait for Google, as the [native contract](../../provider-connections/contracts/native-connections.md#signing-in-to-google)
+  describes. It is not a mutation with its own request ID.
+- `get_secret_entry` has no arguments and returns `{nativeEntry,terminalEntry}`,
+  both booleans, as the portal password list does. It is a read-only check.
 - `disconnect_provider_connection`: `{requestId,id,generation,kind}` where
   `kind` is `provider` or `gmail`.
 - `revoke_google_grant`: `{requestId,id,generation}`. Revocation is distinct
@@ -27,9 +32,18 @@ owns protected key entry, official runtime selection and OAuth authorization.
 
 A mutation result is `{requestId,outcome,connection}`. Its outcome is one of
 `configured`, `connected`, `disconnected`, `revoked`,
-`revocation_unconfirmed`, `cancelled`, `expired`, `refused`, `unsupported`,
-`unavailable`, `connection_changed` or `busy`; `connection` is either one
-validated `ConnectionStatus` or null. Invalid input fails with a fixed
+`revocation_unconfirmed`, `revoked_left_in_store`,
+`revocation_unconfirmed_left_in_store`, `cancelled`, `expired`, `refused`, `unsupported`,
+`unavailable`, `connection_changed`, `busy`, `store_missing`, `store_locked`,
+`store_timeout`, `not_stored`, `secret_unusable`, `entry_unavailable`,
+`no_browser`, `client_refused`, `google_unreachable` or `left_in_store`; `connection` is either one
+validated `ConnectionStatus` or null. `no_browser`, `client_refused` and
+`google_unreachable` belong to a Gmail connection only. `not_stored`,
+`secret_unusable` and `entry_unavailable` belong to a Gmail or API-key
+connection. The three `store_` outcomes also answer a disconnection or a
+revocation, and `left_in_store` also a disconnection. The two outcomes ending in
+`_left_in_store` answer a revocation only. `expired` does not answer an
+API-key setup. An outcome which answers another action is a mismatched result. Invalid input fails with a fixed
 `invalid_input`. Unknown fields, uncorrelated results and malformed projections
 are rejected. Provider output, credential values and authorization URLs are not
 part of these responses.
@@ -42,8 +56,9 @@ loopback port. A successful Gmail connection must return a Gmail connection.
 
 `read_provider_connection_action({input:{requestId}})` accepts a UUID or null
 for the latest durable marker and returns `{requestId,state,result}`. State is
-`none` with null ID/result when no marker exists, or `pending`, `settled` or
-`unknown` with an ID. Only `settled` carries the original action result.
+`none` with null ID/result when no marker exists, or `pending`, `waiting`,
+`settled` or `unknown` with an ID. `waiting` means that a Google sign-in waits for
+Google's answer, so it can be stopped. Only `settled` carries the original action result.
 `acknowledge_provider_connection_action({input:{requestId}})` returns the same
 shape; `none` is the positive removal of the exact marker after the worker has
 stopped. Native history continues to prohibit reuse of the old request ID.
