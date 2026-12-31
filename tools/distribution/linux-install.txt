@@ -4,14 +4,18 @@ Extract the archive in your own directory. Verify the archive's published SHA-25
 
 Run ./linux_install.py install as the ordinary user who will use Kareero. Choose Kareero in the desktop Applications menu. From a terminal use ~/.local/bin/kareero or ~/.local/bin/kareero-cli. Include ~/.local/bin in your PATH to use either name without the directory. Use ~/.local/bin/kareero-distribution status for the installed paths and revision. The archive and the active release directory beside the resolved kareero-cli executable include LICENSE, SOURCE.json and INSTALL.txt. LICENSE is the unmodified AGPL-3.0-only text for Kareero Harness first-party code. SOURCE.json identifies the exact revision and tree, build variant and public source retrieval link; it does not certify publication or the separate rights in artwork or third-party components.
 
-For OpenAI API-key entry, use ~/.local/bin/kareero-connection-secret from a terminal in your own desktop session with an unlocked Secret Service. Use the same XDG_DATA_HOME as the app.
+To connect OpenAI or Gmail, open Settings, then Connections, in Kareero. It asks for the API key or the Google client secret in a window of its own and keeps it in your desktop's password store, which must be running and have a default keyring. This window has not yet been checked in a built package. Copy a secret alone, and clear your clipboard history after pasting.
 
-  store="${XDG_DATA_HOME:-$HOME/.local/share}/com.ejupilabs.kareero/provider-connections.sqlite3"
-  ~/.local/bin/kareero-connection-secret add-openai --store "$store" --model MODEL_ID
+You can use ~/.local/bin/kareero-connection-secret from a terminal in your own desktop session instead. Open Kareero once first. Use the same XDG_DATA_HOME as the app.
 
-Enter the key at the hidden prompt. Keep the connection ID and generation from the result for disconnection.
+  ~/.local/bin/kareero-connection-secret add-openai --model MODEL_ID
+  ~/.local/bin/kareero-connection-secret connect-gmail --client-id CLIENT_ID
 
-  ~/.local/bin/kareero-connection-secret disconnect --store "$store" --id CONNECTION_ID --generation GENERATION
+Enter the key or client secret at the hidden prompt. At the Google prompt, Enter alone means you have no client secret. Keep the connection ID and generation from the result for disconnection.
+
+  ~/.local/bin/kareero-connection-secret disconnect --id CONNECTION_ID --generation GENERATION
+
+A Google client ID comes from a Google Cloud project with the Gmail API enabled and a client of the type Desktop app. If that project is External and in Testing, Google ends the permission after 7 days.
 
 When rolling back to a release produced without the terminal helper, the helper entry no longer resolves to an executable. The connection catalog stays with the current user across program changes.
 
