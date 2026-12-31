@@ -102,9 +102,10 @@ export function createCareerProfile(options: Options) {
   const contact = options.contactDetails ? createContactDetailsPage({
     adapter: options.contactDetails, makeId, deadlineMs,
     onBack: () => { changeView('list'); render('contact-details'); },
-    onDiscard: dropped => {
+    onDiscard: (dropped, saveMayStand) => {
       changeView('list');
-      message = dropped ? 'Your unsaved changes to the contact details were discarded.' : '';
+      message = saveMayStand ? 'What you typed was discarded. The last save may still have taken effect. Open Name and contact details to see what is saved.'
+        : dropped ? 'Your unsaved changes to the contact details were discarded.' : '';
       render('contact-details');
       if (dropped) announce(message);
     },
@@ -760,7 +761,7 @@ export function createCareerProfile(options: Options) {
     }
     if (action === 'applicant-setup' && view === 'list') { openSetup(); return; }
     if (action === 'contact-details' && view === 'list') {
-      ++epoch; editLoading = false; changeView('contact'); render();
+      ++epoch; editLoading = false; message = ''; changeView('contact'); render();
       return;
     }
     if (action === 'import-cv' && view === 'list') { options.onImportCv?.(() => render('import-cv')); return; }

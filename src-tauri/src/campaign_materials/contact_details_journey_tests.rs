@@ -5,7 +5,9 @@ use crate::{
     campaign,
     campaign_document_packet::{self as packet, with_scope},
     campaign_materials::{
-        State, letter_draft, lookup, retained_cv_text,
+        State,
+        draft_order::graphical_file,
+        letter_draft, lookup, retained_cv_text,
         standalone_letter::{self, OriginalLetter},
     },
     career_documents::{DocumentMember, DocumentStore, StoredDocument},
@@ -420,5 +422,40 @@ fn a_layout_which_cannot_carry_the_details_is_refused() {
             layout_preview::preview_bytes(root, input),
             Err(Error::ReviewUnavailable)
         ));
+    });
+}
+
+#[test]
+fn a_two_column_record_with_details_is_refused_when_everything_else_agrees() {
+    tauri::async_runtime::block_on(async {
+        for details in [None, Some(block())] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+            let request = material(
+                &adoption,
+                Kind::Cv,
+                vec![
+                    fact(root, "Counted cartons."),
+                    fact(root, "Printed labels."),
+                ],
+            );
+            let review = Reviews::default()
+                .review_at_commit(root, request, details.as_ref(), campaign::now)
+                .unwrap();
+            let view = selected(root, &review);
+            let composition = serde_json::json!({"binding": view.binding, "root": view.root,
+                "revision": view.head.operation,
+                "layout": {"profile":"two_columns_v1", "widths":"equal",
+                    "startNext": view.head.order.get(1)}});
+            let input = layout_preview::Input::parse(&composition).unwrap();
+            let goal = input.goal_id().unwrap();
+            let id = graphical_file::keep_review_without_details(root, input).unwrap();
+            let read = graphical_file::check(root, goal, id, None);
+            match details {
+                None => assert!(read.unwrap().is_some()),
+                Some(_) => assert_eq!(read.map(drop), Err(Error::StoreUnavailable)),
+            }
+        }
     });
 }

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCareerProfile } from './career-profile';
 import { createContactDetailsAdapter, createContactDetailsPage, refusedField, type ContactDetails, type ContactDetailsAdapter, type ContactDetailsResult, type SavedContactDetails } from './contact-details';
 
 const ids = ['123e4567-e89b-42d3-a456-426614174000', '123e4567-e89b-42d3-a456-426614174001', '123e4567-e89b-42d3-a456-426614174002'];
@@ -285,6 +286,81 @@ describe('discarding, refusals and empty values', () => {
     type('name', 'می\u200cنا');
     expect(page.unsaved()).toBe(true);
     expect(v.save).not.toHaveBeenCalled();
+  });
+});
+
+describe('discarding after a save which was not confirmed', () => {
+  const question = 'The last save may already have taken effect.';
+
+  /** Career profile with these details, and a first save which answers only when the test says so. */
+  async function lateSave() {
+    vi.useFakeTimers();
+    let stored: SavedContactDetails = saved({ name: 'Old Name' });
+    const reply = deferred<ContactDetailsResult>();
+    const save = vi.fn<ContactDetailsAdapter['save']>(async input => {
+      const result = await reply.promise;
+      stored = { state: 'saved', revision: input.requestId, details: input.details };
+      return result;
+    });
+    const profile = createCareerProfile({
+      adapter: { list: async () => ({ ok: true, value: [] }), get: vi.fn(), confirm: vi.fn(), check: vi.fn() },
+      contactDetails: { read: async () => stored, save }, applicantEnrollment: null, applicantReturn: null,
+      makeId: () => ids[0], deadlineMs: 50, onBack: vi.fn(),
+    });
+    profile.mount(host);
+    await flush();
+    await press('Name and contact details');
+    type('name', 'New Name');
+    button('Save contact details').click();
+    await vi.advanceTimersByTimeAsync(60);
+    expect(host.textContent).toContain('Kareero could not confirm that your contact details were saved.');
+    const finish = async () => { reply.resolve({ outcome: 'refused', code: 'outcome_unknown' }); await flush(); };
+    return { profile, finish };
+  }
+
+  it('asks first, and keeps every word when the person says so', async () => {
+    const v = await lateSave();
+    await press('Discard changes');
+    expect(host.textContent).toContain(question);
+    expect(focused()).toBe('keep');
+    await press('Keep what I typed');
+    expect(host.textContent).not.toContain(question);
+    expect(field('name').value).toBe('New Name');
+    expect(focused()).toBe('discard');
+    v.profile.dispose();
+  });
+
+  it('claims nothing about what is saved, and says nothing about it at the next visit', async () => {
+    const v = await lateSave();
+    await press('Discard changes');
+    await press('Discard what I typed');
+    expect(host.textContent).toContain('The last save may still have taken effect.');
+    expect(host.textContent).not.toContain('unsaved changes to the contact details were discarded');
+    expect((document.activeElement as HTMLElement).textContent).toBe('Name and contact details');
+    await v.finish();
+    await press('Name and contact details');
+    expect(field('name').value).toBe('New Name');
+    await press('Back to Career profile');
+    expect(host.textContent).not.toContain('discarded');
+    v.profile.dispose();
+  });
+
+  it('drops the sentence about discarded changes once the details are opened again', async () => {
+    const profile = createCareerProfile({
+      adapter: { list: async () => ({ ok: true, value: [] }), get: vi.fn(), confirm: vi.fn(), check: vi.fn() },
+      contactDetails: { read: async () => ({ state: 'none' }), save: vi.fn() }, applicantEnrollment: null, applicantReturn: null,
+      onBack: vi.fn(),
+    });
+    profile.mount(host);
+    await flush();
+    await press('Name and contact details');
+    type('name', 'Rowan');
+    await press('Discard changes');
+    expect(host.textContent).toContain('Your unsaved changes to the contact details were discarded.');
+    await press('Name and contact details');
+    await press('Back to Career profile');
+    expect(host.textContent).not.toContain('discarded');
+    profile.dispose();
   });
 });
 

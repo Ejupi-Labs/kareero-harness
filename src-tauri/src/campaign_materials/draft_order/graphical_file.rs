@@ -628,6 +628,57 @@ pub(in crate::campaign_materials) fn reread_saved_record(
     Ok((record.operation.review_digest, written))
 }
 
+/// Keeps a review of a saved revision as Review would if it did not refuse its
+/// contact details: the file is written without them, and every digest agrees.
+#[cfg(test)]
+pub(in crate::campaign_materials) fn keep_review_without_details(
+    root: &Path,
+    composition: layout_preview::Input,
+) -> Result<Uuid, Error> {
+    let request_id = Uuid::new_v4();
+    let goal = composition.goal_id()?.to_string();
+    write(root, |db, materials| {
+        let (draft, parent) = layout_preview::historical_source(db, &composition)?;
+        let mut written = draft.clone();
+        written.contact_details = None;
+        let start = composition.start_next().and_then(|source| {
+            written
+                .request
+                .facts
+                .iter()
+                .find(|fact| fact.id == source.id && fact.revision == source.revision)
+        });
+        let bytes = crate::packet_export::graphical_cv::compose_retained(
+            &written,
+            composition.widths(),
+            start,
+            None,
+        )
+        .map_err(|_| Error::StoreUnavailable)?;
+        let photo: Photo = serde_json::from_str(r#""off""#).map_err(|_| Error::StoreUnavailable)?;
+        let frozen = Frozen {
+            version: photo.version(),
+            picture: None,
+            request_id,
+            composition: composition.clone(),
+            photo,
+            draft,
+            parent,
+            materials,
+            token: Uuid::new_v4(),
+            filename: FILENAME.into(),
+            byte_length: bytes.len() as u32,
+            content_digest: format!("{:x}", Sha256::digest(&bytes)),
+        };
+        storage_schema::enable_graphical_cvs(db)?;
+        db.execute("INSERT INTO graphical_cv_reviews(operation,goal,review_digest,record,docx,claim,receipt) VALUES(?,?,?,?,?,NULL,NULL)",
+            params![request_id.to_string(), goal, frozen.operation()?.review_digest, encode(&frozen, RECORD_LIMIT)?, bytes])
+            .map_err(|_| Error::StoreUnavailable)?;
+        Ok(((), None))
+    })?;
+    Ok(request_id)
+}
+
 fn load<T>(
     root: &Path,
     id: Uuid,

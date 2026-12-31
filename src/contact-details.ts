@@ -133,9 +133,12 @@ const notOpenedBecause: Record<Cause, string> = {
 };
 const unconfirmed = 'Kareero could not confirm that your contact details were saved. What you typed is still here. Save again to make sure.';
 
+const maySaveStillStand = 'The last save may already have taken effect. Discarding removes what you typed here and does not undo saved contact details.';
+
 type Options = { adapter: ContactDetailsAdapter; makeId: () => string; deadlineMs: number; onBack: () => void;
-  /** The person dropped what was typed. `dropped` says whether anything differed from the saved details. */
-  onDiscard: (dropped: boolean) => void;
+  /** The person dropped what was typed. `dropped` says whether anything differed from the saved details,
+      and `saveMayStand` that an unconfirmed save may still have written it. */
+  onDiscard: (dropped: boolean, saveMayStand?: true) => void;
   /** The unsaved state of the fields may differ from what another page last showed. */
   onChange?: () => void; announce?: (message: string) => void };
 
@@ -148,6 +151,9 @@ export function createContactDetailsPage(options: Options) {
   let replaces: string | null = null;
   let damaged = false;
   let saving = false;
+  /** No answer told whether the last save took effect, and nothing has told since. */
+  let unconfirmedSave = false;
+  let asking = false;
   /** Saved details which differ from the ones these fields were opened on. */
   let elsewhere: { details: ContactDetails | null; replaces: string | null } | null = null;
   let message = '';
@@ -192,7 +198,7 @@ export function createContactDetailsPage(options: Options) {
     else if (read === 'failed') body = `<div class="feedback"><p>${escape(unopened ? `${notOpened} ${notOpenedBecause[unopened]}` : notOpened)}</p></div><div class="actions form-actions">${action('Try again', 'retry', false)}${back}</div>`;
     else {
       const submit = elsewhere ? '' : `<button type="submit" class="button button-primary" data-contact-focus="save"${saving ? ' aria-disabled="true"' : ''}>${saving ? 'Saving…' : damaged ? 'Replace saved contact details' : 'Save contact details'}</button>`;
-      body = `${damaged ? '<div class="feedback"><p>Kareero could not read your saved contact details. The file may be damaged, or saved by a newer version of Kareero. You can type your details again and replace it.</p></div>' : ''}<form id="contact-details-form" novalidate>${names.map(fieldMarkup).join('')}${problem?.field === 'together' ? `<p class="field-error" tabindex="-1" data-contact-focus="together">${escape(problem.words)}</p>` : ''}${outcome}${elsewhereMarkup()}<p class="supporting">Changes you have not saved are kept only while Kareero is open.</p><div class="actions form-actions">${submit}${saving || elsewhere ? '' : action('Discard changes', 'discard')}${back}</div></form>`;
+      body = `${damaged ? '<div class="feedback"><p>Kareero could not read your saved contact details. The file may be damaged, or saved by a newer version of Kareero. You can type your details again and replace it.</p></div>' : ''}<form id="contact-details-form" novalidate>${names.map(fieldMarkup).join('')}${problem?.field === 'together' ? `<p class="field-error" tabindex="-1" data-contact-focus="together">${escape(problem.words)}</p>` : ''}${outcome}${elsewhereMarkup()}<p class="supporting">Changes you have not saved are kept only while Kareero is open.</p><div class="actions form-actions">${submit}${saving || elsewhere || asking ? '' : action('Discard changes', 'discard')}${back}</div>${asking && !elsewhere ? `<div class="feedback"><p>${maySaveStillStand}</p><div class="actions">${action('Keep what I typed', 'keep')}${action('Discard what I typed', 'confirm-discard')}</div></div>` : ''}</form>`;
     }
     container.innerHTML = `<section class="editor profile" aria-labelledby="contact-details-heading"><h1 id="contact-details-heading" tabindex="-1" data-contact-focus="heading">Name and contact details</h1><p class="intro">Your name and the ways an employer can reach you stay on this device.</p><p class="supporting">Every field is optional. Contact details which you write inside a fact are part of that fact and go with it, also to the model which assesses a job.</p>${body}</section>`;
     for (const input of container.querySelectorAll<HTMLInputElement>('[data-contact-field]')) {
@@ -211,7 +217,7 @@ export function createContactDetailsPage(options: Options) {
   async function load() {
     const attempt = ++sequence;
     read = 'loading';
-    message = ''; problem = null; elsewhere = null;
+    message = ''; problem = null; elsewhere = null; unconfirmedSave = false; asking = false;
     render();
     const saved = await within(options.adapter.read(), null);
     if (attempt !== sequence) return;
@@ -242,6 +248,7 @@ export function createContactDetailsPage(options: Options) {
     if (untouched) draft = editable(details);
     replaces = revision;
     damaged = false;
+    unconfirmedSave = false;
     say(untouched ? savedWords : changedSinceWords);
   }
 
@@ -253,7 +260,7 @@ export function createContactDetailsPage(options: Options) {
     try { requestId = options.makeId(); }
     catch { say('Kareero could not prepare a secure request. What you typed is still here.'); render('outcome'); return; }
     const sent = editable(draft);
-    saving = true; problem = null; message = '';
+    saving = true; asking = false; problem = null; message = '';
     // A press can leave the focus nowhere. Hold it on the button, but never take it out of a field.
     const typing = container?.ownerDocument.activeElement;
     render(typing instanceof HTMLInputElement ? undefined : 'save');
@@ -270,6 +277,7 @@ export function createContactDetailsPage(options: Options) {
       if (saved?.state === 'saved' && (saved.revision === requestId || result.code === 'changed' && same(saved.details, sent))) {
         accept(saved.revision, saved.details, sent);
       } else {
+        if (result.code === 'outcome_unknown') unconfirmedSave = true;
         const now = !saved ? undefined : saved.state === 'saved' ? saved.revision : saved.state === 'none' ? null : saved.replaces;
         const moved = saved && now !== replaces && !(saved.state === 'unreadable' && saved.replaces === null);
         if (moved) {
@@ -295,17 +303,28 @@ export function createContactDetailsPage(options: Options) {
     event.preventDefault();
     void save();
   }
+  function discard(saveMayStand?: true) {
+    const dropped = !same(draft, base);
+    draft = editable(base);
+    message = ''; problem = null; asking = false;
+    if (saveMayStand) options.onDiscard(dropped, saveMayStand);
+    else options.onDiscard(dropped);
+  }
+
   function onClick(event: Event) {
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-contact-action]') : null;
     if (!target || !container?.contains(target)) return;
     const chosen = target.dataset.contactAction;
     if (chosen === 'back') options.onBack();
     else if (chosen === 'discard') {
-      const dropped = !same(draft, base);
-      draft = editable(base);
-      message = ''; problem = null;
-      options.onDiscard(dropped);
-    }
+      if (!unconfirmedSave || same(draft, base)) { discard(); return; }
+      asking = true;
+      render('keep');
+      options.announce?.(maySaveStillStand);
+    } else if (chosen === 'keep') {
+      asking = false;
+      render('discard');
+    } else if (chosen === 'confirm-discard') discard(true);
     else if (chosen === 'retry') { render('heading'); void load(); }
     else if (chosen === 'replace' && elsewhere) {
       replaces = elsewhere.replaces; damaged = !elsewhere.details; elsewhere = null;
