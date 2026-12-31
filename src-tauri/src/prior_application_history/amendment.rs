@@ -730,7 +730,7 @@ impl ReportChangeForm {
             return ReportChangeResult::Unavailable;
         };
         if check_owner(held, custody).is_err()
-            || !(settlement.current)(PreparedPairUse::OriginalObjects)
+            || !settlement.current()
             || physical_scope(&write_pair, custody).ok() != Some(physical)
         {
             return ReportChangeResult::Unavailable;
@@ -821,9 +821,7 @@ impl ReportChangeForm {
             )?;
             check_owner(held, custody)
         });
-        if !(settlement.current)(PreparedPairUse::OriginalObjects)
-            || check_owner(held, custody).is_err()
-        {
+        if !settlement.current() || check_owner(held, custody).is_err() {
             return ReportChangeResult::Unavailable;
         }
         let exact = check_report_change(read_pair, custody, held, posting, request);

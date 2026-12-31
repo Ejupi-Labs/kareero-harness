@@ -124,7 +124,7 @@ fn read_existing(
 pub(crate) fn read(
     owner: &HeldWritingOwner<'_>,
     company: Uuid,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
 ) -> Result<Current, Unconfirmed> {
     if company.is_nil() {
         return Err(Unconfirmed);
@@ -141,7 +141,7 @@ pub(crate) fn read(
 pub(crate) fn commit(
     owner: &HeldWritingOwner<'_>,
     company: Uuid,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     change: &Change,
 ) -> Result<CommitOutcome, Unconfirmed> {
     if company.is_nil()

@@ -45,6 +45,12 @@ pub(crate) struct ApplicantSelection {
 pub(crate) trait HeldApplicantSelection {
     fn original_profile(&self) -> &File;
     fn selection(&self) -> Result<ApplicantSelection, Unavailable>;
+    /// The held selection for a guard which itself verifies the complete route
+    /// immediately before and after its own facts. An owner which cannot leave
+    /// the route out answers with the complete check.
+    fn selection_between_route_checks(&self) -> Result<ApplicantSelection, Unavailable> {
+        self.selection()
+    }
     fn pending_continuity(&self) -> Option<Arc<dyn ApplicantContinuity>> {
         None
     }
@@ -148,6 +154,74 @@ pub(crate) trait HeldApplicantSelection {
 /// fence or authority to disclose anything after the synchronous hold ends.
 pub(crate) trait ApplicantContinuity: Send + Sync {
     fn current(&self) -> bool;
+}
+
+/// The two named parts of one visit's check. Both are complete except that
+/// `between_routes` leaves the applicant route to a guard which verifies it
+/// immediately before and after. Nothing else may use that part.
+#[derive(Clone, Copy)]
+pub(crate) struct HeldChecks<'a> {
+    pub(crate) full: &'a dyn Fn() -> Result<(), Unavailable>,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "Only the Linux stores verify the route themselves"
+        )
+    )]
+    pub(crate) between_routes: &'a dyn Fn() -> Result<(), Unavailable>,
+}
+
+/// A visit which a private store checks at every file operation.
+#[cfg(target_os = "linux")]
+pub(crate) trait VisitCheck {
+    /// Every fact of this visit, including the complete applicant route.
+    fn current(&self) -> bool;
+    /// Every fact except the applicant route. The caller verifies the route
+    /// immediately before and after this call.
+    fn current_between_routes(&self) -> bool;
+}
+
+/// A plain check has no part to leave out, so it is always asked in full.
+#[cfg(target_os = "linux")]
+impl<F: Fn() -> bool> VisitCheck for F {
+    fn current(&self) -> bool {
+        self()
+    }
+    fn current_between_routes(&self) -> bool {
+        self()
+    }
+}
+
+/// A visit whose two parts are composed from other checks.
+#[cfg(target_os = "linux")]
+pub(crate) struct VisitParts<F, B> {
+    pub(crate) full: F,
+    pub(crate) between_routes: B,
+}
+
+#[cfg(target_os = "linux")]
+impl<F: Fn() -> bool, B: Fn() -> bool> VisitCheck for VisitParts<F, B> {
+    fn current(&self) -> bool {
+        (self.full)()
+    }
+    fn current_between_routes(&self) -> bool {
+        (self.between_routes)()
+    }
+}
+
+/// Two visits which must both hold, compared part by part.
+#[cfg(target_os = "linux")]
+pub(crate) struct BothVisits<'a>(pub(crate) &'a dyn VisitCheck, pub(crate) &'a dyn VisitCheck);
+
+#[cfg(target_os = "linux")]
+impl VisitCheck for BothVisits<'_> {
+    fn current(&self) -> bool {
+        self.0.current() && self.1.current()
+    }
+    fn current_between_routes(&self) -> bool {
+        self.0.current_between_routes() && self.1.current_between_routes()
+    }
 }
 
 pub(super) type Continuity = Option<Arc<dyn ApplicantContinuity>>;
@@ -346,7 +420,19 @@ pub(super) fn checked_selection(
     goal: &OriginalGoal,
 ) -> Result<ApplicantSelection, Unavailable> {
     goal.matches_profile(held.original_profile())?;
-    let selection = held.selection()?;
+    issued_selection(held.selection()?)
+}
+
+/// The same facts for a guard which verifies the route around this call.
+fn checked_selection_between_routes(
+    held: &dyn HeldApplicantSelection,
+    goal: &OriginalGoal,
+) -> Result<ApplicantSelection, Unavailable> {
+    goal.matches_profile(held.original_profile())?;
+    issued_selection(held.selection_between_route_checks()?)
+}
+
+fn issued_selection(selection: ApplicantSelection) -> Result<ApplicantSelection, Unavailable> {
     if selection.applicant_id.is_nil()
         || selection.enrollment_generation.is_nil()
         || selection.selection_generation.is_nil()
@@ -393,7 +479,7 @@ pub(crate) struct HeldSavedGoal<'a> {
     pub(crate) child_generation: Uuid,
     pub(crate) profile: &'a Path,
     pub(crate) original_profile: &'a File,
-    pub(super) recheck: &'a dyn Fn() -> Result<(), Unavailable>,
+    pub(super) checks: HeldChecks<'a>,
     pub(crate) goal: &'a Goal,
     pub(crate) applicant: ApplicantSelection,
     pub(crate) parent_generation: Uuid,
@@ -424,7 +510,17 @@ impl HeldSavedGoal<'_> {
     /// Call inside the feature's own final admission, before its database commit
     /// or other authorized effect, while its original domain objects are held.
     pub(crate) fn check_current(&self) -> Result<(), Unavailable> {
-        (self.recheck)()
+        (self.checks.full)()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl VisitCheck for HeldSavedGoal<'_> {
+    fn current(&self) -> bool {
+        self.check_current().is_ok()
+    }
+    fn current_between_routes(&self) -> bool {
+        (self.checks.between_routes)().is_ok()
     }
 }
 
@@ -488,7 +584,7 @@ impl Entries {
             &Goal,
             &dyn HeldApplicantSelection,
             &dyn Fn() -> Result<(), Unavailable>,
-            &dyn Fn() -> Result<(), Unavailable>,
+            HeldChecks<'_>,
             Continuity,
         ) -> Result<(T, Option<(Uuid, Route)>), Unavailable>,
     ) -> Result<T, Unavailable> {
@@ -524,15 +620,15 @@ impl Entries {
                     continuity = include_goal_continuity(continuity.take(), &original.goal)
                         .inspect_err(|_| lost.set(true))?;
                 }
-                let current = || {
-                    let same = checked_selection(held, &original.goal)
-                        .is_ok_and(|actual| actual == selected)
+                let same_selection = |checked: Result<ApplicantSelection, Unavailable>| {
+                    let same = checked.is_ok_and(|actual| actual == selected)
                         && remained_current(&continuity);
                     if !same {
                         lost.set(true);
                     }
                     same
                 };
+                let current = || same_selection(checked_selection(held, &original.goal));
                 if !current() {
                     return Err(Unavailable);
                 }
@@ -569,6 +665,23 @@ impl Entries {
                                 }
                                 held_file().inspect_err(|_| lost.set(true))
                             };
+                            let held_between_routes = || {
+                                #[cfg(all(
+                                    target_os = "linux",
+                                    feature = "protected-employer-discovery"
+                                ))]
+                                if purpose.protects_opening() {
+                                    // This held check already leaves the route out.
+                                    return recheck_held();
+                                }
+                                if !same_selection(checked_selection_between_routes(
+                                    held,
+                                    &original.goal,
+                                )) {
+                                    return Err(Unavailable);
+                                }
+                                held_file().inspect_err(|_| lost.set(true))
+                            };
                             recheck()?;
                             action_invoked.set(true);
                             let result = action(
@@ -577,7 +690,10 @@ impl Entries {
                                 &goal,
                                 held,
                                 &recheck,
-                                &recheck_held,
+                                HeldChecks {
+                                    full: &recheck_held,
+                                    between_routes: &held_between_routes,
+                                },
                                 continuity.clone(),
                             );
                             action_succeeded.set(result.is_ok());
@@ -733,21 +849,27 @@ impl Entries {
             issuer,
             purpose,
             |entry, applicant, goal, selection, full, held_file, continuity| {
+                // These features lend no store guard which verifies the route
+                // itself, so both parts stay complete.
+                let whole = HeldChecks {
+                    full,
+                    between_routes: full,
+                };
                 // Outer route checks bracket the operation. Nested prepared
                 // readers must not re-enter the original goal pager.
                 #[cfg(feature = "protected-employer-discovery")]
-                let recheck = if purpose.protects_opening() {
+                let checks = if purpose.protects_opening() {
                     if continuity.is_none() {
                         return Err(Unavailable);
                     }
                     held_file
                 } else {
-                    full
+                    whole
                 };
                 #[cfg(not(feature = "protected-employer-discovery"))]
-                let recheck = {
+                let checks = {
                     let _ = held_file;
-                    full
+                    whole
                 };
                 let Route::Feature(child) = entry.route else {
                     return Err(Unavailable);
@@ -784,7 +906,7 @@ impl Entries {
                     #[cfg(feature = "protected-employer-discovery")]
                     publication_selection: (purpose == ApplicantPurpose::OpeningCommit)
                         .then_some(selection),
-                    recheck,
+                    checks,
                     goal,
                     applicant,
                     parent_generation: child.parent_generation,

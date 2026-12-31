@@ -290,24 +290,32 @@ impl OriginalReportForm {
 pub(crate) struct ReportSettlementLease<'a> {
     pub(super) original: &'a HeldSavedGoal<'a>,
     pub(super) posting: &'a OwnedPosting,
-    pub(super) current: &'a dyn Fn(PreparedPairUse) -> bool,
+    /// The facts which the entry still holds at a pager cut, without the
+    /// applicant route. The store verifies the route around this check.
+    at_cut: &'a dyn Fn(PreparedPairUse) -> bool,
 }
 
 impl<'a> ReportSettlementLease<'a> {
     pub(crate) fn hold(
         held: &'a HeldSavedGoal<'a>,
         posting: &'a OwnedPosting,
-        current: &'a dyn Fn(PreparedPairUse) -> bool,
+        at_cut: &'a dyn Fn(PreparedPairUse) -> bool,
     ) -> Result<Self, PrivateStoreUnavailable> {
-        if !current(PreparedPairUse::OriginalObjects) {
+        if !at_cut(PreparedPairUse::OriginalObjects) {
             return Err(PrivateStoreUnavailable);
         }
         held.check_current().map_err(|_| PrivateStoreUnavailable)?;
         Ok(Self {
             original: held,
             posting,
-            current,
+            at_cut,
         })
+    }
+
+    /// Every fact of the entry, including the complete applicant route, for a
+    /// decision which is made outside a file operation.
+    pub(super) fn current(&self) -> bool {
+        self.original.check_current().is_ok() && (self.at_cut)(PreparedPairUse::OriginalObjects)
     }
 }
 
@@ -315,17 +323,22 @@ pub(super) struct ReportCommitCustody<'a, C> {
     pub(super) store: &'a C,
     pub(super) settlement: &'a ReportSettlementLease<'a>,
 }
+impl<C: ReportWritingNamespace> ReportCommitCustody<'_, C> {
+    /// The settlement's own facts. The store verifies the route around them.
+    fn settlement_current(&self, at: PreparedPairUse) -> bool {
+        self.store.selection() == self.settlement.original.applicant && (self.settlement.at_cut)(at)
+    }
+}
 impl<C: ReportWritingNamespace> PreparedPairCustody for ReportCommitCustody<'_, C> {
     fn originals_current(&self, at: PreparedPairUse) -> bool {
-        self.store.originals_current(at)
-            && self.store.selection() == self.settlement.original.applicant
-            && (self.settlement.current)(at)
+        self.store
+            .originals_current_with(at, &|| self.settlement_current(at))
     }
 
     fn admit_content_writes(&self) -> bool {
-        self.originals_current(PreparedPairUse::OriginalObjects)
-            && self.store.admit_content_writes()
-            && self.originals_current(PreparedPairUse::OriginalObjects)
+        self.store.admit_content_writes_with(&|| {
+            self.settlement_current(PreparedPairUse::OriginalObjects)
+        })
     }
 }
 
@@ -356,7 +369,7 @@ impl NewReportSave {
         settlement: &ReportSettlementLease<'_>,
         pair: &PreparedPair<'_>,
     ) -> bool {
-        (settlement.current)(PreparedPairUse::OriginalObjects)
+        settlement.current()
             && check_owner(settlement.original, custody).is_ok()
             && HistoryEntryScope::current(settlement.original, settlement.posting)
                 .as_ref()
@@ -453,7 +466,7 @@ impl NewReportSave {
         match self.retain(custody, settlement, lend_report_pair(&write_pair)) {
             Ok(retained) => retained.record(custody, settlement, write_pair, read_pair),
             Err(AdmissionFailure::Unconfirmed) => {
-                if !(settlement.current)(PreparedPairUse::OriginalObjects) {
+                if !settlement.current() {
                     return ReportResult::Unavailable;
                 }
                 read_admitted_original(
@@ -505,7 +518,7 @@ impl RetainedReportSave {
         let _completion = write_prepared_pair(write_pair, &joined, |rows| {
             self.record_in(rows, custody, settlement)
         });
-        if !(settlement.current)(PreparedPairUse::OriginalObjects) {
+        if !settlement.current() {
             return ReportResult::Unavailable;
         }
         read_admitted_original(
