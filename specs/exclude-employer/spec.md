@@ -17,10 +17,10 @@ Kareero will not send an application to an excluded employer or fill in its form
 ### What a person does
 
 - Chooses **Never apply to this employer** on a reviewed application or on a saved vacancy, or **Excluded employers** on a goal, and saves a name with **This goal** or **All my goals**. Neither is preselected. A web domain is optional. The job board account is taken from the job when there is one.
-- Reads the list of exclusions which apply to the goal, with scope and date, and removes one with **Allow this employer again**. On a job, each entry which matches the saved job says how: the job itself, the job board account, the web domain or the name. An entry which cannot be read is listed as such and can be removed; nothing is sent while it is there. Vacancies which automatic sending already passed by are not sent later.
+- Reads the list of exclusions which apply to the goal, with scope and date, and removes one with **Allow this employer again**. Two entries of one name have distinct button names. Two panels for one job show the same typed text. An action in the panel moves the keyboard focus to the panel only when the focus was lost with what it redrew. On a job, each entry which matches the saved job says how: the job itself, the job board account, the web domain or the name. An entry which cannot be read is listed as such and can be removed; nothing is sent while it is there. Vacancies which automatic sending already passed by are not sent later.
 - When Kareero asks whether a job belongs to an excluded employer, can answer **This job is not from an excluded employer**. The answer covers that job and the exclusions saved at that moment only. It never changes a match on the job itself, the job board account or the web domain. The answer is offered beside the refusal which asks for it: when a Gmail application is approved or sent, when a browser form is opened, reviewed or filled in, and on the test portal.
-- A browser form asks when it is opened, before anything is typed into Kareero. A refusal at opening or at the review of the entries leaves the screen as it was, with what was typed. What was typed is filled in again when a new form of the same screen has a field with the same label and kind.
-- On a recurring approval, reads which vacancies an exclusion or an unanswered question made automatic sending pass by, with title, employer and reason, the latest twenty.
+- A browser form asks when it is opened, before anything is typed into Kareero. A refusal at opening or at the review of the entries leaves the screen as it was, with what was typed. What was typed is filled in again when a new form of the same screen has a field with the same label and kind. When a form session ends while the person deals with a refusal, the screen says that the entries are kept. Every way out of that screen which would discard typed entries asks first, with the question used for other [unsaved wording](../career-campaign-documents/contracts/leave-with-unsaved-wording.md).
+- On a recurring approval, reads which vacancies an exclusion or an unanswered question made automatic sending pass by, with title, employer, reason and the excluded name which the employer matched or resembles, the latest twenty. The list says that this approval does not send them later, also after the employer is allowed again, and that the person can review and send one from the goal.
 - Reads in the panel that a recurring approval for new employers which accepts any email domain waits while an exclusion applies.
 - After the browser form refuses to fill in, the form stays reserved until it expires, within five minutes, and the refusal says so: then the person checks the browser status and reviews the form again. After it refuses to submit, Kareero cannot submit that form again. The refusal says that what was filled in stays in the browser and that the person can submit it there, and offers no answer.
 
@@ -31,12 +31,14 @@ One check, made where the sending record is claimed and therefore before any row
 | What matches | A send the person reviews | An automatic send |
 | --- | --- | --- |
 | The job the exclusion was made on, its job board account, or its web domain (also a subdomain) in the recipient address or the posting address | Refused | Refused |
-| The name alone, ignoring case, spacing, punctuation, accents and the other marks often left out in typing, and reading letters such as ß or ø as ss or o | Asks | Waits |
-| One name begins with the other as whole words and goes on, such as with a legal form, however short the name | Asks | Waits |
+| The name alone, ignoring case, spacing, punctuation, accents and the other marks often left out in typing, and reading letters such as ß or ø as ss or o, and ä, ö or ü both without the dots and as ae, oe or ue | Asks | Waits |
+| One name begins with the other as whole words and goes on, such as with a legal form, however short the name, also when one of the two is typed without its spaces | Asks | Waits |
 | Another name which contains the excluded name, or is contained in it | Proceeds | Waits |
 | The job names no employer while an exclusion applies | Says so and asks | Waits |
 | A recurring approval for new employers which accepts any email domain, while an exclusion applies | Not applicable | Waits |
 | The list cannot be read | Refused | Waits |
+
+The name comparison has these limits. Only a letter written with its two dots is also read as ae, oe or ue: the letters ue, oe or ae in a name are never read as u, o or a, so **Muller** and **Mueller** stay two names, and so do ordinary words such as **Blue** and **Blu**. No other transliteration, abbreviation or translation is recognised. A SmartRecruiters web address names a job board account only as a company page or a posting of that company. Any other address form there names no account, and nothing is refused because of it.
 
 Shared job boards, public mail providers and the endings which many organisations share, such as `co.uk` or `com.au`, never count as an employer's web domain, in whichever country's spelling the provider uses. A refusal or wait says what happened and what the person can do. For the background worker every one of them is a recorded hold on that approval: it goes on to other work. An excluded vacancy, or one which needs an answer, is passed by. A recurring approval which waits because it accepts any domain, or because the list cannot be read, keeps its place. A recurring approval which the check would always refuse or hold, also because every email domain it allows is excluded, does not read **Active**.
 
@@ -52,11 +54,12 @@ An application already claimed when the exclusion is saved can still leave. A fo
 
 | Criterion | Verified by |
 | --- | --- |
-| On the single Gmail, list, recurring, form placement, form claim and test portal routes: approve, exclude, send. The exact refusal, no new sending row, no use counted and no provider call, while another employer is sent exactly once. | Native tests with counting transports |
+| On the single Gmail, list, recurring, form placement, form claim and test portal routes: approve, exclude, send. The exact refusal, no new sending row, no use counted and no provider call, while another employer is sent exactly once. | Native tests with counting transports; the test portal test connects to a counting loopback receiver |
+| The desktop command which opens a browser form refuses an excluded employer itself. | Native test which calls the command |
 | The history of versions 1 to 4 upgrades without loss; a stop during the upgrade leaves a readable history; a version above 5 is refused. | Native tests |
 | An unreadable list refuses to send. After a hold the worker serves the next approval. | Native tests |
 | No command opens another data folder for the list than the one senders read. | Native source test |
-| A source file which hands an application to a provider without claiming it fails a test. | Native source test |
+| A source file which hands an application to a provider without claiming it fails a test. The test reads the application and its own crates, sees every way to post to a web address and does not depend on where the folder lies. | Native source test |
 | The list, adding, removing and the answer can be reached and name their outcome. A refused send can be tried again after the answer. | Mounted interface tests |
 | Typed form entries survive a refusal and a new form session. After an action in the panel the keyboard focus stays in the panel. | Mounted interface tests |
 | A form is refused at opening before anything is typed. A vacancy passed by is listed on its approval. A job board account is recognised in every address form which official checks read. | Native tests |
