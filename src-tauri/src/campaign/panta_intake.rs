@@ -355,13 +355,15 @@ mod tests {
         format!("{:x}", hash.finalize())
     }
     async fn call(root: &Path, name: &str, value: &Value) -> Result<Value> {
-        execute_with_reader(
+        // Boxed: a debug build keeps room on the stack for the future of each
+        // call of a test, and the longest test makes many.
+        Box::pin(execute_with_reader(
             root,
             Command::from_name(name).unwrap(),
             value.to_string().as_bytes(),
             |_| async { panic!("unexpected discovery") },
             |_| async { panic!("unexpected official read") },
-        )
+        ))
         .await
     }
     fn prepared_letter(
