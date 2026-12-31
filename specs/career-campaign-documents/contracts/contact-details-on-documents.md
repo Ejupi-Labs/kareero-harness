@@ -12,7 +12,7 @@ This contract holds for any job in any country. No field, format or order belong
 | Writing the details into a Word file and reading them back | Built, not used yet |
 | Checking saved CVs and ordinary letters which hold the details | Built, not used yet |
 | The details in edited and personal letters | Built, not used yet |
-| New details in a CV which was already edited | Not built yet |
+| New details in a CV which was already edited | Built in the application's native part, offered on no page yet |
 | The details on the two-column CV | Not built yet |
 | Showing the details on the pages which show a document | Not built yet |
 | Preparing new documents with the details, and saying what was not added | Not built yet |
@@ -142,13 +142,26 @@ Built for CVs and ordinary letters, not used yet.
 - A personal letter takes the block of its frozen source draft, and an edited letter the block of its original. [Saved letter files](../../prepare-local-letter-draft/contracts/saved-letter-file.md#contact-details-in-a-saved-letter) says how.
 - Documents, packets, histories and approvals saved earlier open with the same bytes, digests and meaning.
 - A draft with a block which some part cannot yet carry is refused, never written without its details. Today this is the two-column CV.
-- A revision of a CV keeps the block of the revision before it.
+- A revision of a CV keeps the block of the revision before it, unless a recorded request of its own [set another](#new-details-in-a-cv-which-was-already-edited).
 
 ## New details in a CV which was already edited
 
-Not built yet.
+Built, offered on no page yet.
 
-The person can give an edited CV the new details, or none, and keep its order, wording and left-out sections. The request holds the exact new block, or an explicit null. It is compared with the saved details only when it is staged, so a later change cannot leave it stuck. The new revision records which request last set the block, and later revisions inherit that. A block which differs from the original review's without such a recorded request is refused. A letter is prepared again from a new original.
+The person can give an edited CV the new details, or none, and keep its order, wording and left-out sections. The request is an order request of the [saved draft](../../005-reorder-campaign-cv-sections/spec.md) with the intent `use_details`:
+
+```json
+{"kind":"use_details","contactDetails":{"version":"1","name":"…","lines":[]}}
+```
+
+`contactDetails` is the exact new block, or an explicit `null` for none, and may not be left out. The order must equal the parent's.
+
+- It is compared with the saved details only when it is staged: with their block, or with `null` when nothing is saved. A different block is refused as `contact_details_changed`, and unreadable details as `contact_details_unreadable`; neither records anything. A later change cannot leave an admitted request stuck.
+- A block which does not fit the record is refused at staging as `too_long_with_contact_details`.
+- The new revision takes the request ID as its own and records it as `contactDetailsFrom`, which later revisions inherit. A request for the block which the parent already holds adds no revision.
+- A revision without `contactDetailsFrom` holds the block of the original review. One with it holds exactly the block of that committed request in the same draft. A revision keeps the `contactDetailsFrom` of the revision before it unless its own request set the block. Anything else is refused as unreadable.
+
+A letter is prepared again from a new original.
 
 ## What the person reads
 
@@ -185,7 +198,7 @@ The details never enter a request to a model, a search or a provider. Nothing bu
 
 ## Older versions
 
-The details file is ignored by earlier versions. A document which holds the block cannot be read by an earlier version, which leaves the record unchanged; returning to the newer version makes it readable again. Before new documents carry the block, one unreadable record must not close the whole document history.
+The details file is ignored by earlier versions. A document which holds the block cannot be read by an earlier version, which leaves the record unchanged; returning to the newer version makes it readable again. The same holds for a draft whose contact details a request changed, also to none. Before new documents carry the block, one unreadable record must not close the whole document history.
 
 ## Verification of what is built
 
@@ -223,4 +236,7 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | A personal edited letter with a block opens through the packet's reader of saved letters | Native test with an invented applicant |
 | An edited letter and a personal letter with a block end with the name and details once, and are saved, checked, finished and reopened | Native tests with invented details, the personal letter with an invented applicant |
 | Letter claims and personal letters saved before the block keep their records, bytes and digests | Native tests which read stores of invented letters kept in the repository |
+| An edited CV takes new details, or none, and keeps order, wording, left-out sections and its earlier revision and file; the next edits keep them; a repeated request adds no revision; details which change after staging leave nothing pending | Native journey tests with invented details |
+| A revision whose block has no recorded request is refused, and each rebuild uses the block of the revision rather than of the original review | Native tests with a revision whose block differs from the original's |
+| A pending order request stays checkable after the details changed | Native test |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |
