@@ -15,7 +15,7 @@ This contract holds for any job in any country. No field, format or order belong
 | New details in a CV which was already edited | Built in the application's native part, offered on no page yet |
 | The details on the two-column CV | Built, not used yet |
 | Showing the details on the pages which show a CV or a letter | Built, not used yet |
-| Showing the details on the two-column CV pages | Not built yet |
+| Showing the details on the two-column CV pages | Built, not used yet |
 | Preparing new documents with the details, and saying what was not added | Not built yet |
 | Asking before an application goes out without name or contact details | Not built yet |
 
@@ -163,8 +163,8 @@ One page function lists a document's lines in order, with the style and source o
 - A block with an unknown member, an unknown version, no value, or a value which the rules above would not have written is refused: the page treats the record as one which it cannot confirm and shows nothing from it.
 - A document without the block looks and behaves as before.
 - A change of the block between an earlier saved Word file and the current draft shows as a change of the contact lines.
-- When a saved record holds something which only a later version reads, the page which asked says: **A newer version of Kareero saved this, so update Kareero to open it.** Nothing is changed and typed words stay.
-- A two-column CV cannot carry the block yet. So a plain file with contact lines does not match a two-column file, which holds none.
+- When a saved record holds something which only a later version reads, the page which asked says: **A newer version of Kareero saved this, so update Kareero to open it.** Nothing is changed and typed words stay. In a list of saved documents such a record is one held row with [history's own words](../../inspect-saved-campaign-cv/contracts/saved-cv-inspection.md), and the other rows stay readable.
+- The [two-column pages](../../compose-graphical-cv-variant/contracts/save-two-column-cv.md#name-and-contact-details) list the same lines. A Plain file and a two-column file of one revision match only with the same contact lines.
 
 ## New details in a CV which was already edited
 
@@ -264,5 +264,7 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | A block which does not fit the record is refused before anything is recorded | Native test with a CV just below the record limit |
 | Each page reader accepts a draft with a block, lists the lines in order and shows them in place | Page tests with invented details |
 | A malformed or later block is refused, and a document without one looks as before | Page tests which change one thing at a time |
+| The two-column preview, review, saved file, history detail and comparison require the block of their revision and list it first | Page tests with invented details which change one thing at a time |
+| A record with a later block version is one held row in history which says so, for a CV, a letter, a personal letter and a two-column CV | Native tests which alter a kept store |
 | Each page which receives `later_version` says the sentence above | Page tests |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |

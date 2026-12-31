@@ -11,7 +11,7 @@ This is the Photo-off path in the [export contract](graphical-cv-export.md). It 
 
 ## Name and contact details
 
-Read and written, not used yet: nothing prepares a document with the block, and no page shows it for this layout.
+Read, written and shown, not used yet: nothing prepares a document with the block.
 
 A CV whose draft holds the [contact details block](../../career-campaign-documents/contracts/contact-details-on-documents.md#the-details-in-a-document) is written with them, and they are never left out. The block is part of the frozen draft, so the record has the same two versions as before. A CV without the block is written byte for byte as before.
 
@@ -20,6 +20,12 @@ A CV whose draft holds the [contact details block](../../career-campaign-documen
 - [Direction and complex scripts](../../career-campaign-documents/contracts/contact-details-on-documents.md#direction-and-complex-scripts) follow the rules of the other documents for every paragraph, in the header and in the columns: the job title and the text of the draft decide the side of the document, and the contact details do not count. The order of the two columns does not change: the first column stands on the left, also in a document which stands on the right.
 - The preview, review and saved-file replies hold the block as their own field, `contactDetails`, which is absent for a document without it. Their `paragraphs` are the paragraphs of the draft, as before.
 - Every read of a saved file requires exactly this header and these marks before the lines of the draft. A file which leaves a detail out, changes its order, its style or its marks, or adds one is refused.
+
+The pages of this layout list the lines with the [one page function](../../career-campaign-documents/contracts/contact-details-on-documents.md#showing-the-details-on-the-pages) of the other documents, so the name and details come first, then the draft's paragraphs, the job title among them.
+
+- The preview sheet and its reading order, the history detail, the text read back from the saved file and the comparison with the Plain file show these lines in this order, and say **Your contact details come first.** The column estimate still begins at the first fact section.
+- Every reply is checked for the block. A block which a save of the details could not have written is refused, and so is a preview whose block differs from the saved revision's, a saved-file reply whose block differs from its review's, and a Plain revision whose block differs from the two-column review of it. A document without the block looks and behaves as before.
+- When a preview, review, check, save or saved file holds something which only a later version reads, the page which asked says so in the words of the other documents and changes nothing. In Document review history such a record is one held row, **Needs a later version of Kareero**, beside the readable rows.
 
 ## Exact inputs and replies
 
