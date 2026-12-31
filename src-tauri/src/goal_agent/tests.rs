@@ -545,6 +545,47 @@ fn combined_mandate_records_the_list_and_stops_before_the_next_uncertain_item() 
     assert_eq!(mail.sends.load(Ordering::SeqCst), 1);
 }
 
+#[test]
+fn a_list_which_handed_one_application_over_never_answers_with_a_refusal() {
+    // Another operation holds one item of the list.
+    for (held, code, sends) in [
+        (0, "operation_in_progress", 0),
+        (1, "write_outcome_unknown", 1),
+    ] {
+        let f = Fixture::new();
+        f.fact(
+            None,
+            "Mapped coastal plants and documented the observations.",
+        );
+        let reviews = [
+            f.review(FIRST, "example/coast"),
+            f.review(FIRST, "example/river"),
+        ];
+        let mail = FakeMail::default();
+        let input = BatchInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: f.session(FIRST).revision,
+            applications: reviews
+                .iter()
+                .map(|app| BatchItem {
+                    application_id: app.id.clone(),
+                    review_digest: app.review_digest.clone(),
+                })
+                .collect(),
+            expires_at: (OffsetDateTime::now_utc() + time::Duration::minutes(2))
+                .format(&Rfc3339)
+                .unwrap(),
+        };
+        let live = LiveOperations::default();
+        let _other = live.claim(&reviews[held].id).unwrap();
+        let error = tauri::async_runtime::block_on(delivery::batch(f.root(), &live, &mail, input))
+            .unwrap_err();
+        assert_eq!(error.code, code, "item {held}");
+        assert_eq!(mail.sends.load(Ordering::SeqCst), sends, "item {held}");
+    }
+}
+
 struct FakeModel {
     replies: Mutex<VecDeque<std::result::Result<ModelReply, ModelFailure>>>,
     calls: Mutex<Vec<ModelRequest>>,
@@ -2877,8 +2918,14 @@ fn a_reply_names_each_send_still_running_and_none_is_saved() {
             assert_eq!(reply().running_sends, Some(Vec::new()));
             assert_eq!(
                 with_earlier_sends(reply(), &before).running_sends,
-                Some(vec![id])
+                Some(vec![id.clone()])
             );
+            // So does the first session of the Agent page.
+            let first = |held: &[String]| {
+                let read = original_person_session(f.root(), FIRST).unwrap();
+                present_person_session(read, f.root(), &live, held).running_sends
+            };
+            assert_eq!(first(&before), Some(vec![id]));
         });
     }
 }

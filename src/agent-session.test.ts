@@ -6330,6 +6330,28 @@ it.each(Object.keys(deliveryRefusals))('gives a send refused with %s its words a
   }
 });
 
+it('names the two places of the screen which list sent email when the job is already applied for', async () => {
+  const { view } = await sendRefused(() => Promise.reject({ code: 'duplicate_application' }));
+  expect(view.root.textContent).toContain(
+    'Look for it under Applications and under Manage Gmail approvals, in this goal and in your other goals.');
+  expect(view.button('Manage Gmail approvals')).toBeTruthy();
+});
+
+it('keeps the send mark when a read during a send arrives before native holds that send', async () => {
+  const waiting = deferred();
+  const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? approvedNow() : waiting.promise);
+  const view = setup(native);
+  await view.open();
+  view.button('Send approved application').click();
+  await flush();
+  view.button('Check session').click();
+  await flush();
+  expect(sendMark()).not.toBeNull();
+  waiting.resolve({ ...withApplication('not_sent', 3), runningSends: [] });
+  await flush();
+  expect(sendMark()).toBeNull();
+});
+
 it.each(['vacancy_check_needed', 'vacancy_changed', 'vacancy_closed'])(
   'keeps the send button of an approved email refused only for %s', async code => {
     const { native, view } = await sendRefused(() => Promise.reject({ code }));
