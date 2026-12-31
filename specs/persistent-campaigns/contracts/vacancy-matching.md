@@ -34,6 +34,8 @@ An agent can propose exact citation locations in the named observation using the
 
 The permission to search and the use of what was found are two things. A plan's expiry, its used-up run budget and its revocation end new searches, page reads and model calls that Kareero would start by itself. They do not close what was already found. After expiry an eligible assessment stays in the goal shortlist and the document picker, and its documents can be prepared, saved, read and sent after the person's review.
 
+One route is narrower. Filling the employer's form through the paired browser opens the employer's page under the plan, so it needs the plan revision that found the vacancy, neither paused nor revoked. Otherwise the person sends by email where the posting gives an address, or applies on the site. The page says so when it has no browser form to offer.
+
 A renewed plan keeps the earlier results when it has the same goal and the same matching criteria. When the criteria changed, the earlier result stays readable as historical and needs a new assessment before it can be used.
 
 A new assessment still needs a current, unexpired plan revision. So do search, the processing of recorded results and every automatic action. An automatic Gmail approval keeps its own limits: it ends at its own expiry, at the latest when the reviewed plan expires or is replaced, and nothing here extends it.

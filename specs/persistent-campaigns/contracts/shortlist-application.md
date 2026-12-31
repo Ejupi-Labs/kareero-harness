@@ -10,7 +10,9 @@ Returning goes back to the row that opened the picker. Reopening from either lis
 
 A vacancy can be prepared at any age. A reviewed send needs an official check of the posting less than 24 hours old. This covers the review, approval and sending of an application email and of a paired-browser application for a campaign vacancy. The limit is one day because Kareero already treats an official public listing as current for one day, and a person who reviews and sends on the day of the check is not asked twice.
 
-The time of the last check is the time of the read that found the posting, or of a later check that found it unchanged. The shortlist and the application review show it. A check dated more than 10 minutes after the device clock counts as not recent, so a clock moved back cannot keep an old check current.
+The time of the last check is the time of the read that found the posting, or of a later check that found it unchanged. The shortlist and the application review show it.
+
+Age is measured with the device clock, the only clock Kareero has. A check dated more than 10 minutes after that clock counts as not recent. This does not catch every clock moved back: while the clock still reads later than that, an old check looks younger by the amount the clock was moved. A check made 30 hours ago reads as 20 hours old on a clock set back 10 hours, and the send passes.
 
 A refused send names its reason: the last check is older than 24 hours, the posting changed, or the official source no longer lists it. Nothing was sent, the typed words stay, and the reviewed application can be sent after a new check found the posting unchanged. An automatic Gmail approval is bounded by its own expiry instead, and also refuses a changed or closed posting.
 
@@ -18,11 +20,13 @@ A refused send names its reason: the last check is older than 24 hours, the post
 
 The person presses **Check this vacancy again** beside the vacancy. Before the press the page names the host Kareero will contact and says that the check does not search and costs nothing. The press makes one read of the official posting through the reader that first verified it. It needs no search permission: an expired, paused, revoked or replaced plan does not stop it. It never runs by itself.
 
+The answer belongs to the posting, not to the row that was pressed. It is compared with every saved read of the same official posting, whichever goal, plan or search saved it. A closed posting cannot be sent from any of them, and a changed one cannot be sent from a read that differs from the answer.
+
 | Result of the read | What is saved and shown |
 |---|---|
 | Same title, employer, place, text and application address | The check time. The vacancy can be sent again for 24 hours. |
 | Anything of those differs | The posting changed. It cannot be sent. The person can apply on the site, or search again so that the new text is assessed. |
-| The source answers that it has no such posting | The posting is closed. It cannot be sent. |
+| The source answers that it has no such posting, or that this posting is no longer active | The posting is closed. It cannot be sent. |
 | No answer, a refusal or an unreadable answer | Nothing is saved. The page says Kareero could not confirm the posting and suggests checking the connection or opening the posting. |
 
 A later check of the same posting replaces the saved result, so a posting that returns unchanged can be used again. A vacancy whose source Kareero cannot read, such as a page seen only through the paired browser, says so and tells the person to open the posting and apply there, or to search again.
