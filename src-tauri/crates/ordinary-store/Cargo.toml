@@ -17,3 +17,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+# The crate's own tests hold a save at a chosen point.
+[dev-dependencies]
+ordinary-store = { path = ".", features = ["test-support"] }

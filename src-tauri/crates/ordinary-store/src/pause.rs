@@ -1,4 +1,4 @@
-//! A pass-through SQLite VFS that holds one store's save at a chosen sync, so
+//! A pass-through SQLite VFS that holds one store's save at a chosen point, so
 //! that the public save itself is what another process kills.
 
 use rusqlite::ffi;
@@ -29,12 +29,65 @@ impl Cut {
     }
 }
 
+/// Where in the first save of a store a process is held.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stop {
+    /// The file has been created and opened; nothing is written to it.
+    Created,
+    /// As [`Cut::Journal`].
+    JournalUnsynced,
+    /// The journal is synced and no page is written to the store.
+    JournalSynced,
+    /// As [`Cut::Pages`].
+    PagesWritten,
+    /// The new store is complete under its temporary name.
+    BeforePublication,
+    /// The new store has its own name, or found it taken.
+    Published,
+}
+impl Stop {
+    pub const ALL: [Self; 6] = [
+        Self::Created,
+        Self::JournalUnsynced,
+        Self::JournalSynced,
+        Self::PagesWritten,
+        Self::BeforePublication,
+        Self::Published,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::JournalUnsynced => "journal-unsynced",
+            Self::JournalSynced => "journal-synced",
+            Self::PagesWritten => "pages-written",
+            Self::BeforePublication => "before-publication",
+            Self::Published => "published",
+        }
+    }
+}
+
 struct Target {
     name: String,
-    journal: bool,
+    /// Hold every file whose name starts with this one, for a temporary name.
+    prefix: bool,
+    stop: Stop,
     signal: PathBuf,
     /// Syncs to let through first, so that a later save of the same file is held.
     skip: AtomicUsize,
+}
+impl Target {
+    fn journal(&self) -> bool {
+        self.stop == Stop::JournalUnsynced
+    }
+    fn matches(&self, path: &Path) -> bool {
+        let Some(found) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        if !self.prefix {
+            return found == self.name;
+        }
+        found.starts_with(&self.name) && found.ends_with("-journal") == self.journal()
+    }
 }
 static TARGET: OnceLock<Target> = OnceLock::new();
 static BASE: OnceLock<usize> = OnceLock::new();
@@ -46,20 +99,67 @@ pub fn arm(leaf: &str, cut: Cut, signal: &Path) {
 
 /// Hold the sync which follows the first `skip` of them.
 pub fn arm_after(skip: usize, leaf: &str, cut: Cut, signal: &Path) {
-    let journal = cut == Cut::Journal;
-    let name = if journal {
+    let stop = match cut {
+        Cut::Journal => Stop::JournalUnsynced,
+        Cut::Pages => Stop::PagesWritten,
+    };
+    hold(skip, leaf, false, stop, signal);
+}
+
+/// Hold the first save of the store `leaf` at `stop`. A leaf which ends in `*`
+/// stands for every name which starts like it, as a temporary one does. A held
+/// process goes on only when the signal file's name with `go` as its extension
+/// appears, which `BeforePublication` and `Published` honour.
+pub fn arm_stop(leaf: &str, stop: Stop, signal: &Path) {
+    match leaf.strip_suffix('*') {
+        Some(prefix) => hold(0, prefix, true, stop, signal),
+        None => hold(0, leaf, false, stop, signal),
+    }
+}
+
+fn hold(skip: usize, leaf: &str, prefix: bool, stop: Stop, signal: &Path) {
+    let name = if stop == Stop::JournalUnsynced && !prefix {
         format!("{leaf}-journal")
     } else {
         leaf.to_owned()
     };
     let target = Target {
         name,
-        journal,
+        prefix,
+        stop,
         signal: signal.to_owned(),
         skip: AtomicUsize::new(skip),
     };
     assert!(TARGET.set(target).is_ok(), "one pause per process");
-    install(open, None);
+    if !matches!(stop, Stop::BeforePublication | Stop::Published) {
+        install(open, None);
+    }
+}
+
+/// Wait here if this is the armed point of publication.
+pub(crate) fn reached(stop: Stop) {
+    let Some(target) = TARGET.get().filter(|target| target.stop == stop) else {
+        return;
+    };
+    std::fs::write(&target.signal, b"paused").unwrap();
+    let go = target.signal.with_extension("go");
+    while !go.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+thread_local! {
+    static REFUSE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// On this thread, answer like a file system which cannot rename without
+/// replacing.
+pub fn refuse_exclusive_rename() {
+    REFUSE_RENAME.set(true);
+}
+
+pub(crate) fn rename_refused() -> bool {
+    REFUSE_RENAME.get()
 }
 
 type XOpen = unsafe extern "C" fn(
@@ -107,7 +207,7 @@ unsafe extern "C" fn open(
         let base = *BASE.get().unwrap() as *mut ffi::sqlite3_vfs;
         let rc = (*base).xOpen.unwrap()(base, name, file, flags, out_flags);
         let target = TARGET.get().unwrap();
-        let kind = if target.journal {
+        let kind = if target.journal() {
             ffi::SQLITE_OPEN_MAIN_JOURNAL
         } else {
             ffi::SQLITE_OPEN_MAIN_DB
@@ -117,12 +217,36 @@ unsafe extern "C" fn open(
             return rc;
         }
         let path = CStr::from_ptr(name).to_string_lossy();
-        if Path::new(path.as_ref()).file_name() == Some(target.name.as_ref()) {
+        if target.matches(Path::new(path.as_ref())) {
+            if target.stop == Stop::Created {
+                wait_to_be_killed();
+            }
             let mut methods = Box::new(*(*file).pMethods);
-            methods.xSync = Some(sync);
+            if target.stop == Stop::JournalSynced {
+                // SQLite syncs the journal before the first page of the store.
+                methods.xWrite = Some(write);
+            } else {
+                methods.xSync = Some(sync);
+            }
             (*file).pMethods = Box::leak(methods);
         }
         rc
+    }
+}
+
+unsafe extern "C" fn write(
+    _file: *mut ffi::sqlite3_file,
+    _buffer: *const std::ffi::c_void,
+    _length: c_int,
+    _offset: ffi::sqlite3_int64,
+) -> c_int {
+    wait_to_be_killed()
+}
+
+fn wait_to_be_killed() -> ! {
+    std::fs::write(&TARGET.get().unwrap().signal, b"paused").unwrap();
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
     }
 }
 
@@ -139,10 +263,7 @@ unsafe extern "C" fn sync(_file: *mut ffi::sqlite3_file, _flags: c_int) -> c_int
     if skipped.is_ok() {
         return ffi::SQLITE_OK;
     }
-    std::fs::write(&TARGET.get().unwrap().signal, b"paused").unwrap();
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(60));
-    }
+    wait_to_be_killed()
 }
 
 /// A disk which keeps a removed journal until a later journal of the same name

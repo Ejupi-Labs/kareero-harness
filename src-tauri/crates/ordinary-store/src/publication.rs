@@ -76,11 +76,24 @@ impl Stage {
     /// None is a no-replace installation; Some is the witnessed previous
     /// closure authority, under the caller's original packet writer lock.
     pub fn publish(
-        mut self,
+        self,
         root: &Path,
         leaf: &str,
         previous: Option<Witness>,
     ) -> Result<Option<Witness>, PublicationError> {
+        match self.place(root, leaf, previous)? {
+            Placed::Published(witness) => Ok(Some(witness)),
+            Placed::Taken => Ok(None),
+            Placed::Unsupported => Err(PublicationError),
+        }
+    }
+
+    pub(crate) fn place(
+        mut self,
+        root: &Path,
+        leaf: &str,
+        previous: Option<Witness>,
+    ) -> Result<Placed, PublicationError> {
         self.verify(root)?;
         let file = fs::OpenOptions::new()
             .write(true)
@@ -101,10 +114,10 @@ impl Stage {
                 return Err(PublicationError);
             }
         } else if !absent(&destination)? {
-            return Ok(None);
+            return Ok(Placed::Taken);
         } else if settled_files(root, leaf).is_err() {
             if !absent(&destination)? {
-                return Ok(None);
+                return Ok(Placed::Taken);
             }
             return Err(PublicationError);
         }
@@ -112,7 +125,10 @@ impl Stage {
         match move_file(&self.path, &destination, previous.is_some()) {
             Ok(()) => self.path.disable_cleanup(true),
             Err(error) if previous.is_none() && error.kind() == ErrorKind::AlreadyExists => {
-                return Ok(None);
+                return Ok(Placed::Taken);
+            }
+            Err(error) if previous.is_none() && cannot_keep_the_other(&error) => {
+                return Ok(Placed::Unsupported);
             }
             Err(_) => return Err(PublicationError),
         }
@@ -126,14 +142,38 @@ impl Stage {
         // A competing ordinary packet writer may already have created its
         // legitimate rollback journal after first publication. Its open path
         // validates and recovers that original. Closure callers hold the lock.
-        Ok(Some(self.original))
+        Ok(Placed::Published(self.original))
     }
+}
+
+pub(crate) enum Placed {
+    Published(Witness),
+    /// Another file has the name. It was not replaced.
+    Taken,
+    /// The file system cannot rename without replacing. Nothing was renamed.
+    Unsupported,
+}
+
+/// Whether a rename which must not replace was refused because this system or
+/// file system has no such rename.
+fn cannot_keep_the_other(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    let refused = error.raw_os_error().is_some_and(|code| {
+        [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code)
+    });
+    #[cfg(not(unix))]
+    let refused = false;
+    refused || error.kind() == ErrorKind::Unsupported
 }
 
 #[cfg(unix)]
 fn move_file(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
     if replace {
         return fs::rename(from, to);
+    }
+    #[cfg(feature = "test-support")]
+    if crate::pause::rename_refused() {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let from = CString::new(from.as_os_str().as_bytes())?;
@@ -166,6 +206,10 @@ fn move_file(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
+    #[cfg(feature = "test-support")]
+    if !replace && crate::pause::rename_refused() {
+        return Err(ErrorKind::Unsupported.into());
+    }
     let wide = |path: &Path| {
         path.as_os_str()
             .encode_wide()

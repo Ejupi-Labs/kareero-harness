@@ -3051,6 +3051,7 @@ name = "ordinary-store"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "ordinary-store",
  "rusqlite",
  "tempfile",
  "windows-sys 0.61.2",

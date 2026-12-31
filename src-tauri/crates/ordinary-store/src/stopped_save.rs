@@ -24,9 +24,99 @@ pub enum Refusal {
     Unrecognized,
 }
 
+/// What a store must show before anything of it is rolled back or filled.
+pub(crate) struct Rule<'a> {
+    pub application_id: i64,
+    /// The format versions the store knows. `None` leaves the version to the
+    /// store's own checks.
+    pub versions: Option<&'a [i64]>,
+    /// Only its owner may read it; otherwise no one else may write it.
+    pub owner_only: bool,
+}
+
+impl Rule<'_> {
+    /// Bind a file of the store, refusing one which its rule does not allow.
+    pub(crate) fn bind(&self, directory: &Path, leaf: &str) -> Option<StoreFile> {
+        let file = StoreFile::bind(directory, leaf, self.owner_only).ok()?;
+        // Modes are not checked on Windows.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let written_by_others =
+                fs::symlink_metadata(directory.join(leaf)).map(|found| found.mode() & 0o022);
+            if !matches!(written_by_others, Ok(0)) {
+                return None;
+            }
+        }
+        Some(file)
+    }
+
+    /// Whether the first bytes are those of this store, in the rollback journal mode.
+    pub(crate) fn header_is_own(&self, header: &[u8; 72]) -> bool {
+        let number = |at: usize| {
+            u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+        };
+        header.starts_with(b"SQLite format 3\0")
+            && header[18..20] == [1, 1]
+            && i64::from(number(68)) == self.application_id
+            && self
+                .versions
+                .is_none_or(|known| known.contains(&i64::from(number(60))))
+            // Without an id of its own, the store must also have the page size
+            // which SQLite gives a new one.
+            && (self.application_id != 0 || header[16..18] == PAGE_SIZE.to_be_bytes())
+    }
+}
+
+/// The page size of a new SQLite database. No ordinary store changes it.
+const PAGE_SIZE: u16 = 4096;
+
+/// What the journal beside a store says about the save which left it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Journal {
+    /// SQLite never synced it, so no page of the store was written from it.
+    NeverSynced,
+    /// Synced by a save which started from an empty store.
+    FromEmpty,
+    /// Synced by a save which started from a store with pages.
+    FromPages,
+    /// Not the start of a SQLite journal.
+    Unknown,
+}
+
+pub(crate) fn read_journal(path: &Path) -> std::io::Result<Journal> {
+    let mut start = Vec::new();
+    // The header: magic, record count, nonce and the original page count.
+    File::open(path)?.take(20).read_to_end(&mut start)?;
+    let first = &start[..start.len().min(8)];
+    Ok(if first.iter().all(|byte| *byte == 0) {
+        Journal::NeverSynced
+    } else if first != SYNCED_JOURNAL || start.len() < 20 {
+        Journal::Unknown
+    } else if start[16..20] == [0; 4] {
+        Journal::FromEmpty
+    } else {
+        Journal::FromPages
+    })
+}
+
 /// Leave `leaf` without a journal. Nothing changes when it has none, and
-/// nothing changes on a refusal. `application_id` is the store's own.
+/// nothing changes on a refusal. `application_id` is the store's own, and only
+/// its owner may read it. A store which describes itself asks
+/// [`crate::first_save::OrdinaryStore::end_stopped_save`] instead.
 pub fn end_stopped_save(root: &Path, leaf: &str, application_id: i64) -> Result<(), Refusal> {
+    end_by_rule(
+        root,
+        leaf,
+        &Rule {
+            application_id,
+            versions: None,
+            owner_only: true,
+        },
+    )
+}
+
+pub(crate) fn end_by_rule(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Refusal> {
     let store = root.join(leaf);
     let journal_leaf = format!("{leaf}-journal");
     let journal = root.join(&journal_leaf);
@@ -39,7 +129,7 @@ pub fn end_stopped_save(root: &Path, leaf: &str, application_id: i64) -> Result<
     {
         return Err(Refusal::Unrecognized);
     }
-    let witness = StoreFile::bind(root, leaf, true).map_err(|_| Refusal::Unrecognized)?;
+    let witness = rule.bind(root, leaf).ok_or(Refusal::Unrecognized)?;
     // A save that finishes meanwhile removes its own journal.
     let gone = |refusal| {
         if absent(&journal) {
@@ -48,19 +138,14 @@ pub fn end_stopped_save(root: &Path, leaf: &str, application_id: i64) -> Result<
             Err(refusal)
         }
     };
-    if StoreFile::bind(root, &journal_leaf, true).is_err() {
+    if rule.bind(root, &journal_leaf).is_none() {
         return gone(Refusal::Unrecognized);
     }
-    let mut start = Vec::new();
-    if File::open(&journal)
-        .and_then(|file| file.take(8).read_to_end(&mut start))
-        .is_err()
-    {
-        return gone(Refusal::Unrecognized);
-    }
-    if start != SYNCED_JOURNAL && start.iter().any(|byte| *byte != 0) {
-        return gone(Refusal::Unrecognized);
-    }
+    let synced = match read_journal(&journal) {
+        Ok(Journal::NeverSynced) => false,
+        Ok(Journal::FromEmpty | Journal::FromPages) => true,
+        Ok(Journal::Unknown) | Err(_) => return gone(Refusal::Unrecognized),
+    };
 
     let db = Connection::open_with_flags(
         &store,
@@ -74,22 +159,27 @@ pub fn end_stopped_save(root: &Path, leaf: &str, application_id: i64) -> Result<
         // Only a stop during the first save leaves an empty store.
         Ok(HeaderRead::Empty) if empty() => (),
         Ok(HeaderRead::Present)
-            if header.starts_with(b"SQLite format 3\0")
-                && header[18..20] == [1, 1]
-                && i64::from(u32::from_be_bytes([
-                    header[68], header[69], header[70], header[71],
-                ])) == application_id
-                && (start != SYNCED_JOURNAL || left_by_this_store(&journal, &header)) => {}
+            if rule.header_is_own(&header)
+                && (!synced || left_by_this_store(&journal, &header)) => {}
         _ => return Err(Refusal::Unrecognized),
     }
     witness.recheck().map_err(|_| Refusal::Unrecognized)?;
     db.busy_timeout(Duration::from_millis(500))
         .map_err(refusal)?;
-    db.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA synchronous=EXTRA;BEGIN IMMEDIATE;")
+    db.execute_batch("PRAGMA trusted_schema=OFF")
         .map_err(refusal)?;
-    // Taking the writer lock rolled back a synced journal. One that is still
-    // here was never synced, and only a committed write removes it.
-    if !absent(&journal) && !empty() {
+    crate::save_durably(&db, "main").map_err(refusal)?;
+    db.execute_batch("BEGIN IMMEDIATE").map_err(refusal)?;
+    // Taking the writer lock rolled back a synced journal and removed one beside
+    // an empty store. A commit would give that store a first page, which its own
+    // checks may then refuse, so an empty one is left empty.
+    if empty() {
+        db.execute_batch("ROLLBACK").map_err(refusal)?;
+        return witness.recheck().map_err(|_| Refusal::Unrecognized);
+    }
+    // A journal which is still here was never synced, and only a committed write
+    // removes it.
+    if !absent(&journal) {
         let version: i64 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(refusal)?;
@@ -144,7 +234,7 @@ fn left_by_this_store(journal: &Path, header: &[u8; 72]) -> bool {
     true
 }
 
-fn absent(path: &Path) -> bool {
+pub(crate) fn absent(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
 }
 
