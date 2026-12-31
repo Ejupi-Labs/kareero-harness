@@ -4,17 +4,19 @@ import { trimUnicodeWhitespace } from './unicode-whitespace';
 
 /** The fields as a person types them. An absent saved value is an empty one. */
 export interface ContactDetails { name: string; email: string; phone: string; place: string; lines: string[] }
+/** What stands between Kareero and the file, where the system tells it apart. */
+type Cause = 'disk_full' | 'no_permission' | 'in_the_way';
 export type SavedContactDetails =
   | { state: 'none' }
   | { state: 'saved'; revision: string; details: ContactDetails }
   /** `replaces` names the damaged file. Without it the file could not be opened. */
-  | { state: 'unreadable'; replaces: string | null };
+  | { state: 'unreadable'; replaces: string | null; cause?: Cause };
 export interface ContactDetailsSave { requestId: string; replaces: string | null; details: ContactDetails }
 type FieldName = 'name' | 'email' | 'phone' | 'place' | 'line1' | 'line2' | 'line3';
 type RefusedField = FieldName | 'together';
 export type ContactDetailsResult =
   | { outcome: 'saved'; revision: string; details: ContactDetails }
-  | { outcome: 'refused'; code: 'changed' | 'not_written' | 'outcome_unknown' }
+  | { outcome: 'refused'; code: 'changed' | 'not_written' | 'outcome_unknown'; cause?: Cause }
   | { outcome: 'refused'; code: 'validation'; field: RefusedField };
 export interface ContactDetailsAdapter {
   /** Null when the desktop gave no answer which can be relied on. */
@@ -33,13 +35,15 @@ const setValue = (details: ContactDetails, field: FieldName, value: string) => {
   if (field === 'name' || field === 'email' || field === 'phone' || field === 'place') details[field] = value;
   else details.lines[Number(field.slice(4)) - 1] = value;
 };
-/** What a save would keep: trimmed values, without empty free lines. */
+const invisible = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
+/** What a save would keep: trimmed values which show something, without absent free lines. */
 function kept(details: ContactDetails): ContactDetails {
-  const trim = (value: string) => trimUnicodeWhitespace(value);
+  const trim = (value: string) => invisible.test(value) ? '' : trimUnicodeWhitespace(value);
   return { name: trim(details.name), email: trim(details.email), phone: trim(details.phone), place: trim(details.place),
     lines: details.lines.map(trim).filter(Boolean) };
 }
 const same = (a: ContactDetails, b: ContactDetails) => JSON.stringify(kept(a)) === JSON.stringify(kept(b));
+const causes: Cause[] = ['disk_full', 'no_permission', 'in_the_way'];
 const editable = (details: ContactDetails): ContactDetails => ({ ...details, lines: [0, 1, 2].map(i => details.lines[i] ?? '') });
 
 export function refusedField(details: ContactDetails): { field: RefusedField; reason: 'long' | 'hidden' } | null {
@@ -66,7 +70,9 @@ function parseSaved(v: unknown): SavedContactDetails | null {
   if (!object(v)) return null;
   if (v.state === 'none') return only(v, ['state']) ? { state: 'none' } : null;
   if (v.state === 'unreadable') {
-    return only(v, ['state', 'replaces']) && (v.replaces === null || typeof v.replaces === 'string') ? { state: 'unreadable', replaces: v.replaces } : null;
+    const cause = causes.find(known => known === v.cause);
+    return only(v, ['state', 'replaces', 'cause']) && (v.cause === undefined || cause) && (v.replaces === null || typeof v.replaces === 'string')
+      ? { state: 'unreadable', replaces: v.replaces, ...(cause ? { cause } : {}) } : null;
   }
   const details = parseDetails(v.details);
   return v.state === 'saved' && only(v, ['state', 'version', 'revision', 'savedAt', 'details'])
@@ -88,7 +94,10 @@ export function createContactDetailsAdapter(call: Invoke = invoke): ContactDetai
           ? { outcome: 'saved', revision: saved.revision, details: saved.details } : unknown;
       } catch (error) {
         if (!object(error)) return unknown;
-        if (error.code === 'changed' || error.code === 'not_written') return { outcome: 'refused', code: error.code };
+        if (error.code === 'changed' || error.code === 'not_written') {
+          const cause = causes.find(known => known === error.cause);
+          return { outcome: 'refused', code: error.code, ...(cause ? { cause } : {}) };
+        }
         const field = [...names, 'together' as const].find(name => name === error.field);
         return error.code === 'validation' && field ? { outcome: 'refused', code: 'validation', field } : unknown;
       }
@@ -111,9 +120,22 @@ const refusalWords = (field: RefusedField, reason: 'long' | 'hidden') => field =
 const savedWords = 'Contact details saved on this device.';
 const changedSinceWords = 'Saved on this device. What you changed since is not saved yet.';
 const notWritten = 'Kareero did not save your contact details. What you typed is still here. Try saving again.';
+const notWrittenBecause: Record<Cause, string> = {
+  disk_full: 'Kareero did not save your contact details because the disk is full. What you typed is still here. Free some space, then save again.',
+  no_permission: 'Kareero did not save your contact details because it is not allowed to write in its data folder. What you typed is still here. Give your account permission to write there, then save again.',
+  in_the_way: 'Kareero did not save your contact details because something else, such as a folder or a link, stands where one of their files belongs. What you typed is still here. In Kareero’s data folder, move away the folder or link named after your contact details, then save again.',
+};
+const notOpened = 'Kareero could not open your saved contact details. Nothing was changed.';
+const notOpenedBecause: Record<Cause, string> = {
+  disk_full: 'The disk is full. Free some space, then try again.',
+  no_permission: 'Kareero is not allowed to read them. Give your account permission to read the file in Kareero’s data folder, then try again.',
+  in_the_way: 'Something else, such as a folder or a link, stands where their file belongs. In Kareero’s data folder, move away the folder or link named after your contact details, then try again.',
+};
 const unconfirmed = 'Kareero could not confirm that your contact details were saved. What you typed is still here. Save again to make sure.';
 
 type Options = { adapter: ContactDetailsAdapter; makeId: () => string; deadlineMs: number; onBack: () => void;
+  /** The person dropped what was typed. `dropped` says whether anything differed from the saved details. */
+  onDiscard: (dropped: boolean) => void;
   /** The unsaved state of the fields may differ from what another page last showed. */
   onChange?: () => void; announce?: (message: string) => void };
 
@@ -129,6 +151,7 @@ export function createContactDetailsPage(options: Options) {
   /** Saved details which differ from the ones these fields were opened on. */
   let elsewhere: { details: ContactDetails | null; replaces: string | null } | null = null;
   let message = '';
+  let unopened: Cause | undefined;
   let problem: { field: RefusedField; words: string } | null = null;
   let sequence = 0;
 
@@ -166,10 +189,10 @@ export function createContactDetailsPage(options: Options) {
     const outcome = message ? `<div class="feedback" tabindex="-1" data-contact-focus="outcome"><p>${escape(message)}</p></div>` : '';
     let body: string;
     if (read === 'loading') body = `<p class="supporting" role="status">Reading your contact details…</p><div class="actions form-actions">${back}</div>`;
-    else if (read === 'failed') body = `<div class="feedback"><p>Kareero could not open your saved contact details. Nothing was changed.</p></div><div class="actions form-actions">${action('Try again', 'retry', false)}${back}</div>`;
+    else if (read === 'failed') body = `<div class="feedback"><p>${escape(unopened ? `${notOpened} ${notOpenedBecause[unopened]}` : notOpened)}</p></div><div class="actions form-actions">${action('Try again', 'retry', false)}${back}</div>`;
     else {
       const submit = elsewhere ? '' : `<button type="submit" class="button button-primary" data-contact-focus="save"${saving ? ' aria-disabled="true"' : ''}>${saving ? 'Saving…' : damaged ? 'Replace saved contact details' : 'Save contact details'}</button>`;
-      body = `${damaged ? '<div class="feedback"><p>Kareero could not read your saved contact details. The file may be damaged, or saved by a newer version of Kareero. You can type your details again and replace it.</p></div>' : ''}<form id="contact-details-form" novalidate>${names.map(fieldMarkup).join('')}${problem?.field === 'together' ? `<p class="field-error" tabindex="-1" data-contact-focus="together">${escape(problem.words)}</p>` : ''}${outcome}${elsewhereMarkup()}<p class="supporting">Changes you have not saved are kept only while Kareero is open.</p><div class="actions form-actions">${submit}${back}</div></form>`;
+      body = `${damaged ? '<div class="feedback"><p>Kareero could not read your saved contact details. The file may be damaged, or saved by a newer version of Kareero. You can type your details again and replace it.</p></div>' : ''}<form id="contact-details-form" novalidate>${names.map(fieldMarkup).join('')}${problem?.field === 'together' ? `<p class="field-error" tabindex="-1" data-contact-focus="together">${escape(problem.words)}</p>` : ''}${outcome}${elsewhereMarkup()}<p class="supporting">Changes you have not saved are kept only while Kareero is open.</p><div class="actions form-actions">${submit}${saving || elsewhere ? '' : action('Discard changes', 'discard')}${back}</div></form>`;
     }
     container.innerHTML = `<section class="editor profile" aria-labelledby="contact-details-heading"><h1 id="contact-details-heading" tabindex="-1" data-contact-focus="heading">Name and contact details</h1><p class="intro">Your name and the ways an employer can reach you stay on this device.</p><p class="supporting">Every field is optional. Contact details which you write inside a fact are part of that fact and go with it, also to the model which assesses a job.</p>${body}</section>`;
     for (const input of container.querySelectorAll<HTMLInputElement>('[data-contact-field]')) {
@@ -194,7 +217,8 @@ export function createContactDetailsPage(options: Options) {
     if (attempt !== sequence) return;
     if (!saved || saved.state === 'unreadable' && saved.replaces === null) {
       read = 'failed';
-      if (container) options.announce?.('Kareero could not open your saved contact details.');
+      unopened = saved?.state === 'unreadable' ? saved.cause : undefined;
+      if (container) options.announce?.(unopened ? `${notOpened} ${notOpenedBecause[unopened]}` : notOpened);
     } else {
       read = 'ready';
       base = saved.state === 'saved' ? editable(saved.details) : empty();
@@ -239,7 +263,7 @@ export function createContactDetailsPage(options: Options) {
     let validation: RefusedField | undefined;
     if (result.outcome === 'saved') accept(result.revision, result.details, sent);
     else if (result.code === 'validation') validation = result.field;
-    else if (result.code === 'not_written') say(notWritten);
+    else if (result.code === 'not_written') say(result.cause ? notWrittenBecause[result.cause] : notWritten);
     else {
       // The reply does not tell what is saved now, so ask.
       const saved = await within(options.adapter.read(), null);
@@ -276,6 +300,12 @@ export function createContactDetailsPage(options: Options) {
     if (!target || !container?.contains(target)) return;
     const chosen = target.dataset.contactAction;
     if (chosen === 'back') options.onBack();
+    else if (chosen === 'discard') {
+      const dropped = !same(draft, base);
+      draft = editable(base);
+      message = ''; problem = null;
+      options.onDiscard(dropped);
+    }
     else if (chosen === 'retry') { render('heading'); void load(); }
     else if (chosen === 'replace' && elsewhere) {
       replaces = elsewhere.replaces; damaged = !elsewhere.details; elsewhere = null;

@@ -8,11 +8,12 @@ use crate::{
     data_folder,
     profile_facts::{ProfileField, validate_uuid},
 };
+use icu_properties::{CodePointSetData, props::DefaultIgnorableCodePoint};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -128,10 +129,41 @@ pub(crate) enum Stored {
         #[serde(flatten)]
         record: Record,
     },
-    /// `replaces` names the damaged bytes. Without it the file could not be opened.
+    /// `replaces` names the damaged bytes. Without it the file could not be
+    /// opened, and `cause` says why where the system tells.
     Unreadable {
         replaces: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cause: Option<Cause>,
     },
+}
+
+/// What stands between Kareero and the file, where the system tells it apart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Cause {
+    DiskFull,
+    NoPermission,
+    /// Something which is not a file stands where a file belongs.
+    InTheWay,
+}
+
+fn cause_of(error: &io::Error) -> Option<Cause> {
+    match error.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Some(Cause::DiskFull),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => Some(Cause::NoPermission),
+        ErrorKind::IsADirectory | ErrorKind::NotADirectory | ErrorKind::AlreadyExists => {
+            Some(Cause::InTheWay)
+        }
+        _ => None,
+    }
+}
+
+/// A folder or a link under a name which a save writes to.
+fn in_the_way(folder: &Path) -> bool {
+    [FILE, UNFINISHED, LOCK]
+        .iter()
+        .any(|name| fs::symlink_metadata(folder.join(name)).is_ok_and(|found| !found.is_file()))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -162,17 +194,33 @@ pub(crate) struct Refusal {
     pub code: Code,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<Field>,
+    /// Why nothing was written, where the system tells.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Cause>,
 }
 
 impl Refusal {
     fn code(code: Code) -> Self {
-        Self { code, field: None }
+        Self {
+            code,
+            field: None,
+            cause: None,
+        }
     }
     fn field(field: Field) -> Self {
         Self {
-            code: Code::Validation,
             field: Some(field),
+            ..Self::code(Code::Validation)
         }
+    }
+    fn not_written(cause: Option<Cause>) -> Self {
+        Self {
+            cause,
+            ..Self::code(Code::NotWritten)
+        }
+    }
+    fn io(error: io::Error) -> Self {
+        Self::not_written(cause_of(&error))
     }
 }
 
@@ -214,13 +262,24 @@ fn refused_character(character: char) -> bool {
         )
 }
 
-/// One line, trimmed at its ends and otherwise exactly as typed.
+/// Whether a reader would see any of it. White space, the characters which are
+/// ignored by default, such as joiners and direction marks, and the blank
+/// braille pattern show nothing.
+fn visible(value: &str) -> bool {
+    let ignored = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    value.chars().any(|character| {
+        !character.is_whitespace() && !ignored.contains(character) && character != '\u{2800}'
+    })
+}
+
+/// One line, trimmed at its ends and otherwise exactly as typed. A value without
+/// any visible character is not filled in.
 fn value(typed: &str, limit: usize, field: Field) -> Result<Option<String>, Refusal> {
     let value = typed.trim();
     if value.chars().count() > limit || value.chars().any(refused_character) {
         return Err(Refusal::field(field));
     }
-    Ok((!value.is_empty()).then(|| value.to_owned()))
+    Ok(visible(value).then(|| value.to_owned()))
 }
 
 fn normalize(typed: &TypedDetails) -> Result<Details, Refusal> {
@@ -289,25 +348,32 @@ fn decode(bytes: &[u8]) -> Option<Record> {
         .then_some(record)
 }
 
+fn unopened(cause: Option<Cause>) -> Stored {
+    Stored::Unreadable {
+        replaces: None,
+        cause,
+    }
+}
+
 pub(crate) fn read(folder: &Path) -> Stored {
-    let unopened = Stored::Unreadable { replaces: None };
     let path = folder.join(FILE);
     match fs::symlink_metadata(&path) {
         Ok(found) if found.is_file() => {}
+        Ok(_) => return unopened(Some(Cause::InTheWay)),
         Err(error) if error.kind() == ErrorKind::NotFound => return Stored::None,
-        _ => return unopened,
+        Err(error) => return unopened(cause_of(&error)),
     }
     let mut bytes = Vec::new();
-    if File::open(&path)
-        .and_then(|file| file.take(LARGEST_FILE + 1).read_to_end(&mut bytes))
-        .is_err()
+    if let Err(error) =
+        File::open(&path).and_then(|file| file.take(LARGEST_FILE + 1).read_to_end(&mut bytes))
     {
-        return unopened;
+        return unopened(cause_of(&error));
     }
     match decode(&bytes) {
         Some(record) if bytes.len() as u64 <= LARGEST_FILE => Stored::Saved { record },
         _ => Stored::Unreadable {
             replaces: Some(format!("unreadable:{:x}", Sha256::digest(&bytes))),
+            cause: None,
         },
     }
 }
@@ -325,12 +391,11 @@ fn private_file() -> OpenOptions {
 
 /// Held until the returned file is closed.
 fn lock(folder: &Path) -> Result<File, Refusal> {
-    let not_written = Refusal::code(Code::NotWritten);
     let file = private_file()
         .create(true)
         .truncate(false)
         .open(folder.join(LOCK))
-        .map_err(|_| not_written)?;
+        .map_err(Refusal::io)?;
     let deadline = Instant::now() + LOCK_WAIT;
     loop {
         match file.try_lock() {
@@ -338,7 +403,8 @@ fn lock(folder: &Path) -> Result<File, Refusal> {
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            Err(_) => return Err(not_written),
+            Err(fs::TryLockError::WouldBlock) => return Err(Refusal::not_written(None)),
+            Err(fs::TryLockError::Error(error)) => return Err(Refusal::io(error)),
         }
     }
 }
@@ -358,7 +424,10 @@ fn save_pausing(
         .map_err(|_| Refusal::field(Field::RequestId))?;
     let details = normalize(&input.details)?;
     let not_written = Refusal::code(Code::NotWritten);
-    data_folder::create(folder).map_err(|_| not_written)?;
+    data_folder::create(folder).map_err(Refusal::io)?;
+    if in_the_way(folder) {
+        return Err(Refusal::not_written(Some(Cause::InTheWay)));
+    }
     let _lock = lock(folder)?;
     let replaces = input.replaces.as_deref();
     match read(folder) {
@@ -372,8 +441,12 @@ fn save_pausing(
         Stored::Saved { record } if replaces == Some(record.revision.as_str()) => {}
         Stored::Unreadable {
             replaces: Some(damaged),
+            ..
         } if replaces == Some(damaged.as_str()) => {}
-        Stored::Unreadable { replaces: None } => return Err(not_written),
+        Stored::Unreadable {
+            replaces: None,
+            cause,
+        } => return Err(Refusal::not_written(cause)),
         _ => return Err(Refusal::code(Code::Changed)),
     }
     let record = Record {
@@ -388,7 +461,7 @@ fn save_pausing(
     let unfinished = folder.join(UNFINISHED);
     // Only the holder of the lock writes this name, so one left by a stop is stale.
     match fs::remove_file(&unfinished) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(not_written),
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(Refusal::io(error)),
         _ => {}
     }
     let replaced = private_file()
@@ -402,9 +475,9 @@ fn save_pausing(
             before_replacing();
             fs::rename(&unfinished, folder.join(FILE))
         });
-    if replaced.is_err() {
+    if let Err(error) = replaced {
         let _ = fs::remove_file(&unfinished);
-        return Err(not_written);
+        return Err(Refusal::io(error));
     }
     #[cfg(unix)]
     File::open(folder)
@@ -415,13 +488,12 @@ fn save_pausing(
 
 #[tauri::command]
 pub(crate) async fn read_contact_details(app: tauri::AppHandle) -> Result<Stored, Refusal> {
-    let unopened = Stored::Unreadable { replaces: None };
     let Ok(folder) = app.path().app_local_data_dir() else {
-        return Ok(unopened);
+        return Ok(unopened(None));
     };
     Ok(tauri::async_runtime::spawn_blocking(move || read(&folder))
         .await
-        .unwrap_or(unopened))
+        .unwrap_or(unopened(None)))
 }
 
 #[tauri::command]

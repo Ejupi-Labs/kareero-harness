@@ -196,6 +196,7 @@ fn a_damaged_or_newer_file_is_reported_and_replaced_only_by_name() {
         fs::write(folder.join(FILE), &damaged).unwrap();
         let Stored::Unreadable {
             replaces: Some(name),
+            ..
         } = read(folder)
         else {
             panic!("accepted {:.120}", damaged)
@@ -214,10 +215,127 @@ fn a_file_which_cannot_be_opened_is_left_as_it_is() {
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path();
     fs::create_dir(folder.join(FILE)).unwrap();
-    assert_eq!(read(folder), Stored::Unreadable { replaces: None });
+    assert_eq!(read(folder), unopened(Some(Cause::InTheWay)));
     let refused = save(folder, &input(FIRST, None, typed("Rowan"))).unwrap_err();
-    assert_eq!(refused.code, Code::NotWritten);
+    assert_eq!(refused, Refusal::not_written(Some(Cause::InTheWay)));
     assert!(folder.join(FILE).is_dir());
+}
+
+#[test]
+fn a_folder_or_link_in_any_of_the_three_places_is_named_and_left_alone() {
+    for name in [FILE, UNFINISHED, LOCK] {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        fs::create_dir(folder.join(name)).unwrap();
+        let refused = save(folder, &input(FIRST, None, typed("Rowan"))).unwrap_err();
+        assert_eq!(
+            refused,
+            Refusal::not_written(Some(Cause::InTheWay)),
+            "{name}"
+        );
+        assert_eq!(names(folder), [name]);
+        #[cfg(unix)]
+        {
+            fs::remove_dir(folder.join(name)).unwrap();
+            std::os::unix::fs::symlink("elsewhere", folder.join(name)).unwrap();
+            let refused = save(folder, &input(FIRST, None, typed("Rowan"))).unwrap_err();
+            assert_eq!(
+                refused,
+                Refusal::not_written(Some(Cause::InTheWay)),
+                "{name}"
+            );
+            assert_eq!(names(folder), [name]);
+        }
+    }
+    // A file where the data folder belongs.
+    let folder = tempfile::tempdir().unwrap();
+    let blocked = folder.path().join("data");
+    fs::write(&blocked, b"").unwrap();
+    let refused = save(&blocked, &input(FIRST, None, typed("Rowan"))).unwrap_err();
+    assert_eq!(refused, Refusal::not_written(Some(Cause::InTheWay)));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_permission_is_named_and_the_saved_details_stay() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    saved(save(folder, &input(FIRST, None, typed("Rowan"))).unwrap());
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(folder, 0o500);
+    let refused = save(folder, &input(SECOND, Some(FIRST), typed("Other")));
+    mode(folder, 0o700);
+    assert_eq!(
+        refused,
+        Err(Refusal::not_written(Some(Cause::NoPermission)))
+    );
+    assert_eq!(saved(read(folder)).revision, FIRST);
+
+    mode(&folder.join(FILE), 0o000);
+    let shut = read(folder);
+    let refused = save(folder, &input(SECOND, Some(FIRST), typed("Other")));
+    mode(&folder.join(FILE), 0o600);
+    assert_eq!(shut, unopened(Some(Cause::NoPermission)));
+    assert_eq!(
+        refused,
+        Err(Refusal::not_written(Some(Cause::NoPermission)))
+    );
+    assert_eq!(saved(read(folder)).revision, FIRST);
+}
+
+#[test]
+fn the_system_errors_of_a_full_disk_and_a_refused_access_are_told_apart() {
+    #[cfg(unix)]
+    let errors = [
+        (libc::ENOSPC, Some(Cause::DiskFull)),
+        (libc::EDQUOT, Some(Cause::DiskFull)),
+        (libc::EACCES, Some(Cause::NoPermission)),
+        (libc::EPERM, Some(Cause::NoPermission)),
+        (libc::EROFS, Some(Cause::NoPermission)),
+        (libc::EIO, None),
+    ];
+    // ERROR_DISK_FULL, ERROR_ACCESS_DENIED and ERROR_CRC.
+    #[cfg(windows)]
+    let errors = [
+        (112, Some(Cause::DiskFull)),
+        (5, Some(Cause::NoPermission)),
+        (23, None),
+    ];
+    for (code, cause) in errors {
+        assert_eq!(
+            cause_of(&io::Error::from_raw_os_error(code)),
+            cause,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn a_value_without_any_visible_character_is_not_filled_in() {
+    for nothing in [
+        "\u{200d}",
+        "\u{200c}\u{200f}",
+        " \u{2800} ",
+        "\u{3164}\u{ad}",
+        "\u{feff}",
+        "\u{2060}\u{a0}\u{180e}",
+    ] {
+        let mut details = typed(nothing);
+        details.lines = vec![nothing.into(), "kept".into()];
+        let normalized = normalize(&details).unwrap();
+        assert_eq!(normalized.name, None, "{nothing:?}");
+        assert_eq!(normalized.lines, ["kept"], "{nothing:?}");
+        // Nor can a record or a document block hold one.
+        let held = Details {
+            name: Some(nothing.trim().into()),
+            lines: Vec::new(),
+            ..Details::default()
+        };
+        assert!(DocumentDetails::of(&held).is_none(), "{nothing:?}");
+    }
 }
 
 #[test]

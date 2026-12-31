@@ -102,6 +102,12 @@ export function createCareerProfile(options: Options) {
   const contact = options.contactDetails ? createContactDetailsPage({
     adapter: options.contactDetails, makeId, deadlineMs,
     onBack: () => { changeView('list'); render('contact-details'); },
+    onDiscard: dropped => {
+      changeView('list');
+      message = dropped ? 'Your unsaved changes to the contact details were discarded.' : '';
+      render('contact-details');
+      if (dropped) announce(message);
+    },
     onChange: () => { if (view === 'list') render(); },
     announce: text => { if (!disposed && container?.isConnected && view === 'contact') options.announce?.(text); },
   }) : null;

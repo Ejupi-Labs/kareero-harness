@@ -17,20 +17,21 @@ const button = (text: string) => Array.from(host.querySelectorAll('button')).fin
 const focused = () => (document.activeElement as HTMLElement).dataset.contactFocus;
 async function press(text: string) { button(text).focus(); button(text).click(); await flush(); }
 
+const onDiscard = vi.fn();
 function open(first: SavedContactDetails | null = { state: 'none' }, deadlineMs = 1000) {
   const read = vi.fn<ContactDetailsAdapter['read']>().mockResolvedValue(first);
   const save = vi.fn<ContactDetailsAdapter['save']>(async input => ({ outcome: 'saved', revision: input.requestId,
     details: { ...input.details, lines: input.details.lines.filter(Boolean) } }));
   const announce = vi.fn();
   let next = 0;
-  page = createContactDetailsPage({ adapter: { read, save }, makeId: () => ids[next++], deadlineMs, onBack: vi.fn(), announce });
+  page = createContactDetailsPage({ adapter: { read, save }, makeId: () => ids[next++], deadlineMs, onBack: vi.fn(), onDiscard, announce });
   page.mount(host);
   return { read, save, announce };
 }
 const leaveAndReturn = async () => { page.unmount(); host.replaceChildren(); page.mount(host); await flush(); };
 
 beforeEach(() => { host = document.createElement('div'); document.body.append(host); });
-afterEach(() => { page?.unmount(); document.body.replaceChildren(); vi.useRealTimers(); });
+afterEach(() => { page?.unmount(); document.body.replaceChildren(); vi.useRealTimers(); onDiscard.mockReset(); });
 
 describe('contact details page', () => {
   it('fills nothing in by itself and says what the details are for', async () => {
@@ -215,7 +216,92 @@ describe('contact details page', () => {
   });
 });
 
+describe('discarding, refusals and empty values', () => {
+  it('drops what was typed only on Discard changes and shows the saved details again', async () => {
+    const v = open(saved({ name: 'Rowan' }));
+    await flush();
+    type('name', 'Rowan Vale');
+    type('place', 'Harbour');
+    await press('Discard changes');
+    expect(onDiscard).toHaveBeenLastCalledWith(true);
+    expect(page.unsaved()).toBe(false);
+    await leaveAndReturn();
+    expect([field('name').value, field('place').value]).toEqual(['Rowan', '']);
+    expect(v.save).not.toHaveBeenCalled();
+    await press('Discard changes');
+    expect(onDiscard).toHaveBeenLastCalledWith(false);
+  });
+
+  it('offers no discard while a save runs or while the page asks about details changed elsewhere', async () => {
+    const v = open(saved({ name: 'Old Name' }));
+    await flush();
+    const reply = deferred<ContactDetailsResult>();
+    v.save.mockReturnValueOnce(reply.promise);
+    v.read.mockResolvedValue(saved({ name: 'Their Name' }, ids[2]));
+    type('name', 'My Name');
+    button('Save contact details').click();
+    expect(button('Discard changes')).toBeUndefined();
+    reply.resolve({ outcome: 'refused', code: 'changed' });
+    await flush();
+    expect(button('Discard changes')).toBeUndefined();
+    expect(button('Drop what I typed and show the saved details')).toBeTruthy();
+  });
+
+  it.each([
+    ['disk_full', 'because the disk is full', 'Free some space, then save again.'],
+    ['no_permission', 'it is not allowed to write in its data folder', 'Give your account permission to write there, then save again.'],
+    ['in_the_way', 'something else, such as a folder or a link, stands where', 'move away the folder or link named after your contact details, then save again.'],
+  ] as const)('says why a save was not written and what to do: %s', async (cause, why, way) => {
+    const v = open();
+    await flush();
+    v.save.mockResolvedValueOnce({ outcome: 'refused', code: 'not_written', cause });
+    type('name', 'Rowan');
+    await press('Save contact details');
+    expect(host.textContent).toContain(why);
+    expect(host.textContent).toContain(way);
+    expect(field('name').value).toBe('Rowan');
+    expect(focused()).toBe('outcome');
+  });
+
+  it.each([
+    ['disk_full', 'Free some space, then try again.'],
+    ['no_permission', 'Give your account permission to read the file in Kareero’s data folder, then try again.'],
+    ['in_the_way', 'move away the folder or link named after your contact details, then try again.'],
+  ] as const)('says why the saved details could not be opened: %s', async (cause, way) => {
+    open({ state: 'unreadable', replaces: null, cause });
+    await flush();
+    expect(host.textContent).toContain('Nothing was changed.');
+    expect(host.textContent).toContain(way);
+  });
+
+  it('counts a value without any visible character as not filled in', async () => {
+    const v = open();
+    await flush();
+    for (const nothing of ['\u200d\u200f', ' \u2800 ', '\u3164\u00ad', '\ufeff']) {
+      type('name', nothing);
+      type('line2', nothing);
+      expect(page.unsaved(), JSON.stringify(nothing)).toBe(false);
+    }
+    type('name', 'می\u200cنا');
+    expect(page.unsaved()).toBe(true);
+    expect(v.save).not.toHaveBeenCalled();
+  });
+});
+
 describe('contact details adapter', () => {
+  it('keeps the named reason of a refusal and of a file which cannot be opened, and no other', async () => {
+    const call = vi.fn().mockResolvedValueOnce({ state: 'unreadable', replaces: null, cause: 'no_permission' })
+      .mockResolvedValueOnce({ state: 'unreadable', replaces: null, cause: 'elsewise' })
+      .mockRejectedValueOnce({ code: 'not_written', cause: 'disk_full' })
+      .mockRejectedValueOnce({ code: 'not_written', cause: 'elsewise' });
+    const adapter = createContactDetailsAdapter(call);
+    expect(await adapter.read()).toEqual({ state: 'unreadable', replaces: null, cause: 'no_permission' });
+    expect(await adapter.read()).toBeNull();
+    const input = { requestId: ids[0], replaces: null, details: details() };
+    expect(await adapter.save(input)).toEqual({ outcome: 'refused', code: 'not_written', cause: 'disk_full' });
+    expect(await adapter.save(input)).toEqual({ outcome: 'refused', code: 'not_written' });
+  });
+
   const input = { requestId: ids[0], replaces: null, details: details({ name: 'Rowan' }) };
   const record = { state: 'saved', version: '1', revision: ids[0], savedAt: '2026-01-01T00:00:00.000Z', details: { name: 'Rowan', lines: [] } };
 

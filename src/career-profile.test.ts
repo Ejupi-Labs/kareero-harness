@@ -1331,6 +1331,25 @@ describe('name and contact details in Career profile', () => {
   const contactButton = (text: string) => Array.from(root.querySelectorAll('button')).find(b => b.textContent === text)!;
   const name = () => root.querySelector<HTMLInputElement>('#contact-name')!;
 
+  it('returns to Career profile with nothing unsaved after Discard changes, and says so', async () => {
+    const contactDetails = show();
+    await flush();
+    await open();
+    await flush();
+    name().value = 'Rowan';
+    name().dispatchEvent(new Event('input', { bubbles: true }));
+    contactButton('Discard changes').click();
+    await flush();
+    expect(root.textContent).toContain('Your unsaved changes to the contact details were discarded.');
+    expect(root.textContent).not.toContain('which are not saved yet');
+    expect(action('contact-details').textContent).toBe('Name and contact details');
+    expect(document.activeElement).toBe(action('contact-details'));
+    await open();
+    await flush();
+    expect(name().value).toBe('');
+    expect(contactDetails.save).not.toHaveBeenCalled();
+  });
+
   it('reads nothing until the person opens the page, and returns to the button', async () => {
     const adapter = show();
     await flush();
