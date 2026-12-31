@@ -1115,3 +1115,63 @@ fn one_unreadable_record_keeps_its_place_and_the_rest_of_history_open() {
         },
     );
 }
+
+#[test]
+fn the_known_field_names_judge_only_a_record_which_cannot_be_read() {
+    registered_test(
+        "the_known_field_names_judge_only_a_record_which_cannot_be_read",
+        |root, _, reviews| {
+            let (goal, operations) = many_reviews(&root, &reviews);
+            let page =
+                || serde_json::to_value(reviews.catalogue(&root, goal, None).unwrap()).unwrap();
+            let healthy = page();
+            let _forgotten = crate::campaign_materials::catalogue::forget_known_fields();
+            assert!(page() == healthy);
+            // The same names do choose the words once a record cannot be read.
+            Connection::open(root.join(crate::campaign_materials::FILE))
+                .unwrap()
+                .execute(
+                    "UPDATE material_reviews SET docx=zeroblob(length(docx)) WHERE operation=?",
+                    [operations[2].operation_id.to_string()],
+                )
+                .unwrap();
+            assert_eq!(page()["reviews"][2]["reason"], "newer");
+        },
+    );
+}
+
+#[test]
+fn a_review_whose_only_newer_part_is_its_revision_record_is_from_a_later_version() {
+    registered_test(
+        "a_review_whose_only_newer_part_is_its_revision_record_is_from_a_later_version",
+        |root, _, reviews| {
+            let goal_id = goal(&root);
+            let adoption = tauri::async_runtime::block_on(draft_order_fixture::current_campaign(
+                &root, goal_id, "42",
+            ));
+            let row = material(&adoption, Kind::Cv, vec![fact(&root, "Sorted cartons.")]);
+            let review = reviews.review(&root, row).unwrap();
+            selected(&root, &review);
+            let path = root.join(crate::campaign_materials::FILE);
+            assert_eq!(
+                Connection::open(&path)
+                    .unwrap()
+                    .execute(
+                        "UPDATE cv_draft_revisions SET record=json_set(record,'$.laterPart',1)
+                         WHERE operation=?",
+                        [review.operation.operation_id.to_string()],
+                    )
+                    .unwrap(),
+                1
+            );
+            let bytes = fs::read(&path).unwrap();
+            assert_eq!(
+                serde_json::to_value(reviews.catalogue(&root, goal_id, None).unwrap()).unwrap(),
+                json!({"reviews":[{"state":"unreadable_review","goalId":goal_id,
+                    "operationId":review.operation.operation_id,"kind":"cv","reason":"newer"}],
+                    "nextBefore":null})
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        },
+    );
+}

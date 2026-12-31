@@ -2,7 +2,7 @@ use super::GraphicalUnavailableReason::{Collision, Unavailable, Unsupported};
 use super::*;
 
 // The graphical reader additionally bounds DOCX, claim, receipt and all retained proof.
-// This query returns only a bounded header record to recognize an explicit future version.
+// This query returns only a bounded header record, to choose words if that read fails.
 const GRAPHICAL_RECORD_LIMIT: u32 = 256 * 1024;
 
 struct Row {
@@ -121,22 +121,22 @@ fn graphical_position(
     if validate_operation(&operation).is_err() {
         return Ok(Position::Held(id, Unavailable));
     }
-    let record = record
-        .as_deref()
-        .and_then(|record| serde_json::from_slice::<Value>(record).ok());
-    let version = record
-        .as_ref()
-        .and_then(|record| record.get("version")?.as_u64());
-    Ok(match version {
+    Ok(Position::Graphical { operation, record })
+}
+
+/// Words for a review whose ordinary read has failed.
+fn unread_reason(record: Option<&[u8]>) -> GraphicalUnavailableReason {
+    let Some(record) = record.and_then(|record| serde_json::from_slice::<Value>(record).ok())
+    else {
+        return Unavailable;
+    };
+    // Version 1 is Photo off as first reviewed; version 2 follows a photo edit.
+    match record.get("version").and_then(Value::as_u64) {
         // A later version may only have changed what the frozen CV holds.
-        Some(1 | 2) if record.as_ref().is_some_and(unreadable::graphical_is_newer) => {
-            Position::Held(id, Unsupported)
-        }
-        // Version 1 is Photo off as first reviewed; version 2 follows a photo edit.
-        Some(1 | 2) => Position::Graphical(operation),
-        Some(3..) => Position::Held(id, Unsupported),
-        _ => Position::Held(id, Unavailable),
-    })
+        Some(1 | 2) if unreadable::graphical_is_newer(&record) => Unsupported,
+        Some(3..) => Unsupported,
+        _ => Unavailable,
+    }
 }
 
 pub(super) fn unavailable(
@@ -152,7 +152,12 @@ pub(super) fn unavailable(
     }
 }
 
-pub(super) fn project(root: &Path, goal: Uuid, operation: Operation) -> CatalogueItem {
+pub(super) fn project(
+    root: &Path,
+    goal: Uuid,
+    operation: Operation,
+    record: Option<&[u8]>,
+) -> CatalogueItem {
     // Check resolves historical authority independently from live editing. It receives
     // the exact selected digest; a lost, replaced or moved record cannot be substituted.
     match graphical_file::check(
@@ -166,6 +171,6 @@ pub(super) fn project(root: &Path, goal: Uuid, operation: Operation) -> Catalogu
             review: Box::new(review),
         },
         Err(Error::RequestConflict) => unavailable(goal, operation.operation_id, Collision),
-        _ => unavailable(goal, operation.operation_id, Unavailable),
+        _ => unavailable(goal, operation.operation_id, unread_reason(record)),
     }
 }

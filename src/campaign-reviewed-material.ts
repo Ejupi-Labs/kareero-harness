@@ -1540,19 +1540,26 @@ export function createCampaignReviewedMaterial(options: Options) {
       history.append(row);
       if (item.localLetter && localReadRefusals.has(operationKey(item.operation))) localReadFeedback(openReview, item.operation, false);
     }
+    // A held record does not say which vacancy it was made for, so these cover the whole goal.
+    const goalWide = doc.createElement('div'), goalWideNote = doc.createElement('p');
+    goalWideNote.id = choicesId + '-goal-wide'; goalWideNote.className = 'supporting';
+    goalWideNote.textContent = 'These saved documents belong to this goal. Kareero cannot tell for which vacancy they were made.';
+    goalWide.setAttribute('role', 'group'); goalWide.setAttribute('aria-labelledby', goalWideNote.id);
+    goalWide.append(goalWideNote);
     for (const held of heldLocalLetters.values()) {
       const row = doc.createElement('p'); row.className = 'supporting';
       row.textContent = `Local cover letter unavailable · Review ${held.operation.operationId} `;
       if (options.onLetterHistory) row.append(button('Check this review', `open-${held.operation.operationId}`, () =>
         options.onLetterHistory?.({ original: structuredClone(held.operation), file: null }), busy || checking || !!pending || loading));
-      history.append(row);
+      goalWide.append(row);
     }
     for (const unread of unreadableReviews.values()) {
       const row = doc.createElement('p'); row.className = 'supporting';
       const words = unreadableReviewWords(unread);
       row.textContent = `${words.title} · Review ${unread.operationId}. ${words.nextStep}`;
-      history.append(row);
+      goalWide.append(row);
     }
+    if (heldLocalLetters.size || unreadableReviews.size) history.append(goalWide);
     const paging = doc.createElement('div'); paging.className = 'actions supporting';
     if (reviewCursor) {
       const next = button('Load more saved drafts', 'more-reviews', () => void moreReviews(), busy || checking || !!pending || loading);

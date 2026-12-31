@@ -90,7 +90,14 @@ fn mixed_history_holds_one_collision_at_the_page_boundary_without_exposing_other
         reviews.mixed_catalogue(None, root, goal, Some(position(23))),
         Err(Error::ReviewUnavailable)
     ));
-    assert!(reviews.catalogue(root, goal, None).is_err());
+    // The list without two-column reviews holds each shared identity on its own.
+    assert_eq!(
+        serde_json::to_value(reviews.catalogue(root, goal, None).unwrap()).unwrap(),
+        json!({"reviews":[
+            unreadable(goal, position(24), None, "damaged"),
+            unreadable(goal, position(4), None, "damaged"),
+        ],"nextBefore":null})
+    );
     assert_eq!(std::fs::read(root.join(FILE)).unwrap(), baseline);
 }
 

@@ -24,7 +24,8 @@ function review(n: number) {
 const unreadable = (n: number, kind: 'cv' | 'letter' | null = 'cv', reason: 'damaged' | 'newer' = 'damaged') =>
   ({ state: 'unreadable_review', goalId, operationId: fixtureId(n), kind, reason });
 
-const damaged = 'Kareero cannot read this saved review. Refresh to try again. If it still cannot be read, prepare the document again from its vacancy.';
+const damaged = 'Kareero cannot read this saved review. Refresh to try again. If it still cannot be read, prepare a new document from the vacancy you need it for.';
+const goalWide = 'These saved documents belong to this goal. Kareero cannot tell for which vacancy they were made.';
 const newer = 'This review was saved by a later version of Kareero. Update Kareero to open it.';
 
 it('keeps history open beside a review that cannot be read, with its words and a working next page', async () => {
@@ -122,5 +123,70 @@ it('lists a review that cannot be read among the saved drafts of a vacancy witho
   expect(view.textContent).toContain(`CV review unavailable · Review ${fixtureId(979)}. ${newer}`);
   expect(view.querySelector(`[data-material-focus="open-${readable.operation.operationId}"]`)).toBeTruthy();
   expect(view.querySelector(`[data-material-focus="open-${fixtureId(979)}"]`)).toBeNull();
+  const group = view.querySelector('[role="group"][aria-labelledby]')!;
+  expect(view.querySelector(`#${group.getAttribute('aria-labelledby')}`)!.textContent).toBe(goalWide);
+  expect(group.textContent).toContain(`Review ${fixtureId(979)}`);
+  expect(group.querySelector(`[data-material-focus="open-${readable.operation.operationId}"]`)).toBeNull();
   app.dispose();
+});
+
+it('holds unavailable personal letters under the same sentence, and shows it only for held rows', async () => {
+  const readable = review(980), letter = review(970);
+  let held = false;
+  const call = async (command: string) => {
+    if (command === 'list_profile_facts') return { facts: draftFixture().review.draft.facts };
+    if (command === 'list_career_documents') return { documents: [], nextBefore: null };
+    if (command === 'read_campaign_cv_draft') return null;
+    if (command === 'list_campaign_materials') return { nextBefore: null, reviews: held ? [readable,
+      { state: 'local_letter_unavailable', goalId, operation: letter.operation, contentDigest: 'a'.repeat(64) }] : [readable] };
+    throw Error(command);
+  };
+  const view = host();
+  const app = createNativeCampaignReviewedMaterial({ context: draftContext, onBack: vi.fn(), call });
+  app.mount(view); await flush();
+  expect(view.textContent).not.toContain(goalWide);
+  held = true;
+  await click(action(view, 'Refresh saved drafts'));
+  const group = view.querySelector('[role="group"][aria-labelledby]')!;
+  expect(group.textContent).toContain(goalWide);
+  expect(group.textContent).toContain(`Local cover letter unavailable · Review ${letter.operation.operationId}`);
+  app.dispose();
+});
+
+it('gives a review of an older page the words of its held row when it is found by its ID', async () => {
+  const first = Array.from({ length: 20 }, (_, index) => review(980 - index));
+  for (const [older, words] of [
+    [unreadable(958, 'cv', 'newer'), newer],
+    [unreadable(958), damaged],
+    [{ state: 'graphical_unavailable', goalId, operationId: fixtureId(958), reason: 'unsupported' }, newer],
+  ] as const) {
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      const input = args?.input as Input;
+      if (command !== 'list_campaign_materials' || input.operationId) throw Error(command);
+      return input.before ? { reviews: [older], nextBefore: null } : { reviews: first, nextBefore: fixtureId(961) };
+    });
+    const view = host(), mounted = mountGoalMaterialHistory(view, goalId, vi.fn(), call);
+    await flush();
+    view.querySelector('input')!.value = fixtureId(958);
+    await click(action(view, 'Find review'));
+    expect(view.textContent).toContain(words);
+    expect(view.textContent).not.toContain('This recorded review could not be confirmed.');
+    expect(rows(view)).toHaveLength(20);
+    mounted.dispose(); view.remove();
+  }
+});
+
+it('keeps the refusal for a review which no older page holds', async () => {
+  const first = Array.from({ length: 20 }, (_, index) => review(980 - index));
+  const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    const input = args?.input as Input;
+    if (command !== 'list_campaign_materials' || input.operationId) throw Error(command);
+    return input.before ? { reviews: [review(950)], nextBefore: null } : { reviews: first, nextBefore: fixtureId(961) };
+  });
+  const view = host(), mounted = mountGoalMaterialHistory(view, goalId, vi.fn(), call);
+  await flush();
+  view.querySelector('input')!.value = fixtureId(958);
+  await click(action(view, 'Find review'));
+  expect(view.textContent).toContain('This recorded review could not be confirmed.');
+  mounted.dispose();
 });

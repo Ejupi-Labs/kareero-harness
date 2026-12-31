@@ -1,5 +1,7 @@
-//! Words for a history position whose record this version cannot read. Nothing
-//! here verifies or grants anything: the position stays held either way.
+//! Words for a history position whose record this version cannot read. A record
+//! is looked at here only after its ordinary read has failed, so a record which
+//! reads well is never judged by these lists. Nothing here verifies or grants
+//! anything: the position stays held either way.
 use super::*;
 
 /// A larger record is never parsed; it is reported as damaged.
@@ -85,9 +87,30 @@ fn parsed(record: Option<Vec<u8>>) -> Option<Value> {
 }
 
 fn has_other_field(record: &Value, known: &[&str]) -> bool {
+    #[cfg(test)]
+    let known = if NO_KNOWN_FIELDS.get() { &[] } else { known };
     record
         .as_object()
         .is_some_and(|fields| fields.keys().any(|key| !known.contains(&key.as_str())))
+}
+
+#[cfg(test)]
+thread_local! {
+    static NO_KNOWN_FIELDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Treats every field as unknown on this thread while the returned value lives.
+/// A history row which changes under it was judged by the lists above.
+#[cfg(test)]
+pub(in crate::campaign_materials) fn forget_known_fields() -> impl Drop {
+    struct Remember;
+    impl Drop for Remember {
+        fn drop(&mut self) {
+            NO_KNOWN_FIELDS.set(false);
+        }
+    }
+    NO_KNOWN_FIELDS.set(true);
+    Remember
 }
 
 /// Versioned parts write their version as a number or a string, such as `"v1"`.

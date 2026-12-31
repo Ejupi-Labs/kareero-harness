@@ -82,6 +82,8 @@ impl CataloguePage {
 mod mixed;
 mod unreadable;
 use unreadable::UnreadableReason;
+#[cfg(test)]
+pub(in crate::campaign_materials) use unreadable::forget_known_fields;
 
 struct Snapshot {
     goal: Uuid,
@@ -102,7 +104,11 @@ enum Position {
         operation: Operation,
         content_digest: String,
     },
-    Graphical(Operation),
+    Graphical {
+        operation: Operation,
+        /// Looked at only if the review cannot be read, to choose the words.
+        record: Option<Vec<u8>>,
+    },
     Held(Uuid, GraphicalUnavailableReason),
     /// A CV or letter review whose record cannot be read.
     Unreadable {
@@ -219,7 +225,9 @@ impl Snapshot {
                     },
                     None => CatalogueItem::Review(Box::new(history_view(root, operation, *stored))),
                 },
-                Position::Graphical(operation) => mixed::project(root, self.goal, operation),
+                Position::Graphical { operation, record } => {
+                    mixed::project(root, self.goal, operation, record.as_deref())
+                }
                 Position::Held(id, reason) => mixed::unavailable(self.goal, id, reason),
                 Position::Unreadable {
                     operation_id,
@@ -339,10 +347,18 @@ fn review_position(
         review_digest,
     };
     match legacy_position(db, goal, operation) {
-        Err(Error::StoreUnavailable | Error::ReviewUnavailable) => {
-            unreadable::position(db, goal, operation_id)
-        }
-        read => read,
+        Ok(position) => Ok(position),
+        // These refuse the request or what the whole page needs, not one record.
+        // A wrong goal or cursor is also refused before any record is read.
+        Err(
+            refusal @ (Error::GoalUnavailable
+            | Error::OpenUnavailable
+            | Error::ConnectionUnavailable
+            | Error::WriteOutcomeUnknown),
+        ) => Err(refusal),
+        // Every other refusal is about this record. A broken store can answer the
+        // same way; reading the raw record back tells the two apart.
+        Err(_) => unreadable::position(db, goal, operation_id),
     }
 }
 
@@ -353,16 +369,18 @@ fn legacy_position(
 ) -> Result<Position, Error> {
     validate_operation(&operation)?;
     if prepared_letter::is_local(db, &operation)? {
-        // Its applicant cannot be asked about a letter this version cannot decode.
-        let held = unreadable::position(db, goal, operation.operation_id)?;
-        if matches!(
-            held,
-            Position::Unreadable {
-                reason: UnreadableReason::Newer,
-                ..
+        // Its applicant cannot be asked about a letter this version cannot read.
+        if !prepared_letter::record_reads(db, &operation) {
+            let held = unreadable::position(db, goal, operation.operation_id)?;
+            if matches!(
+                held,
+                Position::Unreadable {
+                    reason: UnreadableReason::Newer,
+                    ..
+                }
+            ) {
+                return Ok(held);
             }
-        ) {
-            return Ok(held);
         }
         let content_digest: Option<String> = db
             .query_row(

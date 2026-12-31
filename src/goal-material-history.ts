@@ -1140,6 +1140,22 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     later?.restore();
   }
 
+  // A review which cannot be checked by its ID may be a held row on a page which
+  // is not shown yet. Read down to its place and repeat the words of that row.
+  async function olderHeldWords(id: string, current: () => boolean) {
+    for (let before: string | null = null; current();) {
+      const page = await readDocumentHistoryPage(call, goalId, before);
+      if (page.outcome !== 'available') return;
+      const item = page.value.items.find(item => historyPosition(item) === id);
+      if (item) {
+        if ('unreadable' in item) return unreadableReviewWords(item.unreadable).nextStep;
+        return 'graphicalUnavailable' in item && item.graphicalUnavailable.reason === 'unsupported' ? laterVersionWords : undefined;
+      }
+      before = page.value.nextBefore;
+      if (before === null || before < id) return;
+    }
+  }
+
   async function open(id: string, trigger: HTMLElement, row?: MaterialReview, lookup?: number) {
     const unread = unreadableRows.get(id);
     if (unread) { claimRecoveryIntent(); reviewMessage.textContent = unreadableReviewWords(unread).nextStep; return; }
@@ -1195,10 +1211,12 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       (listedLetter?.draft.request.kind === 'letter' ? listedLetter.operation : undefined);
     let discovered: MaterialReview | null = null;
     let found: MaterialReview | null = null;
+    let unchecked = false;
     if (exact) found = exactReview(await readOriginalLetterHistory(call, goalId, exact));
     else {
       const page = await readMaterialHistoryPage(call, goalId, null, id);
       if (!stillCurrent()) return;
+      unchecked = page.outcome !== 'available';
       if (page.outcome === 'available' && page.value.nextBefore === null && page.value.items.length === 1) {
         const [item] = page.value.items;
         if ('review' in item) found = item.review;
@@ -1219,7 +1237,11 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         return openGraphical({ goalId, requestId: id, reviewDigest: graphical.value.operation.reviewDigest },
           trigger, lookup, undefined, graphical.value);
       }
+      if (graphical && !graphical.ok) unchecked = true;
     }
+    const heldWords = lookup !== undefined && unchecked && !listed && !held && !found && !receipts.last(id)
+      ? await olderHeldWords(id, stillCurrent) : undefined;
+    if (!stillCurrent()) return;
     const refused = !checkOriginal(id, found);
     updateComparison();
     const laterText = laterTextInteraction() || selectedStatus(statusMessage);
@@ -1253,8 +1275,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         || (letterRead && !matchesReview(found, previousLetter?.review))
         || (!receipts.observe(found) && !(receipts.recorded(found) &&
           (!row || sameMaterialReview(found, row) && sameValue(found.document, row.document))))) {
-      if (!heldLocal) holdFile(id);
-      const refusal = heldLocal ? 'The local cover letter is unavailable. Check this review again or refresh History.' : letterRefusal(file, recorded);
+      if (!heldLocal && !heldWords) holdFile(id);
+      const refusal = heldWords ?? (heldLocal ? 'The local cover letter is unavailable. Check this review again or refresh History.' : letterRefusal(file, recorded));
       if (letterRead) {
         letterChoices.set(id, { review: previousLetter?.review, refusal });
         const currentRow = rows.get(id), control = rowControl(id);

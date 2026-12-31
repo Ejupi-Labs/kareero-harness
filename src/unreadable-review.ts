@@ -3,7 +3,7 @@
 export type UnreadableReview = { operationId: string; kind: 'cv' | 'letter' | null; reason: 'damaged' | 'newer' };
 
 export const laterVersionWords = 'This review was saved by a later version of Kareero. Update Kareero to open it.';
-const damagedWords = 'Kareero cannot read this saved review. Refresh to try again. If it still cannot be read, prepare the document again from its vacancy.';
+const damagedWords = 'Kareero cannot read this saved review. Refresh to try again. If it still cannot be read, prepare a new document from the vacancy you need it for.';
 
 export function unreadableReviewWords({ kind, reason }: UnreadableReview) {
   return {
