@@ -92,16 +92,22 @@ fn unusable_reason(
     tx: &Transaction<'_>,
     binding: &AssessmentBinding,
     assessed: &MatchingPlan,
+    assessment_only: bool,
     at: i64,
 ) -> Result<&'static str> {
     if let Some(newer) = source_check::replaced_by(tx, binding)? {
-        let (_, plan) = current_plan(tx, newer)?;
+        let (revision, plan) = current_plan(tx, newer)?;
+        let control = crate::campaign::worker::settings(tx, &newer.to_string(), revision)?;
         return Ok(if plan.goal_id != binding.goal_id {
             "A search for another goal read this posting again and replaced this result. Start a new campaign for this goal to assess the newer read."
         } else if plan.matching.is_none() {
             "A newer search read this posting again and replaced this result. That search has no matching criteria, so it did not assess the posting. Start a new campaign with matching criteria."
+        } else if control.revoked {
+            "A newer search read this posting again and replaced this result. That search was revoked before it assessed the posting. Start a new campaign to assess it."
         } else if plan.expires_at <= at {
             "A newer search read this posting again and replaced this result. That search ended before it assessed the posting. Start a new campaign to assess it."
+        } else if control.paused {
+            "A newer search read this posting again and replaced this result. The newer read is not assessed yet, and that search is paused. Choose Resume campaign in its Run settings, then Open retained candidates to assess it."
         } else {
             "A newer search read this posting again and replaced this result. The newer read is not assessed yet. Choose Open retained candidates on that search to assess it."
         });
@@ -109,6 +115,12 @@ fn unusable_reason(
     let (revision, plan) = current_plan(tx, binding.campaign_id)?;
     Ok(
         if revision != binding.revision && plan.matching.as_ref() != Some(assessed) {
+            if assessment_only {
+                // Its criteria were never the plan's, so none of them changed.
+                return Ok(
+                    "The search plan was renewed after this result. Start a new campaign to assess the posting again.",
+                );
+            }
             "The matching criteria of this search plan changed after this result. Start a new campaign to assess the posting again."
         } else {
             "This saved result no longer passes the current eligibility check."
@@ -192,8 +204,10 @@ fn project(
             None
         };
     if disposition == Disposition::Historical {
+        // A newer read comes first: an earlier answer is about the replaced one.
         let withdrawn = source_check
             .as_ref()
+            .filter(|check| !check.replaced)
             .and_then(|check| check.found)
             .and_then(source_check::Found::hold_text);
         holds.push(match withdrawn {
@@ -201,7 +215,7 @@ fn project(
             None => {
                 // Another check would change nothing, so none is offered.
                 source_check = None;
-                unusable_reason(tx, &saved.binding, &saved.plan, at)?
+                unusable_reason(tx, &saved.binding, &saved.plan, assessment_only, at)?
             }
         });
     }

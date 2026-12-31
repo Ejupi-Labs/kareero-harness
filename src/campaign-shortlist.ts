@@ -233,7 +233,9 @@ export function mountCampaignShortlist(
           announce: text => { answer.textContent = text && title + ': ' + text; },
           // A posting which changed, closed or came back belongs in another part of the list.
           onResult: (check, focused) => {
-            if (!live || (check.found === 'unchanged') === listed.get(key)) return;
+            const eligible = listed.get(key);
+            // An eligible row which a newer read replaced is out of date too.
+            if (!live || ((check.found === 'unchanged') === eligible && !(check.replaced && eligible))) return;
             // Someone who has moved on keeps their place and what they type there.
             if (focused) listHeading.focus();
             void load();
@@ -324,6 +326,37 @@ export function mountCampaignShortlist(
     return target;
   }
 
+  // What a person had open or focused in the rows, held until they are drawn again.
+  const controls = 'button, summary, a[href]';
+  const rowOf = (node: Element) => node.closest<HTMLElement>('li[data-assessment-id]');
+  const controlKey = (control: Element) => control.tagName + ' ' + (control.tagName === 'SUMMARY' ? '' : control.textContent);
+  let held: { row?: string; control: string } | undefined;
+  let opened: Array<string | undefined> = [];
+  function holdPlace() {
+    const active = document.activeElement;
+    if (active && content.contains(active)) held = { row: rowOf(active)?.dataset.assessmentId, control: controlKey(active) };
+    else if (active && active !== document.body) held = undefined;
+    if (content.querySelector('li')) {
+      opened = [...content.querySelectorAll('details[open]')].map(details => rowOf(details)?.dataset.assessmentId);
+    }
+  }
+  function returnPlace() {
+    const rows = [...content.querySelectorAll<HTMLElement>('li[data-assessment-id]')];
+    for (const row of rows) {
+      const details = row.querySelector('details');
+      if (details && opened.includes(row.dataset.assessmentId)) details.open = true;
+    }
+    const place = held;
+    held = undefined;
+    opened = [];
+    // Someone who has since moved elsewhere keeps their place.
+    if (!place || (document.activeElement && document.activeElement !== document.body)) return;
+    const row = rows.find(item => item.dataset.assessmentId === place.row);
+    const target = [...row?.querySelectorAll<HTMLElement>(controls) ?? []]
+      .find(control => !control.hidden && controlKey(control) === place.control);
+    focusWithoutMovingReadingPosition(target ?? heading);
+  }
+
   const reads = savedSourceReads(region);
   let reading = 0;
   async function load(returningTo?: PantaPacketRow, fromHistory?: SelectedHistoryPosting) {
@@ -331,6 +364,7 @@ export function mountCampaignShortlist(
     const handback = fromHistory ? history?.takeReturnedSummary?.().catch(() => undefined) : undefined;
     const position = reads.begin(returningTo || fromHistory ? heading : undefined);
     position.update(() => {
+      holdPlace();
       clearPersonalHistory();
       status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
       content.replaceChildren();
@@ -347,6 +381,7 @@ export function mountCampaignShortlist(
       if (!live || sequence !== reading) return;
       position.update(() => {
         target = showDecisions(saved, returningTo);
+        returnPlace();
         if (fromHistory) {
           target = historyAction(saved, fromHistory);
           if (target?.isConnected && host.contains(region) && summary !== undefined && (summary === null || (summary.goalId === goalId
@@ -360,6 +395,7 @@ export function mountCampaignShortlist(
       position.update(() => {
         status.textContent = 'Kareero could not open the saved shortlist.';
         content.replaceChildren(retryControl());
+        returnPlace();
         region.removeAttribute('aria-busy');
       });
     } finally {

@@ -1162,6 +1162,13 @@ fn retained_assessment_reaches_packet_only_after_distinct_adoption() {
             local(root, Command::Eligibility, eligible_get).await,
             Err(Error::StaleRevision)
         );
+        // Its criteria were never the plan's, so the renewal is what is named.
+        assert_eq!(
+            shortlist()["otherDecisions"][0]["holds"],
+            json!([
+                "The search plan was renewed after this result. Start a new campaign to assess the posting again."
+            ])
+        );
         assert_eq!(before.1, stored_source().1);
     });
 }

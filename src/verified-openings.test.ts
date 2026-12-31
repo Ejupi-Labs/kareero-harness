@@ -1692,6 +1692,16 @@ it('presents the unconfirmed exact preview as held and permits only its original
   expect(button('Review followed companies')).toBeUndefined();
 });
 
+it.each(['posting_changed', 'posting_closed'] as const)('accepts an opening which a later check withheld as %s', async withheld => {
+  const child: SavedGoalFeatureEntry<'verified_openings'> = { feature: 'verified_openings',
+    useCurrent: work => work('child'), returnToParent: () => undefined, close: () => {} };
+  const call = vi.fn().mockResolvedValueOnce({ ...page([]), unavailableSources: [withheld] })
+    .mockResolvedValueOnce({ status: 'held', reason: withheld });
+  const reader = nativeVerifiedOpenings(child, call)!;
+  await expect(reader.search({ terms: '', continuation: null })).resolves.toMatchObject({ unavailableSources: [withheld] });
+  await expect(reader.preview({ reference: opening.reference })).resolves.toEqual({ status: 'held', reason: withheld });
+});
+
 it('recognizes the protected hold at the native boundary without accepting an attached eligible result', async () => {
   const child: SavedGoalFeatureEntry<'verified_openings'> = { feature: 'verified_openings',
     useCurrent: work => work('child'), returnToParent: () => undefined, close: () => {} };

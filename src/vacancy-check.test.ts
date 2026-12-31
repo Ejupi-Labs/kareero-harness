@@ -54,6 +54,15 @@ describe('vacancy check', () => {
     expect(button().hidden).toBe(true);
   });
 
+  it('names a newer read before an earlier changed or closed answer', () => {
+    for (const found of ['changed', 'closed'] as const) {
+      mount({ read: vi.fn(), check: vi.fn() }, { ...old, found, replaced: true });
+      expect(document.body.textContent).toContain('A newer read of this posting replaced this saved result');
+      expect(document.body.textContent).not.toContain('search again');
+      expect(button().hidden).toBe(true);
+    }
+  });
+
   it('tells the person what to do where Kareero has no reader', () => {
     mount({ read: vi.fn(), check: vi.fn() }, { ...old, host: null });
     expect(document.body.textContent).toContain('Kareero cannot check this vacancy itself. Open the posting');

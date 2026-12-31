@@ -1954,7 +1954,8 @@ describe('goal agent session through the normal desktop shell', () => {
       return { revision: 0, attempt: null, channelReview: null, reference: null, inspectionId: null };
     });
     const view = setup(native, undefined, { careerDocumentsInvoke: documents, companionInvoke,
-      vacancyCheck: { read: vacancyRead, check: vi.fn() } });
+      vacancyCheck: { read: vacancyRead,
+        check: vi.fn(async () => ({ ...sourceCheck, recent: true, result: 'unchanged' as const })) } });
     await view.open();
     view.button('Review campaign documents').click(); await flush();
     const choice = view.button('Bread production · Example bakery · Publication greenhouse / example-bakery / 42');
@@ -2002,6 +2003,11 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(boxes.map(box => box.closest('.agent-record') !== null)).toEqual([true, true]);
     expect(boxes[0].querySelector('button')!.getAttribute('aria-label'))
       .toBe('Check this vacancy again · ' + candidate.title);
+    await flush();
+    const readsBeforeCheck = vacancyRead.mock.calls.length;
+    boxes[0].querySelector('button')!.click(); await flush();
+    // The other record of the same vacancy reads the saved answer again.
+    expect(vacancyRead.mock.calls.length).toBeGreaterThan(readsBeforeCheck);
   });
 
   it('uses the exact earlier goal, saves offline, restores focus, and reopens its own saved note', async () => {

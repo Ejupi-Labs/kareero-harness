@@ -154,8 +154,11 @@ it('retires the other action but keeps its saved text when a sibling record chan
   expect(call).toHaveBeenCalledTimes(3);
 });
 
-it('says where a found vacancy is prepared when the plan starts nothing new', async () => {
-  const ended = { ...row, expiresAt: 1 };
+it.each([
+  ['expired', { expiresAt: 1 }], ['paused', { expiresAt: 4_000_000_000, paused: true }],
+  ['revoked', { expiresAt: 4_000_000_000, revoked: true, paused: true }],
+])('says where a found vacancy is prepared when the plan is %s', async (_, stopped) => {
+  const ended = { ...row, ...stopped };
   const call = vi.fn<Invoke>().mockResolvedValueOnce({ ...page([run(4)]), row: ended })
     .mockResolvedValueOnce({ version: 1, ...saved(4), row: ended });
   const host = document.body.appendChild(document.createElement('main'));

@@ -238,13 +238,15 @@ fn hold(vacancy: &Vacancy) -> Option<&'static str> {
     source_check::send_hold(vacancy.root(), vacancy.campaign, vacancy.assessment, now()).unwrap()
 }
 
-/// A later search of a plan without matching criteria reads the posting again.
-fn read_again_without_criteria(vacancy: &Vacancy, goal: Uuid) {
+/// A later search reads the posting again and leaves it unassessed.
+fn read_again(vacancy: &Vacancy, goal: Uuid, criteria: bool) -> Uuid {
     let root = vacancy.root();
     let campaign = Uuid::new_v4();
     let at = now();
     let mut plan = review_plan(goal, campaign, "Weekly hours", at);
-    plan.matching = None;
+    if !criteria {
+        plan.matching = None;
+    }
     authorize_plan(root, plan, at);
     tauri::async_runtime::block_on(async {
         let attempt = run_due(
@@ -282,6 +284,7 @@ fn read_again_without_criteria(vacancy: &Vacancy, goal: Uuid) {
         .await
         .unwrap();
     });
+    campaign
 }
 
 #[test]
@@ -301,7 +304,7 @@ fn a_result_replaced_by_a_newer_read_says_so_and_offers_no_check() {
                 .unwrap();
             goal
         };
-        read_again_without_criteria(&vacancy, goal);
+        read_again(&vacancy, goal, false);
         let row = shortlist(&vacancy)["otherDecisions"][0].clone();
         assert_eq!(row["disposition"], "historical");
         let reason = row["holds"][0].as_str().unwrap();
@@ -319,6 +322,48 @@ fn a_result_replaced_by_a_newer_read_says_so_and_offers_no_check() {
         assert_eq!(reply["replaced"], true);
         assert_eq!(usable(&vacancy), Err(Error::ReviewUnavailable));
     }
+}
+
+#[test]
+fn a_newer_read_is_named_before_an_earlier_changed_or_closed_answer() {
+    for criteria in [false, true] {
+        for (read, code) in [
+            (
+                read_of("<p>Weekly hours: 30 hours</p><h2>Requirements</h2><p>None</p>"),
+                "vacancy_changed",
+            ),
+            (source_check::Reread::Gone, "vacancy_closed"),
+        ] {
+            let vacancy = found(DAY * 2);
+            check(&vacancy, read);
+            read_again(&vacancy, vacancy.goal, criteria);
+            let row = shortlist(&vacancy)["otherDecisions"][0].clone();
+            let reason = row["holds"][0].as_str().unwrap();
+            assert!(reason.contains("replaced this result"), "{reason}");
+            assert_eq!(reason.contains("is not assessed yet"), criteria, "{reason}");
+            assert!(row.get("sourceCheck").is_none(), "{row}");
+            // The send stays refused for what the check found.
+            assert_eq!(hold(&vacancy), Some(code));
+        }
+    }
+}
+
+#[test]
+fn a_newer_search_which_cannot_assess_now_says_what_it_needs() {
+    let vacancy = found(DAY * 2);
+    let root = vacancy.root();
+    let newer = read_again(&vacancy, vacancy.goal, true);
+    let reason = || {
+        shortlist(&vacancy)["otherDecisions"][0]["holds"][0]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(reason().contains("Choose Open retained candidates on that search"));
+    change_control(root, newer, 1, 0, "pause").unwrap();
+    assert!(reason().contains("that search is paused. Choose Resume campaign"));
+    change_control(root, newer, 1, 1, "revoke").unwrap();
+    assert!(reason().contains("revoked before it assessed the posting. Start a new campaign"));
 }
 
 #[test]

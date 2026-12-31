@@ -42,14 +42,14 @@ export function createVacancyCheckAdapter(call: Invoke = invoke): VacancyCheckAd
 const sendsFor = 'Kareero sends only when the last check is less than 24 hours old.';
 
 function explain(check: VacancyCheck) {
+  if (check.replaced) {
+    return 'A newer read of this posting replaced this saved result, so checking it again does not make it usable. Open the goal’s Campaign shortlist, which shows the newer result or what is still missing.';
+  }
   if (check.found === 'changed') {
     return 'The posting changed since Kareero read it, so Kareero will not send for it. Apply on the site yourself, or search again to have the new text assessed.';
   }
   if (check.found === 'closed') {
     return 'The official source no longer lists this posting, so Kareero will not send for it. It may have moved to another address: search again to find it, or look for it on the employer’s own site and apply there.';
-  }
-  if (check.replaced) {
-    return 'A newer read of this posting replaced this saved result, so checking it again does not make it usable. Open the goal’s Campaign shortlist and use the newer result there.';
   }
   if (!check.host) {
     return 'Kareero cannot check this vacancy itself. ' + (check.recent ? sendsFor + ' After that, open' : 'Open') +

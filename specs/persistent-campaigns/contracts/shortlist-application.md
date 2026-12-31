@@ -18,7 +18,7 @@ A refused send names its reason: the last check is older than 24 hours, the post
 
 A result adopted from a Panta read is outside the 24-hour rule and is not held by a campaign check of the same posting. It is limited by the expiry the person chose when adopting it.
 
-The paired-browser route reads the check before it looks at the form inspection, at opening, review, placement, approval and claim. A changed or closed posting is named with that reason, never as an unconfirmed outcome.
+The paired-browser route reads the check before it looks at the form inspection, at opening, review, placement, approval and claim. A changed or closed posting is named with that reason at review, placement, approval and claim, and never as an unconfirmed outcome. At opening, the browser form on Windows ends without passing the reason to the page, and nothing is sent.
 
 A refusal for a changed or closed posting names the next step: search again, or apply on the site. A closed text also says that the posting may have moved to another address.
 
@@ -30,9 +30,9 @@ The answer belongs to the posting, not to the row that was pressed. It is compar
 
 The check is offered wherever a page tells the person to use it: in the shortlist, also for an adopted result, beside a chosen packet, and beside every open application, including after the chosen packet is cleared. A refused send reads it again.
 
-Where a list has several checks, each button names its vacancy, the answer is announced, and two running checks each keep their own answer. After a check the list moves the focus to its heading only when the focus is still on the button that was pressed.
+Where a list has several checks, each button names its vacancy, the answer is announced, and two running checks each keep their own answer. After a check the list moves the focus to its heading only when the focus is still on the button that was pressed. When an answer redraws the list, a focus on another control inside it returns to that control, or to the heading if the control is gone, and opened evidence stays open. A focus outside the list is left alone. A check which finds that an eligible row was replaced redraws the list, even when the posting is unchanged.
 
-A result whose place a newer read of the same posting took cannot be made usable by a check. The page offers none as a remedy. It says that the result was replaced and what is missing: the newer result in the shortlist, matching criteria on the newer search, an assessment of the newer read, or a new search for this goal. A result which is unusable for another reason than a changed or closed posting says why where Kareero knows it, and offers no check.
+A result whose place a newer read of the same posting took cannot be made usable by a check. The page offers none as a remedy. It says that the result was replaced and what is missing: the newer result in the shortlist, matching criteria on the newer search, an assessment of the newer read, resuming the newer search, or a new search for this goal. This reason comes before an earlier changed or closed answer about the replaced read, while the send stays refused. A separately assessed result which a renewed plan no longer covers says that the plan was renewed. A result which is unusable for another reason than a changed or closed posting says why where Kareero knows it, and offers no check.
 
 Verified openings keep a posting whose later check found it unchanged. A changed or closed one is withheld with that reason until a later read verifies it again.
 

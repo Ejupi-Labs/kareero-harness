@@ -262,6 +262,15 @@ it('offers no Resume after lost replies when no approved run is left', async () 
   expect(view.host.textContent).not.toContain('Open Run settings to resume');
 });
 
+it('offers no Resume after lost replies when the plan has expired', async () => {
+  const ended = { ...second, paused: true, pausedAfterLostReplies: true, used: 0, expiresAt: checkedAt };
+  const view = openApp(vi.fn<Invoke>().mockResolvedValueOnce(page([ended])));
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  expect(view.host.textContent).toContain('under this plan wait too');
+  expect(view.host.textContent).not.toContain('Open Run settings to resume');
+});
+
 function viewportAt960By700(control: HTMLElement, top: number) {
   const descriptor = Object.getOwnPropertyDescriptor(window, 'visualViewport');
   Object.defineProperty(window, 'visualViewport', {
