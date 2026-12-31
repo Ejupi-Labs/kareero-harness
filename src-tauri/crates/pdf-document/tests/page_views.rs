@@ -375,11 +375,14 @@ fn made_of_each_other(program: &[u8], levels: usize) -> Vec<u8> {
         .map(|glyph| program[table(b"glyf")..][place(glyph)..place(glyph + 1)].to_vec())
         .collect();
     // Glyphs with an outline of their own, the sign for a missing one aside.
-    let chain: Vec<usize> = (1..glyphs.len())
+    // The chain starts with the first of them, which is tried first, and ends in
+    // the longest of the rest: all the others come to be made of that one.
+    let mut chain: Vec<usize> = (1..glyphs.len())
         .filter(|&glyph| glyphs[glyph].first().is_some_and(|&first| first < 0x80))
-        .take(levels + 1)
         .collect();
-    assert_eq!(chain.len(), levels + 1, "too few glyphs");
+    assert!(chain.len() > levels, "too few glyphs");
+    let rest = chain.split_off(levels);
+    chain.extend(rest.into_iter().max_by_key(|&glyph| glyphs[glyph].len()));
     for pair in chain.windows(2) {
         let mut composite = vec![0xff, 0xff];
         composite.extend_from_slice(&glyphs[chain[levels]][2..10]);
@@ -414,7 +417,11 @@ fn made_of_each_other(program: &[u8], levels: usize) -> Vec<u8> {
 
 #[test]
 fn glyphs_made_of_each_other_many_times_over_are_an_ordinary_error() {
-    let parts = Parts::of(&written("en", Direction::LeftToRight, &["abcdefghjklmnop"]));
+    let parts = Parts::of(&written(
+        "en",
+        Direction::LeftToRight,
+        &["abcdefghjklmnop @&%"],
+    ));
     let program = parts
         .objects
         .iter()
