@@ -57,12 +57,30 @@ as the library writes it:
   the East Asian file builds some such letters from two glyphs which readers then
   give back doubled, and lacks others;
 - signs which the East Asian file draws with the glyph of another character, so
-  that readers give one of the two for both: invisible signs, such as a soft
-  hyphen, a zero width space or a mark of writing direction (it also shows a soft
-  hyphen), the no-break space and the non-breaking hyphen, and U+02BB, U+2003,
-  U+2012, U+2015, U+2022 (the bullet), U+2027, U+2035, U+2215, U+22EF, U+2329,
-  U+232A, U+2780 to U+2793, U+2B95, U+1F10B and U+1F10C. The bullet therefore has
-  the shape of Noto Sans.
+  that readers give one of the two for both. Invisible signs, such as a soft
+  hyphen, a zero width space or a mark of writing direction (the file also shows a
+  soft hyphen), the no-break space and the non-breaking hyphen are always taken,
+  since they look the same elsewhere. A sign of the table below is taken only when
+  the document also holds its partner. It then has the shape of the other font,
+  such as Noto Sans; in a document without the partner it keeps its East Asian
+  shape, so that the double dash of Japanese stays one unbroken line.
+
+| Sign | Partner |
+| --- | --- |
+| U+02BB | U+2018 |
+| U+2003 | U+3000 |
+| U+2012 | U+2013 |
+| U+2015 | U+2014 |
+| U+2022, the bullet, in Chinese | U+00B7, U+2027 or U+30FB |
+| U+2027 | U+30FB; in Chinese also U+00B7 or U+2022 |
+| U+2035 | U+FF40 |
+| U+2215 | U+FF0F |
+| U+22EF | U+2026 |
+| U+2329, U+232A | U+3008, U+3009 |
+| U+2780 to U+2789 | U+2460 to U+2469 |
+| U+278A to U+2793 | U+2776 to U+277F |
+| U+2B95 | U+27A1 |
+| U+1F10B, U+1F10C | U+24EA, U+24FF |
 
 Urdu uses the Naskh family until a reader of Urdu has compared both styles. The
 Nastaliq style stays an input of the crate, without a button in the application,
@@ -113,16 +131,21 @@ reader repeats it, and a font may draw two letters with one glyph.
   left to right is then as many glyphs as characters, and each is the font's own
   glyph for its character, as half-width kana with a voiced mark are, each glyph
   carries its own character.
-- The East Asian file draws some pairs of characters with one glyph which no other
-  font of the set can draw instead. A reader of the map from glyphs to text,
-  Firefox and pypdf among them, then gives the first one used in the document for
-  both: the wave dash U+301C and the full-width tilde U+FF5E; the middle dot
-  U+00B7 and the katakana middle dot U+30FB in Chinese; and many Chinese
-  characters and their radical or compatibility forms, such as U+2ED1 and 長, which
-  text copied from another PDF can hold. poppler, Chrome's engine and the tags are
-  right.
+- The East Asian file draws some pairs of characters with one glyph, and they stay
+  so. A reader of the map from glyphs to text, Firefox and pypdf among them, then
+  gives the first one used in the document for both. poppler, Chrome's engine and
+  the tags are right. These pairs are:
+  - the wave dash U+301C and the full-width tilde U+FF5E, which no other font of
+    the set holds;
+  - the middle dot U+00B7 and the katakana middle dot U+30FB in Chinese: Noto Sans
+    holds U+00B7, but as a narrow dot, unlike the wide one of Chinese text;
+  - many Chinese characters and their radical or compatibility forms, such as
+    U+2ED1 and 長, which text copied from another PDF can hold;
+  - a few pairs of ordinary Chinese characters, such as U+665A and U+6669 in
+    Korean documents or U+670C and U+80A6 in Japanese ones.
 
-The same rule holds for every script. The shapes on the page do not change. A font
+The same rule holds for every script. The new glyphs do not change the shapes on
+the page. A font
 counts widths in whole units; what rounding adds up over a line is taken back, so
 that no letter stands further than two units from where it was shaped. The
 Nastaliq style asks some letters to take less than no width, which no font can
@@ -145,9 +168,11 @@ say: the letter which follows is moved back inside its own glyph.
 ## Pages
 
 - A4, margins of 25.4 mm, colour 222222, no header, footer or page number.
-- Title 20 pt, heading 13 pt, body 10.5 pt, line height 1.3 (2.0 in Nastaliq,
-  whose lines otherwise run into each other). A script with tall letters keeps
-  this height of its own; the spaces below come in addition to it. Each line of
+- Title 20 pt, heading 13 pt, body 10.5 pt, line height 1.3. Lines of tall
+  scripts have a height of their own, so that they do not run into each other: 1.6
+  for a paragraph with Burmese letters, 1.7 for one with Tibetan letters, and 2.0
+  for the whole of a document in Nastaliq. The spaces below come in addition to
+  these heights. Each line of
   the input is a paragraph, aligned to the start side of its direction.
   No justification and no hyphenation. A line does not break at a soft hyphen,
   where no hyphen would be drawn. A word wider than the page is broken.
@@ -163,8 +188,9 @@ say: the letter which follows is moved back inside its own glyph.
   | a paragraph of more than one line and what follows | 6 pt |
   | any other two paragraphs | 3 pt |
 
-  No page starts with such a space, so a heading at the top of a page stands at
-  the margin.
+  No page starts with such a space. A line of the input without text keeps the
+  height of a line, except at the top of a page after the first, where it is left
+  out. So every such page starts with text at the margin.
 - No heading or title stands at the end of a page: it moves to the next page with
   the headings and blank lines around it and the first lines of the paragraph
   after them. A paragraph of up to three lines is not split, and a longer one
@@ -194,9 +220,13 @@ sandbox shows, put the fonts in an ignored folder below it, such as
 | A missing character, a missing exact form, a needed regional form and too large an input are answers with their line. | `answers` |
 | The regional forms follow the language tags. | unit tests |
 | The spaces between paragraphs are those of the table, and no page starts with one. | unit tests |
-| Page breaks keep headings and two lines of a paragraph together, also with a blank line after a heading. | unit tests |
+| No page after the first starts with a line without text. | unit tests |
+| A letter is written with its wider spaces: lines which fill one page of a CV take two of a letter. | `answers` |
+| Page breaks keep headings and two lines of a paragraph together, also with a blank line after a heading and where only the spaces make the difference. | unit tests |
+| Lines with Tibetan or Burmese letters have their own height. | unit tests |
 | Half-width kana with a voiced mark carry one character on each glyph. | `character_maps` |
 | Accented Greek, Ќ and Ѓ in East Asian documents come back once, and signs the East Asian file draws alike keep their own text. | `character_maps`, unit tests |
+| A sign moves to another font only when its partner is in the document. | unit tests |
 | A right-to-left line draws no soft hyphen and its tags hold it. | `character_maps` |
 | A missing or changed font file is refused. | `answers` |
 | Thai and Hindi letters come back once and in order from the map of the glyphs; Arabic words come back from the glyphs and Arabic lines from the tags. These fail when a letter carries its whole text on each glyph. | `character_maps` |
