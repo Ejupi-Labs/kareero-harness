@@ -2628,3 +2628,31 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
         verified.revision
     );
 }
+
+/// Exclude the employer of one job; the returned identity allows it again.
+pub(crate) fn exclude_employer_of(root: &Path, goal: uuid::Uuid, vacancy: &str) -> String {
+    let listed = employer_exclusions::execute(
+        root,
+        employer_exclusions::Input::Add {
+            goal_id: goal.to_string(),
+            name: "Synthetic excluded employer".into(),
+            domain: None,
+            all_goals: true,
+            vacancy_id: Some(vacancy.into()),
+            include_board: false,
+        },
+    )
+    .unwrap();
+    listed["entries"][0]["id"].as_str().unwrap().into()
+}
+
+pub(crate) fn allow_employer_again(root: &Path, goal: uuid::Uuid, id: String) {
+    employer_exclusions::execute(
+        root,
+        employer_exclusions::Input::Remove {
+            goal_id: goal.to_string(),
+            id,
+        },
+    )
+    .unwrap();
+}

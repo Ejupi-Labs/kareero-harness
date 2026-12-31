@@ -206,6 +206,19 @@ struct Mandate {
     /// The person let new verified employers include this approval's board again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     employer_released: bool,
+    /// Vacancies which the excluded employers made automatic sending pass by,
+    /// the latest last. Written only once a history holds exclusions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    passed_by: Vec<PassedBy>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PassedBy {
+    title: String,
+    employer: String,
+    reason: String,
+    at: i64,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -502,6 +515,20 @@ fn standing(
     (status, None)
 }
 
+/// An approval whose Gmail account is no longer connected as approved is never
+/// shown as able to send.
+fn hold_without_account(item: &mut Value, mail: &impl Mail) {
+    if !matches!(item["status"].as_str(), Some("active" | "not_running")) {
+        return;
+    }
+    if !ClassReview::deserialize(&item["review"])
+        .is_ok_and(|review| bound_account(&review, mail).is_ok())
+    {
+        item["status"] = json!("held");
+        item["holdReason"] = json!("account_disconnected");
+    }
+}
+
 /// Why the excluded employers would stop every vacancy of an approval. A save
 /// reads them in its own transaction.
 fn excluded_hold(
@@ -543,6 +570,7 @@ fn view(
         "authorizedAt": mandate.authorized_at, "used": mandate.used, "nextAt": mandate.next_at,
         "lastCheck": mandate.last_check, "holdReason": hold,
         "employerReleased": mandate.employer_released,
+        "passedBy": mandate.passed_by,
     })
 }
 
@@ -738,6 +766,7 @@ fn mutate(
                 cursor: 0,
                 last_check: None,
                 employer_released: false,
+                passed_by: Vec::new(),
             };
             tx.execute(
                 "INSERT INTO gmail_mandates VALUES(?1,?2,?3,?4,?5)",
@@ -749,7 +778,8 @@ fn mutate(
                     encode(&mandate)?
                 ],
             )?;
-            let mandate = view(root, Some(tx), &mandate, at, one_employer_sends);
+            let mut mandate = view(root, Some(tx), &mandate, at, one_employer_sends);
+            hold_without_account(&mut mandate, mail);
             Ok(json!({"version":1,"status":"authorized","mandate":mandate}))
         }
         Input::Control {
@@ -784,7 +814,8 @@ fn mutate(
                 mandate.revision = mandate.revision.checked_add(1).ok_or_else(unavailable)?;
                 save(tx, &mandate)?;
             }
-            let mandate = view(root, Some(tx), &mandate, at, one_employer_sends);
+            let mut mandate = view(root, Some(tx), &mandate, at, one_employer_sends);
+            hold_without_account(&mut mandate, mail);
             Ok(json!({"version":1,"status":"controlled","mandate":mandate}))
         }
         Input::List { .. } | Input::VerifyOriginal { .. } => Err(unavailable()),
@@ -810,7 +841,11 @@ fn execute(root: &Path, input: Input, mail: &impl Mail, at: i64) -> Result<Value
     // Asked before any history transaction opens: the answer needs the stores itself.
     let one_employer_sends = mail.expiring_ready();
     let Some(request) = request.map(str::to_owned) else {
-        return list(root, goal, at, one_employer_sends);
+        let mut listed = list(root, goal, at, one_employer_sends)?;
+        for item in listed["mandates"].as_array_mut().into_iter().flatten() {
+            hold_without_account(item, mail);
+        }
+        return Ok(listed);
     };
     uuid(&request)?;
     let hash = digest(&input)?;

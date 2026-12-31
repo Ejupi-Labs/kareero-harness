@@ -308,12 +308,22 @@ describe('A Gmail approval reads active only when it can send', () => {
     ['background_off', 'Background search is off for this campaign.'],
     ['campaign_paused', 'This campaign is paused.'],
     ['campaign_changed', 'The campaign or its criteria changed.'],
+    ['account_disconnected', 'Kareero cannot use the Gmail account approved here'],
   ])('says why an approval is waiting (%s)', async (holdReason, text) => {
     const { entries, button } = mountSaved([{ status: 'held', holdReason }]);
     await vi.waitFor(() => expect(entries()).toHaveLength(1));
     expect(entries()[0].textContent).toContain('Gmail approval · Approved, cannot send now');
     expect(entries()[0].textContent).toContain(text);
     expect(button('Pause approval')).toBeDefined();
+  });
+
+  it('lists the vacancies which an exclusion made it pass by', async () => {
+    const { entries } = mountSaved([{ passedBy: [
+      { title: 'Night baker', employer: 'Harbour Ovens', reason: 'employer_match_needs_answer', at: 1_700_000_000 },
+    ] }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(entries()[0].textContent).toContain('Passed by because of your excluded employers');
+    expect(entries()[0].textContent).toContain('Night baker · Harbour Ovens · a name like one you excluded');
   });
 
   it('says that nothing is running and shows the command which starts it', async () => {

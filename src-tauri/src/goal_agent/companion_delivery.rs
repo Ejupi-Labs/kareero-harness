@@ -1,6 +1,7 @@
 //! The native interface used by the installed Companion session.
 use super::{
     companion_application::{self as ledger, Binding, ConfirmedEvidence, RequestBinding, State},
+    employer_exclusions,
     store::sha_hex,
     types::{AgentError, text},
 };
@@ -563,6 +564,15 @@ pub struct HostedRoute {
     pub title: String,
 }
 
+/// Ask about the employer before a form is opened, so that nothing is typed
+/// for an application which would then be refused.
+pub fn check_employer(root: &Path, selection: &Selection) -> Result<()> {
+    let saved = crate::campaign_document_packet::check(root, &selection.packet.clone().into())
+        .map_err(|_| Error::new("store_unavailable"))?
+        .ok_or_else(changed)?;
+    Ok(employer_exclusions::check_saved(root, saved.source())?)
+}
+
 pub fn hosted_route(root: &Path, selection: &Selection) -> Result<HostedRoute> {
     let inspection = current_inspection(
         root,
@@ -667,6 +677,8 @@ impl ReviewedApplication {
             expires_at: form.expires_at,
         };
         let (packet, members) = binding.materials(root)?;
+        // Also asked here: an exclusion can be saved while the form is open.
+        employer_exclusions::check_saved(root, packet.source())?;
         let disclosures = select_disclosures(&form.controls, choices, packet.members(), &members)?;
         binding.placement_digest = stable_digest(&("companion-form-placement-v1", &disclosures))?;
         let review_digest = binding.digest()?;

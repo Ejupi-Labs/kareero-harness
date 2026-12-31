@@ -19,16 +19,20 @@ export type NeverApplyOptions = { goalId: string; vacancyId?: string; recipient?
 type Draft = { open: boolean; name: string | null; domain: string | null; scope: '' | 'goal' | 'all'; board: boolean };
 
 const command = 'manage_employer_exclusions';
+const boards: Record<string, string> = {
+  greenhouse: 'Greenhouse', lever: 'Lever', lever_eu: 'Lever (Europe)', smartrecruiters: 'SmartRecruiters',
+};
+const boardName = (board: NonNullable<Entry['board']>) => boards[board.authority] ?? board.authority;
 const matched = {
   job: 'matches this job', board: 'matches this job’s job board account',
   domain: 'matches this job by web domain', name: 'matches this job by name',
 };
 const answer = 'This job is not from an excluded employer';
 const refusals = {
-  employer_excluded: 'An exclusion of yours covers this application, so Kareero sent nothing and filled in nothing. Open “Never apply to this employer” for this job to see your exclusions, with those which match the saved job marked, and allow that employer again.',
+  employer_excluded: 'An exclusion of yours covers this application, so Kareero sent nothing and filled in nothing. To see your exclusions, open “Never apply to this employer” for this job, which marks those matching the saved job, or “Excluded employers” on its goal. Then allow that employer again.',
   employer_match_needs_answer: `This employer has a name like one you excluded, so Kareero sent nothing. If it is a different employer, choose “${answer}” for this job, then try again.`,
   employer_unknown: `This job does not name its employer and you excluded at least one, so Kareero sent nothing. If it is none of them, choose “${answer}” for this job, then try again.`,
-  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sent nothing. Open “Never apply to this employer” for this job, remove any entry which cannot be read, then try again. If the list does not open, close Kareero and open it again.',
+  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sent nothing. Open “Excluded employers” on the goal, or “Never apply to this employer” for this job, remove any entry which cannot be read, then try again. If the list does not open, close Kareero and open it again.',
 };
 export type ExclusionRefusal = keyof typeof refusals;
 export const exclusionRefusalCodes = Object.keys(refusals) as ExclusionRefusal[];
@@ -120,7 +124,8 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
 
   const root = element('div', undefined, 'never-apply');
   const toggle = button(options.vacancyId ? 'Never apply to this employer' : 'Excluded employers', () => {
-    draft.open = !draft.open;
+    // Two panels for one job share what is typed; each opens and closes itself.
+    draft.open = !!panel.hidden;
     draw();
     if (draft.open) void run({ action: 'list' });
   });
@@ -131,12 +136,15 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
   // Announced politely without becoming the page's own status line.
   status.setAttribute('aria-live', 'polite');
   const body = element('div');
-  panel.append(element('p', 'Kareero will not send applications to an excluded employer or fill in its forms. Its jobs may still appear. Kareero cannot recognise an employer which a listing does not name, or one under another name, job board account and web domain.'), body, status);
+  // A place for the focus when an action redraws the button which held it.
+  status.tabIndex = -1;
+  panel.append(element('p', 'Kareero will not send applications to an excluded employer or fill in its forms. Its jobs may still appear. Kareero cannot recognise an employer which a listing does not name, or one under another name, job board account and web domain. While any exclusion applies, a recurring approval for new employers which accepts any email domain waits.'), body, status);
   root.append(toggle, panel);
 
   async function run(input: Record<string, unknown>, done = '') {
     busy = true;
     status.textContent = 'Reading your excluded employers…';
+    const held = root.contains(doc.activeElement);
     try {
       const job = input.action === 'list'
         ? { vacancyId: options.vacancyId ?? null, recipient: options.recipient ?? null } : {};
@@ -147,6 +155,7 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
       if (input.action === 'add') { draft.name = null; draft.domain = null; draft.scope = ''; }
       status.textContent = done;
       draw();
+      if (held && !root.contains(doc.activeElement)) status.focus();
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
       status.textContent = typeof code === 'string' && problems[code]
@@ -190,12 +199,15 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
       const name = entry.damaged ? 'An exclusion which cannot be read' : entry.name;
       const row = element('li', (entry.damaged
         ? [name, scoped, 'nothing is sent while it is here, and removing it ends what it excluded']
-        : [name, scoped, entry.domain, entry.board && `${entry.board.authority} board ${entry.board.tenant}`,
+        : [name, scoped, entry.domain, entry.board && `${boardName(entry.board)} board ${entry.board.tenant}`,
           'saved ' + new Date(entry.createdAt * 1000).toLocaleDateString(), entry.matches && matched[entry.matches]]
       ).filter(Boolean).join(' · ') + ' ');
       const remove = button('Allow this employer again', () => void run({ action: 'remove', id: entry.id },
         'Removed. Vacancies which automatic sending already passed by are not sent later.'));
-      remove.setAttribute('aria-label', entry.damaged ? 'Remove the unreadable exclusion' : `Allow ${name} again`);
+      // Two entries of one name are told apart by where and for what they apply.
+      const namesake = entries.some(other => other !== entry && other.name === entry.name);
+      remove.setAttribute('aria-label', entry.damaged ? 'Remove the unreadable exclusion'
+        : [`Allow ${name} again`, ...(namesake ? [scoped, entry.domain] : [])].filter(Boolean).join(', '));
       row.append(remove);
       list.append(row);
     }
@@ -213,7 +225,7 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
       field('Web domain (optional, only the employer’s own)', draft.domain ?? job?.domain ?? '', value => { draft.domain = value; }),
     );
     if (job?.board) {
-      form.append(choice('checkbox', `Also the ${job.board.authority} job board account ${job.board.tenant}`,
+      form.append(choice('checkbox', `Also the ${boardName(job.board)} job board account ${job.board.tenant}`,
         draft.board, on => { draft.board = on; }));
     }
     const save = element('button', 'Save exclusion', 'button button-secondary');

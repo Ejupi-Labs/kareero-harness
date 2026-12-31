@@ -870,6 +870,30 @@ mod tests {
         assert_eq!(context.inspection_id, Some(inspection_id));
         assert_eq!(context.channel_review.unwrap()["authorizesSend"], false);
         assert!(context.status.attempt.is_none());
+        // An excluded employer is refused when the form is opened, before
+        // anything is typed, and again when the entries are reviewed.
+        delivery::check_employer(root, &selection).unwrap();
+        let vacancy =
+            crate::campaign_document_packet::check(root, &selection.packet.clone().into())
+                .unwrap()
+                .unwrap()
+                .source()
+                .vacancy_id
+                .clone();
+        let excluded =
+            crate::goal_agent::tests::exclude_employer_of(root, reference.goal_id, &vacancy);
+        for refused in [
+            delivery::check_employer(root, &selection).unwrap_err(),
+            ReviewedApplication::review(root, selection.clone(), form.clone(), choices())
+                .err()
+                .unwrap(),
+        ] {
+            assert_eq!(
+                serde_json::to_value(refused).unwrap()["code"],
+                "employer_excluded"
+            );
+        }
+        crate::goal_agent::tests::allow_employer_again(root, reference.goal_id, excluded);
         assert!(
             ReviewedApplication::review(root, selection.clone(), form.clone(), Vec::new()).is_err()
         );

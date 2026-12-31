@@ -325,16 +325,27 @@ fn board_of(address: &str) -> Option<Board> {
             tenant,
         });
     }
-    let url = reqwest::Url::parse(address).ok()?;
-    if !matches!(url.domain()?, "jobs.lever.co" | "jobs.eu.lever.co") {
-        return None;
+    // Official checks name the account so; a list or an application page of
+    // the same account is read the same way.
+    if let Some(target) = provider_connections::ats_posting::target(address) {
+        return Some(Board {
+            authority: target.authority,
+            tenant: target.tenant.to_ascii_lowercase(),
+        });
     }
+    let url = reqwest::Url::parse(address).ok()?;
+    let authority = match url.domain()? {
+        "jobs.lever.co" => "lever",
+        "jobs.eu.lever.co" => "lever_eu",
+        "jobs.smartrecruiters.com" => "smartrecruiters",
+        _ => return None,
+    };
     let tenant = url
         .path_segments()?
         .next()
         .filter(|site| !site.is_empty())?;
     Some(Board {
-        authority: "lever".into(),
+        authority: authority.into(),
         tenant: tenant.to_ascii_lowercase(),
     })
 }

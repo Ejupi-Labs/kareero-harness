@@ -106,3 +106,49 @@ describe('never apply to an employer', () => {
     expect(exclusionRefusal('duplicate_application')).toBeUndefined();
   });
 });
+
+describe('the panel of excluded employers', () => {
+  const board = { authority: 'lever_eu', tenant: 'acme' };
+  const call = vi.fn<Invoke>(async (_, args) => {
+    const sent = (args as { input: { action: string } }).input;
+    return { entries: sent.action === 'remove' ? [] : [
+      { ...entry, board }, { ...entry, id: 'second', goalId: null, domain: 'acme.example' },
+    ], job: null };
+  });
+  const open = async (n: number) => {
+    const host = createNeverApply(document, { goalId: '12345678-0000-4000-8000-0000000000' + n, vacancyId: 'vacancy-a', call });
+    document.body.append(host);
+    button(host, 'Never apply to this employer').click();
+    await settle();
+    return host;
+  };
+
+  it('keeps the focus inside after an action redraws the pressed button', async () => {
+    const host = await open(20);
+    const remove = button(host, 'Allow this employer again');
+    remove.focus();
+    remove.click();
+    await settle();
+    expect(host.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement!.textContent).toContain('Removed.');
+  });
+
+  it('names job boards as people know them and tells namesakes apart', async () => {
+    const host = await open(21);
+    expect(host.textContent).toContain('Lever (Europe) board acme');
+    expect(host.textContent).not.toContain('lever_eu');
+    expect(Array.from(host.querySelectorAll('li button'), node => node.getAttribute('aria-label')))
+      .toEqual(['Allow Acme Bakery again, This goal', 'Allow Acme Bakery again, All my goals, acme.example']);
+  });
+
+  it('opens a second panel for the same job at the first press', async () => {
+    const first = createNeverApply(document, { goalId: '12345678-0000-4000-8000-000000000022', vacancyId: 'vacancy-a', call });
+    const second = createNeverApply(document, { goalId: '12345678-0000-4000-8000-000000000022', vacancyId: 'vacancy-a', call });
+    document.body.append(first, second);
+    button(first, 'Never apply to this employer').click();
+    await settle();
+    button(second, 'Never apply to this employer').click();
+    await settle();
+    expect(button(second, 'Never apply to this employer').getAttribute('aria-expanded')).toBe('true');
+  });
+});

@@ -114,9 +114,22 @@ pub(crate) struct LiveApplication {
 
 #[tauri::command]
 pub(crate) async fn manage_companion_application(
+    app: AppHandle,
     state: State<'_, std::sync::Arc<LiveApplication>>,
     input: ApplicationChange,
 ) -> Result<Value, Error> {
+    if let ApplicationChange::Open { selection } = &input {
+        let root = app
+            .path()
+            .app_local_data_dir()
+            .map_err(|_| Error::new("store_unavailable"))?;
+        let selection = selection.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            reviewed_application::check_employer(&root, &selection)
+        })
+        .await
+        .map_err(|_| Error::new("store_unavailable"))??;
+    }
     #[cfg(windows)]
     {
         let state = std::sync::Arc::clone(state.inner());

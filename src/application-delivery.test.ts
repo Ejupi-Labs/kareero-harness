@@ -468,3 +468,70 @@ it('uses the read-only native packet context before separate inspection and reop
   expect((await reopened(context, { action: 'status' })).state).toEqual({ ...uncertain, origin: null, revision: 2 });
   expect(call.mock.calls.filter(([name]) => name === 'manage_companion_application')).toHaveLength(1);
 });
+
+const typed = 'I have kept bees for nine seasons.';
+const letter: DeliveryState = { ...form, controls: [...form.controls,
+  { id: 'field-3', label: 'Why this work', required: false, kind: 'textarea', acceptedMediaTypes: [] }] };
+const filled = () => ['input', 'select', 'textarea'].map(tag => root.querySelector<HTMLInputElement>(tag)?.value);
+function fill() {
+  root.querySelector<HTMLInputElement>('input')!.value = disclosures[0].value;
+  root.querySelector<HTMLSelectElement>('select')!.value = id(7);
+  root.querySelector<HTMLTextAreaElement>('textarea')!.value = typed;
+  for (const node of root.querySelectorAll('input, select, textarea')) node.dispatchEvent(new Event('input'));
+}
+
+it('keeps every typed entry when a refused placement leads to a new form session', async () => {
+  let session = 8;
+  let refused = '';
+  const deliver: ApplicationDelivery = async (context, command) => {
+    if (command.action === 'place') { refused = command.requestId; throw { code: 'employer_unknown' }; }
+    if (command.action === 'status') {
+      return { context, state: { kind: 'ready' }, ...(refused ? { unrecordedRequestId: refused } : {}) };
+    }
+    if (command.action === 'review') return { context, state: { ...review, kind: 'review' } };
+    // A new session numbers its fields afresh; their labels and kinds stay.
+    const opened = letter as Extract<DeliveryState, { kind: 'form' }>;
+    session += 1;
+    return { context, state: { ...opened, sessionId: id(session),
+      controls: opened.controls.map(control => ({ ...control, id: control.id + '-' + session })) } };
+  };
+  close = mountApplicationDelivery(root, { packet, deliver, onReviewEmail: vi.fn(), onBack: vi.fn(),
+    onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(40), deadlineMs: 100 }).dispose;
+  await flush();
+  click('open');
+  await flush();
+  fill();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(root.textContent).toContain('What you typed will be filled in again.');
+  click('check');
+  await flush();
+  click('open');
+  await flush();
+  expect(filled()).toEqual([disclosures[0].value, id(7), typed]);
+});
+
+it.each(['open', 'review'])('leaves the screen as it was when the employer is asked about at %s', async step => {
+  let refused = false;
+  const { deliver } = delivery(command => {
+    if (command.action === step && !refused) { refused = true; return Promise.reject({ code: 'employer_unknown' }); }
+    if (command.action === 'status') return { kind: 'ready' };
+    return command.action === 'review' ? { ...review, kind: 'review' } : letter;
+  });
+  await flush();
+  click('open');
+  await flush();
+  if (step === 'review') {
+    fill();
+    click('review');
+    await flush();
+    expect(filled()).toEqual([disclosures[0].value, id(7), typed]);
+  }
+  expect(root.textContent).toContain('This job does not name its employer');
+  expect(root.textContent).toContain('This job is not from an excluded employer');
+  click(step);
+  await flush();
+  expect(deliver.mock.calls.at(-1)![1].action).toBe(step);
+});

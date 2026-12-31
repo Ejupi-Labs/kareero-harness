@@ -259,6 +259,25 @@ fn record_turn(tx: &Transaction<'_>, mandate: &mut Mandate, mut outcome: Value) 
     save(tx, mandate)
 }
 
+/// How many passed-by vacancies an approval keeps.
+const PASSED_BY_KEPT: usize = 20;
+
+impl Mandate {
+    fn pass_by(&mut self, job: &AttemptSnapshot, reason: &str, at: i64) {
+        self.passed_by.push(PassedBy {
+            title: job.title.clone(),
+            employer: job
+                .organization
+                .clone()
+                .unwrap_or_else(|| job.official_identity.tenant.clone()),
+            reason: reason.into(),
+            at,
+        });
+        let extra = self.passed_by.len().saturating_sub(PASSED_BY_KEPT);
+        self.passed_by.drain(..extra);
+    }
+}
+
 impl Ready {
     fn report_blocked(&self, root: &Path, error: AgentError, at: i64) -> Result<Value> {
         let outcome =
@@ -532,6 +551,16 @@ impl Ready {
                                     | employer_exclusions::UNKNOWN
                             ) =>
                         {
+                            if let Some(job) = record.snapshot.as_ref().filter(|_| {
+                                matches!(
+                                    error.code,
+                                    employer_exclusions::EXCLUDED
+                                        | employer_exclusions::NEEDS_ANSWER
+                                        | employer_exclusions::UNKNOWN
+                                )
+                            }) {
+                                active.pass_by(job, error.code, at);
+                            }
                             return self.hold(tx, &mut active, error.code, at);
                         }
                         Err(error)
@@ -1686,10 +1715,14 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(held["reason"], "employer_match_needs_answer");
             assert_eq!(document_counts(root, &sent), before);
-            assert_eq!(
-                list(root, goal, now(), true).unwrap()["mandates"][0]["used"],
-                0
-            );
+            let listed = list(root, goal, now(), true).unwrap();
+            assert_eq!(listed["mandates"][0]["used"], 0);
+            // The approval says which vacancy was passed by.
+            let passed = &listed["mandates"][0]["passedBy"];
+            assert_eq!(passed.as_array().unwrap().len(), 1);
+            assert_eq!(passed[0]["reason"], "employer_match_needs_answer");
+            assert!(!passed[0]["title"].as_str().unwrap().is_empty());
+            assert!(!passed[0]["employer"].as_str().unwrap().is_empty());
             let ready = next_ready(root, now()).unwrap().unwrap();
             assert_eq!(ready.assessment_id, ids[9]);
             run(root, &ready, &sent, now, |claim| Some(claim()))
@@ -2108,6 +2141,25 @@ pub(crate) mod tests {
                 generation: mail.generation.clone(),
                 messages: Mutex::default(),
             };
+            // An account which is no longer connected as approved never reads Active.
+            let signed_in_again = SyntheticMail {
+                id: mail.id.clone(),
+                generation: new_id(),
+                messages: Mutex::default(),
+            };
+            let listed = execute(
+                root,
+                serde_json::from_value(json!({"version":1,"action":"list","goalId":goal})).unwrap(),
+                &signed_in_again,
+                now(),
+            )
+            .unwrap();
+            for row in listed["mandates"].as_array().unwrap() {
+                if row["id"] == first {
+                    assert_eq!(row["status"], "held");
+                    assert_eq!(row["holdReason"], "account_disconnected");
+                }
+            }
             exclude(root, goal, "First", Some("first.example.invalid"));
             let profile_before = copy_profile(root);
             let listed = list(root, goal, now(), true).unwrap();

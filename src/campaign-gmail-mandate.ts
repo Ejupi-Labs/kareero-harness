@@ -42,7 +42,7 @@ type Attempt = {
 };
 type Mandate = {
   id: string; revision: number; status: string; review: Review; used: number; nextAt: number;
-  lastCheck?: { reason?: string }; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
+  lastCheck?: { reason?: string }; passedBy?: { title: string; employer: string; reason: string; at: number }[]; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
 };
 type List = {
   status: 'listed'; campaigns: CampaignClass[]; instructions?: ObservedInstruction[]; mandates: Mandate[];
@@ -70,6 +70,7 @@ const waiting: Record<string, string> = {
   campaign_expired: 'This campaign revision has expired. Revoke this approval, then approve one for a current campaign.',
   campaign_changed: 'The campaign or its criteria changed. Revoke this approval, then review the current campaign.',
   campaign_unreadable: 'Kareero could not read this campaign just now. Choose Refresh.',
+  account_disconnected: 'Kareero cannot use the Gmail account approved here, so nothing is sent. Choose Refresh. If you disconnected it or signed in again, revoke this approval and approve a new one.',
   employer_excluded: 'This approval writes to an employer you excluded. Revoke it, or allow the employer again under Excluded employers on the goal page.',
   employer_exclusions_need_domains: 'While you exclude an employer, an approval for new employers must be limited to named email domains. Revoke it and approve one with domains, or allow the employer again under Excluded employers on the goal page.',
   employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sends nothing. Open Excluded employers on this goal and remove any entry which cannot be read. If the list does not open, close Kareero and open it again.',
@@ -100,6 +101,11 @@ const errors: Record<string, string> = {
   employer_unknown: 'The latest vacancy does not name its employer and you excluded at least one. Kareero sent nothing and passed it by. To apply, review and send it yourself.',
   employer_exclusions_need_domains: 'While you exclude an employer, an approval for any email domain waits. Revoke it and approve one with named domains, or allow the employer again.',
   employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sent nothing. Open Excluded employers on this goal and remove any entry which cannot be read. If the list does not open, close Kareero and open it again.',
+};
+const passedByReasons: Record<string, string> = {
+  employer_excluded: 'an employer you excluded',
+  employer_match_needs_answer: 'a name like one you excluded',
+  employer_unknown: 'no employer named',
 };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const stamp = (seconds: number) => new Date(seconds * 1000).toLocaleString();
@@ -655,6 +661,12 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
             });
           }));
         }
+      }
+      if (mandate.passedBy?.length) {
+        const passed = el('ul');
+        for (const job of [...mandate.passedBy].reverse()) passed.append(el('li',
+          [job.title, job.employer, passedByReasons[job.reason], stamp(job.at)].filter(Boolean).join(' · ')));
+        entry.append(el('h4', 'Passed by because of your excluded employers'), passed);
       }
       const summary = el('details');
       summary.dataset.readback = 'approval/' + mandate.id;

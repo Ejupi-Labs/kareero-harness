@@ -95,7 +95,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   let disposed = false;
   let failed = false;
   let pending: { requestId: string; review: Review; refusal?: string } | null = null;
-  let draftSession: string | null = null;
+  // Keyed by what a field says it is, so that a new form session is filled in again.
   const draft = new Map<string, string>();
 
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
@@ -217,7 +217,11 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
 
   function drawForm(section: HTMLElement, form: Form) {
     const inputs = new Map<ApplicationControl, HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>();
+    const seen = new Map<string, number>();
     for (const control of form.controls) {
+      const alike = JSON.stringify([control.kind, control.label]);
+      seen.set(alike, (seen.get(alike) ?? 0) + 1);
+      const remembered = alike + seen.get(alike);
       const field = element('label', control.label + (control.required ? ' (required)' : ''));
       const input = element(control.kind === 'file' ? 'select' : control.kind === 'textarea' ? 'textarea' : 'input');
       input.required = control.required;
@@ -234,8 +238,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
         field.append(element('span', ' Accepted formats: ' + control.acceptedMediaTypes.map(type =>
           type === 'application/pdf' ? 'PDF' : 'Word DOCX').join(', ')));
       }
-      input.value = draft.get(control.id) ?? '';
-      input.addEventListener('input', () => { draft.set(control.id, input.value); });
+      input.value = draft.get(remembered) ?? '';
+      input.addEventListener('input', () => { draft.set(remembered, input.value); });
       field.append(input);
       const row = element('p');
       row.append(field);
@@ -289,10 +293,6 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       // Retain the original nodes and any selected text on a check of the same evidence.
       if (!known || known.kind !== next.kind) showReceipt(next);
     } else proof.hidden = true;
-    if (next.kind === 'form' && draftSession !== next.sessionId) {
-      draft.clear();
-      draftSession = next.sessionId;
-    }
     state = next;
     failed = false;
     pending = null;
@@ -334,7 +334,6 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       message = statusText(reply.state);
     } catch (error) {
       if (disposed) return;
-      failed = true;
       const refused = error as { code?: unknown; letterVersion?: unknown } | null;
       // The person's word cannot make Kareero submit a form it already filled in.
       if (command.action !== 'submit' && asksAboutEmployer(refused?.code)) {
@@ -343,8 +342,10 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       }
       let excluded = command.action === 'submit' ? submissionRefusal(refused?.code) : exclusionRefusal(refused?.code);
       if (excluded && command.action === 'place') {
-        excluded += ' This browser form stays reserved until it expires, within five minutes. Then choose Check browser status and review the form again.';
+        excluded += ' This browser form stays reserved until it expires, within five minutes. Then choose Check browser status and review the form again. What you typed will be filled in again.';
       }
+      // Nothing was opened or recorded, so the screen stays as it was, with what was typed.
+      failed = !(excluded && (command.action === 'open' || command.action === 'review'));
       // Checking the status before the form is released keeps saying why it stopped.
       if (excluded && pending) pending.refusal = excluded;
       message = excluded ?? (refused?.code === 'personal_letter_not_delivered'

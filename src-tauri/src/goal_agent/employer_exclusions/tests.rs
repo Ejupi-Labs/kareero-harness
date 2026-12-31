@@ -759,3 +759,42 @@ fn nothing_hands_an_application_over_without_claiming_it() {
         ],
     );
 }
+
+#[test]
+fn every_address_form_names_the_account_which_official_checks_name() {
+    let posting = "0d5a1b2e-3c4f-4a5b-8c6d-7e8f9a0b1c2d";
+    for (authority, address) in [
+        ("lever", format!("https://jobs.lever.co/Acme/{posting}")),
+        (
+            "lever_eu",
+            format!("https://jobs.eu.lever.co/acme/{posting}"),
+        ),
+        (
+            "lever_eu",
+            format!("https://jobs.eu.lever.co/acme/{posting}/apply"),
+        ),
+        (
+            "smartrecruiters",
+            "https://jobs.smartrecruiters.com/Acme/744000012-baker".into(),
+        ),
+        (
+            "smartrecruiters",
+            "https://jobs.smartrecruiters.com/acme".into(),
+        ),
+    ] {
+        let mut list = [exclusion("Elsewhere")];
+        list[0].board = Some(Board {
+            authority: authority.into(),
+            tenant: "acme".into(),
+        });
+        let job = Job {
+            boards: board_of(&address).into_iter().collect(),
+            ..employer("Another name")
+        };
+        assert_eq!(
+            verdict(&list, &job, Contact::FORM),
+            Some(EXCLUDED),
+            "{address}"
+        );
+    }
+}
