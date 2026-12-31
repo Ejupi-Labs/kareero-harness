@@ -311,4 +311,5 @@ A writer is measured with the same script, one file at a time (`--pdf`, `--sampl
 `--document`) or through a manifest which lists `name`, `pdf`, `sample` and
 `document` for each file. Page images come from `pdftoppm`.
 
-These tests are not part of the automated checks of the repository yet.
+The automated checks of the repository run these tests without `pypdf`, so the
+tests of the tag tree are skipped there. They do not run the measurement.

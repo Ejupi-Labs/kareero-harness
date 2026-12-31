@@ -8,7 +8,8 @@ holds the samples, the measurement and the pass conditions.
 The PDF library writes the file as it is published. The crate adds what the
 library does not do: it says which character each glyph stands for, so that
 [readers give the text back](#measured). It also [reads a finished file
-back](read-a-prepared-pdf.md). The page view is not part of it.
+back](read-a-prepared-pdf.md) and [draws its pages as
+images](read-a-prepared-pdf.md#pages-as-images).
 
 ## Input and answer
 
@@ -94,7 +95,9 @@ Urdu uses the Naskh family until a reader of Urdu has compared both styles. The
 files of the Nastaliq style are not in the set, and the crate has no input for it.
 
 Titles and headings use the bold file. Where a family has none, the regular glyphs
-are filled and also drawn with a thin outline of the same colour.
+are filled and also drawn with a thin outline of the same colour. The one sign
+U+FDFD (﷽) is taken from the regular file also there, without an outline: programs
+which draw with poppler leave the one of the bold Arabic file blank.
 
 ## Which character a glyph stands for
 
@@ -248,6 +251,7 @@ Windows, and the tests of the measuring script.
 | Latin letters with accents in a Japanese document come back once; a name there stays in one typeface. | `character_maps`, unit tests |
 | Widths rounded to whole units do not add up over a line. | unit tests |
 | A heading with no title before it is tagged H1. | `character_maps` |
+| The sign U+FDFD in a title or heading is drawn with the regular file and comes back. | `character_maps` |
 | All samples are measured with `tests/measure_extraction.py`. | [Measured](#measured) |
 
 `KAREERO_PDF_OUT=FOLDER` makes `script_samples` also write every sample and a
@@ -371,7 +375,7 @@ only*:
 
 | Condition | Holds for | Does not hold for |
 | --- | --- | --- |
-| 1. A person has looked at every page | the Latin script | every other script: nobody has judged these pages as a reader of the language. The release note says so, and a wrong shape is an ordinary fault to report |
+| 1. A person has looked at every page | the Latin script | every other script: nobody has judged these pages as a reader of the language. A release which offers PDF has to say so, and a wrong shape is an ordinary fault to report |
 | 2. poppler and PDFium give every line exactly, and no other | every left-to-right sample | Arabic, Persian, Sindhi, Urdu in both styles, Thaana, Hebrew |
 | 3. Firefox gives every line and no other; pypdf too for left-to-right | every left-to-right sample, Arabic, Hebrew, Urdu in both styles | Persian, Sindhi, Thaana |
 | 4. The tags give every line in reading order; veraPDF has no failure | every sample; right-to-left lines through their replacement text | |

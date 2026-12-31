@@ -291,7 +291,8 @@ of the size between two letters can look like a narrow space.
 
 ## Files of the writer which it does not read
 
-Saving as PDF then fails, and Word remains. They are rare:
+A page which saves a PDF, which does not exist yet, has to offer Word for these.
+They are rare:
 
 - A Thai sara am after a space or a letter of another script, beside
   right-to-left text.
@@ -306,8 +307,8 @@ Saving as PDF then fails, and Word remains. They are rare:
   then 👍🏽, 👩‍💻 and then 👩, or ❤️‍🔥 and then 🔥.
 - Two emoji in one document which the emoji file draws with one glyph and which
   differ otherwise than as above:
-  - couples and families, with a skin tone or without, such as 👫 and 👭, 💑 and
-    👩‍❤️‍👨, 💏 and 👩‍❤️‍💋‍👨, or 👨‍👦 and 🧑‍🧒;
+  - couples and families, with a skin tone or without, such as 👫🏽 and 👭🏽 with
+    the same skin tone, 💑 and 👩‍❤️‍👨, 💏 and 👩‍❤️‍💋‍👨, or 👨‍👦 and 🧑‍🧒;
   - some flags which look the same, such as those of Norway and of Svalbard and
     Jan Mayen, or of Australia and of Heard Island and McDonald Islands;
   - in a right-to-left line, some people who face right, such as 🏃‍♀️‍➡️ and then
@@ -348,6 +349,12 @@ must not be announced as the content.
 | Refused | the reader does not accept the file, also for a page of another size |
 | Cannot be drawn | a font in the file cannot be loaded, or a TrueType glyph which has data for an outline cannot be drawn or draws nothing. The drawing library alone would leave such a letter out without a word |
 | Too large | one image is more than 8 MiB, or all together more than 32 MiB |
+
+The outlines are tried with the same version of the library which draws them, so
+what passes the trial is what is drawn. That version draws no glyph which is made
+of more than 2,048 parts, nests them more than 64 deep or has more than 65,536
+points, and such a file is answered as not drawable. No file of the writer comes
+near these.
 
 Every page holds its own copy of each shape it shows, so the images are several
 times as large as the file. The limits are counted after each page is drawn, so
@@ -436,5 +443,8 @@ In the folder of the crate, `cargo test --locked`.
 | Damaged, cut, deeply nested and self-referring files are refusals, without a stopped thread. | `read_back`, unit tests |
 | Too many pages, bytes or glyphs are answers of the writer. | `answers`, unit tests |
 | Every sample page and every page of the committed files is an image of shapes only, which names only its own parts. | `page_views` |
+| Every shape is drawn in the colour of the text, on white. | `page_views` |
+| A line of letters has one shape for each, and each page of the committed files has as many shapes as recorded, so that a letter which is no longer drawn is noticed. | `page_views` |
+| A font whose glyphs are made of each other many times over is answered as not drawable. | `page_views` |
 | A file of another program or with a page of another size has no images, a damaged font is answered as not drawable and very many shapes as too large. | `page_views` |
 | A three-page Chinese CV has images of less than 1 MiB. | `page_views` |
