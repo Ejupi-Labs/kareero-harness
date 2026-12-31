@@ -98,7 +98,6 @@ export function mountCampaignShortlist(
   heading.tabIndex = -1;
   heading.dataset.focus = 'campaign-shortlist-heading';
   region.append(heading, status, content);
-  const listHeading = heading;
   // Outside the rows, so that an answer is still heard when they are redrawn.
   const answer = element('p', '', 'visually-hidden');
   answer.setAttribute('role', 'status');
@@ -240,12 +239,10 @@ export function mountCampaignShortlist(
           label: [title, source?.organization, entry.sourceCheck.sourceUrl].filter(Boolean).join(' · '),
           announce: text => { answer.textContent = text && title + ': ' + text; },
           // A posting which changed, closed or came back belongs in another part of the list.
-          onResult: (check, focused) => {
+          onResult: check => {
             const eligible = listed.get(key);
             // A row which a newer read replaced is out of date wherever it stands.
             if (!live || ((check.found === 'unchanged') === eligible && !check.replaced)) return;
-            // Someone who has moved on keeps their place and what they type there.
-            if (focused) listHeading.focus();
             void load();
           },
         });
@@ -382,9 +379,13 @@ export function mountCampaignShortlist(
     } else if (active && content.compareDocumentPosition(active) === Node.DOCUMENT_POSITION_FOLLOWING && onScreen(active)) {
       hold(active, () => active.isConnected ? active : undefined);
     }
-    // With the start of the list in view, nothing above the reader can change.
     const list = content.getBoundingClientRect();
-    if (list.top < top) {
+    // Someone below the list, which then ends high in the window, is held by its end.
+    const below = list.bottom <= top || (!(active && content.contains(active)) &&
+      !!content.querySelector(rowSelector) && list.bottom < (top + bottom) / 2);
+    if (below) hold(content, () => content, 'bottom');
+    // With the start of the list in view, nothing above the reader can change.
+    else if (list.top < top) {
       // The row which fills most of the window is the one being read.
       const rows = [...content.querySelectorAll<HTMLElement>(rowSelector)].map(row => ({ row, height: onScreen(row) }))
         .filter(item => item.height).sort((left, right) => right.height - left.height);
@@ -392,7 +393,6 @@ export function mountCampaignShortlist(
         const key = rowKey(row);
         hold(row, () => findRow(key));
       }
-      if (list.bottom <= top) hold(content, () => content, 'bottom');
     }
     return () => {
       for (const anchor of anchors) {
@@ -422,7 +422,11 @@ export function mountCampaignShortlist(
     // Someone who is elsewhere keeps their place.
     if (!focused) return;
     const target = focused.find();
-    focusWithoutMovingReadingPosition(target && !target.hidden ? target : heading);
+    if (target && !target.hidden) return focusWithoutMovingReadingPosition(target);
+    // The control went. Its row is where the page is, so the focus goes there too.
+    const title = findRow(focused.row)?.querySelector<HTMLElement>('h3, h4');
+    if (title) title.tabIndex = -1;
+    focusWithoutMovingReadingPosition(title ?? heading);
   }
 
   const reads = savedSourceReads(region);
