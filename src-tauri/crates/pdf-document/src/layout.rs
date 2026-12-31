@@ -2,7 +2,7 @@
 //! pieces which are drawn one at a time.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -31,8 +31,28 @@ pub(crate) const PAGE_WIDTH: f32 = 595.276;
 pub(crate) const PAGE_HEIGHT: f32 = 841.89;
 pub(crate) const MARGIN: f32 = 72.0;
 pub(crate) const LINE_HEIGHT: f32 = 1.3;
-/// Nastaliq letters hang far below one another: at 1.3 its lines run into each other.
+// Stacked and hanging letters need more, or the lines run into each other.
 const NASTALIQ_LINE_HEIGHT: f32 = 2.0;
+const TIBETAN_LINE_HEIGHT: f32 = 1.7;
+const BURMESE_LINE_HEIGHT: f32 = 1.6;
+
+/// The line height of a paragraph. Nastaliq is a style of the whole document.
+fn line_height_of(text: &str, nastaliq: bool) -> f32 {
+    let scripts = CodePointMapData::<Script>::new();
+    let has = |script| {
+        text.chars()
+            .any(|character| scripts.get(character) == script)
+    };
+    if nastaliq {
+        NASTALIQ_LINE_HEIGHT
+    } else if has(Script::Tibetan) {
+        TIBETAN_LINE_HEIGHT
+    } else if has(Script::Myanmar) {
+        BURMESE_LINE_HEIGHT
+    } else {
+        LINE_HEIGHT
+    }
+}
 
 pub(crate) fn size(style: Style) -> f32 {
     match style {
@@ -150,7 +170,7 @@ pub(crate) fn lay_out(
         .map(|face| FontFamilyName::Named(Cow::Borrowed(face.name.as_str())))
         .collect();
     // In an East Asian document the East Asian font comes first, and some text
-    // takes the order of other documents: see `accented_latin_stretches` and
+    // takes the order of other documents: see `accented_stretches` and
     // `shares_an_east_asian_glyph`.
     let other_names: Option<Vec<FontFamilyName<'_>>> =
         RegionalForm::from_language(&document.language)
@@ -160,11 +180,17 @@ pub(crate) fn lay_out(
                 names.rotate_left(1);
                 names
             });
-    let line_height = if chain.iter().any(Face::is_nastaliq) {
-        NASTALIQ_LINE_HEIGHT
-    } else {
-        LINE_HEIGHT
-    };
+    let nastaliq = chain.iter().any(Face::is_nastaliq);
+    let in_the_document: HashSet<char> = document
+        .lines
+        .iter()
+        .flat_map(|line| line.text.chars())
+        .collect();
+    let chinese = matches!(
+        RegionalForm::from_language(&document.language),
+        Some(RegionalForm::Simplified | RegionalForm::Taiwan | RegionalForm::HongKong)
+    );
+    let elsewhere = |character| shares_an_east_asian_glyph(character, &in_the_document, chinese);
 
     // Of a document which starts with the East Asian font.
     let east_asian = chain
@@ -184,6 +210,7 @@ pub(crate) fn lay_out(
         .iter()
         .enumerate()
         .map(|(number, line)| {
+            let line_height = line_height_of(&line.text, nastaliq);
             let mut paragraph = Paragraph {
                 style: line.style,
                 text: line.text.clone(),
@@ -206,6 +233,7 @@ pub(crate) fn lay_out(
                 other_names.as_deref().map(|names| Others {
                     names,
                     has_glyph: &has_glyph,
+                    elsewhere: &elsewhere,
                 }),
                 &document.language,
                 line,
@@ -532,28 +560,48 @@ fn text_of_each_glyph(atom: &mut Atom, text: &str, used: &FontUse) {
     }
 }
 
-/// Signs which the East Asian font draws with the glyph of another one, such as
-/// the bullet with that of the middle dot. Readers would give one of the two for
-/// both, so an East Asian document takes these from the fonts of other documents.
-fn shares_an_east_asian_glyph(character: char) -> bool {
-    is_invisible_sign(character)
-        || matches!(
-            character,
-            '\u{a0}'
-                | '\u{2bb}'
-                | '\u{2003}'
-                | '\u{2011}'
-                | '\u{2012}'
-                | '\u{2015}'
-                | '\u{2022}'
-                | '\u{2027}'
-                | '\u{2035}'
-                | '\u{2215}'
-                | '\u{22ef}'
-                | '\u{2329}'
-                | '\u{232a}'
-                | '\u{2780}'..='\u{2793}' | '\u{2b95}' | '\u{1f10b}' | '\u{1f10c}'
-        )
+/// Signs which the East Asian font draws with the glyph of another character,
+/// such as the double dash of U+2015 with that of U+2014. Readers would give one
+/// of the two for both, so an East Asian document takes the sign from the fonts
+/// of other documents when the other one is in it too, and keeps the East Asian
+/// shape otherwise. Invisible signs, the no-break space and the non-breaking
+/// hyphen look the same elsewhere and are always taken. Only in Chinese is the
+/// bullet the middle dot.
+fn shares_an_east_asian_glyph(
+    character: char,
+    in_the_document: &HashSet<char>,
+    chinese: bool,
+) -> bool {
+    if is_invisible_sign(character) || matches!(character, '\u{a0}' | '\u{2011}') {
+        return true;
+    }
+    // The circled digits of one series stand for those of another.
+    let at_the_same_place =
+        |first: u32, partner: u32| char::from_u32(u32::from(character) - first + partner);
+    let partners: [Option<char>; 3] = match character {
+        '\u{2bb}' => [Some('\u{2018}'), None, None],
+        '\u{2003}' => [Some('\u{3000}'), None, None],
+        '\u{2012}' => [Some('\u{2013}'), None, None],
+        '\u{2015}' => [Some('\u{2014}'), None, None],
+        '\u{2022}' if chinese => [Some('\u{b7}'), Some('\u{2027}'), Some('\u{30fb}')],
+        '\u{2027}' if chinese => [Some('\u{b7}'), Some('\u{2022}'), Some('\u{30fb}')],
+        '\u{2027}' => [Some('\u{30fb}'), None, None],
+        '\u{2035}' => [Some('\u{ff40}'), None, None],
+        '\u{2215}' => [Some('\u{ff0f}'), None, None],
+        '\u{22ef}' => [Some('\u{2026}'), None, None],
+        '\u{2329}' => [Some('\u{3008}'), None, None],
+        '\u{232a}' => [Some('\u{3009}'), None, None],
+        '\u{2780}'..='\u{2789}' => [at_the_same_place(0x2780, 0x2460), None, None],
+        '\u{278a}'..='\u{2793}' => [at_the_same_place(0x278a, 0x2776), None, None],
+        '\u{2b95}' => [Some('\u{27a1}'), None, None],
+        '\u{1f10b}' => [Some('\u{24ea}'), None, None],
+        '\u{1f10c}' => [Some('\u{24ff}'), None, None],
+        _ => return false,
+    };
+    partners
+        .iter()
+        .flatten()
+        .any(|partner| in_the_document.contains(partner))
 }
 
 /// What an East Asian document takes some of its text from.
@@ -562,6 +610,8 @@ struct Others<'a> {
     names: &'a [FontFamilyName<'a>],
     /// Whether the East Asian font has a glyph of its own for a character.
     has_glyph: &'a dyn Fn(char) -> bool,
+    /// Whether a sign is taken from the other families.
+    elsewhere: &'a dyn Fn(char) -> bool,
 }
 
 fn shape(
@@ -603,7 +653,7 @@ fn shape(
         let signs = line
             .text
             .char_indices()
-            .filter(|&(_, character)| shares_an_east_asian_glyph(character))
+            .filter(|&(_, character)| (others.elsewhere)(character))
             .map(|(at, character)| at..at + character.len_utf8());
         for range in accented_stretches(&line.text, others.has_glyph)
             .into_iter()
@@ -1193,5 +1243,35 @@ mod tests {
             .map(|&width| u32::from(width))
             .sum();
         assert!(written.abs_diff(60_040) <= 2, "{written}");
+    }
+
+    #[test]
+    fn a_sign_moves_only_when_its_partner_is_in_the_document() {
+        let moves = |sign: char, text: &str, chinese| {
+            shares_an_east_asian_glyph(sign, &text.chars().collect(), chinese)
+        };
+        assert!(!moves('\u{2015}', "\u{2015}\u{2015}", false));
+        assert!(moves('\u{2015}', "\u{2015}\u{2014}", false));
+        assert!(!moves('\u{2027}', "a\u{2027}b", true));
+        assert!(!moves('\u{2022}', "\u{2022} \u{30fb}", false));
+        assert!(moves('\u{2022}', "\u{2022} \u{b7}", true));
+        for (sign, partner) in [
+            ('\u{2780}', '\u{2460}'),
+            ('\u{2789}', '\u{2469}'),
+            ('\u{278a}', '\u{2776}'),
+            ('\u{2793}', '\u{277f}'),
+        ] {
+            assert!(moves(sign, &partner.to_string(), false), "{sign}");
+            assert!(!moves(sign, "1", false), "{sign}");
+        }
+        assert!(moves('\u{a0}', "", false));
+    }
+
+    #[test]
+    fn lines_of_tall_scripts_have_their_own_height() {
+        assert_eq!(line_height_of("Maria", false), LINE_HEIGHT);
+        assert_eq!(line_height_of("2019 བོད", false), TIBETAN_LINE_HEIGHT);
+        assert_eq!(line_height_of("မြန်မာ", false), BURMESE_LINE_HEIGHT);
+        assert_eq!(line_height_of("Maria", true), NASTALIQ_LINE_HEIGHT);
     }
 }

@@ -80,9 +80,9 @@ fn place(blocks: &[Block], height: f32, letter: bool) -> Placed {
     let (mut page, mut y) = (0, 0.0_f32);
     let mut places = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
-        // A page break below starts again at the margin, so no page starts with
-        // this space.
-        if index > 0 {
+        // A page break below starts again at the margin, and a paragraph which
+        // starts there gets no space: no page starts with one.
+        if y > 0.0 {
             y += space(&blocks[index - 1], block, letter);
         }
         if block.stays_with_next() && y > 0.0 {
@@ -93,6 +93,10 @@ fn place(blocks: &[Block], height: f32, letter: bool) -> Placed {
         }
         let mut done = 0;
         while done < block.lines {
+            // A later page starts with text: a blank line is left out there.
+            if block.blank && y == 0.0 && page > 0 {
+                break;
+            }
             let left = block.lines - done;
             // A hundredth of a point against rounding.
             let fit = ((height - y + 0.01) / block.pitch).max(0.0) as usize;
@@ -276,6 +280,37 @@ mod tests {
             let second = places.iter().find(|place| place.page == 1).expect("a page");
             assert_eq!(second.top, 0.0);
         }
+    }
+
+    #[test]
+    fn no_later_page_starts_with_a_blank_line() {
+        // The blank line does not fit, then fits and what follows does not.
+        for blocks in [
+            vec![body(10), blank(), body(1)],
+            vec![body(10), blank(), heading(), body(1)],
+            vec![body(8), blank(), blank(), body(1)],
+            vec![body(8), blank(), heading(), body(1)],
+        ] {
+            let placed = place(&blocks, 100.0, true);
+            let first = placed.places.iter().find(|place| place.page == 1);
+            let first = first.expect("a second page");
+            assert!(!blocks[first.paragraph].blank);
+            assert_eq!(first.top, 0.0);
+        }
+        // Blank lines which no text follows make no page.
+        assert_eq!(place(&[body(10), blank(), blank()], 100.0, false).pages, 1);
+        // The first page keeps the blank lines at its top.
+        assert_eq!(pages(&[blank(), blank(), body(1)]), [[0], [0], [0]]);
+    }
+
+    #[test]
+    fn a_heading_moves_when_only_the_spaces_leave_too_little_room() {
+        // The headings and the first line after them are 36 points high with
+        // their spaces and 30 without, and 35 are left.
+        assert_eq!(
+            pages(&[body(2), body(3), heading(), heading(), body(1)]),
+            [vec![0; 2], vec![0; 3], vec![1], vec![1], vec![1]]
+        );
     }
 
     #[test]

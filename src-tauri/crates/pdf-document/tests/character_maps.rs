@@ -310,13 +310,15 @@ fn accented_greek_and_cyrillic_of_an_east_asian_document_come_back_once() {
 }
 
 /// Pairs which the East Asian font draws with one glyph, one of each from another
-/// font.
+/// font. The double dash of Japanese is one glyph, the same for U+2014 and
+/// U+2015.
 #[test]
 fn signs_which_the_east_asian_font_draws_alike_keep_their_own_text() {
     let texts = vec![
         "• 简历 玛丽亚·罗西 ‧ \u{2003}\u{3000}".to_string(),
-        "东京 — 大阪 ― 神户 2012‒2013 – 2015 … ⋯".to_string(),
-        "‘a’ ʻo ‵｀ ∕／ 〈a〉〈b〉 ①➀ ❶➊ \u{2b95}".to_string(),
+        "东京 —— 大阪 ―― 神户 — ― 2012‒2013 – 2015 … ⋯".to_string(),
+        "‘a’ ʻo ‵｀ ∕／ \u{2329}a\u{232a} \u{3008}b\u{3009} ①➀ ❶➊ \u{2b95}➡ \u{1f10b}⓪ \u{1f10c}⓿"
+            .to_string(),
     ];
     // In Chinese the middle dot is also the katakana one, which stays.
     for name in [
@@ -328,6 +330,10 @@ fn signs_which_the_east_asian_font_draws_alike_keep_their_own_text() {
     ] {
         let (mut document, _) = sample(name);
         document.regional_form = RegionalForm::from_language(&document.language);
+        let mut texts = texts.clone();
+        if !name.starts_with("chinese") {
+            texts.push("ジョン・スミス".into());
+        }
         document.lines = body(&texts, Direction::LeftToRight);
         assert_eq!(read(&document).glyphs.concat(), texts.concat(), "{name}");
     }

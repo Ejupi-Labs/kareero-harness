@@ -46,6 +46,16 @@ fn pages(document: &Document) -> usize {
     }
 }
 
+/// Forty lines fill less than one page with the spaces of a CV, and more with
+/// those of a letter.
+#[test]
+fn a_letter_is_written_with_its_wider_spaces() {
+    let mut input = document("it", &["Una riga"; 40]);
+    assert_eq!(pages(&input), 1);
+    input.letter = true;
+    assert_eq!(pages(&input), 2);
+}
+
 #[test]
 fn a_character_no_font_holds_is_named_with_its_line() {
     // A private use character, a tab and a byte order mark.
