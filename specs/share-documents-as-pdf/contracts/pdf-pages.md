@@ -160,7 +160,8 @@ is recorded with the writer.
 ## The mark to beat
 
 `tests/write_with_libreoffice.py` lays the same lines into A4 drawing documents with
-the sizes and spacing above, and saves them as tagged PDF/UA with LibreOffice
+the sizes and spacing above (the writer has since taken [its own
+spacing](write-pdf-pages.md#pages)), and saves them as tagged PDF/UA with LibreOffice
 26.8.4.1. **It uses Draw, not Writer**, which was not available. Both save PDF
 through the same export, but Writer sets lines and tags headings in its own way, so
 **the mark should be measured again with Writer** before it decides about a script.

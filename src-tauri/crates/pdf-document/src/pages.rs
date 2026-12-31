@@ -3,18 +3,50 @@
 use crate::Style;
 use crate::layout::{MARGIN, PAGE_HEIGHT, Paragraph};
 
-/// Space after a paragraph.
-const AFTER: f32 = 6.0;
+/// Space between two paragraphs, in points.
+const BEFORE_HEADING: f32 = 12.0;
+const AFTER_HEADING: f32 = 3.0;
+const AFTER_TITLE: f32 = 4.0;
+const IN_A_LETTER: f32 = 8.0;
+const AFTER_WRAPPED: f32 = 6.0;
+const BETWEEN_LINES: f32 = 3.0;
 /// As much of a paragraph stays together on each side of a page edge.
 const TOGETHER: usize = 2;
 
 /// What page breaking needs to know of a paragraph.
 #[derive(Clone, Copy)]
 pub(crate) struct Block {
-    /// A title or heading.
-    pub stays_with_next: bool,
+    pub style: Style,
+    /// A line without text.
+    pub blank: bool,
     pub lines: usize,
     pub pitch: f32,
+}
+
+impl Block {
+    /// A title, a heading and a blank line are never the last of a page.
+    fn stays_with_next(&self) -> bool {
+        self.style != Style::Body || self.blank
+    }
+}
+
+/// The space between a paragraph and the one which follows it on the same page.
+fn space(before: &Block, after: &Block, letter: bool) -> f32 {
+    if before.style == Style::Heading && after.style == Style::Heading {
+        AFTER_HEADING
+    } else if after.style == Style::Heading {
+        BEFORE_HEADING
+    } else if before.style == Style::Title {
+        AFTER_TITLE
+    } else if before.style == Style::Heading {
+        AFTER_HEADING
+    } else if letter {
+        IN_A_LETTER
+    } else if before.lines > 1 {
+        AFTER_WRAPPED
+    } else {
+        BETWEEN_LINES
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -31,24 +63,29 @@ pub(crate) struct Placed {
     pub places: Vec<Place>,
 }
 
-pub(crate) fn paginate(paragraphs: &[Paragraph]) -> Placed {
+pub(crate) fn paginate(paragraphs: &[Paragraph], letter: bool) -> Placed {
     let blocks: Vec<Block> = paragraphs
         .iter()
         .map(|paragraph| Block {
-            stays_with_next: paragraph.style != Style::Body,
+            style: paragraph.style,
+            blank: paragraph.is_blank(),
             lines: paragraph.lines.len(),
             pitch: paragraph.pitch(),
         })
         .collect();
-    place(&blocks, PAGE_HEIGHT - 2.0 * MARGIN)
+    place(&blocks, PAGE_HEIGHT - 2.0 * MARGIN, letter)
 }
 
-fn place(blocks: &[Block], height: f32) -> Placed {
+fn place(blocks: &[Block], height: f32, letter: bool) -> Placed {
     let (mut page, mut y) = (0, 0.0_f32);
     let mut places = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
-        if block.stays_with_next && y > 0.0 {
-            let need = needed(&blocks[index..]);
+        // No page starts with a space.
+        if index > 0 && y > 0.0 {
+            y += space(&blocks[index - 1], block, letter);
+        }
+        if block.stays_with_next() && y > 0.0 {
+            let need = needed(&blocks[index..], letter);
             if y + need > height && need <= height {
                 (page, y) = (page + 1, 0.0);
             }
@@ -60,7 +97,7 @@ fn place(blocks: &[Block], height: f32) -> Placed {
             let fit = ((height - y + 0.01) / block.pitch).max(0.0) as usize;
             let take = if fit >= left {
                 left
-            } else if block.stays_with_next {
+            } else if block.stays_with_next() {
                 if y > 0.0 { 0 } else { fit.max(1) }
             } else {
                 let take = fit.min(left.saturating_sub(TOGETHER));
@@ -86,7 +123,6 @@ fn place(blocks: &[Block], height: f32) -> Placed {
                 (page, y) = (page + 1, 0.0);
             }
         }
-        y += AFTER;
     }
     Placed {
         pages: places.last().map_or(1, |place| place.page + 1),
@@ -96,12 +132,13 @@ fn place(blocks: &[Block], height: f32) -> Placed {
 
 /// The height of a title or heading together with those which follow it and the
 /// first lines after them.
-fn needed(blocks: &[Block]) -> f32 {
+fn needed(blocks: &[Block], letter: bool) -> f32 {
     let mut height = 0.0;
-    for block in blocks {
-        if block.stays_with_next {
-            height += block.lines as f32 * block.pitch + AFTER;
-        } else {
+    for (index, block) in blocks.iter().enumerate() {
+        if index > 0 {
+            height += space(&blocks[index - 1], block, letter);
+        }
+        if !block.stays_with_next() {
             let first = if block.lines <= TOGETHER + 1 {
                 block.lines
             } else {
@@ -109,17 +146,19 @@ fn needed(blocks: &[Block]) -> f32 {
             };
             return height + first as f32 * block.pitch;
         }
+        height += block.lines as f32 * block.pitch;
     }
-    height - AFTER
+    height
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, place};
+    use super::{Block, Style, place};
 
     fn body(lines: usize) -> Block {
         Block {
-            stays_with_next: false,
+            style: Style::Body,
+            blank: false,
             lines,
             pitch: 10.0,
         }
@@ -127,16 +166,29 @@ mod tests {
 
     fn heading() -> Block {
         Block {
-            stays_with_next: true,
-            lines: 1,
-            pitch: 10.0,
+            style: Style::Heading,
+            ..body(1)
+        }
+    }
+
+    fn title() -> Block {
+        Block {
+            style: Style::Title,
+            ..body(1)
+        }
+    }
+
+    fn blank() -> Block {
+        Block {
+            blank: true,
+            ..body(1)
         }
     }
 
     /// The page of every line, paragraph by paragraph, on pages of 100 points.
     fn pages(blocks: &[Block]) -> Vec<Vec<usize>> {
         let mut pages = vec![Vec::new(); blocks.len()];
-        for place in place(blocks, 100.0).places {
+        for place in place(blocks, 100.0, false).places {
             pages[place.paragraph].push(place.page);
         }
         pages
@@ -170,5 +222,83 @@ mod tests {
         let lines = &pages(&[body(25)])[0];
         assert_eq!(lines.len(), 25);
         assert_eq!(lines.last(), Some(&2));
+    }
+
+    /// The space above every paragraph but the first, when all stand on one page.
+    fn spaces(blocks: &[Block], letter: bool) -> Vec<f32> {
+        let places = place(blocks, 1000.0, letter).places;
+        let starts: Vec<_> = places.iter().filter(|place| place.line == 0).collect();
+        starts
+            .windows(2)
+            .map(|two| {
+                let above = &blocks[two[0].paragraph];
+                two[1].top - two[0].top - above.lines as f32 * above.pitch
+            })
+            .collect()
+    }
+
+    #[test]
+    fn paragraphs_stand_apart_by_what_they_are() {
+        let cv = [
+            title(),
+            body(1),
+            heading(),
+            body(1),
+            body(2),
+            body(1),
+            body(1),
+            heading(),
+            heading(),
+            body(1),
+        ];
+        assert_eq!(
+            spaces(&cv, false),
+            [4.0, 12.0, 3.0, 3.0, 6.0, 3.0, 12.0, 3.0, 3.0]
+        );
+        let letter = [
+            title(),
+            body(1),
+            body(1),
+            body(3),
+            body(1),
+            heading(),
+            body(1),
+        ];
+        assert_eq!(spaces(&letter, true), [4.0, 8.0, 8.0, 8.0, 12.0, 3.0]);
+        assert_eq!(spaces(&[title(), heading()], false), [12.0]);
+    }
+
+    #[test]
+    fn no_page_starts_with_a_space() {
+        for blocks in [[body(9), heading(), body(1)], [body(10), body(1), body(1)]] {
+            let places = place(&blocks, 100.0, false).places;
+            let second = places.iter().find(|place| place.page == 1).expect("a page");
+            assert_eq!(second.top, 0.0);
+        }
+    }
+
+    #[test]
+    fn a_heading_with_a_blank_line_after_it_is_not_left_at_the_end_of_a_page() {
+        // Room for the heading and the blank line, not for what follows them.
+        assert_eq!(
+            pages(&[body(6), heading(), blank(), body(1)]),
+            [vec![0; 6], vec![1], vec![1], vec![1]]
+        );
+    }
+
+    #[test]
+    fn no_single_last_line_of_a_paragraph_goes_to_the_next_page() {
+        for before in 1..10 {
+            for lines in 2..12 {
+                let on = &pages(&[body(before), body(lines)])[1];
+                for page in [0, 1, 2] {
+                    assert_ne!(
+                        on.iter().filter(|&&on| on == page).count(),
+                        1,
+                        "{before} then {lines}"
+                    );
+                }
+            }
+        }
     }
 }

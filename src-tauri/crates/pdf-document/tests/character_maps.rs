@@ -46,6 +46,7 @@ fn sample(name: &str) -> (Document, Vec<String>) {
         language: sample["language"].as_str().expect("a language").into(),
         regional_form: None,
         nastaliq: false,
+        letter: false,
         lines: body(&texts, direction),
     };
     (document, texts)
@@ -274,6 +275,79 @@ fn latin_letters_of_an_east_asian_document_come_back_once() {
     document.regional_form = Some(RegionalForm::Japanese);
     document.lines = body(&texts, Direction::LeftToRight);
     assert_eq!(read(&document).glyphs.concat(), texts.concat());
+}
+
+/// A half-width kana and its voiced mark are two glyphs of the East Asian font.
+/// With the whole letter on each, the first such kana and mark in the document
+/// would give both for every later one.
+#[test]
+fn half_width_kana_carry_one_character_on_each_glyph() {
+    let texts = vec![
+        "\u{ff94}\u{ff8f}\u{ff80}\u{ff9e} \u{ff80}\u{ff9b}\u{ff73}".to_string(),
+        "\u{ff7c}\u{ff7d}\u{ff83}\u{ff91}開発 \u{ff8a}\u{ff9f}\u{ff9d}".to_string(),
+    ];
+    let (mut document, _) = sample("japanese");
+    document.regional_form = Some(RegionalForm::Japanese);
+    document.lines = body(&texts, Direction::LeftToRight);
+    assert_eq!(read(&document).glyphs.concat(), texts.concat());
+}
+
+/// The East Asian font builds accented Greek and the letters Ќ and Ѓ from two
+/// glyphs.
+#[test]
+fn accented_greek_and_cyrillic_of_an_east_asian_document_come_back_once() {
+    let texts = vec![
+        "Θεσσαλονίκη の会社、Αθήνα, Ελλάδα".to_string(),
+        "Ќирил Ѓорги ќ ѓ、Київ".to_string(),
+        "Ελλα\u{301}δα, Москва".to_string(),
+    ];
+    for name in ["japanese", "korean", "chinese-simplified"] {
+        let (mut document, _) = sample(name);
+        document.regional_form = RegionalForm::from_language(&document.language);
+        document.lines = body(&texts, Direction::LeftToRight);
+        assert_eq!(read(&document).glyphs.concat(), texts.concat(), "{name}");
+    }
+}
+
+/// Pairs which the East Asian font draws with one glyph, one of each from another
+/// font.
+#[test]
+fn signs_which_the_east_asian_font_draws_alike_keep_their_own_text() {
+    let texts = vec![
+        "• 简历 玛丽亚·罗西 ‧ \u{2003}\u{3000}".to_string(),
+        "东京 — 大阪 ― 神户 2012‒2013 – 2015 … ⋯".to_string(),
+        "‘a’ ʻo ‵｀ ∕／ 〈a〉〈b〉 ①➀ ❶➊ \u{2b95}".to_string(),
+    ];
+    // In Chinese the middle dot is also the katakana one, which stays.
+    for name in [
+        "japanese",
+        "korean",
+        "chinese-simplified",
+        "chinese-taiwan",
+        "chinese-hong-kong",
+    ] {
+        let (mut document, _) = sample(name);
+        document.regional_form = RegionalForm::from_language(&document.language);
+        document.lines = body(&texts, Direction::LeftToRight);
+        assert_eq!(read(&document).glyphs.concat(), texts.concat(), "{name}");
+    }
+}
+
+/// At the start of a line read from right to left a soft hyphen would stand where
+/// a divided word ends. No glyph is drawn for it; the tags hold it.
+#[test]
+fn a_right_to_left_line_draws_no_soft_hyphen() {
+    let texts = vec![
+        "\u{ad}مرحبا \u{ad}بكم \u{ad}في".to_string(),
+        "الشر\u{ad}كة".to_string(),
+    ];
+    let (mut document, _) = sample("arabic");
+    document.lines = body(&texts, Direction::RightToLeft);
+    let right_to_left = read(&document);
+    assert!(!right_to_left.glyphs.concat().contains('\u{ad}'));
+    let letters: usize = texts.concat().chars().filter(|&c| c != '\u{ad}').count();
+    assert_eq!(right_to_left.glyphs.concat().chars().count(), letters);
+    assert_eq!(right_to_left.replacements.concat(), texts.concat());
 }
 
 /// The glyphs stand as on the page, so reading them backwards gives every word,

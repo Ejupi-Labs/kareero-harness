@@ -39,6 +39,7 @@ fn document(sample: &Value, kind: &str, nastaliq: bool) -> Document {
             other => panic!("unknown regional form {other}"),
         }),
         nastaliq,
+        letter: kind == "letter",
         lines,
     }
 }

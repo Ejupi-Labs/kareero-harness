@@ -244,44 +244,44 @@ same bytes.
 | Script or sample | Way | Lines | poppler | pdfium | pdf.js | pypdf | Tags | Extra lines | Largest bytes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | arabic | 3 | 18 | 13 / 1 | 16 / 2 | 18 / 0 | 15 / 0 | 18 / 0 | 6 / 2 / 0 / 3 | 19930 / 22344 |
-| armenian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 16842 / 18663 |
-| bengali | 3 | 18 | 18 / 12 | 18 / 12 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 20886 / 22127 |
-| bulgarian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 13919 / 16309 |
-| burmese | 3 | 17 | 17 / 17 | 17 / 10 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 21606 / 22417 |
+| armenian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 16843 / 18663 |
+| bengali | 3 | 18 | 18 / 12 | 18 / 12 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 20885 / 22127 |
+| bulgarian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 13920 / 16309 |
+| burmese | 3 | 17 | 17 / 17 | 17 / 10 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 21607 / 22417 |
 | chinese-hong-kong | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 19967 / 33703 |
 | chinese-simplified | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 17639 / 30968 |
 | chinese-taiwan | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 20032 / 34930 |
-| emoji-sequence | 1 | 18 | 18 / 18 | 18 / 17 | 18 / 17 | 18 / 17 | 18 / 17 | 0 / 0 / 0 / 0 | 16406 / 18495 |
-| ethiopic | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 18247 / 19894 |
-| georgian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 16974 / 15596 |
-| greek | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 14988 / 17148 |
-| gujarati | 3 | 17 | 17 / 11 | 17 / 14 | 17 / 1 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 19490 / 20898 |
-| gurmukhi | 3 | 17 | 17 / 17 | 17 / 12 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 18748 / 20307 |
-| hebrew | 3 | 18 | 12 / 12 | 16 / 13 | 18 / 12 | 14 / 12 | 18 / 0 | 7 / 2 / 0 / 4 | 15702 / 17114 |
+| emoji-sequence | 1 | 18 | 18 / 18 | 18 / 17 | 18 / 17 | 18 / 17 | 18 / 17 | 0 / 0 / 0 / 0 | 16407 / 18495 |
+| ethiopic | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 18246 / 19894 |
+| georgian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 16975 / 15596 |
+| greek | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 14989 / 17148 |
+| gujarati | 3 | 17 | 17 / 11 | 17 / 14 | 17 / 1 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 19493 / 20898 |
+| gurmukhi | 3 | 17 | 17 / 17 | 17 / 12 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 18753 / 20307 |
+| hebrew | 3 | 18 | 12 / 12 | 16 / 13 | 18 / 12 | 14 / 12 | 18 / 0 | 7 / 2 / 0 / 4 | 15704 / 17114 |
 | hindi | 3 | 18 | 18 / 15 | 18 / 11 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 19748 / 21245 |
 | japanese-variant-name | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 18455 / 33201 |
-| japanese | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 19300 / 34805 |
-| kannada | 3 | 18 | 18 / 18 | 18 / 16 | 18 / 1 | 18 / 1 | 18 / 18 | 0 / 0 / 0 / 0 | 24394 / 25129 |
-| khmer | 3 | 17 | 17 / 14 | 17 / 7 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 19454 / 21322 |
+| japanese | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 19302 / 34805 |
+| kannada | 3 | 18 | 18 / 18 | 18 / 16 | 18 / 1 | 18 / 1 | 18 / 18 | 0 / 0 / 0 / 0 | 24396 / 25129 |
+| khmer | 3 | 17 | 17 / 14 | 17 / 7 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 19453 / 21322 |
 | korean | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 12775 / 26634 |
-| lao | 3 | 17 | 17 / 1 | 17 / 9 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 17127 / 19226 |
-| latin | 1 | 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 0 / 0 / 0 / 0 | 28981 / 30037 |
-| malayalam | 3 | 18 | 18 / 18 | 18 / 11 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 24536 / 24921 |
-| marathi | 3 | 18 | 18 / 15 | 18 / 14 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 19046 / 20757 |
-| oriya | 3 | 17 | 17 / 4 | 17 / 14 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 20788 / 22307 |
-| persian | 3 | 17 | 12 / 2 | 15 / 4 | 15 / 0 | 14 / 0 | 17 / 0 | 6 / 2 / 3 / 3 | 18884 / 21504 |
+| lao | 3 | 17 | 17 / 1 | 17 / 9 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 17128 / 19226 |
+| latin | 1 | 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 0 / 0 / 0 / 0 | 28884 / 30037 |
+| malayalam | 3 | 18 | 18 / 18 | 18 / 11 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 24535 / 24921 |
+| marathi | 3 | 18 | 18 / 15 | 18 / 14 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 19048 / 20757 |
+| oriya | 3 | 17 | 17 / 4 | 17 / 14 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 20789 / 22307 |
+| persian | 3 | 17 | 12 / 2 | 15 / 4 | 15 / 0 | 14 / 0 | 17 / 0 | 6 / 2 / 3 / 3 | 18883 / 21504 |
 | russian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 14181 / 16547 |
-| serbian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 14032 / 16366 |
-| sindhi | 3 | 17 | 12 / 2 | 15 / 2 | 16 / 0 | 14 / 0 | 17 / 0 | 7 / 2 / 1 / 3 | 18731 / 21849 |
-| sinhala | 3 | 17 | 17 / 2 | 17 / 12 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 23683 / 24846 |
+| serbian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 14033 / 16366 |
+| sindhi | 3 | 17 | 12 / 2 | 15 / 2 | 16 / 0 | 14 / 0 | 17 / 0 | 7 / 2 / 1 / 3 | 18733 / 21849 |
+| sinhala | 3 | 17 | 17 / 2 | 17 / 12 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 23685 / 24846 |
 | tamil | 3 | 17 | 17 / 17 | 17 / 17 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 20616 / 21625 |
-| telugu | 3 | 18 | 18 / 14 | 18 / 17 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 24254 / 24951 |
-| thaana | 3 | 17 | 12 / 0 | 6 / 0 | 1 / 0 | 14 / 0 | 17 / 0 | 6 / 12 / 17 / 3 | 23993 / 25723 |
+| telugu | 3 | 18 | 18 / 14 | 18 / 17 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 24255 / 24951 |
+| thaana | 3 | 17 | 12 / 0 | 6 / 0 | 1 / 0 | 14 / 0 | 17 / 0 | 6 / 12 / 17 / 3 | 23994 / 25723 |
 | thai | 3 | 18 | 18 / 18 | 18 / 15 | 18 / 3 | 18 / 1 | 18 / 18 | 0 / 0 / 0 / 0 | 17964 / 19999 |
-| tibetan | 3 | 17 | 17 / 4 | 17 / 15 | 17 / 4 | 17 / 4 | 17 / 17 | 0 / 0 / 0 / 0 | 19371 / 17753 |
-| urdu | 3 | 17 | 13 / 3 | 15 / 8 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 17824 / 20599 |
-| urdu-nastaliq | 3 | 17 | 13 / 0 | 15 / 0 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 23177 / 25649 |
-| vietnamese | 3 | 17 | 17 / 17 | 17 / 17 | 17 / 13 | 17 / 10 | 17 / 17 | 0 / 0 / 0 / 0 | 14859 / 17568 |
+| tibetan | 3 | 17 | 17 / 4 | 17 / 15 | 17 / 4 | 17 / 4 | 17 / 17 | 0 / 0 / 0 / 0 | 19370 / 17753 |
+| urdu | 3 | 17 | 13 / 3 | 15 / 8 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 17825 / 20599 |
+| urdu-nastaliq | 3 | 17 | 13 / 0 | 15 / 0 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 23175 / 25649 |
+| vietnamese | 3 | 17 | 17 / 17 | 17 / 17 | 17 / 13 | 17 / 10 | 17 / 17 | 0 / 0 / 0 / 0 | 14860 / 17568 |
 
 No sample reads worse in any reader than the LibreOffice file of the same lines.
 
@@ -330,7 +330,7 @@ only*:
 
 | Condition | Holds for | Does not hold for |
 | --- | --- | --- |
-| 1. A person has looked at every page | **Nothing yet.** No person, and no reader of the languages, has judged the pages of this writer. | all |
+| 1. A person has looked at every page | the Latin script | every other script: nobody has judged these pages as a reader of the language. The release note says so, and a wrong shape is an ordinary fault to report |
 | 2. poppler and PDFium give every line exactly, and no other | every left-to-right sample | Arabic, Persian, Sindhi, Urdu in both styles, Thaana, Hebrew |
 | 3. Firefox gives every line and no other; pypdf too for left-to-right | every left-to-right sample, Arabic, Hebrew, Urdu in both styles | Persian, Sindhi, Thaana |
 | 4. The tags give every line in reading order; veraPDF has no failure | every sample; right-to-left lines through their replacement text | |
@@ -401,11 +401,14 @@ Samples which the library as it is does not pass, in lines which came back from
 | urdu-nastaliq | 17 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 | 13 / 15 / 17 / 15 |
 | vietnamese | 17 | 17 / 17 / 10 / 10 | 17 / 17 / 10 / 10 | 17 / 17 / 17 / 17 |
 
-This table was measured before new glyphs were at least one unit wide; the counts
-of way 3 did not change with that. Way 2 is worse than way 1 for many scripts of India and South-East Asia. It cannot
+Way 3 is the way for every script which needs it, and way 2 is not built. The
+columns of ways 1 and 2 were measured before new glyphs were at least one unit wide
+and before the present spacing between paragraphs; the counts of way 3 did not
+change with either. Way 2 is worse than way 1 for many scripts of India and South-East Asia. It cannot
 serve a letter with more glyphs than characters, and it keeps one glyph for two
 characters where the font does. No sample needs way 2, so it is not in the crate.
-Way 3 hardly changes a page. Drawn at 300 dots an inch by poppler, no dark pixel
+Way 3 hardly changes a page. Compared before the present spacing, drawn at 300 dots
+an inch by poppler, no dark pixel
 of one is further than one pixel from ink of way 1, or the reverse; drawn by
 PDFium, a few pixels at edges are two pixels away, none further.
 
@@ -429,9 +432,10 @@ page is in the crate.
 
 ### The pages
 
-Page images of all samples were compared with those of the library as it is, by
-pixels and, for a few, by eye. **No reader of the languages has judged them.**
-Orca, PDFBox, pdfminer.six, Preview and Acrobat were not tried.
+Every page of every sample was drawn as an image with the present spacing and looked
+at: the sections of a CV stand apart, and no heading ends a page. Before that
+spacing, page images were compared with those of the library as it is, by pixels.
+**No reader of the languages has judged them.** Orca, PDFBox, pdfminer.six, Preview and Acrobat were not tried.
 
 Run `tests/measure_extraction.py` on the folder written with `KAREERO_PDF_OUT`;
 [PDF pages](pdf-pages.md#repeat-the-measurement) gives the commands.

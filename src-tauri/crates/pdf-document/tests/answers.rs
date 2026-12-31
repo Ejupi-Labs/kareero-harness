@@ -13,6 +13,7 @@ fn document(language: &str, texts: &[&str]) -> Document {
         language: language.into(),
         regional_form: RegionalForm::from_language(language),
         nastaliq: false,
+        letter: false,
         lines: texts
             .iter()
             .map(|text| Line {

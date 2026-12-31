@@ -95,6 +95,8 @@ pub struct Document {
     pub regional_form: Option<RegionalForm>,
     /// Write Urdu in the Nastaliq style instead of the Naskh style.
     pub nastaliq: bool,
+    /// A letter keeps its paragraphs further apart than a CV does.
+    pub letter: bool,
     pub lines: Vec<Line>,
 }
 
@@ -200,7 +202,7 @@ fn answer(fonts: &FontSet, document: &Document) -> Result<Answer, WriteError> {
         Ok(paragraphs) => paragraphs,
         Err(answer) => return Ok(answer),
     };
-    let placed = pages::paginate(&paragraphs);
+    let placed = pages::paginate(&paragraphs, document.letter);
     if placed.pages > MOST_PAGES {
         return Ok(Answer::TooLarge(Limit::Pages));
     }

@@ -166,6 +166,17 @@ pub(crate) fn lay_out(
         LINE_HEIGHT
     };
 
+    // Of a document which starts with the East Asian font.
+    let east_asian = chain
+        .first()
+        .and_then(Face::font)
+        .map(|font| font.charmap());
+    let has_glyph = |character: char| {
+        east_asian
+            .as_ref()
+            .is_some_and(|charmap| charmap.map(character).is_some())
+    };
+
     let mut missing = Vec::new();
     let mut too_long = false;
     let mut paragraphs: Vec<Paragraph> = document
@@ -192,7 +203,10 @@ pub(crate) fn lay_out(
                 &mut font_context,
                 &mut layout_context,
                 &names,
-                other_names.as_deref(),
+                other_names.as_deref().map(|names| Others {
+                    names,
+                    has_glyph: &has_glyph,
+                }),
                 &document.language,
                 line,
                 line_height,
@@ -205,6 +219,7 @@ pub(crate) fn lay_out(
                         note(&mut missing, number, line.text[atom.range.clone()].into());
                     }
                 }
+                let right_to_left = atoms.iter().any(|atom| atom.right_to_left);
                 full |= assign_text(
                     &mut atoms,
                     &line.text,
@@ -217,7 +232,6 @@ pub(crate) fn lay_out(
                 too_long |= atoms.iter().any(|atom| {
                     line.text[atom.range.clone()].chars().count() > MOST_CHARACTERS_IN_A_CLUSTER
                 });
-                let right_to_left = atoms.iter().any(|atom| atom.right_to_left);
                 let pieces = pieces(atoms, &line.text, left);
                 paragraph.lines.push(VisualLine {
                     reading: right_to_left.then(|| line.text[shaped.text_range()].to_string()),
@@ -411,8 +425,15 @@ fn assign_text(
     size: f32,
     copies: &mut Copies,
 ) -> Result<(), TooManyGlyphs> {
+    let right_to_left = atoms.iter().any(|atom| atom.right_to_left);
+    // No line breaks at a soft hyphen, so it shows nothing. Drawn at the start of
+    // a line read from right to left, readers take it for a word divided at the
+    // line's end. The tags of such a line hold it.
+    if right_to_left {
+        atoms.retain(|atom| &text[atom.range.clone()] != "\u{ad}");
+    }
     give_spaces_the_font_of_their_word(atoms, text, fonts);
-    if atoms.iter().any(|atom| atom.right_to_left) {
+    if right_to_left {
         take_into_one_font(atoms, text, fonts, copies)?;
     }
 
@@ -458,6 +479,7 @@ fn assign_text(
         let atom = &mut atoms[index];
         let (Some(room), Some(copy)) = (&rooms[index], copies.of(&fonts[atom.font])) else {
             drop_empty_glyphs(atom, &fonts[atom.font]);
+            text_of_each_glyph(atom, text, &fonts[atom.font]);
             continue;
         };
         let made = new_glyphs(
@@ -488,18 +510,65 @@ fn drop_empty_glyphs(atom: &mut Atom, used: &FontUse) {
     }
 }
 
-/// Signs which the East Asian font draws with the glyph of another one: that of
-/// a space or of a hyphen. Readers would give one of the two for both, so an
-/// East Asian document takes these from the fonts of other documents.
+/// A letter read from left to right which is as many glyphs as characters, each
+/// the font's own glyph for its character, such as a half-width kana and its
+/// voiced mark: each glyph can carry its own character. With the whole letter on
+/// each, the first kana and the first mark would give both for all their likes.
+fn text_of_each_glyph(atom: &mut Atom, text: &str, used: &FontUse) {
+    let letter = &text[atom.range.clone()];
+    if atom.right_to_left || atom.glyphs.len() < 2 || atom.glyphs.len() != letter.chars().count() {
+        return;
+    }
+    let Ok(font) = FontRef::from_index(used.data.data(), used.index) else {
+        return;
+    };
+    let charmap = font.charmap();
+    let own = letter
+        .chars()
+        .zip(&atom.glyphs)
+        .all(|(character, glyph)| charmap.map(character).map(|own| own.to_u32()) == Some(glyph.id));
+    if own {
+        atom.texts = Some(letter.chars().map(String::from).collect());
+    }
+}
+
+/// Signs which the East Asian font draws with the glyph of another one, such as
+/// the bullet with that of the middle dot. Readers would give one of the two for
+/// both, so an East Asian document takes these from the fonts of other documents.
 fn shares_an_east_asian_glyph(character: char) -> bool {
-    is_invisible_sign(character) || matches!(character, '\u{a0}' | '\u{2011}')
+    is_invisible_sign(character)
+        || matches!(
+            character,
+            '\u{a0}'
+                | '\u{2bb}'
+                | '\u{2003}'
+                | '\u{2011}'
+                | '\u{2012}'
+                | '\u{2015}'
+                | '\u{2022}'
+                | '\u{2027}'
+                | '\u{2035}'
+                | '\u{2215}'
+                | '\u{22ef}'
+                | '\u{2329}'
+                | '\u{232a}'
+                | '\u{2780}'..='\u{2793}' | '\u{2b95}' | '\u{1f10b}' | '\u{1f10c}'
+        )
+}
+
+/// What an East Asian document takes some of its text from.
+struct Others<'a> {
+    /// The families in the order of other documents.
+    names: &'a [FontFamilyName<'a>],
+    /// Whether the East Asian font has a glyph of its own for a character.
+    has_glyph: &'a dyn Fn(char) -> bool,
 }
 
 fn shape(
     font_context: &mut FontContext,
     layout_context: &mut LayoutContext<()>,
     names: &[FontFamilyName<'_>],
-    other_names: Option<&[FontFamilyName<'_>]>,
+    others: Option<Others<'_>>,
     language: &str,
     line: &Line,
     line_height: f32,
@@ -530,17 +599,17 @@ fn shape(
             at..at + soft_hyphen.len(),
         );
     }
-    if let Some(other_names) = other_names {
+    if let Some(others) = others {
         let signs = line
             .text
             .char_indices()
             .filter(|&(_, character)| shares_an_east_asian_glyph(character))
             .map(|(at, character)| at..at + character.len_utf8());
-        for range in accented_latin_stretches(&line.text)
+        for range in accented_stretches(&line.text, others.has_glyph)
             .into_iter()
             .chain(signs)
         {
-            let names = Cow::Borrowed(other_names);
+            let names = Cow::Borrowed(others.names);
             builder.push(StyleProperty::FontFamily(FontFamily::List(names)), range);
         }
     }
@@ -550,30 +619,50 @@ fn shape(
     layout
 }
 
-/// The stretches of words in Latin letters which hold a letter beyond ASCII or
-/// a mark. The words of a stretch stand side by side, as the parts of a name do,
-/// so that a name is not written in two typefaces.
+/// The stretches of words in Latin, Greek or Cyrillic letters which the East
+/// Asian font does not give back whole: a Latin letter beyond ASCII, a mark, or a
+/// Greek or Cyrillic letter it has no glyph for. The words of a stretch stand side
+/// by side, as the parts of a name do, so that a name is not written in two
+/// typefaces.
 ///
 /// An East Asian document takes these from the fonts of other documents. The
-/// East Asian font stays as the library writes it, and builds some Latin letters
+/// East Asian font stays as the library writes it, and builds some such letters
 /// from two glyphs which readers then give back doubled.
-fn accented_latin_stretches(text: &str) -> Vec<Range<usize>> {
+fn accented_stretches(text: &str, has_glyph: &dyn Fn(char) -> bool) -> Vec<Range<usize>> {
     let scripts = CodePointMapData::<Script>::new();
     let mut stretches = Vec::new();
-    // Where the stretch starts, where its last letter ends, and whether one of
-    // its letters asks for another font.
-    let mut stretch: Option<(usize, usize, bool)> = None;
+    // Where the stretch starts, where its last letter ends, its script and
+    // whether one of its letters asks for another font.
+    let mut stretch: Option<(usize, usize, Script, bool)> = None;
     for (at, character) in text.char_indices().chain([(text.len(), '\n')]) {
         let script = scripts.get(character);
-        if script == Script::Latin || stretch.is_some() && script == Script::Inherited {
-            let (start, _, accented) = stretch.unwrap_or((at, at, false));
-            let end = at + character.len_utf8();
-            stretch = Some((start, end, accented || !character.is_ascii()));
-        } else if !matches!(character, ' ' | '\u{a0}' | '-' | '.' | '\'' | '\u{2019}')
-            && let Some((start, end, true)) = stretch.take()
+        let letter = matches!(script, Script::Latin | Script::Greek | Script::Cyrillic);
+        let mark = stretch.is_some() && script == Script::Inherited;
+        if !letter && !mark {
+            if !matches!(character, ' ' | '\u{a0}' | '-' | '.' | '\'' | '\u{2019}')
+                && let Some((start, end, _, true)) = stretch.take()
+            {
+                stretches.push(start..end);
+            }
+            continue;
+        }
+        if letter
+            && stretch.is_some_and(|(_, _, of, _)| of != script)
+            && let Some((start, end, _, true)) = stretch.take()
         {
             stretches.push(start..end);
         }
+        let (start, _, of, accented) = stretch
+            .filter(|&(_, _, of, _)| mark || of == script)
+            .unwrap_or((at, at, script, false));
+        let asks = if mark {
+            true
+        } else if script == Script::Latin {
+            !character.is_ascii()
+        } else {
+            !has_glyph(character)
+        };
+        stretch = Some((start, at + character.len_utf8(), of, accented || asks));
     }
     stretches
 }
@@ -797,6 +886,7 @@ mod tests {
             language: language.into(),
             regional_form: RegionalForm::from_language(language),
             nastaliq,
+            letter: false,
             lines: lines
                 .iter()
                 .map(|(style, text)| Line {
@@ -995,7 +1085,9 @@ mod tests {
     #[test]
     fn latin_words_with_a_letter_beyond_ascii_are_taken_with_their_neighbours() {
         let text = "Dvořák と Čapek の会社, Zoe, Z\u{307}ak, María Rossi 山田 Jean-Pierre Müller.";
-        let stretches: Vec<&str> = accented_latin_stretches(text)
+        // As the East Asian font, which has no precomposed accented Greek.
+        let has_glyph = |character: char| !"\u{3ac}\u{40c}".contains(character);
+        let stretches: Vec<&str> = accented_stretches(text, &has_glyph)
             .into_iter()
             .map(|stretch| &text[stretch])
             .collect();
@@ -1008,6 +1100,15 @@ mod tests {
                 "María Rossi",
                 "Jean-Pierre Müller"
             ]
+        );
+        let text = "Αθήνα και \u{398}\u{3ac}\u{3c3}\u{3bf}\u{3c2}、Москва、\u{40c}ирил Ѓорги、Zoé \u{3ac}λφα";
+        let stretches: Vec<&str> = accented_stretches(text, &has_glyph)
+            .into_iter()
+            .map(|stretch| &text[stretch])
+            .collect();
+        assert_eq!(
+            stretches,
+            ["Αθήνα και Θάσος", "\u{40c}ирил Ѓорги", "Zoé", "\u{3ac}λφα"]
         );
     }
 
@@ -1023,6 +1124,7 @@ mod tests {
             language: "de".into(),
             regional_form: None,
             nastaliq: false,
+            letter: false,
             lines: vec![line.clone()],
         };
         let chain = fonts().chain(&document);
