@@ -1,5 +1,5 @@
 import { sameValue } from './campaign-cv-draft';
-import type { Paragraph } from './campaign-reviewed-material';
+import type { LineSource, LineStyle } from './document-lines';
 import type { TextComparison } from './saved-cv-receipt';
 
 type Side = { position: number; paragraphs: string[] };
@@ -9,13 +9,15 @@ export type SectionComparison =
   | { kind: 'unavailable' }
   | { kind: 'compared'; changes: Change[] };
 
-type Run = { source: Paragraph['provenance']; position: number; paragraphs: string[] };
+/** A line without a style is a paragraph of a document without contact details. */
+type Line = { text: string; provenance: LineSource; style?: LineStyle };
+type Run = { source: LineSource; position: number; paragraphs: string[] };
 
-function runs(rows: Paragraph[]): Run[] | null {
+function runs(rows: Line[]): Run[] | null {
   const result: Run[] = [];
   for (const [index, row] of rows.entries()) {
     if (!row || typeof row.text !== 'string' || !row.provenance ||
-        !['opportunity', 'fact', 'narrative'].includes(row.provenance.kind)) return null;
+        !['opportunity', 'fact', 'narrative', 'contact_details'].includes(row.provenance.kind)) return null;
     const last = result[result.length - 1];
     if (last && sameValue(last.source, row.provenance)) last.paragraphs.push(row.text);
     else result.push({ source: row.provenance, position: index + 1, paragraphs: [row.text] });
@@ -27,10 +29,11 @@ function repeated(rows: Run[]): boolean {
   return rows.some((row, index) => rows.slice(0, index).some(previous => sameValue(previous.source, row.source)));
 }
 
+/** All three hold a document's lines as `documentLines` lists them. */
 export function compareSavedSections(
-  approved: Paragraph[],
+  approved: Line[],
   decoded: Extract<TextComparison, { state: 'matches' }>['paragraphs'],
-  current: Paragraph[],
+  current: Line[],
 ): SectionComparison {
   if (!Array.isArray(approved) || !Array.isArray(decoded) || !Array.isArray(current) || decoded.length !== approved.length)
     return { kind: 'unavailable' };
@@ -39,7 +42,7 @@ export function compareSavedSections(
   for (const [index, item] of decoded.entries()) {
     const original = approved[index];
     if (!item || !original || !sameValue(item.source, original.provenance) ||
-        item.style !== (original.provenance.kind === 'opportunity' ? 'title' : 'body') ||
+        item.style !== (original.style ?? (original.provenance.kind === 'opportunity' ? 'title' : 'body')) ||
         typeof item.text !== 'string' || typeof item.equivalent !== 'boolean' ||
         item.equivalent !== (item.text !== original.text)) return { kind: 'unavailable' };
   }

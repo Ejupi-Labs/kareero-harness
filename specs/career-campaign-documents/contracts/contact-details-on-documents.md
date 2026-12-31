@@ -14,7 +14,8 @@ This contract holds for any job in any country. No field, format or order belong
 | The details in edited and personal letters | Built, not used yet |
 | New details in a CV which was already edited | Built in the application's native part, offered on no page yet |
 | The details on the two-column CV | Built, not used yet |
-| Showing the details on the pages which show a document | Not built yet |
+| Showing the details on the pages which show a CV or a letter | Built, not used yet |
+| Showing the details on the two-column CV pages | Not built yet |
 | Preparing new documents with the details, and saying what was not added | Not built yet |
 | Asking before an application goes out without name or contact details | Not built yet |
 
@@ -144,6 +145,27 @@ Built for CVs and ordinary letters, not used yet.
 - A draft with a block is never written without its details, also in the [two-column layout](../../compose-graphical-cv-variant/contracts/save-two-column-cv.md#name-and-contact-details).
 - A revision of a CV keeps the block of the revision before it, unless a recorded request of its own [set another](#new-details-in-a-cv-which-was-already-edited).
 
+## Showing the details on the pages
+
+Built, not used yet: nothing prepares a document with the block.
+
+One page function lists a document's lines in order, with the style and source of each, as the native function does. Every page which counts or compares lines uses it. A page which builds a letter from its parts puts the name and the details after them, one line each.
+
+| Page | What it shows of a document with the block |
+|---|---|
+| Review and history of a CV or an ordinary letter | Every line in its place, the details marked as the person's contact details |
+| Personal letter, at review, in history and in the letter editor | The details after the sign-off |
+| Letter editor and reviewed letter file | The details after the closing |
+| Saved CV draft and its file review | The details before the narrative and the fact sections |
+| Saved CV text, its comparisons and its required passages | The contact lines in their places, named as contact details. They can be marked as required passages, the name too |
+| Saved packet: the CV and the letters saved separately | The same lines |
+
+- A block with an unknown member, an unknown version, no value, or a value which the rules above would not have written is refused: the page treats the record as one which it cannot confirm and shows nothing from it.
+- A document without the block looks and behaves as before.
+- A change of the block between an earlier saved Word file and the current draft shows as a change of the contact lines.
+- When a saved record holds something which only a later version reads, the page which asked says: **A newer version of Kareero saved this, so update Kareero to open it.** Nothing is changed and typed words stay.
+- A two-column CV cannot carry the block yet. So a plain file with contact lines does not match a two-column file, which holds none.
+
 ## New details in a CV which was already edited
 
 Built, offered on no page yet.
@@ -240,4 +262,7 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | A revision whose block has no recorded request is refused, and each rebuild uses the block of the revision rather than of the original review | Native tests with a revision whose block differs from the original's |
 | A pending order request stays checkable after the details changed | Native test |
 | A block which does not fit the record is refused before anything is recorded | Native test with a CV just below the record limit |
+| Each page reader accepts a draft with a block, lists the lines in order and shows them in place | Page tests with invented details |
+| A malformed or later block is refused, and a document without one looks as before | Page tests which change one thing at a time |
+| Each page which receives `later_version` says the sentence above | Page tests |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |

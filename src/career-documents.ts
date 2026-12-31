@@ -1,5 +1,6 @@
 import type { DocumentOriginDetails } from './career-document-origin';
 import { personalLetterNotice } from './personal-letter-delivery';
+import { laterVersionWords } from './document-lines';
 import './career-document-origin.css';
 
 export type DocumentInterpretation = 'document' | 'narrative' | 'fact_candidate';
@@ -30,7 +31,7 @@ function sameListedDocument(actual: ListedDocument, expected: ListedDocument): b
 export type ImportRequest = { token: string; contentDigest: string; interpretation: DocumentInterpretation; parentVersionId: string | null; operationId: string };
 export type DocumentService = {
   list(before: string | null): Promise<{ outcome: 'available'; documents: ListedDocument[]; nextBefore: string | null } | { outcome: 'unavailable' }>;
-  readOrigin?(document: ListedDocument): Promise<DocumentOriginDetails | null>;
+  readOrigin?(document: ListedDocument): Promise<DocumentOriginDetails | 'later_version' | null>;
   choose(): Promise<{ outcome: 'inspected'; document: InspectedDocument } | { outcome: 'cancelled' | 'cancelled_or_unavailable' | 'unsupported' | 'unavailable' }>;
   import(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'unavailable' | 'conflict' }>;
   checkImport(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'absent' | 'pending' | 'unavailable' | 'conflict' }>;
@@ -71,7 +72,7 @@ export function createCareerDocuments(options: Options) {
   let parentVersionId: string | null = null;
   let checkEpoch = 0;
   let originEpoch = 0;
-  let origin: { document: ListedDocument; state: 'loading' | 'unavailable' | 'available'; detail?: DocumentOriginDetails } | null = null;
+  let origin: { document: ListedDocument; state: 'loading' | 'unavailable' | 'later' | 'available'; detail?: DocumentOriginDetails } | null = null;
   let originTimer: ReturnType<typeof setTimeout> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const makeId = options.makeId ?? (() => crypto.randomUUID());
@@ -173,7 +174,8 @@ export function createCareerDocuments(options: Options) {
     panel.append(heading);
     if (!detail) {
       heading.textContent = 'Saved document origin';
-      const status = doc.createElement('p'); status.textContent = selectedOrigin.state === 'loading' ? 'Reading the origin of this saved version…' : 'The origin of this saved version is unavailable. Try opening the same version again.';
+      const status = doc.createElement('p'); status.textContent = selectedOrigin.state === 'loading' ? 'Reading the origin of this saved version…'
+        : selectedOrigin.state === 'later' ? laterVersionWords : 'The origin of this saved version is unavailable. Try opening the same version again.';
       if (!options.announce) status.setAttribute('role', 'status');
       panel.append(status); return panel;
     }
@@ -212,12 +214,13 @@ export function createCareerDocuments(options: Options) {
     const expected = structuredClone(item);
     origin = { document: expected, state: 'loading' }; render();
     announce('Reading the origin of this saved version.');
-    function settle(detail: DocumentOriginDetails | null) {
+    function settle(result: DocumentOriginDetails | 'later_version' | null) {
       if (disposed || !host || current !== originEpoch || !library.some(document => sameListedDocument(document, expected))) return;
       if (originTimer !== null) clearTimeout(originTimer);
       originTimer = null; originEpoch++;
-      origin = detail ? { document: expected, detail, state: 'available' } : { document: expected, state: 'unavailable' };
-      render(); announce(detail ? `${detail.title}, saved version ${expected.fileVersionId}.` : 'The origin of this saved version is unavailable. Try opening the same version again.');
+      const detail = result === 'later_version' ? null : result;
+      origin = detail ? { document: expected, detail, state: 'available' } : { document: expected, state: result ? 'later' : 'unavailable' };
+      render(); announce(detail ? `${detail.title}, saved version ${expected.fileVersionId}.` : result ? laterVersionWords : 'The origin of this saved version is unavailable. Try opening the same version again.');
     }
     originTimer = setTimeout(() => settle(null), options.deadlineMs ?? 10_000);
     try { settle(await options.service.readOrigin(expected)); } catch { settle(null); }

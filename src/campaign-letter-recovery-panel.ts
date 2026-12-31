@@ -1,4 +1,5 @@
 import { letterSlots, type LetterDraftInput, type LetterDraftOutcome, type LetterSlot } from './campaign-letter-draft';
+import { laterVersionWords } from './document-lines';
 import type { LetterRecovery } from './campaign-letter-recovery';
 
 export function letterRecoveryPanel(doc: Document, service: LetterRecovery,
@@ -34,6 +35,10 @@ export function letterRecoveryPanel(doc: Document, service: LetterRecovery,
     const reply = await service.history(earlier ? before : null);
     pageBusy = false;
     if (!panel.isConnected) return;
+    if (reply === 'later_version') {
+      message.textContent = laterVersionWords;
+      return;
+    }
     if (!reply || earlier && reply.saves.some(row => seen.has(row.input.requestId))) {
       message.textContent = 'Draft save history could not be confirmed. You can check again.';
       return;
@@ -103,7 +108,8 @@ export function letterRecoveryPanel(doc: Document, service: LetterRecovery,
       if (!allowed && doc.activeElement === resume) check.focus({ preventScroll: true });
       resume.hidden = !allowed;
       resume.removeAttribute('aria-disabled');
-      if (result.status === 'unavailable') status.textContent = 'This request could not be confirmed. Check this draft save again.';
+      if (result.status === 'later_version') status.textContent = laterVersionWords;
+      else if (result.status === 'unavailable') status.textContent = 'This request could not be confirmed. Check this draft save again.';
       else if (result.status === 'unobserved') status.textContent = 'No draft save was observed for this exact request.';
       else if (result.status === 'recorded') {
         const outcome = result.outcome;

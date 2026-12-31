@@ -19,6 +19,7 @@ import type { StatusPublication } from './workspace-controls';
 import { focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 import { attachSectionDrag } from './campaign-cv-section-drag';
 import { createCvOrderFeedback, type CvOrderOutcome, type PublishOrderResult } from './campaign-cv-order-feedback';
+import { documentLines, isLaterVersion, laterVersionWords } from './document-lines';
 import {
   exactOperation, sameValue, sameOrder, sameGroups, validDraftSaveHistory, validDraftView, validOrder, validOrderCheck, validOrderPage, validOrderSave,
   type DraftView, type CvDraftService, type CvDraftWorkspace, type ExportReceipt, type ExportReference, type FactReference, type OrderAdvisory, type OrderCheck,
@@ -781,6 +782,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       section.append(button('Refresh saved CV draft', 'refresh', () => void refreshHead('refresh'), () => busy));
     }
 
+    // The name and details open the CV, ahead of its text.
+    const documentContact = documentLines(view.review.draft).filter(line => line.provenance.kind === 'contact_details');
+    documentContact.forEach((line, index) => {
+      const fixed = text('p', line.text);
+      fixed.className = 'profile-text'; fixed.dir = 'auto'; fixed.dataset.cvParagraph = `contact-${index + 1}`;
+      section.append(fixed);
+    });
+    if (documentContact.length) section.append(text('small', 'Your contact details', 'source-contact'));
     let narrativeOccurrence = 0;
     for (const paragraph of view.review.draft.paragraphs) {
       if (paragraph.provenance.kind !== 'narrative') continue;
@@ -1305,8 +1314,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         if (fileScope) {
           const preview = doc.createElement('div');
           preview.dataset.cvFilePreview = '';
-          fileReview.draft.paragraphs.forEach(({ text: words }, index) => {
+          documentLines(fileReview.draft).forEach(({ text: words, provenance }, index) => {
             const line = text('p', words, `file-line-${index}`); line.className = 'profile-text'; preview.append(line);
+            if (provenance.kind === 'contact_details') line.dir = 'auto';
           });
           const scope = text('p', fileScope, 'file-scope');
           scope.id = 'campaign-cv-file-scope';
@@ -2459,7 +2469,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       await finishSectionRead();
       if (disposed) return;
       busy = false;
-      const text = intent.kind === 'restore_section' && !result.ok && ['stale_evidence', 'review_unavailable'].includes(result.reason)
+      const text = !result.ok && isLaterVersion(result.reason) ? laterVersionWords
+        : intent.kind === 'restore_section' && !result.ok && ['stale_evidence', 'review_unavailable'].includes(result.reason)
         ? 'Original source could not be verified. Your restoration is retained. Check this save before continuing.'
         : 'The order save is unconfirmed. Check this save before continuing.';
       reportOrder(text, { outcome: 'save_unconfirmed' }, () => renderOrderResult('order-check', recoveryFocus, request, reapplyingOrder), publish);
@@ -2526,6 +2537,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (disposed) return;
     busy = false; advisory = null;
     const text = receipt ? 'This order save is pending. Check this save before continuing.'
+      : !result.ok && isLaterVersion(result.reason) ? laterVersionWords
       : !result.ok && result.reason === 'stale_evidence'
         ? 'Source evidence changed. Your intended order is retained.' : 'The order save is unconfirmed. Check this save before continuing.';
     reportOrder(text, { outcome: receipt ? 'save_pending' : 'save_unconfirmed' }, () => renderOrderResult('order-check', origin, request, reapplyingOrder), publish);
@@ -2864,6 +2876,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   function fileRefused(reason: string, saving = false) {
+    if (isLaterVersion(reason)) return laterVersionWords;
     if (reason === 'stale_parent') return saving
       ? 'The saved CV changed before this file could be saved. Refresh the draft to review its current file.'
       : 'The saved CV changed. Refresh the draft to review its current file.';

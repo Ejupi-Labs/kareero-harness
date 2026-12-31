@@ -112,7 +112,7 @@ export function createEarlierLetterReader(goalId: string, target: MaterialReview
         if (!await exactSource(original) || sequence !== revisionSequence) return null;
         const recovery = reads.recovery(structuredClone(original.operation));
         const page = await recovery.history(before);
-        if (!page || sequence !== revisionSequence) return null;
+        if (!page || page === 'later_version' || sequence !== revisionSequence) return null;
         const { saves, nextBefore: next } = page;
         if (saves.length > 10 || (next !== null && (saves.length !== 10 || next === before))) return null;
 

@@ -1,4 +1,5 @@
 import { localDirectionSource } from './campaign-local-letter';
+import { documentLines, laterVersionWords } from './document-lines';
 import type { WritingPreferenceAdapter } from './writing-preference-view-contract';
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
@@ -676,8 +677,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         async (binding, active) => {
           const saved = await readCurrentDraft(owner, binding, active);
           if (!saved || !saved.current() || !saved.reading.unchanged()) return;
-          return structuredClone({ head: saved.view.head, approved: saved.review.draft.paragraphs,
-            current: saved.view.review.draft.paragraphs });
+          return structuredClone({ head: saved.view.head, approved: documentLines(saved.review.draft),
+            current: documentLines(saved.view.review.draft) });
         }, draftOptions.readSavedPages);
       cvDetail.receipt = control;
       controls.append(control.panel);
@@ -924,7 +925,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       if (cvDetail && !rows.has(cvDetail.id)) holdFile(cvDetail.id);
     }
     updateComparison();
-    catalogMessage.textContent = before ? 'Older document reviews are unavailable. Try More reviews again.'
+    catalogMessage.textContent = result.outcome === 'unavailable' && result.later ? laterVersionWords
+      : before ? 'Older document reviews are unavailable. Try More reviews again.'
       : 'Document review history is unavailable. You can refresh to try again.';
     if (cvDetail && !selection && position.unchanged()) revealSavedCvControl(refresh);
   }
@@ -1148,8 +1150,11 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
     const stillCurrent = () => currentHost() && current === reviewRead &&
       (lookup === undefined || lookup === lookupVersion && idField.value.trim() === id);
-    const exactReview = (page: Awaited<ReturnType<typeof readOriginalLetterHistory>>) =>
-      page.outcome === 'available' && page.value.nextBefore === null && page.value.reviews.length === 1 ? page.value.reviews[0] : null;
+    let later = false;
+    const exactReview = (page: Awaited<ReturnType<typeof readOriginalLetterHistory>>) => {
+      later ||= page.outcome === 'unavailable' && !!page.later;
+      return page.outcome === 'available' && page.value.nextBefore === null && page.value.reviews.length === 1 ? page.value.reviews[0] : null;
+    };
     const listedLetter = row ?? listed;
     let exact = original?.original ?? known?.original ?? letterChoices.get(id)?.review?.operation ?? heldLocal?.operation ??
       (listedLetter?.draft.request.kind === 'letter' ? listedLetter.operation : undefined);
@@ -1159,6 +1164,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     else {
       const page = await readMaterialHistoryPage(call, goalId, null, id);
       if (!stillCurrent()) return;
+      later ||= page.outcome === 'unavailable' && !!page.later;
       if (page.outcome === 'available' && page.value.nextBefore === null && page.value.items.length === 1) {
         const [item] = page.value.items;
         if ('review' in item) found = item.review;
@@ -1214,13 +1220,15 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         || (!receipts.observe(found) && !(receipts.recorded(found) &&
           (!row || sameMaterialReview(found, row) && sameValue(found.document, row.document))))) {
       if (!heldLocal) holdFile(id);
-      const refusal = heldLocal ? 'The local cover letter is unavailable. Check this review again or refresh History.' : letterRefusal(file, recorded);
+      const refusal = later ? laterVersionWords
+        : heldLocal ? 'The local cover letter is unavailable. Check this review again or refresh History.' : letterRefusal(file, recorded);
       if (letterRead) {
         letterChoices.set(id, { review: previousLetter?.review, refusal });
         const currentRow = rows.get(id), control = rowControl(id);
         if (currentRow && control) paintLetterChoice(control, currentRow, stillCurrent);
         settleProgress(statusMessage, refusal, true);
       }
+      else if (later) statusMessage.textContent = laterVersionWords;
       else if (receipts.last(id)) {
         fileRefusal = { id, message: `${unconfirmedCvFile(receipts.last(id))}. Recheck this review or refresh History.` };
         statusMessage.textContent = fileRefusal.message;
