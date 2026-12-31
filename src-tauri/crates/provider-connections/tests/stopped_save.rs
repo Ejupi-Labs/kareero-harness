@@ -24,6 +24,10 @@ const ROOT: &str = "STOPPED_CONNECTION_ROOT";
 const LEAF: &str = "STOPPED_CONNECTION_LEAF";
 const STOP: &str = "STOPPED_CONNECTION_STOP";
 
+/// The record of running changes is one for a whole process, so only one test
+/// changes connections or acknowledges at a time.
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The two stops of a later save: before and after the store's pages.
 const LATER: [Stop; 2] = [Stop::JournalUnsynced, Stop::PagesWritten];
 /// The stops of a first save which leave a journal.
@@ -139,9 +143,6 @@ fn acknowledged(list: &Path, request_id: String) -> bool {
 
 /// A connection change starts, is shown and can be acknowledged.
 async fn change(list: &Path) {
-    // One change runs at a time in a process.
-    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _one = ONE.lock().await;
     let input = ConfigureInput {
         request_id: Uuid::new_v4().to_string(),
         route: ConfigureRoute::LocalServer {
@@ -172,6 +173,7 @@ fn set_mode(path: &Path, mode: u32) {
 
 #[tokio::test]
 async fn a_stopped_later_save_is_ended_and_the_earlier_state_is_read() {
+    let _one = ONE.lock().await;
     for stop in LATER {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -199,6 +201,7 @@ async fn a_stopped_later_save_is_ended_and_the_earlier_state_is_read() {
 
 #[tokio::test]
 async fn a_stopped_first_save_is_read_as_nothing_and_a_change_starts() {
+    let _one = ONE.lock().await;
     for stop in FIRST {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -222,6 +225,7 @@ async fn a_stopped_first_save_is_read_as_nothing_and_a_change_starts() {
 
 #[tokio::test]
 async fn an_empty_marker_with_a_journal_allows_a_change_after_it_was_replaced() {
+    let _one = ONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let list = root.join(LIST);
@@ -255,6 +259,7 @@ async fn an_empty_marker_with_a_journal_allows_a_change_after_it_was_replaced() 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_new_list_and_marker_are_readable_only_by_their_owner() {
+    let _one = ONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let list = dir.path().join(LIST);
     change(&list).await;
