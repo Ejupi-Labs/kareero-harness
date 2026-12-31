@@ -63,6 +63,15 @@ Asking for a secret and storing it are separate native steps. A request runs in 
 
 The marker file is never changed in place: Kareero writes a complete new file beside it and renames it over the old one. An interruption leaves the old file or the new one. An empty marker file records nothing.
 
+## After a stopped save
+
+The list of saved connections and the action marker are ordinary stores, as [Finish a stopped first save](../../finish-a-stopped-first-save/spec.md) defines them.
+
+- A list which a stopped first save left unfinished reads as no connections. The read writes nothing, Settings offers **Set up** and the next setup or sign-in fills the file. A list with another id or an unknown version is refused and left unchanged. So is an empty file or a leftover which is a link, has two names, belongs to another user or can be written by others (modes are not checked on Windows).
+- The desktop and `kareero-connection-secret`, each when it starts and before it reads either file, end a save which a stopped process left beside the list or the marker. A journal which an earlier version left beside the marker is ended only this way. A busy file, or one which Kareero cannot prove to be its own, stays unchanged and is read as before.
+- A new list is built complete under a temporary name and is readable only by its owner, and so is every marker which replaces another.
+- Both are saved with `synchronous=EXTRA` and `fullfsync=ON`. After the marker is renamed into place its folder is synced on Linux and macOS, and on Windows the rename is written through. Nothing is promised for macOS about interrupted saves.
+
 A request which ends at steps 2 or 3 has written no marker. Its result is read as `settled` while the process lives, its ID cannot be used again, and acknowledging it answers `none`.
 
 One shared check serves the window and the helper. It removes spaces at both ends and refuses an empty value, one over 4096 bytes, one with a space or a character outside printable ASCII, and a Google client ID given as the client secret.
