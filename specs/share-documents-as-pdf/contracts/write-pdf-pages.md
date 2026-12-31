@@ -47,6 +47,12 @@ the copyright line each family's font carries. No font is taken from the compute
 Only the glyphs used are embedded. A file of the set is replaced only for a stated
 reason, because each one stays in the history of the repository.
 
+The files are 31.6 MB, and a program which uses the writer grows by that much,
+besides about 7 MB for the code of the crate and its libraries. Only the parts of
+the files which are used are loaded: in a release build on Linux ARM64, getting
+the set ready took the memory of a process from 2 MB to 14 MB, and writing and
+reading back Latin, Japanese and Arabic documents took it to 23 MB.
+
 The order is Noto Sans, the family of the document's script, the other families,
 symbols, mathematics, emoji and the East Asian family. A Japanese, Korean or
 Chinese document starts with the East Asian family of its regional form. Some

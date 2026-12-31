@@ -51,32 +51,38 @@ reference to learn the length of a stream and decompresses without a limit.
   rendering mode other than fill, or fill with the thin outline; another size
   than that of the style; a turned or scaled text position; text outside marked
   content with a number.
-- A glyph with code 0, or without a width or an entry in the map to text.
+- A glyph with code 0 or without an entry in the map to text, and a map which
+  names more glyphs than a font of TrueType outlines holds.
 - A visible glyph whose origin or width reaches outside the margins, by more than
-  2 points.
+  a quarter of the size of the text, or for a mark by more than the size.
 - Marked content which the tags do not hold exactly once.
 - Glyphs which step back, or a line which stands higher than the line before it,
-  so that lines and words stand where they are read.
+  so that lines and words stand where they are read. A glyph without a width, as
+  a stacked mark, is not held to a place.
 - A right-to-left line whose glyphs are not those of its replacement text, or
   whose right-to-left words do not stand on the page in the matching places. A
   line with an explicit embedding, override or isolate mark is not held to the
-  places of its words.
+  places of its words, and words on two sides of a bracket or of a letter read
+  from left to right are not held to each other.
 - Replacement text on a page which its glyphs do not support.
 - Outline entries or the title of a heading tag which differ from the lines, and
   a title or language which differ between the places which hold them.
 
 ## Which replacement text is believed
 
-Text is compared after compatibility decomposition, without the signs which draw
-nothing (soft hyphen, joiners, marks of direction, variation selectors), and
-without regard to order. Two characters also count as one when the East Asian or
+Text is compared as written or after compatibility decomposition, without the
+signs which draw nothing (soft hyphen, joiners, marks of direction, variation
+selectors, skin tones), and without regard to order. The two-em and three-em dash count as
+two and three dashes. Two characters also count as one when the East Asian or
 emoji file draws them with the same glyph, or when a right-to-left line draws one
 as the mirrored form of the other.
 
 - For a right-to-left line, the replacement text of its tag and the text of its
   glyphs hold the same characters.
 - On a page, the replacement text of one glyph holds the same characters as that
-  glyph. Of several glyphs, every character of the text is held by one of them,
+  glyph, or the glyph holds the text among further marks or spaces, as one does
+  which first drew part of a longer letter. A mark which first drew such a part
+  holds the whole of that letter. Of several glyphs, every character of the text is held by one of them,
   and every glyph holds a character of the text. The writing library writes such
   text where the map from glyphs to text cannot: for a letter of the East Asian
   or emoji file drawn with several glyphs, and for a glyph which two characters
@@ -87,7 +93,7 @@ as the mirrored form of the other.
 That a glyph has the shape of its character: the person looks at the pages. That
 a left-to-right line says what the writer was given: the caller compares. A file
 whose glyph codes and maps were changed together reads as other words, which the
-comparison then refuses.
+comparison then refuses. Where a glyph without a width stands is not checked.
 
 ## Committed samples
 
