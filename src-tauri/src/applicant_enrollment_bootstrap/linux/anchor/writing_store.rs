@@ -376,11 +376,15 @@ enum PairContent<'a> {
 
 impl PairCustody<'_> {
     fn current(&self) -> bool {
+        self.owner.current() && self.pair_facts_current() && self.owner.current()
+    }
+
+    /// Everything this store proves, without the owner who lent it.
+    fn pair_facts_current(&self) -> bool {
         let Ok(pair) = self.identity.objects() else {
             return false;
         };
-        self.owner.current()
-            && self.routes.current()
+        self.routes.current()
             && self.record_content.current()
             && matches(self.record, false, &self.identity.record)
             && named(
@@ -408,14 +412,28 @@ impl PairCustody<'_> {
                 .metadata()
                 .is_ok_and(|meta| meta.len() <= MAX_PAIR_BYTES)
             && exact_pair_names(self.directory).unwrap_or(false)
-            && match self.pair_content {
-                PairContent::Passive(proof) => proof.current(),
-                PairContent::Writing(content) => content.current(),
-            }
-            && self.record_content.current()
+            && self.watches_current()
+    }
+
+    /// Every armed watch of this store. A watch keeps a change which it has
+    /// seen, so this also refuses an object that was put back.
+    fn watches_current(&self) -> bool {
+        (match self.pair_content {
+            PairContent::Passive(proof) => proof.current(),
+            PairContent::Writing(content) => content.current(),
+        }) && self.record_content.current()
             && self.history.current()
             && self.routes.current()
-            && self.owner.current()
+    }
+
+    /// Answer one file operation. `change` moves the content watches to the
+    /// next stage of a write between two readings of all own facts.
+    fn answer(&self, change: Option<&dyn Fn() -> bool>) -> bool {
+        let facts = || self.owner.own_facts_current() && self.pair_facts_current();
+        self.owner.verify_around(
+            || facts() && change.is_none_or(|change| change() && facts()),
+            || self.watches_current(),
+        )
     }
 
     fn prepared<'a>(&'a self, journal: &'a File) -> PreparedPair<'a> {
@@ -435,25 +453,22 @@ impl PairCustody<'_> {
 
 impl PreparedPairCustody for PairCustody<'_> {
     fn originals_current(&self, at: PreparedPairUse) -> bool {
-        self.current()
-            && match self.pair_content {
-                PairContent::Passive(_) => true,
-                PairContent::Writing(content) => {
-                    at != PreparedPairUse::BeforeClose
-                        || content.finish_pager_write(self.main, self.journal)
-                }
+        match self.pair_content {
+            PairContent::Writing(content) if at == PreparedPairUse::BeforeClose => {
+                self.answer(Some(&|| {
+                    content.finish_pager_write(self.main, self.journal)
+                }))
             }
-            && self.current()
+            _ => self.answer(None),
+        }
     }
 
     fn admit_content_writes(&self) -> bool {
+        let PairContent::Writing(content) = self.pair_content else {
+            return false;
+        };
         matches!(self.owner.access, WritingAccess::Write)
-            && self.current()
-            && matches!(
-                self.pair_content,
-                PairContent::Writing(content) if content.begin_pager_write()
-            )
-            && self.current()
+            && self.answer(Some(&|| content.begin_pager_write()))
     }
 }
 

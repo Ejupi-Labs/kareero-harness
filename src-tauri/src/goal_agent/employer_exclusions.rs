@@ -644,6 +644,40 @@ pub(super) fn check(
         .map_or(Ok(()), |code| Err(AgentError::new(code)))
 }
 
+/// Name an excluded employer before what a vacancy check refused, because a later
+/// check does not lift the exclusion. Asked after the refusing save has ended: the
+/// history cannot be opened a second time while it runs.
+pub(super) fn named_first(
+    root: &Path,
+    materials: &crate::campaign_document_packet::Operation,
+    recipient: Option<&str>,
+    refusal: AgentError,
+) -> AgentError {
+    if !matches!(
+        refusal.code,
+        "vacancy_check_needed" | "vacancy_changed" | "vacancy_closed"
+    ) {
+        return refusal;
+    }
+    let excluded = crate::campaign_document_packet::check(root, materials)
+        .ok()
+        .flatten()
+        .is_some_and(|saved| {
+            let contact = Contact {
+                recipient,
+                mode: Mode::Reviewed,
+            };
+            Store::new(root)
+                .read_history(|db| check(root, db, saved.source(), contact))
+                .is_err_and(|error| error.code == EXCLUDED)
+        });
+    if excluded {
+        AgentError::new(EXCLUDED)
+    } else {
+        refusal
+    }
+}
+
 /// The name of the exclusion which stopped an application, for the person to read
 /// beside a vacancy which automatic sending passed by.
 pub(super) fn stopped_by(

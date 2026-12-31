@@ -511,6 +511,19 @@ fn campaign_materials(
                 })
             })())
         };
+    // The reason for a refused send is more useful than stale evidence.
+    // Eligibility has no age rule, so an unread check refuses too.
+    if let MailPacketBinding::Campaign(packet) = packet
+        && let Some(code) = campaign::source_check::send_hold(
+            root,
+            packet.campaign_id,
+            packet.assessment_id,
+            campaign::now(),
+        )
+        .map_err(|_| AgentError::new("stale_evidence"))?
+    {
+        return Err(AgentError::new(code));
+    }
     let result = match packet {
         MailPacketBinding::Campaign(packet) => {
             campaign::with_eligible_vacancy(root, packet.campaign_id, packet.assessment_id, check)
@@ -940,7 +953,39 @@ pub(super) async fn send(
     mail: &impl Mail,
     input: SendInput,
 ) -> Result<Session> {
-    send_at_boundary(root, live, mail, input, SendBoundary::ThroughDispatch).await
+    let (goal, application) = (input.goal_id.clone(), input.application_id.clone());
+    send_at_boundary(root, live, mail, input, SendBoundary::ThroughDispatch)
+        .await
+        .map_err(|refusal| excluded_application_first(root, &goal, &application, refusal))
+}
+
+/// The exclusion of a saved application's employer, named before a vacancy check.
+pub(super) fn excluded_application_first(
+    root: &Path,
+    goal: &str,
+    application: &str,
+    refusal: AgentError,
+) -> AgentError {
+    let Ok(mut session) = Store::new(root).read(goal) else {
+        return refusal;
+    };
+    let Ok(saved) = session.application(application) else {
+        return refusal;
+    };
+    match saved
+        .review
+        .campaign_mail
+        .as_deref()
+        .map(|mail| &mail.packet)
+    {
+        Some(MailPacketBinding::Campaign(packet)) => super::employer_exclusions::named_first(
+            root,
+            &packet.operation,
+            Some(&saved.review.recipient),
+            refusal,
+        ),
+        _ => refusal,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

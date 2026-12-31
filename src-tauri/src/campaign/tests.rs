@@ -4,8 +4,10 @@ use std::cell::Cell;
 #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
 #[path = "employer_packet_fixture.rs"]
 mod employer_packet_fixture;
+mod lost_replies;
 #[path = "network_journey.rs"]
 mod network_journey;
+mod use_after_expiry;
 #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
 pub(crate) use employer_packet_fixture::review_employer_packets;
 
@@ -1072,6 +1074,9 @@ fn retained_assessment_reaches_packet_only_after_distinct_adoption() {
             shortlist()["eligible"][0]["assessmentId"],
             json!(eligible_id)
         );
+        // An adopted result is sent under the same rule, so it can be checked.
+        assert!(shortlist()["eligible"][0]["sourceCheck"]["sourceUrl"].is_string());
+        assert!(pending_shortlist["otherDecisions"][0]["sourceCheck"].is_null());
         let approved_row = lookup(goal_id, eligible_id).unwrap();
         assert_eq!(approved_row["status"], "candidate");
         assert_eq!(approved_row["officialIdentity"], row["officialIdentity"]);
@@ -1179,26 +1184,40 @@ fn retained_assessment_reaches_packet_only_after_distinct_adoption() {
             local(root, Command::Eligibility, eligible_get).await,
             Err(Error::StaleRevision)
         );
+        // Its criteria were never the plan's, so the renewal is what is named.
+        assert_eq!(
+            shortlist()["otherDecisions"][0]["holds"],
+            json!([
+                "The search plan was renewed after this result. Start a new campaign to assess the posting again."
+            ])
+        );
         assert_eq!(before.1, stored_source().1);
     });
 }
 
 #[test]
 fn verified_vacancy_assessment_reopens_and_guards_the_document_handoff() {
-    exercise_document_handoff(None);
+    exercise_document_handoff(None, false);
 }
 
 #[test]
 fn reviewed_campaign_gmail_accepts_once() {
-    exercise_document_handoff(Some(false));
+    exercise_document_handoff(Some(false), false);
 }
 
 #[test]
 fn reviewed_campaign_gmail_uncertainty_never_retries() {
-    exercise_document_handoff(Some(true));
+    exercise_document_handoff(Some(true), false);
 }
 
-fn exercise_document_handoff(mail_response_lost: Option<bool>) {
+#[test]
+fn a_reviewed_email_waits_for_a_recent_check_and_is_sent_once() {
+    exercise_document_handoff(Some(false), true);
+}
+
+/// With `returning`, the posting was last read days ago and the permission to
+/// search has ended before the person reviews the email.
+fn exercise_document_handoff(mail_response_lost: Option<bool>, returning: bool) {
     tauri::async_runtime::block_on(async {
         let fixture = tempfile::tempdir().unwrap();
         let cold_root = std::env::var_os("KAREERO_PACKET_PREP_ROOT");
@@ -1265,32 +1284,30 @@ fn exercise_document_handoff(mail_response_lost: Option<bool>) {
             .to_string(),
         )
         .unwrap();
+        let posting = || provider_connections::greenhouse::PostingObservation {
+            source_url: url.into(),
+            api_url: "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42".into(),
+            tenant: "synthetic".into(),
+            posting_id: "42".into(),
+            title: "Synthetic bakery posting".into(),
+            company_name: None,
+            location: None,
+            content: if mail_response_lost.is_some() {
+                "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p><h2>How to apply</h2><p>To apply, send your CV to hiring@example.invalid.</p>".into()
+            } else {
+                "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>".into()
+            },
+            response_sha256: "f".repeat(64),
+            contact_hints: Vec::new(),
+            reported_posting_url: None,
+        };
         let verification = verify::execute(
             root,
             verify_input,
-            || at,
+            || at - if returning { 3 * 86_400 } else { 0 },
             |_| async {
                 verify::RouteOutcome::Greenhouse(
-                    provider_connections::greenhouse::VerifyOutcome::Verified(Box::new(
-                        provider_connections::greenhouse::PostingObservation {
-                            source_url: url.into(),
-                            api_url: "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42"
-                                .into(),
-                            tenant: "synthetic".into(),
-                            posting_id: "42".into(),
-                            title: "Synthetic bakery posting".into(),
-                            company_name: None,
-                            location: None,
-                            content: if mail_response_lost.is_some() {
-                                "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p><h2>How to apply</h2><p>To apply, send your CV to hiring@example.invalid.</p>".into()
-                            } else {
-                                "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>".into()
-                            },
-                            response_sha256: "f".repeat(64),
-                            contact_hints: Vec::new(),
-                            reported_posting_url: None,
-                        },
-                    )),
+                    provider_connections::greenhouse::VerifyOutcome::Verified(Box::new(posting())),
                 )
             },
         )
@@ -1503,6 +1520,14 @@ fn exercise_document_handoff(mail_response_lost: Option<bool>) {
                 .review(root, campaign_id, id, &selection, &[member, letter])
                 .unwrap();
             let receipt = reviews.save(root, &reviewed.operation).unwrap();
+            if returning {
+                let db = open(root, false).unwrap().unwrap();
+                db.execute(
+                    "UPDATE campaigns SET plan=json_set(plan,'$.expiresAt',?1)",
+                    [at - 1],
+                )
+                .unwrap();
+            }
             crate::goal_agent::tests::exercise_campaign_gmail(
                 root,
                 &goal.to_string(),
@@ -1514,7 +1539,7 @@ fn exercise_document_handoff(mail_response_lost: Option<bool>) {
                 receipt.source(),
                 &saved.file_version_id,
                 [original.as_slice(), docx.as_slice()],
-                lost,
+                (lost, returning.then_some(&posting as &dyn Fn() -> _)),
             )
             .await;
             return;
@@ -1803,6 +1828,13 @@ fn exercise_document_handoff(mail_response_lost: Option<bool>) {
         let db = open(root, false).unwrap().unwrap();
         db.execute(
             "UPDATE campaigns SET revision=2 WHERE id=?1",
+            [campaign_id.to_string()],
+        )
+        .unwrap();
+        // The same criteria keep the result; changed criteria do not.
+        assert!(local(root, "eligibility", get.clone()).await.is_ok());
+        db.execute(
+            "UPDATE campaigns SET plan=json_set(plan,'$.matching.criteria[0].label','Hours') WHERE id=?1",
             [campaign_id.to_string()],
         )
         .unwrap();
@@ -2449,8 +2481,9 @@ fn a_durable_claim_prevents_another_dispatch_across_reopen() {
     let work = claim(dir.path(), 10, worker::Mode::Manual)
         .unwrap()
         .unwrap();
+    // The next occurrence is not due yet.
     assert!(
-        claim(dir.path(), 2000, worker::Mode::Manual)
+        claim(dir.path(), 609, worker::Mode::Manual)
             .unwrap()
             .is_none()
     );
@@ -2474,10 +2507,12 @@ fn a_durable_claim_prevents_another_dispatch_across_reopen() {
         finish(dir.path(), work, DiscoveryResult::Uncertain).unwrap()["status"],
         "uncertain"
     );
-    assert!(
-        claim(dir.path(), 2500, worker::Mode::Manual)
-            .unwrap()
-            .is_none()
+    let next = claim(dir.path(), 2500, worker::Mode::Manual)
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        snapshot["campaigns"][0]["attempts"][0]["operationId"],
+        next.id.to_string()
     );
 }
 

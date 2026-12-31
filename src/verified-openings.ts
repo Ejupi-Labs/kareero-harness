@@ -5,7 +5,8 @@ import { verifiedOpeningFocus } from './verified-opening-focus';
 import type { PublicationIdentity } from './campaign-packet-row';
 import { matchesSelectedObservation, matchesSelectedSource, type ObservationVersion, type VerifiedSource } from './verified-opening-observation';
 
-type SourceHold = 'newer_verified' | 'expired' | 'refresh_inconclusive' | 'provenance_unavailable' | 'employer_unconfirmed';
+type SourceHold = 'newer_verified' | 'expired' | 'refresh_inconclusive' | 'provenance_unavailable' | 'employer_unconfirmed'
+  | 'posting_changed' | 'posting_closed';
 export type VerifiedOpening = ObservationVersion & {
   reference: string; title: string; employer: string | null; originGoalLabel: string | null;
 };
@@ -33,7 +34,7 @@ export type VerifiedOpeningReader = {
 
 export class VerifiedOpeningEntryUnavailable extends Error {}
 
-const entryUnavailable = 'The current applicant could not be confirmed for this goal. Return to your saved work, review Career profile, and reopen the goal after setup.';
+const entryUnavailable = 'The current applicant could not be confirmed for this goal. Return to your saved work, open applicant setup in Career profile, and then reopen the goal.';
 
 const holds: Record<SourceHold, string> = {
   newer_verified: 'A newer revision of this posting has been verified.',
@@ -41,6 +42,8 @@ const holds: Record<SourceHold, string> = {
   refresh_inconclusive: 'The latest source check was inconclusive.',
   provenance_unavailable: 'The original verification could not be confirmed.',
   employer_unconfirmed: 'This opening’s employer could not be confirmed.',
+  posting_changed: 'The posting changed since Kareero read it. Search again to have the new text verified.',
+  posting_closed: 'The official source no longer lists this posting. It may have moved to another address: search again to find it.',
 };
 
 const withheldReasons: Record<Exclude<SourceHold, 'employer_unconfirmed'>, string> = {
@@ -48,6 +51,8 @@ const withheldReasons: Record<Exclude<SourceHold, 'employer_unconfirmed'>, strin
   expired: 'their verification expired.',
   refresh_inconclusive: 'the latest source check was inconclusive.',
   provenance_unavailable: 'their original verification could not be confirmed.',
+  posting_changed: 'a later check found them changed. Search again to have the new text verified.',
+  posting_closed: 'a later check found them no longer listed. They may have moved to another address: search again to find them.',
 };
 const employerHold = 'Some matching employers need confirmation. Their openings are withheld from these results.';
 const companyGuidance = 'Open Followed companies from your saved goal to review company evidence.';

@@ -86,6 +86,18 @@ impl Binding {
         &self,
         root: &Path,
     ) -> Result<(campaign_document_packet::Receipt, Vec<VerifiedMember>)> {
+        // Asked first: the inspection check also refuses a changed or closed
+        // posting, without saying which.
+        match campaign::source_check::send_hold(
+            root,
+            self.reference.campaign_id,
+            self.assessment_id,
+            campaign::now(),
+        ) {
+            Ok(None) => {}
+            Ok(Some(code)) => return Err(AgentError::new(code)),
+            Err(_) => return Err(AgentError::new("application_review_changed")),
+        }
         let inspection = campaign::application_channel::current_inspection(
             root,
             self.reference,
@@ -283,7 +295,8 @@ pub(crate) fn reserve_placement(
             },
         )
     })
-    .map_err(|_| AgentError::new("application_review_changed"))??;
+    .map_err(|_| AgentError::new("application_review_changed"))?
+    .map_err(|refusal| employer_exclusions::named_first(root, &current.packet, None, refusal))?;
     Ok(change.effect)
 }
 
@@ -350,7 +363,8 @@ pub(crate) fn approve(
             },
         )
     })
-    .map_err(|_| AgentError::new("application_review_changed"))??;
+    .map_err(|_| AgentError::new("application_review_changed"))?
+    .map_err(|refusal| employer_exclusions::named_first(root, &current.packet, None, refusal))?;
     Ok(read_record(change.session, request.attempt_id))
 }
 
@@ -427,7 +441,18 @@ pub(crate) fn claim(
             },
         )
     })
-    .map_err(|_| AgentError::new("application_review_changed"))??;
+    .map_err(|_| AgentError::new("application_review_changed"))?
+    .map_err(|refusal| {
+        let saved = Store::new(root).read(goal).ok().and_then(|mut session| {
+            lookup(&mut session, request.attempt_id)
+                .ok()
+                .map(|item| item.binding.packet.clone())
+        });
+        match saved {
+            Some(packet) => employer_exclusions::named_first(root, &packet, None, refusal),
+            None => refusal,
+        }
+    })?;
     Ok(change.effect)
 }
 

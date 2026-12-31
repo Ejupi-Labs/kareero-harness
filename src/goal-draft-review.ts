@@ -18,7 +18,9 @@ export function mountGoalDraftReview(
   let uncertain = false;
   // My title and aim for each request, over the proposed ones.
   const edits = new Map<string, { title: string; aim: string; changed: boolean }>();
-  let sending = false;
+  // The request whose decision is on its way to storage. Its words are no longer at stake.
+  let sending: string | null = null;
+  const atStake = () => [...edits].filter(([id]) => id !== sending);
   const heading = doc.createElement('h1');
   heading.textContent = 'Review goal draft';
   heading.tabIndex = -1;
@@ -33,10 +35,10 @@ export function mountGoalDraftReview(
   root.replaceChildren(heading, status, body, backButton);
   const unsaved = holdTypedForm({
     host: root, panel: body, identity: 'goal-draft', workspace,
-    unsaved: () => !sending && [...edits.values()].some(edit => edit.changed),
-    typed: () => [...edits],
-    fallback: () => body.querySelector<HTMLElement>('[data-return-to-edits]') ??
-      body.querySelector<HTMLElement>('textarea, button') ?? heading,
+    unsaved: () => atStake().some(([, edit]) => edit.changed),
+    typed: atStake,
+    fallback: () => body.querySelector<HTMLElement>('[data-return-to-edits]:not(:disabled)') ??
+      body.querySelector<HTMLElement>('textarea:not(:disabled), button:not(:disabled)') ?? heading,
   });
   heading.focus();
 
@@ -181,7 +183,7 @@ export function mountGoalDraftReview(
       }
       remembered.requestId = selection.requestId;
       lock(true);
-      sending = true;
+      sending = selection.requestId;
       status.textContent = action === 'decline' ? 'Declining draft…' : 'Saving goal…';
       try {
         const result =
@@ -191,16 +193,17 @@ export function mountGoalDraftReview(
         if (!active) return;
         edits.delete(selection.requestId);
         show(result, result.status === 'confirmed' ? 'Goal saved.' : 'Draft declined.');
-        focusFirst();
+        // An open question about another request keeps the focus it took.
+        if (!unsaved.asking()) focusFirst();
       } catch {
         if (!active) return;
         uncertain = true;
         const check = control('Check this request', () => void load());
         body.replaceChildren(text('Request ID', selection.requestId), check);
         status.textContent = 'The outcome could not be confirmed. Check this request before deciding again.';
-        check.focus();
+        if (!unsaved.asking()) check.focus();
       } finally {
-        sending = false;
+        sending = null;
         if (active) lock(false);
       }
     }

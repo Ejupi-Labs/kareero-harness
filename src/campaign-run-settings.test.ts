@@ -18,8 +18,8 @@ function find(label: string) {
   return found;
 }
 
-function setup(unsupported = false) {
-  let state = { controlRevision: 0, backgroundEnabled: false, paused: false, revoked: false };
+function setup(unsupported = false, lostReplies = false) {
+  let state = { controlRevision: 0, backgroundEnabled: false, paused: lostReplies, revoked: false };
   let worker = { revision: 0, intent: 'disabled', registration: 'missing', configured: false,
     installedReleaseCurrent: false, running: false };
   let loseNext = false;
@@ -31,12 +31,14 @@ function setup(unsupported = false) {
       return { version: 1, status: 'ok', campaigns: [{ campaignId: campaign, revision: 1,
         plan: { goalId: goal, connectionId: connection, connectionGeneration: generation, query: 'Morning bakery shifts',
           allowedDomains: [], maxCandidates: 3, maxRuns: 2, intervalMinutes: 45, expiresAt: 2000000000 },
-        status: 'active', nextDue: 1800000000, used: 0, effectiveSearchBudget: budget, attempts: [] }],
+        status: state.paused ? 'paused' : 'active', nextDue: 1800000000, used: 0, effectiveSearchBudget: budget, attempts: [],
+        ...(lostReplies && state.paused ? { pausedAfterLostReplies: true } : {}) }],
         choices: { connections: [{ id: connection, generation, model: 'test model' }] } };
     }
     if (command === 'list_goal_campaign_controls') {
       expect(input).toEqual({ goalId: goal, campaignId: campaign });
-      return { version: 1, campaigns: [{ campaignId: campaign, revision: 1, ...state, unsettled: false }],
+      return { version: 1, campaigns: [{ campaignId: campaign, revision: 1, ...state, unsettled: false,
+        ...(lostReplies && state.paused ? { pausedAfterLostReplies: true } : {}) }],
         nextAfterCampaignId: null };
     }
     if (command === 'update_goal_campaign_control') {
@@ -45,6 +47,7 @@ function setup(unsupported = false) {
       actions.push(String(input.action));
       state = { ...state, controlRevision: state.controlRevision + 1 };
       if (input.action === 'pause') state.paused = true;
+      if (input.action === 'resume') state.paused = false;
       if (input.action === 'enable_background') state.backgroundEnabled = true;
       if (input.action === 'revoke') state.revoked = true;
       if (loseNext) { loseNext = false; throw new Error('Lost response'); }
@@ -111,5 +114,19 @@ it('settles a lost pause by checking state, and requires a current confirmation 
   find('Confirm revocation').click(); await flush();
   expect(document.body.textContent).toContain('Authorization revoked.');
   expect(actions).toEqual(['pause', 'revoke']);
+  view.dispose();
+});
+
+it('says why a search paused after lost replies and offers Resume', async () => {
+  const { view, actions } = setup(true, true);
+  await flush();
+  expect(document.body.textContent).toContain('Paused after three searches in a row got no confirmed reply.');
+  find('Run settings').click(); await flush();
+  expect(document.body.textContent).toContain('Paused after three searches in a row got no confirmed reply.');
+  expect(document.body.textContent).toContain('none is repeated');
+  find('Resume campaign').click(); await flush();
+  expect(actions).toEqual(['resume']);
+  find('Back to search').click(); await flush();
+  expect(document.body.textContent).not.toContain('Paused after three searches');
   view.dispose();
 });

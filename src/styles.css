@@ -57,6 +57,8 @@ h3 { font-size: 1.1rem; line-height: 1.35; }
 .button-primary:hover { filter: brightness(.92); }
 .button-secondary { background: var(--surface); color: var(--ink); border-color: var(--border); }
 .button-secondary:hover { background: var(--soft); }
+.button-quiet { background: transparent; color: var(--ink); text-decoration: underline; }
+.button-quiet:hover { background: var(--soft); }
 .button[aria-disabled="true"] { cursor: wait; }
 .supporting, .hint { color: var(--muted); }
 .supporting { margin-top: 1rem; }

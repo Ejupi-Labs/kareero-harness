@@ -33,6 +33,7 @@ import type { PacketReceipt } from './campaign-document-packet';
 import { mountApplicationDelivery, type ApplicationDelivery } from './application-delivery';
 import { mountCompanionSetup, type CompanionSetup } from './companion-setup';
 import { createNativeCompanionSetup } from './native-companion-setup';
+import { createVacancyCheckAdapter, type VacancyCheckAdapter } from './vacancy-check';
 import { createNativeApplicationDelivery, createNativeApplicationReadiness } from './native-application-delivery';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import type { PreviousReportSaves } from './previous-report-saves';
@@ -155,6 +156,7 @@ type Options = {
   vacancySourceInvoke?: Invoke;
   applicationDelivery?: ApplicationDelivery;
   companionInvoke?: Invoke;
+  vacancyCheck?: VacancyCheckAdapter;
   companionSetup?: CompanionSetup;
   makeId?: () => string;
   entrance?: boolean;
@@ -182,7 +184,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const readApplicantProfile = options.applicantProfile ??
     (applicantHost ? () => invoke('read_applicant_profile_state') : undefined);
   let profileNotice: { route: Route; node: HTMLElement } | undefined;
-  let profileGoalReturn: { from: Detail; focus: string } | undefined;
+  let profileGoalReturn: { from: Detail; focus: string; page: string; posting?: SelectedHistoryPosting } | undefined;
   const officialCompanyChecks = options.officialCompanyChecks ??
     (hostWindow?.__KAREERO_COMPANY_SOURCE_CHECK__ === 1 && isTauri());
   const officialCompanyWebsites = options.officialCompanyWebsites ??
@@ -272,6 +274,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     position: ReturnType<typeof captureDocumentScroll>; opener: HTMLElement | null; returnPreparation?: (restoreFocus: boolean) => void } | undefined;
   const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: returnFromCareerProfile,
     returnTo: () => writingProfileReturn?.destination ?? (profileGoalReturn ? 'goal' : undefined),
+    applicantSetup: applicantRecords || !!writingInvoke,
+    chosenPage: () => profileGoalReturn?.page,
+    onChosenPage: () => { void reopenChosenPage(); },
+    onImportCv: openCvImport,
     ...(writingInvoke ? {
       reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
       applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),
@@ -356,6 +362,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let companionSettings: Mounted | null = null;
   let vacancySourceTrial: Mounted | null = null;
   const companionSetup = options.companionSetup ?? createNativeCompanionSetup(options.companionInvoke);
+  const vacancyCheck = options.vacancyCheck ?? createVacancyCheckAdapter();
   const applicationDelivery = options.applicationDelivery
     ?? createNativeApplicationDelivery(createNativeApplicationReadiness(options.companionInvoke), options.companionInvoke);
   const portalScreen = createPortalCredentialSettings({
@@ -368,14 +375,18 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let portalMounted = false;
   const careerDocumentsScreen = createNativeCareerDocuments({
     call: options.careerDocumentsInvoke,
-    announce,
+    announce: message => { if (writingProfileReturn) publishStatus(message); else announce(message); },
     onBack: () => {
+      if (cvImport) { returnFromCvImport(); return; }
       if (route.kind !== 'career-documents') return;
       route = { ...route, kind: 'settings' };
       render('open-career-documents');
     },
   });
   let careerDocumentsMounted = false;
+  // The import opens over the page which asked for it, so that page keeps what was typed or chosen there.
+  let cvImport: { route: Route; page: HTMLElement; panel: HTMLElement; returned: () => void;
+    position: ReturnType<typeof captureDocumentScroll> } | undefined;
   let goalListings: ReturnType<typeof mountGoalBrowserListings> | null = null;
 
   const publishStatus = createStatusPublisher(live);
@@ -518,6 +529,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       exclusionsWorkspace = undefined;
       exclusionsGoal = undefined;
     }
+    if (cvImport && cvImport.route !== route) closeCvImport();
     if (writingProfileReturn) {
       if (route.kind === 'profile') return;
       closeWritingProfile();
@@ -719,6 +731,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           assess: vacancyId => openAgentTool(session, { kind: 'assessment', vacancyId }),
           packet: (vacancyId, captured) => openAgentTool(session, { kind: 'packet', vacancyId, captured }),
           campaignPacket: () => openAgentTool(session, { kind: 'campaign-packet' }),
+          vacancyCheck,
           gmailApprovals: () => openAgentTool(session, { kind: 'gmail-approvals' }),
         });
       }
@@ -796,7 +809,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
               !('campaignId' in target) || target.goalId !== goal.id) throw new Error('Review unavailable');
           const origin = route;
           return mountCampaignPacketPicker(host, {
-            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
+            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, onImportCv: openCvImport, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
             call: options.careerDocumentsInvoke, cvDraftWorkspace, writingPreferences,
             onWritingCareerProfile(current, holdPreparation) {
               if (route === origin && host.isConnected && current()) {
@@ -938,6 +951,17 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     restoreFocus(focus ?? oldKey, focus ? undefined : selection, position.preserve, showProblem, position.fallback);
   }
 
+  /** The button often rests on the lower edge of the window, and what it opened starts below it. */
+  function revealEarlierGoals(paging: boolean) {
+    const toggle = content.querySelector<HTMLElement>('[data-focus="toggle-earlier-goals"]');
+    const active = doc.activeElement;
+    // Some WebKit views leave the page itself focused after a pointer press on a button.
+    if (!toggle || (active !== toggle && (paging || active !== doc.body))) return;
+    const [first, ...others] = content.querySelectorAll<HTMLElement>('[data-saved-row], .earlier-actions > *');
+    revealWorkspaceControl(toggle, first, others);
+    reading.revealed();
+  }
+
   async function loadEarlierGoals(afterGoalId?: string) {
     if (route.kind !== 'today' || earlier.state === 'loading') return;
     const sequence = ++earlierSequence;
@@ -948,6 +972,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     earlier = { state: 'loading', goals: before, nextGoalId: afterGoalId ?? null, retrying: earlier.state === 'unavailable' };
     announce('Checking earlier goals…');
     render();
+    revealEarlierGoals(!!afterGoalId);
     const stillReadingHere = reading.capture();
     let result;
     try { result = await adapter.listSavedGoals(afterGoalId); }
@@ -961,6 +986,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (!page) {
       earlier.state = 'unavailable';
       render(retainsFocus && key === 'load-earlier-goals' ? 'retry-earlier-goals' : null, { preserve });
+      if (!preserve) revealEarlierGoals(!!afterGoalId);
       announce('Can’t check earlier goals right now.');
       return;
     }
@@ -970,6 +996,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const added = page.goals.find(({ id }) => isEarlierGoal(id, recent, confirmed));
     const fromPageControl = key === 'load-earlier-goals' || key === 'retry-earlier-goals';
     render(retainsFocus && fromPageControl ? (added ? earlierGoalFocus(added.id) : 'toggle-earlier-goals') : null, { preserve });
+    if (!preserve) revealEarlierGoals(!!afterGoalId);
   }
 
   async function loadToday() {
@@ -1240,7 +1267,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
         if (workspace && currentCompanyVisit()) {
           companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit,
-            options.employerExclusion?.forSavedCompany(child), openApplication, companyNote, priorities);
+            options.employerExclusion?.forSavedCompany(child), openApplication, companyNote, priorities, openCvImport);
           showStatus(result.status === 'available' ? 'Choose a company to view its saved evidence.'
             : 'You can follow a company for this goal.');
         }
@@ -1411,7 +1438,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       leaveCurrentGoal(handback);
     }
     return mountCampaignPacketPicker(host, {
-      goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,
+      goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, onImportCv: openCvImport, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,
       writingPreferences,
       onWritingCareerProfile(current, holdPreparation) {
         if (route === origin && host.isConnected && current()) {
@@ -1455,6 +1482,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         const showDelivery = () => {
           view = mountApplicationDelivery(panel, {
             packet: receipt, deliver: applicationDelivery, onBack: backToPacket, announce, makeId, workspace: cvDraftWorkspace,
+            vacancyCheck,
             onReviewEmail: () => reviewCampaignEmail(receipt),
             onSetup: () => {
               view.dispose();
@@ -1684,21 +1712,67 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return held;
   }
 
-  /** Open the place where an applicant is confirmed, keeping the goal to come back to. */
+  function openCvImport(returned: () => void) {
+    if (disposed || cvImport) return;
+    cancelGoalDeparture();
+    const page = writingProfileReturn?.panel ?? content;
+    const panel = doc.createElement('main'); panel.className = content.className; panel.id = 'main-content';
+    cvImport = { route, page, panel, returned, position: captureDocumentScroll(doc) };
+    page.hidden = true; page.setAttribute('inert', ''); page.removeAttribute('id');
+    page.after(panel);
+    careerDocumentsScreen.mount(panel);
+  }
+
+  function closeCvImport() {
+    const held = cvImport;
+    if (!held) return;
+    cvImport = undefined;
+    careerDocumentsScreen.unmount();
+    held.panel.remove();
+    held.page.id = 'main-content'; held.page.hidden = false; held.page.removeAttribute('inert');
+    return held;
+  }
+
+  function returnFromCvImport() {
+    const held = closeCvImport();
+    held?.position.restore();
+    held?.returned();
+  }
+
+  /** Open the place where an applicant is confirmed, keeping the goal and page to come back to. */
   function openApplicantSetup() {
-    let from: Detail, focus: string;
-    if (route.kind === 'followed-companies') [from, focus] = [route.from, 'open-followed-companies'];
-    else if (route.kind === 'verified-openings') [from, focus] = [route.from, route.history ? 'verified-opening-history' : 'verified-openings'];
-    else if (route.kind === 'prior-application-history') [from, focus] = [route.from, 'campaign-shortlist-heading'];
-    else if (route.kind === 'agent-tool') [from, focus] = [route.from.from, route.tool.kind];
+    const verified = (history: boolean) => history
+      ? { focus: 'verified-opening-history', page: 'requirements and evidence' }
+      : { focus: 'verified-openings', page: 'previously verified openings' };
+    let back: NonNullable<typeof profileGoalReturn>;
+    if (route.kind === 'followed-companies') back = { from: route.from, focus: 'open-followed-companies', page: 'followed companies' };
+    else if (route.kind === 'verified-openings') back = { from: route.from, ...verified(route.history) };
+    else if (route.kind === 'prior-application-history') back = { from: route.from, focus: 'campaign-shortlist-heading',
+      page: 'application history', posting: route.posting };
+    else if (route.kind === 'agent-tool') back = { from: route.from.from, ...verified(route.tool.kind === 'verified-opening-history') };
     else return;
     leaveCurrentGoal(() => {
       epoch++; refreshAfterToday = false;
-      profileGoalReturn = { from, focus };
+      profileGoalReturn = back;
       route = { kind: 'profile' };
       render();
       profile.openApplicantSetup();
     });
+  }
+
+  /** Reopen the saved goal, then the page which asked for applicant setup. */
+  async function reopenChosenPage() {
+    if (!profileGoalReturn) return;
+    const { from, focus, posting } = profileGoalReturn;
+    profileGoalReturn = undefined;
+    const opening = openGoal(from.id, from.origin, focus, from.expandedSources);
+    const owner = epoch;
+    await opening;
+    if (disposed || epoch !== owner || route.kind !== 'detail' || route.state !== 'ready') return;
+    if (!posting) { content.querySelector<HTMLButtonElement>(`[data-action="${focus}"]`)?.click(); return; }
+    const child = route.entry?.openApplicationHistory(posting);
+    route = priorHistoryRoute(rememberOpenSources(route), posting, child);
+    render();
   }
 
   /** Verified openings and History explain their own state, so add only the missing profile. */
@@ -1967,6 +2041,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function onClick(event: Event) {
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-action]') : null;
     if (!target || !root.contains(target) || target.closest('[hidden], [inert]')) return;
+    // These exits leave from the page under the import, so its own questions can be seen.
+    if (target.dataset.action === 'today' || target.dataset.action === 'settings') closeCvImport();
     switch (target.dataset.action) {
       case 'verified-opening-history':
       case 'verified-openings': {
@@ -2304,6 +2380,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     schedule?.dispose();
     disposed = true;
     releaseInspectionNavigation?.();
+    closeCvImport();
     closeWritingProfile();
     cancelGoalDeparture();
     mountedEntry?.close();

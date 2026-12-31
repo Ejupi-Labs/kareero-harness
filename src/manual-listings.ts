@@ -69,7 +69,8 @@ export function mountManualListings(
     host, panel: screen.content.parentElement!, identity: 'manual-listing', workspace,
     unsaved: () => Object.values(draft).some(value => value !== '') && !recorded(),
     typed: () => draft,
-    fallback: () => screen.content.parentElement!.querySelector<HTMLElement>('button') ?? heading,
+    // Only a button which returns to editing, never one which saves.
+    fallback: () => screen.content.parentElement!.querySelector<HTMLElement>('[data-return-to-edits]') ?? heading,
   });
   let live = true;
   let revision = 0;
@@ -108,8 +109,14 @@ export function mountManualListings(
     screen.show(title, message, { item, controls });
   }
 
+  function returnToEdits(label: string) {
+    const control = screen.action(label, edit);
+    control.dataset.returnToEdits = '';
+    return control;
+  }
+
   function heldDraft() {
-    return draftSave ? [screen.action('Resume listing draft', edit)] : [];
+    return draftSave ? [returnToEdits('Resume listing draft')] : [];
   }
 
   function stored() {
@@ -431,7 +438,7 @@ export function mountManualListings(
           if (!isPendingListingAction(action)) { status.textContent = 'A listing identity could not be created.'; return; }
           draftSave = action;
           void dispatch(action);
-        }, true), screen.action('Back to editing', edit), screen.action('Cancel import', cancel));
+        }, true), returnToEdits('Back to editing'), screen.action('Cancel import', cancel));
       screen.focus(heading);
     };
     const actions = node(doc, 'div');

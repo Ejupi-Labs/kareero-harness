@@ -863,6 +863,8 @@ mod linux {
     mod vacancy_history;
     pub use vacancy_history::*;
 
+    #[cfg(feature = "asked-questions")]
+    pub mod asked_questions;
     mod prepared_pair;
     pub use prepared_pair::*;
 
@@ -1029,6 +1031,9 @@ pub use linux::{
     with_original_mail_catalog, with_original_mail_history, write_first_employer_pair,
     write_prepared_pair,
 };
+
+#[cfg(all(feature = "asked-questions", target_os = "linux"))]
+pub use linux::asked_questions;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

@@ -7,7 +7,7 @@ export function editableStart(target: DOMRect, style: CSSStyleDeclaration) {
 
 /** Keep the entire ring and, when it fits, the associated label or decision in view. */
 export function revealWorkspaceControl(
-  control: HTMLElement, context?: HTMLElement | null, continuation?: HTMLElement | null, clearance = 10,
+  control: HTMLElement, context?: HTMLElement | null, continuation?: HTMLElement | HTMLElement[] | null, clearance = 10,
 ) {
   const view = control.ownerDocument.defaultView;
   if (!view || !control.isConnected) return;
@@ -58,7 +58,8 @@ export function revealWorkspaceControl(
   }
   if (!include(resultHeading())) {
     // Keep the opened copy's identity next to the heading before adding the start of its text.
-    if (include(context)) include(continuation);
+    // Of several parts, add as many as fit in their order.
+    if (include(context)) [continuation].flat().every(part => include(part));
     else if (!include(adjacentReason()) && !include(identity)) {
       const explanation = context?.querySelector('[data-focus-explanation]:not([hidden])');
       if (control.getAttribute('aria-invalid') === 'true' || explanation?.contains(control)) include(explanation);

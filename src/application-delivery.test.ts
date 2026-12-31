@@ -253,6 +253,17 @@ it('keeps Gmail available when the browser form is unsupported without starting 
   expect(key('open')).toBeNull();
 });
 
+it('names where a closed posting may have gone when the browser form is refused', async () => {
+  delivery(command => {
+    if (command.action === 'status') return { kind: 'ready' };
+    return Promise.reject({ code: 'vacancy_closed' });
+  });
+  await flush();
+  click('open');
+  await flush();
+  expect(root.textContent).toContain('It may have moved to another address: search again to find it');
+});
+
 it.each([uncertain, confirmed])('retains the $kind proof, selection and focus on a failed check', async receipt => {
   let checks = 0;
   let reject!: () => void;
@@ -600,4 +611,20 @@ it('says the entries are kept when the form session ends during a refusal', asyn
   await flush();
   expect(root.textContent).toContain('Kareero could not check this application.');
   expect(root.textContent).toContain('What you typed is kept and is filled in again');
+});
+
+it('promises no new form for typed entries once the posting is gone', async () => {
+  delivery(command => {
+    if (command.action === 'status') return { kind: 'ready' };
+    if (command.action === 'open') return letter;
+    return Promise.reject({ code: 'vacancy_closed' });
+  });
+  await flush();
+  click('open');
+  await flush();
+  fill();
+  click('review');
+  await flush();
+  expect(root.textContent).toContain('The official source no longer lists this posting.');
+  expect(root.textContent).not.toContain('What you typed is kept');
 });

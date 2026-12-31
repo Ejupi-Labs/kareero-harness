@@ -38,11 +38,12 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
     host.replaceChildren(heading, status, body);
     heading.focus();
     // The open application's two forms, held here so that a redraw keeps them.
-    let forms: { typed(): unknown; unsaved(): boolean } | null = null;
+    let forms: { typed(): unknown; unsaved(): boolean; discard(): void } | null = null;
     const unsaved = holdTypedForm({
       host, panel: body, identity: 'application-followup', workspace,
       unsaved: () => !!forms?.unsaved(),
       typed: () => forms?.typed(),
+      discarded: () => forms?.discard(),
       fallback: () => body.querySelector<HTMLElement>('textarea, button') ?? heading,
     });
 
@@ -247,6 +248,8 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
       let saved: Followup | null = null;
       forms = {
         typed: () => draft,
+        // Words of a refused save which no form has shown again go with the rest.
+        discard: () => { refused.delete(attempt.attemptId); },
         unsaved() {
           const change = pending.get(attempt.attemptId)?.request.change;
           const note = draft.note?.trim() ? draft.note : null;

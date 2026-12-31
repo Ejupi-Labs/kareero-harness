@@ -9,6 +9,8 @@ pub(crate) enum ReadError {
     Refused,
     Unavailable,
     InvalidResponse,
+    /// The source answered that it has no such record.
+    Gone,
 }
 
 pub(crate) async fn get(host: &str, api_url: &str) -> Result<Vec<u8>, ReadError> {
@@ -53,6 +55,9 @@ where
     let mut response = send(client, request)
         .await
         .map_err(|_| ReadError::Unavailable)?;
+    if matches!(response.status().as_u16(), 404 | 410) {
+        return Err(ReadError::Gone);
+    }
     if !response.status().is_success() {
         return Err(ReadError::Unavailable);
     }

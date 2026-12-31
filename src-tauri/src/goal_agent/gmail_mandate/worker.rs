@@ -263,13 +263,7 @@ fn record_turn(tx: &Transaction<'_>, mandate: &mut Mandate, mut outcome: Value) 
 const PASSED_BY_KEPT: usize = 20;
 
 impl Mandate {
-    fn pass_by(
-        &mut self,
-        job: &AttemptSnapshot,
-        reason: &str,
-        exclusion: Option<String>,
-        at: i64,
-    ) {
+    fn pass_by(&mut self, job: &AttemptSnapshot, reason: &str, exclusion: Option<String>, at: i64) {
         self.passed_by.push(PassedBy {
             title: job.title.clone(),
             employer: job

@@ -637,10 +637,12 @@ fn a_history_from_a_later_version_is_refused() {
 /// Unit tests at the end of a file are not senders. A test module which is only
 /// declared there, without its body, ends nothing.
 fn without_unit_tests(text: &str) -> &str {
-    let end = text.match_indices("#[cfg(test)]\n").find(|(at, attribute)| {
-        let line = text[at + attribute.len()..].lines().next().unwrap_or("");
-        line.trim_start_matches("pub(crate) ").starts_with("mod ") && line.ends_with('{')
-    });
+    let end = text
+        .match_indices("#[cfg(test)]\n")
+        .find(|(at, attribute)| {
+            let line = text[at + attribute.len()..].lines().next().unwrap_or("");
+            line.trim_start_matches("pub(crate) ").starts_with("mod ") && line.ends_with('{')
+        });
     end.map_or(text, |(at, _)| &text[..at])
 }
 
@@ -739,7 +741,10 @@ fn nothing_hands_an_application_over_without_claiming_it() {
         &[
             ("controlled_portal.rs", 2),
             ("crates/provider-connections/src/gmail.rs", 1),
-            ("crates/provider-connections/src/gmail_handoff_transport.rs", 1),
+            (
+                "crates/provider-connections/src/gmail_handoff_transport.rs",
+                1,
+            ),
             ("model_transport.rs", 2),
             ("model_transport/reviewed_letter.rs", 1),
             ("portal_checkpoint.rs", 1),
@@ -903,7 +908,11 @@ fn a_name_typed_without_its_space_is_asked_about_in_a_reviewed_send() {
     }
     // Only whole words of the longer name count.
     assert_eq!(
-        verdict(&[exclusion("Acme Bake")], &employer("Acme Bakery"), REVIEWED),
+        verdict(
+            &[exclusion("Acme Bake")],
+            &employer("Acme Bakery"),
+            REVIEWED
+        ),
         None
     );
 }

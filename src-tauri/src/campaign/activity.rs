@@ -132,6 +132,8 @@ struct Row {
     revoked: bool,
     unresolved_current: bool,
     unresolved_earlier: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    paused_after_lost_replies: bool,
     last: Last,
 }
 
@@ -158,6 +160,7 @@ enum Outcome {
     Partial,
     Rejected,
     Unavailable,
+    NotSent,
     InvalidResponse,
     Uncertain,
 }
@@ -169,6 +172,7 @@ impl Outcome {
             "partial" => Self::Partial,
             "rejected" => Self::Rejected,
             "unavailable" => Self::Unavailable,
+            "not_sent" => Self::NotSent,
             "invalid_response" => Self::InvalidResponse,
             "uncertain" => Self::Uncertain,
             _ => return None,
@@ -566,12 +570,15 @@ fn check_debits(
     revision: i64,
     used: u8,
 ) -> ActivityResult<()> {
-    // Every current attempt debits this revision in the same writer transaction.
+    // Every current attempt debits this revision in the same writer transaction,
+    // and one which sent nothing gives the run back with its result.
     // The existing unique index bounds this check even when older history overflows.
     let recorded: i64 = tx
         .query_row(
             "SELECT count(*) FROM (
-            SELECT 1 FROM attempts WHERE campaign=?1 AND revision=?2 LIMIT ?3
+            SELECT 1 FROM attempts WHERE campaign=?1 AND revision=?2
+            AND CASE WHEN json_valid(evidence) THEN json_extract(evidence,'$.notSentSinceDue') END IS NULL
+            LIMIT ?3
          )",
             params![campaign, revision, i64::from(used) + 1],
             |r| r.get(0),
@@ -600,6 +607,9 @@ fn project_row(
     let controls = activity_controls(tx, &campaign, revision)?;
     check_debits(tx, &campaign, revision, used)?;
     let (unresolved_current, unresolved_earlier) = unresolved(tx, &campaign, revision)?;
+    let paused_after_lost_replies = controls.paused
+        && !controls.revoked
+        && worker::paused_after_losses(tx, &campaign, revision).map_err(unavailable)?;
     let last = last_attempt(
         tx,
         &campaign,
@@ -622,6 +632,7 @@ fn project_row(
         revoked: controls.revoked,
         unresolved_current,
         unresolved_earlier,
+        paused_after_lost_replies,
         last,
     })
 }

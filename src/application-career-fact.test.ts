@@ -511,7 +511,7 @@ describe.each([false, true])('First career fact while preparing a local applicat
     v.button('Add a career fact');
     expect(v.host.textContent).toContain(title);
     expect(v.host.textContent).toContain(goalTitle);
-    expect(v.host.textContent).not.toContain('Set up writing for this workspace');
+    expect(v.host.textContent).not.toContain('Open applicant setup');
     type(v.host.querySelector<HTMLTextAreaElement>('#profile-contribution')!, description);
     v.button('Back to application');
     await flush();

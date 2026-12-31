@@ -51,6 +51,9 @@ impl Error {
             Some("store_unavailable") => "store_unavailable",
             Some("write_outcome_unknown") => "write_outcome_unknown",
             Some("validation") => "validation",
+            Some("vacancy_changed") => "vacancy_changed",
+            Some("vacancy_check_needed") => "vacancy_check_needed",
+            Some("vacancy_closed") => "vacancy_closed",
             _ => "companion_unavailable",
         };
         Self {
@@ -544,7 +547,31 @@ fn select_disclosures(
     Ok(selected)
 }
 
+/// Name a changed or closed posting before the inspection check, which refuses
+/// it too but cannot say why. Opening a form sends nothing, so an old check may
+/// still open one.
+fn refuse_withdrawn_posting(root: &Path, selection: &Selection) -> Result<()> {
+    match crate::campaign::source_check::send_hold(
+        root,
+        selection.reference.campaign_id,
+        selection.assessment_id,
+        crate::campaign::now(),
+    ) {
+        Ok(Some(code @ ("vacancy_changed" | "vacancy_closed"))) => {
+            Err(employer_exclusions::named_first(
+                root,
+                &selection.packet.clone().into(),
+                None,
+                AgentError::new(code),
+            )
+            .into())
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn page_to_attach(root: &Path, selection: &Selection) -> Result<String> {
+    refuse_withdrawn_posting(root, selection)?;
     current_inspection(
         root,
         selection.reference,
@@ -574,6 +601,7 @@ pub fn check_employer(root: &Path, selection: &Selection) -> Result<()> {
 }
 
 pub fn hosted_route(root: &Path, selection: &Selection) -> Result<HostedRoute> {
+    refuse_withdrawn_posting(root, selection)?;
     let inspection = current_inspection(
         root,
         selection.reference,
@@ -648,6 +676,7 @@ impl ReviewedApplication {
         form: WitnessedForm,
         choices: Vec<Choice>,
     ) -> Result<Self> {
+        refuse_withdrawn_posting(root, &selection)?;
         let inspection = current_inspection(
             root,
             selection.reference,
@@ -676,7 +705,9 @@ impl ReviewedApplication {
             placement_digest: String::new(),
             expires_at: form.expires_at,
         };
-        let (packet, members) = binding.materials(root)?;
+        let (packet, members) = binding.materials(root).map_err(|refusal| {
+            employer_exclusions::named_first(root, &binding.packet, None, refusal)
+        })?;
         // Also asked here: an exclusion can be saved while the form is open.
         employer_exclusions::check_saved(root, packet.source())?;
         let disclosures = select_disclosures(&form.controls, choices, packet.members(), &members)?;
@@ -824,6 +855,14 @@ pub fn stop(root: &Path, goal_id: Uuid, approval: Approval) -> Result<Status> {
 #[cfg(test)]
 mod host_refusal_tests {
     use super::*;
+
+    #[test]
+    fn a_refused_vacancy_check_keeps_its_reason() {
+        for code in ["vacancy_check_needed", "vacancy_changed", "vacancy_closed"] {
+            let error = Error::from_host(&serde_json::json!({ "code": code }));
+            assert_eq!(error.code, code);
+        }
+    }
 
     #[test]
     fn a_personal_letter_refused_by_the_host_still_names_the_letter() {

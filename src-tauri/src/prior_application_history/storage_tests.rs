@@ -97,6 +97,14 @@ impl ReportWritingNamespace for FixtureNamespace {
     fn committed_writing_directory(&self) -> &File {
         &self.child
     }
+    fn originals_current_with(&self, at: PreparedPairUse, own: &dyn Fn() -> bool) -> bool {
+        self.originals_current(at) && own()
+    }
+    fn admit_content_writes_with(&self, own: &dyn Fn() -> bool) -> bool {
+        self.originals_current_with(PreparedPairUse::OriginalObjects, own)
+            && self.admit_content_writes()
+            && self.originals_current_with(PreparedPairUse::OriginalObjects, own)
+    }
 }
 
 impl OriginalReportForm {
@@ -1445,6 +1453,14 @@ fn first_report_format_holds_the_live_posting_at_the_pager_commit_cut() {
         }
         fn committed_writing_directory(&self) -> &File {
             self.namespace.committed_writing_directory()
+        }
+        fn originals_current_with(&self, at: PreparedPairUse, own: &dyn Fn() -> bool) -> bool {
+            self.originals_current(at) && own()
+        }
+        fn admit_content_writes_with(&self, own: &dyn Fn() -> bool) -> bool {
+            self.originals_current_with(PreparedPairUse::OriginalObjects, own)
+                && self.admit_content_writes()
+                && self.originals_current_with(PreparedPairUse::OriginalObjects, own)
         }
     }
 

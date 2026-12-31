@@ -420,11 +420,32 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
         store.apply_existing(input.request(), "update", &input, action)
     } else {
         store.apply(input.request(), "update", &input, action)
-    }?;
+    }
+    .map_err(|refusal| excluded_first(root, &input, refusal))?;
     if report {
         employer_replies::confirms_request(&change.session, &input)?;
     }
     Ok(change.session)
+}
+
+/// A review or approval refused for its vacancy names an excluded employer first.
+fn excluded_first(root: &Path, input: &UpdateInput, refusal: AgentError) -> AgentError {
+    match &input.action {
+        UpdateAction::ReviewApplication {
+            recipient,
+            campaign_packet: Some(packet),
+            ..
+        } => employer_exclusions::named_first(
+            root,
+            &packet.operation,
+            delivery::address(recipient).ok().as_deref(),
+            refusal,
+        ),
+        UpdateAction::ApproveApplication { application_id, .. } => {
+            delivery::excluded_application_first(root, &input.goal_id, application_id, refusal)
+        }
+        _ => refusal,
+    }
 }
 
 struct LocalModelAdapter<'a> {

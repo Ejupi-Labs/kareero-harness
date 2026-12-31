@@ -3,6 +3,7 @@ import { holdTypedForm, leaveOpenWording } from './unsaved-wording-departure';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
 import type { Goal } from './local-goals';
 import { mountCampaignRunSettings } from './campaign-run-settings';
+import { lostRepliesPauseText } from './local-campaign-run-settings';
 import { createProfileAdapter, type Fact, type ProfileAdapter } from './local-profile-facts';
 import { newMatching, prepareMatching, type MatchingDraft } from './campaign-matching';
 import { matchingForm, matchingSummary } from './campaign-matching-form';
@@ -56,7 +57,7 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
   const unsavedSearch = () => JSON.stringify(typed()) !== JSON.stringify(typedSearch(emptyDraft(), newMatching()));
   // What was typed when a discard was chosen, and whether the exit is the step to Connections.
   let discarded: string | null = null, toConnections = false;
-  let factList: Fact[] | null = null, loadingFacts = false;
+  let factList: Fact[] | null = null, factRead: Promise<void> | null = null;
   let candidateView: ReturnType<typeof mountCandidateReview> | null = null;
   let catalogPage: { after: string | null; next: string | null; campaigns: Campaign[] } | null = null;
   let state: DiscoveryStatus | null = null;
@@ -143,23 +144,24 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
     if (catalogPage) await readPage(catalogPage.after);
     return saved;
   }
-  async function loadFacts() {
-    if (loadingFacts || factList !== null) return;
-    loadingFacts = true;
-    try {
-      const read = await (options.profile ?? createProfileAdapter()).list();
-      if (active && read.ok) {
-        factList = read.value;
-        // A kept search can name contributions which have changed since they were ticked.
-        matching.selectedFacts = matching.selectedFacts.filter(ref =>
-          read.value.some(fact => fact.id === ref.id && fact.revision === ref.revision));
-        if (!candidateView && !busy && !review) {
-          const panel = body.querySelector<HTMLElement>('[data-matching-facts]');
-          const updated = formForMatching().querySelector('[data-matching-facts]');
-          if (panel && updated) panel.replaceWith(updated);
-        }
+  /** Resolves once the read in progress, or the one this starts, has been compared with the ticks. */
+  function loadFacts() {
+    if (factList !== null) return Promise.resolve();
+    return factRead ??= readFacts().finally(() => { factRead = null; });
+  }
+  async function readFacts() {
+    const read = await (options.profile ?? createProfileAdapter()).list();
+    if (active && read.ok) {
+      factList = read.value;
+      // A kept search can name contributions which have changed since they were ticked.
+      matching.selectedFacts = matching.selectedFacts.filter(ref =>
+        read.value.some(fact => fact.id === ref.id && fact.revision === ref.revision));
+      if (!candidateView && !busy && !review) {
+        const panel = body.querySelector<HTMLElement>('[data-matching-facts]');
+        const updated = formForMatching().querySelector('[data-matching-facts]');
+        if (panel && updated) panel.replaceWith(updated);
       }
-    } finally { loadingFacts = false; }
+    }
   }
   function formForMatching() {
     const form = matchingForm(doc, matching, factList, id => {
@@ -255,6 +257,9 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
           return 'Search saved. Checking approved official sources.';
         }
       }
+      if (outcome === 'not_sent') {
+        return 'Nothing was sent because the connection could not be opened. No run was used.';
+      }
       return outcome === 'idle' ? 'That scheduled run is no longer available. Current campaign state is shown.'
         : 'The saved campaign result is shown below.';
     }, 'This search could not be confirmed. Check campaigns before another action.', true);
@@ -272,7 +277,15 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
     card.append(el('h2', 'Campaign'), el('p', campaignStates[campaign.status]),
       showPlan(campaign.plan, campaign.effectiveSearchBudget),
       facts([['Runs used', String(campaign.used)], ['Next scheduled run', utc(campaign.nextDue)]]));
+    if (campaign.status === 'paused' && campaign.pausedAfterLostReplies === true) {
+      // An expired plan's text offers no Resume, so nothing says where it is.
+      const where = campaign.plan.expiresAt > Math.floor(Date.now() / 1000) ? ' Resume is in Run settings.' : '';
+      card.append(el('p', lostRepliesPauseText(campaign.plan, campaign.used) + where));
+    }
     const now = Math.floor(Date.now() / 1000);
+    if (campaign.plan.expiresAt <= now) {
+      card.append(el('p', 'No new search runs under this plan. What it already found stays usable.'));
+    }
     const canRun = campaign.status === 'active' && campaign.nextDue <= now && campaign.plan.expiresAt > now
       && state?.connections?.some(item => item.id === campaign.plan.connectionId && item.generation === campaign.plan.connectionGeneration);
     const settings = button('Run settings', () => {
@@ -359,6 +372,12 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
     try { selected = prepareMatching(matching, choice); }
     catch (error) { notice.textContent = error instanceof Error ? error.message : 'Check the matching criteria.'; return; }
     void operation('Preparing the local review…', async () => {
+      // The ticks of a kept search are compared with what is confirmed now before they are reviewed.
+      if (selected?.selectedFacts.length) {
+        await loadFacts();
+        if (!active) return '';
+        selected.selectedFacts = matching.selectedFacts.map(ref => ({ ...ref }));
+      }
       const request: ReviewRequest = {
         version: 1, requestId: makeId(), campaignId: makeId(), expectedRevision: 0,
         goalId: goal.id, connectionId: choice.id, connectionGeneration: choice.generation,

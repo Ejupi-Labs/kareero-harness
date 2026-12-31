@@ -240,6 +240,37 @@ it.each([
   expect(view.native.mock.calls).toEqual([[command, envelope('first')]]);
 });
 
+it('names a pause after lost replies and shows a search that was never sent without using a run', async () => {
+  const lost = { ...second, paused: true, pausedAfterLostReplies: true };
+  const offline = { ...first, unresolvedEarlier: false, paused: false, used: 0,
+    last: { kind: 'attempt', revision: first.revision, startedAt: checkedAt - 60, outcome: 'not_sent' } };
+  const view = openApp(vi.fn<Invoke>().mockResolvedValueOnce(page([offline, lost])));
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  expect(view.host.textContent).toContain('Not sent: no connection');
+  expect(view.host.textContent).toContain('Paused after three searches without a confirmed reply');
+  expect(view.host.textContent).toContain('under this plan wait too. Open Run settings to resume');
+});
+
+it('offers no Resume after lost replies when no approved run is left', async () => {
+  const spent = { ...second, paused: true, pausedAfterLostReplies: true, used: second.maxRuns, unresolvedCurrent: true,
+    last: { kind: 'attempt', revision: second.revision, startedAt: checkedAt - 60, outcome: 'uncertain' } };
+  const view = openApp(vi.fn<Invoke>().mockResolvedValueOnce(page([spent])));
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  expect(view.host.textContent).toContain('under this plan wait too');
+  expect(view.host.textContent).not.toContain('Open Run settings to resume');
+});
+
+it('offers no Resume after lost replies when the plan has expired', async () => {
+  const ended = { ...second, paused: true, pausedAfterLostReplies: true, used: 0, expiresAt: checkedAt };
+  const view = openApp(vi.fn<Invoke>().mockResolvedValueOnce(page([ended])));
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  expect(view.host.textContent).toContain('under this plan wait too');
+  expect(view.host.textContent).not.toContain('Open Run settings to resume');
+});
+
 function viewportAt960By700(control: HTMLElement, top: number) {
   const descriptor = Object.getOwnPropertyDescriptor(window, 'visualViewport');
   Object.defineProperty(window, 'visualViewport', {
@@ -936,7 +967,7 @@ it.each(['confirmed blocker', 'settled', 'unavailable', 'stale'])(
     const warning = history.querySelector<HTMLElement>('.campaign-run-warning')!;
     expect(warning.hidden).toBe(false);
     expect(warning.textContent).toContain('may already have reached the provider');
-    expect(warning.textContent).toContain('blocks another automatic search');
+    expect(warning.textContent).toContain('stays counted as a run and is not repeated');
     expect(history.querySelector('[role="status"]')?.textContent).toMatch(/Checking recorded runs/);
     const fresh = { ...unconfirmedRuns, row: second, runs: [] };
     if (outcome === 'confirmed blocker') {

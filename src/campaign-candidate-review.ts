@@ -69,7 +69,9 @@ export function mountCandidateReview(host: HTMLElement, scope: CandidateScope, s
       ? 'Kareero reads the listed sources and compares verified postings with the reviewed criteria.'
       : 'This campaign has no matching mandate. Eligible vacancies require a separate assessment.';
     const title = doc.createElement('h3'); title.textContent = readable(state.status);
-    const time = doc.createElement('p'); time.textContent = 'Authorization expires ' + new Date(state.expiresAt * 1000).toUTCString();
+    const time = doc.createElement('p'); const ends = new Date(state.expiresAt * 1000).toUTCString();
+    time.textContent = state.expiresAt > Math.floor(Date.now() / 1000) ? 'Authorization expires ' + ends
+      : 'This plan ended ' + ends + '. Nothing new is read or assessed under it. Vacancies already found eligible can still be prepared.';
     const list = candidateList(doc, state, assessmentId => busy || mustCheck ? undefined :
       navigation.button({ goalId: scope.goalId, campaignId: scope.campaignId, assessmentId }, 'Prepare application'));
     content.append(title, description, time, list);

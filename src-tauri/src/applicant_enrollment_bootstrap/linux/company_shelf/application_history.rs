@@ -1,6 +1,6 @@
 //! Applicant-reported events on one exact historical company draft.
 use super::{
-    ReadyShelf,
+    CompanyReader, ReadyShelf,
     check::{PendingValue, ReleasedValue},
     follow::{SourceEvidence, require_source_evidence},
     open_application::{self, Draft},
@@ -136,9 +136,9 @@ impl Read<'_> {
         &self,
         root: &CompanyWritingRoot<'_>,
         goal: Uuid,
-        live: &dyn Fn() -> std::result::Result<(), Unavailable>,
+        reader: &dyn CompanyReader,
     ) -> std::result::Result<PendingRead, Unavailable> {
-        PendingValue::read(root, goal, live, |rows, ready| {
+        PendingValue::read(root, goal, reader, |rows, ready| {
             self.project(rows, ready, goal)
         })
         .map(PendingRead)
@@ -149,11 +149,11 @@ impl Read<'_> {
         prior: PendingRead,
         root: &CompanyWritingRoot<'_>,
         goal: Uuid,
-        live: &dyn Fn() -> std::result::Result<(), Unavailable>,
+        reader: &dyn CompanyReader,
     ) -> std::result::Result<ReleasedRead, Unavailable> {
         prior
             .0
-            .release(root, goal, live, |rows, ready| {
+            .release(root, goal, reader, |rows, ready| {
                 self.project(rows, ready, goal)
             })
             .map(ReleasedRead)

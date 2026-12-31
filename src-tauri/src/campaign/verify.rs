@@ -5,6 +5,7 @@ pub(super) mod official_api;
 pub(super) mod public_opening_request;
 #[cfg(any(test, target_os = "linux"))]
 pub(super) mod public_openings;
+pub(crate) mod source_check;
 use crate::vacancy_assessment::{
     matching::AssessmentBinding, official_observation::OfficialObservation,
 };
@@ -36,12 +37,12 @@ enum Reader {
     JobPosting,
 }
 
-pub(super) enum RouteRequest {
+pub(crate) enum RouteRequest {
     Greenhouse(VerifyRequest),
     JobPosting(ReadRequest),
     OfficialApi(provider_connections::ats_posting::Target),
 }
-pub(super) enum RouteOutcome {
+pub(crate) enum RouteOutcome {
     Greenhouse(VerifyOutcome),
     GreenhouseWithPage(VerifyOutcome, Option<Box<ReportedPage>>),
     JobPosting(ReadOutcome),
@@ -436,10 +437,30 @@ pub(super) struct Receipt {
     generic_channels: Option<super::job_posting::PrivateChannels>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) official_api: Option<official_api::SourceRead>,
+    /// The person's latest check of this posting, after it was verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    later_check: Option<source_check::LaterCheck>,
 }
 
 impl Receipt {
+    /// What the person's latest check found against this posting, if anything.
+    pub(super) fn withdrawn(&self) -> Option<source_check::Found> {
+        self.later_check
+            .and_then(source_check::LaterCheck::withdrawn)
+    }
+
+    /// The complete official observation of a posting which no later check
+    /// found changed or closed.
     fn complete_greenhouse_observation(&self) -> Option<&OfficialObservation> {
+        if self.withdrawn().is_some() {
+            return None;
+        }
+        self.read_greenhouse_observation()
+    }
+
+    /// The complete official observation as it was read, whatever a later
+    /// check found.
+    fn read_greenhouse_observation(&self) -> Option<&OfficialObservation> {
         let Receipt {
             state: State::Verified,
             posting: Some(posting),
@@ -713,6 +734,50 @@ pub(super) fn companion_source(evidence: &Evidence, id: Uuid) -> Result<String> 
     Ok(receipt.source_url.clone())
 }
 
+/// Other verified reads of one posting which are newer than the given one, or
+/// disagree with it at the same moment.
+const COMPETING: &str = "FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
+      WHERE attempts.status='completed'
+        AND json_extract(receipts.value, '$.state')='verified'
+        AND json_extract(receipts.value, '$.id')<>?1
+        AND COALESCE(json_extract(receipts.value, '$.officialApi.authority'), 'greenhouse')=?6
+        AND json_extract(receipts.value, '$.posting.tenant')=?2
+        AND json_extract(receipts.value, '$.posting.postingId')=?3
+        AND (json_extract(receipts.value, '$.posting.observedAt')>?4
+          OR (json_extract(receipts.value, '$.posting.observedAt')=?4
+            AND json_extract(receipts.value, '$.posting.responseSha256')<>?5))";
+
+/// The plan whose newer read of the same posting replaced a saved one.
+pub(super) fn replaced_by(tx: &Connection, receipt: &Receipt) -> Result<Option<Uuid>> {
+    use rusqlite::OptionalExtension;
+    let Some(posting) = receipt.posting.as_ref() else {
+        return Ok(None);
+    };
+    let authority = receipt
+        .official_api
+        .as_ref()
+        .map_or("greenhouse", |api| api.authority.as_str());
+    tx.query_row(
+        &format!(
+            "SELECT attempts.campaign {COMPETING}
+             ORDER BY json_extract(receipts.value, '$.posting.observedAt') DESC LIMIT 1"
+        ),
+        params![
+            receipt.id.to_string(),
+            posting.tenant,
+            posting.posting_id,
+            posting.observed_at,
+            posting.response_sha256,
+            authority,
+        ],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(database_error)?
+    .map(|campaign| Uuid::parse_str(&campaign).map_err(|_| Error::StoreUnavailable))
+    .transpose()
+}
+
 pub(super) fn load_for_matching(
     tx: &Transaction<'_>,
     binding: &AssessmentBinding,
@@ -930,16 +995,6 @@ fn load_matching_observation(
     if !posting.agrees_with(observation, receipt, authority) {
         return Err(Error::StoreUnavailable);
     }
-    const COMPETING: &str = "FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
-          WHERE attempts.status='completed'
-            AND json_extract(receipts.value, '$.state')='verified'
-            AND json_extract(receipts.value, '$.id')<>?1
-            AND COALESCE(json_extract(receipts.value, '$.officialApi.authority'), 'greenhouse')=?6
-            AND json_extract(receipts.value, '$.posting.tenant')=?2
-            AND json_extract(receipts.value, '$.posting.postingId')=?3
-            AND (json_extract(receipts.value, '$.posting.observedAt')>?4
-              OR (json_extract(receipts.value, '$.posting.observedAt')=?4
-                AND json_extract(receipts.value, '$.posting.responseSha256')<>?5))";
     let args = params![
         binding.verification_id.to_string(),
         posting.tenant,
@@ -1423,6 +1478,7 @@ where
         generic_posting: None,
         generic_channels: None,
         official_api: None,
+        later_check: None,
     });
     update(tx, input.campaign_id, input.operation_id, &saved)?;
 
@@ -1988,6 +2044,7 @@ mod tests {
                         generic_posting: None,
                         generic_channels: None,
                         official_api: None,
+                        later_check: None,
                     }],
                     ..Evidence::default()
                 });

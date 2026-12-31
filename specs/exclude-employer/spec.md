@@ -12,7 +12,7 @@ An applicant can explicitly exclude a verified employer from active searches and
 
 ### The promise
 
-Kareero will not send an application to an excluded employer or fill in its form. It applies to every route which sends: one Gmail application, a list of Gmail applications, a recurring approval, filling and submitting a form in the browser, the test portal, and a retry of any of them, including approvals given before the exclusion. Jobs stay visible. Kareero cannot recognise an employer which a listing does not name, a recruiter who posts on its behalf, or another legal name, board account and web domain.
+Kareero will not send an application to an excluded employer or fill in its form. It applies to every route which sends: one Gmail application, a list of Gmail applications, a recurring approval, filling and submitting a form in the browser, the test portal, and a retry of any of them, including approvals given before the exclusion. Jobs stay visible. A [vacancy check](../persistent-campaigns/contracts/shortlist-application.md) sends nothing and lifts no exclusion, and when a check and an exclusion both refuse a send, the exclusion is the reason named. Kareero cannot recognise an employer which a listing does not name, a recruiter who posts on its behalf, or another legal name, board account and web domain.
 
 ### What a person does
 

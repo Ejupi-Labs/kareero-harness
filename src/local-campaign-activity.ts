@@ -9,7 +9,7 @@ export type ActivityRow = {
   campaignId: string; revision: number; query: string; intervalMinutes: number;
   nextDue: number; expiresAt: number; used: number; maxRuns: number;
   backgroundEnabled: boolean; paused: boolean; revoked: boolean;
-  unresolvedCurrent: boolean; unresolvedEarlier: boolean;
+  unresolvedCurrent: boolean; unresolvedEarlier: boolean; pausedAfterLostReplies?: true;
   last: { kind: 'none' | 'unavailable' } | { kind: 'attempt'; revision: number; startedAt: number; outcome: keyof typeof attemptStates };
 };
 export type ActivityPage = { status: 'page'; checkedAt: number; hasPrevious: boolean; hasNext: boolean; rows: ActivityRow[] };
@@ -42,8 +42,11 @@ function goal(value: unknown): value is ActivityRow['goal'] {
 }
 
 function row(value: unknown, checkedAt: number): value is ActivityRow {
+  const lostPause = !!value && typeof value === 'object' && Object.hasOwn(value, 'pausedAfterLostReplies');
   if (!fields(value, 'goal', 'campaignId', 'revision', 'query', 'intervalMinutes', 'nextDue', 'expiresAt', 'used', 'maxRuns',
-    'backgroundEnabled', 'paused', 'revoked', 'unresolvedCurrent', 'unresolvedEarlier', 'last') ||
+    'backgroundEnabled', 'paused', 'revoked', 'unresolvedCurrent', 'unresolvedEarlier', 'last',
+    ...(lostPause ? ['pausedAfterLostReplies'] : [])) ||
+    (lostPause && (value.pausedAfterLostReplies !== true || value.paused !== true)) ||
     !goal(value.goal) || !uuid(value.campaignId) || !integer(value.revision, 1) ||
     typeof value.query !== 'string' || !value.query || value.query !== trimUnicodeWhitespace(value.query) ||
     [...value.query].length > 300 || /[\p{Cc}\p{Cs}]/u.test(value.query) ||
@@ -57,7 +60,8 @@ function row(value: unknown, checkedAt: number): value is ActivityRow {
     return last.kind === 'unavailable' || last.kind === 'none' && !value.unresolvedCurrent && !value.unresolvedEarlier && value.used === 0;
   }
   return fields(last, 'kind', 'revision', 'startedAt', 'outcome') && last.kind === 'attempt' &&
-    integer(last.revision, 1, value.revision) && (last.revision < value.revision || value.used > 0) &&
+    integer(last.revision, 1, value.revision) &&
+    (last.revision < value.revision || value.used > 0 || last.outcome === 'not_sent') &&
     time(last.startedAt) && last.startedAt <= checkedAt &&
     typeof last.outcome === 'string' && Object.hasOwn(attemptStates, last.outcome) &&
     (last.outcome !== 'uncertain' || (last.revision === value.revision ? value.unresolvedCurrent : value.unresolvedEarlier));

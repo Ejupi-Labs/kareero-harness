@@ -4,6 +4,7 @@ import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-r
 import { revealWorkspaceControl } from './workspace-focus';
 import { holdOpenWording, holdTypedForm } from './unsaved-wording-departure';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
+import { mountVacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
 import './application-delivery.css';
 import type { PacketOperation, PacketReceipt, PacketRole } from './campaign-document-packet';
 
@@ -58,6 +59,13 @@ type Options = {
   deadlineMs?: number;
   /** Where exits outside this screen find the entries typed here. */
   workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
+  vacancyCheck?: VacancyCheckAdapter;
+};
+
+const vacancyRefusals: Record<string, string> = {
+  vacancy_check_needed: 'This vacancy was last checked more than 24 hours ago. Use Check this vacancy again, then continue.',
+  vacancy_changed: 'The posting changed since Kareero read it. Kareero will not send for it. Search again to have the new text assessed, or apply on the site yourself.',
+  vacancy_closed: 'The official source no longer lists this posting. Kareero will not send for it. It may have moved to another address: search again to find it, or look on the employer’s own site.',
 };
 
 function matches(expected: DeliveryContext, actual: DeliveryContext) {
@@ -70,7 +78,7 @@ function statusText(state: DeliveryState) {
   switch (state.kind) {
     case 'can_inspect': return 'Inspect the official form in Chrome before selecting any data.';
     case 'ready': return 'Open the reviewed form and attach the tab from Kareero Companion in Chrome.';
-    case 'not_available': return 'Kareero could not verify a supported browser form for this posting.';
+    case 'not_available': return 'Kareero could not verify a supported browser form for this posting. A browser form also needs the plan that found the vacancy, neither renewed, paused nor revoked. You can apply on the site yourself.';
     case 'needs_pairing': return 'Set up Kareero Companion in Chrome to use the browser form.';
     case 'awaiting_person': return 'This page needs your attention in Chrome. Kareero has paused the browser action.';
     case 'permission_required': return 'Chrome needs permission for this site. Use Open approved page in Kareero Companion to review the request.';
@@ -163,8 +171,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const actions = element('div');
   actions.className = 'actions';
   actions.append(back, email);
-  section.append(heading, element('p', binding.source.listingTitle), source, browser, proof, saved, actions,
-    createNeverApply(doc, { goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId }));
+  const neverApply = createNeverApply(doc, { goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId });
+  section.append(heading, element('p', binding.source.listingTitle), source, browser, proof, saved, actions, neverApply);
   section.addEventListener('focusin', event => {
     const target = event.target;
     if (target instanceof HTMLElement && doc.activeElement === target) {
@@ -344,6 +352,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     } catch (error) {
       if (disposed) return;
       const refused = error as { code?: unknown; letterVersion?: unknown } | null;
+      const vacancyRefusal = typeof refused?.code === 'string' && Object.hasOwn(vacancyRefusals, refused.code)
+        ? vacancyRefusals[refused.code] : undefined;
+      if (vacancyRefusal) vacancy?.refresh();
       // The person's word cannot make Kareero submit a form it already filled in.
       if (command.action !== 'submit' && asksAboutEmployer(refused?.code)) {
         employerAnswer.replaceChildren(createEmployerAnswer(doc,
@@ -356,8 +367,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       // Nothing was opened or recorded, so the screen stays as it was, with what was typed.
       failed = !(excluded && (command.action === 'open' || command.action === 'review'));
       // Checking the status before the form is released keeps saying why it stopped.
-      if (excluded && pending) pending.refusal = excluded;
-      message = excluded ?? (refused?.code === 'personal_letter_not_delivered'
+      const refusal = excluded ?? vacancyRefusal;
+      if (refusal && pending) pending.refusal = refusal;
+      message = refusal ?? (refused?.code === 'personal_letter_not_delivered'
         ? personalLetterRefusal(typeof refused.letterVersion === 'string' ? refused.letterVersion : undefined)
         : pending
         ? pending.refusal ?? 'The outcome is still unconfirmed. Check browser status before taking further action.'
@@ -365,7 +377,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
           ? 'Kareero could not check this application. Check browser status before choosing a channel.'
           : 'Kareero could not refresh this application. The last saved status is shown below.');
       // The form session can end while the person deals with a refusal.
-      if (!excluded && !pending && typedEntries()) {
+      // A changed or closed posting gets no new form to fill.
+      const gone = refused?.code === 'vacancy_changed' || refused?.code === 'vacancy_closed';
+      if (!excluded && !gone && !pending && typedEntries()) {
         message += ' What you typed is kept and is filled in again when a new form has the same fields.';
       }
     } finally {
@@ -375,6 +389,10 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     update(message);
   }
 
+  const vacancy = options.vacancyCheck && mountVacancyCheck(doc,
+    { campaignId: binding.campaignId, assessmentId: binding.assessmentId }, { adapter: options.vacancyCheck });
+  // Beside the other things to do with this application, before the employer's exclusion.
+  if (vacancy) section.insertBefore(vacancy.element, neverApply);
   host.replaceChildren(section);
   // Entries are at stake until they are placed in the form.
   const unsaved = holdTypedForm({

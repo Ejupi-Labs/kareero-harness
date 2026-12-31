@@ -183,6 +183,10 @@ pub(crate) fn matches_model(route: &ProviderRoute, requested: &str, returned: &s
 }
 
 pub(crate) fn client() -> Result<Client> {
+    client_builder().build().map_err(|_| Failure::Unavailable)
+}
+
+pub(crate) fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()
         .tls_backend_native()
         .http1_only()
@@ -192,8 +196,6 @@ pub(crate) fn client() -> Result<Client> {
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(0)
         .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|_| Failure::Unavailable)
 }
 
 async fn bounded_response(mut response: reqwest::Response) -> Result<Vec<u8>> {

@@ -72,6 +72,7 @@ const refusals = [
   'goal_not_found', 'vacancy_not_found', 'manual_listing_read_only', 'invalid_state', 'model_unavailable', 'connection_unavailable',
   'application_email_unverified', 'unsupported_mail_attachments', 'personal_letter_not_delivered',
   ...exclusionRefusalCodes,
+  'vacancy_check_needed', 'vacancy_changed', 'vacancy_closed',
 ] as const;
 export type AgentResult = { ok: true; value: AgentSnapshot } | { ok: false; code: typeof refusals[number] | 'unavailable' | 'unconfirmed'; letterVersion?: string };
 export type AgentAdapter = ReturnType<typeof createAgentAdapter>;

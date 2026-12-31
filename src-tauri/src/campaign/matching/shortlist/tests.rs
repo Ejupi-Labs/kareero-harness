@@ -498,15 +498,9 @@ fn bakery_and_operations_shortlists_reopen_from_native_matching_receipts() {
                 cold["otherDecisions"][0]["findings"][0]["finding"]["outcome"],
                 "unknown"
             );
+            // The plan expired at 20; what it found stays eligible.
             let expired = serde_json::to_value(list(root, goal, 21).unwrap()).unwrap();
-            assert_eq!(expired["eligible"], json!([]));
-            assert!(
-                expired["otherDecisions"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|entry| entry["disposition"] == "historical")
-            );
+            assert_eq!(expired, cold);
             let foreign = Uuid::new_v4();
             GoalStore::new(root)
                 .create_goal(crate::goals::CreateGoalInput {
@@ -591,15 +585,8 @@ async fn eligible_shortlist_keeps_verified_current_posting_when_original_history
     assert_eq!(other.len(), 1);
     assert_eq!(other[0]["disposition"], "needs_review");
     assert!(other[0].get("currentPosting").is_none());
-    let expired = read(21);
-    assert_eq!(expired["eligible"], json!([]));
-    assert!(
-        expired["otherDecisions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row.get("currentPosting").is_none())
-    );
+    // The plan expired at 20; its current postings are still shown.
+    assert_eq!(read(21), current);
     assert_eq!(read(12), current);
     assert_eq!(std::fs::read(root.join(FILE)).unwrap(), before);
 }
