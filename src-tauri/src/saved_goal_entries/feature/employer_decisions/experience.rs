@@ -178,7 +178,7 @@ fn ready(editor: Uuid, current: Current) -> Value {
 pub(super) struct NoteVisit<'a> {
     pub owner: &'a HeldWritingOwner<'a>,
     pub entry: store::Entry,
-    pub live: &'a dyn Fn() -> bool,
+    pub live: &'a dyn VisitCheck,
     pub views: &'a DecisionViews,
     pub selected: Option<Selection<'a>>,
 }
@@ -222,10 +222,13 @@ impl NoteVisit<'_> {
         &self,
         target: &Target,
         expires: Instant,
-        run: impl FnOnce(Uuid, &dyn Fn() -> bool) -> Result<T, Unavailable>,
+        run: impl FnOnce(Uuid, &dyn VisitCheck) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
-        let live = || Instant::now() < expires && (self.live)();
-        if !live() {
+        let live = VisitParts {
+            full: || Instant::now() < expires && self.live.current(),
+            between_routes: || Instant::now() < expires && self.live.current_between_routes(),
+        };
+        if !live.current() {
             return Err(Unavailable);
         }
         let result = match target {
@@ -234,11 +237,11 @@ impl NoteVisit<'_> {
                 .as_ref()
                 .ok_or(Unavailable)?
                 .verify(review, |current| {
-                    run(review.evidence().company, &|| live() && current())
+                    run(review.evidence().company, &BothVisits(&live, current))
                 })?,
             Target::History(key) => run(self.historical_employer(*key)?, &live)?,
         };
-        live().then_some(result).ok_or(Unavailable)
+        live.current().then_some(result).ok_or(Unavailable)
     }
 
     fn open(&self, editors: &mut VecDeque<Editor>, target: Target) -> Result<Value, Unavailable> {

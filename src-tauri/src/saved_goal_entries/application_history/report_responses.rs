@@ -1,9 +1,7 @@
 //! A personal response is scoped to the current Direct History child and the
 //! admitted report within its original posting. Reading and Check stay passive.
 use super::{
-    report_changes::{
-        child, from_current_history, original, recording_settled, revision, with_reviewed_pair,
-    },
+    report_changes::{child, original, recording_settled, revision, with_reviewed_pair},
     *,
 };
 use crate::prior_application_history::{
@@ -178,9 +176,9 @@ pub(super) fn save_response(
                 request,
             ));
         }
-        let current = |_| held.check_current().is_ok();
+        let at_cut = |_| held.current_between_routes();
         let settlement =
-            ReportSettlementLease::hold(held, posting, &current).map_err(|_| Unconfirmed)?;
+            ReportSettlementLease::hold(held, posting, &at_cut).map_err(|_| Unconfirmed)?;
         serialized(original.changes.responses.save(
             request,
             custody,
@@ -192,7 +190,7 @@ pub(super) fn save_response(
 }
 
 #[tauri::command]
-pub(crate) fn read_prior_application_report_responses(
+pub(crate) async fn read_prior_application_report_responses(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: ReadReportResponsesInput,
@@ -201,12 +199,13 @@ pub(crate) fn read_prior_application_report_responses(
         &window,
         &state,
         input.child,
-        |held, posting, _, selected| read_responses(held, posting, selected, &input),
+        move |held, posting, _, selected| read_responses(held, posting, selected, &input),
     )
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn offer_prior_application_report_response(
+pub(crate) async fn offer_prior_application_report_response(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: ReportResponseOfferInput,
@@ -215,14 +214,15 @@ pub(crate) fn offer_prior_application_report_response(
         &window,
         &state,
         input.child,
-        |held, posting, original, selected| {
+        move |held, posting, original, selected| {
             offer_response(held, posting, original, selected, &input)
         },
     )
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn save_prior_application_report_response(
+pub(crate) async fn save_prior_application_report_response(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: ReportResponseSubmitInput,
@@ -231,14 +231,15 @@ pub(crate) fn save_prior_application_report_response(
         &window,
         &state,
         input.child,
-        |held, posting, original, selected| {
+        move |held, posting, original, selected| {
             save_response(held, posting, original, selected, &input.request)
         },
     )
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn check_prior_application_report_response(
+pub(crate) async fn check_prior_application_report_response(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: ReportResponseSubmitInput,
@@ -247,6 +248,7 @@ pub(crate) fn check_prior_application_report_response(
         &window,
         &state,
         input.child,
-        |held, posting, _, selected| check_response(held, posting, selected, &input.request),
+        move |held, posting, _, selected| check_response(held, posting, selected, &input.request),
     )
+    .await
 }

@@ -528,8 +528,12 @@ fn direct_campaign_history_follows_actual_starts_up_to_the_exact_selected_run() 
             (3, 3, "gap", false),
             (3, 3, "premature", false),
             (3, 3, "missing middle", false),
-            (2, 2, "unsettled", false),
-            (2, 2, "claimed", false),
+            // A later run stays provable after one whose reply was lost.
+            (2, 2, "unsettled", true),
+            (2, 2, "claimed", true),
+            // A run which sent nothing spent none, and its one record stands
+            // for the whole stretch.
+            (1, 2, "unsent stretch", true),
         ] {
             fs::write(&file, &original).unwrap();
             let mut db = Connection::open(&file).unwrap();
@@ -567,11 +571,17 @@ fn direct_campaign_history_follows_actual_starts_up_to_the_exact_selected_run() 
                     "claimed" => "claimed",
                     _ => "unavailable",
                 };
+                let mut evidence =
+                    json!({"leads":[],"model":null,"usage":null,"rejection":null,"postings":[]});
+                let mut kept = due;
+                if change == "unsent stretch" {
+                    evidence["notSentSinceDue"] = json!(due);
+                    kept += 3;
+                }
                 assert_eq!(tx.execute(
                     "INSERT INTO attempts(rowid,id,campaign,revision,due,started,status,evidence)
                      SELECT ?1,?2,campaign,revision,?3,?4,?5,?6 FROM attempts WHERE rowid=100",
-                    params![index,Uuid::new_v4().to_string(),due,started,status,
-                        json!({"leads":[],"model":null,"usage":null,"rejection":null,"postings":[]}).to_string()]
+                    params![index,Uuid::new_v4().to_string(),kept,started,status,evidence.to_string()]
                 ).unwrap(),1);
             }
             if matches!(change, "later claim" | "misplaced claim") {
@@ -586,7 +596,10 @@ fn direct_campaign_history_follows_actual_starts_up_to_the_exact_selected_run() 
             }
             tx.execute(
                 "UPDATE campaigns SET used=?1,next_due=?2",
-                params![position, selected + 5 + step],
+                params![
+                    position - i64::from(change == "unsent stretch"),
+                    selected + 5 + step
+                ],
             )
             .unwrap();
             tx.commit().unwrap();

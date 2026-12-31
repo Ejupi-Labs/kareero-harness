@@ -400,3 +400,45 @@ fn failed_settlement(fail_late: bool) {
     );
     assert!(!original(profile, operation).2.contains("employerOpening"));
 }
+
+#[test]
+fn an_unchanged_later_check_keeps_the_retained_employer_page() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path();
+    let goal = tests::goal(profile, "Synthetic employer proof");
+    let selected = tests::unverified_public_attempt(profile, goal, "synthetic", 42, AT);
+    tauri::async_runtime::block_on(async {
+        let (receiver, received) = board(profile);
+        verify::execute(
+            profile,
+            selected,
+            || AT,
+            |request| {
+                let receiver = &receiver;
+                async move {
+                    let RouteRequest::Greenhouse(request) = request else {
+                        panic!("unexpected adapter");
+                    };
+                    let (outcome, page) = receiver.verify_posting_with_page(request).await;
+                    RouteOutcome::GreenhouseWithPage(outcome, page.map(Box::new))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        received.join().unwrap();
+    });
+    let identity = {
+        let mut db = open(profile, false).unwrap().unwrap();
+        let tx = db.transaction().unwrap();
+        let groups = publication_groups(&tx).unwrap();
+        let positive = groups.values().flat_map(|group| &group.verified).next();
+        positive.unwrap().observation.identity.clone()
+    };
+    let check = |found| crate::campaign::source_check::save_answer(profile, &identity, AT, found);
+    check(crate::campaign::source_check::Found::Unchanged);
+    assert_eq!(checked_page(profile).0.as_deref(), Some(PAGE));
+    // A withdrawn posting keeps its history and loses its employer page.
+    check(crate::campaign::source_check::Found::Closed);
+    assert_eq!(checked_page(profile).0, None);
+}

@@ -26,7 +26,7 @@ export type DueSearchReview = {
 export function dueSearchAvailable(row: ActivityRow, checkedAt: number): boolean {
   return Number.isSafeInteger(checkedAt) && checkedAt >= 0 &&
     row.nextDue <= checkedAt && checkedAt < row.expiresAt && row.used < row.maxRuns &&
-    !row.paused && !row.revoked && !row.unresolvedCurrent && !row.unresolvedEarlier;
+    !row.paused && !row.revoked;
 }
 
 function matchesCampaign(selected: ActivityRow, campaign: Campaign): boolean {
@@ -34,8 +34,7 @@ function matchesCampaign(selected: ActivityRow, campaign: Campaign): boolean {
   return campaign.status === 'active' && campaign.campaignId === selected.campaignId &&
     campaign.revision === selected.revision && campaign.nextDue === selected.nextDue && campaign.used === selected.used &&
     plan.goalId === selected.goal.id && plan.query === selected.query &&
-    plan.intervalMinutes === selected.intervalMinutes && plan.expiresAt === selected.expiresAt && plan.maxRuns === selected.maxRuns &&
-    !campaign.attempts.some(attempt => attempt.status === 'uncertain');
+    plan.intervalMinutes === selected.intervalMinutes && plan.expiresAt === selected.expiresAt && plan.maxRuns === selected.maxRuns;
 }
 
 function sameOwner(current: ActivityRow, original: ActivityRow): boolean {

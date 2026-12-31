@@ -234,7 +234,9 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
         &fixture.root,
         WritingAccess::Write,
         |owner| {
-            let outcome = submit(owner, first, &|| true, deliberate(), time)?;
+            let outcome = route_checks::few_in_each_answer(|| {
+                submit(owner, first, &|| true, deliberate(), time)
+            })?;
             with_existing(owner, &|| true, |pair, _| {
                 let committed = original_files(&pair.ok_or(Unconfirmed)?)?;
                 for ((device, inode, size), (original_device, original_inode, _)) in

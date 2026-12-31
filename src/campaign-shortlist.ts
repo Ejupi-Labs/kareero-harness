@@ -2,6 +2,7 @@ import { rowPacketNavigation, samePublication, sameSelection, type PacketPublica
 import type { PacketSelection } from './campaign-document-packet';
 import { appendPriorApplicationSummaries, type ApplicantReport, type SelectedHistoryPosting } from './prior-application-history';
 import { invoke } from '@tauri-apps/api/core';
+import { createVacancyCheckAdapter, mountVacancyCheck, type VacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
 import { assessmentEvidence, type Citation, type Requirement } from './assessment-evidence';
 import { isGoalId } from './local-goals';
 import { channelLabels, samePosting, type PersonalHistorySummary } from './prior-application-history-page';
@@ -25,6 +26,7 @@ type ShortlistEntry = {
   findings: Requirement[];
   holds: string[];
   unresolvedCitations: Citation[];
+  sourceCheck?: VacancyCheck;
 };
 
 export type CampaignShortlist = {
@@ -62,6 +64,7 @@ export function mountCampaignShortlist(
   includeRetainedPanta = false,
   history?: { goalTitle: string; returnTo?: SelectedHistoryPosting; open(posting: SelectedHistoryPosting): void;
     takeReturnedSummary?(): Promise<PersonalHistorySummary | null | undefined> },
+  vacancyCheck: VacancyCheckAdapter = createVacancyCheckAdapter(),
 ) {
   const document = host.ownerDocument;
   const region = host.ownerDocument.createElement('section');
@@ -95,6 +98,14 @@ export function mountCampaignShortlist(
   heading.tabIndex = -1;
   heading.dataset.focus = 'campaign-shortlist-heading';
   region.append(heading, status, content);
+  const listHeading = heading;
+  // Outside the rows, so that an answer is still heard when they are redrawn.
+  const answer = element('p', '', 'visually-hidden');
+  answer.setAttribute('role', 'status');
+  region.append(answer);
+  // Kept across redraws, so that each row keeps its own answer and running check.
+  const checks = new Map<string, ReturnType<typeof mountVacancyCheck>>();
+  const listed = new Map<string, boolean>();
   host.replaceChildren(region);
 
   const { evidence, requirementRow } = assessmentEvidence(document);
@@ -207,6 +218,33 @@ export function mountCampaignShortlist(
       row.append(actions);
       appendPriorApplicationSummaries(row, entry.priorApplicationReports, detailHeading);
     } else if (actions.childElementCount) row.append(actions);
+    if (entry.campaignId && entry.sourceCheck) {
+      const reference = { campaignId: entry.campaignId, assessmentId: entry.assessmentId };
+      const key = entry.campaignId + '/' + entry.assessmentId;
+      const title = entry.title ?? 'Earlier verified vacancy';
+      listed.set(key, entry.disposition === 'eligible');
+      let shown = checks.get(key);
+      if (shown) shown.update(entry.sourceCheck);
+      else {
+        shown = mountVacancyCheck(document, reference, {
+          adapter: vacancyCheck,
+          initial: entry.sourceCheck,
+          label: [title, source?.organization, entry.sourceCheck.sourceUrl].filter(Boolean).join(' · '),
+          announce: text => { answer.textContent = text && title + ': ' + text; },
+          // A posting which changed, closed or came back belongs in another part of the list.
+          onResult: (check, focused) => {
+            const eligible = listed.get(key);
+            // An eligible row which a newer read replaced is out of date too.
+            if (!live || ((check.found === 'unchanged') === eligible && !(check.replaced && eligible))) return;
+            // Someone who has moved on keeps their place and what they type there.
+            if (focused) listHeading.focus();
+            void load();
+          },
+        });
+        checks.set(key, shown);
+      }
+      row.append(shown.element);
+    }
     row.append(details);
     return row;
   }
@@ -288,6 +326,37 @@ export function mountCampaignShortlist(
     return target;
   }
 
+  // What a person had open or focused in the rows, held until they are drawn again.
+  const controls = 'button, summary, a[href]';
+  const rowOf = (node: Element) => node.closest<HTMLElement>('li[data-assessment-id]');
+  const controlKey = (control: Element) => control.tagName + ' ' + (control.tagName === 'SUMMARY' ? '' : control.textContent);
+  let held: { row?: string; control: string } | undefined;
+  let opened: Array<string | undefined> = [];
+  function holdPlace() {
+    const active = document.activeElement;
+    if (active && content.contains(active)) held = { row: rowOf(active)?.dataset.assessmentId, control: controlKey(active) };
+    else if (active && active !== document.body) held = undefined;
+    if (content.querySelector('li')) {
+      opened = [...content.querySelectorAll('details[open]')].map(details => rowOf(details)?.dataset.assessmentId);
+    }
+  }
+  function returnPlace() {
+    const rows = [...content.querySelectorAll<HTMLElement>('li[data-assessment-id]')];
+    for (const row of rows) {
+      const details = row.querySelector('details');
+      if (details && opened.includes(row.dataset.assessmentId)) details.open = true;
+    }
+    const place = held;
+    held = undefined;
+    opened = [];
+    // Someone who has since moved elsewhere keeps their place.
+    if (!place || (document.activeElement && document.activeElement !== document.body)) return;
+    const row = rows.find(item => item.dataset.assessmentId === place.row);
+    const target = [...row?.querySelectorAll<HTMLElement>(controls) ?? []]
+      .find(control => !control.hidden && controlKey(control) === place.control);
+    focusWithoutMovingReadingPosition(target ?? heading);
+  }
+
   const reads = savedSourceReads(region);
   let reading = 0;
   async function load(returningTo?: PantaPacketRow, fromHistory?: SelectedHistoryPosting) {
@@ -295,6 +364,7 @@ export function mountCampaignShortlist(
     const handback = fromHistory ? history?.takeReturnedSummary?.().catch(() => undefined) : undefined;
     const position = reads.begin(returningTo || fromHistory ? heading : undefined);
     position.update(() => {
+      holdPlace();
       clearPersonalHistory();
       status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
       content.replaceChildren();
@@ -311,6 +381,7 @@ export function mountCampaignShortlist(
       if (!live || sequence !== reading) return;
       position.update(() => {
         target = showDecisions(saved, returningTo);
+        returnPlace();
         if (fromHistory) {
           target = historyAction(saved, fromHistory);
           if (target?.isConnected && host.contains(region) && summary !== undefined && (summary === null || (summary.goalId === goalId
@@ -324,6 +395,7 @@ export function mountCampaignShortlist(
       position.update(() => {
         status.textContent = 'Kareero could not open the saved shortlist.';
         content.replaceChildren(retryControl());
+        returnPlace();
         region.removeAttribute('aria-busy');
       });
     } finally {

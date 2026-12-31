@@ -35,7 +35,7 @@ class ApplicationDelivery(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
-        subprocess.run([sys.executable, str(TOOLS / "controlled_application_portal.py"), "pair",
+        subprocess.run([sys.executable, "-B", str(TOOLS / "controlled_application_portal.py"), "pair",
                         "--state", str(self.state), "--profile", str(profile), "--openssl", str(openssl),
                         "--port", str(self.port)], check=True, capture_output=True, timeout=40)
         self.pairing = json.loads((profile / portal.PAIRING_NAME).read_text(encoding="utf-8"))
@@ -45,8 +45,8 @@ class ApplicationDelivery(unittest.TestCase):
         self.start()
 
     def start(self, drop_reply=False):
-        command = ([sys.executable, __file__, "--drop-test-reply", str(self.state)] if drop_reply else
-                   [sys.executable, str(TOOLS / "controlled_application_portal.py"), "serve", "--state", str(self.state)])
+        command = ([sys.executable, "-B", __file__, "--drop-test-reply", str(self.state)] if drop_reply else
+                   [sys.executable, "-B", str(TOOLS / "controlled_application_portal.py"), "serve", "--state", str(self.state)])
         self.server = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        text=True, encoding="utf-8")
         self.request("GET", "/applications/" + str(uuid.uuid4()), wait_for_start=True)

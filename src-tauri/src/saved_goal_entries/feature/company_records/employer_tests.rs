@@ -1,7 +1,9 @@
 //! Exercise the real registered command with an enrolled account and two
 //! identically named employers. Only the local application runtime is a mock.
 use super::*;
-use crate::applicant_enrollment_bootstrap::linux::company_shelf::follow::SourceCheckResponse;
+use crate::applicant_enrollment_bootstrap::linux::{
+    anchor::route_checks, company_shelf::follow::SourceCheckResponse,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{
@@ -140,7 +142,8 @@ fn native_response(
     command: &str,
     input: Value,
 ) -> Result<InvokeResponseBody, Value> {
-    get_ipc_response(main, native_request(command, input))
+    // A command which answers on this thread also shows its route checks.
+    route_checks::few_in_each_answer(|| get_ipc_response(main, native_request(command, input)))
 }
 
 fn save_note_while_dispatch_stays_live(

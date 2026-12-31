@@ -10,7 +10,7 @@ use crate::applicant_enrollment_review::ApplicantReviewPresentation;
 use crate::recorded_object::RecordedObject;
 use crate::saved_goal_entries::{
     ApplicantContinuity, ApplicantSelection, CompanyWritingRoot, HeldApplicantSelection,
-    Unavailable,
+    Unavailable, VisitCheck, VisitParts,
 };
 use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
@@ -19,7 +19,9 @@ mod company_writer;
 pub(super) use company_writer::restore_stopped_follow_records;
 #[cfg(test)]
 pub(crate) use company_writer::write_company_follow;
-pub(crate) use company_writer::{ApplicationHistoryWrite, DraftWrite, PriorityWrite};
+pub(crate) use company_writer::{
+    ApplicationHistoryWrite, DraftWrite, PriorityWrite, ReviewedPageReader,
+};
 pub(crate) use company_writer::{with_original_company_writer, with_original_source_writer};
 
 const REGISTRY_SIDECARS: &[&CStr] = &[
@@ -692,11 +694,22 @@ struct VerifiedFirstActive<'a> {
     applicant_label: String,
     workspace_code: String,
     current: &'a dyn Fn() -> bool,
+    route: &'a dyn Fn() -> bool,
     continuity: Arc<dyn ApplicantContinuity>,
     company_root: Option<CompanyWritingRoot<'a>>,
     company_owner: Option<super::super::company_consent::OwnerBinding>,
     #[cfg(feature = "protected-employer-discovery")]
     deferred_discovery: &'a crate::saved_goal_entries::DeferredDiscovery<'a>,
+}
+
+impl VerifiedFirstActive<'_> {
+    fn selected(&self) -> ApplicantSelection {
+        ApplicantSelection {
+            applicant_id: self.receipt.applicant_id,
+            enrollment_generation: self.receipt.enrollment_generation,
+            selection_generation: self.receipt.selection_generation,
+        }
+    }
 }
 
 /// Keep the prepared-pair fence, writing directory, settlement and original
@@ -781,16 +794,19 @@ fn with_verified_first_active<T>(
     // The log may hold the company lifecycle after the enrollment's own records,
     // so it is compared with what this read found, not with the settled prefix.
     let log_at_read = preparation_digest(&read.control_log)?;
-    let current = || {
+    // One complete verification of the original account route. A store guard
+    // verifies it once before and once after its own facts.
+    let route = || {
         read.current()
             && preparation_digest(&read.control_log).ok() == Some(log_at_read)
             && evidence.writing_original.rejoin(&root, true).is_ok()
             && pair
                 .open_writing_root(evidence.writing_child, &evidence.writing_original)
                 .is_ok()
-            && read.current()
             && control_names.current()
     };
+    // Any other caller also has the reads of this route verified after them.
+    let current = || route() && read.current() && control_names.current();
     let workspace_location = profile
         .location
         .join(read.allocated.name.to_str().map_err(|_| Unconfirmed)?);
@@ -870,6 +886,7 @@ fn with_verified_first_active<T>(
         applicant_label: result.presentation.display_name,
         workspace_code: result.presentation.workspace_code,
         current: &current,
+        route: &route,
         continuity,
         company_root: company_root_at_selection,
         company_owner,
@@ -935,14 +952,12 @@ pub(super) fn with_first_active(
             Some(self.first.continuity.clone())
         }
         fn selection(&self) -> Result<ApplicantSelection, Unavailable> {
-            let receipt = &self.first.receipt;
             (self.first.current)()
-                .then_some(ApplicantSelection {
-                    applicant_id: receipt.applicant_id,
-                    enrollment_generation: receipt.enrollment_generation,
-                    selection_generation: receipt.selection_generation,
-                })
+                .then(|| self.first.selected())
                 .ok_or(Unavailable)
+        }
+        fn selection_between_route_checks(&self) -> Result<ApplicantSelection, Unavailable> {
+            Ok(self.first.selected())
         }
         fn assessment_writing_root(&self) -> Option<&File> {
             self.assessment_root
@@ -1134,6 +1149,7 @@ pub(crate) struct HeldWritingOwner<'a> {
     pub(super) control_original: &'a ObjectWitness,
     pub(super) settlement: &'a ObjectWitness,
     current: &'a dyn Fn() -> bool,
+    route: &'a dyn Fn() -> bool,
     continuity: Arc<dyn ApplicantContinuity>,
 }
 
@@ -1203,15 +1219,41 @@ impl HeldWritingOwner<'_> {
     }
 
     pub(crate) fn current(&self) -> bool {
-        (self.current)()
-            && self.original.rejoin(self.directory, true).is_ok()
+        (self.current)() && self.own_facts_current() && (self.current)()
+    }
+
+    /// The directories and the person of this loan, without the route which
+    /// issued it. Only a guard which verifies the route itself may use this.
+    pub(crate) fn own_facts_current(&self) -> bool {
+        self.original.rejoin(self.directory, true).is_ok()
             && self.workspace_original.rejoin(self.workspace, true).is_ok()
             && self
                 .control_original
                 .rejoin(self.control_parent, true)
                 .is_ok()
             && self.principal == unsafe { libc::geteuid() }
-            && (self.current)()
+    }
+
+    /// Answer one file operation of a private store. Verify the complete
+    /// route once, then every fact in `own`, then the complete route once
+    /// more. `still` compares the store's watches last, so an object which
+    /// changes after its own check is refused in the same answer.
+    pub(super) fn verify_around(
+        &self,
+        own: impl FnOnce() -> bool,
+        still: impl FnOnce() -> bool,
+    ) -> bool {
+        if !(self.route)() {
+            return false;
+        }
+        #[cfg(test)]
+        route_checks::reach(route_checks::Between::RouteAndOwnFacts);
+        if !own() {
+            return false;
+        }
+        #[cfg(test)]
+        route_checks::reach(route_checks::Between::OwnFactsAndRoute);
+        (self.route)() && self.continuity.current() && still()
     }
 
     /// Recheck the already held objects without rejoining their directories or pager.
@@ -1240,6 +1282,7 @@ impl HeldWritingOwner<'_> {
             control_original: self.control_original,
             settlement: self.settlement,
             current: self.current,
+            route: self.route,
             continuity: self.continuity.clone(),
         }
     }
@@ -1304,6 +1347,7 @@ fn lend_writing_owner<T>(
         control_original: context.control_original,
         settlement: context.settlement,
         current: first.current,
+        route: first.route,
         continuity: first.continuity.clone(),
     };
     if !held.current() {
@@ -1708,6 +1752,8 @@ impl<'a> PreparedRegistryRead<'a> {
     }
 
     fn current(&self) -> bool {
+        #[cfg(test)]
+        route_checks::count();
         let outer = self.allocated.control;
         let control_matches = || -> Result<bool, Unconfirmed> {
             let current = outer.rejoin_publication()?;

@@ -77,7 +77,7 @@ impl Entries {
                 }
                 let root = selection.company_writing_root().ok_or(Unavailable)?;
                 root.check()?;
-                let value = action(root, entry.goal.id, held_check, &continuity)?;
+                let value = action(root, entry.goal.id, held_check.full, &continuity)?;
                 root.check()?;
                 check()?;
                 Ok((value, None))

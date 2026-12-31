@@ -4,8 +4,9 @@ use super::stopped_save;
 use super::*;
 use crate::{
     applicant_enrollment_review::FreshWritingSetup,
-    prior_application_history::ReportWritingNamespace, recorded_object::RecordedObject,
-    saved_goal_entries::ApplicantSelection,
+    prior_application_history::ReportWritingNamespace,
+    recorded_object::RecordedObject,
+    saved_goal_entries::{ApplicantSelection, VisitCheck},
 };
 use private_sqlite::{PreparedPair, PreparedPairCustody, PreparedPairUse, PrivateStore};
 use std::os::fd::AsFd;
@@ -307,16 +308,16 @@ impl SpentWitness {
             .ok_or(Unconfirmed)
     }
 
-    fn consume(record: &RecordView<'_>, live: &dyn Fn() -> bool) -> Result<Self, Unconfirmed> {
+    fn consume(record: &RecordView<'_>, live: &dyn VisitCheck) -> Result<Self, Unconfirmed> {
         let owner = record.owner;
         let leaf = record.store.spent;
         let mut creation = ExpectedDirectoryCreation::observe_file(owner.control_parent, leaf)?;
-        if !live() || !record.current() || !absent(owner.control_parent, leaf) {
+        if !live.current() || !record.current() || !absent(owner.control_parent, leaf) {
             return Err(Unconfirmed);
         }
         let file = create_empty(owner.control_parent, leaf)?;
         creation.confirm()?;
-        if !live() {
+        if !live.current() {
             return Err(Unconfirmed);
         }
         let identity = ObjectWitness::original(&file, false)?;
@@ -326,7 +327,7 @@ impl SpentWitness {
         let original = OriginalContinuity::new()?;
         original.observe(&file, false)?;
         let name = NamespaceContinuity::observe(owner.control_parent, &[leaf])?;
-        if !live() || !record.record_current() || !original.current() || !name.current() {
+        if !live.current() || !record.record_current() || !original.current() || !name.current() {
             return Err(Unconfirmed);
         }
         let bytes = spent_line(&record.identity, &identity)?;
@@ -341,7 +342,7 @@ impl SpentWitness {
             content,
         };
         creation.confirm()?;
-        if !live() || !record.record_current() || !witness.current(owner.control_parent) {
+        if !live.current() || !record.record_current() || !witness.current(owner.control_parent) {
             return Err(Unconfirmed);
         }
         Ok(witness)
@@ -481,8 +482,12 @@ impl<'a> RecordView<'a> {
     }
 
     fn record_current(&self) -> bool {
-        self.owner.current()
-            && self.name.current()
+        self.owner.current() && self.recorded_facts_current() && self.owner.current()
+    }
+
+    /// The store's own owner record, without the owner who lent it.
+    fn recorded_facts_current(&self) -> bool {
+        self.name.current()
             && self.original.current()
             && self.content.current()
             && matches(&self.file, false, &self.identity.record)
@@ -496,11 +501,11 @@ impl<'a> RecordView<'a> {
             && self.name.current()
             && self.original.current()
             && self.content.current()
-            && self.owner.current()
     }
 
-    fn current(&self) -> bool {
-        let consumption = match &self.consumption {
+    /// The first use of this store is still unused, or still the one spent.
+    fn consumption_current(&self) -> bool {
+        match &self.consumption {
             Consumption::Unused(names) => {
                 self.identity.spent().is_none()
                     && names.current()
@@ -513,28 +518,42 @@ impl<'a> RecordView<'a> {
                     .is_none_or(|id| id == &witness.identity)
                     && witness.current(self.owner.control_parent)
             }
-        };
+        }
+    }
+
+    fn current(&self) -> bool {
+        let consumption = self.consumption_current();
         self.record_current() && consumption && self.record_current()
     }
 
-    fn consume(&mut self, live: &dyn Fn() -> bool) -> Result<ObjectWitness, Unconfirmed> {
+    /// Everything this record proves, for a guard which verifies the
+    /// applicant route itself before and after this call.
+    fn own_facts_current(&self) -> bool {
+        self.owner.own_facts_current()
+            && self.recorded_facts_current()
+            && self.consumption_current()
+    }
+
+    fn consume(&mut self, live: &dyn VisitCheck) -> Result<ObjectWitness, Unconfirmed> {
         let witness = SpentWitness::consume(self, live)?;
         let identity = witness.identity.clone();
         self.consumption = Consumption::Spent(witness);
-        (live() && self.current())
+        (live.current() && self.current())
             .then_some(identity)
             .ok_or(Unconfirmed)
     }
 
-    fn append(&mut self, next: OwnerRecord, live: &dyn Fn() -> bool) -> Result<(), Unconfirmed> {
-        if !live() || !self.current() {
+    fn append(&mut self, next: OwnerRecord, live: &dyn VisitCheck) -> Result<(), Unconfirmed> {
+        if !live.current() || !self.current() {
             return Err(Unconfirmed);
         }
         let line = next.line()?;
         self.content = append_owner(&self.file, self.owner.control_parent, &self.bytes, &line)?;
         self.bytes.extend(line);
         self.identity = next;
-        (live() && self.current()).then_some(()).ok_or(Unconfirmed)
+        (live.current() && self.current())
+            .then_some(())
+            .ok_or(Unconfirmed)
     }
 }
 
@@ -687,7 +706,7 @@ struct PairObjects<'a> {
 }
 
 pub(crate) struct ReportCustody<'a> {
-    entry_current: &'a dyn Fn() -> bool,
+    entry: &'a dyn VisitCheck,
     record: &'a RecordView<'a>,
     names: NamespaceContinuity,
     request_names: Option<NamespaceContinuity>,
@@ -698,6 +717,25 @@ impl ReportCustody<'_> {
     /// Full path checks bracket the visitor. Inside another pager's final cut,
     /// rely on the same already armed object, content and namespace watches.
     fn discovery_current(&self) -> bool {
+        self.entry.current() && self.passive_watches_current()
+    }
+
+    /// The same for a guard which verifies the applicant route around it.
+    fn discovery_current_between_routes(&self) -> bool {
+        self.entry.current_between_routes() && self.passive_watches_current()
+    }
+
+    fn passive_watches_current(&self) -> bool {
+        self.watches_current()
+            && self
+                .objects
+                .as_ref()
+                .is_none_or(|objects| matches!(objects.content, Contents::Passive(_)))
+    }
+
+    /// Every armed watch of this store and its owner. A watch keeps a change
+    /// which it has seen, so this also refuses an object that was put back.
+    fn watches_current(&self) -> bool {
         let record = self.record;
         let consumption = match &record.consumption {
             Consumption::Unused(names) => names.current(),
@@ -705,8 +743,7 @@ impl ReportCustody<'_> {
                 witness.name.current() && witness.original.current() && witness.content.current()
             }
         };
-        (self.entry_current)()
-            && record.owner.discovery_current()
+        record.owner.discovery_current()
             && record.name.current()
             && record.original.current()
             && record.content.current()
@@ -718,12 +755,25 @@ impl ReportCustody<'_> {
                 .is_none_or(NamespaceContinuity::current)
             && self.objects.as_ref().is_none_or(|objects| {
                 objects.originals.current()
-                    && matches!(&objects.content, Contents::Passive(proof) if proof.current())
+                    && match &objects.content {
+                        Contents::Passive(proof) => proof.current(),
+                        Contents::Writing(proof) => proof.current(),
+                    }
             })
     }
 
     fn current(&self) -> bool {
-        if !(self.entry_current)() || !self.record.current() || !self.names.current() {
+        self.entry.current()
+            && self.record.current()
+            && self.pair_facts_current()
+            && self.record.current()
+            && self.entry.current()
+    }
+
+    /// The database, its journal and the names around them, without the
+    /// record which names them.
+    fn pair_facts_current(&self) -> bool {
+        if !self.names.current() {
             return false;
         }
         let owner = self.record.owner;
@@ -771,38 +821,34 @@ impl ReportCustody<'_> {
             }
             _ => false,
         };
-        joined
-            && requests_current()
-            && self.names.current()
-            && self.record.current()
-            && (self.entry_current)()
+        joined && requests_current() && self.names.current()
+    }
+
+    /// Everything this store and its visit prove, for `verify_around`.
+    fn own_facts_current(&self) -> bool {
+        self.entry.current_between_routes()
+            && self.record.own_facts_current()
+            && self.pair_facts_current()
+    }
+
+    /// Answer one file operation. `change` moves the content watches to the
+    /// next stage of a write between two readings of all own facts.
+    fn answer(&self, own: &dyn Fn() -> bool, change: Option<&dyn Fn() -> bool>) -> bool {
+        let facts = || self.own_facts_current() && own();
+        self.record.owner.verify_around(
+            || facts() && change.is_none_or(|change| change() && facts()),
+            || self.watches_current() && self.entry.current_between_routes() && own(),
+        )
     }
 }
 
 impl PreparedPairCustody for ReportCustody<'_> {
     fn originals_current(&self, at: PreparedPairUse) -> bool {
-        self.current()
-            && self
-                .objects
-                .as_ref()
-                .is_none_or(|objects| match &objects.content {
-                    Contents::Passive(_) => true,
-                    Contents::Writing(proof) => {
-                        at != PreparedPairUse::BeforeClose
-                            || proof.finish_pager_write(objects.main, objects.journal)
-                    }
-                })
-            && self.current()
+        self.originals_current_with(at, &|| true)
     }
 
     fn admit_content_writes(&self) -> bool {
-        matches!(self.record.owner.access, WritingAccess::Write)
-            && self.current()
-            && self.objects.as_ref().is_some_and(|objects| {
-                matches!(&objects.content,
-                Contents::Writing(proof) if proof.begin_pager_write())
-            })
-            && self.current()
+        self.admit_content_writes_with(&|| true)
     }
 }
 
@@ -834,6 +880,30 @@ impl ReportWritingNamespace for ReportCustody<'_> {
     fn committed_writing_directory(&self) -> &File {
         self.record.owner.directory
     }
+    fn originals_current_with(&self, at: PreparedPairUse, own: &dyn Fn() -> bool) -> bool {
+        if at == PreparedPairUse::BeforeClose
+            && let Some(PairObjects {
+                main,
+                journal,
+                content: Contents::Writing(proof),
+                ..
+            }) = &self.objects
+        {
+            return self.answer(own, Some(&|| proof.finish_pager_write(main, journal)));
+        }
+        self.answer(own, None)
+    }
+    fn admit_content_writes_with(&self, own: &dyn Fn() -> bool) -> bool {
+        let Some(PairObjects {
+            content: Contents::Writing(proof),
+            ..
+        }) = &self.objects
+        else {
+            return false;
+        };
+        matches!(self.record.owner.access, WritingAccess::Write)
+            && self.answer(own, Some(&|| proof.begin_pager_write()))
+    }
 }
 
 /// No initialization or recovery occurs here. The exact unused witness can
@@ -848,7 +918,7 @@ pub(crate) fn with_existing<T>(
 
 pub(crate) fn with_existing_scoped<T>(
     owner: &HeldWritingOwner<'_>,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     visit: impl FnOnce(Option<ReportPair<'_>>, &ReportCustody<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     with_store(owner, &REPORTS, live, visit)
@@ -857,10 +927,10 @@ pub(crate) fn with_existing_scoped<T>(
 fn with_store<T>(
     owner: &HeldWritingOwner<'_>,
     store: &'static StoreNames,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     visit: impl FnOnce(Option<ReportPair<'_>>, &ReportCustody<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
-    if !live() {
+    if !live.current() {
         return Err(Unconfirmed);
     }
     let request_names = store.observe_requests(owner)?;
@@ -868,7 +938,7 @@ fn with_store<T>(
     let names = NamespaceContinuity::observe(owner.directory, store.files)?;
     if matches!(record.identity.phase, Phase::Unused) {
         let custody = ReportCustody {
-            entry_current: live,
+            entry: live,
             record: &record,
             names,
             request_names,
@@ -910,7 +980,7 @@ fn with_store<T>(
         proof.observe(&journal_pin, true)?;
         Contents::Passive(proof)
     };
-    if !live() || !record.current() || !names.current() || !originals.current() {
+    if !live.current() || !record.current() || !names.current() || !originals.current() {
         return Err(Unconfirmed);
     }
     // Reopen only the verified regular journal. The prepared pager requires
@@ -934,7 +1004,7 @@ fn with_store<T>(
         write_journal: write_journal.as_ref(),
     };
     let custody = ReportCustody {
-        entry_current: live,
+        entry: live,
         record: &record,
         names,
         request_names,
@@ -983,7 +1053,7 @@ pub(super) fn restore_stopped(config: &Path, profile: &Path) {
 /// The pair commitment and this creation observation remain held through `visit`.
 pub(crate) fn prepare_first_then<T>(
     owner: &HeldWritingOwner<'_>,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     visit: impl FnOnce(ReportPair<'_>, &ReportCustody<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     prepare_store(owner, &REPORTS, live, visit)
@@ -992,10 +1062,10 @@ pub(crate) fn prepare_first_then<T>(
 fn prepare_store<T>(
     owner: &HeldWritingOwner<'_>,
     store: &'static StoreNames,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     visit: impl FnOnce(ReportPair<'_>, &ReportCustody<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
-    if !live() || !matches!(owner.access, WritingAccess::Write) {
+    if !live.current() || !matches!(owner.access, WritingAccess::Write) {
         return Err(Unconfirmed);
     }
     let request_absence = store.observe_requests(owner)?;
@@ -1010,12 +1080,12 @@ fn prepare_store<T>(
         ExpectedDirectoryCreation::observe_file(owner.directory, store.files[1])?;
     let sidecars =
         NamespaceContinuity::observe(owner.directory, &[store.files[2], store.files[3]])?;
-    if !live() || !record.current() || !absent_before.current() || !store.unused(owner) {
+    if !live.current() || !record.current() || !absent_before.current() || !store.unused(owner) {
         return Err(Unconfirmed);
     }
     let spent = record.consume(live)?;
     record.append(record.identity.with_phase(Phase::Reserved { spent }), live)?;
-    if !live() || !record.current() || !absent_before.current() || !store.unused(owner) {
+    if !live.current() || !record.current() || !absent_before.current() || !store.unused(owner) {
         return Err(Unconfirmed);
     }
     let mut request_creation = store
@@ -1025,7 +1095,7 @@ fn prepare_store<T>(
     if !request_absence
         .as_ref()
         .is_none_or(NamespaceContinuity::current)
-        || !live()
+        || !live.current()
         || !record.current()
     {
         return Err(Unconfirmed);
@@ -1040,7 +1110,7 @@ fn prepare_store<T>(
     } else {
         None
     };
-    if !live() || !record.current() || !absent_before.current() {
+    if !live.current() || !record.current() || !absent_before.current() {
         return Err(Unconfirmed);
     }
     let main = create_empty(owner.directory, store.files[0])?;
@@ -1053,7 +1123,7 @@ fn prepare_store<T>(
     main_creation.confirm()?;
     main.sync_all()?;
     owner.directory.sync_all()?;
-    if !live()
+    if !live.current()
         || !record.current()
         || !originals.current()
         || !sidecars.current()
@@ -1069,7 +1139,7 @@ fn prepare_store<T>(
     owner.directory.sync_all()?;
     let names = NamespaceContinuity::observe(owner.directory, store.files)?;
     let current = || {
-        live()
+        live.current()
             && names.current()
             && originals.current()
             && sidecars.current()
