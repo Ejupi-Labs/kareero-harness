@@ -108,8 +108,12 @@ fn check_edited_letter(db: &rusqlite::Connection, request: &str, lines: &[String
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
+    let ordinary = |original: &Operation| {
+        let stored = lookup_in(db, original)?.ok_or(Error::StoreUnavailable)?;
+        Ok((stored.draft, None))
+    };
     assert_eq!(
-        letter_draft::file::rewrite_saved_claim(db, &frozen).unwrap(),
+        letter_draft::file::rewrite_saved_claim(db, &frozen, ordinary).unwrap(),
         bytes
     );
     assert_eq!(word_lines(&bytes), lines);
@@ -146,4 +150,54 @@ fn saved_cvs_and_letters_keep_their_record_bytes_digests_and_text() {
         }
         assert_eq!(seen, expected[name].len(), "{name}");
     }
+}
+
+#[test]
+fn saved_personal_letters_keep_their_record_bytes_and_digests() {
+    let expected: BTreeMap<String, Lines> =
+        serde_json::from_str(include_str!("saved_records/lines.json")).unwrap();
+    let lines = &expected["personal_letters.sqlite3"];
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("personal_letters.sqlite3");
+    std::fs::write(
+        &path,
+        include_bytes!("saved_records/personal_letters.sqlite3"),
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let (id, review_digest, bytes): (String, String, Vec<u8>) = db
+        .query_row(
+            "SELECT operation,review_digest,docx FROM material_reviews",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let operation = Operation {
+        operation_id: Uuid::parse_str(&id).unwrap(),
+        review_digest,
+    };
+    // Reading compares the record, both digests and the Word file.
+    prepared_letter::reread_saved_record(&db, &operation).unwrap();
+    assert_eq!(word_lines(&bytes), lines[&format!("material_reviews/{id}")]);
+
+    let (request, frozen, bytes): (String, String, Vec<u8>) = db
+        .query_row(
+            "SELECT request,frozen,docx FROM letter_file_claims",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let personal = |original: &Operation| {
+        let (draft, projection) = prepared_letter::reread_saved_record(&db, original)?;
+        Ok((draft, Some(projection)))
+    };
+    assert_eq!(
+        letter_draft::file::rewrite_saved_claim(&db, &frozen, personal).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        word_lines(&bytes),
+        lines[&format!("letter_file_claims/{request}")]
+    );
+    assert_eq!(lines.len(), 2);
 }

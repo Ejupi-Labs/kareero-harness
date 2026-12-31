@@ -76,5 +76,28 @@
    "Inspected incoming goods.",
    "Kind regards"
   ]
+ },
+ "personal_letters.sqlite3": {
+  "material_reviews/34b3b6b9-be0c-40bb-a52f-3524e7aaf7d4": [
+   "Synthetic warehouse role",
+   "Buongiorno,",
+   "Vi presento la mia candidatura per la posizione «Synthetic warehouse role», accompagnata da un breve quadro del mio percorso.",
+   "Della mia attività professionale riporto anzitutto il seguente contributo:",
+   "Inspected incoming goods.",
+   "A questi contributi si aggiunge il seguente passaggio tratto dalla documentazione:",
+   "I reconciled the day’s deliveries.",
+   "Cordiali saluti."
+  ],
+  "letter_file_claims/ccad1a77-f3e1-410d-b30e-dba7979bc5f1": [
+   "Synthetic warehouse role",
+   "Dear selection committee",
+   "Vi presento la mia candidatura per la posizione «Synthetic warehouse role», accompagnata da un breve quadro del mio percorso.",
+   "My personal revision",
+   "Della mia attività professionale riporto anzitutto il seguente contributo:",
+   "Inspected incoming goods.",
+   "A questi contributi si aggiunge il seguente passaggio tratto dalla documentazione:",
+   "I reconciled the day’s deliveries.",
+   "Cordiali saluti."
+  ]
  }
 }

@@ -272,6 +272,22 @@ fn read_in(db: &Connection, operation: &Operation) -> Result<Option<(Stored, Pro
     Ok(Some((stored, frozen.proof)))
 }
 
+/// Reads a saved personal letter with every check of its record, bytes and
+/// digests which needs no applicant. Its projection is that of a letter which
+/// was prepared without a saved writing direction.
+#[cfg(test)]
+pub(super) fn reread_saved_record(
+    db: &Connection,
+    operation: &Operation,
+) -> Result<(Draft, Projection), Error> {
+    let (stored, proof) = read_in(db, operation)?.ok_or(Error::StoreUnavailable)?;
+    let projection = Projection {
+        letter: proof.letter().clone(),
+        direction: PublicDirection::VerifiedEmpty,
+    };
+    Ok((stored.draft, projection))
+}
+
 /// Check the recorded operation before asking which direction is current.
 /// A scoped caller may use the same material APIs for a source-only original.
 pub(crate) fn with_original<T>(
