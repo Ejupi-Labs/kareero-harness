@@ -11,7 +11,7 @@ This contract holds for any job in any country. No field, format or order belong
 | Saving, changing and clearing the details in Career profile, kept on this device | Built |
 | Writing the details into a Word file and reading them back | Built, not used yet |
 | Checking saved CVs and ordinary letters which hold the details | Built, not used yet |
-| The details in edited and personal letters | Not built yet |
+| The details in edited and personal letters | Built, not used yet |
 | New details in a CV which was already edited | Not built yet |
 | The details on the two-column CV | Not built yet |
 | Showing the details on the pages which show a document | Not built yet |
@@ -133,9 +133,9 @@ Built for CVs and ordinary letters, not used yet.
 
 - The block is a required argument of every function which rebuilds a draft. New preparations will pass the saved details of that moment, and pass none today. A check of a saved draft passes that draft's own block, through review, reopening, reorder, wording, sections, the saved Word file, packets and claims.
 - Comparing two drafts for damage ignores the block, because new details saved between staging and saving are not damage.
-- A personal letter takes the block of its frozen source draft. An edited letter's contents get it, and are unchanged without it. Neither is built yet.
+- A personal letter takes the block of its frozen source draft, and an edited letter the block of its original. [Saved letter files](../../prepare-local-letter-draft/contracts/saved-letter-file.md#contact-details-in-a-saved-letter) says how.
 - Documents, packets, histories and approvals saved earlier open with the same bytes, digests and meaning.
-- A draft with a block which some part cannot yet carry is refused, never written without its details. Today these are a file from an edited letter, a personal letter and the two-column CV.
+- A draft with a block which some part cannot yet carry is refused, never written without its details. Today this is the two-column CV.
 - A revision of a CV keeps the block of the revision before it.
 
 ## New details in a CV which was already edited
@@ -202,5 +202,7 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | A CV with a block is reviewed, reopened, saved, reordered, reworded, shortened and restored, saved as a file, added to a packet and claimed, and each revision keeps the block | Native journey tests with invented details |
 | An ordinary letter with a block is reviewed, reopened and saved | Native test |
 | A later block version is its own error, and a changed or empty block is refused | Native store and decoding tests |
-| An edited letter, a personal letter and a two-column CV with a block are refused | Native tests |
+| A two-column CV with a block is refused | Native test |
+| An edited letter and a personal letter with a block end with the name and details once, and are saved, checked, finished and reopened | Native tests with invented details, the personal letter with an invented applicant |
+| Letter claims and personal letters saved before the block keep their records, bytes and digests | Native tests which read stores of invented letters kept in the repository |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |
