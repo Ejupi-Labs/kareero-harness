@@ -128,23 +128,52 @@ pub(crate) fn next(root: &Path, approved: &Class, after: i64) -> Result<Option<(
     .transpose()
 }
 
-pub(crate) fn current(root: &Path, approved: &Class, at: i64) -> Result<()> {
+/// Why the worker leaves every approval of a campaign revision waiting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CampaignHold {
+    BackgroundOff,
+    CampaignPaused,
+    CampaignRevoked,
+    CampaignExpired,
+    CampaignChanged,
+}
+
+pub(crate) fn hold(root: &Path, approved: &Class, at: i64) -> Result<Option<CampaignHold>> {
     let db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
     let control = worker::settings(&db, &approved.campaign_id.to_string(), approved.revision)?;
-    if control.paused
-        || control.revoked
-        || !control.background_enabled
-        || approved.expires_at <= at
-        || &class(
-            root,
-            approved.goal_id,
-            approved.campaign_id,
-            approved.revision,
-        )? != approved
-    {
-        return Err(Error::ReviewUnavailable);
+    if control.revoked {
+        return Ok(Some(CampaignHold::CampaignRevoked));
     }
-    Ok(())
+    if approved.expires_at <= at {
+        return Ok(Some(CampaignHold::CampaignExpired));
+    }
+    let latest = match class(
+        root,
+        approved.goal_id,
+        approved.campaign_id,
+        approved.revision,
+    ) {
+        Ok(latest) => latest,
+        Err(Error::ReviewUnavailable) => return Ok(Some(CampaignHold::CampaignChanged)),
+        Err(error) => return Err(error),
+    };
+    Ok(if &latest != approved {
+        Some(CampaignHold::CampaignChanged)
+    } else if control.paused {
+        Some(CampaignHold::CampaignPaused)
+    } else if !control.background_enabled {
+        Some(CampaignHold::BackgroundOff)
+    } else {
+        None
+    })
+}
+
+pub(crate) fn current(root: &Path, approved: &Class, at: i64) -> Result<()> {
+    match hold(root, approved, at)? {
+        None => Ok(()),
+        Some(_) => Err(Error::ReviewUnavailable),
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

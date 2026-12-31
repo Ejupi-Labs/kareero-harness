@@ -14,7 +14,7 @@ The time of the last check is the time of the read that found the posting, or of
 
 Age is measured with the device clock, the only clock Kareero has. A check dated more than 10 minutes after that clock counts as not recent. This does not catch every clock moved back: while the clock still reads later than that, an old check looks younger by the amount the clock was moved. A check made 30 hours ago reads as 20 hours old on a clock set back 10 hours, and the send passes.
 
-A refused send names its reason: the last check is older than 24 hours, the posting changed, or the official source no longer lists it. Nothing was sent, the typed words stay, and the reviewed application can be sent after a new check found the posting unchanged. An automatic Gmail approval is bounded by its own expiry instead, and also refuses a changed or closed posting.
+A refused send names its reason: the last check is older than 24 hours, the posting changed, or the official source no longer lists it. Nothing was sent, the typed words stay, and the reviewed application can be sent after a new check found the posting unchanged. The [excluded employers](../../exclude-employer/spec.md) are a second, independent gate on every send route: both must pass. When both refuse, the excluded employer is the reason named, because a later check does not lift an exclusion. A vacancy check sends nothing and changes no exclusion. An automatic Gmail approval is bounded by its own expiry instead, and also refuses a changed or closed posting.
 
 A result adopted from a Panta read is outside the 24-hour rule and is not held by a campaign check of the same posting. It is limited by the expiry the person chose when adopting it.
 

@@ -151,7 +151,10 @@ fn stopped_history_child() {
         record_call();
         pause::cut_power(&work("paused").unwrap());
     }
-    if step == "save" {
+    if step == "exclude" {
+        pause::arm(HISTORY, cut(), &work("paused").unwrap());
+        exclude(&root).unwrap();
+    } else if step == "save" {
         pause::arm(HISTORY, cut(), &work("paused").unwrap());
         save_note(&root, "An unfinished note.").unwrap();
     } else {
@@ -263,6 +266,40 @@ fn an_interrupted_first_save_leaves_a_history_which_reads_and_saves() {
         assert!(!f.root().join(JOURNAL).exists());
         assert_eq!(f.session(FIRST).revision, 0);
         assert_eq!(save_note(f.root(), "Saved.").unwrap().revision, 1);
+    }
+}
+
+fn exclude(root: &Path) -> Result<serde_json::Value> {
+    crate::goal_agent::employer_exclusions::execute(
+        root,
+        crate::goal_agent::employer_exclusions::Input::Add {
+            goal_id: FIRST.into(),
+            name: "Excluded employer".into(),
+            domain: None,
+            all_goals: true,
+            vacancy_id: None,
+            include_board: false,
+        },
+    )
+}
+
+#[test]
+fn a_history_stopped_while_it_gains_exclusions_keeps_every_record() {
+    for cut in Cut::BOTH {
+        let work = tempfile::tempdir().unwrap();
+        let f = Fixture::new();
+        let (first, _) = two_approvals(&f);
+        send(f.root(), &FakeMail::default(), &first).unwrap();
+        let before = claims(f.root());
+        start(CHILD, "exclude", work.path(), f.root(), cut).kill();
+        restart(f.root());
+        assert_eq!(claims(f.root()), before);
+        assert_eq!(
+            f.session(FIRST).applications[0].status,
+            DeliveryStatus::Sent
+        );
+        exclude(f.root()).unwrap();
+        assert_eq!(claims(f.root()), before);
     }
 }
 

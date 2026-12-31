@@ -94,6 +94,15 @@ fn a_personal_letter_without_custody_is_a_redacted_row_and_a_valid_cursor() {
     assert_eq!(complete.reviews.len(), 20);
     assert_eq!(json!(complete.reviews[19]), json!(personal));
     assert_eq!(std::fs::read(&catalogue).unwrap(), before);
+    {
+        // A letter whose record reads well is not judged by the known field
+        // names, whether or not its applicant can be asked.
+        let _forgotten = super::forget_known_fields();
+        let complete = qualified().complete().unwrap();
+        assert!(json!(complete.reviews[19]) == json!(personal));
+        let unasked = reviews.catalogue(root, goal, None).unwrap();
+        assert!(serde_json::to_value(unasked).unwrap() == snapshot);
+    }
 
     let original_digest: String = {
         let bound = store(root, true).unwrap().unwrap();
@@ -298,6 +307,15 @@ fn protected_letter_collision_isolated(conflict: Conflict) {
         json!([letter])
     );
     assert_eq!(std::fs::read(&materials).unwrap(), legacy_bytes);
+    {
+        // A letter whose record reads well is not judged by the known field
+        // names, whether or not its applicant can be asked.
+        let unasked = || json!(reviews.catalogue(root, goal, None).unwrap());
+        let without_applicant = unasked();
+        let _forgotten = super::forget_known_fields();
+        assert!(mixed(None).unwrap() == legacy_page);
+        assert!(unasked() == without_applicant);
+    }
 
     {
         let mut bound = store(root, true).unwrap().unwrap();

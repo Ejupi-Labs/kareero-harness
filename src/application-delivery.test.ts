@@ -84,6 +84,53 @@ it('names a personal letter that cannot be placed and says what to do instead', 
   expect(deliver.mock.calls.map(([, command]) => command.action)).toEqual(['status', 'open', 'review', 'place']);
 });
 
+it('offers the answer beside a placement refused until the employer is named', async () => {
+  delivery(command => {
+    switch (command.action) {
+      case 'status': return { kind: 'ready' };
+      case 'open': return form;
+      case 'review': return { ...review, kind: 'review' };
+      default: return Promise.reject({ code: 'employer_unknown' });
+    }
+  });
+  await reachReview();
+  const answer = () => Array.from(root.querySelectorAll('button'))
+    .filter(node => node.textContent === 'This job is not from an excluded employer' && !node.closest('[hidden]'));
+  expect(answer()).toHaveLength(0);
+  click('place');
+  await flush();
+  expect(root.textContent).toContain('This job does not name its employer');
+  expect(root.textContent).toContain('stays reserved until it expires, within five minutes');
+  expect(answer()).toHaveLength(1);
+  // The host has recorded no attempt and the form has not expired yet.
+  click('check');
+  await flush();
+  expect(root.textContent).toContain('stays reserved until it expires, within five minutes');
+});
+
+it('says a form refused at submission is left for the person to submit', async () => {
+  delivery(command => {
+    switch (command.action) {
+      case 'status': return { kind: 'ready' };
+      case 'open': return form;
+      case 'review': return { ...review, kind: 'review' };
+      case 'place': return { ...review, kind: 'placed', revision: review.revision + 1 };
+      default: return Promise.reject({ code: 'employer_unknown' });
+    }
+  });
+  await reachReview();
+  click('place');
+  await flush();
+  click('submit');
+  await flush();
+  expect(root.textContent).toContain('Kareero did not submit the form and will not submit it');
+  expect(root.textContent).toContain('submit it there yourself');
+  expect(root.textContent).not.toContain('This job is not from an excluded employer');
+  click('check');
+  await flush();
+  expect(root.textContent).toContain('submit it there yourself');
+});
+
 it('opens an exact packet by a passive read and makes placement and submission separate choices', async () => {
   const { deliver } = delivery(command => {
     switch (command.action) {
@@ -431,4 +478,153 @@ it('uses the read-only native packet context before separate inspection and reop
   const reopened = createNativeApplicationDelivery(createNativeApplicationReadiness(call), call);
   expect((await reopened(context, { action: 'status' })).state).toEqual({ ...uncertain, origin: null, revision: 2 });
   expect(call.mock.calls.filter(([name]) => name === 'manage_companion_application')).toHaveLength(1);
+});
+
+const typed = 'I have kept bees for nine seasons.';
+const letter: DeliveryState = { ...form, controls: [...form.controls,
+  { id: 'field-3', label: 'Why this work', required: false, kind: 'textarea', acceptedMediaTypes: [] }] };
+const filled = () => ['input', 'select', 'textarea'].map(tag => root.querySelector<HTMLInputElement>(tag)?.value);
+function fill() {
+  root.querySelector<HTMLInputElement>('input')!.value = disclosures[0].value;
+  root.querySelector<HTMLSelectElement>('select')!.value = id(7);
+  root.querySelector<HTMLTextAreaElement>('textarea')!.value = typed;
+  for (const node of root.querySelectorAll('input, select, textarea')) node.dispatchEvent(new Event('input'));
+}
+
+it('keeps every typed entry when a refused placement leads to a new form session', async () => {
+  let session = 8;
+  let refused = '';
+  const deliver: ApplicationDelivery = async (context, command) => {
+    if (command.action === 'place') { refused = command.requestId; throw { code: 'employer_unknown' }; }
+    if (command.action === 'status') {
+      return { context, state: { kind: 'ready' }, ...(refused ? { unrecordedRequestId: refused } : {}) };
+    }
+    if (command.action === 'review') return { context, state: { ...review, kind: 'review' } };
+    // A new session numbers its fields afresh; their labels and kinds stay.
+    const opened = letter as Extract<DeliveryState, { kind: 'form' }>;
+    session += 1;
+    return { context, state: { ...opened, sessionId: id(session),
+      controls: opened.controls.map(control => ({ ...control, id: control.id + '-' + session })) } };
+  };
+  close = mountApplicationDelivery(root, { packet, deliver, onReviewEmail: vi.fn(), onBack: vi.fn(),
+    onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(40), deadlineMs: 100 }).dispose;
+  await flush();
+  click('open');
+  await flush();
+  fill();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(root.textContent).toContain('What you typed will be filled in again.');
+  click('check');
+  await flush();
+  click('open');
+  await flush();
+  expect(filled()).toEqual([disclosures[0].value, id(7), typed]);
+});
+
+it.each(['open', 'review'])('leaves the screen as it was when the employer is asked about at %s', async step => {
+  let refused = false;
+  const { deliver } = delivery(command => {
+    if (command.action === step && !refused) { refused = true; return Promise.reject({ code: 'employer_unknown' }); }
+    if (command.action === 'status') return { kind: 'ready' };
+    return command.action === 'review' ? { ...review, kind: 'review' } : letter;
+  });
+  await flush();
+  click('open');
+  await flush();
+  if (step === 'review') {
+    fill();
+    click('review');
+    await flush();
+    expect(filled()).toEqual([disclosures[0].value, id(7), typed]);
+  }
+  expect(root.textContent).toContain('This job does not name its employer');
+  expect(root.textContent).toContain('This job is not from an excluded employer');
+  click(step);
+  await flush();
+  expect(deliver.mock.calls.at(-1)![1].action).toBe(step);
+});
+
+const answerQuestion = (label: string) => Array.from(root.querySelectorAll('button'))
+  .find(node => node.textContent === label && !node.closest('[hidden]'));
+
+it('asks before typed entries would be left, on each button of the screen', async () => {
+  const { onBack, onReviewEmail } = delivery(command => command.action === 'status' ? { kind: 'ready' } : letter);
+  await flush();
+  click('open');
+  await flush();
+  fill();
+  for (const [exit, leave] of [['back', onBack], ['email', onReviewEmail]] as const) {
+    click(exit);
+    expect(leave).not.toHaveBeenCalled();
+    expect(root.textContent).toContain('Your wording has not been saved.');
+    answerQuestion('Keep editing')!.click();
+    expect(answerQuestion('Keep editing')).toBeUndefined();
+    expect(filled()).toEqual([disclosures[0].value, id(7), typed]);
+    click(exit);
+    answerQuestion('Discard unsaved wording')!.click();
+    expect(leave).toHaveBeenCalledOnce();
+  }
+});
+
+it('leaves at once when only a document was chosen, and once the entries are in the form', async () => {
+  const { onBack } = delivery(command => command.action === 'status' ? { kind: 'ready' }
+    : command.action === 'open' ? letter
+      : command.action === 'place' ? { ...review, kind: 'placed', revision: review.revision + 1 }
+        : { ...review, kind: 'review' });
+  await flush();
+  click('open');
+  await flush();
+  const file = root.querySelector<HTMLSelectElement>('select')!;
+  file.value = id(7);
+  file.dispatchEvent(new Event('input'));
+  click('back');
+  expect(onBack).toHaveBeenCalledOnce();
+  fill();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  click('back');
+  expect(onBack).toHaveBeenCalledTimes(2);
+});
+
+it('says the entries are kept when the form session ends during a refusal', async () => {
+  let refused = false;
+  delivery(command => {
+    if (command.action === 'status') return { kind: 'ready' };
+    if (command.action === 'open') return letter;
+    const code = refused ? 'session_ended' : 'employer_unknown';
+    refused = true;
+    return Promise.reject({ code });
+  });
+  await flush();
+  click('open');
+  await flush();
+  fill();
+  click('review');
+  await flush();
+  expect(root.textContent).not.toContain('What you typed is kept');
+  click('review');
+  await flush();
+  expect(root.textContent).toContain('Kareero could not check this application.');
+  expect(root.textContent).toContain('What you typed is kept and is filled in again');
+});
+
+it('promises no new form for typed entries once the posting is gone', async () => {
+  delivery(command => {
+    if (command.action === 'status') return { kind: 'ready' };
+    if (command.action === 'open') return letter;
+    return Promise.reject({ code: 'vacancy_closed' });
+  });
+  await flush();
+  click('open');
+  await flush();
+  fill();
+  click('review');
+  await flush();
+  expect(root.textContent).toContain('The official source no longer lists this posting.');
+  expect(root.textContent).not.toContain('What you typed is kept');
 });
