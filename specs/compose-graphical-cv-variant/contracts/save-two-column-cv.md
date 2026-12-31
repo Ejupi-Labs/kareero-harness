@@ -9,6 +9,18 @@ This is the Photo-off path in the [export contract](graphical-cv-export.md). It 
 3. Only a separate **Save this document** for the shown review can create its file. While writing, block reuse of that action. On uncertainty retain the original review identity and offer **Check saved file** and a route to History. Distinguish an unclaimed review, an unresolved save, a confirmed version and unavailable evidence. A Check never writes a marker or retries an import. A confirmed answer shows the precise local file, version, byte count and format, with the frozen layout. Keep the current selection and focus on late answers and offer a deliberate way back. If the route to History cannot verify the requested file, say so and let every listed review, including the one the editor was opened from, be opened again.
 4. Goal **Document review history** can find the same file after restart, a new head or loss of editing eligibility. Read the selected frozen text, placement and receipt independently from current editing. **Return to editor** requests today's matching retained draft in the same typed scope. Refusal leaves History and its selection readable. Opening a local document shows the positively resolved format and version, or explains why its origin cannot be read. No graphical item may acquire a Plain, provided-file, packet, inspection or send action by fallback.
 
+## Name and contact details
+
+Read and written, not used yet: nothing prepares a document with the block, and no page shows it for this layout.
+
+A CV whose draft holds the [contact details block](../../career-campaign-documents/contracts/contact-details-on-documents.md#the-details-in-a-document) is written with them, and they are never left out. The block is part of the frozen draft, so the record has the same two versions as before. A CV without the block is written byte for byte as before.
+
+- The full-width header starts with the name as the title, then email, phone, place and each free line, one paragraph each. The job title and the narrative lines follow, as this layout wrote them before. An absent value gives no line.
+- The contact lines are not paragraphs of the draft. The photo stays on the last full-width line of the draft, and an explicit column break stays on the same section.
+- [Direction and complex scripts](../../career-campaign-documents/contracts/contact-details-on-documents.md#direction-and-complex-scripts) follow the rules of the other documents for every paragraph, in the header and in the columns: the job title and the text of the draft decide the side of the document, and the contact details do not count. The order of the two columns does not change: the first column stands on the left, also in a document which stands on the right.
+- The preview, review and saved-file replies hold the block as their own field, `contactDetails`, which is absent for a document without it. Their `paragraphs` are the paragraphs of the draft, as before.
+- Every read of a saved file requires exactly this header and these marks before the lines of the draft. A file which leaves a detail out, changes its order, its style or its marks, or adds one is refused.
+
 ## Exact inputs and replies
 
 Use the existing application capability for a closed native command `campaign_graphical_cv_file` with the sole argument `input`. Accept only canonical named JSON data. Reuse the comparison types for the complete `composition` containing binding, root, revision and layout. UUIDs are canonical, digests are 64 lowercase hex characters and lengths are positive whole bytes. An operation is the existing pair `operationId` and `reviewDigest`. Bind every async reply to the current goal, typed source, draft, layout, action and generation.

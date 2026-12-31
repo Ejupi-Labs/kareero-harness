@@ -13,7 +13,7 @@ This contract holds for any job in any country. No field, format or order belong
 | Checking saved CVs and ordinary letters which hold the details | Built, not used yet |
 | The details in edited and personal letters | Built, not used yet |
 | New details in a CV which was already edited | Built in the application's native part, offered on no page yet |
-| The details on the two-column CV | Not built yet |
+| The details on the two-column CV | Built, not used yet |
 | Showing the details on the pages which show a document | Not built yet |
 | Preparing new documents with the details, and saying what was not added | Not built yet |
 | Asking before an application goes out without name or contact details | Not built yet |
@@ -100,7 +100,7 @@ The way of writing files without details stays byte for byte and is used for eve
 |---|---|
 | CV | The name as the title. Then email, phone, place and each free line, one body line each. Then the job title as the smaller heading. Then the rest, unchanged |
 | Letter | The letter as it is. Then, after the closing, the name, email, phone, place and each free line, one body line each |
-| Two-column CV | The lines of a CV across the full width, then the lines which were there before. Not built yet |
+| Two-column CV | The name as the title, then email, phone, place and each free line across the full width, then the lines which were there before, the job title among them in the same style as before. [Its contract](../../compose-graphical-cv-variant/contracts/save-two-column-cv.md#name-and-contact-details) says more |
 
 A CV without a name starts with the other details, and its job title is still the smaller heading. An absent value gives no line. Each value stays one whole paragraph, however long it is, and no label and no hyperlink is added.
 
@@ -113,7 +113,7 @@ A CV without a name starts with the other details, and its job title is still th
 - The order of characters within a line is the one the Unicode rules give. Groups of Arabic-Indic digits separated by spaces or hyphens, and digits which follow a right-to-left word in the same line, can show the last group first from the left, as these rules order them. The stored text is exactly as typed.
 - Every run states the size of complex scripts, equal to the size of its paragraph style, and titles and headings state their weight. The style sheet is the same as before.
 
-The markup of one paragraph is exactly:
+The markup of one paragraph is exactly the following. The two-column CV uses the same `w:bidi`, `w:jc` and `w:rPr` inside its own markup:
 
 ```xml
 <w:p><w:pPr><w:pStyle w:val="Title"/><w:bidi/></w:pPr><w:r><w:rPr><w:bCs/><w:szCs w:val="44"/><w:rtl/></w:rPr><w:t xml:space="preserve">…</w:t></w:r></w:p>
@@ -121,7 +121,7 @@ The markup of one paragraph is exactly:
 
 `w:bidi` and `w:rtl` are both present or both absent. A paragraph which reads against the side of its document has `<w:jc w:val="right"/>` after the place of `w:bidi`, which is the end of its own reading direction; every other paragraph has no `w:jc`. The styles are `Title` (size 44, with `w:bCs`), `Heading1` (size 28, with `w:bCs`) and `Normal` (size 24, without it). The package parts and the page settings are those of the other way of writing.
 
-Block version 1 is written this way forever. A later change of look, or of the rule for the side, needs version 2. Files of version 1 are kept in the repository and checked against the writer byte for byte: a CV and a letter which hold Hebrew, a CV which holds Arabic with Latin names inside its lines, and a CV whose right-to-left lines begin with Latin names.
+Block version 1 is written this way forever. A later change of look, or of the rule for the side, needs version 2. Files of version 1 are kept in the repository and checked against the writer byte for byte: a CV and a letter which hold Hebrew, a CV which holds Arabic with Latin names inside its lines, a CV whose right-to-left lines begin with Latin names, and a two-column CV which stands on the right.
 
 ### Reading the file back
 
@@ -141,7 +141,7 @@ Built for CVs and ordinary letters, not used yet.
 - Comparing two drafts for damage ignores the block, because new details saved between staging and saving are not damage.
 - A personal letter takes the block of its frozen source draft, and an edited letter the block of its original. [Saved letter files](../../prepare-local-letter-draft/contracts/saved-letter-file.md#contact-details-in-a-saved-letter) says how.
 - Documents, packets, histories and approvals saved earlier open with the same bytes, digests and meaning.
-- A draft with a block which some part cannot yet carry is refused, never written without its details. Today this is the two-column CV.
+- A draft with a block is never written without its details, also in the [two-column layout](../../compose-graphical-cv-variant/contracts/save-two-column-cv.md#name-and-contact-details).
 - A revision of a CV keeps the block of the revision before it, unless a recorded request of its own [set another](#new-details-in-a-cv-which-was-already-edited).
 
 ## New details in a CV which was already edited
@@ -227,8 +227,8 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | A CV with a block is reviewed, reopened, saved, reordered, reworded, shortened and restored, saved as a file, added to a packet and claimed, and each revision keeps the block | Native journey tests with invented details |
 | An ordinary letter with a block is reviewed, reopened and saved | Native test |
 | A later block version is its own error, and a changed or empty block is refused | Native store and decoding tests |
-| A two-column CV with a block is refused | Native test |
-| A saved two-column record with a block is refused although its digests, file and source agree | Native test which keeps such a record beside a CV with details |
+| A two-column CV with a block starts with the name and details in all three widths, with and without photo and narrative, is saved and reads back exactly, and keeps the photo and the column break on the same lines | Native test with invented details and a drawn test image |
+| A saved two-column record whose file does not hold exactly its header and marks is refused although its digests, record and source agree | Native test which keeps such records beside a CV with details |
 | A saved two-column record with a later block version has its own error | Native test which alters a kept store |
 | A saved personal letter whose record holds a later block version has its own error | Native test which alters a kept store |
 | A personal letter which fits its limits only without its details is refused with its own reason, at the check and at preparation, and nothing is kept | Native test with an invented applicant, page test for the words |
