@@ -81,10 +81,12 @@ export function createEarlierLetterReader(goalId: string, target: MaterialReview
         const letters: MaterialReview[] = [];
         let previous = before;
         for (const item of items) {
-          const operation = 'review' in item ? item.review.operation : item.unavailable.operation;
-          if (!validOperation(operation) || (previous !== null && operation.operationId >= previous) ||
-              sources.has(operation.operationId)) return null;
-          previous = operation.operationId;
+          // A review that cannot be read offers no earlier wording; it still holds its position.
+          const operation = 'review' in item ? item.review.operation : 'unavailable' in item ? item.unavailable.operation : null;
+          if (operation && !validOperation(operation)) return null;
+          const id = 'unreadable' in item ? item.unreadable.operationId : operation!.operationId;
+          if ((previous !== null && id >= previous) || sources.has(id)) return null;
+          previous = id;
           if ('review' in item) {
             if (!reads.valid(item.review) || item.review.draft.request.selection.goalId !== goalId) return null;
             if (eligible(item.review)) letters.push(structuredClone(item.review));
