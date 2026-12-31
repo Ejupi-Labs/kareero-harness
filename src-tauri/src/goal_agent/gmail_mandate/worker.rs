@@ -205,7 +205,14 @@ fn first_runnable<T>(
     Ok(none)
 }
 
-fn select_ready(root: &Path, at: i64, eligible: impl Fn(&Ready) -> bool) -> Result<Next<Ready>> {
+/// `connected` passes over an approval whose account cannot be used, so that
+/// the others are served.
+fn select_ready(
+    root: &Path,
+    at: i64,
+    connected: impl Fn(&Mandate) -> bool,
+    eligible: impl Fn(&Ready) -> bool,
+) -> Result<Next<Ready>> {
     let due_grants: Vec<Mandate> = Store::new(root)
         .read_history(|conn| {
             if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2 {
@@ -225,7 +232,7 @@ fn select_ready(root: &Path, at: i64, eligible: impl Fn(&Ready) -> bool) -> Resu
         .unwrap_or_default();
     let ordered = due_grants.into_iter().map(|mandate| {
         let class = &mandate.review.class;
-        if gmail_candidates::current(root, class, at).is_err() {
+        if gmail_candidates::current(root, class, at).is_err() || !connected(&mandate) {
             return Ok(None);
         }
         Ok(gmail_candidates::next(root, class, mandate.cursor)
@@ -241,7 +248,7 @@ fn select_ready(root: &Path, at: i64, eligible: impl Fn(&Ready) -> bool) -> Resu
 
 #[cfg(test)]
 fn next_ready(root: &Path, at: i64) -> Result<Option<Ready>> {
-    match select_ready(root, at, |_| true)? {
+    match select_ready(root, at, |_| true, |_| true)? {
         Next::Idle => Ok(None),
         Next::Ready(value) => Ok(Some(value)),
         Next::Held => unreachable!("synthetic selection accepts every candidate"),
@@ -900,7 +907,11 @@ pub(crate) async fn poll_ready(
     let expiring_ready = |goal: &str| Connections::new(root, goal).expiring_ready();
     // A check which cannot be recorded leaves the approval shown as not running.
     let _ = record_checks(root, time_now(), expiring_ready);
-    let selected = select_ready(root, time_now(), |candidate| {
+    let connected = |mandate: &Mandate| {
+        let goal = mandate.review.class.goal_id.to_string();
+        account_hold(&Connections::new(root, &goal), &mandate.review).is_none()
+    };
+    let selected = select_ready(root, time_now(), connected, |candidate| {
         let review = &candidate.mandate.review;
         kind_can_send(&review.draft, || {
             expiring_ready(&review.class.goal_id.to_string())
@@ -925,7 +936,7 @@ async fn poll_using(
     at: i64,
     poll: impl AsyncFnOnce(&Ready, &str) -> Result<Value>,
 ) -> Result<Value> {
-    poll_selected(root, select_ready(root, at, |_| true)?, poll).await
+    poll_selected(root, select_ready(root, at, |_| true, |_| true)?, poll).await
 }
 
 async fn poll_selected(
@@ -942,18 +953,8 @@ async fn poll_selected(
     let result = poll(&candidate, &goal).await;
     match result {
         Err(error)
-            if matches!(
-                error.code,
-                "account_unavailable"
-                    | "account_changed"
-                    | "connection_unavailable"
-                    | "connection_unsupported"
-                    | "campaign_changed"
-                    | "mandate_expired"
-                    | "stale_packet"
-                    | "original_required"
-                    | "unsupported_mail_attachments"
-            ) =>
+            if WAITS.contains(&error.code)
+                || matches!(error.code, "campaign_changed" | "mandate_expired") =>
         {
             candidate.report_blocked(root, error, time_now())
         }
@@ -965,6 +966,7 @@ async fn poll_selected(
 pub(crate) mod tests {
     use super::*;
     use crate::{career_documents, goal_agent::delivery::Lookup};
+    use provider_connections::{config::ProviderStore, gmail::GmailAccount, vault::SecretRef};
     use std::{future::Future, sync::Mutex};
 
     use provider_connections::campaign_fixture::Receiver;
@@ -1174,7 +1176,7 @@ pub(crate) mod tests {
             Ok(Account {
                 id: id.into(),
                 generation: generation.into(),
-                label: "Synthetic Gmail account".into(),
+                label: "sender@example.invalid".into(),
                 sender_key: "synthetic-sender".into(),
             })
         }
@@ -1753,6 +1755,111 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    async fn a_disconnected_account_holds_its_approvals(
+        root: &Path,
+        goal: Uuid,
+        mail: &SyntheticMail,
+    ) {
+        let saved = |generation: &str| GmailAccount {
+            id: Uuid::parse_str(&mail.id).unwrap(),
+            generation: Uuid::parse_str(generation).unwrap(),
+            google_subject: "synthetic-subject".into(),
+            label: "sender@example.invalid".into(),
+            client_id: "synthetic.apps.googleusercontent.com".into(),
+            client_secret: None,
+            refresh_token: SecretRef::fresh(),
+        };
+        for signed_in_again in [false, true] {
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let catalog = root.join(crate::provider_connection_commands::CATALOG);
+            let owner = goal.to_string();
+            let open_row = |status: &str, holding: Option<&str>| {
+                let listed = execute(
+                    root,
+                    serde_json::from_value(json!({"version":1,"action":"list","goalId":goal}))
+                        .unwrap(),
+                    &Connections::new(root, &owner),
+                    time_now(),
+                )
+                .unwrap();
+                let rows = listed["mandates"].as_array().unwrap();
+                let open: Vec<_> = rows
+                    .iter()
+                    .filter(|row| row["status"] != "revoked")
+                    .collect();
+                assert!(!open.is_empty());
+                for row in open {
+                    assert_eq!(row["status"], status);
+                    assert_eq!(row["holdReason"].as_str(), holding);
+                }
+            };
+            let mut store = ProviderStore::open(&catalog).unwrap();
+            store.save_gmail(&saved(&mail.generation), None).unwrap();
+            // A full turn with this account saved would ask Google.
+            record_checks(root, time_now(), |_| false).unwrap();
+            open_row("active", None);
+            if signed_in_again {
+                let previous = Uuid::parse_str(&mail.generation).unwrap();
+                store.save_gmail(&saved(&new_id()), Some(previous)).unwrap();
+            } else {
+                let generation = Uuid::parse_str(&mail.generation).unwrap();
+                store
+                    .disable_gmail(Uuid::parse_str(&mail.id).unwrap(), generation)
+                    .unwrap();
+            }
+            drop(store);
+            let connections = std::fs::read(&catalog).unwrap();
+            let turn = poll_ready(root, |_| panic!("no claim without the account"))
+                .await
+                .unwrap();
+            assert_eq!(turn["status"], "idle");
+            open_row("held", Some("account_disconnected"));
+            assert_eq!(std::fs::read(&catalog).unwrap(), connections);
+            std::fs::write(&catalog, b"not a database").unwrap();
+            open_row("held", Some("account_unreadable"));
+        }
+    }
+
+    /// A trouble at Gmail keeps the approval at its vacancy, says so while the
+    /// check is recent, and ends no worker.
+    async fn a_trouble_at_gmail_holds_the_approval(root: &Path, goal: Uuid, at: i64) {
+        for reason in [
+            "account_unavailable",
+            "sign_in_refused",
+            "vault_unavailable",
+        ] {
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let before = next_ready(root, at).unwrap().unwrap();
+            let turn = poll_using(root, at, async |_, _| Err(AgentError::new(reason)))
+                .await
+                .unwrap();
+            assert_eq!(turn["status"], "held");
+            assert_eq!(turn["reason"], reason);
+            let saved = Store::new(root)
+                .read_history(|db| load(db, &before.mandate.id))
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.cursor, before.mandate.cursor);
+            assert_eq!(saved.used, before.mandate.used);
+            assert!(saved.next_at > at);
+            let row = |when| {
+                let listed = list(root, goal, when, false).unwrap();
+                let rows = listed["mandates"].as_array().unwrap();
+                rows.iter()
+                    .find(|row| row["id"] == before.mandate.id.as_str())
+                    .unwrap()
+                    .clone()
+            };
+            let now = time_now();
+            assert_eq!(row(now)["status"], "held");
+            assert_eq!(row(now)["holdReason"], reason);
+            // A worker which has stopped leaves no time for a new try.
+            assert_eq!(row(now + 600)["status"], "not_running");
+        }
+    }
+
     pub(crate) async fn exercise_future_employers<F: Future<Output = Vec<Uuid>>>(
         root: &Path,
         goal: Uuid,
@@ -1837,8 +1944,12 @@ pub(crate) mod tests {
             authorize(&review(future), &new_id()).unwrap_err().code,
             "mandate_already_configured"
         );
+        // The account is read from a real connections file, before a vacancy
+        // qualifies and after. Nothing here reaches a network or a password store.
+        a_disconnected_account_holds_its_approvals(root, goal, &mail).await;
         let ids = retain_candidates().await;
         let now = || at + 10;
+        a_disconnected_account_holds_its_approvals(root, goal, &mail).await;
         let legacy = Store::new(root)
             .read_history(|db| load(db, &narrow_id))
             .unwrap()
@@ -1911,6 +2022,7 @@ pub(crate) mod tests {
         );
         let first = next_ready(root, now()).unwrap().unwrap();
         assert_eq!(first.assessment_id, ids[8]);
+        a_trouble_at_gmail_holds_the_approval(root, goal, now()).await;
         let synthetic = || SyntheticMail {
             id: mail.id.clone(),
             generation: mail.generation.clone(),

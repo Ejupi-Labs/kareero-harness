@@ -481,6 +481,38 @@ fn checked_at(mandate: &Mandate, now: i64) -> Option<i64> {
         .min_by_key(|time| now.abs_diff(*time))
 }
 
+/// The troubles which leave an approval waiting at its vacancy and which only
+/// the next turn of the worker can find to be over.
+const WAITS: [&str; 10] = [
+    "account_unavailable",
+    "account_changed",
+    "connection_changed",
+    "connection_unavailable",
+    "connection_unsupported",
+    "sign_in_refused",
+    "vault_unavailable",
+    "stale_packet",
+    "original_required",
+    "unsupported_mail_attachments",
+];
+
+fn waiting_at_gmail(mandate: &Mandate) -> Option<&str> {
+    let check = mandate.last_check.as_ref()?;
+    check["reason"]
+        .as_str()
+        .filter(|reason| check["status"] == "held" && WAITS.contains(reason))
+}
+
+/// Why the Gmail account of an approval cannot be used, as its saved
+/// connection reads. The page and the worker both ask this.
+fn account_hold(mail: &impl Mail, review: &ClassReview) -> Option<&'static str> {
+    match mail.saved_account(&reviewed_account(review)) {
+        Ok(()) => None,
+        Err(error) if error.code == "connection_unavailable" => Some("account_unreadable"),
+        Err(_) => Some("account_disconnected"),
+    }
+}
+
 /// What a person reads about an approval, from the checks the worker applies.
 fn standing(
     root: &Path,
@@ -507,11 +539,13 @@ fn standing(
                 return ("held", Some(json!(hold)));
             }
             if checked_at(mandate, at)
-                .is_some_and(|checked| at.abs_diff(checked) <= CHECK_HOLDS_SECONDS as u64)
+                .is_none_or(|checked| at.abs_diff(checked) > CHECK_HOLDS_SECONDS as u64)
             {
-                "active"
-            } else {
                 "not_running"
+            } else if let Some(reason) = waiting_at_gmail(mandate) {
+                return ("held", Some(json!(reason)));
+            } else {
+                "active"
             }
         }
     };
@@ -521,14 +555,20 @@ fn standing(
 /// An approval whose Gmail account is no longer connected as approved is never
 /// shown as able to send.
 fn hold_without_account(item: &mut Value, mail: &impl Mail) {
-    if !matches!(item["status"].as_str(), Some("active" | "not_running")) {
+    // The account comes before every reason which the worker can get over.
+    if !matches!(
+        item["status"].as_str(),
+        Some("active" | "not_running" | "held")
+    ) {
         return;
     }
-    if !ClassReview::deserialize(&item["review"])
-        .is_ok_and(|review| bound_account(&review, mail).is_ok())
-    {
+    let hold = ClassReview::deserialize(&item["review"])
+        .map_or(Some("account_disconnected"), |review| {
+            account_hold(mail, &review)
+        });
+    if let Some(hold) = hold {
         item["status"] = json!("held");
-        item["holdReason"] = json!("account_disconnected");
+        item["holdReason"] = json!(hold);
     }
 }
 

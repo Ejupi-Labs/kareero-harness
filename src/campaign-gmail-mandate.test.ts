@@ -308,7 +308,8 @@ describe('A Gmail approval reads active only when it can send', () => {
     ['background_off', 'Background search is off for this campaign.'],
     ['campaign_paused', 'This campaign is paused.'],
     ['campaign_changed', 'The campaign or its criteria changed.'],
-    ['account_disconnected', 'Kareero cannot use the Gmail account approved here'],
+    ['account_disconnected', 'The Gmail account you approved is no longer connected, so nothing is sent.'],
+    ['account_unreadable', 'Kareero could not read your saved Gmail connection just now'],
   ])('says why an approval is waiting (%s)', async (holdReason, text) => {
     const { entries, button } = mountSaved([{ status: 'held', holdReason }]);
     await vi.waitFor(() => expect(entries()).toHaveLength(1));
@@ -347,6 +348,36 @@ describe('A Gmail approval reads active only when it can send', () => {
     expect(text).not.toContain('Active');
     expect(text).toContain('under Settings');
     expect(text).not.toContain('The latest vacancy needs review.');
+  });
+
+  it.each([
+    ['account_unavailable', 'Gmail could not be reached at the last check. That check sent nothing. Kareero tries again by itself.'],
+    ['sign_in_refused', 'Google no longer accepts this sign-in. The last check sent nothing. Under Settings, set up Gmail again'],
+    ['vault_unavailable', 'password store at the last check. That check sent nothing. Unlock it; Kareero tries again at '],
+    ['stale_packet', 'Nothing was sent at the last check. Kareero tries again by itself.'],
+  ])('says what the last check met while it holds the approval (%s)', async (reason, text) => {
+    const { entries } = mountSaved([{ status: 'held', holdReason: reason, lastCheck: { reason }, nextAt: 1_999_999_999 }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    const shown = entries()[0].textContent!;
+    expect(shown).toContain('Approved, cannot send now');
+    expect(shown.split(text)).toHaveLength(2);
+    expect(shown).not.toContain('The latest vacancy needs review.');
+  });
+
+  it('names no time which has passed for a new try', async () => {
+    const reason = 'vault_unavailable';
+    const { entries } = mountSaved([{ status: 'held', holdReason: reason, lastCheck: { reason }, nextAt: 1_000 }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(entries()[0].textContent).toContain('Unlock it; Kareero tries again by itself.');
+  });
+
+  it('keeps what an earlier check met below the missing recent check, without a new try', async () => {
+    const { entries } = mountSaved([{ status: 'not_running', lastCheck: { reason: 'vault_unavailable' } }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    const shown = entries()[0].textContent!;
+    expect(shown.indexOf('at the last recorded check')).toBeGreaterThan(shown.indexOf('Approved, no recent check'));
+    expect(shown).toContain('Unlock it before the next check.');
+    expect(shown).not.toContain('tries again');
   });
 
   it('asks for a refresh, never a revocation, when the campaign cannot be read', async () => {

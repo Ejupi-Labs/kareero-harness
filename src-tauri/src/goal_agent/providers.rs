@@ -217,13 +217,13 @@ impl<'a> Connections<'a> {
     async fn verify_gmail(&self, account: &GmailAccount, observation: Operation) -> Result<()> {
         #[cfg(test)]
         if let Some(receiver) = self.receiver {
-            return receiver.verify_account().await.map_err(connection_error);
+            return receiver.verify_account().await.map_err(verification_error);
         }
         gmail::verify_account_observed(account, &self.vault, &|kind| {
             observation.observe_request(kind)
         })
         .await
-        .map_err(connection_error)
+        .map_err(verification_error)
     }
 
     fn local(&self) -> LocalModelAdapter<'_> {
@@ -250,6 +250,15 @@ fn connection_error(error: Failure) -> AgentError {
         Failure::Unsupported => "connection_unsupported",
         _ => "connection_unavailable",
     })
+}
+
+/// Why Google could not confirm the sign-in of a saved Gmail account.
+fn verification_error(error: Failure) -> AgentError {
+    match error {
+        Failure::Refused => AgentError::new("sign_in_refused"),
+        Failure::Unavailable | Failure::Timeout => AgentError::new("account_unavailable"),
+        other => connection_error(other),
+    }
 }
 
 fn sender_key(account: &GmailAccount) -> String {
@@ -514,6 +523,27 @@ impl Mail for Connections<'_> {
         })
     }
 
+    /// The sender identity is not listed. A new generation is made for every
+    /// saved sign-in, so it stands for the record which was approved.
+    fn saved_account(&self, approved: &Account) -> Result<()> {
+        let path = self.root.join(CATALOG);
+        let older = ProviderStore::read_catalog_state(&path).map_err(connection_error)?
+            == CatalogState::LegacyReconnectionRequired;
+        let saved = ProviderStore::read_snapshot(&path).map_err(connection_error)?;
+        let held = !older
+            && saved.iter().any(|item| {
+                item.kind == "gmailSend"
+                    && item.state != "revocationUnconfirmed"
+                    && item.id.to_string() == approved.id
+                    && item.generation.to_string() == approved.generation
+                    && item.account_label.as_deref() == Some(approved.label.as_str())
+            });
+        if !held {
+            return Err(AgentError::new("connection_changed"));
+        }
+        Ok(())
+    }
+
     async fn verify(&self, selected: &Account) -> Result<()> {
         self.verify_observed(selected, Operation::default()).await
     }
@@ -751,5 +781,23 @@ impl Model for Connections<'_> {
             reply: response.reply,
             tools,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_trouble_with_the_saved_sign_in_has_its_own_code() {
+        for (failure, code) in [
+            (Failure::Unavailable, "account_unavailable"),
+            (Failure::Timeout, "account_unavailable"),
+            (Failure::Refused, "sign_in_refused"),
+            (Failure::VaultUnavailable, "vault_unavailable"),
+            (Failure::Disconnected, "connection_changed"),
+        ] {
+            assert_eq!(verification_error(failure).code, code);
+        }
     }
 }

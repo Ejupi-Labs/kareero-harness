@@ -58,6 +58,7 @@ type Options = {
 
 const command = 'manage_goal_gmail_mandate';
 const futureScope = 'future-verified-employers';
+const disconnected = 'The Gmail account you approved is no longer connected, so nothing is sent. Connect Gmail under Settings, revoke this approval and approve a new one.';
 const statuses: Record<string, string> = {
   active: 'Active', paused: 'Paused', revoked: 'Revoked', expired: 'Expired', cap_reached: 'Attempt cap reached',
   cannot_send: 'Cannot send in this version', held: 'Approved, cannot send now', not_running: 'Approved, no recent check',
@@ -70,7 +71,8 @@ const waiting: Record<string, string> = {
   campaign_expired: 'This campaign revision has expired. Revoke this approval, then approve one for a current campaign.',
   campaign_changed: 'The campaign or its criteria changed. Revoke this approval, then review the current campaign.',
   campaign_unreadable: 'Kareero could not read this campaign just now. Choose Refresh.',
-  account_disconnected: 'Kareero cannot use the Gmail account approved here, so nothing is sent. Choose Refresh. If you disconnected it or signed in again, revoke this approval and approve a new one.',
+  account_disconnected: disconnected,
+  account_unreadable: 'Kareero could not read your saved Gmail connection just now, so nothing is sent. Choose Refresh.',
   employer_excluded: 'This approval writes to an employer you excluded. Revoke it, or allow the employer again under Excluded employers on the goal page.',
   employer_exclusions_need_domains: 'While you exclude an employer, an approval for new employers must be limited to named email domains. Revoke it and approve one with domains, or allow the employer again under Excluded employers on the goal page.',
   employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sends nothing. Open Excluded employers on this goal and remove any entry which cannot be read. If the list does not open, close Kareero and open it again.',
@@ -87,6 +89,7 @@ const errors: Record<string, string> = {
   instruction_changed: 'The saved instruction or its publication changed. Choose a current example.',
   campaign_changed: 'The campaign or its criteria changed. Review the current campaign.',
   profile_facts_changed: 'A selected profile fact changed. Review the matching criteria again.',
+  connection_changed: 'The Gmail account chosen here is no longer connected. Connect Gmail under Settings, then choose it and review again.',
   stale_packet: 'Kareero could not verify the exact retained original. It may be unavailable, changed or missing verified origin.',
   original_required: 'The retained document is generated. Choose an imported original.',
   unsupported_mail_attachments: 'The document and message exceed the Gmail attachment limits or use an unsupported filename or file type.',
@@ -109,6 +112,38 @@ function passedByReason(reason: string, exclusion?: string) {
     return exclusion ? `a name like your exclusion “${exclusion}”` : 'a name like one you excluded';
   }
   return reason === 'employer_unknown' ? 'no employer named' : undefined;
+}
+const gmailAccountTroubles = ['account_unavailable', 'account_changed', 'connection_changed', 'connection_unavailable',
+  'connection_unsupported', 'sign_in_refused', 'vault_unavailable'];
+const documentTroubles = ['stale_packet', 'original_required', 'unsupported_mail_attachments'];
+/**
+ * What a check which sent nothing met. `holds` says that it still keeps the
+ * approval waiting, so that a running worker tries again after `nextAt`.
+ */
+function checkTrouble(reason: string, holds: boolean, nextAt: number): string | undefined {
+  const at = holds ? '' : ' recorded';
+  switch (reason) {
+    case 'account_unavailable':
+      return `Gmail could not be reached at the last${at} check. That check sent nothing.`
+        + (holds ? ' Kareero tries again by itself.' : '');
+    case 'sign_in_refused':
+      return `Google no longer accepts this sign-in. The last${at} check sent nothing. Under Settings, set up Gmail again, then revoke this approval and approve a new one.`;
+    case 'vault_unavailable':
+      // A time which has passed is never named.
+      return `Kareero could not open this computer’s password store at the last${at} check. That check sent nothing.`
+        + (!holds ? ' Unlock it before the next check.'
+          : ` Unlock it; Kareero tries again ${nextAt * 1000 > Date.now() ? `at ${stamp(nextAt)}` : 'by itself'}.`);
+    case 'account_changed':
+    case 'connection_changed':
+      return disconnected;
+    case 'connection_unavailable':
+    case 'connection_unsupported':
+      return `Kareero could not use the saved Gmail connection at the last${at} check. That check sent nothing. Check it under Settings. A new sign-in needs a new approval.`;
+    default:
+      return documentTroubles.includes(reason)
+        ? errors[reason] + (holds ? ' Nothing was sent at the last check. Kareero tries again by itself.' : '')
+        : undefined;
+  }
 }
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const stamp = (seconds: number) => new Date(seconds * 1000).toLocaleString();
@@ -625,7 +660,9 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         `Gmail approval · ${statusText} · ${mandate.used} of ${mandate.review.draft.maxAttempts} attempts used`, 'agent-state'));
       const running = ['active', 'held', 'not_running'].includes(mandate.status);
       if (mandate.status === 'cannot_send') entry.append(el('p', 'Nothing is sent for this approval. This version of Kareero cannot guard the record of a send to one named employer. Revoke it. To have applications sent without asking each time, set up New verified employers, which you can limit to named email domains. This employer stays outside that approval until you include it.'));
-      if (mandate.status === 'held') entry.append(el('p', waiting[mandate.holdReason ?? ''] ?? 'The campaign for this approval cannot be used now.'));
+      const held = mandate.status === 'held' ? mandate.holdReason ?? '' : null;
+      if (held !== null) entry.append(el('p', waiting[held] ?? checkTrouble(held, true, mandate.nextAt)
+        ?? 'The campaign for this approval cannot be used now.'));
       if (mandate.status === 'not_running') {
         const command = listing?.workerCommand;
         entry.append(el('p', (mandate.lastCheck ? 'No check of this approval is recorded in the last few minutes.'
@@ -645,7 +682,9 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       if (mandate.lastCheck?.reason) {
         const reason = mandate.lastCheck.reason;
         const problem = fileProblem({ code: reason });
-        entry.append(el('p', errors[reason] ?? 'The latest vacancy needs review.'));
+        // The hold above has said this already, and a disconnected account makes its earlier troubles moot.
+        const said = held === reason || held === 'account_disconnected' && gmailAccountTroubles.includes(reason);
+        if (!said) entry.append(el('p', checkTrouble(reason, false, mandate.nextAt) ?? errors[reason] ?? 'The latest vacancy needs review.'));
         // A copy of an approval for one employer is offered only where one can be approved.
         if (approvalsCurrent && problem && mandate.status !== 'revoked'
           && (draft.futureEmployers || listing?.oneEmployer)) {

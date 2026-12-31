@@ -207,10 +207,37 @@ pub(crate) fn client() -> Result<Client> {
         .map_err(|_| Failure::Unavailable)
 }
 
-pub(crate) async fn bounded(mut response: reqwest::Response) -> Result<Value> {
+pub(crate) async fn bounded(response: reqwest::Response) -> Result<Value> {
     if !response.status().is_success() {
         return Err(Failure::Unavailable);
     }
+    body(response).await
+}
+
+/// Google's reply to a token request. A permission or client which it no longer
+/// honours is `Refused`; every other failure says nothing about the sign-in.
+async fn token_reply(response: reqwest::Response) -> Result<Value> {
+    if !matches!(response.status().as_u16(), 400 | 401) {
+        return bounded(response).await;
+    }
+    let ended = matches!(
+        body(response).await?["error"].as_str(),
+        Some(
+            "invalid_grant"
+                | "invalid_client"
+                | "deleted_client"
+                | "disabled_client"
+                | "unauthorized_client"
+        )
+    );
+    Err(if ended {
+        Failure::Refused
+    } else {
+        Failure::Unavailable
+    })
+}
+
+async fn body(mut response: reqwest::Response) -> Result<Value> {
     if response
         .content_length()
         .is_some_and(|n| n > MAX_REPLY as u64)
@@ -423,7 +450,7 @@ async fn refresh_access_token<V: Vault>(
     }
     let token_request = client.post(endpoints.token).form(&form);
     observe(RequestObservation::TokenHandoff);
-    let token = bounded(send_request(token_request, observe).await?).await?;
+    let token = token_reply(send_request(token_request, observe).await?).await?;
     let access = token["access_token"]
         .as_str()
         .filter(|v| valid_header(v, 8192))
@@ -1291,6 +1318,67 @@ mod tests {
             }
             handle.join().unwrap();
             assert_eq!(*observed.lock().unwrap(), ["/token", "/userinfo"]);
+        }
+    }
+
+    /// Only a reply which ends the permission or the client refuses the sign-in.
+    #[tokio::test]
+    async fn a_refused_sign_in_differs_from_an_unanswered_one() {
+        for (status, reply, expected) in [
+            (
+                "400 Bad Request",
+                r#"{"error":"invalid_grant"}"#,
+                Failure::Refused,
+            ),
+            (
+                "401 Unauthorized",
+                r#"{"error":"invalid_client"}"#,
+                Failure::Refused,
+            ),
+            (
+                "400 Bad Request",
+                r#"{"error":"invalid_request"}"#,
+                Failure::Unavailable,
+            ),
+            ("400 Bad Request", "not a reply", Failure::Unavailable),
+            (
+                "500 Internal Server Error",
+                r#"{"error":"invalid_grant"}"#,
+                Failure::Unavailable,
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let token = format!("http://{}/token", listener.local_addr().unwrap());
+            let handle = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                // The form ends with the grant type.
+                while !request.ends_with(b"grant_type=refresh_token") {
+                    let read = stream.read(&mut buffer).unwrap();
+                    assert!(read > 0);
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
+            });
+            let endpoints = Endpoints {
+                token: &token,
+                userinfo: &token,
+                send: &token,
+            };
+            let (account, _) = account_and_message();
+            let outcome = checked_access_token(
+                &account,
+                &FakeVault,
+                &client().unwrap(),
+                &endpoints,
+                None,
+                None,
+                &|_| {},
+            )
+            .await;
+            assert_eq!(outcome.err(), Some(expected), "{status}");
+            handle.join().unwrap();
         }
     }
 
