@@ -2614,7 +2614,12 @@ fn campaign_order_subprocess() {
             authored_storage::profile_order::run(root, action)
         }
         "before-file-upgrade" | "after-file-upgrade" | "after-file-insert" => {
-            authored_storage::authored_letter_file_claims::admit_controlled_file(root);
+            if !authored_storage::authored_letter_file_claims::save_detailed_letter(root) {
+                authored_storage::authored_letter_file_claims::admit_controlled_file(root);
+            }
+        }
+        "save-detailed-letter" => {
+            assert!(authored_storage::authored_letter_file_claims::save_detailed_letter(root));
         }
         "settle-authored-letter-file" => {
             let input = load_fixture(root, "reviewed-letter-file.json");

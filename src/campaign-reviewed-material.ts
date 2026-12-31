@@ -64,8 +64,8 @@ export type MaterialService = {
   catalogue?(goalId: string, before: string | null): Promise<HistoryPage>;
   review(request: MaterialRequest): Promise<Available<MaterialReview>>;
   checkLetterInputs?: CheckLetterInputs;
-  checkLocalLetter?(request: MaterialRequest): Promise<Available<LocalLetterExpected>>;
-  prepareLocalLetter?(request: MaterialRequest, intent: LocalLetterIntent): Promise<Available<MaterialReview> | { outcome: 'stale' }>;
+  checkLocalLetter?(request: MaterialRequest): Promise<Available<LocalLetterExpected> | { outcome: 'too_long' }>;
+  prepareLocalLetter?(request: MaterialRequest, intent: LocalLetterIntent): Promise<Available<MaterialReview> | { outcome: 'stale' | 'too_long' }>;
   recoverLocalLetter?(request: MaterialRequest, intent: LocalLetterIntent): Promise<LocalLetterRecovery | { status: 'unavailable' }>;
   present(operation: MaterialOperation): Promise<Available<MaterialReview>>;
   save(operation: MaterialOperation): Promise<Available<{ operation: MaterialOperation; document: SavedDocument }> | { outcome: 'draft_owned' }>;
@@ -151,6 +151,7 @@ function revealPreparationButton(button: HTMLButtonElement) {
 }
 
 const excerptWait = 'Leave this field to see the requested text. Editing here keeps this excerpt.';
+const localTooLong = 'This letter is too long with your contact details, so nothing was prepared. Choose fewer or shorter facts or a shorter passage, or shorten your contact details in Career profile. Then check the local letter direction again.';
 
 function revealPreparationField(field: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, mayReplace = false) {
   const doc = field.ownerDocument, height = doc.defaultView?.innerHeight, label = field.labels?.[0];
@@ -2452,7 +2453,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (answer.outcome === 'available' && localLetterExpected(answer.value, chosen.request)) {
       chosen.expected = structuredClone(answer.value);
       chosen.message = 'Local direction checked. Review the choice before composing.';
-    } else chosen.message = 'Local writing could not be verified. Check again when you are ready.';
+    } else if (answer.outcome === 'too_long') chosen.message = localTooLong;
+    else chosen.message = 'Local writing could not be verified. Check again when you are ready.';
     render(undefined,false,'preserve');
   }
 
@@ -2515,10 +2517,11 @@ export function createCampaignReviewedMaterial(options: Options) {
       // Another Prepare may already have committed this same operation. The
       // original must be presented explicitly before a recovered Save.
       finishLocalPreparation(result.value, retry, ownsFocus.unchanged());
-    } else if (result.outcome === 'stale' && !retry) {
+    } else if (result.outcome === 'too_long' || result.outcome === 'stale' && !retry) {
+      // Nothing was committed, so there is no preparation to check or retry.
       awaitingReview = null; awaitingLocal = null;
       const returnToCheck = ownsFocus.unchanged();
-      say('The writing direction or selected evidence changed. Check the direction again. If a source changed, choose Refresh saved drafts to see the current facts.');
+      say(result.outcome === 'too_long' ? localTooLong : 'The writing direction or selected evidence changed. Check the direction again. If a source changed, choose Refresh saved drafts to see the current facts.');
       render(returnToCheck ? 'check-local-letter' : undefined, false, returnToCheck ? undefined : 'preserve');
     } else {
       say(localUnconfirmed(input));

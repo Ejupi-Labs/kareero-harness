@@ -1728,7 +1728,7 @@ fn saved_packet_letter_lists_and_opens_after_a_later_materials_layout() {
 }
 
 /// Invented contact details, as a document holds them.
-pub(super) fn details() -> crate::contact_details::DocumentDetails {
+pub(in crate::campaign_materials) fn details() -> crate::contact_details::DocumentDetails {
     crate::contact_details::DocumentDetails::of(&crate::contact_details::Details {
         name: Some("Zoë Placeholder-Åkesson".into()),
         email: Some("zoe@example.invalid".into()),
@@ -1740,7 +1740,7 @@ pub(super) fn details() -> crate::contact_details::DocumentDetails {
 }
 
 /// What a letter with [`details`] ends with.
-pub(super) const DETAIL_LINES: [&str; 5] = [
+pub(in crate::campaign_materials) const DETAIL_LINES: [&str; 5] = [
     "Zoë Placeholder-Åkesson",
     "zoe@example.invalid",
     "+00 000 000 000",
@@ -1750,7 +1750,10 @@ pub(super) const DETAIL_LINES: [&str; 5] = [
 
 /// The paragraphs of a saved Word file, which holds the name and the details
 /// once each and at its end.
-pub(super) fn signed_lines(root: &Path, document: &serde_json::Value) -> Vec<String> {
+pub(in crate::campaign_materials) fn signed_lines(
+    root: &Path,
+    document: &serde_json::Value,
+) -> Vec<String> {
     use std::io::Read;
 
     let member = crate::career_documents::DocumentStore::new(root)

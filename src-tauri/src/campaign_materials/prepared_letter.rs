@@ -156,6 +156,29 @@ impl Frozen {
         Ok(record)
     }
 
+    /// Refuses a letter which is too long to be kept or written, before anything
+    /// is. One which fits without its contact details is told apart, because
+    /// shorter details then help.
+    fn require_room(&mut self) -> Result<(), Error> {
+        let fits = |frozen: &Frozen| {
+            frozen.encode()?;
+            let details = frozen.source_draft.contact_details.as_ref();
+            original_bytes(frozen.proof.letter(), details).map(drop)
+        };
+        let Err(refusal) = fits(self) else {
+            return Ok(());
+        };
+        let Some(details) = self.source_draft.contact_details.take() else {
+            return Err(refusal);
+        };
+        let without = fits(self);
+        self.source_draft.contact_details = Some(details);
+        Err(match without {
+            Ok(()) => Error::TooLongWithContactDetails,
+            Err(_) => refusal,
+        })
+    }
+
     fn verify(&self, operation: &Operation, content_digest: &str) -> Result<(), Error> {
         let draft = &self.source_draft;
         if draft.request.operation_id != Some(operation.operation_id)
@@ -478,12 +501,33 @@ fn with_sources<T>(
 }
 
 pub(crate) fn expected(config: &Path, root: &Path, request: &Request) -> Result<Expected, Error> {
+    // No preparation puts contact details on a document yet.
+    expected_with_details(config, root, request, None)
+}
+
+/// With contact details the letter is also composed, without being kept, to
+/// refuse one which would be too long.
+pub(super) fn expected_with_details(
+    config: &Path,
+    root: &Path,
+    request: &Request,
+    contact_details: Option<&DocumentDetails>,
+) -> Result<Expected, Error> {
     if existing(root, request)?.is_some() {
         return Err(Error::ReviewUnavailable);
     }
     preparation::with_current(config, root, |guard| {
-        with_sources(root, request, None, |draft, expires_at| {
+        with_sources(root, request, contact_details, |draft, expires_at| {
             let expected = guard.expect(inputs(&draft))?;
+            if draft.contact_details.is_some() {
+                let proof = guard.admit(&expected.intent, inputs(&draft))?;
+                Frozen {
+                    local_letter_record: RecordVersion::V1,
+                    source_draft: draft,
+                    proof,
+                }
+                .require_room()?;
+            }
             require_current_authorization(Some(expires_at))?;
             Ok(expected)
         })
@@ -664,11 +708,12 @@ fn prepare_after_miss(
     let claim_result = preparation::with_current(config, root, |guard| {
         with_sources(root, request, contact_details, |draft, expires_at| {
             let proof = guard.admit(intent, inputs(&draft))?;
-            let frozen = Frozen {
+            let mut frozen = Frozen {
                 local_letter_record: RecordVersion::V1,
                 source_draft: draft,
                 proof,
             };
+            frozen.require_room()?;
             claim(root, guard, &frozen, expires_at)
         })
     });

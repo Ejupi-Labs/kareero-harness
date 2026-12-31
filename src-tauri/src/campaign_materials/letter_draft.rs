@@ -531,7 +531,7 @@ pub(super) mod tests {
     pub(super) mod presentation_ipc;
 
     #[path = "reviewed_file.rs"]
-    mod reviewed_file;
+    pub(in crate::campaign_materials) mod reviewed_file;
 
     #[cfg(target_os = "linux")]
     #[path = "local_access.rs"]

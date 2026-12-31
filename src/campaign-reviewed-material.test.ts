@@ -1697,6 +1697,23 @@ describe('deliberate local Campaign letter preparation', () => {
     } finally { app.view.dispose(); }
   });
 
+  it.each(['check', 'prepare'] as const)('says at %s that a letter is too long with the contact details and keeps the choices', async step => {
+    const app = await localSetup();
+    try {
+      app[step].mockResolvedValueOnce({ outcome: 'too_long' } as never);
+      app.control('check-local-letter').click(); await flush();
+      if (step === 'prepare') { app.control('prepare-local-letter').click(); await flush(); }
+      expect(app.root.textContent).toContain('This letter is too long with your contact details, so nothing was prepared.');
+      expect(app.control('prepare-local-letter')).toBeNull();
+      expect(app.control('retry-local-letter')).toBeNull();
+      expect(app.control('check-review')).toBeNull();
+      expect(app.control<HTMLInputElement>('fact-' + fact.id).checked).toBe(true);
+      expect(app.control<HTMLButtonElement>('check-local-letter').disabled).toBe(false);
+      app.control('check-local-letter').click(); await flush();
+      expect(app.control('prepare-local-letter')).toBeTruthy();
+    } finally { app.view.dispose(); }
+  });
+
   it('uses the exact native V2 choice and shows all of the original letter in Word order', async () => {
     const app = await localSetup(context, 'v2');
     try {

@@ -332,15 +332,19 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
         try {
           const response = await call('review_campaign_material', { input: { action: 'check_local_letter', request } });
           return object(response) ? { outcome: 'available' as const, value: response as unknown as LocalLetterExpected } : { outcome: 'unavailable' as const };
-        } catch { return { outcome: 'unavailable' as const }; }
+        } catch (reason) {
+          return reason === 'too_long_with_contact_details' ? { outcome: 'too_long' as const } : { outcome: 'unavailable' as const };
+        }
       },
       async prepareLocalLetter(request: MaterialRequest, intent: LocalLetterIntent) {
         try {
           const response = await call('review_campaign_material', { input: { action: 'prepare_local_letter', request, intent } });
           return object(response) ? { outcome: 'available' as const, value: response as unknown as MaterialReview } : { outcome: 'unavailable' as const };
         } catch (reason) {
-          // A changed source or direction is rejected before the material is committed.
-          // An unconfirmed write must keep its original operation and intent.
+          // A changed source or direction, and a letter which would be too long, are
+          // rejected before the material is committed. An unconfirmed write must
+          // keep its original operation and intent.
+          if (reason === 'too_long_with_contact_details') return { outcome: 'too_long' as const };
           return reason === 'stale_revision' || reason === 'stale_evidence'
             ? { outcome: 'stale' as const } : { outcome: 'unavailable' as const };
         }

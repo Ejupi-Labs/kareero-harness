@@ -111,6 +111,8 @@ pub enum Error {
     StoreUnavailable,
     /// A saved record holds something which only a later version reads.
     LaterVersion,
+    /// A letter which fits its limits only without the person's contact details.
+    TooLongWithContactDetails,
 }
 
 type Result<T> = std::result::Result<T, Error>;
