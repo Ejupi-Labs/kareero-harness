@@ -539,7 +539,7 @@ it.each(surface)('confirms the first career fact in an entered application via %
   }
   expect(profileVisit.textContent).toContain(earlier.title + ' · ' + title);
   expect(profileVisit.textContent).toContain('Confirming a fact saves it to Career profile only.');
-  expect(profileVisit.textContent).not.toContain('Set up writing for this workspace');
+  expect(profileVisit.textContent).not.toContain('Open applicant setup');
   type(input(profileVisit, 'What did you do?'), fact.contribution);
   await activate(button(first.host, 'Back to application'));
   expectSameEnteredPacket();

@@ -231,7 +231,7 @@ impl SelectionOwner {
         if input.parent_version_id.is_some() && !root.exists() {
             return Err(conflict());
         }
-        fs::create_dir_all(root).map_err(|_| VacancyError::store())?;
+        crate::data_folder::create(root).map_err(|_| VacancyError::store())?;
         DocumentStore::new(root).import(
             selected,
             &input.token,

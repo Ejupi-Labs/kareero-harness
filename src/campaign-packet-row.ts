@@ -1,4 +1,4 @@
-import { leaveOpenWording } from './unsaved-wording-departure';
+import { coverOpenWording, uncoverWording } from './unsaved-wording-departure';
 import { isGoalId, newGoalId, type Invoke } from './local-goals';
 import type { PacketSelection } from './campaign-document-packet';
 
@@ -32,8 +32,8 @@ export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, moun
       button.addEventListener('click', () => {
         if (disposed || child || !host.isConnected || !host.contains(region) || !region.contains(button) ||
             button.disabled || button.getAttribute('aria-disabled') === 'true' || button.closest('[hidden], [inert], [aria-hidden="true"]')) return;
-        // Opening a row replaces this list, which can hold another row's open CV editor.
-        leaveOpenWording(region, () => {
+        // Opening a row covers this list, which can hold another row's open editor.
+        coverOpenWording(host, region, () => {
           const panel = host.ownerDocument.createElement('div');
           host.replaceChildren(panel);
           child = mount(panel, row, () => {
@@ -42,6 +42,7 @@ export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, moun
             const ownedFocus = doc.hasFocus() && panel.contains(doc.activeElement);
             child?.dispose();
             child = undefined;
+            uncoverWording(host);
             host.replaceChildren(region);
             if (!restore?.(row, ownedFocus) && ownedFocus) (region.contains(button) ? button : region.querySelector<HTMLElement>('h2'))?.focus();
           });
@@ -49,7 +50,7 @@ export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, moun
       });
       return button;
     },
-    dispose() { disposed = true; child?.dispose(); child = undefined; },
+    dispose() { disposed = true; child?.dispose(); child = undefined; uncoverWording(host); },
   };
 }
 

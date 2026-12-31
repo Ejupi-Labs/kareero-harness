@@ -1,4 +1,5 @@
 import type { DocumentOriginDetails } from './career-document-origin';
+import { personalLetterNotice } from './personal-letter-delivery';
 import './career-document-origin.css';
 
 export type DocumentInterpretation = 'document' | 'narrative' | 'fact_candidate';
@@ -35,6 +36,9 @@ export type DocumentService = {
   checkImport(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'absent' | 'pending' | 'unavailable' | 'conflict' }>;
 };
 type Options = { service: DocumentService; onBack: () => void; announce?: (message: string) => void; makeId?: () => string; deadlineMs?: number; allowSelection?: boolean };
+// Only a text source can be chosen for a new document, and a packet lists no text file.
+const textSourceUse = 'Passages from it can go into a document prepared from confirmed facts. A packet takes PDF or Word files only.';
+const heldTextUse = 'Kareero cannot use this text: no page reviews it for facts. To use passages from it, bring the same file in again.';
 const uuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => /^[a-f0-9]{64}$/u.test(value);
 function validDocument(value: InspectedDocument): boolean {
@@ -94,11 +98,7 @@ export function createCareerDocuments(options: Options) {
       const duplicate = doc.createElement('p'); duplicate.textContent = selected.duplicate.outcome === 'match' ? `The same bytes are already saved as ${selected.duplicate.filename}. You can still import a separate version.` : selected.duplicate.outcome === 'unavailable' ? 'The duplicate check is unavailable.' : 'No identical source was found.'; review.append(duplicate);
       if (selected.text !== undefined) { const pre = doc.createElement('pre'); pre.className = 'profile-text'; pre.textContent = selected.text; review.append(pre); }
       if (selected.format === 'text' || selected.format === 'markdown') {
-        const label = doc.createElement('label'); label.textContent = 'Use this text as';
-        const select = doc.createElement('select'); select.dataset.documentFocus = 'interpretation'; select.disabled = !!pending;
-        for (const [value, text] of [['narrative', 'Narrative'], ['fact_candidate', 'Fact candidate for review']] as const) { const option = doc.createElement('option'); option.value = value; option.textContent = text; select.append(option); }
-        select.value = interpretation; select.onchange = () => { if (!pending) { interpretation = select.value as DocumentInterpretation; parentVersionId = null; render('interpretation'); } }; label.append(select); review.append(label);
-        const hint = doc.createElement('p'); hint.textContent = 'Imported text is not a confirmed fact.'; review.append(hint);
+        const hint = doc.createElement('p'); hint.textContent = `This will be saved as a text source. ${textSourceUse} Imported text is not a confirmed fact.`; review.append(hint);
       }
       const parents = library.filter(item => item.format === selected!.format && item.interpretation === interpretation);
       if (parents.length) {
@@ -120,6 +120,10 @@ export function createCareerDocuments(options: Options) {
       for (const item of library) {
         const row = doc.createElement('li'); row.className = 'career-library-row'; row.dataset.documentVersion = item.fileVersionId;
         const name = doc.createElement('p'); name.textContent = `${item.filename} · ${item.format === 'history_json' ? 'Application history' : item.format.toUpperCase()}${item.duplicateOf ? ' · same bytes as another saved version' : ''}`; row.append(name);
+        const use = item.format === 'text' || item.format === 'markdown'
+          ? item.interpretation === 'fact_candidate' ? heldTextUse : `Text source. ${textSourceUse}`
+          : item.personalLetter ? personalLetterNotice : '';
+        if (use) { const hint = doc.createElement('p'); hint.className = 'hint'; hint.textContent = use; row.append(hint); }
         if (item.format === 'docx') {
           const version = doc.createElement('p'); version.className = 'hint'; version.textContent = `Version ${item.fileVersionId}`; row.append(version);
         }

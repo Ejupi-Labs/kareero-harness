@@ -3971,7 +3971,7 @@ fn live_materials_journal_holds_cold_check_then_exact_request_commits_once() {
 }
 
 #[test]
-fn interrupted_upgrade_recovers_only_the_offline_copy_and_keeps_legacy_custody() {
+fn interrupted_upgrade_rolls_back_the_copy_and_then_the_original() {
     tauri::async_runtime::block_on(async {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
@@ -4029,8 +4029,6 @@ fn interrupted_upgrade_recovers_only_the_offline_copy_and_keeps_legacy_custody()
         assert_ne!(original_db, legacy_bytes);
         assert!(!root.join(format!("{leaf}-wal")).exists());
         assert!(!root.join(format!("{leaf}-shm")).exists());
-        assert!(matches!(store(root, false), Err(Error::StoreUnavailable)));
-        assert!(matches!(store(root, true), Err(Error::StoreUnavailable)));
 
         let repaired = tempfile::tempdir().unwrap();
         let repaired = repaired.path();
@@ -4049,6 +4047,7 @@ fn interrupted_upgrade_recovers_only_the_offline_copy_and_keeps_legacy_custody()
         assert_eq!(fs::read(repaired.join(&journal)).unwrap(), original_journal);
         succeeded(child(repaired, "recover-offline-upgrade-copy"));
         assert!(!repaired.join(&journal).exists());
+        let rolled_back = fs::read(repaired.join(leaf)).unwrap();
         assert_eq!(prior_rows(repaired), rows);
         assert_eq!(
             reviews
@@ -4069,6 +4068,10 @@ fn interrupted_upgrade_recovers_only_the_offline_copy_and_keeps_legacy_custody()
         }
         assert_eq!(fs::read(root.join(leaf)).unwrap(), original_db);
         assert_eq!(fs::read(root.join(&journal)).unwrap(), original_journal);
+        // Opening the original ends the stopped save exactly as on the copy.
+        assert_eq!(prior_rows(root), rows);
+        assert!(!root.join(&journal).exists());
+        assert_eq!(fs::read(root.join(leaf)).unwrap(), rolled_back);
     });
 }
 

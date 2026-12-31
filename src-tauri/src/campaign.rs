@@ -1738,6 +1738,7 @@ pub fn run_installed_sign_in_worker() -> std::result::Result<(), campaign_launch
         kareero_setup::installed_worker(&program, &local).map_err(|_| Stage::InstalledRelease)?;
     let identifier = env!("KAREERO_DESKTOP_IDENTIFIER");
     let root = local.join(identifier);
+    crate::recover_stopped_application_history(&root);
     let scheduler = campaign_launcher::windows::WindowsScheduler::new(identifier);
     let managed = match campaign_launcher::enter_with_outcome(&root, &scheduler, &worker, now()) {
         Ok(managed) => managed,

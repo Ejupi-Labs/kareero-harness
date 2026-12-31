@@ -50,9 +50,10 @@ stopped. Native history continues to prohibit reuse of the old request ID.
 
 Before enabling changes the UI reads both the marker and a fresh inventory. A
 correlated current result already displayed alongside the refreshed inventory
-can be acknowledged automatically. A timeout, lost response or restart
-requires explicit review of the inventory and recognition of the same marker;
-neither an unknown result nor a generic refresh settles the original action.
+can be acknowledged automatically, including the reply to the original request
+when it arrives after the wait. A lost response, a restart or a result learned
+through an explicit check requires explicit review of the inventory and
+recognition of the same marker; neither an unknown result nor a generic refresh settles the original action.
 Only a positive acknowledgement permits a separately reviewed new action with a
 fresh ID. The renderer never retries a write automatically. Missing, malformed,
 mismatched or unavailable marker/ack results keep changes fenced.

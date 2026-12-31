@@ -8,6 +8,7 @@ mod expiring_batch_transport;
 #[path = "network_mail_journey.rs"]
 mod network_mail_journey;
 mod saved_manual_listings;
+mod stopped_history;
 use crate::{
     application_packet::PacketReviews,
     goal_store::GoalStore,
@@ -29,6 +30,7 @@ use std::{
     collections::VecDeque,
     sync::atomic::{AtomicUsize, Ordering},
 };
+pub(crate) use stopped_history::{before_submission, provider_reached};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const FIRST: &str = "5be14fe5-1bd0-40dd-a06c-a9e1edd31c8e";

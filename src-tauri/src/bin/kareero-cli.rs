@@ -78,6 +78,10 @@ fn main() -> ExitCode {
     if let Some(code) = kareero_lib::linux_package_diagnostic(arguments.iter().cloned(), None) {
         return ExitCode::from(code);
     }
+    // A save which a stopped process left unfinished is ended before any command reads it.
+    if let Some(profile) = profile() {
+        kareero_lib::recover_stopped_application_history(&profile);
+    }
     #[cfg(windows)]
     if let Some(result) = browser_session::handle(&arguments) {
         return result;

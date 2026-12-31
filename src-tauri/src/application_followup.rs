@@ -309,7 +309,7 @@ impl FollowupStore {
         let mut exists =
             directory_exists(&self.dir).map_err(|_| FollowupError::StoreUnavailable)?;
         if !exists && write {
-            fs::create_dir_all(&self.dir).map_err(|_| FollowupError::StoreUnavailable)?;
+            crate::data_folder::create(&self.dir).map_err(|_| FollowupError::StoreUnavailable)?;
             exists = directory_exists(&self.dir).map_err(|_| FollowupError::StoreUnavailable)?;
         }
         if !exists {

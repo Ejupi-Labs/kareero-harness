@@ -8,6 +8,8 @@ import type { MaterialReview } from './campaign-reviewed-material';
 import { earlierLetterReview } from './earlier-letter-review';
 import type { EarlierLetterReader } from './earlier-letter-wording';
 import { watchCvFileReader } from './saved-cv-receipt-view';
+import { holdOpenWording, unsavedWordingDeparture } from './unsaved-wording-departure';
+import type { CvDraftWorkspace } from './campaign-cv-draft';
 import { revealWorkspaceControl } from './workspace-focus';
 import type { WritingPreferenceAdapter } from './writing-preference-view-contract';
 import { changedLetterSlots, emptyLetterWording, letterSlots as slots, letterSlotLimit, validLetterText,
@@ -20,6 +22,7 @@ type Selection = {
 type FieldEdit = Selection & { slot: Slot; previous: string };
 type Edit = { changes: FieldEdit[]; sequence: number };
 type SubmittedDraft = { input: LetterDraftInput; before: LetterWording; ordinal: number; editSequence: number };
+let nextEditor = 0;
 
 type Options = {
   original: MaterialReview;
@@ -34,6 +37,8 @@ type Options = {
   earlierLetters?: EarlierLetterReader;
   checkEmptyLetter?: () => Promise<boolean>;
   writingPreferences?: WritingPreferenceAdapter;
+  /** Where exits outside this editor find its unsaved wording. */
+  workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
   onBack: () => void;
   onHistory?: () => void;
 };
@@ -66,11 +71,16 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
   };
   const title = text('h1', editable ? 'Edit cover letter' : 'Retained cover letter');
   title.tabIndex = -1;
-  pane.append(title, button('Back to document preparation', options.onBack),
+  // An editable letter asks before its wording would be lost.
+  let requestBack = options.onBack;
+  let leavePanel: HTMLElement | undefined;
+  let releaseWording: (() => void) | undefined;
+  pane.append(title, button('Back to document preparation', () => requestBack()),
     text('p', `Goal ${options.goalTitle ?? source.goalId} · ${source.listingTitle}`, true),
     text('p', `Verified opportunity · ${authority} / ${tenant} / ${postingId}`, true));
   let recoverSubmitted: ((input: LetterDraftInput, outcome: LetterDraftOutcome) => void) | undefined;
-  const recovery = options.recovery && letterRecoveryPanel(doc, options.recovery, (input, outcome) => recoverSubmitted?.(input, outcome));
+  const recovery = options.recovery && letterRecoveryPanel(doc, options.recovery, (input, outcome) => recoverSubmitted?.(input, outcome),
+    selectionEvents.signal);
   if (!editable) {
     pane.append(text('p', 'Editing is held. The original opportunity or its source could not be confirmed. You can still read this letter.'));
     if (options.onHistory) {
@@ -115,6 +125,7 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       publishSaveMessage(outcome.status === 'saved' ? 'Draft saved.' : outcome.status === 'conflict' ?
         'Another draft was saved first. Your wording is retained.' : 'No changed draft was saved. Your wording is retained.');
       report(undefined, false);
+      if (!unsavedWording()) unsaved.withdraw();
     };
     let displayedRetry: { submission: SubmittedDraft; current: LetterWording } | undefined;
     let displayedWinner: LetterRevision | undefined;
@@ -158,6 +169,35 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       direction = campaignLetterDirection(doc, options.writingPreferences, request.language);
       wording.append(direction.panel);
     }
+    let lastField: HTMLTextAreaElement | undefined;
+    // What the fields show counts, including a composition not yet recorded.
+    const shown = () => names.map(slot => fields.get(slot)?.value ?? values[slot]);
+    const unsavedWording = () => !!unresolved || shown().some((value, index) => value !== baseline[names[index]]);
+    const unsaved = unsavedWordingDeparture({
+      host, panel: pane, identity: `campaign-letter-${++nextEditor}`,
+      unsaved: unsavedWording,
+      held: () => busy ? 'Wait for this draft save to finish, then leave.' : null,
+      atStake: () => [editSequence, baseline, JSON.stringify(shown())],
+      coveredPrompt: 'The cover letter of the covered application has not been saved.',
+      focusWording: () => (lastField ?? fields.get(changedLetterSlots(baseline, values)[0] ?? names[0]))?.focus(),
+    });
+    requestBack = () => unsaved.requestLeave(options.onBack);
+    leavePanel = unsaved.leavePanel;
+    // Using another control of the editor answers an open question.
+    for (const type of ['click', 'input', 'change']) pane.addEventListener(type, event => {
+      const target = event.target;
+      // A field reports each edit as input. Its change also arrives as focus leaves for the question.
+      if (!(target instanceof Element) || unsaved.leavePanel.contains(target) ||
+          type === 'change' && target instanceof HTMLTextAreaElement ||
+          type === 'click' && !target.closest('button:not([aria-disabled="true"]):not(:disabled)')) return;
+      unsaved.withdraw();
+    }, { capture: true, signal: selectionEvents.signal });
+    // A covered application keeps its letter, so opening another one does not close it.
+    const releaseOpen = holdOpenWording(pane, {
+      requestLeave: next => unsaved.requestLeave(next), atStake: unsaved.atStake,
+    });
+    const releaseExits = options.workspace?.holdLeave(unsaved.departure);
+    releaseWording = () => { releaseExits?.(); releaseOpen(); unsaved.dispose(); };
     for (const slot of names) {
       const label = doc.createElement('label');
       label.className = 'field';
@@ -165,6 +205,7 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       field.rows = 3;
       field.value = values[slot];
       fields.set(slot, field);
+      field.addEventListener('focus', () => { lastField = field; });
       label.append(doc.createTextNode(slots[slot]), field);
       wording.append(label);
       track(slot, field);
@@ -460,8 +501,10 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       const ownsResult = isMounted() && reader.waiting();
       selectionEvents.signal.removeEventListener('abort', stopReading);
       stopReading();
-      if (!isMounted()) return;
+      // A covered letter is out of the page and still takes its answer. A closed one does not.
+      if (selectionEvents.signal.aborted || pane.parentElement !== host) return;
       busy = false;
+      unsaved.clearHoldNotice();
       retry = undefined;
       unresolved = undefined;
       let message: string;
@@ -636,7 +679,8 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
   if (recovery) pane.append(recovery.panel);
   pane.append(retained);
   if (endFeedback) pane.append(endFeedback);
+  if (leavePanel) pane.append(leavePanel);
   host.replaceChildren(pane);
   title.focus();
-  return { dispose() { direction?.dispose(); originalDirection?.dispose(); options.file?.dispose(); selectionEvents.abort(); pane.remove(); } };
+  return { dispose() { releaseWording?.(); direction?.dispose(); originalDirection?.dispose(); options.file?.dispose(); selectionEvents.abort(); pane.remove(); } };
 }

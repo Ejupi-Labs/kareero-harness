@@ -120,3 +120,27 @@ Reuse the [installed public application visit](contracts/finish-a-captured-appli
 ### A separate current-context read
 
 Reuse the [recovery boundary](contracts/finish-a-captured-application.md) without changing receipt lookup. Load the real packet context through the existing guarded read. Require exact entry and saved operation, version and time in the real history. Reuse the current capture, selection and fact checks for use in Agent or email. Never preview, edit or infer history as part of this read. Ignore departed views and later reservations. Keep the saved copy visible on a refusal. Account choices load separately. Preserve an unsent message across temporary account failure.
+
+## Open saved documents again after an interrupted save
+
+A process that is killed, crashes or loses power while saving leaves a rollback journal beside the store. The stores for saved documents, history drafts, document packets and reviewed materials must open again afterwards, with every finished save intact and only the unfinished save missing.
+
+`src-tauri/src/stopped_save.rs` ends such a save for one store, named by its folder, file name and application id. Every ordinary opening of the four stores calls it before it looks for sidecar files, for reading as well as for writing. Another ordinary rollback-mode store can call the same function with its own name and application id.
+
+The function acts only when all of the following hold. Otherwise it changes no byte and the store stays refused.
+
+- There is no `-wal` or `-shm` file.
+- The store and the journal are regular files owned by this user, private to this user and with a single link.
+- The journal starts with the SQLite journal signature, or with zeros because it was never synced. An empty journal counts as never synced. Any other content is unknown.
+- The store is empty, which only a stop during its first save leaves behind, or its header is a rollback-mode SQLite header with the expected application id. The header is read through SQLite's own file handle.
+- A synced journal has the store's page size, and where it kept the first page, the store holds that page's change counter or the next one. A journal left by a later copy of the store differs. Two copies whose counters happen to match cannot be told apart.
+
+SQLite then takes its writer lock and rolls a synced journal back itself. A journal that was never synced changed nothing in the store and SQLite ignores it, so the function removes it by committing one write that keeps every stored value. If another process holds the writer, the function changes nothing and answers busy. The command reports the store's existing unavailable result and the same request succeeds once that save has finished.
+
+A catalogue upgrade that runs inside a save is rolled back the same way, to the earlier catalogue and its rows.
+
+Passive readers that promise never to write do not end a stopped save. They refuse until an ordinary opening of that store has ended it. A store that was still being created stays empty after the roll back, and the next save creates it.
+
+### Verification
+
+For each of the four stores, a test saves a record, then kills a second process inside a later save: once at the first sync of the journal and once at the sync of the store, after its pages were written. The first process then lists, reads and saves through the public functions. While the second process is still alive, a read is refused and both files are unchanged. Further tests cover the journal of a later copy of a store, unknown journal content, another application id, linked and non-private files, sidecar files and a stop during the first save.

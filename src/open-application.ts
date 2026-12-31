@@ -24,6 +24,8 @@ type Options = {
   focusLease(trigger: HTMLElement): FocusLease;
   protect(controls: ReadonlySet<EventTarget>): CaptureEditorActivation | void;
   showSource(source: CompanySource, historical?: boolean): string;
+  /** Opens the import over this page and calls `returned` when the person comes back. */
+  onImportCv?: (returned: () => void) => void;
 };
 
 const holds: Record<OpenApplicationHold['status'], string> = {
@@ -59,6 +61,8 @@ export function mountOpenApplication(options: Options) {
   // Words from a save which was refused. Nothing else holds them.
   let refused: string | undefined;
   let cursor: number | null = null;
+  // The last attempt to prepare found no CV to choose.
+  let noCv = false;
   const initialHold = options.initiallyHeld;
   const current = () => !signal.aborted && root.isConnected && options.current();
   const canAct = () => current() && !doc.hidden && doc.hasFocus() &&
@@ -70,7 +74,7 @@ export function mountOpenApplication(options: Options) {
     <p class="open-application-status" data-open-status role="status" aria-atomic="true" tabindex="-1"></p>
     <div data-open-stage="home">
       ${companyContext}
-      <div class="actions">${buttonMarkup('prepare', 'Prepare an open application')}${buttonMarkup('history', 'Saved drafts')}</div>
+      <div class="actions">${buttonMarkup('prepare', 'Prepare an open application')}${buttonMarkup('history', 'Saved drafts')}${options.onImportCv ? buttonMarkup('import', 'Bring in a CV') : ''}</div>
     </div>
     <section data-open-stage="editing" aria-labelledby="open-application-editing" hidden>
       <h4 id="open-application-editing" tabindex="-1">Write your introduction</h4>
@@ -163,6 +167,10 @@ export function mountOpenApplication(options: Options) {
   function update() {
     buttonAllowed('prepare', !busy && !initialHold && !invalidated && options.canPrepare());
     buttonAllowed('history', !busy);
+    if (options.onImportCv) {
+      button('import').hidden = !noCv;
+      buttonAllowed('import', !busy);
+    }
     buttonAllowed('review', !busy);
     buttonAllowed('save', !busy && !frozen && !discard);
     buttonAllowed('check', !busy && !!frozen && !discard);
@@ -234,6 +242,7 @@ export function mountOpenApplication(options: Options) {
 
   function visitHome(target: 'prepare' | 'history') {
     reset();
+    noCv = false;
     say(invalidated ? 'Read saved company evidence again before preparing another draft.' : initialHold ? holds[initialHold] : '');
     show('home', button(target));
   }
@@ -243,6 +252,7 @@ export function mountOpenApplication(options: Options) {
     trigger.focus({ preventScroll: true });
     const lease = options.focusLease(trigger);
     busy = true;
+    noCv = false;
     say('Checking the official invitation and your CVs…');
     update();
     const visit = foreground;
@@ -256,6 +266,7 @@ export function mountOpenApplication(options: Options) {
       return;
     }
     if (result.status !== 'ready') {
+      noCv = result.status === 'no_documents';
       say(holds[result.status]);
       update();
       lease.release();
@@ -271,6 +282,10 @@ export function mountOpenApplication(options: Options) {
     showFileChoice();
     say('');
     moveAfter(lease, 'editing', visibleHeading('editing'));
+  });
+
+  if (options.onImportCv) command('import', () => {
+    if (!busy) options.onImportCv!(() => { if (current()) button('import').focus(); });
   });
 
   command('review', (trigger, event) => {

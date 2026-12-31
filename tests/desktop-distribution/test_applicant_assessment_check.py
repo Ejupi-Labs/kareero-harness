@@ -490,7 +490,8 @@ class AssessmentChecks(unittest.TestCase):
                 home.mkdir(mode=0o700)
                 observed = []
                 first, second = "company-existing", "company-reader"
-                checks = {case: CASES[case] for case in (first, second, "two-goals", *driver.REPORT_RETURN)}
+                last = "private_experience_first_save_and_editor_revisions_are_independent"
+                checks = {case: CASES[case] for case in (first, second, last, "two-goals", *driver.REPORT_RETURN)}
 
                 def prove(path, binary, case):
                     self.assertEqual(path, home)
@@ -508,32 +509,24 @@ class AssessmentChecks(unittest.TestCase):
                      patch.object(driver, "prove_report_return") as report, \
                      patch.object(driver, "prove_accepted_mail_return") as accepted, patch("builtins.print") as printed:
                     with self.assertRaises(CheckFailed):
-                        driver.prove_all_cases(home, Path("tests"))
+                        driver.prove_part_cases(home, Path("tests"), "company")
+                # The history part runs its restarts itself, so a refused company never repeats them.
+                report.assert_not_called()
                 accepted.assert_not_called()
                 printed.assert_any_call("Checking", first, flush=True)
                 self.assertFalse(any(args.args == (CHECKS[first],) for args in printed.call_args_list))
                 if state != "clean":
                     self.assertEqual(observed, [first])
-                    report.assert_not_called()
                 else:
-                    self.assertEqual(observed, [first, second, "two-goals"])
+                    self.assertEqual(observed, [first, second, last])
                     printed.assert_any_call(CHECKS[second], flush=True)
-                    report.assert_called_once_with(home, Path("tests"))
-                    for case in driver.REPORT_RETURN:
-                        printed.assert_any_call(CHECKS[case], flush=True)
 
-    def test_default_and_history_services_run_separate_groups_in_order(self):
+    def test_history_part_runs_its_two_restarts_in_order(self):
         for failure in (None, "report", "mail"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as name:
                 home = Path(name)
                 binary = home.parent / "assessment-tests"
                 order = []
-                standalone = [case for case in CASES if case not in
-                              (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN, *driver.EMPLOYER_RETURN, *driver.OPTED_IN_CASES)]
-
-                def prove(path, chosen, case):
-                    self.assertEqual((path, chosen), (home, binary))
-                    order.append(case)
 
                 def restart(path, chosen, family):
                     self.assertEqual((path, chosen), (home, binary))
@@ -541,18 +534,15 @@ class AssessmentChecks(unittest.TestCase):
                     if family == failure:
                         raise CheckFailed()
 
-                with patch.object(driver, "prove_case", side_effect=prove), \
-                        patch.object(driver, "prove_report_return", side_effect=lambda *args: restart(*args, "report")), \
+                with patch.object(driver, "prove_report_return", side_effect=lambda *args: restart(*args, "report")), \
                         patch.object(driver, "prove_accepted_mail_return", side_effect=lambda *args: restart(*args, "mail")), \
                         patch("builtins.print") as published:
-                    driver.prove_all_cases(home, binary)
-                    self.assertEqual(order, standalone)
                     if failure is None:
                         driver.prove_history_cases(home, binary)
                     else:
                         with self.assertRaises(CheckFailed):
                             driver.prove_history_cases(home, binary)
-                self.assertEqual(order, [*standalone, "report", *([] if failure == "report" else ["mail"])])
+                self.assertEqual(order, ["report", *([] if failure == "report" else ["mail"])])
                 signals = [arguments.args[0] for arguments in published.call_args_list if len(arguments.args) == 1]
                 restarts = [signal for signal in signals if signal in
                             {CHECKS[case] for case in (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN)}]
@@ -560,6 +550,39 @@ class AssessmentChecks(unittest.TestCase):
                 if failure is None:
                     expected = (*expected, *driver.ACCEPTED_RETURN)
                 self.assertEqual(restarts, [CHECKS[case] for case in expected])
+
+    def test_every_case_belongs_to_exactly_one_part(self):
+        listed = [case for cases in driver.PART_CASES.values() for case in cases]
+        self.assertEqual(sorted(listed), sorted(CASES))
+        self.assertEqual(set(driver.DISCOVERY_PARTS) - set(driver.PART_CASES), set())
+
+    def test_the_parts_together_run_every_case_and_protected_unit_exactly_once(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / "home"
+            home.mkdir(mode=0o700)
+            visits = []
+            current = []
+
+            def single(path, binary, case):
+                visits.append((current[0], binary.name, case))
+
+            def journey(path, binary, roles, *unused):
+                visits.extend((current[0], binary.name, role) for role in roles)
+
+            with patch.object(driver.os, "umask"), patch.object(driver, "checked_home", return_value=home), \
+                    patch.object(driver, "prove_case", side_effect=single), \
+                    patch.object(driver, "prove_protected_unit") as units, \
+                    patch.object(driver, "prove_history_return", side_effect=journey), patch("builtins.print"):
+                for part in driver.PART_CASES:
+                    current[:] = [part]
+                    with patch.object(driver.sys, "argv", ["check.py", "prove", part, "49:301"]):
+                        driver.main()
+        self.assertEqual(sorted(case for _, _, case in visits), sorted(CASES))
+        for part, binary, case in visits:
+            self.assertIn(case, driver.PART_CASES[part])
+            self.assertEqual(binary, "assessment-tests-protected-employer-discovery"
+                             if part in driver.DISCOVERY_PARTS else "assessment-tests")
+        self.assertEqual([call.args[2] for call in units.call_args_list], list(driver.PROTECTED_UNITS))
 
     def test_company_setup_must_reach_each_committed_step_under_the_original_applicant(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::company_shelf::writer::"
@@ -784,11 +807,16 @@ class AssessmentChecks(unittest.TestCase):
     def test_each_fixed_proof_mode_checks_the_same_home_around_only_its_own_binary(self):
         home = Path("/var/lib/kareero-assessment.Synthetic1/home")
         identity = "49:301"
+        ordinary, discovery = "assessment-tests", "assessment-tests-protected-employer-discovery"
         modes = {
-            "default": ("prove_all_cases", "assessment-tests"),
-            "history": ("prove_history_cases", "assessment-tests"),
-            "protected": ("prove_opening_cases", "assessment-tests-protected-employer-discovery"),
+            "records": ("prove_part_cases", ordinary),
+            "company": ("prove_part_cases", ordinary),
+            "employer": ("prove_part_cases", ordinary),
+            "history": ("prove_history_cases", ordinary),
+            "protected": ("prove_opening_cases", discovery),
+            "reinstatement": ("prove_reinstatement_case", discovery),
         }
+        self.assertEqual(set(modes), set(driver.PART_CASES))
         for mode, (selected, binary) in modes.items():
             with self.subTest(mode=mode), \
                     patch.object(driver.sys, "argv", ["check.py", "prove", mode, identity]), \
@@ -801,7 +829,8 @@ class AssessmentChecks(unittest.TestCase):
                     events.append(("home", witness))
                     return home
 
-                def visit(path, executable):
+                def visit(path, executable, *part):
+                    self.assertEqual(part, (mode,) if selected == "prove_part_cases" else ())
                     events.append(("visit", path, executable))
 
                 with patch.object(driver, "checked_home", side_effect=verified), \
@@ -816,20 +845,20 @@ class AssessmentChecks(unittest.TestCase):
         home = Path("/var/lib/kareero-assessment.Synthetic1/home")
         identity = "49:301"
         with patch.object(driver.os, "umask"), patch.object(driver, "checked_home") as checked, \
-                patch.object(driver, "prove_all_cases") as original, patch.object(driver, "prove_opening_cases") as protected:
-            for arguments in (["prove"], ["prove", "default"], ["prove", "default", "49:"],
-                              ["prove", "protected", ""], ["prove", "history", "49:"],
+                patch.object(driver, "prove_part_cases") as original, patch.object(driver, "prove_opening_cases") as protected:
+            for arguments in (["prove"], ["prove", "records"], ["prove", "records", "49:"],
+                              ["prove", "default", identity], ["prove", "protected", ""], ["prove", "history", "49:"],
                               ["prove", "History", identity], ["prove", "history", identity, "report"],
                               ["prove", "assessment-tests", identity],
                               ["prove", driver.ENROLLED_DISCOVERY, identity],
-                              ["prove", "default", identity, driver.SELECTED_EMPLOYER]):
+                              ["prove", "records", identity, driver.SELECTED_EMPLOYER]):
                 with self.subTest(arguments=arguments), patch.object(driver.sys, "argv", ["check.py", *arguments]):
                     with self.assertRaises(CheckFailed):
                         driver.main()
             checked.assert_not_called()
             original.assert_not_called()
             protected.assert_not_called()
-            with patch.object(driver.sys, "argv", ["check.py", "prove", "default", identity]):
+            with patch.object(driver.sys, "argv", ["check.py", "prove", "records", identity]):
                 checked.side_effect = CheckFailed()
                 with self.assertRaises(CheckFailed):
                     driver.main()
@@ -848,15 +877,31 @@ class AssessmentChecks(unittest.TestCase):
                 checked.assert_called_once_with(identity)
             protected.assert_not_called()
 
-    def test_fresh_home_has_three_sequential_bounded_and_isolated_services(self):
+    def test_every_part_has_a_fresh_home_and_a_bounded_isolated_service(self):
         root = Path(__file__).resolve().parent.parent.parent
         workflow = (root / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
-        label = "Reopen saved assessments as a fresh Linux applicant"
+        label = "      - name: Reopen saved assessments as a fresh Linux applicant\n"
         self.assertEqual(workflow.count(label), 1)
-        before, after = workflow.split(label)
-        self.assertIn("  linux-native:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 90\n", before)
-        step = after.split("\n      - ", 1)[0]
-        self.assertIn("timeout-minutes: 60\n", step)
+        native = workflow.split("\n  linux-native:\n", 1)[1].split("\n  applicant-account-part:\n", 1)[0]
+        self.assertIn("    runs-on: ubuntu-26.04\n    timeout-minutes: 60\n", native)
+        self.assertNotIn("applicant_assessment_check", native)
+        job = workflow.split("\n  applicant-account-part:\n", 1)[1].split("\n  applicant-account:\n", 1)[0]
+        self.assertIn("    runs-on: ubuntu-26.04\n    timeout-minutes: 50\n", job)
+        self.assertIn("      fail-fast: false\n", job)
+        self.assertNotIn("continue-on-error", job)
+        self.assertNotIn("    if:", job)
+        matrix = job.split("        include:\n", 1)[1].split("    env:\n", 1)[0]
+        entries = [line.strip() for line in matrix.splitlines() if line.strip()]
+        self.assertEqual(entries, [line for part in driver.PART_CASES for line in (
+            f"- part: {part}",
+            "program: " + ("protected-employer-discovery" if part in driver.DISCOVERY_PARTS else "ordinary"))])
+        step = job.split(label, 1)[1]
+        self.assertIn("timeout-minutes: 40\n", step)
+        self.assertIn("PART: ${{ matrix.part }}\n", step)
+        self.assertIn("PROGRAM: ${{ matrix.program }}\n", step)
+        for guard in ('test "$CHECK_ENVIRONMENT" = github-hosted', 'test "$(id -u)" != 0',
+                      "python3 -ISB -m unittest discover -s tests/desktop-distribution -p test_applicant_assessment_check.py"):
+            self.assertIn(guard, step)
         self.assertEqual(step.count("RuntimeMaxSec="), 1)
         for setting in ("RuntimeMaxSec=1800s", "TimeoutStopSec=10s", "KillMode=control-group",
                         "PrivateNetwork=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes"):
@@ -874,12 +919,15 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(step.count('--features protected-employer-discovery --no-run --message-format=json-render-diagnostics |'), 1)
         self.assertNotIn('--features verified-employer-openings', step)
         self.assertLess(step.index(default), step.index(opted_in))
-        self.assertIn('test "$binary" != "$discovery_binary"', step)
-        self.assertIn(
-            'install -m 0550 -g "$account" "$discovery_binary" "$stage/assessment-tests-protected-employer-discovery"',
-            step,
-        )
-        self.assertIn('install -m 0550 -g "$account" "$binary" "$stage/assessment-tests"', step)
+        build = step.split('if [[ "$PROGRAM" == ordinary ]]; then\n', 1)[1].split("\n          fi\n", 1)[0]
+        ordinary, discovery = build.split("\n          else\n")
+        self.assertIn("installed=assessment-tests\n", ordinary)
+        self.assertIn(default, ordinary)
+        self.assertIn('test "$PROGRAM" = protected-employer-discovery', discovery)
+        self.assertIn("installed=assessment-tests-protected-employer-discovery\n", discovery)
+        self.assertIn(opted_in, discovery)
+        self.assertEqual(step.count("install -m 0550"), 1)
+        self.assertIn('install -m 0550 -g "$account" "$binary" "$stage/$installed"', step)
         settings = step.split("readonly -a proof_service=(\n", 1)[1].split(")", 1)[0]
         self.assertEqual(settings.replace(chr(92), "").split(), [
             "--quiet", "--wait", "--pipe", "--collect", '--uid="$account"', '--gid="$account"',
@@ -892,7 +940,7 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(step.count(witness), 1)
         self.assertLess(step.index(witness), step.index("readonly home_identity"))
         service = 'sudo -n systemd-run "${proof_service[@]}" \\'
-        self.assertEqual(step.count("systemd-run"), 3)
+        self.assertEqual(step.count("systemd-run"), 1)
         home_check = step.split("check_empty_home() {\n", 1)[1].split("\n          }", 1)[0]
         self.assertEqual([line.strip() for line in home_check.splitlines()], [
             "local identity entry",
@@ -905,12 +953,20 @@ class AssessmentChecks(unittest.TestCase):
                     if line.strip()]
         self.assertEqual(commands, [
             "check_empty_home",
-            service, '/usr/bin/python3 -ISB "$stage/check.py" prove default "$home_identity"',
+            service, '/usr/bin/python3 -ISB "$stage/check.py" prove "$PART" "$home_identity"',
             "check_empty_home",
-            service, '/usr/bin/python3 -ISB "$stage/check.py" prove history "$home_identity"',
-            "check_empty_home",
-            service, '/usr/bin/python3 -ISB "$stage/check.py" prove protected "$home_identity"',
-            "check_empty_home",
+        ])
+
+    def test_one_final_job_requires_every_part(self):
+        root = Path(__file__).resolve().parent.parent.parent
+        workflow = (root / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        final = workflow.split("\n  applicant-account:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual([line.strip() for line in final.splitlines()], [
+            "name: Reopen saved assessments as a fresh Linux applicant",
+            "needs: applicant-account-part", "if: always()", "runs-on: ubuntu-26.04", "timeout-minutes: 5",
+            "steps:", "- name: Require every part of the applicant check", "env:",
+            "PARTS_RESULT: ${{ needs.applicant-account-part.result }}",
+            'run: test "$PARTS_RESULT" = success',
         ])
 
     def test_require_the_original_exclusion_owner_on_each_fresh_visit(self):
@@ -1049,14 +1105,16 @@ class AssessmentChecks(unittest.TestCase):
                     patch.object(driver, "prove_report_return") as report, \
                     patch.object(driver, "prove_accepted_mail_return") as accepted, \
                     patch.object(driver, "prove_history_return") as joined, patch("builtins.print"):
-                driver.prove_all_cases(home, default_binary)
+                for part in ("records", "company", "employer"):
+                    driver.prove_part_cases(home, default_binary, part)
                 driver.prove_history_cases(home, default_binary)
                 driver.prove_opening_cases(home, proof_binary)
+                driver.prove_reinstatement_case(home, proof_binary)
             self.assertEqual([call.args for call in units.call_args_list],
                              [(home, proof_binary, selector) for selector in driver.PROTECTED_UNITS])
-            self.assertEqual([case for binary, case in visits if binary == default_binary],
-                             [case for case in CASES if case not in
-                              (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN, *driver.EMPLOYER_RETURN, *driver.OPTED_IN_CASES)])
+            self.assertEqual(sorted(case for binary, case in visits if binary == default_binary),
+                             sorted(case for case in CASES if case not in
+                              (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN, *driver.EMPLOYER_RETURN, *driver.OPTED_IN_CASES)))
             self.assertEqual([case for binary, case in visits if binary == proof_binary],
                              [*driver.OPENING_CASES, focused, enrolled, *campaign_markers])
             report.assert_called_once_with(home, default_binary)
@@ -1673,7 +1731,7 @@ class AssessmentChecks(unittest.TestCase):
             with patch.object(driver, "prove_case"), patch.object(driver, "prove_protected_unit"), \
                     patch.object(driver, "prove_history_return", side_effect=CheckFailed), \
                     patch("builtins.print") as announced, self.assertRaises(CheckFailed):
-                driver.prove_opening_cases(home, binary)
+                driver.prove_reinstatement_case(home, binary)
             for role in driver.EMPLOYER_RETURN:
                 self.assertNotIn(CHECKS[role], [call.args[0] for call in announced.call_args_list])
 

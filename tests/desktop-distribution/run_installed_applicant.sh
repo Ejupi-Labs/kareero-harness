@@ -100,10 +100,11 @@ run_route() (
     sudo -n chgrp "$account" "$stage"
     sudo -n chmod 0750 "$stage"
     service=yes
+    # The application runs under the umask which lets the group write, as many desktop accounts do.
     sudo -n systemd-run --quiet --wait --pipe --collect --unit="$unit" --uid="$account" --gid="$account" \
         --working-directory="$stage/home" --property=RuntimeMaxSec=480s --property=TimeoutStopSec=15s \
         --property=KillMode=control-group --property=MemoryMax=4G --property=TasksMax=256 \
-        --property=UMask=0077 --property=PrivateNetwork=yes --property=PrivateTmp=yes --property=NoNewPrivileges=yes \
+        --property=UMask=0002 --property=PrivateNetwork=yes --property=PrivateTmp=yes --property=NoNewPrivileges=yes \
         --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home" \
         /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$stage/home" \
         XDG_CONFIG_HOME="$stage/home/config" XDG_DATA_HOME="$stage/home/.local/share" \

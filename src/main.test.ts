@@ -1177,6 +1177,122 @@ describe('Earlier saved goals', () => {
   });
 });
 
+describe('Seeing the earlier goals after opening them', () => {
+  const earlierGoals = Array.from({ length: 20 }, (_, index) => ({
+    ...goal, id: '123e4567-e89b-42d3-a456-4266141741' + String(index).padStart(2, '0'), title: 'Earlier work ' + index,
+  }));
+  const some = (count: number) => ({ ok: true as const, value: { goals: [goal, ...earlierGoals.slice(0, count)], nextGoalId: null } });
+  const failed = { ok: false as const, code: 'store_unavailable' as const };
+  const top = 700, rowHeight = 100, noteHeight = 24, feedbackHeight = 120;
+  let page = 0;
+
+  /** The button rests on the lower edge, and each answer starts under it. */
+  function layout() {
+    page = 0;
+    vi.stubGlobal('scrollY', 0);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const place = (y: number, height: number) => new DOMRect(30, y - page, 400, height);
+      if (this.dataset.focus === 'toggle-earlier-goals') return place(top, 48);
+      const rows = Array.from(root.querySelectorAll('[data-saved-row]'));
+      const row = this.closest('[data-saved-row]');
+      if (row) return place(top + 60 + rows.indexOf(row) * rowHeight, rowHeight);
+      if (this.matches('.earlier-actions > .feedback, .earlier-actions > .feedback *')) return place(top + 60, feedbackHeight);
+      if (this.matches('.earlier-actions > *')) return place(top + 60 + rows.length * rowHeight, noteHeight);
+      return new DOMRect();
+    });
+    return vi.spyOn(window, 'scrollTo').mockImplementation(((to: ScrollToOptions) => {
+      page = to.top!;
+      vi.stubGlobal('scrollY', page);
+    }) as typeof window.scrollTo);
+  }
+  const bottom = (height: number) => top + 60 + height + 10 - window.innerHeight;
+
+  async function open(result: ReturnType<typeof some> | typeof failed, press = (toggle: HTMLElement) => { toggle.focus(); toggle.click(); }) {
+    const m = mocks(); m.today.mockResolvedValue({ ok: true, value: goal });
+    const pending = deferred<Awaited<ReturnType<GoalAdapter['listSavedGoals']>>>();
+    m.listSavedGoals.mockReturnValueOnce(pending.promise);
+    mount(m.adapter); await flush();
+    const scroll = layout();
+    press(byAction('toggle-earlier-goals'));
+    await flush();
+    return { m, scroll, answer: async () => { pending.resolve(result); await flush(); } };
+  }
+
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it.each([
+    ['the empty answer', some(0), noteHeight],
+    ['a short list', some(2), 2 * rowHeight],
+    ['a failed read with its retry', failed, feedbackHeight],
+  ] as const)('shows %s under the button', async (_, result, height) => {
+    const { answer } = await open(result);
+    // The waiting line is already in view.
+    expect(page).toBe(bottom(noteHeight));
+    await answer();
+    expect(page).toBe(bottom(height));
+    expect(document.activeElement).toBe(byAction('toggle-earlier-goals'));
+    expect(document.activeElement?.textContent).toBe('Hide earlier goals');
+  });
+
+  it('shows as many whole goals as fit with the button', async () => {
+    const { answer } = await open(some(20));
+    await answer();
+    const fitting = Math.floor((window.innerHeight - 20 - 60) / rowHeight);
+    expect(fitting).toBeLessThan(20);
+    expect(page).toBe(bottom(fitting * rowHeight));
+    expect(page).toBeLessThanOrEqual(top - 10);
+  });
+
+  it('shows the answer after a pointer press which leaves the page focused', async () => {
+    const { answer } = await open(some(0), toggle => toggle.click());
+    expect(document.activeElement).toBe(document.body);
+    await answer();
+    expect(page).toBe(bottom(noteHeight));
+  });
+
+  it('returns to the button with the empty answer after a retry', async () => {
+    const { m, answer } = await open(failed);
+    await answer();
+    m.listSavedGoals.mockResolvedValueOnce(some(0));
+    page = 0; vi.stubGlobal('scrollY', 0);
+    const retry = byAction('retry-earlier-goals'); retry.focus(); await flush();
+    page = 0; vi.stubGlobal('scrollY', 0);
+    retry.click(); await flush();
+    expect(document.activeElement).toBe(byAction('toggle-earlier-goals'));
+    expect(page).toBe(bottom(noteHeight));
+  });
+
+  it('leaves the page still when the answer is already in view', async () => {
+    const { answer, scroll } = await open(some(2));
+    page = 300; vi.stubGlobal('scrollY', 300);
+    scroll.mockClear();
+    await answer();
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it.each(['scroll', 'focus', 'close'] as const)('leaves a later %s alone when the answer arrives', async action => {
+    const { answer, scroll } = await open(some(20));
+    if (action === 'scroll') window.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
+    if (action === 'focus') byAction('browser-inbox').focus();
+    if (action === 'close') byAction('toggle-earlier-goals').click();
+    await flush();
+    scroll.mockClear();
+    await answer();
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it('goes to the first added goal and not back to the button when more are shown', async () => {
+    const m = mocks(); m.today.mockResolvedValue({ ok: true, value: goal });
+    m.listSavedGoals.mockResolvedValueOnce({ ok: true, value: { goals: [goal, earlierGoals[0]!], nextGoalId: earlierGoals[0]!.id } })
+      .mockResolvedValueOnce({ ok: true, value: { goals: [earlierGoals[1]!], nextGoalId: null } });
+    mount(m.adapter); await flush(); byAction('toggle-earlier-goals').click(); await flush();
+    layout();
+    const more = byAction('load-earlier-goals'); more.focus(); more.click(); await flush();
+    expect((document.activeElement as HTMLElement).dataset.goalId).toBe(earlierGoals[1]!.id);
+    expect(page).toBe(bottom(2 * rowHeight));
+  });
+});
+
 describe('Saved-goal search routing', () => {
   const searchGoal: Goal = { ...goal, title: 'Environmental data internship', aim: 'Use Python to analyze water-quality data' };
   const recentGoal: Goal = { ...searchGoal, id: '123e4567-e89b-42d3-a456-426614174001', aim: 'Explore spatial analysis' };

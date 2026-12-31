@@ -1,3 +1,5 @@
+import type { CvDraftWorkspace } from './campaign-cv-draft';
+import { holdTypedForm } from './unsaved-wording-departure';
 import { createAssessmentAdapter } from './local-assessments';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import { mountEnteredApplication, preventRepeatedPacketOpen, type ApplicationProfile, type RegisterGoalPacket } from './application-packet';
@@ -57,11 +59,19 @@ export { evidence as manualListingEvidence };
 export function mountManualListings(
   host: HTMLElement, api: ManualListings, goals: Pick<GoalAdapter, 'listSavedGoals'>,
   back: () => void, origin: GoalSummary | null, makeId = newGoalId,
+  workspace?: Pick<CvDraftWorkspace, 'holdLeave'>,
 ) {
   const doc = host.ownerDocument;
-  const leave = button(doc, origin ? 'Back to goal' : 'Back to Today', back);
+  const leave = button(doc, origin ? 'Back to goal' : 'Back to Today', () => unsaved.requestLeave(back));
   const screen = listingDecision(host, 'manual-listings', leave);
   const { heading, status } = screen;
+  const unsaved = holdTypedForm({
+    host, panel: screen.content.parentElement!, identity: 'manual-listing', workspace,
+    unsaved: () => Object.values(draft).some(value => value !== '') && !recorded(),
+    typed: () => draft,
+    // Only a button which returns to editing, never one which saves.
+    fallback: () => screen.content.parentElement!.querySelector<HTMLElement>('[data-return-to-edits]') ?? heading,
+  });
   let live = true;
   let revision = 0;
   let initial = true;
@@ -70,6 +80,17 @@ export function mountManualListings(
   let destination: { id: string; label: string; listing: ManualListing } | undefined;
 
   function current(token: number) { return live && revision === token; }
+
+  /** A save retained on this device for checking covers the entries it was made from. */
+  function recorded() {
+    const checked = reviewListing(draft);
+    if ('field' in checked) return false;
+    try {
+      const action = stored()?.action;
+      return action?.kind === 'save'
+        && JSON.stringify({ listingId: action.input.listingId, ...checked.fields }) === JSON.stringify(action.input);
+    } catch { return false; }
+  }
 
   function observation(fields: ListingFields, entered?: string) {
     let article = evidence(doc, fields);
@@ -88,8 +109,14 @@ export function mountManualListings(
     screen.show(title, message, { item, controls });
   }
 
+  function returnToEdits(label: string) {
+    const control = screen.action(label, edit);
+    control.dataset.returnToEdits = '';
+    return control;
+  }
+
   function heldDraft() {
-    return draftSave ? [screen.action('Resume listing draft', edit)] : [];
+    return draftSave ? [returnToEdits('Resume listing draft')] : [];
   }
 
   function stored() {
@@ -341,8 +368,10 @@ export function mountManualListings(
     draftSave = undefined;
     destination = undefined;
     function cancel() {
-      draft = blankDraft();
-      home();
+      unsaved.requestLeave(() => {
+        draft = blankDraft();
+        home();
+      });
     }
     const form = node(doc, 'form');
     form.noValidate = true;
@@ -409,7 +438,7 @@ export function mountManualListings(
           if (!isPendingListingAction(action)) { status.textContent = 'A listing identity could not be created.'; return; }
           draftSave = action;
           void dispatch(action);
-        }, true), screen.action('Back to editing', edit), screen.action('Cancel import', cancel));
+        }, true), returnToEdits('Back to editing'), screen.action('Cancel import', cancel));
       screen.focus(heading);
     };
     const actions = node(doc, 'div');
@@ -526,7 +555,7 @@ export function mountManualListings(
     }
   }
   home();
-  return { dispose() { live = false; revision++; screen.dispose(); } };
+  return { dispose() { live = false; revision++; unsaved.dispose(); screen.dispose(); } };
 }
 
 export function mountGoalManualListings(

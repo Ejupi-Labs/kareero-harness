@@ -29,10 +29,12 @@ FACT = "I checked a synthetic shipment."
 FACT_SOURCE = "Practice exercise"
 DIRECTION = "Use short sentences and include one concrete example."
 ROUTES = ("first-launch", "existing-fact")
+GOAL = "Synthetic writing goal"
 START = ("ordinary-account", "installed-package", "prelaunch-absent", "first-window")
-FIRST_USE_HELD = START + ("setup-held", "first-window-closed", "absence-verified")
-ENROLLMENT = ("setup-ready", "review-no-effects", "enrollment-confirmed", "first-window-closed", "genesis-verified")
-WRITER = ("writing-window", "empty-visible", "direction-reviewed", "direction-saved", "writer-closed", "save-verified")
+FIRST_USE_HELD = START + ("setup-held", "goal-saved", "first-window-closed", "absence-verified")
+ENROLLMENT = ("setup-ready", "review-no-effects", "enrollment-confirmed", "goal-saved", "first-window-closed",
+              "genesis-verified")
+WRITER = ("writing-window", "goal-reopened", "empty-visible", "direction-reviewed", "direction-saved", "writer-closed", "save-verified")
 READER = ("reader-window", "current-discovered", "source-read", "source-focus-returned", "check-confirmed", "reader-closed", "unchanged-after-read")
 WRITING_FORM_REFUSALS = {
     "writing-add", "writing-text", "writing-italian", "writing-review", "writing-save-confirmation",
@@ -231,6 +233,12 @@ def protected_snapshot(root):
 
     visit(root)
     return observed
+
+
+def leave_shared_folder(path):
+    """An empty data folder as an earlier first visit could leave it under umask 0002."""
+    path.mkdir()
+    path.chmod(0o775)
 
 
 def read_private(path):
@@ -511,10 +519,14 @@ def prove_route(args, pins, receipt):
     require(not os.path.lexists(config) and not os.path.lexists(workspace), "occupied-workspace")
     observe("prelaunch-absent")
     control = config / "applicant-enrollment"
+    if route == "existing-fact":
+        leave_shared_folder(workspace)
     with Desktop(launcher, pins["desktopSha256"]) as desktop:
         with desktop.launch() as app:
             receipt["viewports"].append(app.viewport)
             observe("first-window")
+            # New or left open to the group, Kareero has made its data folder private.
+            private_object(workspace, True)
             app.open_profile()
             if route == "existing-fact":
                 app.create_fact(FACT, FACT_SOURCE)
@@ -524,6 +536,8 @@ def prove_route(args, pins, receipt):
             if not app.open_setup():
                 require(route == "first-launch", "setup-unavailable")
                 observe("setup-held")
+                app.create_goal(GOAL)
+                observe("goal-saved")
                 app.close()
                 observe("first-window-closed")
                 evidence["absence"] = absent_enrollment(config, workspace)
@@ -536,6 +550,8 @@ def prove_route(args, pins, receipt):
             observe("review-no-effects")
             app.confirm_applicant()
             observe("enrollment-confirmed")
+            app.create_goal(GOAL)
+            observe("goal-saved")
             app.close()
             observe("first-window-closed")
         registry, original, cue_digest, writing_root = original_registry(control, workspace)
@@ -551,6 +567,8 @@ def prove_route(args, pins, receipt):
         with desktop.launch() as app:
             receipt["viewports"].append(app.viewport)
             observe("writing-window")
+            app.find_goal(GOAL)
+            observe("goal-reopened")
             app.open_preferences(APPLICANT, "No saved preferences")
             observe("empty-visible")
             app.review_direction(DIRECTION)

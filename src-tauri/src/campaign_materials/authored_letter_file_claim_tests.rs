@@ -498,7 +498,7 @@ pub(in crate::campaign_materials::draft_order::tests) fn admit_controlled_file(r
 }
 
 #[test]
-fn interrupted_file_admission_keeps_its_old_catalogue_rows_and_documents_on_the_recovery_copy() {
+fn interrupted_file_admission_keeps_its_old_catalogue_rows_and_documents() {
     tauri::async_runtime::block_on(async {
         let predecessor = [
             "material_reviews",
@@ -547,10 +547,6 @@ fn interrupted_file_admission_keeps_its_old_catalogue_rows_and_documents_on_the_
                     closed[leaf] != original[leaf],
                     "expected the uncommitted changed main file"
                 );
-                assert!(matches!(
-                    file_claims::check(root, &request),
-                    Err(Error::StoreUnavailable)
-                ));
             }
             let copy = tempfile::tempdir().unwrap();
             for name in closed.keys() {
@@ -591,6 +587,13 @@ fn interrupted_file_admission_keeps_its_old_catalogue_rows_and_documents_on_the_
             assert!(
                 store_bytes(root) == closed,
                 "copy recovery changed the interrupted original"
+            );
+            // Opening the original ends the stopped save and admits nothing.
+            assert!(file_claims::check(root, &request).unwrap().is_none());
+            assert!(!root.join(format!("{leaf}-journal")).exists());
+            assert!(
+                predecessor_rows(root, &predecessor) == old,
+                "rollback changed a previous typed row of the original"
             );
         }
     });

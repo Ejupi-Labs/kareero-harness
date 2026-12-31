@@ -83,9 +83,23 @@ Two distinct career goals may lead to one posting. If one person initiates the m
 
 - When the original reservation is already committed and readable, identify the competing attempt as a duplicate. The original goal, channel, posting, attempt, destination and unsettled state remain intact.
 - While storage has an unresolved transaction, the application can refuse access before reading a reservation. Report the unavailable store truthfully. Neither this answer nor a duplicate is permission to send. Never infer a committed duplicate from an active or unexplained rollback journal.
+- A save which a stopped process left unfinished is ended when Kareero next starts, as [described below](#start-again-after-an-interrupted-save).
 - Once the original transaction has rolled back with certainty, no claim remains from it. A deliberate claim at a clean boundary must succeed if all its usual conditions hold. There is no automatic delivery or automatic retry.
 
 Verify these conditions at the real local claim boundary with synthetic goals and no mail or portal connection. The [claim verification](quickstart.md#verify-overlapping-application-claims) covers both completion paths, genuine contention and the ordinary race.
+
+## Start again after an interrupted save
+
+A crash, a killed process or a power cut can stop Kareero while it saves the Agent session or the application history. SQLite leaves its rollback journal behind, and the history stays refused to every goal: nothing can be read, checked for duplicates or sent. Before it reads anything, a starting Kareero process lets SQLite undo that unfinished save. This covers the desktop, `kareero-cli` and the installed campaign worker.
+
+- What was saved before the unfinished save is unchanged. A committed application claim still refuses a second application to the same posting. An application whose acceptance was not yet saved stays unconfirmed and is not sent again.
+- A claim which was not yet committed leaves nothing behind. Kareero contacts no provider before the claim is committed, so nothing was sent, and the person can send the application deliberately. Start-up sends and retries nothing.
+- A history which a stop left empty during its first save can be read and saved again.
+- A power cut or system crash after a provider was contacted keeps the claim, on Linux, Windows and macOS, even where the system had not yet written the journal's removal to disk. Every ordinary claim is kept this way before the provider is contacted, so start-up never undoes a claim behind which something may have left.
+- While another process is saving, or a recovery control is present, start-up changes nothing. It also changes nothing when the files are not provably this history and SQLite's own leftover, including a journal left by a later copy of the history than the one beside it. The history then stays unavailable.
+- A journal which appears while Kareero is already running is still refused. Closing Kareero and opening it again ends it, and the message about the unreadable session says so.
+
+Acceptance: a process is killed during an ordinary save, a first save, a mail claim, a browser-form claim, the saving of a mail acceptance and of a browser confirmation. A power cut is modelled after a message left and after a form was submitted, with every journal removal which nothing flushed still on disk. The claim is still there and a second send is refused. After start-up recovery the session reads; a committed claim answers `duplicate_application`; an uncommitted claim has no row; and a counting transport records no second call. A live writer, a foreign journal, the journal of a later copy of the history and a recovery control leave the files byte for byte as they were.
 
 ## Record the replies to one accepted application
 

@@ -19,7 +19,7 @@ use uuid::{Uuid, Variant};
 #[cfg(target_os = "linux")]
 mod open_application;
 
-const APP: i64 = 0x4b444f43;
+pub(crate) const APP: i64 = 0x4b444f43;
 pub(crate) const FILE: &str = "career-documents.sqlite3";
 const SCHEMA: &str = "CREATE TABLE document_versions(operation TEXT PRIMARY KEY NOT NULL,token TEXT NOT NULL,version_id TEXT NOT NULL UNIQUE,filename TEXT NOT NULL,format TEXT NOT NULL,interpretation TEXT NOT NULL,digest TEXT NOT NULL,byte_length INTEGER NOT NULL,bytes BLOB NOT NULL,duplicate_of TEXT,parent_version_id TEXT) STRICT";
 const ORIGIN_SCHEMA: &str = "CREATE TABLE document_origins(version_id TEXT PRIMARY KEY NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('provided','generated')),review_operation TEXT,review_digest TEXT,CHECK((kind='provided' AND review_operation IS NULL AND review_digest IS NULL) OR (kind='generated' AND review_operation IS NOT NULL AND review_digest IS NOT NULL))) STRICT";

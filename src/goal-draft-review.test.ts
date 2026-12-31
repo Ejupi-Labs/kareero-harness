@@ -192,3 +192,149 @@ it('can check an earlier confirmed request after restart while another draft is 
     ]);
   } finally { review.dispose(); }
 });
+
+it('asks before leaving while another request hides my edits to the first', async () => {
+  document.body.append(root);
+  const other = { ...pending, requestId: '8a1f33c0-1d3d-41de-8625-467ae2f927ef', title: 'Other' };
+  const back = vi.fn();
+  let approve: ((signal: AbortSignal) => unknown) | undefined;
+  mountGoalDraftReview(root, { pending: async () => pending, check: async () => other,
+    confirm: vi.fn(), decline: vi.fn() } as never, back, vi.fn(), { requestId: null },
+  { holdLeave: owner => { approve = owner.approve; return () => {}; } });
+  await flush();
+  const aim = root.querySelector('textarea')!;
+  aim.value = 'My aim';
+  aim.dispatchEvent(new Event('input', { bubbles: true }));
+  root.querySelector<HTMLInputElement>('details input')!.value = other.requestId;
+  byText('Check request').click();
+  await flush();
+  expect(root.querySelector<HTMLInputElement>('form input')!.value).toBe('Other');
+  void approve!(new AbortController().signal);
+  expect(byText('Keep editing')).toBeTruthy();
+});
+
+function editAim(value: string) {
+  const aim = root.querySelector('textarea')!;
+  aim.value = value;
+  aim.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function checkRequest(id: string) {
+  root.querySelector<HTMLInputElement>('details input')!.value = id;
+  byText('Check request').click();
+}
+
+it('asks before "Open saved goal" drops my edits to another request', async () => {
+  document.body.append(root);
+  const earlier = { ...final, requestId: '4b9e8a7c-261b-46ed-816c-cd01df1f6c68' };
+  const open = vi.fn();
+  const review = mountGoalDraftReview(root, { pending: async () => pending, check: async () => earlier,
+    confirm: vi.fn(), decline: vi.fn() } as never, vi.fn(), open, { requestId: null });
+  try {
+    await flush();
+    editAim('My aim');
+    checkRequest(earlier.requestId);
+    await flush();
+    byText('Open saved goal').click();
+    expect(open).not.toHaveBeenCalled();
+    byText('Keep editing').click();
+    expect(document.activeElement).toBe(byText('Return to your edited request'));
+    byText('Open saved goal').click();
+    byText('Discard unsaved wording').click();
+    expect(open).toHaveBeenCalledWith(earlier.goalId);
+  } finally { review.dispose(); }
+});
+
+it.each(['a failed check', 'another waiting request'] as const)('returns to my edited request after %s', async shown => {
+  document.body.append(root);
+  const other = { ...pending, requestId: '8a1f33c0-1d3d-41de-8625-467ae2f927ef', title: 'Other' };
+  const review = mountGoalDraftReview(root, { pending: async () => pending,
+    check: async (id: string) => {
+      if (id === pending.requestId) return pending;
+      if (shown === 'a failed check') throw new Error('not found');
+      return other;
+    }, confirm: vi.fn(), decline: vi.fn() } as never, vi.fn(), vi.fn(), { requestId: null });
+  try {
+    await flush();
+    expect(root.textContent).not.toContain('Return to your edited request');
+    editAim('My aim');
+    checkRequest(other.requestId);
+    await flush();
+    byText('Return to your edited request').click();
+    await flush();
+    expect(root.querySelector('textarea')!.value).toBe('My aim');
+    expect(root.textContent).not.toContain('Return to your edited request');
+  } finally { review.dispose(); }
+});
+
+const second = { ...pending, requestId: '8a1f33c0-1d3d-41de-8625-467ae2f927ef',
+  goalId: 'df76f525-8850-48b0-98a6-1271dcbfcc36', title: 'Second' };
+
+it('asks about another request while a decision is being saved, and a late reply leaves the question', async () => {
+  document.body.append(root);
+  let reply: (value: unknown) => void = () => {};
+  let approve: ((signal: AbortSignal) => unknown) | undefined;
+  const review = mountGoalDraftReview(root, { pending: async () => pending, check: async () => second,
+    confirm: () => new Promise(resolve => { reply = resolve; }), decline: vi.fn() } as never, vi.fn(), vi.fn(),
+    { requestId: null }, { holdLeave: owner => { approve = owner.approve; return () => {}; } });
+  try {
+    await flush();
+    editAim('My aim');
+    checkRequest(second.requestId);
+    await flush();
+    editAim('Second aim');
+    byText('Confirm and save goal').click();
+    void approve!(new AbortController().signal);
+    byText('Keep editing').click();
+    expect(document.activeElement).toBe(root.querySelector('h1'));
+    const answer = approve!(new AbortController().signal) as Promise<unknown>;
+    reply({ ...second, status: 'confirmed' });
+    await flush();
+    expect(document.activeElement).toBe(byText('Keep editing'));
+    byText('Discard unsaved wording').click();
+    expect(await answer).toBeTruthy();
+  } finally { review.dispose(); }
+});
+
+it('returns to my edited request when no draft is waiting', async () => {
+  document.body.append(root);
+  const earlier = { ...final, requestId: second.requestId };
+  let waiting: DraftReceipt | null = pending;
+  const review = mountGoalDraftReview(root, { pending: async () => waiting,
+    check: async (id: string) => id === pending.requestId ? pending : earlier,
+    confirm: vi.fn(), decline: vi.fn() } as never, vi.fn(), vi.fn(), { requestId: null });
+  try {
+    await flush();
+    editAim('My aim');
+    checkRequest(earlier.requestId);
+    await flush();
+    waiting = null;
+    byText('Check for another draft').click();
+    await flush();
+    expect(root.textContent).toContain('No CLI goal draft is waiting.');
+    byText('Return to your edited request').click();
+    await flush();
+    expect(root.querySelector('textarea')!.value).toBe('My aim');
+  } finally { review.dispose(); }
+});
+
+it('names each request on its button when several are edited', async () => {
+  document.body.append(root);
+  const third = { ...pending, requestId: '4b9e8a7c-261b-46ed-816c-cd01df1f6c68' };
+  const rows = [pending, second, third];
+  const review = mountGoalDraftReview(root, { pending: async () => pending,
+    check: async (id: string) => rows.find(row => row.requestId === id)!,
+    confirm: vi.fn(), decline: vi.fn() } as never, vi.fn(), vi.fn(), { requestId: null });
+  try {
+    await flush();
+    editAim('First aim');
+    checkRequest(second.requestId);
+    await flush();
+    editAim('Second aim');
+    checkRequest(third.requestId);
+    await flush();
+    expect(root.textContent).toContain('Return to your edited request ' + pending.requestId);
+    byText('Return to your edited request ' + second.requestId).click();
+    await flush();
+    expect(root.querySelector('textarea')!.value).toBe('Second aim');
+  } finally { review.dispose(); }
+});
