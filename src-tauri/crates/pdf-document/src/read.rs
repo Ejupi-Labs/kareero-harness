@@ -6,10 +6,14 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use icu_normalizer::DecomposingNormalizer;
-use icu_properties::CodePointMapData;
-use icu_properties::props::{BidiMirroringGlyph, GeneralCategory, GeneralCategoryGroup};
+use icu_properties::props::DefaultIgnorableCodePoint;
+use icu_properties::props::{
+    BidiClass, BidiMirroringGlyph, GeneralCategory, GeneralCategoryGroup, Script,
+};
+use icu_properties::{CodePointMapData, CodePointSetData};
 use parley_engine::{Analysis, AnalysisDataSources, AnalysisOptions, Analyzer, BaseDirection};
 use skrifa::outline::OutlinePen;
 use skrifa::raw::ps::cff::CffFontRef;
@@ -36,11 +40,30 @@ const MOST_FONTS: usize = 256;
 /// How far a visible glyph may reach outside the margins, as a part of its size:
 /// a glyph which is kerned is drawn closer than its width says.
 const BEYOND: f32 = 0.25;
-/// How far a glyph may start before the end of the one it follows, as a part of
-/// its size: what a font moves together when it kerns two letters.
+// Where the glyphs of one printed line stand, all as parts of the size. What
+// the writer does was measured over every pair of the signs of its fonts.
+/// How far a glyph may start before the end of the one it follows: what a font
+/// moves together when it kerns two letters.
 const CLOSER: f32 = 0.25;
+/// The same for the Armenian signs which hang over the letter before them.
+const HANGING: f32 = 0.5;
+/// How much of the width of a letter stays free before the next one.
+const NARROWEST: f32 = 0.42;
+/// How much room a space keeps at least. The narrowest of the set is 0.2.
+const LEAST_ROOM: f32 = 0.19;
+/// The widest gap a font leaves between two glyphs by kerning.
+const WIDEST_GAP: f32 = 0.12;
+/// The same after a letter which its mark makes wider than it stands.
+const WIDEST_GAP_AFTER_A_MARK: f32 = 0.2;
+/// How far the next line stands lower at least. Lines of the writer are at
+/// least 1.3 of the size apart.
+const NEXT_LINE: f32 = 1.0;
+/// How far a glyph with a mark may stand above or below its line.
+const OFF_THE_LINE: f32 = 0.65;
 /// How far a line may stand from the margin it starts at, in points.
 const AT_THE_MARGIN: f32 = 1.5;
+/// The widths which all fonts of a file state together.
+const MOST_WIDTHS: usize = 200_000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Reading {
@@ -96,6 +119,8 @@ struct File<'a> {
     objects: Vec<Object<'a>>,
     used: Vec<bool>,
     decompressed: usize,
+    /// The widths of all fonts read so far.
+    widths: usize,
 }
 
 impl<'a> File<'a> {
@@ -263,6 +288,7 @@ fn reading(bytes: &[u8]) -> Result<Reading, Wrong> {
         used: vec![false; objects.len()],
         objects,
         decompressed: 0,
+        widths: 0,
     };
     only(&trailer, &["Size", "Root", "Info", "ID"])?;
     if whole(entry(&trailer, "Size")?)? != file.objects.len() + 1 {
@@ -424,10 +450,15 @@ fn unescaped(text: &str) -> String {
 
 /// A font as a page uses it: the text and the width of each code.
 struct PageFont {
+    /// The number of its object.
+    number: usize,
     texts: HashMap<u16, Rc<str>>,
     widths: HashMap<u16, f32>,
-    /// For the East Asian font, the codes whose glyphs have no outline.
-    empty: Option<HashSet<u16>>,
+    /// The codes whose glyphs have no outline.
+    empty: HashSet<u16>,
+    /// Whether its program is of the East Asian kind, which draws every letter
+    /// it shows.
+    every_letter_drawn: bool,
     /// The East Asian or the emoji file, whose letters can be several glyphs.
     kept: bool,
 }
@@ -480,6 +511,10 @@ fn font(file: &mut File<'_>, at: &Value) -> Result<PageFont, Wrong> {
         return Err("a font has another default width");
     }
     let widths = widths(items(entry(&descendant, "W")?)?)?;
+    file.widths += widths.len();
+    if file.widths > MOST_WIDTHS {
+        return Err("the fonts state too many widths");
+    }
 
     let descriptor = file.dict(entry(&descendant, "FontDescriptor")?)?;
     only(
@@ -499,6 +534,20 @@ fn font(file: &mut File<'_>, at: &Value) -> Result<PageFont, Wrong> {
             "FontFile3",
         ],
     )?;
+    descriptor_values(&descriptor)?;
+    named(&descriptor, "Type", "FontDescriptor")?;
+    named(&descendant, "Type", "Font")?;
+    named(&font, "Type", "Font")?;
+    let Value::Dict(system) = entry(&descendant, "CIDSystemInfo")? else {
+        return Err("a dictionary is expected");
+    };
+    only(system, &["Registry", "Ordering", "Supplement"])?;
+    if text(entry(system, "Registry")?)? != "Adobe"
+        || text(entry(system, "Ordering")?)? != "Identity"
+        || whole(entry(system, "Supplement")?)? != 0
+    {
+        return Err("a font has another character set");
+    }
     if let Some(set) = descriptor.get(b"CIDSet".as_slice()) {
         file.stream(set)?;
     }
@@ -511,21 +560,61 @@ fn font(file: &mut File<'_>, at: &Value) -> Result<PageFont, Wrong> {
     };
     let (_, program) = file.stream(entry(&descriptor, program)?)?;
     let empty = if with_outlines_of_truetype {
-        widths_of_truetype(&program, &texts, &widths)?;
-        None
+        widths_of_truetype(&program, &texts, &widths)?
     } else {
-        Some(widths_of_cff(&program, &texts, &widths)?)
+        widths_of_cff(&program, &texts, &widths)?
+    };
+    let Value::Reference(number) = at else {
+        return Err("a reference is expected");
     };
 
     Ok(PageFont {
+        number: *number,
         texts,
         widths,
         empty,
+        every_letter_drawn: !with_outlines_of_truetype,
         kept,
     })
 }
 
+/// Numbers of a size a font can have, and a name of six capitals, a plus sign
+/// and a family of the set.
+fn descriptor_values(descriptor: &Dict) -> Result<(), Wrong> {
+    const WRONG: Wrong = "a font is described otherwise";
+    let size = |value: &Value| Ok::<_, Wrong>(number(value)?.abs() <= 10_000.0);
+    let Value::Name(name) = entry(descriptor, "FontName")? else {
+        return Err(WRONG);
+    };
+    let named = name.len() <= 64
+        && name
+            .get(..6)
+            .is_some_and(|prefix| prefix.iter().all(u8::is_ascii_uppercase))
+        && name.get(6..).is_some_and(|rest| {
+            rest.starts_with(b"+Noto")
+                && rest
+                    .iter()
+                    .all(|&byte| byte.is_ascii_alphanumeric() || b"+-".contains(&byte))
+        });
+    let bounds = items(entry(descriptor, "FontBBox")?)?;
+    if !named || bounds.len() != 4 || whole(entry(descriptor, "Flags")?)? >= 1 << 19 {
+        return Err(WRONG);
+    }
+    for key in ["ItalicAngle", "Ascent", "Descent", "CapHeight", "StemV"] {
+        if !size(entry(descriptor, key)?)? {
+            return Err(WRONG);
+        }
+    }
+    for value in bounds {
+        if !size(value)? {
+            return Err(WRONG);
+        }
+    }
+    Ok(())
+}
+
 const UNREADABLE: Wrong = "a font program cannot be read";
+const MOVED: Wrong = "text does not stand where it is read";
 
 /// The width a font states for a code is the one its program gives the glyph.
 fn same_width(widths: &HashMap<u16, f32>, code: u16, own: f32) -> Result<(), Wrong> {
@@ -536,12 +625,13 @@ fn same_width(widths: &HashMap<u16, f32>, code: u16, own: f32) -> Result<(), Wro
     Ok(())
 }
 
-/// Check the widths of a font with TrueType outlines.
+/// Check the widths of a font with TrueType outlines, and answer the codes
+/// whose glyphs have no outline.
 fn widths_of_truetype(
     program: &[u8],
     texts: &HashMap<u16, Rc<str>>,
     widths: &HashMap<u16, f32>,
-) -> Result<(), Wrong> {
+) -> Result<HashSet<u16>, Wrong> {
     let font = FontRef::new(program).map_err(|_| UNREADABLE)?;
     let table = |tag: &[u8; 4]| Some(font.table_data(Tag::new(tag))?.as_bytes());
     let number = |tag: &[u8; 4], at: usize| {
@@ -561,11 +651,23 @@ fn widths_of_truetype(
     {
         return Err("a glyph is missing from its font");
     }
+    // Where each outline starts, in two bytes or in four.
+    let long = number(b"head", 50).ok_or(UNREADABLE)? != 0;
+    let places = table(b"loca").ok_or(UNREADABLE)?;
+    let place = |glyph: usize| {
+        let size = if long { 4 } else { 2 };
+        places.get(glyph * size..(glyph + 1) * size)
+    };
+    let mut empty = HashSet::new();
     for &code in texts.keys() {
         let own = number(b"hmtx", usize::from(code.min(last)) * 4).ok_or(UNREADABLE)?;
         same_width(widths, code, f32::from(own) * 1000.0 / units)?;
+        let from = place(usize::from(code)).ok_or(UNREADABLE)?;
+        if from == place(usize::from(code) + 1).ok_or(UNREADABLE)? {
+            empty.insert(code);
+        }
     }
-    Ok(())
+    Ok(empty)
 }
 
 /// Whether an outline has any point.
@@ -599,11 +701,24 @@ fn widths_of_cff(
     let subfonts = (0..font.num_subfonts())
         .map(|index| font.subfont(index, &[]).map_err(|_| UNREADABLE))
         .collect::<Result<Vec<_>, _>>()?;
-    if !font.is_cid()
-        || font.global_subrs().count() != 0
+    if !font.is_cid() {
+        return Err("a font program is not keyed by character numbers");
+    }
+    if font.global_subrs().count() != 0
         || subfonts.iter().any(|subfont| subfont.subrs_offset() != 0)
     {
-        return Err(UNREADABLE);
+        return Err("a font program has subroutines");
+    }
+    // A viewer looks a code up among the character numbers of the program, and
+    // here the code is taken for the number of the glyph.
+    let numbers = font.charset().ok_or(UNREADABLE)?;
+    for glyph in 0..font.charstrings().count() {
+        let number = numbers
+            .string_id(GlyphId::new(glyph))
+            .map_err(|_| UNREADABLE)?;
+        if u32::from(number.to_u16()) != glyph {
+            return Err("a font program numbers its glyphs otherwise");
+        }
     }
     let mut empty = HashSet::new();
     // No glyph is longer than the program, so neither are all of them.
@@ -675,17 +790,46 @@ fn widths(entries: &[Value]) -> Result<HashMap<u16, f32>, Wrong> {
     Ok(widths)
 }
 
+/// What stands before the first table of a map and after its last one. Other
+/// readers read the whole stream, so both are those of the writing library to the
+/// letter: a further table there would give them other text.
+const BEFORE_THE_TABLES: &str = "%!PS-Adobe-3.0 Resource-CMap\n\
+%%DocumentNeededResources: procset CIDInit\n\
+%%IncludeResource: procset CIDInit\n\
+%%BeginResource: CMap Custom\n\
+%%Title: (Custom Adobe Identity 0)\n\
+%%Version: 1\n\
+%%EndComments\n\
+/CIDInit /ProcSet findresource begin\n\
+12 dict begin\n\
+begincmap\n\
+/CIDSystemInfo 3 dict dup begin\n\
+\x20   /Registry (Adobe) def\n\
+\x20   /Ordering (Identity) def\n\
+\x20   /Supplement 0 def\n\
+end def\n\
+/CMapName /Custom def\n\
+/CMapVersion 1 def\n\
+/CMapType 0 def\n\
+/WMode 0 def\n\
+1 begincodespacerange\n\
+<0000> <FFFF>\n\
+endcodespacerange\n";
+const AFTER_THE_TABLES: &str = "endcmap\n\
+CMapName currentdict /CMap defineresource pop\n\
+end\n\
+end\n\
+%%EndResource\n\
+%%EOF";
+
 /// The map from codes to text, as the writing library lays it out.
 fn character_map(data: &[u8]) -> Result<HashMap<u16, Rc<str>>, Wrong> {
     const WRONG: Wrong = "a map to text cannot be read";
     let data = std::str::from_utf8(data).map_err(|_| WRONG)?;
-    let (preamble, rest) = data
-        .split_once("1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n")
+    let body = data
+        .strip_prefix(BEFORE_THE_TABLES)
+        .and_then(|rest| rest.strip_suffix(AFTER_THE_TABLES))
         .ok_or(WRONG)?;
-    let (body, _) = rest.split_once("endcmap").ok_or(WRONG)?;
-    if preamble.contains("usecmap") || preamble.contains("beginbf") {
-        return Err(WRONG);
-    }
     let mut texts = HashMap::new();
     let mut lines = body.lines();
     while let Some(line) = lines.next() {
@@ -726,11 +870,18 @@ struct Glyph {
     /// Shared with the map of its font, and never copied for each glyph.
     text: Rc<str>,
     kept: bool,
-    /// A glyph of the East Asian font without an outline.
+    /// The number of the object of its font, and its code there.
+    font: usize,
+    code: u16,
+    /// Its glyph has no outline.
     empty: bool,
+    every_letter_drawn: bool,
     /// Read as a sign which draws nothing though it is the glyph of a space,
     /// so it may take next to no room.
     in_place_of_a_space: bool,
+    /// Read as the mirrored form of what it carries, which only a character
+    /// read from right to left can be.
+    turned: Option<char>,
 }
 
 struct Page {
@@ -751,7 +902,7 @@ fn pages(file: &mut File<'_>, at: &Value) -> Result<Vec<Page>, Wrong> {
     }
     let mut pages = Vec::new();
     let mut fonts: HashMap<usize, Rc<PageFont>> = HashMap::new();
-    let mut glyphs = 0;
+    let mut count = Count::default();
     for kid in kids {
         let page = file.dict(kid)?;
         only(
@@ -797,7 +948,7 @@ fn pages(file: &mut File<'_>, at: &Value) -> Result<Vec<Page>, Wrong> {
             }
         }
         let (_, content) = file.stream(entry(&page, "Contents")?)?;
-        let marked = content_of(&content, &used, &mut glyphs)?;
+        let marked = content_of(&content, &used, &mut count)?;
         let Value::Reference(number) = kid else {
             return Err("a reference is expected");
         };
@@ -808,6 +959,15 @@ fn pages(file: &mut File<'_>, at: &Value) -> Result<Vec<Page>, Wrong> {
         });
     }
     Ok(pages)
+}
+
+/// What the pages hold so far.
+#[derive(Default)]
+struct Count {
+    glyphs: usize,
+    /// The characters of replacement texts, each of which is compared with the
+    /// glyphs it stands for.
+    replaced: usize,
 }
 
 /// The state of the drawing of one marked sequence.
@@ -821,12 +981,15 @@ struct Drawing<'f> {
     place: Option<(f32, f32)>,
     /// A replacement text and the first glyph it stands for.
     replaced: Option<(String, usize)>,
+    /// Whether the width of an outline is set, at no level of saved state or at
+    /// one of them.
+    outlined: bool,
 }
 
 fn content_of(
     content: &[u8],
     fonts: &HashMap<Vec<u8>, Rc<PageFont>>,
-    count: &mut usize,
+    count: &mut Count,
 ) -> Result<Vec<Vec<Glyph>>, Wrong> {
     let mut parser = Parser::new(content);
     let mut operands: Vec<Value> = Vec::new();
@@ -845,12 +1008,15 @@ fn content_of(
         };
         let taken = std::mem::take(&mut operands);
         let Some((id, glyphs, state)) = &mut open else {
-            let ("BDC", [Value::Name(_), Value::Dict(dict)]) = (
+            let ("BDC", [Value::Name(name), Value::Dict(dict)]) = (
                 std::str::from_utf8(operator).unwrap_or_default(),
                 &taken[..],
             ) else {
                 return Err("something is drawn outside marked content");
             };
+            if name != b"P" {
+                return Err("marked content has another name");
+            }
             only(dict, &["MCID"])?;
             let id = whole(entry(dict, "MCID")?)?;
             if id >= MOST_GLYPHS || marked.get(id).is_some_and(Option::is_some) {
@@ -866,6 +1032,7 @@ fn content_of(
             }
             (b"Q", []) if !state.in_text => {
                 state.turned.pop().ok_or("a state is restored too often")?;
+                state.outlined = false;
             }
             (b"cm", [_, _, _, _, _, _]) if !state.in_text => {
                 let turned = state.turned.last_mut().ok_or("a page is moved")?;
@@ -887,6 +1054,7 @@ fn content_of(
                 if !(0.0..=widest + 1e-4).contains(&number(width)?) {
                     return Err("an outline is too thick");
                 }
+                state.outlined = true;
             }
             (b"BT", []) if !state.in_text && state.turned.last() == Some(&true) => {
                 state.in_text = true;
@@ -894,8 +1062,13 @@ fn content_of(
             }
             (b"ET", []) if state.in_text && state.replaced.is_none() => state.in_text = false,
             (b"Tr", [mode]) if state.in_text => {
-                if ![0.0, 2.0].contains(&number(mode)?) {
+                let mode = number(mode)?;
+                if ![0.0, 2.0].contains(&mode) {
                     return Err("text is drawn in a way which can hide it");
+                }
+                // Without a width of its own an outline is a point thick.
+                if mode == 2.0 && !state.outlined {
+                    return Err("an outline has no width");
                 }
             }
             (b"Tf", [Value::Name(name), size]) if state.in_text => {
@@ -926,7 +1099,12 @@ fn content_of(
                 if state.in_text && state.replaced.is_none() && name == b"Span" =>
             {
                 only(dict, &["ActualText"])?;
-                state.replaced = Some((text(entry(dict, "ActualText")?)?, glyphs.len()));
+                let replacement = text(entry(dict, "ActualText")?)?;
+                count.replaced += replacement.chars().count();
+                if count.replaced > MOST_CHARACTERS {
+                    return Err("too many characters");
+                }
+                state.replaced = Some((replacement, glyphs.len()));
             }
             (b"EMC", []) => {
                 if let Some((replacement, from)) = state.replaced.take() {
@@ -963,7 +1141,7 @@ fn show(
     shown: &[Value],
     state: &mut Drawing<'_>,
     glyphs: &mut Vec<Glyph>,
-    count: &mut usize,
+    count: &mut Count,
 ) -> Result<(), Wrong> {
     let (font, size) = state.font.ok_or("text has no font")?;
     let (mut x, y) = state.place.ok_or("text has no place")?;
@@ -984,8 +1162,8 @@ fn show(
             let text = font.texts.get(&code).ok_or("a glyph stands for no text")?;
             // A width left out is the default, which is nothing.
             let width = font.widths.get(&code).copied().unwrap_or(0.0) / 1000.0 * size;
-            *count += 1;
-            if *count > MOST_GLYPHS {
+            count.glyphs += 1;
+            if count.glyphs > MOST_GLYPHS {
                 return Err("too many glyphs");
             }
             let visible = text
@@ -1007,11 +1185,12 @@ fn show(
                 width,
                 text: text.clone(),
                 kept: font.kept,
-                empty: font
-                    .empty
-                    .as_ref()
-                    .is_some_and(|empty| empty.contains(&code)),
+                font: font.number,
+                code,
+                empty: font.empty.contains(&code),
+                every_letter_drawn: font.every_letter_drawn,
                 in_place_of_a_space: false,
+                turned: None,
             });
             x += width;
         }
@@ -1050,23 +1229,67 @@ fn compared(text: &str, decomposed: bool) -> Vec<char> {
         .collect()
 }
 
+/// For each character which shares a glyph of the East Asian or emoji file
+/// with another one, where it does so: the face and the glyph. Made once, so
+/// that comparing two characters opens no font.
+fn shared_glyphs() -> &'static HashMap<char, Vec<(usize, u32)>> {
+    static SHARED: OnceLock<HashMap<char, Vec<(usize, u32)>>> = OnceLock::new();
+    SHARED.get_or_init(|| {
+        let mut shared: HashMap<char, Vec<(usize, u32)>> = HashMap::new();
+        let faces = kept_as_they_are()
+            .flat_map(|data| (0..).map_while(|face| FontRef::from_index(data, face).ok()));
+        for (face, font) in faces.enumerate() {
+            let mut drawn: HashMap<u32, Vec<char>> = HashMap::new();
+            for (character, glyph) in font.charmap().mappings() {
+                if let Some(character) = char::from_u32(character) {
+                    drawn.entry(glyph.to_u32()).or_default().push(character);
+                }
+            }
+            for (glyph, characters) in drawn {
+                if characters.len() > 1 {
+                    for character in characters {
+                        shared.entry(character).or_default().push((face, glyph));
+                    }
+                }
+            }
+        }
+        shared
+    })
+}
+
 /// Whether one glyph can stand for both characters.
 fn alike(one: char, other: char) -> bool {
-    one == other
-        || CodePointMapData::<BidiMirroringGlyph>::new()
-            .get(one)
-            .mirroring_glyph
-            == Some(other)
-        || kept_as_they_are().any(|data| {
-            (0..)
-                .map_while(|face| FontRef::from_index(data, face).ok())
-                .any(|font| {
-                    let charmap = font.charmap();
-                    charmap
-                        .map(one)
-                        .is_some_and(|glyph| charmap.map(other) == Some(glyph))
-                })
+    one == other || {
+        let shared = shared_glyphs();
+        shared.get(&one).is_some_and(|one| {
+            shared
+                .get(&other)
+                .is_some_and(|other| one.iter().any(|place| other.contains(place)))
         })
+    }
+}
+
+/// The character of a text of one.
+fn only_character(text: &str) -> Option<char> {
+    let mut characters = text.chars();
+    characters.next().filter(|_| characters.next().is_none())
+}
+
+/// A sign with a mirrored form and the glyph which shows it.
+#[derive(Clone, Copy)]
+struct Sign {
+    character: char,
+    /// The number of the object of its font, and its code there.
+    glyph: (usize, u16),
+    /// The glyph carries the mirrored form, and the sign is a replacement.
+    replaced: bool,
+}
+
+/// The character whose shape shows this one from right to left.
+fn mirrored(character: char) -> Option<char> {
+    CodePointMapData::<BidiMirroringGlyph>::new()
+        .get(character)
+        .mirroring_glyph
 }
 
 /// Whether two texts hold the same characters, in any order.
@@ -1114,6 +1337,7 @@ fn replace(glyphs: &mut Vec<Glyph>, from: usize, replacement: String) -> Result<
         return Err(WRONG);
     }
     let mut in_place_of_a_space = false;
+    let mut turned = None;
     let supported = match glyphs.get(from..).unwrap_or_default() {
         [] => false,
         [glyph] => {
@@ -1127,6 +1351,14 @@ fn replace(glyphs: &mut Vec<Glyph>, from: usize, replacement: String) -> Result<
                     .any(|decomposed| with_marks_more(&glyph.text, &replacement, decomposed))
                 // The other way round: a space with the glyph of such a sign.
                 || held.is_empty() && wanted == [' ']
+                // One glyph of the East Asian file shows a sign from left to
+                // right and its mirrored form from right to left.
+                || glyph.kept && {
+                    turned = only_character(&replacement).filter(|&c| {
+                        mirrored(c).is_some_and(|other| *glyph.text == *other.to_string())
+                    });
+                    turned.is_some()
+                }
         }
         several => one_letter(several, &replacement),
     };
@@ -1146,6 +1378,7 @@ fn replace(glyphs: &mut Vec<Glyph>, from: usize, replacement: String) -> Result<
     }
     whole.text = replacement.into();
     whole.in_place_of_a_space = in_place_of_a_space;
+    whole.turned = turned;
     glyphs.push(whole);
     Ok(())
 }
@@ -1156,7 +1389,7 @@ fn has_an_outline(glyph: &Glyph) -> Result<(), Wrong> {
         .text
         .chars()
         .any(|c| !c.is_whitespace() && !draws_nothing(c) && !is_blank_sign(c));
-    if glyph.empty && visible {
+    if glyph.every_letter_drawn && glyph.empty && visible {
         return Err("a glyph has no outline");
     }
     Ok(())
@@ -1294,8 +1527,21 @@ fn tags(
         &root,
         &["Type", "RoleMap", "K", "ParentTree", "ParentTreeNextKey"],
     )?;
-    if let Some(Value::Dict(roles)) = root.get(b"RoleMap".as_slice()) {
-        only(roles, &["Datetime", "Terms", "Title", "Strong", "Em"])?;
+    if let Some(roles) = root.get(b"RoleMap".as_slice()) {
+        let written = [
+            ("Datetime", "Span"),
+            ("Terms", "Part"),
+            ("Title", "P"),
+            ("Strong", "Span"),
+            ("Em", "Span"),
+        ];
+        let same = matches!(roles, Value::Dict(roles) if roles.len() == written.len()
+        && written.iter().all(|&(role, kind)| {
+            roles.get(role.as_bytes()).is_some_and(|found| is_name(found, kind))
+        }));
+        if !same {
+            return Err("the tags have other roles");
+        }
     }
     let [document_at] = items(entry(&root, "K")?)? else {
         return Err("the tags have not one document");
@@ -1303,6 +1549,7 @@ fn tags(
     let document = file.dict(document_at)?;
     only(&document, &["Type", "S", "P", "Lang", "K"])?;
     named(&document, "S", "Document")?;
+    child_of(&document, at)?;
     if text(entry(&document, "Lang")?)? != language {
         return Err("the tags have another language");
     }
@@ -1331,6 +1578,7 @@ fn tags(
         }
         let dict = file.dict(at)?;
         only(&dict, &["Type", "S", "P", "T", "K", "Pg"])?;
+        child_of(&dict, document_at)?;
         let Value::Name(kind) = entry(&dict, "S")? else {
             return Err("a tag has no kind");
         };
@@ -1369,6 +1617,7 @@ fn tags(
                     let span = file.dict(kid)?;
                     only(&span, &["Type", "S", "P", "ActualText", "K", "Pg"])?;
                     named(&span, "S", "Span")?;
+                    child_of(&span, at)?;
                     let [marked] = items(entry(&span, "K")?)? else {
                         return Err("a line has not one marked sequence");
                     };
@@ -1408,6 +1657,16 @@ fn tags(
     }
     parent_tree(file, entry(&root, "ParentTree")?, pages, &held)?;
     Ok(elements)
+}
+
+/// A tag names the tag which holds it.
+fn child_of(tag: &Dict, parent: &Value) -> Result<(), Wrong> {
+    named(tag, "Type", "StructElem")?;
+    if entry(tag, "P")? == parent {
+        Ok(())
+    } else {
+        Err("a tag names another parent")
+    }
 }
 
 /// The parent tree names for every marked sequence the tag which holds it.
@@ -1450,17 +1709,247 @@ fn parent_tree(
     Ok(())
 }
 
-/// Where the glyph before stands.
-#[derive(Clone, Copy)]
-struct Before {
+/// The printed line which is being read, from left to right.
+struct Row {
     page: usize,
-    x: f32,
+    /// Where it stands, known for sure once a glyph without a mark stands there.
     y: f32,
-    /// Where the next letter can start, when this one is not a mark.
-    end: Option<f32>,
-    /// Where the next glyph has to start, at the latest, after a sign which
-    /// stands for no space.
-    no_further: Option<f32>,
+    settled: bool,
+    size: f32,
+    /// The left edge of the leftmost glyph, the right edge of the rightmost one
+    /// which shows something and that of the rightmost of all.
+    left: f32,
+    shown_right: f32,
+    right: f32,
+    /// The last glyph, and whether it is a sign which takes no room.
+    before: f32,
+    after_a_sign: Option<bool>,
+    /// The last glyph which takes room: its place, width, whether it is a space
+    /// and how wide a gap its font may leave after it.
+    room: Option<(f32, f32, bool, f32)>,
+}
+
+impl Row {
+    fn new(page: usize, glyph: &Glyph) -> Self {
+        Self {
+            page,
+            y: glyph.y,
+            settled: false,
+            size: glyph.size,
+            left: f32::MAX,
+            shown_right: f32::MIN,
+            right: f32::MIN,
+            before: f32::MIN,
+            after_a_sign: None,
+            room: None,
+        }
+    }
+
+    /// A printed line starts at the left margin or ends at the right one.
+    fn ends(&self) -> Result<(), Wrong> {
+        let edge = PAGE_WIDTH - MARGIN;
+        // A mark at the start hangs beside the margin.
+        let at_left = (MARGIN - self.size..=MARGIN + AT_THE_MARGIN).contains(&self.left);
+        let at_right =
+            self.shown_right <= edge + AT_THE_MARGIN && self.right >= edge - AT_THE_MARGIN;
+        if at_left || at_right {
+            Ok(())
+        } else {
+            Err(MOVED)
+        }
+    }
+
+    /// Whether a glyph stands where the writer puts it after those read before.
+    fn take(&mut self, glyph: &Glyph) -> Result<(), Wrong> {
+        let size = glyph.size;
+        let marked = glyph.text.chars().any(is_mark);
+        let nothing = glyph.text.chars().all(draws_nothing);
+        let space = matches!(&*glyph.text, " " | "\u{a0}");
+        if !marked {
+            if self.settled && (glyph.y - self.y).abs() > 0.02 {
+                return Err(MOVED);
+            }
+            (self.y, self.settled) = (glyph.y, true);
+        }
+        if let Some(in_place_of_a_space) = self.after_a_sign
+            && glyph.x > self.before + NEXT_TO_NO_WIDTH * size
+        {
+            return Err(if in_place_of_a_space {
+                "replacement text differs from its glyphs"
+            } else {
+                MOVED
+            });
+        }
+        // The Armenian exclamation, emphasis and question marks.
+        let hanging = matches!(&*glyph.text, "\u{55b}" | "\u{55c}" | "\u{55e}");
+        let closer = if hanging { HANGING } else { CLOSER } * size;
+        if glyph.x < self.before - if marked || hanging { closer } else { 0.0 } {
+            return Err(MOVED);
+        }
+        if let Some((x, width, after_a_space, widest)) = self.room {
+            let gap = glyph.x - (x + width);
+            let room = glyph.x - x;
+            let narrow = if after_a_space {
+                room < LEAST_ROOM * size
+            } else {
+                gap < -closer || !hanging && room < NARROWEST * width
+            };
+            // A glyph with a mark can be moved over the one before it.
+            if gap > widest * size || narrow && !marked || marked && gap < -closer && !after_a_space
+            {
+                return Err(MOVED);
+            }
+        }
+        self.left = self.left.min(glyph.x);
+        self.right = self.right.max(glyph.x + glyph.width);
+        if !glyph
+            .text
+            .chars()
+            .all(|c| c.is_whitespace() || draws_nothing(c))
+        {
+            self.shown_right = self.shown_right.max(glyph.x + glyph.width);
+        }
+        self.before = glyph.x;
+        self.after_a_sign = nothing.then_some(glyph.in_place_of_a_space);
+        // A glyph a font unit wide, as a mark of a shared letter, and a sign
+        // which takes no room leave the room of the letter before them.
+        if !nothing && glyph.width > 0.01 * size {
+            let widest = if DecomposingNormalizer::new_nfkd()
+                .normalize(&glyph.text)
+                .chars()
+                .any(|c| matches!(c, '\u{303}' | '\u{30c}' | '\u{f3c}'))
+            {
+                WIDEST_GAP_AFTER_A_MARK
+            } else {
+                WIDEST_GAP
+            };
+            self.room = Some((glyph.x, glyph.width, space, widest));
+        }
+        Ok(())
+    }
+}
+
+/// Put a glyph on the printed line it belongs to: the one read before, or one
+/// which stands lower, or on a later page. Every line of the text starts a new
+/// printed line.
+fn stand(row: &mut Option<Row>, page: usize, glyph: &Glyph, starts: bool) -> Result<(), Wrong> {
+    let next = match row {
+        None => true,
+        Some(row) if page != row.page => {
+            if page < row.page {
+                return Err(MOVED);
+            }
+            true
+        }
+        Some(row) => {
+            let down = glyph.y - row.y;
+            let next = down >= NEXT_LINE * glyph.size;
+            if !next && (starts || down.abs() > OFF_THE_LINE * glyph.size) {
+                return Err(MOVED);
+            }
+            next
+        }
+    };
+    if next && let Some(row) = row.replace(Row::new(page, glyph)) {
+        row.ends()?;
+    }
+    row.as_mut().map_or(Ok(()), |row| row.take(glyph))
+}
+
+/// What a first glyph of a letter which is shared out among several glyphs is
+/// followed by, for each such glyph of the file.
+type Letters = HashMap<(usize, u16), Vec<Rc<str>>>;
+
+/// The writer draws a letter of several characters as a whole with its first
+/// glyph and gives each further character an empty glyph. So a first glyph has
+/// the same ones beside it wherever it stands. Exchanged for the first glyph of
+/// another letter with the same first character, it has not.
+fn same_letters(glyphs: &[&Glyph], mixed: bool, letters: &mut Letters) -> Result<(), Wrong> {
+    let classes = CodePointMapData::<BidiClass>::new();
+    let scripts = CodePointMapData::<Script>::new();
+    let never_drawn = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    // A mark of an override turns a line so that the further glyphs stand on the
+    // other side.
+    if glyphs
+        .iter()
+        .any(|glyph| glyph.text.contains(['\u{202d}', '\u{202e}']))
+    {
+        return Ok(());
+    }
+    let turned = |glyph: &Glyph| {
+        glyph
+            .text
+            .chars()
+            .next()
+            .and_then(|first| match classes.get(first) {
+                BidiClass::LeftToRight => Some(false),
+                BidiClass::RightToLeft | BidiClass::ArabicLetter => Some(true),
+                _ => None,
+            })
+    };
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    for (at, glyph) in glyphs.iter().enumerate() {
+        let Some(first) = glyph.text.chars().next() else {
+            continue;
+        };
+        if glyph.empty || glyph.kept {
+            continue;
+        }
+        // In a line without right-to-left text the further glyphs follow their
+        // letter. In a line with it, only a letter says on which side they are.
+        let right_to_left = if mixed {
+            match turned(glyph) {
+                Some(side) if GeneralCategoryGroup::Letter.contains(categories.get(first)) => side,
+                _ => continue,
+            }
+        } else {
+            false
+        };
+        let further = |other: &&&Glyph| {
+            other.empty
+                && other.font == glyph.font
+                && other
+                    .text
+                    .chars()
+                    .any(|c| !c.is_whitespace() && !draws_nothing(c) && !never_drawn.contains(c))
+                && other.text.chars().all(|c| {
+                    let script = scripts.get(c);
+                    script == Script::Inherited || script == scripts.get(first)
+                })
+        };
+        // The further glyphs, from the letter outwards, and what follows them.
+        let mut outwards: Box<dyn Iterator<Item = &&Glyph>> = if right_to_left {
+            Box::new(glyphs.get(..at).unwrap_or_default().iter().rev())
+        } else {
+            Box::new(glyphs.get(at + 1..).unwrap_or_default().iter())
+        };
+        let mut beside: Vec<Rc<str>> = Vec::new();
+        let beyond = loop {
+            match outwards.next() {
+                Some(other) if further(&other) => beside.push(other.text.clone()),
+                beyond => break beyond,
+            }
+        };
+        // Where a letter of the other direction stands next to them, they can
+        // be its own.
+        if mixed
+            && !beside.is_empty()
+            && beyond.is_some_and(|other| {
+                !other.text.chars().all(char::is_whitespace) && turned(other) != Some(right_to_left)
+            })
+        {
+            continue;
+        }
+        // A joiner or a second spelling of a mark can change their order.
+        beside.sort_unstable();
+        let known = letters
+            .entry((glyph.font, glyph.code))
+            .or_insert_with(|| beside.clone());
+        if *known != beside {
+            return Err("a letter is not drawn as elsewhere");
+        }
+    }
+    Ok(())
 }
 
 /// One tagged piece of a line.
@@ -1468,6 +1957,9 @@ struct Shown<'a> {
     /// What the glyphs say, from left to right.
     drawn: String,
     reading: Option<&'a str>,
+    /// The glyphs of the East Asian and emoji files which carry, or are read
+    /// as, a sign with a mirrored form.
+    mirrored: Vec<Sign>,
     /// The left edge of the leftmost glyph which takes a place.
     left: f32,
     /// The right edge of the rightmost glyph which shows something, and of the
@@ -1480,12 +1972,19 @@ struct Shown<'a> {
 /// Every line in the order of the tags, checked against where it stands.
 fn lines(pages: &[Page], elements: &[Element]) -> Result<Vec<ReadLine>, Wrong> {
     let mut lines = Vec::new();
-    let mut before: Option<Before> = None;
+    let mut row: Option<Row> = None;
+    let mut letters = Letters::new();
+    // One glyph of the East Asian file shows a sign from left to right and its
+    // mirrored form from right to left, and carries whichever came first.
+    let mut turned = Vec::new();
+    let mut carried_from_the_right = HashSet::new();
     let mut titled = false;
     let mut characters = 0;
     for element in elements {
         let mut shown = Vec::new();
         let mut size = None;
+        let mut starts = true;
+        let mut all = Vec::new();
         for part in &element.parts {
             let glyphs = pages
                 .get(part.page)
@@ -1494,6 +1993,7 @@ fn lines(pages: &[Page], elements: &[Element]) -> Result<Vec<ReadLine>, Wrong> {
             let mut piece = Shown {
                 drawn: String::new(),
                 reading: part.reading.as_deref(),
+                mirrored: Vec::new(),
                 left: f32::MAX,
                 shown_right: f32::MIN,
                 right: f32::MIN,
@@ -1506,7 +2006,8 @@ fn lines(pages: &[Page], elements: &[Element]) -> Result<Vec<ReadLine>, Wrong> {
                 // Glyphs stand from left to right, lines from the top down.
                 // Stacked marks stand anywhere over their letter.
                 if glyph.width != 0.0 {
-                    before = Some(follows(before, part.page, glyph)?);
+                    stand(&mut row, part.page, glyph, starts)?;
+                    starts = false;
                     piece.left = piece.left.min(glyph.x);
                     piece.right = piece.right.max(glyph.x + glyph.width);
                     if !glyph
@@ -1517,6 +2018,23 @@ fn lines(pages: &[Page], elements: &[Element]) -> Result<Vec<ReadLine>, Wrong> {
                         piece.shown_right = piece.shown_right.max(glyph.x + glyph.width);
                     }
                 }
+                all.push(glyph);
+                if let Some(character) = glyph.turned {
+                    piece.mirrored.push(Sign {
+                        character,
+                        glyph: (glyph.font, glyph.code),
+                        replaced: true,
+                    });
+                } else if glyph.kept
+                    && let Some(character) = only_character(&glyph.text)
+                    && mirrored(character).is_some()
+                {
+                    piece.mirrored.push(Sign {
+                        character,
+                        glyph: (glyph.font, glyph.code),
+                        replaced: false,
+                    });
+                }
                 piece.drawn.push_str(&glyph.text);
                 if piece.drawn.len() > 4 * MOST_CHARACTERS_IN_A_LINE {
                     return Err("a line is too long");
@@ -1524,7 +2042,18 @@ fn lines(pages: &[Page], elements: &[Element]) -> Result<Vec<ReadLine>, Wrong> {
             }
             shown.push(piece);
         }
-        reads_as_it_stands(&shown)?;
+        let mixed = element.parts.iter().any(|part| part.reading.is_some());
+        same_letters(&all, mixed, &mut letters)?;
+        for (piece, odd) in shown.iter().zip(reads_as_it_stands(&shown)?) {
+            for sign in &piece.mirrored {
+                let read_so = odd.contains(&sign.character);
+                if sign.replaced && !read_so {
+                    turned.push(sign.glyph);
+                } else if !sign.replaced && read_so {
+                    carried_from_the_right.insert(sign.glyph);
+                }
+            }
+        }
         let line: String = shown
             .iter()
             .map(|piece| piece.reading.unwrap_or(&piece.drawn))
@@ -1539,62 +2068,29 @@ fn lines(pages: &[Page], elements: &[Element]) -> Result<Vec<ReadLine>, Wrong> {
         }
         lines.push(read_line(element, line, size, &mut titled)?);
     }
-    Ok(lines)
-}
-
-/// Whether a glyph which takes a place stands after the one before: not on a
-/// line above it, and on its line not back over it.
-fn follows(before: Option<Before>, page: usize, glyph: &Glyph) -> Result<Before, Wrong> {
-    const WRONG: Wrong = "text does not stand where it is read";
-    // A space can be drawn with a font whose own space is wider than the room
-    // it takes, and a mark stands over its letter.
-    let letter = !glyph
-        .text
-        .chars()
-        .all(|c| is_mark(c) || c.is_whitespace() || draws_nothing(c));
-    let mut end = letter.then_some(glyph.x + glyph.width);
-    if let Some(before) = before {
-        if page < before.page {
-            return Err(WRONG);
-        }
-        let near = 0.65 * glyph.size;
-        if page == before.page {
-            if glyph.y < before.y - near {
-                return Err(WRONG);
-            }
-            if glyph.y <= before.y + near {
-                if before.no_further.is_some_and(|x| glyph.x > x) {
-                    return Err("replacement text differs from its glyphs");
-                }
-                let closer = CLOSER * glyph.size;
-                if glyph.x < before.x
-                    || letter && before.end.is_some_and(|end| glyph.x < end - closer)
-                {
-                    return Err(WRONG);
-                }
-                end = end.or(before.end);
-            }
-        }
+    if let Some(row) = row {
+        row.ends()?;
     }
-    Ok(Before {
-        page,
-        x: glyph.x,
-        y: glyph.y,
-        end,
-        no_further: glyph
-            .in_place_of_a_space
-            .then_some(glyph.x + NEXT_TO_NO_WIDTH * glyph.size),
-    })
+    if turned
+        .iter()
+        .any(|glyph| !carried_from_the_right.contains(glyph))
+    {
+        return Err("replacement text differs from its glyphs");
+    }
+    Ok(lines)
 }
 
 /// Whether the glyphs of the right-to-left pieces of a line stand in the order
 /// in which their replacement text is shown, by the rules of Unicode for text
 /// of two directions. The line runs from right to left when its pieces end at
 /// the right margin, and from left to right when they start at the left one.
-fn reads_as_it_stands(pieces: &[Shown<'_>]) -> Result<(), Wrong> {
+///
+/// Answers, for each piece, the characters which are read from right to left.
+fn reads_as_it_stands(pieces: &[Shown<'_>]) -> Result<Vec<HashSet<char>>, Wrong> {
     const WRONG: Wrong = "a line differs from its glyphs";
+    let mut from_right_to_left = vec![HashSet::new(); pieces.len()];
     if pieces.iter().all(|piece| piece.reading.is_none()) {
-        return Ok(());
+        return Ok(from_right_to_left);
     }
     let mut paragraph = String::new();
     let mut spans = Vec::new();
@@ -1624,22 +2120,32 @@ fn reads_as_it_stands(pieces: &[Shown<'_>]) -> Result<(), Wrong> {
         piece.shown_right <= edge + AT_THE_MARGIN && piece.right >= edge - AT_THE_MARGIN
     });
     let characters: Vec<char> = paragraph.chars().collect();
-    let stands = [
+    let analysis = [
         (at_right, BaseDirection::Rtl),
         (at_left, BaseDirection::Ltr),
     ]
     .into_iter()
     .filter(|&(possible, _)| possible)
-    .any(|(_, direction)| {
-        let analysis = analysed(&paragraph, direction);
-        read().all(|(piece, span)| {
-            stands_as_shown(&piece.drawn, &characters, span.clone(), &analysis)
-        })
-    });
-    if !stands {
-        return Err("right-to-left text stands in the wrong places");
+    .map(|(_, direction)| analysed(&paragraph, direction))
+    .find(|analysis| {
+        read()
+            .all(|(piece, span)| stands_as_shown(&piece.drawn, &characters, span.clone(), analysis))
+    })
+    .ok_or("right-to-left text stands in the wrong places")?;
+    for ((piece, span), found) in pieces.iter().zip(spans).zip(&mut from_right_to_left) {
+        if piece.reading.is_some() {
+            for at in span {
+                let level = analysis
+                    .bidi_levels()
+                    .get(at)
+                    .map_or(analysis.paragraph_level(), |level| *level);
+                if level.to_u8() % 2 == 1 {
+                    found.extend(characters.get(at));
+                }
+            }
+        }
     }
-    Ok(())
+    Ok(from_right_to_left)
 }
 
 /// Whether the glyphs give the letters of one printed line in the order in which
@@ -1778,26 +2284,130 @@ fn outlines(
     }
     let mut next = Some(entry(&outline, "First")?.clone());
     let mut seen = HashSet::new();
-    for heading in expected {
-        let at = next.ok_or(WRONG)?;
-        if !matches!(at, Value::Reference(number) if seen.insert(number)) {
+    let mut before: Option<Value> = None;
+    for heading in &expected {
+        let item_at = next.ok_or(WRONG)?;
+        if !matches!(item_at, Value::Reference(number) if seen.insert(number)) {
             return Err(WRONG);
         }
-        let item = file.dict(&at)?;
+        let item = file.dict(&item_at)?;
         only(&item, &["Parent", "Next", "Prev", "Title", "Dest"])?;
-        if text(entry(&item, "Title")?)? != heading {
+        if text(entry(&item, "Title")?)? != *heading
+            || entry(&item, "Parent")? != at
+            || item.get(b"Prev".as_slice()) != before.as_ref()
+        {
             return Err(WRONG);
         }
+        // The top of a line on a page of the file, at the left margin, and no
+        // zoom.
         let place = file.array(entry(&item, "Dest")?)?;
-        let known = matches!(place.first(), Some(Value::Reference(number))
-            if pages.iter().any(|page| page.number == *number));
-        if !known || !place.get(1).is_some_and(|kind| is_name(kind, "XYZ")) {
+        let [Value::Reference(page), kind, left, top, zoom] = &place[..] else {
+            return Err(WRONG);
+        };
+        if !pages.iter().any(|known| known.number == *page)
+            || !is_name(kind, "XYZ")
+            || number(left)? != MARGIN
+            || !(0.0..=PAGE_HEIGHT).contains(&number(top)?)
+            || number(zoom)? != 0.0
+        {
             return Err(WRONG);
         }
+        before = Some(item_at);
         next = item.get(b"Next".as_slice()).cloned();
     }
-    if next.is_some() {
+    if next.is_some()
+        || before.as_ref() != Some(entry(&outline, "Last")?)
+        || whole(entry(&outline, "Count")?)? != expected.len()
+    {
         return Err(WRONG);
     }
-    Ok(())
+    named(&outline, "Type", "Outlines")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+    use std::rc::Rc;
+
+    use super::widths_of_cff;
+
+    /// A CFF program of one glyph which draws nothing, keyed by character
+    /// numbers or not, with or without one subroutine.
+    fn program(keyed: bool, subroutines: bool) -> Vec<u8> {
+        let index = |items: &[&[u8]]| {
+            let mut index = u16::try_from(items.len())
+                .expect("few")
+                .to_be_bytes()
+                .to_vec();
+            if !items.is_empty() {
+                index.push(1);
+                let mut offset = 1;
+                index.push(offset);
+                for item in items {
+                    offset += u8::try_from(item.len()).expect("short");
+                    index.push(offset);
+                }
+                index.extend(items.concat());
+            }
+            index
+        };
+        let number = |value: usize| {
+            let value = u16::try_from(value).expect("near").to_be_bytes();
+            [&[28_u8][..], &value].concat()
+        };
+        let name = index(&[b"A"]);
+        let strings = index(&[]);
+        let global: &[&[u8]] = if subroutines { &[&[11]] } else { &[] };
+        let global = index(global);
+        // What follows the global subroutines: the array of the one font, the
+        // font of every glyph, the number of the first glyph, the private
+        // entries of the font and the glyphs. Where each starts depends on the
+        // top dictionary, whose numbers all take three bytes.
+        let top = |rest: usize| {
+            let mut top = Vec::new();
+            if keyed {
+                top.extend([number(0), number(0), number(0), vec![12, 30]].concat());
+                top.extend([number(rest), vec![12, 36]].concat());
+                top.extend([number(rest + 12), vec![12, 37]].concat());
+                top.extend([number(rest + 20), vec![15]].concat());
+            }
+            top.extend([number(rest + 23), vec![17]].concat());
+            top
+        };
+        let before =
+            |top: &[u8]| [&[1, 0, 4, 1][..], &name, &index(&[top]), &strings, &global].concat();
+        let rest = before(&top(0)).len();
+        // The private entries are a default width of nothing.
+        let font = [number(2), number(rest + 21), vec![18]].concat();
+        [
+            before(&top(rest)),
+            index(&[&font]),
+            vec![3, 0, 1, 0, 0, 0, 0, 1],
+            vec![0],
+            vec![139, 20],
+            index(&[&[14]]),
+        ]
+        .concat()
+    }
+
+    fn check(program: &[u8]) -> Result<HashSet<u16>, &'static str> {
+        widths_of_cff(
+            program,
+            &HashMap::from([(0, Rc::from(" "))]),
+            &HashMap::new(),
+        )
+    }
+
+    #[test]
+    fn a_cff_program_is_keyed_by_character_numbers_and_has_no_subroutines() {
+        assert_eq!(check(&program(true, false)), Ok(HashSet::from([0])));
+        assert_eq!(
+            check(&program(false, false)),
+            Err("a font program is not keyed by character numbers")
+        );
+        assert_eq!(
+            check(&program(true, true)),
+            Err("a font program has subroutines")
+        );
+    }
 }

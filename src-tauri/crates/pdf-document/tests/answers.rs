@@ -269,3 +269,20 @@ fn a_right_to_left_line_takes_every_kind_of_glyph() {
     input.lines[0].style = Style::Title;
     assert_eq!(pages(&input), 1);
 }
+
+/// Such a tone mark is named also when other marks stand between it and the
+/// letter: the file could not be read back.
+#[test]
+fn a_korean_tone_mark_on_a_latin_letter_is_named() {
+    for (language, text, tone) in [
+        ("ja", "a\u{301}\u{302e}", "\u{302e}"),
+        ("ko", "a\u{301}\u{302e}", "\u{302e}"),
+        ("ja", "x\u{301}\u{302f}", "\u{302f}"),
+    ] {
+        assert_eq!(
+            answer(&document(language, &[text])),
+            Answer::MissingCharacters(vec![unwritable(0, tone)]),
+            "{language} {text:?}"
+        );
+    }
+}

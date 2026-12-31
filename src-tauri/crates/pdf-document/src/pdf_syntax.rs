@@ -131,7 +131,7 @@ impl<'a> Parser<'a> {
                 if !self.take(b"/") {
                     return Err("a key is expected");
                 }
-                let key = self.word().to_vec();
+                let key = self.name()?;
                 let value = self.value(depth + 1, references)?;
                 if dict.insert(key, value).is_some() {
                     return Err("a key stands twice");
@@ -149,7 +149,7 @@ impl<'a> Parser<'a> {
             }
         }
         if self.take(b"/") {
-            return Ok(Value::Name(self.word().to_vec()));
+            return self.name().map(Value::Name);
         }
         if self.take(b"(") {
             return self.literal().map(Value::Text);
@@ -184,6 +184,17 @@ impl<'a> Parser<'a> {
                     .ok_or("a number cannot be read")
             }
         }
+    }
+
+    /// A name, after its slash. Other readers take `#` and two digits for one
+    /// character, so that two names which look different can be one to them. The
+    /// writer writes no such name.
+    fn name(&mut self) -> Result<Vec<u8>, Wrong> {
+        let name = self.word();
+        if name.contains(&b'#') {
+            return Err("a name is written with codes");
+        }
+        Ok(name.to_vec())
     }
 
     /// A string in parentheses, after the first one.

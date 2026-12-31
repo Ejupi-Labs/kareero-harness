@@ -9,7 +9,7 @@ mod parts;
 use std::time::{Duration, Instant};
 
 use miniz_oxide::deflate::compress_to_vec_zlib;
-use pdf_document::{Direction, read};
+use pdf_document::{Answer, Direction, Document, Line, RegionalForm, Style, read, write};
 
 use parts::{Parts, find, refused, written};
 
@@ -460,6 +460,37 @@ fn more_glyphs_fonts_or_characters_than_a_file_holds_are_refused() {
     );
     refused(&fonts.bytes(), "too many fonts");
 
+    // Four fonts which share a width for almost every code. Only the East
+    // Asian kind takes codes which its program has no glyph for.
+    let japanese = Parts::of(&written("ja", Direction::LeftToRight, &["漢字"]));
+    let mut wide = japanese.clone();
+    let resources = wide.holding("/ProcSet");
+    let font = wide.holding("/Type0");
+    let descendant = wide.holding("/CIDFontType0");
+    let head = wide.objects[descendant].0.clone();
+    let from = head.find("/W[").expect("widths") + 3;
+    let to = from + head[from..].find(']').expect("their end");
+    wide.objects[descendant].0 = format!(
+        "{}{} 100 65534 0{}",
+        &head[..from],
+        &head[from..to],
+        &head[to..]
+    );
+    let mut names = String::new();
+    for copy in 0..4 {
+        wide.objects.push(wide.objects[font].clone());
+        names += &format!("/g{copy} {} 0 R", wide.objects.len());
+    }
+    wide.objects[resources].0 = wide.objects[resources]
+        .0
+        .replace("/Font<<", &format!("/Font<<{names}"));
+    wide.trailer = wide.trailer.replacen(
+        &format!("/Size {}", japanese.objects.len() + 1),
+        &format!("/Size {}", wide.objects.len() + 1),
+        1,
+    );
+    refused(&wide.bytes(), "the fonts state too many widths");
+
     let long = Parts::of(&written("he", Direction::RightToLeft, &["שלום"]));
     let long = long.head("/ActualText", &utf16("שלום"), &utf16(&"ש".repeat(10_001)));
     refused(&long, "a line is too long");
@@ -551,4 +582,407 @@ fn outline_parent_tree_and_margins_are_checked() {
         changed.objects[at].1 = Some(content);
         refused(&changed.bytes(), "text stands outside the margins");
     }
+}
+
+/// The codes and steps of the marked sequence `number` of the first page, and
+/// where it starts.
+fn line_of(parts: &Parts, number: usize) -> (Vec<Item>, f32, f32) {
+    let body = page(parts).1;
+    let from = find(&body, format!("/MCID {number}>>BDC").as_bytes()).expect("the line");
+    let place = from + find(&body[from..], b" Tf 1 0 0 -1 ").expect("its place") + 13;
+    let end = place + find(&body[place..], b" Tm").expect("its end");
+    let place = String::from_utf8_lossy(&body[place..end]).into_owned();
+    let (x, y) = place.split_once(' ').expect("two numbers");
+    let start = end + find(&body[end..], b"[").expect("the text") + 1;
+    let end = start + find(&body[start..], b"]TJ").expect("its end");
+    (
+        items(&body[start..end]),
+        x.parse().expect("a number"),
+        y.parse().expect("a number"),
+    )
+}
+
+/// The position among the items of the code which is the `count`th of them.
+fn at_code(items: &[Item], count: usize) -> usize {
+    (0..items.len())
+        .filter(|&at| matches!(items[at], Item::Code(_)))
+        .nth(count)
+        .expect("a code")
+}
+
+fn with_step(parts: &Parts, line: usize, after: usize, step: &str) -> Vec<u8> {
+    rewritten(parts, line, |mut items| {
+        let at = at_code(&items, after) + 1;
+        items.insert(at, Item::Step(step.into()));
+        show(&items)
+    })
+}
+
+#[test]
+fn words_cannot_change_places_by_steps_in_either_direction() {
+    let parts = english();
+    let (_, x, y) = line_of(&parts, 1);
+    // The space after "John" lower than its line, by less than a line and by
+    // more, and what follows back up.
+    let space = ENGLISH[1].find(' ').expect("a space");
+    for down in [0.66 * 10.5, 1.5 * 10.5] {
+        let changed = rewritten(&parts, 1, |items| {
+            let at = at_code(&items, space);
+            [
+                show(&items[..at]),
+                format!("\n1 0 0 -1 {} {} Tm\n", x + 30.0, y + down).into_bytes(),
+                show(&items[at..=at]),
+                format!("\n1 0 0 -1 {} {y} Tm\n", x + 33.0).into_bytes(),
+                show(&items[at + 1..]),
+            ]
+            .concat()
+        });
+        refused(&changed, MOVED);
+    }
+    // A space which takes no room, and room where there is no space: a step in
+    // thousandths of the size, to the left when positive.
+    refused(&with_step(&parts, 1, space, "260"), MOVED);
+    refused(&with_step(&parts, 1, 1, "-260"), MOVED);
+    // The point of a number under the digit after it.
+    let fee = Parts::of(&written("en", Direction::LeftToRight, &["Fee 1.5 percent"]));
+    refused(&with_step(&fee, 0, 5, "249.9"), MOVED);
+    // A line which starts away from the margin and ends before the other one.
+    let (_, _, y) = line_of(&parts, 0);
+    let place = |x: f32, y: f32| format!("1 0 0 -1 {x} {y} Tm");
+    let first = place(72.0, y);
+    let away = parts.clone().stream("BDC", &first, &place(122.0, y));
+    refused(&away, MOVED);
+}
+
+#[test]
+fn lines_keep_their_rows_and_their_order() {
+    let parts = english();
+    let (_, x, first) = line_of(&parts, 0);
+    let (_, _, second) = line_of(&parts, 1);
+    let place = |x: f32, y: f32| format!("1 0 0 -1 {x} {y} Tm");
+    // The second line beside the first one.
+    let beside = parts
+        .clone()
+        .stream("BDC", &place(x, second), &place(200.0, first));
+    refused(&beside, MOVED);
+    // The first line below the second one.
+    let below = parts
+        .clone()
+        .stream("BDC", &place(x, first), &place(x, second + 14.0));
+    refused(&below, MOVED);
+    // The pages in the other order.
+    let lines = vec!["Paid 1000 euro"; 60];
+    let pages = Parts::of(&written("en", Direction::LeftToRight, &lines));
+    let tree = pages.holding("/Type/Pages");
+    let head = pages.objects[tree].0.clone();
+    let from = head.find("/Kids[").expect("the pages") + 6;
+    let to = from + head[from..].find(']').expect("their end");
+    let kids: Vec<&str> = head[from..to].split(" 0 R").map(str::trim).collect();
+    let turned = format!("{} 0 R {} 0 R", kids[1], kids[0]);
+    let changed = pages.clone().head("/Type/Pages", &head[from..to], &turned);
+    refused(&changed, MOVED);
+}
+
+#[test]
+fn a_map_to_text_holds_nothing_but_the_tables_of_the_writer() {
+    let parts = english();
+    let reason = "a map to text cannot be read";
+    let one = code_of(&parts, '1');
+    let table = |kind: &str, entry: String| format!("1 begin{kind}\n{entry}\nend{kind}\n");
+    let other = table("bfchar", format!("<{one:04X}> <0039>"));
+    let range = table("bfrange", format!("<{one:04X}> <{one:04X}> <0039>"));
+    for (from, to) in [
+        ("endcmap\n", format!("endcmap\n{other}endcmap\n")),
+        ("endcmap\n", format!("endcmap\n{range}")),
+        ("endcmap\n", format!("{range}endcmap\n")),
+        ("(Adobe) def", "(Adobei def".to_string()),
+        ("%%EOF", "%%EOF\n".to_string()),
+    ] {
+        refused(&parts.clone().stream("beginbfchar", from, &to), reason);
+    }
+}
+
+#[test]
+fn a_name_written_with_codes_is_refused() {
+    let parts = english();
+    let changed = parts.head("/ProcSet", "/f0 ", "/f#30 ");
+    refused(&changed, "a name is written with codes");
+}
+
+/// Where the character numbers of a CFF program start.
+fn charset_of(program: &[u8]) -> usize {
+    // An index is a count, the size of its offsets, the offsets and the data.
+    let index = |at: usize| {
+        let count = usize::from(u16::from_be_bytes([program[at], program[at + 1]]));
+        let size = usize::from(program[at + 2]);
+        let offset = |number: usize| {
+            let from = at + 3 + number * size;
+            program[from..from + size]
+                .iter()
+                .fold(0, |sum, &byte| sum * 256 + usize::from(byte))
+        };
+        let data = at + 3 + (count + 1) * size - 1;
+        (data + offset(0), data + offset(1), data + offset(count))
+    };
+    let (_, _, after_names) = index(usize::from(program[2]));
+    let (mut at, end, _) = index(after_names);
+    let mut operand = 0;
+    while at < end {
+        let byte = program[at];
+        at += 1;
+        match byte {
+            15 => return operand,
+            12 => at += 1,
+            0..=21 => {}
+            28 => {
+                operand = usize::from(u16::from_be_bytes([program[at], program[at + 1]]));
+                at += 2;
+            }
+            29 => {
+                let bytes = program[at..at + 4].try_into().expect("four bytes");
+                operand = u32::from_be_bytes(bytes) as usize;
+                at += 4;
+            }
+            32..=246 => operand = usize::from(byte) - 139,
+            247..=250 => {
+                operand = (usize::from(byte) - 247) * 256 + usize::from(program[at]) + 108;
+                at += 1;
+            }
+            _ => at += 1,
+        }
+    }
+    panic!("no character numbers");
+}
+
+#[test]
+fn other_character_numbers_in_the_east_asian_program_are_refused() {
+    let parts = Parts::of(&written("ja", Direction::LeftToRight, &["給与は三百万円"]));
+    let descriptor = parts.holding("/FontFile3");
+    let head = &parts.objects[descriptor].0;
+    let from = head.find("/FontFile3 ").expect("the program") + 11;
+    let number: usize = head[from..]
+        .split(' ')
+        .next()
+        .and_then(|number| number.parse().ok())
+        .expect("a number");
+    let mut changed = parts.clone();
+    let program = changed.objects[number - 1].1.as_mut().expect("a stream");
+    let at = charset_of(program);
+    // The first number of the first range, or of the first glyph, one higher.
+    program[at + 2] += 1;
+    refused(
+        &changed.bytes(),
+        "a font program numbers its glyphs otherwise",
+    );
+}
+
+#[test]
+fn a_sign_is_not_read_as_its_mirrored_form() {
+    let salary = "Salary > 3000 euro";
+    let parts = Parts::of(&written("en", Direction::LeftToRight, &[salary]));
+    let at = salary.find('>').expect("the sign");
+    refused(&replaced(&parts, 0, at, at + 1, "<"), OTHER_TEXT);
+    let differs = "a line differs from its glyphs";
+    for (language, line, other, reason) in [
+        ("ar", "الراتب > 3000", "الراتب < 3000", differs),
+        ("he", "salary > 3000 שכר", "salary < 3000 שכר", differs),
+        // Both brackets turned round: the same signs, in other places.
+        ("ar", "الراتب (3000)", "الراتب )3000(", IN_THE_WRONG_PLACES),
+    ] {
+        let parts = Parts::of(&written(language, Direction::RightToLeft, &[line]));
+        let changed = parts.head("/ActualText", &utf16(line), &utf16(other));
+        refused(&changed, reason);
+    }
+}
+
+/// The first code of the marked sequence `line` which the map gives a
+/// character, and where it stands among its items.
+fn first_of(parts: &Parts, line: usize, character: char) -> (Item, usize) {
+    let map = parts.holding("beginbfchar");
+    let entry = format!("> <{:04X}>", u32::from(character));
+    let (items, _, _) = line_of(parts, line);
+    let map = String::from_utf8_lossy(parts.objects[map].1.as_ref().expect("a stream"));
+    items
+        .iter()
+        .enumerate()
+        .find_map(|(at, item)| {
+            let wanted = matches!(item, Item::Code(_))
+                && map.contains(&format!("<{:04X}{entry}", code(item)));
+            wanted.then(|| (item.clone(), at))
+        })
+        .expect("the letter")
+}
+
+#[test]
+fn a_first_glyph_of_another_letter_is_refused() {
+    let differs = "a letter is not drawn as elsewhere";
+    for (language, one, other, letter) in [("hi", "करता", "करती", 'त'), ("th", "ข้าว", "ข่าว", 'ข')]
+    {
+        let parts = Parts::of(&written(language, Direction::LeftToRight, &[one, other]));
+        let (_, at) = first_of(&parts, 0, letter);
+        let (from_the_other, _) = first_of(&parts, 1, letter);
+        let changed = rewritten(&parts, 0, |mut items| {
+            assert_ne!(code(&items[at]), code(&from_the_other));
+            items[at] = from_the_other.clone();
+            show(&items)
+        });
+        refused(&changed, differs);
+    }
+}
+
+#[test]
+fn many_replacement_texts_are_answered_quickly() {
+    // One ideograph, given 64 radicals as its text, and replaced by the 64
+    // ideographs drawn alike.
+    let parts = Parts::of(&written("ja", Direction::LeftToRight, &["一"]));
+    let changed = Parts::of(&parts.clone().stream(
+        "beginbfchar",
+        "> <4E00>",
+        &format!("> <{}>", "2F00".repeat(64)),
+    ));
+    let (_, content) = page(&changed);
+    let from = find(&content, b" Tm").expect("the text") + 3;
+    let to = from + find(&content[from..], b"ET").expect("its end");
+    let shown = &content[from..to];
+    let first = find(shown, b"(").expect("a code");
+    let last = shown
+        .iter()
+        .rposition(|&byte| byte == b')')
+        .expect("its end");
+    let code = shown[first..=last].to_vec();
+    let turned = find(&content, b" Tf ").expect("a font") + 4;
+    let place = content[turned..from].to_vec();
+    let started = Instant::now();
+    for (times, reason) in [(1_500, MOVED), (2_000, "too many characters")] {
+        // Each at the same place, so that the margins do not end the reading.
+        let one = [
+            [b" ".as_slice(), &place].concat(),
+            format!("/Span<</ActualText<{}>>>BDC\n", utf16(&"一".repeat(64))).into_bytes(),
+            code.clone(),
+            b"Tj\nEMC\n".to_vec(),
+        ]
+        .concat();
+        let mut content = content.clone();
+        content.splice(from..to, one.repeat(times));
+        let at = page(&changed).0;
+        let bytes = changed
+            .clone()
+            .compressed(at, compress_to_vec_zlib(&content, 9));
+        refused(&bytes.bytes(), reason);
+    }
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn what_the_tags_fonts_and_outline_say_is_that_of_the_writer() {
+    let parts = english();
+    let outline = "the outline differs from the headings";
+    let described = "a font is described otherwise";
+    let other_name = parts
+        .clone()
+        .stream("BDC", "/P<</MCID 0>>", "/Maria<</MCID 0>>");
+    refused(&other_name, "marked content has another name");
+    for (holding, from, to, reason) in [
+        (
+            "/RoleMap",
+            "/Title/P",
+            "/Title/Maria",
+            "the tags have other roles",
+        ),
+        (
+            "/S/P/P ",
+            "/S/P/P ",
+            "/S/P/P 1",
+            "a tag names another parent",
+        ),
+        ("/XYZ", "/XYZ 72 ", "/XYZ 80 ", outline),
+        ("/XYZ", " 0]", " 1990]", outline),
+        ("/XYZ", " 0]", " 0 (Maria)]", outline),
+        ("/Type/Outlines", "/Count 1", "/Count 2", outline),
+        ("/Type/Outlines", "/Last ", "/Last 1", outline),
+        (
+            "/FontDescriptor/",
+            "/StemV 95.4",
+            "/StemV 19901231",
+            described,
+        ),
+        (
+            "/FontDescriptor/",
+            "/StemV 95.4",
+            "/StemV(Maria)",
+            "a number is expected",
+        ),
+        ("/FontDescriptor/", "+NotoSans", "+MariaRossi", described),
+    ] {
+        refused(&parts.clone().head(holding, from, to), reason);
+    }
+    let tree = parts.holding("/StructTreeRoot/");
+    let head = &parts.objects[tree].0;
+    let from = head.find("/Nums[0 ").expect("the tree") + 8;
+    let list = head[from..].split(' ').next().expect("a number");
+    let more = format!("/Nums[7 {list} 0 R 8 {list} 0 R 0 ");
+    refused(
+        &parts.clone().head("/Nums[", "/Nums[0 ", &more),
+        "the parent tree differs from the tags",
+    );
+    // A second size within a line.
+    let two = rewritten(&parts, 0, |items| {
+        [
+            show(&items[..2]),
+            b"\n/f0 13 Tf\n".to_vec(),
+            show(&items[2..]),
+        ]
+        .concat()
+    });
+    refused(&two, "a line has two sizes");
+}
+
+#[test]
+fn an_outline_of_a_letter_has_a_width() {
+    let document = Document {
+        title: "Maria Rossi CV".into(),
+        language: "ja".into(),
+        regional_form: RegionalForm::from_language("ja"),
+        letter: false,
+        lines: vec![Line {
+            style: Style::Title,
+            direction: Direction::LeftToRight,
+            text: "経歴".into(),
+        }],
+    };
+    let Ok(Answer::Written { bytes, .. }) = write(common::fonts(), &document) else {
+        panic!("not written");
+    };
+    let parts = Parts::of(&bytes);
+    let changed = parts.stream("BDC", "0.59999996 w\n", "");
+    refused(&changed, "an outline has no width");
+}
+
+#[test]
+fn a_line_draws_no_more_text_than_it_can_hold() {
+    // The space of a right-to-left line, given a long text and shown often.
+    let parts = Parts::of(&written("he", Direction::RightToLeft, &["שלום עולם"]));
+    let space = code_of(&parts, ' ').to_be_bytes();
+    let long = Parts::of(&parts.clone().stream(
+        "beginbfchar",
+        "> <0020>",
+        &format!("> <{}>", "0020".repeat(64)),
+    ));
+    let many = rewritten(&long, 0, |_| {
+        let mut shown = b"(".to_vec();
+        shown.extend(space.repeat(700));
+        shown.extend(b")Tj");
+        shown
+    });
+    refused(&many, "a line is too long");
+    // 23 lines of 4,480 characters each.
+    let line = "a".repeat(70);
+    let lines = vec![line.as_str(); 23];
+    let parts = Parts::of(&written("en", Direction::LeftToRight, &lines));
+    let longer = parts.stream(
+        "beginbfchar",
+        "> <0061>",
+        &format!("> <{}>", "0061".repeat(64)),
+    );
+    refused(&longer, "too many characters");
 }

@@ -79,6 +79,8 @@ pub(crate) fn check(chain: &[Face], document: &Document) -> Option<Answer> {
     let mut chinese = Vec::new();
     for (line, entry) in document.lines.iter().enumerate() {
         let mut base: Option<char> = None;
+        // The first character of the letter which the text has come to.
+        let mut letter: Option<char> = None;
         for character in entry.text.chars() {
             if is_variation_selector(character) {
                 let for_emoji = matches!(character, '\u{fe0e}' | '\u{fe0f}')
@@ -100,10 +102,14 @@ pub(crate) fn check(chain: &[Face], document: &Document) -> Option<Answer> {
                 base = None;
                 continue;
             }
-            // A Korean tone mark over an ASCII letter comes out as a letter of
-            // several glyphs, which no reading of the file takes.
+            if !belongs_to_the_letter_before(character) {
+                letter = Some(character);
+            }
+            // A Korean tone mark over an ASCII letter, also with other marks in
+            // between, comes out as a letter of several glyphs, which no reading
+            // of the file takes.
             let tone_over_ascii = matches!(character, '\u{302e}' | '\u{302f}')
-                && base.is_some_and(|base| base.is_ascii_alphanumeric());
+                && letter.is_some_and(|letter| letter.is_ascii_alphanumeric());
             base = Some(character);
             if scripts.get(character) == Script::Han && chinese.last() != Some(&line) {
                 chinese.push(line);
