@@ -88,13 +88,15 @@ Every other guard of a private pair was read for the same nesting. The counts we
 
 ## Commands
 
-Application history used to run its storage work on the main thread, which also gave it an order. `visit_in_order` keeps that order with a queue which serves commands in the order of arrival. A command takes its turn, runs its storage work on a worker and gives the turn back after it has verified that its entry is still in view. A command whose reply nobody awaits keeps the turn until its worker ends. Leaving an entry and opening a goal retire the entry in view, so they wait for the same turn.
+Application history used to run its storage work on the main thread, which also gave it an order. `visit_in_order` replaces it with a queue which serves one command at a time. A command takes its place when its task first runs and not when it is dispatched, so two commands sent within about two milliseconds can change places on a busy computer. A person cannot press Save and then leave that quickly. A command takes its turn, runs its storage work on a worker and gives the turn back after it has verified that its entry is still in view. A command whose reply nobody awaits keeps the turn until its worker ends. Leaving an entry and opening a goal retire the entry in view, so they wait for the same turn.
+
+`enter_prior_application_history` takes no turn. It is unchanged: it holds the entries for the whole visit and only opens the entry.
 
 Admission is unchanged. The saved goal still holds navigation during a visit, a request identity can become only one save, and a second press of the same Save checks the original result.
 
 ## Tests
 
-The private SQLite crate has a development feature, `asked-questions`, which reports the start and the end of each question. An ordinary build does not contain it. The application tests join it with a count of route checks. Reports, corrections, withdrawals, responses, recoveries, first uses of the stores, note saves and the company commands in the account cases all require between one and four route checks for every question, and in a flat answer exactly one before and one after the own facts. A first save must also ask every kind of question.
+The private SQLite crate has a development feature, `asked-questions`, which reports the start and the end of each question. An ordinary build does not contain it. The application tests join it with a count of route checks. Reports, corrections, withdrawals, responses, recoveries, first uses of the stores, note saves and the company commands in the account cases all require between one and four route checks for every question, and in a flat answer exactly one before and one after the own facts. A first save must also ask every kind of question. The count follows the thread of the test, so it does not see a command which answers on its worker, such as the company note command. The direct save of a note covers its store.
 
 The second test hook changes an original at one of the two points between the checks of one answer. It exists only in tests. The refusal case uses it for the owner record, the marker of the first use, the database, its journal and the enrollment log, and for a visit or a decision which ends meanwhile.
 

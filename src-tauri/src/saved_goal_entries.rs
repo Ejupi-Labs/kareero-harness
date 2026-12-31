@@ -131,7 +131,7 @@ impl Default for Current {
 #[derive(Default)]
 pub(crate) struct Entries(Mutex<Current>, HistoryTurn);
 
-/// Held by one Application history visit at a time, in order of arrival.
+/// Held by one Application history visit at a time.
 type HistoryTurn = Arc<tauri::async_runtime::Mutex<()>>;
 
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]

@@ -1,6 +1,7 @@
 //! Application history does its storage work on a worker, one visit at a time.
-//! Commands take their turn in the order in which they arrive, so a second
-//! press never overlaps a save which is still running.
+//! A command takes its place when its task first runs, so a second press never
+//! overlaps a save which is still running. Two commands dispatched almost
+//! together can change places.
 use super::*;
 
 /// One accepted command with the window and caller which sent it.
