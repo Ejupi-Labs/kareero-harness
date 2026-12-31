@@ -60,13 +60,11 @@ reference to learn the length of a stream and decompresses without a limit.
   names more glyphs than a font of TrueType outlines holds.
 - A visible glyph whose origin or width reaches outside the margins, by more than
   a quarter of the size of the text, or for a mark by more than the size.
-- A width which is not the one the embedded TrueType program states for that
-  glyph.
+- A width which is not the one the embedded font program states for that glyph.
 - For the East Asian font, whose program is of the other kind: a program which
-  cannot be drawn, a visible character without an outline, and a visible
-  character other than a mark or the inner part of a Korean syllable which has
-  no width, or whose outline reaches more than a tenth of the size past its
-  width. The signs which show an empty place need no outline.
+  cannot be drawn or has subroutines, which the writing library takes apart, and
+  a visible character without an outline. The signs which show an empty place
+  need none.
 - Marked content which the tags do not hold exactly once.
 - A line which stands higher than the line before it, a glyph with a width which
   starts left of the one before it, and a letter which starts more than a quarter
