@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     campaign_materials::{DraftParagraph, required_option, saved_document},
+    contact_details::DocumentDetails,
     packet_export::graphical_cv::{ColumnWidths, compose_retained},
 };
 use rusqlite::{Connection, params};
@@ -104,6 +105,8 @@ pub(crate) struct Preview {
     revision: Operation,
     layout: Layout,
     paragraphs: Vec<DraftParagraph>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contact_details: Option<DocumentDetails>,
     byte_length: u32,
     content_digest: String,
 }
@@ -316,6 +319,7 @@ pub(super) fn preview_bytes(root: &Path, input: Input) -> Result<(Preview, Vec<u
             revision: input.revision,
             layout: input.layout,
             paragraphs: result.draft.paragraphs,
+            contact_details: result.draft.contact_details,
             byte_length: result.byte_length,
             content_digest: result.content_digest,
         },

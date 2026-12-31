@@ -174,9 +174,8 @@ pub(crate) struct Draft {
 }
 
 impl Draft {
-    /// For a layout which cannot carry contact details and so must refuse.
-    pub(crate) fn holds_contact_details(&self) -> bool {
-        self.contact_details.is_some()
+    pub(crate) fn contact_details(&self) -> Option<&DocumentDetails> {
+        self.contact_details.as_ref()
     }
 
     fn requires_local_packet(&self) -> bool {

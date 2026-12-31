@@ -1,6 +1,11 @@
 //! Inspect the frozen text, drawing and normalized pixels without regenerating a file.
 use super::{Error, Frozen, layout_preview};
-use crate::{campaign_materials::Provenance, packet_export::graphical_cv::ColumnWidths};
+use crate::{
+    application_packet::ParagraphStyle,
+    campaign_materials::Provenance,
+    packet_export::graphical_cv::{ColumnWidths, header_with_details},
+    saved_cv_inspection::plain_content::reads_right_to_left,
+};
 use std::{
     collections::BTreeMap,
     io::{Cursor, Read},
@@ -98,6 +103,51 @@ fn decoded_text(mut remaining: &str) -> Result<String, Error> {
     }
 }
 
+/// The direction and complex-script markup which each paragraph of a document
+/// with contact details holds, and which a document without them never holds.
+/// `side` is the side of the document, present only with details.
+fn marks(side: Option<bool>, title: bool, text: &str) -> (String, String) {
+    let Some(right_side) = side else {
+        return Default::default();
+    };
+    let marked = reads_right_to_left(text);
+    let (bidi, rtl) = if marked {
+        ("<w:bidi/>", "<w:rtl/>")
+    } else {
+        ("", "")
+    };
+    let align = if marked == right_side {
+        ""
+    } else {
+        r#"<w:jc w:val="right"/>"#
+    };
+    let complex = if title {
+        r#"<w:bCs/><w:szCs w:val="44"/>"#
+    } else {
+        r#"<w:szCs w:val="24"/>"#
+    };
+    (
+        format!("{bidi}{align}"),
+        format!("<w:rPr>{complex}{rtl}</w:rPr>"),
+    )
+}
+
+/// Consumes one run of text, which must hold exactly `expected`.
+fn text_run(xml: &mut &str, run: &str, expected: &str) -> Result<String, Error> {
+    expect(xml, &format!(r#"<w:r>{run}<w:t xml:space="preserve">"#))?;
+    let (encoded, rest) = xml
+        .split_once("</w:t></w:r>")
+        .ok_or(Error::StoreUnavailable)?;
+    let actual = decoded_text(encoded)?;
+    if actual != expected {
+        return Err(Error::StoreUnavailable);
+    }
+    *xml = rest;
+    Ok(actual)
+}
+
+/// The paragraphs of the draft as the file holds them. Contact lines stand above
+/// them, are checked here and are not among them.
 fn document(frozen: &Frozen, mut xml: &str) -> Result<Vec<String>, Error> {
     let paragraphs = &frozen.draft.paragraphs;
     let body_start = paragraphs
@@ -113,9 +163,29 @@ fn document(frozen: &Frozen, mut xml: &str) -> Result<Vec<String>, Error> {
         &mut xml,
         &format!(r#"<w:document xmlns:w="{WORD}"><w:body>"#),
     )?;
+    let header = header_with_details(&frozen.draft);
+    let side = header.as_ref().map(|document| document.right_to_left);
+    for line in header.iter().flat_map(|document| {
+        let added = document.lines.len().saturating_sub(paragraphs.len());
+        &document.lines[..added]
+    }) {
+        let title = line.style == ParagraphStyle::Title;
+        let (direction, run) = marks(side, title, &line.text);
+        let style = if title { "Title" } else { "Normal" };
+        expect(
+            &mut xml,
+            &format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>{direction}</w:pPr>"#),
+        )?;
+        text_run(&mut xml, &run, &line.text)?;
+        expect(&mut xml, "</w:p>")?;
+    }
     let mut decoded = Vec::with_capacity(paragraphs.len());
     for (index, line) in paragraphs.iter().enumerate() {
-        expect(&mut xml, r#"<w:p><w:pPr><w:pStyle w:val="Normal"/>"#)?;
+        let (direction, run) = marks(side, false, &line.text);
+        expect(
+            &mut xml,
+            &format!(r#"<w:p><w:pPr><w:pStyle w:val="Normal"/>{direction}"#),
+        )?;
         if index + 1 == body_start {
             expect(
                 &mut xml,
@@ -126,16 +196,7 @@ fn document(frozen: &Frozen, mut xml: &str) -> Result<Vec<String>, Error> {
         if column_break == Some(index) {
             expect(&mut xml, r#"<w:r><w:br w:type="column"/></w:r>"#)?;
         }
-        expect(&mut xml, r#"<w:r><w:t xml:space="preserve">"#)?;
-        let (encoded, rest) = xml
-            .split_once("</w:t></w:r>")
-            .ok_or(Error::StoreUnavailable)?;
-        let actual = decoded_text(encoded)?;
-        if actual != line.text {
-            return Err(Error::StoreUnavailable);
-        }
-        decoded.push(actual);
-        xml = rest;
+        decoded.push(text_run(&mut xml, &run, &line.text)?);
         if let Some(picture) = frozen.picture.as_ref().filter(|p| p.anchor == index) {
             if index + 1 != body_start {
                 return Err(Error::StoreUnavailable);

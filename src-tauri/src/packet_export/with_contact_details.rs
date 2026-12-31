@@ -73,33 +73,49 @@ fn line(style: ParagraphStyle, text: &str) -> Paragraph {
     }
 }
 
+/// What one paragraph states about its direction and complex scripts: the
+/// properties which follow its style, then those of its run. A paragraph which
+/// reads against the side of the document is aligned to its far end, which is
+/// that side.
+pub(super) fn marks(style: &ParagraphStyle, text: &str, right_to_left: bool) -> (String, String) {
+    // The sizes are those of the paragraph styles, in half points. A layout
+    // with another size for a style needs its own.
+    let complex = match style {
+        ParagraphStyle::Title => r#"<w:bCs/><w:szCs w:val="44"/>"#,
+        ParagraphStyle::Heading => r#"<w:bCs/><w:szCs w:val="28"/>"#,
+        ParagraphStyle::Body => r#"<w:szCs w:val="24"/>"#,
+    };
+    let marked = reads_right_to_left(text);
+    let (bidi, rtl) = if marked {
+        ("<w:bidi/>", "<w:rtl/>")
+    } else {
+        ("", "")
+    };
+    // "right" is the end of a paragraph in its own reading direction.
+    let align = if marked == right_to_left {
+        ""
+    } else {
+        r#"<w:jc w:val="right"/>"#
+    };
+    (
+        format!("{bidi}{align}"),
+        format!("<w:rPr>{complex}{rtl}</w:rPr>"),
+    )
+}
+
 /// Writes lines which already hold the contact details. Each run states the size
 /// of complex scripts, and a paragraph which reads from right to left says so.
-/// A paragraph which reads against the side of the document is aligned to its far
-/// end, which is that side.
 pub(crate) fn doc_bytes(contents: &Document) -> io::Result<Vec<u8>> {
     let mut document = String::from(DOCUMENT_START);
     for paragraph in &contents.lines {
-        // The sizes are those of the paragraph styles, in half points.
-        let (style, complex) = match paragraph.style {
-            ParagraphStyle::Title => ("Title", r#"<w:bCs/><w:szCs w:val="44"/>"#),
-            ParagraphStyle::Heading => ("Heading1", r#"<w:bCs/><w:szCs w:val="28"/>"#),
-            ParagraphStyle::Body => ("Normal", r#"<w:szCs w:val="24"/>"#),
+        let style = match paragraph.style {
+            ParagraphStyle::Title => "Title",
+            ParagraphStyle::Heading => "Heading1",
+            ParagraphStyle::Body => "Normal",
         };
-        let marked = reads_right_to_left(&paragraph.text);
-        let (bidi, rtl) = if marked {
-            ("<w:bidi/>", "<w:rtl/>")
-        } else {
-            ("", "")
-        };
-        // "right" is the end of a paragraph in its own reading direction.
-        let align = if marked == contents.right_to_left {
-            ""
-        } else {
-            r#"<w:jc w:val="right"/>"#
-        };
+        let (direction, run) = marks(&paragraph.style, &paragraph.text, contents.right_to_left);
         let text = escaped(&paragraph.text);
-        document.push_str(&format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>{bidi}{align}</w:pPr><w:r><w:rPr>{complex}{rtl}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#));
+        document.push_str(&format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>{direction}</w:pPr><w:r>{run}<w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#));
     }
     document.push_str(DOCUMENT_END);
     package(&document)

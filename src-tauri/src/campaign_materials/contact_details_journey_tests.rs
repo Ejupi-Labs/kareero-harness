@@ -6,7 +6,7 @@ use crate::{
     campaign_document_packet::{self as packet, with_scope},
     campaign_materials::{
         State,
-        draft_order::graphical_file,
+        draft_order::{graphical_file, layout_preview},
         letter_draft, lookup, retained_cv_text,
         standalone_letter::{self, OriginalLetter},
     },
@@ -397,65 +397,157 @@ fn a_later_or_changed_block_is_told_apart_and_nothing_is_rewritten() {
     });
 }
 
-#[test]
-fn a_layout_which_cannot_carry_the_details_is_refused() {
-    tauri::async_runtime::block_on(async {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
-        let request = material(
-            &adoption,
-            Kind::Cv,
-            vec![
-                fact(root, "Counted cartons."),
-                fact(root, "Printed labels."),
-            ],
-        );
-        let review = prepared(&Reviews::default(), root, request).unwrap();
-        let view = selected(root, &review);
-        let composition = serde_json::json!({"binding": view.binding, "root": view.root,
-            "revision": view.head.operation,
-            "layout": {"profile":"two_columns_v1", "widths":"equal",
-                "startNext": view.head.order.get(1)}});
-        let input = layout_preview::Input::parse(&composition).unwrap();
-        assert!(matches!(
-            layout_preview::preview_bytes(root, input),
-            Err(Error::ReviewUnavailable)
-        ));
-    });
+/// A CV of Hebrew facts, and the choice of a two-column layout of it.
+async fn right_to_left_layout(
+    root: &Path,
+    details: Option<&DocumentDetails>,
+) -> (DraftView, layout_preview::Input) {
+    let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+    let request = material(
+        &adoption,
+        Kind::Cv,
+        vec![
+            fact(
+                root,
+                "ספרתי ארגזים במחסן בכל בוקר ורשמתי את הסכום ביומן העבודה של הצוות.",
+            ),
+            fact(
+                root,
+                "Excel ברמת מומחה, כולל טבלאות ציר ודוחות שבועיים למנהלת המחסן.",
+            ),
+        ],
+    );
+    let review = Reviews::default()
+        .review_at_commit(root, request, details, campaign::now)
+        .unwrap();
+    let view = selected(root, &review);
+    let composition = serde_json::json!({"binding": view.binding, "root": view.root,
+        "revision": view.head.operation,
+        "layout": {"profile":"two_columns_v1", "widths":"wider_left",
+            "startNext": view.head.order.get(1)}});
+    let input = layout_preview::Input::parse(&composition).unwrap();
+    (view, input)
 }
 
 #[test]
-fn a_two_column_record_with_details_is_refused_when_everything_else_agrees() {
+fn a_two_column_cv_on_the_right_keeps_its_bytes() {
     tauri::async_runtime::block_on(async {
-        for details in [None, Some(block())] {
-            let directory = tempfile::tempdir().unwrap();
-            let root = directory.path();
-            let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
-            let request = material(
-                &adoption,
-                Kind::Cv,
-                vec![
-                    fact(root, "Counted cartons."),
-                    fact(root, "Printed labels."),
-                ],
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let details = Details {
+            name: Some("נועה דוגמה".into()),
+            ..invented()
+        };
+        let block = block_of(&details);
+        let (_, input) = right_to_left_layout(root, block.as_ref()).await;
+        let (_, bytes) = layout_preview::preview_bytes(root, input).unwrap();
+        // Block version 1 is written this way forever.
+        assert_eq!(
+            bytes,
+            include_bytes!("plain_cv_comparison_tests/saved_word_files/contact-cv-two-column.docx")
+        );
+    });
+}
+
+/// The same package with another document part.
+fn with_document(bytes: &[u8], change: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut package = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut written = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut changed = false;
+    for index in 0..package.len() {
+        let mut part = package.by_index(index).unwrap();
+        let name = part.name().unwrap().to_string();
+        let mut content = String::new();
+        part.read_to_string(&mut content).unwrap();
+        if name == "word/document.xml" {
+            let next = change(&content);
+            changed = next != content;
+            content = next;
+        }
+        written
+            .start_file(
+                name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored),
+            )
+            .unwrap();
+        std::io::Write::write_all(&mut written, content.as_bytes()).unwrap();
+    }
+    assert!(changed, "the change did not apply");
+    written.finish().unwrap().into_inner()
+}
+
+/// The first paragraph of a document part, from its start to its end.
+fn first_paragraph(xml: &str) -> &str {
+    let start = xml.find("<w:p>").unwrap();
+    let end = xml.find("</w:p>").unwrap() + "</w:p>".len();
+    &xml[start..end]
+}
+
+#[test]
+fn a_two_column_record_is_read_only_with_exactly_its_header_and_marks() {
+    type Change = fn(&str) -> String;
+    let changes: [(&str, Change); 7] = [
+        ("a detail is left out", |xml| {
+            xml.replacen(first_paragraph(xml), "", 1)
+        }),
+        ("a detail is added", |xml| {
+            let first = first_paragraph(xml);
+            xml.replacen(first, &first.repeat(2), 1)
+        }),
+        ("the name loses its title style", |xml| {
+            xml.replacen(r#"w:val="Title""#, r#"w:val="Normal""#, 1)
+        }),
+        ("the name stands on the other side", |xml| {
+            xml.replacen(r#"<w:jc w:val="right"/>"#, "", 1)
+        }),
+        ("a line loses its reading direction", |xml| {
+            xml.replacen("<w:bidi/>", "", 1).replacen("<w:rtl/>", "", 1)
+        }),
+        ("a column line loses its complex size", |xml| {
+            let line = xml.rfind(r#"<w:szCs w:val="24"/>"#).unwrap();
+            let mut changed = xml.to_owned();
+            changed.replace_range(line..line + r#"<w:szCs w:val="24"/>"#.len(), "");
+            changed
+        }),
+        ("a detail has other words", |xml| {
+            xml.replacen("zoe@example.invalid", "zoe@example.invalid ", 1)
+        }),
+    ];
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let details = Details {
+            name: Some("נועה דוגמה".into()),
+            ..invented()
+        };
+        let block = block_of(&details);
+        let (_, input) = right_to_left_layout(root, block.as_ref()).await;
+        let goal = input.goal_id().unwrap();
+        let read = |file: &dyn Fn(&Draft, Vec<u8>) -> Vec<u8>| {
+            let id = graphical_file::keep_review_of_file(root, input.clone(), file).unwrap();
+            graphical_file::check(root, goal, id, None).map(|review| review.is_some())
+        };
+        assert_eq!(read(&|_, bytes| bytes), Ok(true));
+        // The file as it was written before this layout could hold the details.
+        assert_eq!(
+            read(&|draft, bytes| {
+                let header = detail_lines().len();
+                assert_eq!(draft.contact_details, block);
+                with_document(&bytes, |xml| {
+                    (0..header).fold(xml.to_owned(), |xml, _| {
+                        xml.replacen(first_paragraph(&xml), "", 1)
+                    })
+                })
+            }),
+            Err(Error::StoreUnavailable)
+        );
+        for (name, change) in changes {
+            assert_eq!(
+                read(&|_, bytes| with_document(&bytes, change)),
+                Err(Error::StoreUnavailable),
+                "{name}"
             );
-            let review = Reviews::default()
-                .review_at_commit(root, request, details.as_ref(), campaign::now)
-                .unwrap();
-            let view = selected(root, &review);
-            let composition = serde_json::json!({"binding": view.binding, "root": view.root,
-                "revision": view.head.operation,
-                "layout": {"profile":"two_columns_v1", "widths":"equal",
-                    "startNext": view.head.order.get(1)}});
-            let input = layout_preview::Input::parse(&composition).unwrap();
-            let goal = input.goal_id().unwrap();
-            let id = graphical_file::keep_review_without_details(root, input).unwrap();
-            let read = graphical_file::check(root, goal, id, None);
-            match details {
-                None => assert!(read.unwrap().is_some()),
-                Some(_) => assert_eq!(read.map(drop), Err(Error::StoreUnavailable)),
-            }
         }
     });
 }
