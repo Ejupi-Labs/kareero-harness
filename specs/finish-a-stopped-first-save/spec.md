@@ -58,8 +58,10 @@ Stores which already publish a complete file (`application-packets`, `applicatio
 - **FR-02.** Each store describes itself once: its folder, file name, application id, accepted format versions, and whether only its owner may read it.
 - **FR-03.** Looking at a store gives one of three answers:
   - **Nothing:** neither the file nor a side file exists.
-  - **Unfinished first save:** a regular file of this user with one link, no `-wal` and no `-shm`, which meets the store's ownership rule, and is one of: an empty file without a journal; an empty file with a journal which was never synced or which records an original size of zero pages; or a file whose header carries this store's own id and version, beside a synced journal which records an original size of zero pages.
+  - **Unfinished first save:** a regular file of this user with one link, no `-wal` and no `-shm`, which meets the store's ownership rule, and is one of: an empty file without a journal; an empty file with a journal which was never synced or which records an original size of zero pages; or a file whose header carries this store's own id and version and a change counter of one, beside a synced journal which records an original size of zero pages. Every later save raises the counter, so a store with a finished later save is never taken for a first one.
   - **A store:** anything else. The store's own checks accept or refuse it as before.
+
+  Ending a save follows the same proof and leaves the files unchanged when it fails: a file with a change counter above one is not rolled back against a journal which records an original size of zero pages, and an empty file beside a journal which records pages is refused, because that journal may hold all that is left of the store.
 - **FR-04.** A reader answers an unfinished first save as it answers "nothing", writes nothing and waits for nothing.
 - **FR-05.** A creator works as follows:
   1. Nothing there: build the tables, id and version in a private temporary file named `.<store>-init-*`, close it, check it, rename it without replacing and sync the folder.
@@ -67,7 +69,7 @@ Stores which already publish a complete file (`application-packets`, `applicatio
   3. Another process finished first: an ordinary caller opens that store. The two-column save refuses, as before.
   4. The file system cannot rename without replacing: create the final name exclusively and add the tables there. A stop then leaves an unfinished first save. No hard link is used, because a stop between link and unlink leaves two links and such a file stays refused.
 
-  The store's folder exists before this: the store creates it under its own rules. A creator which finds a store, or anything it cannot prove to be unfinished, writes nothing. While another process is still filling the file it answers "busy" after 500 ms.
+  The store's folder exists before this: the store creates it under its own rules. A creator keeps the whole first save in memory until it commits, however large, so that no page is in the file before the first one, which names the store. A creator which finds a store, or anything it cannot prove to be unfinished, writes nothing. While another process is still filling the file it answers "busy" after 500 ms.
 - **FR-06.** A new marker or catalog file is readable only by its owner; for the marker this is the complete file which a replacement writes. SQLite itself created the existing ones, normally with mode 0644, so for these two stores a file and journal which no one else can write are accepted.
 - **FR-07.** `goals`, `goal-search`, `career-profile` and `credentials` carry no application id. Before recovery they must show id 0, a known format version, the rollback header, the page size of a new SQLite database (4096 bytes, which none of them changes) and the matching change counter. Another file is not rolled back.
 - **FR-08.** The document store answers "absent" for an unfinished first save, and the creation of a claimed two-column store may fill one. The claim and the imported bytes are otherwise unchanged.
@@ -176,7 +178,7 @@ Ordinary stores need no new words. On Linux and Windows, after a stopped first s
 
 | Criterion | Verification |
 | --- | --- |
-| Each stop and each hand-made shape gives the answer of FR-03. A refused shape stays byte for byte unchanged. | Tests of the crate (`ordinary-store/tests/first_save.rs`): empty, empty with each journal, two links, writable by others, another id, id 0 with an unknown version, a WAL file. |
+| Each stop and each hand-made shape gives the answer of FR-03. A refused shape stays byte for byte unchanged. | Tests of the crate (`ordinary-store/tests/first_save.rs`): empty, empty with each journal, an empty file beside a journal which records pages, a store with a later save beside a journal which records none, a stop inside a first save larger than SQLite's page cache, two links, writable by others, another id, id 0 with an unknown version, a WAL file. |
 | Two creators leave one winner, and an unsupported rename still gives a working first save which a stop does not close. | The same tests, with two processes and with a rename which reports "unsupported". |
 | For every store of the table, after a stop at each point the public list is empty or "nothing", the first save works and reads back. | One table test through the public functions. A second process is killed at: file created, journal not synced, journal synced with no page written, pages written, before and after publication. |
 | Marker and catalog with mode 0644 work, also with a journal which an earlier version left from a later save. An empty marker with such a journal allows a change, also after it was already replaced. | Files made through the earlier opening, not by hand. |
