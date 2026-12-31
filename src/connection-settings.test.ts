@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConnectionSettings, createNativeConnectionSettingsService, createReadOnlyConnectionSettingsService, type ConnectionInfo, type ConnectionSettingsService, type ConnectionSnapshot } from './connection-settings';
 import { createConnectionStatusReader } from './local-connection-status';
 import { createNativeConnectionActions } from './native-connection-actions';
@@ -10,7 +10,9 @@ const deferred = <T>() => { let resolve!: (value: T) => void; const promise = ne
 const info = (kind: ConnectionInfo['kind'], changes: Partial<ConnectionInfo> = {}): ConnectionInfo => ({
   kind, status: 'not-connected', canConnect: true, canDisconnect: false, requestedScopes: [], grantedScopes: [], ...changes,
 });
-const withCatalog = (call: NonNullable<Parameters<typeof createNativeConnectionActions>[0]>) => createNativeConnectionActions((name,args) => name === 'get_provider_catalog_state' ? Promise.resolve('currentOrAbsent') : call(name,args));
+const windowEntry = {nativeEntry: true, terminalEntry: false};
+const withCatalog = (call: NonNullable<Parameters<typeof createNativeConnectionActions>[0]>, entry: () => unknown = () => windowEntry) => createNativeConnectionActions((name,args) =>
+  name === 'get_provider_catalog_state' ? Promise.resolve('currentOrAbsent') : name === 'get_secret_entry' ? Promise.resolve(entry()) : call(name,args));
 const nativeFor = (call: NonNullable<Parameters<typeof createNativeConnectionActions>[0]>) => withCatalog((name,args) => {
   if ((name === 'read_provider_connection_action' && (args!.input as {requestId:string|null}).requestId === null) || name === 'acknowledge_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
   return call(name,args);
@@ -163,7 +165,7 @@ describe('connection settings', () => {
     const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async (_command, args) => ({requestId:(args!.input as {requestId:string}).requestId, outcome:'cancelled', connection:null}));
     const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => [entry]), nativeFor(invoke))); await tick(); await tick();
     ui.click('native-edit','gmail');
-    expect(ui.host.textContent).toContain('permission to send Gmail');
+    expect(ui.host.textContent).toContain('permission to see your email address and to send email');
     expect(ui.host.querySelector('input[type="password"]')).toBeNull();
     ui.click('native-cancel','gmail'); expect(invoke).not.toHaveBeenCalled();
     const disconnect = ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-disconnect"]')!;
@@ -198,7 +200,7 @@ describe('connection settings', () => {
     ui.click('refresh'); await tick(); expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
     ui.click('native-check'); await tick(); await tick();
     expect(invoke.mock.calls.filter(([name]) => name === 'configure_provider_connection')).toHaveLength(1);
-    expect(ui.host.textContent).toContain('No change was confirmed.');
+    expect(ui.host.textContent).toContain('The key window was closed. OpenAI was not connected.');
     pending.resolve({requestId, outcome:'configured', connection:null}); await tick();
     expect(ui.host.textContent).not.toContain('Connection configured.');
     ui.controller.dispose(); vi.useRealTimers();
@@ -338,7 +340,7 @@ describe('connection settings', () => {
     const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []),withCatalog(invoke))); await tick(); await tick();
     ui.click('native-edit','api-key'); const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
     field.value='example'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','api-key'); await tick(); await tick(); await tick();
-    expect(ui.host.textContent).toContain('No change was confirmed.');
+    expect(ui.host.textContent).toContain('The key window was closed. OpenAI was not connected.');
     const action = invoke.mock.calls.find(([name]) => name === 'configure_provider_connection')!;
     const ack = invoke.mock.calls.find(([name]) => name === 'acknowledge_provider_connection_action')!;
     expect(ack[1]!.input).toEqual({requestId:(action[1]!.input as {requestId:string}).requestId});
@@ -522,10 +524,10 @@ async function signingIn({clientSecret = false, unreadable = (): boolean => fals
     if (name === 'connect_gmail_account') { requestId = id!; return pending.promise; }
     if (name === 'acknowledge_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
     if (name === 'read_provider_connection_action' && id === null) return Promise.resolve(latest);
-    if (name === 'read_provider_connection_action') return Promise.resolve(checked);
+    if (name === 'read_provider_connection_action') return Promise.resolve(checked ?? {requestId: id, state:'waiting', result:null});
     throw new Error('unexpected');
   });
-  let checked: unknown = new Promise(() => {});
+  let checked: unknown;
   let latest: unknown = {requestId:null,state:'none',result:null};
   const reader = createConnectionStatusReader(async () => { if (unreadable()) throw new Error('unavailable'); return rows; });
   const ui = setup(createNativeConnectionSettingsService(reader, withCatalog(invoke)), null);
@@ -533,7 +535,8 @@ async function signingIn({clientSecret = false, unreadable = (): boolean => fals
   ui.click('native-edit','gmail');
   const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="clientId"]')!;
   field.value = 'synthetic.apps.googleusercontent.com'; field.dispatchEvent(new Event('input',{bubbles:true}));
-  if (clientSecret) ui.host.querySelector<HTMLInputElement>('[data-connection-field="nativeSecret"]')!.click();
+  // The box starts ticked.
+  if (!clientSecret) ui.host.querySelector<HTMLInputElement>('[data-connection-field="nativeSecret"]')!.click();
   ui.click('native-submit','gmail');
   const calls = (name: string) => invoke.mock.calls.filter(([command]) => command === name).length;
   const answer = async (outcome: string, id = requestId) => {
@@ -552,7 +555,9 @@ async function signingIn({clientSecret = false, unreadable = (): boolean => fals
     result:{requestId, outcome, connection: outcome === 'connected' ? saved('gmailSend') : null}}; };
   const blocked = () => ui.element('native-edit','api-key')?.getAttribute('aria-disabled') === 'true';
   const focused = () => document.activeElement?.getAttribute('data-focus');
-  return {...ui, calls, answer, checkFinds, heldNatively, blocked, focused, message: () => ui.host.querySelector('.feedback')?.textContent ?? ''};
+  // The page asks, shortly after it starts, whether Google's answer is awaited.
+  const google = async () => { await vi.advanceTimersByTimeAsync(500); };
+  return {...ui, google, calls, answer, checkFinds, heldNatively, blocked, focused, message: () => ui.host.querySelector('.feedback')?.textContent ?? ''};
 }
 
 function expectConnected(ui: Awaited<ReturnType<typeof signingIn>>) {
@@ -569,6 +574,8 @@ describe('signing in to Gmail', () => {
 
   it('says what to do in the browser and ends as connected when consent takes a minute', async () => {
     const ui = await signingIn();
+    expect(ui.message()).toContain('Kareero then opens Google in your browser');
+    await ui.google();
     expect(ui.message()).toContain('Finish in your browser');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(ui.message()).toContain('Finish in your browser'); expect(ui.element('native-check')).toBeNull();
@@ -605,13 +612,13 @@ describe('signing in to Gmail', () => {
   it.each([
     ['cancelled', 'The sign-in was cancelled. Gmail was not connected.'],
     ['refused', 'Google did not give Kareero the permission, so Gmail was not connected.'],
-    ['expired', 'The sign-in was not finished in time. Gmail was not connected.'],
-    ['unavailable', 'Gmail could not be connected. Check your internet connection, that a web browser can open, that your computer’s password store is unlocked, and your Google client ID and secret.'],
+    ['expired', 'The sign-in was not finished within 5 minutes. Gmail was not connected.'],
+    ['unavailable', 'Gmail was not connected, and Kareero could not find out why.'],
   ])('says what happened and what to do when the sign-in is %s', async (outcome, text) => {
     const ui = await signingIn();
     await vi.advanceTimersByTimeAsync(60_000); await ui.answer(outcome);
     expect(ui.message()).toContain(text); expect(ui.host.textContent).not.toContain('authorized');
-    expect(ui.message()).toMatch(outcome === 'unavailable' ? /Review the current connections/ : /Choose Set up to try again\./);
+    expect(ui.message()).toMatch(outcome === 'unavailable' ? /Review the current connections/ : /[Cc]hoose Set up to try again\./);
     expect(ui.focused()).toBe('feedback');
     ui.controller.dispose();
   });
@@ -627,6 +634,7 @@ describe('signing in to Gmail', () => {
 
   it('keeps waiting for the same sign-in after leaving and returning', async () => {
     const ui = await signingIn();
+    await ui.google();
     ui.controller.unmount(); ui.controller.mount(ui.host); await tick();
     expect(ui.message()).toContain('Finish in your browser'); expect(ui.blocked()).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000); await ui.answer('connected');
@@ -641,7 +649,7 @@ describe('signing in to Gmail', () => {
     ui.click('native-edit','api-key'); const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
     field.value = 'example'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','api-key');
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(ui.host.textContent).toContain('Enter your key in the window'); expect(ui.element('native-check')).toBeNull();
+    expect(ui.host.textContent).toContain('enter your key in the window Kareero opens'); expect(ui.element('native-check')).toBeNull();
     ui.controller.dispose();
   });
 
@@ -667,27 +675,46 @@ describe('signing in to Gmail', () => {
   it('accepts the reply which arrives while a check of it is open', async () => {
     const ui = await signingIn();
     await vi.advanceTimersByTimeAsync(600_000);
-    ui.click('native-check'); await tick();
+    ui.checkFinds(null); ui.click('native-check'); await tick();
     await ui.answer('unavailable');
     const shown = ui.message();
-    expect(shown).toContain('Gmail could not be connected.'); expect(ui.element('native-ack')).not.toBeNull();
+    expect(shown).toContain('Gmail was not connected, and Kareero could not find out why.'); expect(ui.element('native-ack')).not.toBeNull();
     // The check which never answered changes nothing afterwards.
     await vi.advanceTimersByTimeAsync(60_000);
     expect(ui.message()).toBe(shown);
     ui.controller.dispose();
   });
 
-  it('says where to enter the client secret while it waits', async () => {
+  it('says first what happens first, and where to cancel while the secret is asked', async () => {
     const ui = await signingIn({clientSecret: true});
-    expect(ui.message()).toContain('Enter the client secret in the window Kareero opened. Then finish in your browser');
+    ui.checkFinds(null);
+    expect(ui.message()).toBe('If your computer asks you to unlock its password store, unlock it. Then enter the client secret in the window Kareero opens. To stop, cancel there.');
+    expect(ui.element('native-stop')).toBeNull();
     ui.controller.dispose();
   });
 
-  it('names both possible causes of a refusal when a client secret was entered', async () => {
+  it('offers to stop only once the answer of Google is awaited', async () => {
+    const ui = await signingIn({clientSecret: true});
+    expect(ui.element('native-stop')).toBeNull();
+    await ui.google();
+    expect(ui.message()).toContain('Finish in your browser'); expect(ui.message()).not.toContain('window');
+    expect(ui.element('native-stop')).not.toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('forgets the choices once the connection succeeds', async () => {
+    const ui = await signingIn();
+    await ui.answer('connected'); expectConnected(ui);
+    ui.click('native-edit','gmail');
+    expect(ui.host.querySelector<HTMLInputElement>('[data-connection-field="clientId"]')!.value).toBe('');
+    expect(ui.host.querySelector<HTMLInputElement>('[data-connection-field="nativeSecret"]')!.checked).toBe(true);
+    ui.controller.dispose();
+  });
+
+  it('gives a refusal one cause also when a client secret was entered', async () => {
     const ui = await signingIn({clientSecret: true});
     await ui.answer('refused');
-    expect(ui.message()).toContain('Gmail was not connected. The client secret entered in the window Kareero opened was empty or held a space');
-    expect(ui.message()).toContain('or Google did not give Kareero the permission. Choose Set up to try again.');
+    expect(ui.message()).toBe('Google did not give Kareero the permission, so Gmail was not connected. Choose Set up to try again.');
     ui.controller.dispose();
   });
 
@@ -826,4 +853,385 @@ describe('signing in to Gmail', () => {
     }
     ui.controller.dispose();
   });
+});
+
+type Outcome = [outcome: string, sentence: string];
+const both: Outcome[] = [
+  ['store_missing', 'Kareero found no password store it can use'],
+  ['store_locked', 'stayed locked or refused Kareero'],
+  ['store_timeout', 'did not answer in time'],
+  ['not_stored', 'could not confirm that your computer’s password store saved'],
+  ['entry_unavailable', 'Kareero could not open its window'],
+  ['unsupported', 'Kareero cannot make this connection on this computer'],
+  ['left_in_store', 'could not remove what it had just saved'],
+  ['unavailable', 'could not find out why'],
+];
+const apiKeyOutcomes: Outcome[] = [...both,
+  ['cancelled', 'The key window was closed. OpenAI was not connected.'],
+  ['secret_unusable', 'The key was empty, too long, or had a space'],
+  ['refused', 'Kareero refused this setup, so OpenAI was not connected.'],
+];
+const gmailOutcomes: Outcome[] = [...both,
+  ['cancelled', 'The sign-in was cancelled. Gmail was not connected.'],
+  ['secret_unusable', 'The client secret was empty, too long, the client ID itself'],
+  ['refused', 'Google did not give Kareero the permission'],
+  ['expired', 'The sign-in was not finished within 5 minutes.'],
+  ['no_browser', 'Kareero could not open your web browser'],
+  ['client_refused', 'Google refused to finish the sign-in'],
+  ['google_unreachable', 'Google could not be reached or could not finish the sign-in'],
+];
+
+/** A page whose native side holds each new connection until the test answers it. */
+async function connecting({entry = () => windowEntry as unknown, stopped = (): unknown => true, latest = (): unknown => ({requestId:null,state:'none',result:null}), deadlineMs = null as number | null,
+  checked = (requestId: string): unknown => ({requestId, state:'waiting', result:null}), rows = [] as unknown[]} = {}) {
+  const sent: {command: string; input: Record<string, unknown>; answer: ReturnType<typeof deferred<unknown>>}[] = [];
+  const stops: string[] = [];
+  const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name, args) => {
+    const input = args!.input as Record<string, unknown>;
+    if (name === 'read_provider_connection_action') return Promise.resolve(input.requestId === null ? latest() : checked(input.requestId as string));
+    if (name === 'acknowledge_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
+    if (name === 'stop_gmail_sign_in') {
+      stops.push(input.requestId as string);
+      const answer = stopped();
+      return answer instanceof Promise ? answer : Promise.resolve({requestId: input.requestId, stopped: answer});
+    }
+    const answer = deferred<unknown>(); sent.push({command: name, input, answer}); return answer.promise;
+  });
+  const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => rows), withCatalog(invoke, entry)), deadlineMs);
+  const settle = async () => { for (let i = 0; i < 4; i++) await tick(); };
+  await settle();
+  const field = (name: string) => ui.host.querySelector<HTMLInputElement>(`[data-connection-field="${name}"]`)!;
+  const type = (name: string, value: string) => { field(name).value = value; field(name).dispatchEvent(new Event('input',{bubbles:true})); };
+  const submit = (kind: 'api-key' | 'gmail') => {
+    ui.click('native-edit', kind);
+    if (kind === 'gmail') type('clientId', 'synthetic.apps.googleusercontent.com'); else type('model', 'synthetic-model');
+    ui.click('native-submit', kind);
+  };
+  const answer = async (outcome: string) => {
+    const last = sent.at(-1)!;
+    last.answer.resolve({requestId: last.input.requestId, outcome, connection: null}); await settle();
+  };
+  const card = (kind: string) => ui.host.querySelector<HTMLElement>(`[aria-labelledby="connection-${kind}"]`)!;
+  const message = () => ui.host.querySelector('.feedback p')?.textContent ?? '';
+  const focused = () => document.activeElement?.getAttribute('data-focus');
+  // With fake timers: the page asks, and finds that Google's answer is awaited.
+  const google = async () => { await vi.advanceTimersByTimeAsync(500); await settle(); };
+  return {...ui, google, invoke, sent, stops, settle, field, type, submit, answer, card, message, focused};
+}
+
+describe('a connection which was not made', () => {
+  it.each(apiKeyOutcomes)('says why OpenAI was not connected after %s and lets the person retry', async (outcome, sentence) => {
+    const ui = await connecting();
+    ui.submit('api-key'); await ui.answer(outcome);
+    expect(ui.message()).toContain(sentence); expect(ui.message()).toContain('OpenAI');
+    expect(ui.message().includes('Review the current connections')).toBe(outcome === 'unavailable');
+    expect(ui.focused()).toBe('feedback');
+    if (outcome === 'unavailable') { ui.click('native-ack'); await ui.settle(); }
+    ui.click('native-edit','api-key');
+    expect(ui.field('model').value).toBe('synthetic-model');
+    ui.click('native-submit','api-key');
+    expect(ui.sent).toHaveLength(2);
+    ui.controller.dispose();
+  });
+
+  it.each(gmailOutcomes)('says why Gmail was not connected after %s and lets the person retry', async (outcome, sentence) => {
+    const ui = await connecting();
+    ui.submit('gmail'); await ui.answer(outcome);
+    expect(ui.message()).toContain(sentence); expect(ui.message()).toContain('Gmail');
+    expect(ui.message().includes('Review the current connections')).toBe(outcome === 'unavailable');
+    expect(ui.focused()).toBe('feedback'); expect(ui.element('native-stop')).toBeNull();
+    if (outcome === 'unavailable') { ui.click('native-ack'); await ui.settle(); }
+    ui.click('native-edit','gmail');
+    expect(ui.field('clientId').value).toBe('synthetic.apps.googleusercontent.com');
+    ui.click('native-submit','gmail');
+    expect(ui.sent).toHaveLength(2);
+    ui.controller.dispose();
+  });
+
+  it.each(['no_browser', 'client_refused', 'google_unreachable', 'expired'])('does not accept %s as the answer to a key', async outcome => {
+    const ui = await connecting();
+    ui.submit('api-key'); await ui.answer(outcome);
+    expect(ui.message()).toBe('The action result did not match the request. Check the same action again.');
+    ui.controller.dispose();
+  });
+
+  it('says to tick the box when Google refused a sign-in made without it', async () => {
+    const ui = await connecting();
+    ui.click('native-edit','gmail'); ui.field('nativeSecret').click(); ui.type('clientId', 'synthetic.apps.googleusercontent.com'); ui.click('native-submit','gmail');
+    await ui.answer('client_refused');
+    expect(ui.message()).toContain('You connected without a client secret. Choose Set up, tick the box for the client secret, and try again.');
+    expect(ui.host.querySelector('.feedback code')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('shows the terminal command beside a refusal where the secret is entered there', async () => {
+    const ui = await connecting({entry: () => ({nativeEntry: false, terminalEntry: true})});
+    ui.submit('gmail'); await ui.answer('client_refused');
+    expect(ui.message()).toContain('run the command below in Terminal'); expect(ui.message()).not.toContain('choose Set up');
+    expect(ui.host.querySelector('.feedback code')?.textContent).toBe('~/Applications/Kareero.app/Contents/MacOS/kareero-connection-secret connect-gmail --client-id CLIENT_ID');
+    ui.controller.dispose();
+  });
+
+  it('keeps the unticked box after a failure', async () => {
+    const ui = await connecting();
+    ui.click('native-edit','gmail');
+    expect(ui.field('nativeSecret').checked).toBe(true);
+    ui.field('nativeSecret').click(); ui.type('clientId', 'synthetic.apps.googleusercontent.com'); ui.click('native-submit','gmail');
+    expect(ui.sent[0].input.useNativeClientSecret).toBe(false);
+    await ui.answer('google_unreachable');
+    ui.click('native-edit','gmail');
+    expect(ui.field('nativeSecret').checked).toBe(false);
+    ui.controller.dispose();
+  });
+});
+
+describe('where a secret is entered', () => {
+  const card = (entry: unknown) => connecting({entry: () => entry});
+
+  it('explains the window and where the client ID comes from', async () => {
+    const ui = await connecting();
+    ui.click('native-edit','api-key');
+    expect(ui.card('api-key').textContent).toContain('OpenAI bills use of the key to that project. Models: https://developers.openai.com/api/docs/models');
+    expect(ui.card('api-key').textContent).toContain('Kareero asks for the key in a separate window, not on this page');
+    ui.click('native-edit','gmail');
+    expect(ui.card('gmail').querySelectorAll('.connection-steps li')).toHaveLength(4);
+    expect(ui.card('gmail').textContent).toContain('https://console.developers.google.com/auth/clients');
+    expect(ui.card('gmail').textContent).toContain('Google ends this permission after 7 days');
+    expect(ui.field('nativeSecret').checked).toBe(true);
+    expect(ui.host.querySelector('input[type="password"]')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('shows the terminal command in place of a window', async () => {
+    const ui = await card({nativeEntry: false, terminalEntry: true});
+    expect(ui.element('native-edit','api-key')).toBeNull();
+    expect(ui.card('api-key').querySelector('code')?.textContent).toBe('~/Applications/Kareero.app/Contents/MacOS/kareero-connection-secret add-openai --model MODEL_ID');
+    ui.click('native-edit','gmail');
+    expect(ui.field('nativeSecret')).toBeNull();
+    expect(ui.card('gmail').querySelector('code')?.textContent).toBe('~/Applications/Kareero.app/Contents/MacOS/kareero-connection-secret connect-gmail --client-id CLIENT_ID');
+    ui.type('clientId', 'synthetic.apps.googleusercontent.com'); ui.click('native-submit','gmail');
+    expect(ui.sent[0].input.useNativeClientSecret).toBe(false);
+    expect(ui.message()).toContain('opens Google in your browser'); expect(ui.message()).not.toContain('window Kareero opens');
+    ui.controller.dispose();
+  });
+
+  it.each([
+    ['there is no protected way', {nativeEntry: false, terminalEntry: false}, 'Kareero has no protected way to enter a secret on this computer'],
+    ['the answer cannot be read', {nativeEntry: 'yes', terminalEntry: false}, 'Kareero could not check how a secret is entered on this computer. Choose Refresh status.'],
+  ])('offers no secret action when %s', async (_case, entry, sentence) => {
+    const ui = await card(entry);
+    for (const kind of ['api-key', 'gmail']) {
+      expect(ui.element('native-edit', kind)).toBeNull();
+      expect(ui.card(kind).textContent).toContain(sentence);
+    }
+    expect(ui.element('native-edit','local-model')).not.toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('asks again on refresh after an answer which could not be read', async () => {
+    let entry: unknown = null;
+    const ui = await connecting({entry: () => entry});
+    entry = windowEntry; ui.click('refresh'); await ui.settle();
+    expect(ui.element('native-edit','api-key')).not.toBeNull(); expect(ui.element('native-edit','gmail')).not.toBeNull();
+    expect(ui.focused()).toBe('refresh');
+    ui.controller.dispose();
+  });
+});
+
+const running = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const settled = (outcome: string, requestId = running) => ({requestId, state:'settled', result:{requestId, outcome, connection:null}});
+
+describe('a removal which did not happen', () => {
+  const disconnecting = async (action: 'native-disconnect' | 'native-revoke') => {
+    const ui = await connecting({rows: [saved('gmailSend')]});
+    ui.host.querySelector<HTMLButtonElement>(`[data-connection-action="${action}"]`)!.click();
+    ui.click('native-confirm','gmail');
+    return ui;
+  };
+
+  it.each([
+    ['store_locked', 'password store is locked or refused Kareero, so nothing was removed'],
+    ['store_timeout', 'did not answer in time, so nothing was removed'],
+    ['store_missing', 'no password store it can use, so nothing was removed'],
+  ])('keeps the connection and says so after %s', async (outcome, sentence) => {
+    const ui = await disconnecting('native-disconnect');
+    expect(ui.message()).toContain('If your computer asks you to unlock its password store, unlock it.');
+    await ui.answer(outcome);
+    expect(ui.message()).toContain(sentence); expect(ui.message()).toContain('still saved');
+    expect(ui.message()).not.toContain('disconnected');
+    expect(ui.element('native-ack')).toBeNull();
+    expect(ui.host.querySelector('[data-connection-action="native-disconnect"]')?.getAttribute('aria-disabled')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('says that Google was not contacted when a revocation could not begin', async () => {
+    const ui = await disconnecting('native-revoke');
+    await ui.answer('store_locked');
+    expect(ui.message()).toContain('nothing was removed, Google was not contacted');
+    ui.controller.dispose();
+  });
+
+  it('keeps the connection, without a review, when a secret could not be removed', async () => {
+    const ui = await disconnecting('native-disconnect');
+    await ui.answer('left_in_store');
+    expect(ui.message()).toBe('Kareero could not remove everything this connection keeps in your computer’s password store, so the connection is still saved. Unlock the store, then disconnect again.');
+    expect(ui.element('native-ack')).toBeNull();
+    expect(ui.host.querySelector('[data-connection-action="native-disconnect"]')?.getAttribute('aria-disabled')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it.each([
+    ['revoked_left_in_store', 'Google access was revoked', 'Your other connections use similar names, so keep their entries. Delete the unused ones there.'],
+    ['revocation_unconfirmed_left_in_store', 'Google did not confirm the revocation, so remove Kareero’s access in your Google Account.', 'then choose Disconnect to try again.'],
+  ])('says what Google confirmed and what may remain after %s, and asks for a review', async (outcome, confirmed, remains) => {
+    const rows: unknown[] = [saved('gmailSend')];
+    const ui = await connecting({rows});
+    ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-revoke"]')!.click();
+    ui.click('native-confirm','gmail');
+    // A confirmed revocation takes the connection off the list; an unconfirmed one stays.
+    if (outcome === 'revoked_left_in_store') rows.length = 0;
+    else rows[0] = {...saved('gmailSend'), state:'revocationUnconfirmed'};
+    await ui.answer(outcome);
+    expect(ui.message()).toContain(confirmed); expect(ui.message()).toContain(remains);
+    expect(ui.message()).toContain('Review the current connections before continuing.');
+    ui.click('native-ack'); await ui.settle();
+    expect(ui.message()).toContain('You can make another change.');
+    ui.controller.dispose();
+  });
+
+  it('offers to disconnect a connection with an unconfirmed revocation, not to revoke it again', async () => {
+    const ui = await connecting({rows: [{...saved('gmailSend'), state:'revocationUnconfirmed'}]});
+    expect(ui.host.querySelector('[data-connection-action="native-disconnect"]')).not.toBeNull();
+    expect(ui.host.querySelector('[data-connection-action="native-revoke"]')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('says what may remain when the page did not start the revocation', async () => {
+    const ui = await connecting({latest: () => settled('revoked_left_in_store')});
+    expect(ui.message()).toContain('Google access was revoked');
+    expect(ui.message()).toContain('Entries may remain');
+    ui.controller.dispose();
+  });
+});
+
+describe('how a secret is entered, when that never answers', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('still shows the saved connections and offers to disconnect them', async () => {
+    vi.useFakeTimers();
+    const ui = await connecting({entry: () => new Promise(() => {}), rows: [saved('gmailSend')]});
+    await vi.advanceTimersByTimeAsync(5_000); await ui.settle();
+    expect(ui.card('gmail').textContent).toContain('person@example.invalid');
+    expect(ui.host.querySelector('[data-connection-action="native-disconnect"]')?.getAttribute('aria-disabled')).toBeNull();
+    expect(ui.message()).toBe('Connection status updated.');
+    expect(ui.card('gmail').textContent).toContain('could not check how a secret is entered');
+    ui.controller.dispose();
+  });
+});
+
+describe('stopping a sign-in', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('stops the same request and accepts Set up again at once', async () => {
+    const ui = await connecting();
+    ui.submit('gmail'); await ui.google();
+    expect(ui.message()).toContain('choose Stop sign-in');
+    ui.click('native-stop'); ui.element('native-stop')?.click(); await ui.settle();
+    expect(ui.stops).toEqual([ui.sent[0].input.requestId]);
+    expect(ui.message()).toBe('Stopping the sign-in…');
+    expect(ui.element('native-stop')?.getAttribute('aria-disabled')).toBe('true'); expect(ui.focused()).toBe('feedback');
+    await ui.answer('cancelled');
+    expect(ui.message()).toBe('The sign-in was cancelled. Gmail was not connected. Choose Set up to try again.');
+    expect(ui.element('native-stop')).toBeNull(); expect(ui.focused()).toBe('feedback');
+    ui.click('native-edit','gmail'); ui.click('native-submit','gmail'); await ui.google();
+    expect(ui.sent).toHaveLength(2); expect(ui.element('native-stop')?.getAttribute('aria-disabled')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it.each([
+    ['there is no wait for Google', false, 'There is no sign-in here that can be stopped.'],
+    ['the reply cannot be read', 'no', 'Kareero could not confirm that the sign-in was stopped. Choose Stop sign-in again.'],
+  ])('says so when %s and keeps waiting', async (_case, stopped, sentence) => {
+    const ui = await connecting({stopped: () => stopped});
+    ui.submit('gmail'); await ui.google(); ui.click('native-stop'); await ui.settle();
+    expect(ui.message()).toContain(sentence);
+    expect(ui.element('native-stop')?.getAttribute('aria-disabled')).toBeNull(); expect(ui.focused()).toBe('feedback');
+    await ui.answer('refused');
+    expect(ui.message()).toContain('Google did not give Kareero the permission');
+    ui.controller.dispose();
+  });
+
+  it('keeps the result of a sign-in which ended before the stop was answered', async () => {
+    const reply = deferred<unknown>();
+    const ui = await connecting({stopped: () => reply.promise});
+    ui.submit('gmail'); await ui.google(); ui.click('native-stop'); await ui.answer('expired');
+    reply.resolve({requestId: ui.sent[0].input.requestId, stopped: false}); await ui.settle();
+    expect(ui.message()).toContain('The sign-in was not finished within');
+    ui.controller.dispose();
+  });
+
+  it('offers no stop once Google has answered, and says what may be waiting', async () => {
+    let state = 'waiting';
+    const ui = await connecting({checked: () => ({requestId: ui.sent[0].input.requestId, state, result:null})});
+    ui.submit('gmail'); await ui.google();
+    expect(ui.element('native-stop')).not.toBeNull();
+    state = 'pending'; await ui.google();
+    expect(ui.message()).toBe('Kareero is no longer waiting for your browser and is finishing the sign-in. If your computer asks you to unlock its password store, unlock it.');
+    expect(ui.element('native-stop')).toBeNull();
+    await ui.answer('not_stored');
+    expect(ui.message()).toContain('could not confirm');
+    ui.controller.dispose();
+  });
+
+  it('offers no stop while a key is typed', async () => {
+    const ui = await connecting();
+    ui.submit('api-key'); await ui.google();
+    expect(ui.element('native-stop')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('offers to stop a sign-in which is still waiting when the page opens, and shows how it ended', async () => {
+    let now: unknown = {requestId: running, state:'waiting', result:null};
+    const ui = await connecting({latest: () => now});
+    expect(ui.message()).toContain('It is a sign-in which waits for Google: finish it in your browser, or choose Stop sign-in.');
+    ui.click('native-stop'); await ui.settle();
+    expect(ui.stops).toEqual([running]);
+    expect(ui.message()).toBe('The sign-in is stopping. Choose Check previous action to see how it ended.');
+    now = settled('cancelled'); ui.announce.mockClear();
+    ui.click('native-recover'); await ui.settle();
+    const ended = 'The sign-in was cancelled. Gmail was not connected. Choose Set up to try again. Review the current connections before continuing.';
+    expect(ui.message()).toBe(ended); expect(ui.announce.mock.calls.flat().at(-1)).toBe(ended);
+    expect(ui.element('native-stop')).toBeNull();
+    ui.click('native-ack'); await ui.settle();
+    expect(ui.message()).toBe('The sign-in was cancelled. Gmail was not connected. Choose Set up to try again. You can make another change.');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('shows the result of an action which ended without ever being recorded', async () => {
+    let now: unknown = {requestId: running, state:'pending', result:null};
+    const ui = await connecting({latest: () => now, checked: () => settled('cancelled')});
+    expect(ui.message()).toContain('If a Kareero window or a terminal is waiting for you, finish or cancel there.');
+    expect(ui.element('native-stop')).toBeNull();
+    now = {requestId:null, state:'none', result:null};
+    ui.click('native-recover'); await ui.settle();
+    expect(ui.message()).toBe('The previous connection action was cancelled. Review the current connections before continuing.');
+    ui.controller.dispose();
+  });
+
+  it('shows a settled result which is there when the page opens', async () => {
+    const ui = await connecting({latest: () => settled('google_unreachable')});
+    expect(ui.message()).toContain('Google could not be reached or could not finish the sign-in just now.');
+    ui.controller.dispose();
+  });
+});
+
+it('states the same minutes for consent as the native side allows', async () => {
+  const lifetime = /const LIFETIME: Duration = Duration::from_secs\((\d+)\)/.exec(readFileSync('src-tauri/crates/provider-connections/src/oauth.rs', 'utf8'));
+  vi.useFakeTimers();
+  const ui = await connecting();
+  ui.submit('gmail'); await ui.google();
+  expect(ui.message()).toContain(`within ${Number(lifetime![1]) / 60} minutes.`);
+  ui.controller.dispose(); vi.useRealTimers();
 });

@@ -241,3 +241,14 @@ jobs:
             if [ "$existing" = 42 ]; then exit 42; fi
             exit "$entered"
           fi
+      # The window a secret is typed in needs a display, so its test is ignored elsewhere.
+      - name: Check the window for a secret under a virtual display
+        if: github.repository == 'Ejupi-Labs/kareero-harness'
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          log="$RUNNER_TEMP/secret-window.log"
+          xvfb-run -a cargo test --manifest-path src-tauri/Cargo.toml --locked -p kareero --lib \
+            secret_entry::window::tests:: -- --ignored | tee "$log"
+          grep -q 'test result: ok. 1 passed' "$log"

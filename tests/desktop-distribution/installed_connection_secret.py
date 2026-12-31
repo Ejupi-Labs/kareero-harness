@@ -21,13 +21,15 @@ import uuid
 SERVICE = "com.ejupilabs.kareero.connections"
 HELPER = "kareero-connection-secret"
 PROMPT = b"OpenAI API key (input hidden): "
+CATALOG = "provider-connections.sqlite3"
 
 
 def run(args):
     return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
 
 
-def hidden_entry(args, secret):
+def hidden_entry(args, secret, expected_exit=0):
+    """Type one value at the hidden prompt. Return the JSON result and the sentence after it."""
     child, terminal = pty.fork()
     if child == 0:
         os.execv(args[0], args)
@@ -61,8 +63,10 @@ def hidden_entry(args, secret):
         else:
             raise RuntimeError("Installed helper did not exit")
         reaped = True
-        assert sent and os.waitstatus_to_exitcode(status) == 0, "Installed setup was refused"
-        return json.loads(bytes(result).split(PROMPT, 1)[1].strip())
+        assert sent and os.waitstatus_to_exitcode(status) == expected_exit, "Unexpected installed setup exit"
+        printed = [line.strip() for line in bytes(result).split(PROMPT, 1)[1].splitlines() if line.strip()]
+        assert len(printed) == 2 and printed[0].startswith(b"{"), "Expected one result and one sentence"
+        return json.loads(printed[0]), printed[1]
     finally:
         os.close(terminal)
         if not reaped:
@@ -103,11 +107,34 @@ def switch_with_stored_credential(helper, store, reference, secret, recovery_ins
     assert found.returncode == 0 and found.stdout.strip() == secret
 
 
+def refused_stores(helper, store):
+    """Another folder or file name is refused before any prompt, with nothing created."""
+    for path, start in ((store.parent / "absent-folder" / CATALOG, b"Kareero has no data folder at "),
+                        (store.parent / "another-name.sqlite3", b"The store must be the file ")):
+        refused = run([helper, "add-openai", "--store", path, "--model", "synthetic-model"])
+        assert refused.returncode != 0 and not refused.stdout, "Unusable store was accepted"
+        assert refused.stderr.startswith(start) and PROMPT not in refused.stderr, "Unexpected refusal"
+        assert not path.exists() and path.parent.exists() == (path.parent == store.parent)
+
+
+def unusable_key(helper, store):
+    """A key with a space is refused, leaves nothing to review and does not block a retry."""
+    value = ("synthetic unusable " + uuid.uuid4().hex).encode()
+    result, sentence = hidden_entry([helper, "add-openai", "--store", store, "--model", "synthetic-model"],
+                                    value, expected_exit=1)
+    assert result["outcome"] == "secret_unusable" and result["connection"] is None
+    assert sentence.startswith(b"The key was empty"), "Unexpected sentence"
+    status = run([helper, "status", "--store", store])
+    assert status.returncode == 0 and json.loads(status.stdout)["state"] == "none"
+
+
 def verify(helper, store, keychain, recovery_installer):
     assert os.getuid() == os.geteuid() != 0 and not store.exists() and store.parent.is_dir()
+    refused_stores(helper, store)
+    unusable_key(helper, store)
     secret = ("synthetic-private-fixture-" + uuid.uuid4().hex).encode()
-    result = hidden_entry([helper, "add-openai", "--store", store, "--model", "synthetic-model"], secret)
-    assert result["outcome"] == "configured"
+    result, sentence = hidden_entry([helper, "add-openai", "--store", store, "--model", "synthetic-model"], secret)
+    assert result["outcome"] == "configured" and sentence.startswith(b"Connected. ")
     connection = result["connection"]
     args = [helper, "disconnect", "--store", store, "--id", connection["id"],
             "--generation", connection["generation"]]
@@ -135,7 +162,8 @@ def verify(helper, store, keychain, recovery_installer):
     status = run([helper, "status", "--store", store])
     assert status.returncode == 0 and json.loads(status.stdout)["state"] == "none"
     result = {"system": sys.platform, "installedHelper": True, "hiddenInput": True,
-              "vaultRoundTrip": True, "removed": True, "catalogSecretAbsent": True}
+              "vaultRoundTrip": True, "removed": True, "catalogSecretAbsent": True,
+              "refusedStore": True, "retryAfterFailure": True}
     if recovery_installer:
         result["credentialRetainedAcrossProgramSwitches"] = True
     print(json.dumps(result))

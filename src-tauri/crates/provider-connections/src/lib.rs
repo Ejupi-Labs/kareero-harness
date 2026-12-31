@@ -7,6 +7,7 @@ pub mod ats_posting;
 pub mod campaign_fixture;
 pub mod company_source;
 pub mod config;
+pub mod connection_setup;
 pub mod copilot;
 pub mod discovery;
 pub mod discovery_diagnostics;
@@ -21,6 +22,8 @@ pub mod job_posting;
 pub mod oauth;
 pub mod official_employer;
 mod official_get;
+#[cfg(target_os = "linux")]
+mod secret_service_check;
 pub mod source_text;
 pub mod sqlite_header;
 pub mod vault;
