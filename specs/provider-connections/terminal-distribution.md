@@ -37,35 +37,57 @@ as Settings.
 - One order: is another change open, can the password store save, prompt, start.
   A busy helper and a missing store never prompt.
 - The secret is read before the operation is recorded, so ending the program at
-  the prompt leaves no marker. Ctrl+C while the helper waits for Google stops the
-  sign-in, removes the new client secret and clears the marker.
+  the prompt leaves no marker. Once a Gmail connection has what it asked for,
+  Ctrl+C is held until Kareero waits for Google, then stops the sign-in, removes
+  the new client secret and clears the marker. Before that, Ctrl+C ends the
+  program as it always did.
 - The machine-readable JSON stays on standard output as it is. Sentences go to
   standard error.
 - After a clear failure the helper prints its sentence and clears its own marker.
-  After `unavailable` or `busy` it prints the `acknowledge` command with the ID
-  that `status` reports.
+  After `unavailable` or `connection_changed` it prints the `acknowledge` command
+  with its own ID while that ID is still marked, and after `busy` with the ID
+  that `status` reports. The command names the program as it was run, and the
+  store when one was given.
+- `disconnect` with an ID which is not in the saved list changes nothing.
+- A model name or a client ID which cannot be used is refused before any prompt.
 
 | Case | Sentence |
 | --- | --- |
 | OpenAI prompt | OpenAI API key (input hidden): |
 | Google prompt | Google client secret (input hidden, press Enter if you have none): |
-| Success | Connected. In Kareero, open Settings, then Connections, and choose Refresh status. |
-| Data folder missing | Kareero has no data folder at PATH. Open Kareero once as this user, then run this command again. If Kareero is started with another XDG_DATA_HOME, set the same value here. Nothing was saved. |
-| Wrong file name | The store must be the file provider-connections.sqlite3 in Kareero's data folder. Leave out --store to use the usual place. Nothing was saved. |
+| Connected | Connected. In Kareero, open Settings, then Connections, and choose Refresh status. |
+| Disconnected | Disconnected. In Kareero, open Settings, then Connections, and choose Refresh status. |
+| Data folder missing | Kareero has no data folder at PATH. Open Kareero once as this user, then run this command again. If Kareero is started with another XDG_DATA_HOME, set the same value here. Nothing was saved. Only Linux shows the XDG_DATA_HOME part. |
+| Wrong file name or a relative path | The store must be the file provider-connections.sqlite3 in Kareero's data folder, given as a full path. Leave out --store to use the usual place. Nothing was saved. |
+| Unusable model name | That model name cannot be used. Copy the model's identifier and run the command again. Nothing was saved. |
+| Unusable client ID | That is not a Google client ID. A client ID ends in .apps.googleusercontent.com. Copy it again and run the command again. Nothing was saved. |
+| Unusable ID or generation | That is not an ID Kareero uses. Copy it again. Nothing was changed. |
+| No data folder can be named | Kareero could not find your data folder. Give its catalog with --store. Nothing was saved. |
+| Saved connections cannot be read | Kareero could not read its saved connections, so nothing was changed. Open Kareero and check Settings, Connections. |
+| Change state cannot be read | Kareero could not check for other connection changes in its data folder, so it did nothing. Open Kareero and check Settings, Connections. |
+| `acknowledge` did not clear | Kareero did not clear that request. Finish any open change, then run status to see the marked ID. |
+| Unknown connection | Kareero has no saved connection with that ID. Nothing was changed. |
 | `cancelled` | The sign-in was stopped. Nothing was connected. Run the command again when you are ready. |
-| `secret_unusable` | The value was empty, too long, the client ID itself, or had a space or a character that cannot be used. Nothing was connected. Run the command again. |
+| `secret_unusable`, OpenAI | The key was empty, too long, or had a space or a character that cannot be used. Nothing was connected. Run the command again. |
+| `secret_unusable`, Gmail | The client secret was too long, was the client ID, or had a space or a character that cannot be used. Nothing was connected. Run the command again. |
+| `entry_unavailable` | Kareero could not read from this terminal, so nothing was connected. Run the command in a terminal window. |
 | `store_missing` | Kareero found no password store it can use, so it asked for nothing. On Linux this means your desktop's password store is not running or has no default keyring. Set that up, then run the command again. |
 | `store_locked` | Your computer's password store stayed locked or refused Kareero, so it asked for nothing. Unlock the store, then run the command again. |
 | `store_timeout` | Your computer's password store did not answer in time, so Kareero asked for nothing. Run the command again. |
-| `not_stored` | Kareero could not confirm that your computer's password store saved what was needed, so nothing was connected. A permission you already gave may remain in your Google Account. Check that the store is unlocked, then run the command again. |
-| `no_browser` | Kareero could not open your web browser. Choose a default browser, then run the command again. |
-| `expired` | The sign-in was not finished within 5 minutes. If Google showed an error, follow what its page says. Then run the command again. |
-| `refused` | Google did not give Kareero the permission. Run the command again. |
-| `client_refused` | Google refused to finish the sign-in. Check that the client is a Desktop app, that the client ID is complete, and that you entered its client secret. Then run the command again. |
-| `google_unreachable` | Google could not be reached or could not finish the sign-in just now. Check your internet connection, then run the command again. |
+| `not_stored`, OpenAI | Kareero could not confirm that your computer's password store saved the key, so OpenAI was not connected. Check that the store is unlocked, then run the command again. |
+| `not_stored`, Gmail | Kareero could not confirm that your computer's password store saved what Gmail needs, so Gmail was not connected. A permission you already gave may remain in your Google Account. Check that the store is unlocked, then run the command again. |
+| `no_browser` | Kareero could not open your web browser, so Gmail was not connected. Choose a default browser, then run the command again. |
+| `expired` | The sign-in was not finished within 5 minutes. Gmail was not connected. If Google showed an error, follow what its page says. Then run the command again. |
+| `refused`, OpenAI | Kareero refused this setup, so OpenAI was not connected. Run the command again. |
+| `refused`, Gmail | Google did not give Kareero the permission, so Gmail was not connected. Run the command again. |
+| `client_refused` | Google refused to finish the sign-in, so Gmail was not connected. Check that the client is a Desktop app, that the client ID is complete, and that you entered its client secret. If you no longer have the secret, add a new one on the client's page at Google. Then run the command again. |
+| `google_unreachable` | Google could not be reached or could not finish the sign-in just now. Gmail was not connected. Check your internet connection, then run the command again. |
 | `unsupported` | Kareero cannot make this connection on this computer. |
-| `busy` | Another connection change is open or waits for your review. Finish it in Kareero under Settings, Connections. If none is open, review the connections, then run: kareero-connection-secret acknowledge --request-id ID |
-| `unavailable` | Kareero could not find out why this failed. Review the connections in Settings, Connections, then run: kareero-connection-secret acknowledge --request-id ID |
+| `busy`, with a marked ID | Another connection change is open or waits for your review. Finish it in Kareero under Settings, Connections. If none is open, review the connections, then run: COMMAND |
+| `busy`, with no marked ID | Another connection change is open. Finish it, then run this command again. |
+| `connection_changed` | The connection changed since you read its ID and generation. Review the connections in Settings, Connections, then run: COMMAND |
+| `unavailable`, marked | Kareero could not find out why this failed. Review the connections in Settings, Connections, then run: COMMAND |
+| `unavailable`, unmarked | Kareero could not find out why this failed. Nothing was saved. Run the command again. |
 
 Acceptance, with synthetic values, a fake or disposable store and loopback
 addresses: without `--store` the helper uses the folder of the app identifier; a
@@ -73,4 +95,6 @@ missing folder or another file name is refused before the prompt; a clear failur
 is followed by a second attempt which is not busy; after `unavailable` or `busy`
 the printed command carries the ID that `status` reports; ending the program at
 the prompt leaves no marker; an interrupt during the browser wait removes the
-secret and the marker; `disconnect` removes a synthetic Gmail connection.
+secret and the marker; `disconnect` removes a synthetic Gmail connection. The
+installed check runs the refused store path, an unusable key, a retry after it
+and the normal round trip.
