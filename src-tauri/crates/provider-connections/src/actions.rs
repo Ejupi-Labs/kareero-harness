@@ -984,6 +984,21 @@ pub async fn revoke_google(
     path: PathBuf,
     input: RevokeInput,
 ) -> Result<ConnectionAction, &'static str> {
+    revoke_google_with(
+        path,
+        input,
+        SystemVault::default(),
+        gmail::REVOKE.to_owned(),
+    )
+    .await
+}
+
+async fn revoke_google_with<V: Vault + 'static>(
+    path: PathBuf,
+    input: RevokeInput,
+    vault: V,
+    endpoint: String,
+) -> Result<ConnectionAction, &'static str> {
     let id = uuid(&input.id)?;
     let generation = uuid(&input.generation)?;
     uuid(&input.request_id)?;
@@ -998,13 +1013,16 @@ pub async fn revoke_google(
             let Ok(mut store) = store(&path) else {
                 return ("unavailable", None);
             };
-            match gmail::revoke_google_grant(&mut store, id, generation, &SystemVault::default())
-                .await
-            {
-                Ok(result) if result.remote_confirmed && result.local_secret_removed => {
-                    ("revoked", None)
-                }
-                Ok(_) => ("revocation_unconfirmed", None),
+            match gmail::revoke_at(&mut store, id, generation, &vault, &endpoint).await {
+                Ok(result) => (
+                    match (result.remote_confirmed, result.local_secret_removed) {
+                        (true, true) => "revoked",
+                        (false, true) => "revocation_unconfirmed",
+                        (true, false) => "revoked_left_in_store",
+                        (false, false) => "revocation_unconfirmed_left_in_store",
+                    },
+                    None,
+                ),
                 Err(failure) => (failure.outcome(), None),
             }
         },

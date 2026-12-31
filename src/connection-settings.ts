@@ -62,6 +62,7 @@ const consentMinutes = consentMs / 60_000;
 // How often the page asks whether a Gmail sign-in has begun to wait for Google.
 const signInPollMs = 500;
 const unlockFirst = 'If your computer asks you to unlock its password store, unlock it.';
+const finishingSignIn = `Kareero is no longer waiting for your browser and is finishing the sign-in. ${unlockFirst}`;
 const givePermission = `give the permission within ${consentMinutes} minutes.`;
 const waitingForGoogle = `Finish in your browser: sign in to Google and ${givePermission} If no browser page opened, choose Stop sign-in and check your default browser.`;
 /** What happens first, before a sign-in waits for Google. */
@@ -78,6 +79,7 @@ const secretKind = (action: ConnectionAction): SecretKind | null => action.kind 
 // What a new connection that was not made says. A cause which a kind cannot have has no sentence here.
 type Failures = Partial<Record<ActionResult['outcome'], string>> & Record<Exclude<NewConnectionFailure, 'no_browser' | 'client_refused' | 'google_unreachable'>, string>;
 const inStore = 'in your computer’s password store, under a name containing com.ejupilabs.kareero.connections';
+const keepOthers = 'Your other connections use similar names, so keep their entries.';
 const noStore = 'On Linux this means your desktop’s password store is not running or has no default keyring. Set that up, then choose Set up to try again.';
 const connectionFailures: {'api-key': Failures; gmail: Failures & Record<NewConnectionFailure, string>} = {
   'api-key': {
@@ -90,7 +92,7 @@ const connectionFailures: {'api-key': Failures; gmail: Failures & Record<NewConn
     entry_unavailable: 'Kareero could not open its window for your key, so OpenAI was not connected. Keep Kareero’s window open and choose Set up to try again.',
     refused: 'Kareero refused this setup, so OpenAI was not connected. Choose Set up to try again.',
     unsupported: 'Kareero cannot make this connection on this computer, so OpenAI was not connected. You can set up a local AI model instead.',
-    left_in_store: `Kareero could not remove what it had just saved, so OpenAI was not connected. An unused entry with your key may remain ${inStore}. Unlock the store and delete it there, then choose Set up to try again.`,
+    left_in_store: `Kareero could not remove what it had just saved, so OpenAI was not connected. An unused entry with your key may remain ${inStore}. ${keepOthers} Unlock the store and delete it there, then choose Set up to try again.`,
     unavailable: 'OpenAI was not connected, and Kareero could not find out why.',
   },
   gmail: {
@@ -107,7 +109,7 @@ const connectionFailures: {'api-key': Failures; gmail: Failures & Record<NewConn
     client_refused: 'Google refused to finish the sign-in, so Gmail was not connected. Check that the client is a Desktop app, that the client ID is complete, and that you entered its client secret. If you no longer have the secret, add a new one on the client’s page at Google. Then choose Set up to try again.',
     google_unreachable: 'Google could not be reached or could not finish the sign-in just now. Gmail was not connected. Check your internet connection, then choose Set up to try again.',
     unsupported: 'Kareero cannot make this connection on this computer, so Gmail was not connected. Check for a newer version of Kareero.',
-    left_in_store: `Kareero could not remove what it had just saved, so Gmail was not connected. An unused entry with your client secret or Google’s permission may remain ${inStore}. Unlock the store and delete it there. A permission you already gave may also remain in your Google Account.`,
+    left_in_store: `Kareero could not remove what it had just saved, so Gmail was not connected. An unused entry with your client secret or Google’s permission may remain ${inStore}. ${keepOthers} Unlock the store and delete it there. A permission you already gave may also remain in your Google Account.`,
     unavailable: 'Gmail was not connected, and Kareero could not find out why.',
   },
 };
@@ -115,14 +117,16 @@ const connectionFailures: {'api-key': Failures; gmail: Failures & Record<NewConn
 const refusedStart = 'Google refused to finish the sign-in, so Gmail was not connected.';
 const refusedUnticked = `${refusedStart} You connected without a client secret. Choose Set up, tick the box for the client secret, and try again. Check also that the client is a Desktop app and that the client ID is complete.`;
 const refusedInTerminal = `${refusedStart} This page connects without a client secret. Check that the client is a Desktop app and that the client ID is complete. To use the secret, run the command below in Terminal with your client ID.`;
-// What a disconnection or revocation says when the password store did not let it happen.
+// What a disconnection or revocation says when the password store got in the way.
 function removalFailure(kind: 'disconnect' | 'revoke', outcome: ActionResult['outcome']): string | undefined {
   const again = kind === 'revoke' ? 'revoke' : 'disconnect';
   const kept = `so nothing was removed${kind === 'revoke' ? ', Google was not contacted' : ''} and the connection is still saved.`;
   if (outcome === 'store_locked') return `Your computer’s password store is locked or refused Kareero, ${kept} Unlock the store, then ${again} again.`;
   if (outcome === 'store_timeout') return `Your computer’s password store did not answer in time, ${kept} ${again === 'revoke' ? 'Revoke' : 'Disconnect'} again.`;
   if (outcome === 'store_missing') return `Kareero found no password store it can use, ${kept} Start your password store, then ${again} again.`;
-  if (outcome === 'left_in_store' && kind === 'disconnect') return `The connection was disconnected in Kareero, but its secret could not be removed. An entry may remain ${inStore}. Delete it there.`;
+  if (kind === 'disconnect') return outcome === 'left_in_store' ? 'Kareero could not remove everything this connection keeps in your computer’s password store, so the connection is still saved. Unlock the store, then disconnect again.' : undefined;
+  if (outcome === 'revoked_left_in_store') return `Google access was revoked and the connection was disconnected in Kareero, but Kareero could not remove its secrets. Entries may remain ${inStore}. ${keepOthers} Delete the unused ones there.`;
+  if (outcome === 'revocation_unconfirmed_left_in_store') return 'The connection is turned off in Kareero, but Google did not confirm the revocation, so remove Kareero’s access in your Google Account. Kareero also could not remove its secrets: unlock your computer’s password store, then choose Disconnect to try again.';
   return undefined;
 }
 const noEntry = 'Kareero has no protected way to enter a secret on this computer, so this connection cannot be set up here.';
@@ -307,7 +311,7 @@ export function createConnectionSettings(options: {
         ? '' : `<p class="connection-status"><strong>${uncertain ? 'Last confirmed status' : 'Status'}:</strong> ${status === 'unknown' && entries.length && !olderInventory ? savedStatus(entries) : statusText[status]}</p>`;
       const configured = entries.length ? `<div class="connection-entries"><h3>Configured connections</h3>${entries.map(entry => {
         const index = data!.entries.indexOf(entry);
-        const buttons = options.service.native && catalogState === 'currentOrAbsent' ? `<div class="actions form-actions"><button type="button" class="button button-secondary" data-connection-action="native-disconnect" data-index="${index}" data-focus="native-disconnect-${index}"${controlsBlocked ? ' aria-disabled="true"' : ''}>Disconnect ${escape(entry.accountLabel ?? entry.model ?? names[kind])}</button>${kind === 'gmail' ? `<button type="button" class="button button-secondary" data-connection-action="native-revoke" data-index="${index}" data-focus="native-revoke-${index}"${controlsBlocked ? ' aria-disabled="true"' : ''}>Revoke Google access for ${escape(entry.accountLabel ?? 'Gmail')}</button>` : ''}</div>` : '';
+        const buttons = options.service.native && catalogState === 'currentOrAbsent' ? `<div class="actions form-actions"><button type="button" class="button button-secondary" data-connection-action="native-disconnect" data-index="${index}" data-focus="native-disconnect-${index}"${controlsBlocked ? ' aria-disabled="true"' : ''}>Disconnect ${escape(entry.accountLabel ?? entry.model ?? names[kind])}</button>${kind === 'gmail' && entry.state !== 'revocationUnconfirmed' ? `<button type="button" class="button button-secondary" data-connection-action="native-revoke" data-index="${index}" data-focus="native-revoke-${index}"${controlsBlocked ? ' aria-disabled="true"' : ''}>Revoke Google access for ${escape(entry.accountLabel ?? 'Gmail')}</button>` : ''}</div>` : '';
         if (showModels && entry.state === 'ready' && entry.model && entry.endpoint) {
           const label = 'saved-model-label-' + index;
           const note = 'saved-model-use-' + index;
@@ -449,7 +453,7 @@ export function createConnectionSettings(options: {
   const acknowledgeMarker = async (requestId: string, automatic = false) => {
     const native = options.service.native;
     if (!native || acknowledging || disposed || loading || markerReading || !inventoryReviewed || stillRunning()) return;
-    const visibleMessage = message, knownResult = nativePending?.requestId === requestId;
+    const visibleMessage = message, knownResult = nativePending?.requestId === requestId, recovered = recoveredNotice;
     acknowledging = true; render();
     let ackTimer: ReturnType<typeof setTimeout> | null = null;
     const acknowledged = await Promise.race([native.acknowledge(requestId).catch(() => false), new Promise<boolean>(resolve => { ackTimer = setTimeout(() => resolve(false), deadline); })]);
@@ -460,7 +464,7 @@ export function createConnectionSettings(options: {
     if (!acknowledged) { markerReady = false; uncertain = true; message = 'The review could not be confirmed. Check the previous action again.'; render(); announce(message); return; }
     nativePending = null; recoveryId = null; recoveryState = null; recoveredNotice = ''; resolvedNative = false; resolvedResult = null;
     markerReady = true; busy = false; uncertain = false; actionUnconfirmed = false; inventoryReviewed = false;
-    message = automatic ? visibleMessage : knownResult ? visibleMessage + ' You can make another change.' : 'The previous action remains unconfirmed. Current connections were reviewed; you can start a new action.'; render(); if (!automatic) announce(message);
+    message = automatic ? visibleMessage : knownResult ? visibleMessage + ' You can make another change.' : recovered ? recovered + ' You can make another change.' : 'The previous action remains unconfirmed. Current connections were reviewed; you can start a new action.'; render(); if (!automatic) announce(message);
   };
   const recoverMarker = async () => {
     const native = options.service.native, owner = epoch;
@@ -513,19 +517,24 @@ export function createConnectionSettings(options: {
     const sentence = signIn ? connectionFailures.gmail[result.outcome] : undefined;
     if (sentence) return sentence;
     if (result.outcome === 'cancelled') return 'The previous connection action was cancelled.';
+    const revocation = removalFailure('revoke', result.outcome);
+    if (result.outcome.endsWith('_left_in_store') && revocation) return revocation;
     if (result.outcome === 'left_in_store') return `The previous connection action could not remove a secret. An entry may remain ${inStore}.`;
     return resultMessages[result.outcome] ?? 'The previous connection action did not finish. A new connection was not made and nothing was removed.';
   };
-  // Asks until the sign-in waits for Google: from then on Stop sign-in has something to stop.
+  // Asks until the sign-in waits for Google, when Stop sign-in has something to
+  // stop, and on until it no longer does.
   const watchSignIn = (pending: NonNullable<typeof nativePending>) => {
     signInTimer = setTimeout(async () => {
       const native = options.service.native;
       if (!native || disposed || nativePending !== pending || resolvedNative) return;
       const answer = await native.check(pending.requestId);
       if (disposed || nativePending !== pending || resolvedNative || answer.state === 'settled') return;
-      if (answer.state !== 'waiting') { watchSignIn(pending); return; }
-      googleWaiting = true;
-      if (!uncertain && !stopping) { message = waitingForGoogle; render(); announce(message); }
+      const waiting = answer.state === 'waiting', ended = googleWaiting && answer.state === 'pending';
+      if (!ended) watchSignIn(pending);
+      if (!ended && (!waiting || googleWaiting)) return;
+      googleWaiting = waiting;
+      if (!uncertain && !stopping) { message = waiting ? waitingForGoogle : finishingSignIn; render(); announce(message); }
       else render();
     }, signInPollMs);
   };
@@ -562,8 +571,7 @@ export function createConnectionSettings(options: {
       return;
     }
     // A result that needed a check, or that leaves doubt, waits for the person's review.
-    reviewNeeded = actionUnconfirmed || ['revocation_unconfirmed', 'unavailable', 'connection_changed'].includes(result.outcome) ||
-      (result.outcome === 'left_in_store' && pending.action.kind === 'disconnect');
+    reviewNeeded = actionUnconfirmed || ['revocation_unconfirmed', 'revoked_left_in_store', 'revocation_unconfirmed_left_in_store', 'unavailable', 'connection_changed'].includes(result.outcome);
     busy = true; checking = false; uncertain = true; resolvedNative = true; resolvedResult = result; inventoryReviewed = false;
     editor = null; nativeConfirm = null; stopping = false;
     if (newKind && (result.outcome === 'configured' || result.outcome === 'connected')) drafts.delete(newKind);
@@ -606,7 +614,7 @@ export function createConnectionSettings(options: {
     checking = false;
     if (answer.state === 'settled') { await settleNative(pending, answer.result); return; }
     uncertain = true; actionUnconfirmed = true;
-    if (answer.state === 'waiting') googleWaiting = true;
+    if (answer.state === 'waiting' || answer.state === 'pending') googleWaiting = answer.state === 'waiting';
     message = answer.state === 'pending' || answer.state === 'waiting' ? 'The action is still in progress.' : 'The action remains unconfirmed. No action was repeated.';
     render(); announce(message);
   };

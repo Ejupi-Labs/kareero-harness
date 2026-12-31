@@ -11,7 +11,8 @@ export type ConnectionAction =
   | {kind: 'revoke'; id: string; generation: string}
   | {kind: 'legacy'};
 export type ActionOutcome = 'configured' | 'connected' | 'disconnected' | 'revoked' | 'revocation_unconfirmed' |
-  'cancelled' | 'expired' | 'refused' | 'unsupported' | 'unavailable' | 'connection_changed' | 'busy' | 'prepared' | NewConnectionFailure;
+  'cancelled' | 'expired' | 'refused' | 'unsupported' | 'unavailable' | 'connection_changed' | 'busy' | 'prepared' |
+  'revoked_left_in_store' | 'revocation_unconfirmed_left_in_store' | NewConnectionFailure;
 /** Why a new OpenAI or Gmail connection was not made, where the native side can tell. */
 export type NewConnectionFailure = 'store_missing' | 'store_locked' | 'store_timeout' | 'not_stored' |
   'secret_unusable' | 'entry_unavailable' | 'no_browser' | 'client_refused' | 'google_unreachable' | 'left_in_store';
@@ -34,7 +35,8 @@ export const validPort = (port: number) => Number.isSafeInteger(port) && port > 
 export const validModel = (model: string, copilot = false) => model.length > 0 && model.length <= 128 && !model.startsWith('-') && !/^sk-[A-Za-z0-9_-]{20,}$/i.test(model) && /^[A-Za-z0-9_.:/-]+$/.test(model) && (!copilot || (!/[:/]/.test(model) && !/^(auto|fusion)$/i.test(model)));
 export const validGoogleClientId = (value: string) => value.length <= 256 && /^[A-Za-z0-9.-]+\.apps\.googleusercontent\.com$/.test(value);
 const outcomes: readonly string[] = ['configured', 'connected', 'disconnected', 'revoked', 'revocation_unconfirmed', 'cancelled', 'expired', 'refused', 'unsupported', 'unavailable', 'connection_changed', 'busy', 'prepared',
-  'store_missing', 'store_locked', 'store_timeout', 'not_stored', 'secret_unusable', 'entry_unavailable', 'no_browser', 'client_refused', 'google_unreachable', 'left_in_store'];
+  'store_missing', 'store_locked', 'store_timeout', 'not_stored', 'secret_unusable', 'entry_unavailable', 'no_browser', 'client_refused', 'google_unreachable', 'left_in_store',
+  'revoked_left_in_store', 'revocation_unconfirmed_left_in_store'];
 
 function parseResult(value: unknown, requestId: string): ActionResult | null {
   if (!exact(value, ['requestId', 'outcome', 'connection']) || value.requestId !== requestId || typeof value.outcome !== 'string' || !outcomes.includes(value.outcome)) return null;

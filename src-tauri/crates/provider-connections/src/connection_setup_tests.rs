@@ -39,6 +39,9 @@ struct FakeVault {
     /// A locked Linux store: it does not unlock, and answers a removal as if it
     /// had no such entry.
     locked: Arc<AtomicBool>,
+    /// The store locks right after the first save.
+    locks_after_save: bool,
+    read_fails: bool,
     remove_fails: bool,
 }
 
@@ -62,6 +65,9 @@ impl Vault for FakeVault {
         let mut kept = self.kept.lock().unwrap();
         kept.puts += 1;
         kept.values.insert(id.id(), value.to_vec());
+        if self.locks_after_save {
+            self.locked.store(true, Ordering::SeqCst);
+        }
         if self.failing_put == Some(kept.puts) {
             return Err(Failure::VaultUnavailable);
         }
@@ -69,6 +75,9 @@ impl Vault for FakeVault {
     }
 
     fn get(&self, id: &SecretRef) -> crate::Result<Zeroizing<Vec<u8>>> {
+        if self.read_fails {
+            return Err(Failure::VaultUnavailable);
+        }
         let kept = self.kept.lock().unwrap();
         let value = kept.values.get(&id.id()).ok_or(Failure::NotConfigured)?;
         Ok(Zeroizing::new(value.clone()))
@@ -309,6 +318,7 @@ enum Answer {
 struct Reply {
     token: (u16, &'static str),
     identity: (u16, &'static str),
+    revoke: (u16, &'static str),
 }
 
 impl Default for Reply {
@@ -316,6 +326,7 @@ impl Default for Reply {
         Self {
             token: (200, TOKEN_BODY),
             identity: (200, IDENTITY_BODY),
+            revoke: (200, "{}"),
         }
     }
 }
@@ -352,6 +363,8 @@ fn serve(reply: Reply) -> String {
             };
             let (status, body) = if head.starts_with("POST /token") {
                 reply.token
+            } else if head.starts_with("POST /revoke") {
+                reply.revoke
             } else {
                 reply.identity
             };
@@ -872,21 +885,199 @@ async fn a_locked_store_disconnects_and_revokes_nothing() {
     assert!(vault.values().is_empty());
 }
 
+fn listed(profile: &Profile) -> usize {
+    ProviderStore::read_snapshot(&profile.path).unwrap().len()
+}
+
 #[tokio::test]
-async fn a_secret_which_cannot_be_removed_is_not_called_disconnected() {
+async fn a_secret_which_cannot_be_removed_keeps_the_connection_for_another_try() {
     let _gate = TEST_GATE.lock().await;
     let (profile, vault) = (profile(), FakeVault::default());
+    let (google, _) = google(Answer::Permission, Reply::default());
+    let account = gmail(&profile, &vault, google, true, typed("synthetic-secret")).await;
+    assert_eq!(acknowledge(&profile, &account.request_id), "none");
     let saved = key(&profile, &vault, typed("synthetic-key")).await;
     assert_eq!(acknowledge(&profile, &saved.request_id), "none");
+    let rows = [
+        (account.connection.unwrap(), ConnectionKind::Gmail),
+        (saved.connection.unwrap(), ConnectionKind::Provider),
+    ];
     let stuck = FakeVault {
         remove_fails: true,
         ..vault.clone()
     };
+    for (row, kind) in &rows {
+        assert_eq!(
+            disconnect_row(&profile, &stuck, row, *kind).await,
+            "left_in_store"
+        );
+    }
+    assert_eq!(listed(&profile), 2);
+    assert_eq!(vault.values().len(), 3);
+    for (row, kind) in &rows {
+        assert_eq!(
+            disconnect_row(&profile, &vault, row, *kind).await,
+            "disconnected"
+        );
+    }
+    assert_eq!(listed(&profile), 0);
+    assert!(vault.values().is_empty());
+}
+
+/// What a disconnection leaves when the program ends at the removal.
+#[tokio::test]
+async fn a_disconnection_removes_the_secret_before_it_disables_the_connection() {
+    let _gate = TEST_GATE.lock().await;
+    let (profile, vault) = (profile(), FakeVault::default());
+    let saved = key(&profile, &vault, typed("synthetic-key")).await;
+    assert_eq!(acknowledge(&profile, &saved.request_id), "none");
     let row = saved.connection.unwrap();
-    assert_eq!(
-        disconnect_row(&profile, &stuck, &row, ConnectionKind::Provider).await,
-        "left_in_store"
+    let mut store = ProviderStore::open(&profile.path).unwrap();
+    // The catalog refuses the change which would disable the connection.
+    rusqlite::Connection::open(&profile.path)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER refuse BEFORE UPDATE ON provider_connections BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+        .unwrap();
+    assert!(
+        store
+            .disconnect_provider(row.id, row.generation, &vault)
+            .is_err()
     );
+    assert!(vault.values().is_empty());
+    assert_eq!(listed(&profile), 1);
+}
+
+async fn revoke_row(
+    profile: &Profile,
+    vault: &FakeVault,
+    row: &ConnectionStatus,
+    status: u16,
+) -> &'static str {
+    let input = RevokeInput {
+        request_id: Uuid::new_v4().to_string(),
+        id: row.id.to_string(),
+        generation: row.generation.to_string(),
+    };
+    let server = serve(Reply {
+        revoke: (status, "{}"),
+        ..Default::default()
+    });
+    let result = revoke_google_with(
+        profile.path.clone(),
+        input,
+        vault.clone(),
+        format!("{server}/revoke"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(acknowledge(profile, &result.request_id), "none");
+    result.outcome
+}
+
+#[tokio::test]
+async fn a_revocation_says_what_google_confirmed_and_what_stayed_in_the_store() {
+    let _gate = TEST_GATE.lock().await;
+    for (status, remove_fails, outcome, rows) in [
+        (200, false, "revoked", 0),
+        (400, false, "revocation_unconfirmed", 1),
+        (200, true, "revoked_left_in_store", 0),
+        (400, true, "revocation_unconfirmed_left_in_store", 1),
+    ] {
+        let (profile, vault) = (profile(), FakeVault::default());
+        let (google, _) = google(Answer::Permission, Reply::default());
+        let account = gmail(&profile, &vault, google, true, typed("synthetic-secret")).await;
+        assert_eq!(acknowledge(&profile, &account.request_id), "none");
+        let row = account.connection.unwrap();
+        let during = FakeVault {
+            remove_fails,
+            ..vault.clone()
+        };
+        assert_eq!(revoke_row(&profile, &during, &row, status).await, outcome);
+        assert_eq!(listed(&profile), rows, "{outcome}");
+        assert_eq!(vault.values().len(), if remove_fails { 2 } else { 0 });
+        if rows == 0 {
+            continue;
+        }
+        // It stays listed, and can be disconnected to remove what is left.
+        if remove_fails {
+            assert_eq!(
+                disconnect_row(&profile, &during, &row, ConnectionKind::Gmail).await,
+                "left_in_store"
+            );
+            assert_eq!(listed(&profile), 1);
+        }
+        assert_eq!(
+            disconnect_row(&profile, &vault, &row, ConnectionKind::Gmail).await,
+            "disconnected"
+        );
+        assert_eq!(listed(&profile), 0);
+        assert!(vault.values().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_token_which_the_store_does_not_give_out_revokes_nothing() {
+    let _gate = TEST_GATE.lock().await;
+    let (profile, vault) = (profile(), FakeVault::default());
+    let (google, _) = google(Answer::Permission, Reply::default());
+    let account = gmail(&profile, &vault, google, true, typed("synthetic-secret")).await;
+    assert_eq!(acknowledge(&profile, &account.request_id), "none");
+    let row = account.connection.unwrap();
+    let refusing = FakeVault {
+        read_fails: true,
+        ..vault.clone()
+    };
+    assert_eq!(
+        revoke_row(&profile, &refusing, &row, 200).await,
+        "store_locked"
+    );
+    assert_eq!(vault.values().len(), 2);
+    // Still saved and active under the same revision.
+    let store = ProviderStore::open(&profile.path).unwrap();
+    assert!(store.resolve_gmail(row.id, row.generation).is_ok());
+    drop(store);
+    // A token which is truly gone does not hold the connection.
+    vault.kept.lock().unwrap().values.clear();
+    assert_eq!(
+        revoke_row(&profile, &vault, &row, 200).await,
+        "revocation_unconfirmed"
+    );
+}
+
+#[tokio::test]
+async fn a_first_save_which_a_locked_store_keeps_is_reported() {
+    let _gate = TEST_GATE.lock().await;
+    let (profile, vault) = (
+        profile(),
+        FakeVault {
+            locks_after_save: true,
+            ..Default::default()
+        },
+    );
+    let (google, _) = google(Answer::Permission, Reply::default());
+    let result = gmail(&profile, &vault, google, true, typed("synthetic-secret")).await;
+    assert_eq!(result.outcome, "left_in_store");
+    assert_eq!(vault.values(), ["synthetic-secret"]);
+}
+
+#[tokio::test]
+async fn a_key_which_a_refusing_catalog_leaves_behind_is_reported() {
+    let _gate = TEST_GATE.lock().await;
+    for (remove_fails, outcome) in [(false, "unavailable"), (true, "left_in_store")] {
+        let profile = profile();
+        let vault = FakeVault {
+            remove_fails,
+            ..Default::default()
+        };
+        drop(ProviderStore::open(&profile.path).unwrap());
+        rusqlite::Connection::open(&profile.path)
+            .unwrap()
+            .execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON provider_connections BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+            .unwrap();
+        let result = key(&profile, &vault, typed("synthetic-key")).await;
+        assert_eq!(result.outcome, outcome);
+        assert_eq!(vault.values().len(), usize::from(remove_fails));
+    }
 }
 
 #[tokio::test]

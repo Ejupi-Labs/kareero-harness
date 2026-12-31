@@ -1071,11 +1071,45 @@ describe('a removal which did not happen', () => {
     ui.controller.dispose();
   });
 
-  it('asks for a review when a secret may remain', async () => {
+  it('keeps the connection, without a review, when a secret could not be removed', async () => {
     const ui = await disconnecting('native-disconnect');
     await ui.answer('left_in_store');
-    expect(ui.message()).toContain('its secret could not be removed');
-    expect(ui.message()).toContain('com.ejupilabs.kareero.connections');
+    expect(ui.message()).toBe('Kareero could not remove everything this connection keeps in your computer’s password store, so the connection is still saved. Unlock the store, then disconnect again.');
+    expect(ui.element('native-ack')).toBeNull();
+    expect(ui.host.querySelector('[data-connection-action="native-disconnect"]')?.getAttribute('aria-disabled')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it.each([
+    ['revoked_left_in_store', 'Google access was revoked', 'Your other connections use similar names, so keep their entries. Delete the unused ones there.'],
+    ['revocation_unconfirmed_left_in_store', 'Google did not confirm the revocation, so remove Kareero’s access in your Google Account.', 'then choose Disconnect to try again.'],
+  ])('says what Google confirmed and what may remain after %s, and asks for a review', async (outcome, confirmed, remains) => {
+    const rows: unknown[] = [saved('gmailSend')];
+    const ui = await connecting({rows});
+    ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-revoke"]')!.click();
+    ui.click('native-confirm','gmail');
+    // A confirmed revocation takes the connection off the list; an unconfirmed one stays.
+    if (outcome === 'revoked_left_in_store') rows.length = 0;
+    else rows[0] = {...saved('gmailSend'), state:'revocationUnconfirmed'};
+    await ui.answer(outcome);
+    expect(ui.message()).toContain(confirmed); expect(ui.message()).toContain(remains);
+    expect(ui.message()).toContain('Review the current connections before continuing.');
+    ui.click('native-ack'); await ui.settle();
+    expect(ui.message()).toContain('You can make another change.');
+    ui.controller.dispose();
+  });
+
+  it('offers to disconnect a connection with an unconfirmed revocation, not to revoke it again', async () => {
+    const ui = await connecting({rows: [{...saved('gmailSend'), state:'revocationUnconfirmed'}]});
+    expect(ui.host.querySelector('[data-connection-action="native-disconnect"]')).not.toBeNull();
+    expect(ui.host.querySelector('[data-connection-action="native-revoke"]')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('says what may remain when the page did not start the revocation', async () => {
+    const ui = await connecting({latest: () => settled('revoked_left_in_store')});
+    expect(ui.message()).toContain('Google access was revoked');
+    expect(ui.message()).toContain('Entries may remain');
     ui.controller.dispose();
   });
 });
@@ -1137,6 +1171,19 @@ describe('stopping a sign-in', () => {
     ui.controller.dispose();
   });
 
+  it('offers no stop once Google has answered, and says what may be waiting', async () => {
+    let state = 'waiting';
+    const ui = await connecting({checked: () => ({requestId: ui.sent[0].input.requestId, state, result:null})});
+    ui.submit('gmail'); await ui.google();
+    expect(ui.element('native-stop')).not.toBeNull();
+    state = 'pending'; await ui.google();
+    expect(ui.message()).toBe('Kareero is no longer waiting for your browser and is finishing the sign-in. If your computer asks you to unlock its password store, unlock it.');
+    expect(ui.element('native-stop')).toBeNull();
+    await ui.answer('not_stored');
+    expect(ui.message()).toContain('could not confirm');
+    ui.controller.dispose();
+  });
+
   it('offers no stop while a key is typed', async () => {
     const ui = await connecting();
     ui.submit('api-key'); await ui.google();
@@ -1157,6 +1204,7 @@ describe('stopping a sign-in', () => {
     expect(ui.message()).toBe(ended); expect(ui.announce.mock.calls.flat().at(-1)).toBe(ended);
     expect(ui.element('native-stop')).toBeNull();
     ui.click('native-ack'); await ui.settle();
+    expect(ui.message()).toBe('The sign-in was cancelled. Gmail was not connected. Choose Set up to try again. You can make another change.');
     expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBeNull();
     ui.controller.dispose();
   });

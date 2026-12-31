@@ -599,48 +599,65 @@ impl ProviderStore {
         Ok(statuses)
     }
 
-    /// Disable before deleting an owned API credential. CLI authentication is
+    /// Delete an owned API credential, then disable its record, so a record
+    /// whose credential remains stays listed. CLI authentication is
     /// user-managed and is not modified by Kareero. A store which does not
-    /// unlock is found before anything changes, so the connection stays.
+    /// unlock is found before anything changes.
     pub fn disconnect_provider<V: Vault>(
         &mut self,
         id: Uuid,
         generation: Uuid,
         vault: &V,
     ) -> std::result::Result<(), ConnectFailure> {
-        let secret = match self.resolve(id, generation)?.route {
-            ProviderRoute::OpenAiApi { credential_ref, .. } => {
-                Some(SecretRef::parse(&credential_ref)?)
-            }
-            _ => None,
-        };
-        if secret.is_some() {
+        if let ProviderRoute::OpenAiApi { credential_ref, .. } = self.resolve(id, generation)?.route
+        {
+            let secret = SecretRef::parse(&credential_ref)?;
             vault.unlock()?;
-        }
-        self.disable(id, generation)?;
-        if let Some(secret) = secret {
             vault
                 .remove(&secret)
                 .map_err(|_| ConnectFailure::LeftInStore)?;
         }
-        Ok(())
+        Ok(self.disable(id, generation)?)
     }
 
-    /// A local disconnect does not revoke the broader Google project grant.
+    /// A local disconnect does not revoke the broader Google project grant. A
+    /// connection whose revocation is unconfirmed is already disabled; this
+    /// removes what it still keeps and takes it off the list.
     pub fn disconnect_gmail<V: Vault>(
         &mut self,
         id: Uuid,
         generation: Uuid,
         vault: &V,
     ) -> std::result::Result<(), ConnectFailure> {
-        self.resolve_gmail(id, generation)?;
+        let unconfirmed = self.unconfirmed_revocation(id, generation)?;
+        let revoking = unconfirmed.is_some();
+        let account = match unconfirmed {
+            Some(account) => account,
+            None => self.resolve_gmail(id, generation)?,
+        };
         vault.unlock()?;
-        let account = self.disable_gmail(id, generation)?;
-        if crate::gmail::remove_owned_secrets(vault, &account) {
-            Ok(())
-        } else {
-            Err(ConnectFailure::LeftInStore)
+        if !crate::gmail::remove_owned_secrets(vault, &account) {
+            return Err(ConnectFailure::LeftInStore);
         }
+        if revoking {
+            self.db.execute("UPDATE gmail_connections SET revocation='none' WHERE id=?1 AND active=0 AND revocation='unconfirmed'", [id.to_string()]).map_err(|_| Failure::Unavailable)?;
+        } else {
+            self.disable_gmail(id, generation)?;
+        }
+        Ok(())
+    }
+
+    /// The listed account whose revocation Google did not confirm. The list
+    /// shows the revision which it had before it was disabled.
+    fn unconfirmed_revocation(&self, id: Uuid, generation: Uuid) -> Result<Option<GmailAccount>> {
+        let encoded: Option<String> = self.db.query_row("SELECT config FROM gmail_connections WHERE id=?1 AND active=0 AND revocation='unconfirmed'", [id.to_string()], |row| row.get(0)).optional().map_err(|_| Failure::Unavailable)?;
+        let Some(encoded) = encoded else {
+            return Ok(None);
+        };
+        let account: GmailAccount =
+            serde_json::from_str(&encoded).map_err(|_| Failure::Unavailable)?;
+        account.validate()?;
+        Ok((account.id == id && account.generation == generation).then_some(account))
     }
 
     /// Disable first; secret removal may then be attempted without reviving it.

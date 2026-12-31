@@ -145,18 +145,32 @@ pub async fn revoke_google_grant<V: Vault>(
     generation: Uuid,
     vault: &V,
 ) -> std::result::Result<RevocationOutcome, ConnectFailure> {
-    // A locked store holds the token which revokes, so nothing is changed.
-    store.resolve_gmail(id, generation)?;
+    revoke_at(store, id, generation, vault, REVOKE).await
+}
+
+pub(crate) const REVOKE: &str = "https://oauth2.googleapis.com/revoke";
+
+pub(crate) async fn revoke_at<V: Vault>(
+    store: &mut ProviderStore,
+    id: Uuid,
+    generation: Uuid,
+    vault: &V,
+    endpoint: &str,
+) -> std::result::Result<RevocationOutcome, ConnectFailure> {
+    // The store holds the token which revokes. When it does not give it out,
+    // nothing is changed.
+    let refresh = store.resolve_gmail(id, generation)?.refresh_token;
     vault.unlock()?;
+    let secret = match vault.get(&refresh) {
+        Ok(secret) => Some(secret),
+        Err(Failure::NotConfigured) => None,
+        Err(_) => return Err(ConnectFailure::StoreLocked),
+    };
     let account = store.begin_google_revocation(id, generation)?;
     let mut confirmed = false;
-    if let (Ok(secret), Ok(client)) = (vault.get(&account.refresh_token), client())
+    if let (Some(secret), Ok(client)) = (secret, client())
         && let Ok(token) = std::str::from_utf8(&secret)
-        && let Ok(response) = client
-            .post("https://oauth2.googleapis.com/revoke")
-            .form(&[("token", token)])
-            .send()
-            .await
+        && let Ok(response) = client.post(endpoint).form(&[("token", token)]).send().await
     {
         confirmed = response.status().is_success();
     }

@@ -10,6 +10,7 @@ use provider_connections::oauth;
 use provider_connections::vault::SecretPurpose;
 use std::{
     ffi::OsString,
+    future::Future,
     io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -23,7 +24,7 @@ const APP_IDENTIFIER: &str = "com.ejupilabs.kareero";
 const CATALOG: &str = "provider-connections.sqlite3";
 /// How this program starts itself to open the browser. Not for a person to run.
 const OPEN_URL: &str = "open-url";
-const STORE_ENTRY: &str = "under a name containing com.ejupilabs.kareero.connections";
+const STORE_ENTRY: &str = "under a name containing com.ejupilabs.kareero.connections. Your other connections use similar names, so keep their entries";
 
 const USAGE: &str = "Usage: kareero-connection-secret add-openai --model MODEL_ID
        kareero-connection-secret connect-gmail --client-id CLIENT_ID
@@ -54,7 +55,7 @@ fn main() -> ExitCode {
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime.block_on(run(program, args)),
+        Ok(runtime) => runtime.block_on(run(program, args, Folders::of_this_user(), &SystemStore)),
         Err(_) => Err("Kareero could not start. Run the command again.".to_owned()),
     };
     // A terminal which was closed cannot be written to; that is not a crash.
@@ -263,9 +264,7 @@ fn clear_failure(outcome: &str, service: Service, disconnecting: bool) -> Option
             "store_missing" => format!(
                 "Kareero found no password store it can use, {kept} Start your password store, then run the command again."
             ),
-            "left_in_store" => format!(
-                "The connection was disconnected in Kareero, but its secret could not be removed. An entry may remain in your computer's password store, {STORE_ENTRY}. Delete it there."
-            ),
+            "left_in_store" => "Kareero could not remove everything this connection keeps in your computer's password store, so the connection is still saved. Unlock the store, then run the command again.".to_owned(),
             _ => return None,
         });
     }
@@ -488,6 +487,68 @@ async fn interrupted() {
     }
 }
 
+/// Where the usual catalog is, and what chose that folder.
+struct Folders {
+    data: Option<PathBuf>,
+    data_home: Option<OsString>,
+}
+
+impl Folders {
+    fn of_this_user() -> Self {
+        Self {
+            data: dirs::data_local_dir(),
+            data_home: std::env::var_os("XDG_DATA_HOME"),
+        }
+    }
+}
+
+/// The two setups which save a secret. A test stands in for them, to see what
+/// the terminal hands to each without opening a password store.
+trait Setups {
+    async fn add_openai(
+        &self,
+        path: PathBuf,
+        input: ConfigureInput,
+        ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+        interrupt: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<ConnectionAction, &'static str>;
+
+    async fn connect_gmail(
+        &self,
+        path: PathBuf,
+        input: ConnectGmailInput,
+        ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+        interrupt: impl Future<Output = ()> + Send + 'static,
+        open: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Result<ConnectionAction, &'static str>;
+}
+
+/// The setups which use this computer's password store.
+struct SystemStore;
+
+impl Setups for SystemStore {
+    async fn add_openai(
+        &self,
+        path: PathBuf,
+        input: ConfigureInput,
+        ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+        interrupt: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<ConnectionAction, &'static str> {
+        actions::configure_from_terminal(path, input, ask, interrupt).await
+    }
+
+    async fn connect_gmail(
+        &self,
+        path: PathBuf,
+        input: ConnectGmailInput,
+        ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+        interrupt: impl Future<Output = ()> + Send + 'static,
+        open: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Result<ConnectionAction, &'static str> {
+        actions::connect_gmail_from_terminal(path, input, ask, interrupt, open).await
+    }
+}
+
 fn not_started(code: &str, unusable: &str) -> String {
     if code == "invalid_input" {
         unusable.to_owned()
@@ -496,14 +557,14 @@ fn not_started(code: &str, unusable: &str) -> String {
     }
 }
 
-async fn run(program: String, args: Vec<OsString>) -> Said {
+async fn run(program: String, args: Vec<OsString>, folders: Folders, setups: &impl Setups) -> Said {
     let Some(command) = Command::parse(args) else {
         return Err(USAGE.to_owned());
     };
     let given = command.get("--store").map(PathBuf::from);
     let path = match &given {
         Some(path) => path.clone(),
-        None => app_catalog(dirs::data_local_dir().ok_or_else(|| {
+        None => app_catalog(folders.data.ok_or_else(|| {
             "Kareero could not find your data folder. Give its catalog with --store. Nothing was saved."
                 .to_owned()
         })?),
@@ -511,7 +572,7 @@ async fn run(program: String, args: Vec<OsString>) -> Said {
     usable_catalog(&path)?;
     let invocation = Invocation {
         program,
-        given_store: printed_store(given.as_deref(), std::env::var_os("XDG_DATA_HOME"), &path),
+        given_store: printed_store(given.as_deref(), folders.data_home, &path),
         path: path.clone(),
     };
     let request_id = Uuid::new_v4().to_string();
@@ -565,9 +626,9 @@ async fn run(program: String, args: Vec<OsString>) -> Said {
                     model: command.text("--model"),
                 },
             };
-            let result =
-                actions::configure_from_terminal(path, input, hidden_prompt, interrupted())
-                    .await
+            let result = setups
+                .add_openai(path, input, hidden_prompt, interrupted())
+                .await
                     .map_err(|code| {
                     not_started(code, "That model name cannot be used. Copy the model's identifier and run the command again. Nothing was saved.")
                 })?;
@@ -579,14 +640,9 @@ async fn run(program: String, args: Vec<OsString>) -> Said {
                 client_id: command.text("--client-id"),
                 use_native_client_secret: true,
             };
-            let result = actions::connect_gmail_from_terminal(
-                path,
-                input,
-                hidden_prompt,
-                interrupted(),
-                open_apart,
-            )
-            .await
+            let result = setups
+                .connect_gmail(path, input, hidden_prompt, interrupted(), open_apart)
+                .await
                     .map_err(|code| {
                         not_started(code, "That is not a Google client ID. A client ID ends in .apps.googleusercontent.com. Copy it again and run the command again. Nothing was saved.")
                     })?;
@@ -696,12 +752,116 @@ mod tests {
                 store.into(),
             ];
             // A refused store ends before anything could be asked.
-            let said = run("helper".into(), args).await.unwrap_err();
+            let said = run("helper".into(), args, Folders::of_this_user(), &SystemStore)
+                .await
+                .unwrap_err();
             assert!(said.starts_with(start), "{said}");
             assert!(said.ends_with("Nothing was saved."), "{said}");
         }
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
         assert!(usable_catalog(&folder.path().join(CATALOG)).is_ok());
+    }
+
+    /// Stands in for both setups: it notes what it was handed, records a change
+    /// under the same request and reports that the cause is unknown.
+    #[derive(Default)]
+    struct Handed(std::sync::Mutex<Vec<&'static str>>);
+
+    impl Handed {
+        async fn end(
+            &self,
+            path: PathBuf,
+            request_id: String,
+            handed: &[&'static str],
+        ) -> Result<ConnectionAction, &'static str> {
+            self.0.lock().unwrap().extend(handed);
+            let input = ConfigureInput {
+                request_id,
+                route: ConfigureRoute::LocalServer {
+                    port: 4321,
+                    model: "fixture".into(),
+                },
+            };
+            let mut result = actions::configure(path, input, |_| unreachable!()).await?;
+            result.outcome = "unavailable";
+            result.connection = None;
+            Ok(result)
+        }
+    }
+
+    impl Setups for Handed {
+        async fn add_openai(
+            &self,
+            path: PathBuf,
+            input: ConfigureInput,
+            ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+            interrupt: impl Future<Output = ()> + Send + 'static,
+        ) -> Result<ConnectionAction, &'static str> {
+            let handed = [name(&ask), name(&interrupt)];
+            self.end(path, input.request_id, &handed).await
+        }
+
+        async fn connect_gmail(
+            &self,
+            path: PathBuf,
+            input: ConnectGmailInput,
+            ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+            interrupt: impl Future<Output = ()> + Send + 'static,
+            open: impl Fn(&str) -> bool + Send + Sync + 'static,
+        ) -> Result<ConnectionAction, &'static str> {
+            let handed = [name(&ask), name(&interrupt), name(&open)];
+            self.end(path, input.request_id, &handed).await
+        }
+    }
+
+    /// Which function a value is, told by its type and without running it.
+    fn name<T>(_: &T) -> &'static str {
+        let full = std::any::type_name::<T>();
+        ["hidden_prompt", "interrupted", "open_apart"]
+            .into_iter()
+            .find(|name| full.contains(name))
+            .unwrap_or(full)
+    }
+
+    #[tokio::test]
+    async fn each_setup_is_handed_the_terminal_and_a_chosen_data_folder_is_printed() {
+        let _gate = ONE_AT_A_TIME.lock().await;
+        for (command, option, value, handed) in [
+            (
+                "add-openai",
+                "--model",
+                "fixture",
+                &["hidden_prompt", "interrupted"][..],
+            ),
+            (
+                "connect-gmail",
+                "--client-id",
+                "synthetic.apps.googleusercontent.com",
+                &["hidden_prompt", "interrupted", "open_apart"][..],
+            ),
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            std::fs::create_dir(data.path().join(APP_IDENTIFIER)).unwrap();
+            let folders = Folders {
+                data: Some(data.path().to_owned()),
+                data_home: Some(data.path().into()),
+            };
+            let setups = Handed::default();
+            let args = words(&[command, option, value]);
+            let said = run("helper".into(), args, folders, &setups)
+                .await
+                .unwrap_err();
+            // Windows has no open_apart of its own to hand over.
+            #[cfg(unix)]
+            assert_eq!(*setups.0.lock().unwrap(), handed);
+            #[cfg(not(unix))]
+            assert_eq!(setups.0.lock().unwrap().len(), handed.len());
+            if cfg!(target_os = "linux") {
+                let store = app_catalog(data.path().to_owned());
+                let store = format!("--store {}", shell_word(&store.to_string_lossy()));
+                assert!(said.contains(&store), "{said}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -889,7 +1049,7 @@ mod tests {
         let (_folder, invocation) = profile();
         for (outcome, sentence) in [
             ("store_locked", "so nothing was removed"),
-            ("left_in_store", "its secret could not be removed"),
+            ("left_in_store", "so the connection is still saved"),
         ] {
             let mut result = local(&invocation.path).await;
             result.outcome = outcome;
