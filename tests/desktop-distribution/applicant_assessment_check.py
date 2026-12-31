@@ -56,6 +56,9 @@ CASES["writing-return"] = (WRITING + "writing_command::restart::"
                            "lost_writing_reply_recovers_the_original_source_after_writer_exit")
 CHECKS.update({name: "KAREERO_WRITING_CHECK " + name for name in (*SETUP, *COEXISTENCE, *COMMANDS)})
 CHECKS["writing-return"] = "KAREERO_WRITING_CHECK fresh-reader confirmed=1 sources=1"
+WRITING_FACTS = "each_fact_of_the_writing_pair_refuses_in_its_own_answer"
+CASES[WRITING_FACTS] = WRITING + "store_initialization::" + WRITING_FACTS
+CHECKS[WRITING_FACTS] = "KAREERO_WRITING_CHECK " + WRITING_FACTS
 LETTER_CUSTODY = (
     "writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effects",
     "writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_historical_body",
@@ -154,6 +157,8 @@ SOURCE_PROCESS_CASES = (
     "source_check_rejects_stale_evidence_held_by_another_process",
     "first_source_check_can_commit_before_a_later_check",
 )
+COMPANY_PAGE_FACTS = "each_fact_of_a_company_page_guard_refuses_in_its_own_answer"
+NOTE_EDITOR_FACTS = "each_fact_of_a_note_editor_refuses_in_its_own_answer"
 SELECTED_EMPLOYER = "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal"
 COLD_EMPLOYER = "KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1"
 SOURCE_CHECKS = {
@@ -164,9 +169,13 @@ SOURCE_CHECKS = {
         "KAREERO_COMPANY_SHELF_CHECK source same=1 roundtrip=1",
     **{name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in SOURCE_PROCESS_CASES},
     NAMED_PAGE: "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
+    COMPANY_PAGE_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + COMPANY_PAGE_FACTS,
+    NOTE_EDITOR_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + NOTE_EDITOR_FACTS,
 }
 CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASES else "") + name
               for name in SOURCE_CHECKS})
+CASES.update({name: SOURCE_OWNER + "held_pair::" + name
+              for name in (COMPANY_PAGE_FACTS, NOTE_EDITOR_FACTS)})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
 DISCOVERY_FEATURE = "protected-employer-discovery"
@@ -217,6 +226,7 @@ EMPLOYER_TRANSACTION_CASES = {
     "original_account_reopens_the_pending_request_and_anchors_its_exact_successor": "tests",
     "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
     REINSTATEMENT_TRANSACTION: "transaction_tests",
+    "each_fact_of_a_decision_write_refuses_in_its_own_answer": "transaction_tests",
 }
 EMPLOYER_STORAGE = (*ENROLLED_EMPLOYER_CASES, *EMPLOYER_TRANSACTION_CASES)
 COMPANY_FAILURE_CASES = (*COMPANY_CASES, *EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES)
@@ -234,6 +244,7 @@ REPORT_STORAGE = (
     "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
     "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered",
     "a_change_between_two_checks_of_one_answer_is_refused_in_that_answer",
+    "each_fact_of_a_first_report_save_refuses_in_its_own_answer",
 )
 CASES.update({name: REPORT_OWNER + name for name in REPORT_STORAGE})
 CHECKS.update({name: "KAREERO_REPORT_STORAGE_CHECK " + name for name in REPORT_STORAGE})
@@ -1152,7 +1163,7 @@ def prove_history_cases(home, binary):
 # they name every case exactly once.
 PART_CASES = {
     "records": ("two-goals", "fresh-reader", "late-names", *COMMANDS, *SETUP, *COEXISTENCE,
-                "writing-return", *LOCAL_LETTER_CASES,
+                "writing-return", WRITING_FACTS, *LOCAL_LETTER_CASES,
                 *(name for names in (*RENUMBERED.values(), *PERSONAL_REFUSAL.values()) for name in names),
                 *REPORT_STORAGE),
     "company": (*(case for case in COMPANY_CASES if case != SELECTED_EMPLOYER), *PRIVATE_EXPERIENCE_CASES),

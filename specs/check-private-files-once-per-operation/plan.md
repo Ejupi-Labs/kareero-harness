@@ -96,8 +96,28 @@ Admission is unchanged. The saved goal still holds navigation during a visit, a 
 
 ## Tests
 
-The private SQLite crate has a development feature, `asked-questions`, which reports the start and the end of each question. An ordinary build does not contain it. The application tests join it with a count of route checks. Reports, corrections, withdrawals, responses, recoveries, first uses of the stores, note saves and the company commands in the account cases all require between one and four route checks for every question, and in a flat answer exactly one before and one after the own facts. A first save must also ask every kind of question. The count follows the thread of the test, so it does not see a command which answers on its worker, such as the company note command. The direct save of a note covers its store.
+The private SQLite crate has a development feature, `asked-questions`, which reports the start and the end of each question. An ordinary build does not contain it. The application tests join it with a count of route checks. Reports, corrections, withdrawals, responses, recoveries, first uses of the stores, note saves and the company commands in the account cases all require between one and four route checks for every question, and in a flat answer exactly one before and one after the own facts. A first save must also ask every kind of question. A counted run in which SQLite asks no question fails, unless the command was refused before it opened a store. The count follows the thread of the test, so it does not see a command which answers on its worker: the company note, the visit of the Application history and the shelf of the followed companies. A run of one of these fails if it does ask on this thread. The note's store is counted by the direct save of a note, and the reading and saving of the company's application history are counted directly.
+
+The observer also reports whether each question was allowed, so a test can require the refusal from the very answer during which a fact changed.
 
 The second test hook changes an original at one of the two points between the checks of one answer. It exists only in tests. The refusal case uses it for the owner record, the marker of the first use, the database, its journal and the enrollment log, and for a visit or a decision which ends meanwhile.
 
-The checks of the shared answer, the report store and the command order were switched off one at a time in a copy. The own facts of the other stores were not. The cases notice when the first or the last route check, the own facts as a whole, the stage change of a write, or the watches, the visit or the decision in step 4 are missing, and when a guard verifies the route once more. They do not notice when only the owner's directories, the record, the marker, the pair, the visit or the decision is missing from step 2, or only the owner's watches from step 4. Another part of the same answer covers the same object: the route, or the watches and facts of step 4. With both missing, the cases fail for the record, the marker, the pair, the visit and the decision.
+The checks of the shared answer, the report store and the command order were switched off one at a time in a copy. The cases notice when the first or the last route check, the own facts as a whole, the stage change of a write, or the watches, the visit or the decision in step 4 are missing, and when a guard verifies the route once more. They do not notice when only the owner's directories, the record, the marker, the pair, the visit or the decision is missing from step 2, or only the owner's watches from step 4. Another part of the same answer covers the same object: the route, or the watches and facts of step 4. With both missing, the cases fail for the record, the marker, the pair, the visit and the decision.
+
+Each own fact of the other stores was switched off in the same way. The case named here fails without it.
+
+| Own fact | Case which notices |
+| --- | --- |
+| The decision request is undisputed, its review is live, the exact original is kept and it belongs to the same applicant. | `each_fact_of_a_decision_write_refuses_in_its_own_answer` |
+| A first report save belongs to the same applicant, its goal and Campaign files are held and its settlement holds in the last step. | `each_fact_of_a_first_report_save_refuses_in_its_own_answer` |
+| The watches of the writing preference pair. | `each_fact_of_the_writing_pair_refuses_in_its_own_answer` |
+| The visit, the watches of the pair and the review of a company page, and the owner and original files of the employer behind it. | `each_fact_of_a_company_page_guard_refuses_in_its_own_answer` |
+| A note editor lapses, or the employer behind a note changes. | `each_fact_of_a_note_editor_refuses_in_its_own_answer` |
+| The visit of a note opened from History. | `only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal` |
+| The goal and the decision visit around the company read while earlier mail is read, in the protected discovery build. | `return_to_the_original_interview_after_restoring_the_employer` |
+
+No case notices the following when it alone is left out:
+
+- The files of the writing preference pair, and the files of a company page pair when it is read or written. The watches of the same answer cover the same files. With both missing, the case fails.
+- The continuity of the company root's review. It holds the identity of the same originals which the route checks verify.
+- The directories of the decision owner while earlier mail is read, which the route checks also verify, and the view and company root of that read, which the same visit verifies again outside the answers of SQLite.

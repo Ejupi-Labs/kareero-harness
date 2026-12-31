@@ -245,6 +245,83 @@ fn save_outcome(company: &mut Company<'_>, draft: &Value, kind: &str) {
 }
 
 impl Entries {
+    /// A note editor which lapses, and a company file which changes, refuse
+    /// the answer of the note store during which it happens.
+    pub(crate) fn refuse_each_fact_of_a_note_editor(
+        profile: &std::path::Path,
+        issuer: &dyn ApplicantAuthority,
+        goal: Uuid,
+        follow: Uuid,
+        database: &std::path::Path,
+    ) {
+        use crate::applicant_enrollment_bootstrap::linux::anchor::route_checks::{self, Between};
+        use crate::saved_goal_entries::feature::employer_decisions::experience::test_clock;
+        use std::{io::Write as _, time::Duration};
+        with_company(profile, issuer, goal, follow, |mut company| {
+            let open = |company: &Company<'_>| {
+                let input = json!({
+                    "entry":company.entry,"action":"open-company","evidence":company.evidence
+                });
+                get_ipc_response(company.main, native_request(PRIVATE_COMMAND, input))
+            };
+            // The note store answers only once a note is saved.
+            let editor = company.call(
+                PRIVATE_COMMAND,
+                json!({"entry":company.entry,"action":"open-company","evidence":company.evidence}),
+                json!({}),
+            )["editor"]
+                .clone();
+            let saved = company.call(
+                PRIVATE_COMMAND,
+                json!({"entry":company.entry,"action":"save","location":"company"}),
+                json!({"editor":editor,"text":NOTE}),
+            );
+            assert_eq!(saved["status"], "recorded");
+            // The first editor keeps its review, and the note store answers
+            // last when another is opened.
+            company.read_again();
+            assert!(open(&company).is_ok());
+            let (reply, questions) = route_checks::questions(|| open(&company));
+            assert!(reply.is_ok() && questions > 1);
+            for between in [Between::RouteAndOwnFacts, Between::OwnFactsAndRoute] {
+                for lapses in [true, false] {
+                    let original = std::fs::read(database).unwrap();
+                    let changed = database.to_path_buf();
+                    let change = move || {
+                        if lapses {
+                            test_clock::run_ahead(Duration::from_secs(3600));
+                        } else {
+                            std::fs::OpenOptions::new()
+                                .append(true)
+                                .open(changed)
+                                .unwrap()
+                                .write_all(b" ")
+                                .unwrap();
+                        }
+                    };
+                    let (reply, allowed) = route_checks::answer_to_a_later_change(
+                        questions - 1,
+                        between,
+                        change,
+                        || open(&company),
+                    );
+                    test_clock::run_ahead(Duration::ZERO);
+                    std::fs::write(database, original).unwrap();
+                    let what = if lapses {
+                        "lapsed editor"
+                    } else {
+                        "changed company file"
+                    };
+                    assert!(!allowed, "a {what} was accepted {between:?}");
+                    assert!(reply.is_err(), "a note was shown despite a {what}");
+                    company.retire();
+                    company.read_again();
+                    assert!(open(&company).is_ok() && open(&company).is_ok());
+                }
+            }
+        });
+    }
+
     /// A note, priorities, a draft and an outcome for the followed company.
     pub(crate) fn save_company_records(
         profile: &std::path::Path,

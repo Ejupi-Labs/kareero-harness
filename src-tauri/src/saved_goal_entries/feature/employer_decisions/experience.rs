@@ -175,6 +175,32 @@ fn ready(editor: Uuid, current: Current) -> Value {
     json!({"status":"ready","editor":editor,"text":current.text})
 }
 
+/// The time at which an editor in use is compared with its end.
+fn editor_time() -> Instant {
+    let now = Instant::now();
+    #[cfg(test)]
+    let now = now + test_clock::ahead();
+    now
+}
+
+/// Lets a test reach the end of an editor while one answer is given.
+#[cfg(test)]
+pub(crate) mod test_clock {
+    use std::{cell::Cell, time::Duration};
+
+    thread_local! {
+        static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    pub(super) fn ahead() -> Duration {
+        AHEAD.with(Cell::get)
+    }
+
+    pub(crate) fn run_ahead(by: Duration) {
+        AHEAD.with(|ahead| ahead.set(by));
+    }
+}
+
 pub(super) struct NoteVisit<'a> {
     pub owner: &'a HeldWritingOwner<'a>,
     pub entry: store::Entry,
@@ -225,8 +251,8 @@ impl NoteVisit<'_> {
         run: impl FnOnce(Uuid, &dyn VisitCheck) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         let live = VisitParts {
-            full: || Instant::now() < expires && self.live.current(),
-            between_routes: || Instant::now() < expires && self.live.current_between_routes(),
+            full: || editor_time() < expires && self.live.current(),
+            between_routes: || editor_time() < expires && self.live.current_between_routes(),
         };
         if !live.current() {
             return Err(Unavailable);
