@@ -11,7 +11,7 @@ This specification states what Kareero must do. [Tasks](tasks.md) show which par
 | Followed companies | [Followed company contract](../follow-companies/contracts/followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow) and [its format](../follow-companies/contracts/company-shelf-reader.md#set-up-again-entry-version-2) |
 | Private notes | [Private note contract](../exclude-employer/contracts/keep-a-private-experience.md#set-up-private-notes-again) |
 | Application reports | [Prior application history](../record-prior-application/contracts/prior-application-history.md#set-up-application-reports-again) |
-| Employer exclusions | [Exclusion store contract](../exclude-employer/contracts/protect-the-original-exclusion-store.md#recovery-at-the-next-start) |
+| Protected employer exclusions | [Exclusion store contract](../exclude-employer/contracts/protect-the-original-exclusion-store.md#recovery-at-the-next-start) |
 | Panta request history and kept sources | [First use of Panta](contracts/panta-first-use.md) |
 
 ## Rules which stay
@@ -42,12 +42,13 @@ An ordinary store is a SQLite file in the application's data folder which Kareer
 | `application-followup` | The follow-up cannot be read and, with a journal, cannot be written. The form never appears. |
 | Portal passwords (`portal-credentials/credentials`) | Reads fail, so the page offers no **Add sign-in**. A save from the Linux or macOS terminal repairs it. On Windows nothing does. |
 | `browser-listings` | A file under 100 bytes is refused for reading and writing. |
-| `provider-connection-action-marker` | An empty file is refused before the code which could fill it, so no connection change can start. |
-| `provider-connections` | An empty file is refused. The page offers no **Set up**. |
+| `provider-connections` | An empty file is refused. The page offers no **Set up**. Adding a connection with `kareero-connection-secret` fills it. |
 | `goal-search` | A bare empty file works. With a journal, or partly written tables, a new search answers "unavailable". |
 | `pending-panta-sources-v2` | Reads wait 500 ms and then fail. |
 
 Stores which already publish a complete file (`application-packets`, `application-packet-closures`, `application-actions`, `goal-drafts`, `manual-listings`, `vacancy-sources`, `local-search-schedules`, `campaigns`) need no change for a first save. `goals`, `goal-vacancies` and `portal-authority` are repaired by their next ordinary opening. `career-profile` reads an empty file as empty. `goal-agent` is repaired at start.
+
+`provider-connection-action-marker` needs no change for a first save: it is replaced as a whole and an empty file records nothing, as the [connection contract](../provider-connections/contracts/native-connections.md) states. A journal which an earlier version left beside it is not ended by a replacement. A read beside such a journal fails, also beside a new marker which replaced an empty one, so no connection change can start until the journal is ended.
 
 ## Requirements
 
@@ -65,7 +66,7 @@ Stores which already publish a complete file (`application-packets`, `applicatio
   2. Unfinished first save: take SQLite's writer lock, which rolls the file back to empty, check again that it is empty and add the tables in that same file.
   3. Another process finished first: an ordinary caller opens that store. The two-column save refuses, as before.
   4. The file system cannot rename without replacing: create the final name exclusively and add the tables there. A stop then leaves an unfinished first save. No hard link is used, because a stop between link and unlink leaves two links and such a file stays refused.
-- **FR-06.** A new marker or catalog file is readable only by its owner. SQLite itself created the existing ones, normally with mode 0644, so for these two stores a file and journal which no one else can write are accepted.
+- **FR-06.** A new marker or catalog file is readable only by its owner; for the marker this is the complete file which a replacement writes. SQLite itself created the existing ones, normally with mode 0644, so for these two stores a file and journal which no one else can write are accepted.
 - **FR-07.** `goals`, `goal-search`, `career-profile` and `credentials` carry no application id. Before recovery they must show id 0, a known format version, the rollback header, their page size and the matching change counter. Another file is not rolled back.
 - **FR-08.** The document store answers "absent" for an unfinished first save, and the creation of a claimed two-column store may fill one. The claim and the imported bytes are otherwise unchanged.
 
@@ -75,7 +76,7 @@ An old empty marker or catalog does not prove that no connection action had star
 
 - **FR-09.** A process ends leftovers when it starts. One function, `recover_stopped_saves(root)`, keeps the present recovery of the Agent history and then ends an interrupted save in every store of the table below. It is called by the desktop, by `kareero-cli` (also the Linux campaign worker) before any command, and by the installed Windows campaign worker before its scheduler. A busy or unknown file stays unchanged and does not stop the next store.
 - **FR-10.** The desktop works in this order: data folder, ordinary stores, protected stores, Panta request history, scheduler, window. Today the scheduler starts before the protected stores.
-- **FR-11.** An opening for writing ends a leftover too, because SQLite does so. A read-only opening never does. The four document stores keep their recovery on every opening. `kareero-connection-secret` opens the catalog without recovery, so it calls the crate's function for the marker and the catalog first.
+- **FR-11.** An opening for writing ends a leftover too, because SQLite does so. A read-only opening never does. The marker is never opened for writing in place, so only the function of FR-09 ends a journal beside it, and it does so before the marker is read or replaced. The four document stores keep their recovery on every opening. `kareero-connection-secret` opens the catalog without recovery, so it calls the crate's function for the marker and the catalog first.
 
 ### The stores
 
@@ -100,7 +101,7 @@ Each row is ended at start-up. "Setting" is the change to the save setting of [a
 | `local-search-schedules` | EXTRA | Full | Run counts and pauses |
 | `portal-authority` | EXTRA | Full | Approvals and pauses. No product caller was found; the row is a precaution |
 | `application-actions` | FULL | Full | A claim made before the test portal |
-| `provider-connection-action-marker` | FULL (not set) | Full | Shows an unfinished sign-in or revocation |
+| `provider-connection-action-marker` | FULL (not set), then a rename which is not made durable | Full on the new file, then a durable rename | Shows an unfinished sign-in or revocation |
 | `provider-connections` | FULL (not set) | Full | A disconnected account must not return |
 | `credentials` | FULL | Full, still overwriting deleted data | A removed password must not return |
 | `application-followup` | FULL (not set) | Full | Replies and reminders the person typed |
@@ -129,6 +130,8 @@ An ordinary save ends when SQLite removes the rollback journal. Linux keeps that
 - **FR-14.** Every ordinary store sets `synchronous=EXTRA` and `fullfsync=ON` when it opens for writing, and reads EXTRA back. One function of the crate does both. The protected stores are unchanged.
 - **FR-15.** On Windows and macOS only, the bundled SQLite cuts the journal to zero length and syncs it before it closes and removes it, as its own TRUNCATE mode does. This applies only to a commit, only with EXTRA, and not to a save over two files. If the cut or its sync fails, the commit reports an error. Once the cut is synced the save is finished: if the removal then fails, for example because another program holds the file, the commit reports success and leaves the empty journal.
 - **FR-16.** Kareero's passive readers and the first-save rule treat an empty journal as no journal, because it can undo nothing.
+
+The marker is finished by the rename which replaces it, not by the removal of a journal. After the rename its folder is synced on Linux and macOS, and on Windows the rename is made with write-through.
 
 Confirming a goal draft is not covered by FR-15. Cutting one journal before the other could separate the goal from its draft. On Windows and macOS a power cut may undo that whole confirmation; the draft is then pending again and can be confirmed once more.
 
@@ -174,7 +177,7 @@ Ordinary stores need no new words. On Linux and Windows, after a stopped first s
 | Each stop and each hand-made shape gives the answer of FR-03. A refused shape stays byte for byte unchanged. | Tests of the crate (`ordinary-store/tests/first_save.rs`): empty, empty with each journal, two links, writable by others, another id, id 0 with an unknown version, a WAL file. |
 | Two creators leave one winner, and an unsupported rename still gives a working first save which a stop does not close. | The same tests, with two processes and with a rename which reports "unsupported". |
 | For every store of the table, after a stop at each point the public list is empty or "nothing", the first save works and reads back. | One table test through the public functions. A second process is killed at: file created, journal not synced, journal synced with no page written, pages written, before and after publication. |
-| Marker and catalog with mode 0644 work, also with a leftover journal from a later save. | Files made through the earlier opening, not by hand. |
+| Marker and catalog with mode 0644 work, also with a journal which an earlier version left from a later save. An empty marker with such a journal allows a change, also after it was already replaced. | Files made through the earlier opening, not by hand. |
 | A new marker and a new catalog have mode 0600 (FR-06). | Tests of `provider-connections` on Linux read the mode after the first set up. |
 | When another process fills the file between the claim and the creation, the two-column save refuses, leaves that file unchanged and imports nothing twice (FR-05, FR-08). | A test of the document store which creates the other store while the save is paused after its claim. |
 | The desktop ends leftovers in the ordinary stores and then the protected ones before the scheduler starts and the window opens (FR-10). | A test of the start function which records the order of its steps. |

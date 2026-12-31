@@ -7,7 +7,7 @@ Each task names the specification it is built from. A task is ticked when its ac
 - [x] T001 Specify the shared rule for ordinary stores: first save, start-up and power cut. ([spec](spec.md))
 - [ ] T002 Move the store file checks, header reader, end of a stopped save, its pausing test layer and the publication of a new store into the `ordinary-store` crate, without changing behaviour. The application re-exports the moved modules. (FR-01)
 - [ ] T003 Add the three answers, the creator, the per-store recovery and the one save-setting function to the crate. (FR-02 to FR-07, FR-14)
-- [ ] T004 Let OpenAI and Gmail be set up after a stopped first save: marker and catalog, with the full setting. State the rule in the [connection contract](../provider-connections/contracts/native-connections.md) first. (FR-04 to FR-06, FR-11)
+- [ ] T004 Let OpenAI and Gmail be set up after a stopped first save: fill an empty catalog, end a journal which an earlier version left beside the marker, and give both the full setting, with a durable rename for the marker. State the rule in the [connection contract](../provider-connections/contracts/native-connections.md) first. (FR-04 to FR-06, FR-11)
 - [ ] T005 Let the document list, letter files and two-column saves work after a stopped first save, for the four document stores. (FR-04, FR-05, FR-08)
 - [ ] T006 End interrupted saves of every ordinary store at start-up, from one table. (FR-09 to FR-13)
 - [ ] T007 Open Panta after a stopped first use. ([Panta first use](contracts/panta-first-use.md))
