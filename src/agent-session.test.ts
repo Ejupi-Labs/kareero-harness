@@ -1859,7 +1859,7 @@ describe('goal agent session through the normal desktop shell', () => {
     const call = vi.fn<Call>(async (name, args) => {
       const input = args?.input as Record<string, unknown>;
       if (name === 'list_career_documents') return { documents: [alternative], nextBefore: null };
-      if (name === 'manage_goal_gmail_mandate' && input.action === 'list') return { status: 'listed', mandates: [saved], campaigns: [campaign] };
+      if (name === 'manage_goal_gmail_mandate' && input.action === 'list') return { status: 'listed', oneEmployer: true, mandates: [saved], campaigns: [campaign] };
       if (name === 'list_goal_campaign_controls') return { version: 1, nextAfterCampaignId: null,
         campaigns: [{ campaignId: applicationId, revision: 3, controlRevision: 1, backgroundEnabled: false,
           paused: false, revoked: false, unsettled: false }] };
@@ -2258,6 +2258,91 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(native.mock.calls.at(-1)).toEqual([
       'reconcile_goal_agent_application', { input: { goalId, requestId, expectedRevision: 3, applicationId } },
     ]);
+  });
+
+  it('offers never applying on a reviewed application and says why an excluded employer was not sent', async () => {
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return withApplication('approved', 2);
+      throw { code: 'employer_excluded' };
+    });
+    const view = setup(native);
+    await view.open();
+    expect(view.button('Never apply to this employer')).toBeTruthy();
+    view.button('Send approved application').click();
+    await flush();
+    expect(view.root.textContent).toContain('An exclusion of yours covers this application, so Kareero sent nothing');
+    // The person's word cannot lift this refusal, so no answer is offered.
+    expect(view.root.textContent).not.toContain('This job is not from an excluded employer');
+  });
+
+  it('offers the answer beside a send refused for the employer, then sends it', async () => {
+    let answered = false;
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return withApplication('approved', 2);
+      if (name === 'manage_employer_exclusions') { answered = true; return { entries: [], job: null }; }
+      if (!answered) throw { code: 'employer_unknown' };
+      return withApplication('uncertain', 3);
+    });
+    // The answer is a native command of its own, outside the session adapter.
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: native });
+    const view = setup(native);
+    await view.open();
+    view.button('Send approved application').click();
+    await flush();
+    expect(view.root.textContent).toContain('choose “This job is not from an excluded employer”');
+    view.button('This job is not from an excluded employer').click();
+    await flush();
+    expect(native.mock.calls.at(-1)?.slice(0, 2)).toEqual(['manage_employer_exclusions', { input: {
+      action: 'allow_job', goalId, vacancyId: withApplication('approved', 2).applications[0].review.vacancyId,
+    } }]);
+    view.button('Send approved application').click();
+    await flush();
+    expect(native.mock.calls.filter(([name]) => name === 'send_goal_agent_application')).toHaveLength(2);
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['employer_match_needs_answer', 'employer_unknown'])(
+    'offers the answer beside an approval refused with %s, then approves it', async code => {
+      let answered = false;
+      const native = vi.fn<Call>(async name => {
+        if (name === 'get_goal_agent_session') return withApplication('review', 2);
+        if (name === 'manage_employer_exclusions') { answered = true; return { entries: [], job: null }; }
+        if (!answered) throw { code };
+        return withApplication('approved', 3);
+      });
+      vi.stubGlobal('__TAURI_INTERNALS__', { invoke: native });
+      const view = setup(native);
+      await view.open();
+      expect(view.root.textContent).not.toContain('This job is not from an excluded employer');
+      view.button('Approve this application').click();
+      await flush();
+      view.button('This job is not from an excluded employer').click();
+      await flush();
+      expect(native.mock.calls.at(-1)?.slice(0, 2)).toEqual(['manage_employer_exclusions', { input: {
+        action: 'allow_job', goalId, vacancyId: withApplication('review', 2).applications[0].review.vacancyId,
+      } }]);
+      view.button('Approve this application').click();
+      await flush();
+      expect(view.button('Send approved application')).toBeTruthy();
+      vi.unstubAllGlobals();
+    });
+
+  it('offers the list of excluded employers on a goal', async () => {
+    const view = setup(vi.fn<Call>(async () => empty()));
+    await flush();
+    view.action('toggle-earlier-goals').click();
+    await flush();
+    view.action('open-earlier-goal').click();
+    await flush();
+    expect(view.button('Excluded employers').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('offers never applying on a selected saved vacancy', async () => {
+    const view = setup(vi.fn<Call>(async () => ({
+      ...empty(), revision: 1, vacancies: [vacancy], context: { note: '', selectedVacancyId: vacancy.id, selectedVacancy: vacancy },
+    })));
+    await view.open();
+    expect(view.button('Never apply to this employer').closest('.agent-selected-work')).toBeTruthy();
   });
 
   it('conserves a possibly dispatched approval even when the last saved state is still approved', async () => {

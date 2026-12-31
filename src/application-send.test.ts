@@ -223,3 +223,29 @@ it('keeps another packet out of the selected review until its history is explici
   expect(call.mock.calls.some(([cmd]) => cmd === 'resume_application_send')).toBe(false);
   app.close();
 });
+
+it('offers the answer beside a refusal which asks who the employer is not', async () => {
+  let answered = false;
+  const call = vi.fn<Invoke>(async (cmd) => {
+    if (cmd === 'list_application_history') return [];
+    if (cmd === 'manage_employer_exclusions') {
+      answered = true;
+      return { entries: [], job: null };
+    }
+    if (cmd === 'prepare_application_review' && !answered) throw 'employer_match_needs_answer';
+    if (cmd === 'prepare_application_review') return preview;
+    throw Error(cmd);
+  });
+  const app = await open(call);
+  expect(app.button('Never apply to this employer')).toBeDefined();
+  expect(app.button('This job is not from an excluded employer')).toBeUndefined();
+  await app.click('Preview documents and destination');
+  expect(app.host.textContent).toContain('a name like one you excluded');
+  await app.click('This job is not from an excluded employer');
+  expect(call).toHaveBeenLastCalledWith('manage_employer_exclusions', {
+    input: { action: 'allow_job', goalId: version.goalId, vacancyId: version.vacancyId },
+  });
+  await app.click('Preview documents and destination');
+  expect(app.host.textContent).toContain(preview.destination);
+  app.close();
+});

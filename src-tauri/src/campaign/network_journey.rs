@@ -79,7 +79,7 @@ async fn committed_fixture_mail_control(
     receiver: &Receiver,
     control: &str,
 ) {
-    use crate::goal_agent::gmail_mandate::worker_tests::{network_command, network_status};
+    use crate::goal_agent::gmail_mandate::worker_tests::{network_earlier_command, network_status};
     use provider_connections::config::ProviderStore;
     use std::time::{Duration, SystemTime};
 
@@ -112,7 +112,7 @@ async fn committed_fixture_mail_control(
         | "revoke-first"
         | "message-before-revoke" => {
             let change = |name, expected_revision| {
-                network_command(
+                network_earlier_command(
                     root,
                     goal,
                     json!({"version":1,"action":"control","goalId":goal,"requestId":Uuid::new_v4(),
@@ -343,7 +343,7 @@ fn submit() {
 #[ignore = "run via tests/application-delivery/run_campaign_network.py --journey delegated"]
 fn delegated() {
     use crate::goal_agent::gmail_mandate::worker_tests::{
-        network_command, network_poll, network_status,
+        network_command, network_earlier_command, network_poll, network_status,
     };
     let (work, root, receiver) = setup();
     tauri::async_runtime::block_on(async {
@@ -386,9 +386,16 @@ fn delegated() {
             input["draft"]["mailbox"] = json!("");
             input["draft"]["futureEmployers"] = json!({"domains":["breadworks.example.invalid"]});
         }
-        let review = network_command(&root, goal, input, &receiver);
+        // An approval for one employer is no longer offered: these scopes start
+        // from one which an earlier version saved.
+        let approve = if future_employers {
+            network_command
+        } else {
+            network_earlier_command
+        };
+        let review = approve(&root, goal, input, &receiver);
         assert_eq!(review["status"], "review");
-        let grant = network_command(
+        let grant = approve(
             &root,
             goal,
             json!({"version":1,"goalId":goal,"action":"authorize","requestId":Uuid::new_v4(),
@@ -611,7 +618,7 @@ fn finite_hold_readback(root: &Path, goal: Uuid) -> Value {
     let [mandate] = state["mandates"].as_array().unwrap().as_slice() else {
         panic!("one original fixed-employer mandate is required");
     };
-    assert_eq!(mandate["status"], "active");
+    assert_eq!(mandate["status"], "cannot_send");
     assert_eq!(mandate["used"], 0);
     assert_eq!(mandate["attempts"], json!([]));
     let db = rusqlite::Connection::open_with_flags(

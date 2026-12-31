@@ -1,6 +1,9 @@
+import { asksAboutEmployer, createEmployerAnswer, createNeverApply, exclusionRefusal, submissionRefusal } from './never-apply';
 import { personalLetterRefusal } from './personal-letter-delivery';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
 import { revealWorkspaceControl } from './workspace-focus';
+import { holdOpenWording, holdTypedForm } from './unsaved-wording-departure';
+import type { CvDraftWorkspace } from './campaign-cv-draft';
 import { mountVacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
 import './application-delivery.css';
 import type { PacketOperation, PacketReceipt, PacketRole } from './campaign-document-packet';
@@ -54,6 +57,8 @@ type Options = {
   announce: (message: string) => void;
   makeId: () => string;
   deadlineMs?: number;
+  /** Where exits outside this screen find the entries typed here. */
+  workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
   vacancyCheck?: VacancyCheckAdapter;
 };
 
@@ -101,8 +106,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   let working = false;
   let disposed = false;
   let failed = false;
-  let pending: { requestId: string; review: Review } | null = null;
-  let draftSession: string | null = null;
+  let pending: { requestId: string; review: Review; refusal?: string } | null = null;
+  // Keyed by what a field says it is, so that a new form session is filled in again.
   const draft = new Map<string, string>();
 
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
@@ -144,7 +149,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   feedback.dataset.deliveryFocus = 'status';
   const steps = element('div');
   steps.className = 'delivery-steps';
-  browser.append(bar, feedback, steps);
+  const employerAnswer = element('div');
+  browser.append(bar, feedback, employerAnswer, steps);
   const proof = element('section');
   proof.className = 'delivery-evidence';
   proof.hidden = true;
@@ -153,14 +159,20 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const files = element('ul');
   for (const member of binding.members) files.append(element('li', member.filename + ' · ' + roleLabel[member.role]));
   saved.append(element('h2', 'Saved documents'), files);
-  const back = button('Back to packet', 'back', options.onBack);
+  // Choosing a saved document is not typing.
+  const typedEntries = () => [...draft].some(([field, value]) => !field.startsWith('["file"') && !!value.trim());
+  const back = button('Back to packet', 'back', () => unsaved.requestLeave(options.onBack));
   const email = button('Review with Gmail', 'email', () => {
-    if (canReviewEmail()) options.onReviewEmail();
+    if (!canReviewEmail()) return;
+    // The application asks every screen for its typed words on this way out.
+    if (options.workspace) options.onReviewEmail();
+    else unsaved.requestLeave(options.onReviewEmail);
   });
   const actions = element('div');
   actions.className = 'actions';
   actions.append(back, email);
-  section.append(heading, element('p', binding.source.listingTitle), source, browser, proof, saved, actions);
+  const neverApply = createNeverApply(doc, { goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId });
+  section.append(heading, element('p', binding.source.listingTitle), source, browser, proof, saved, actions, neverApply);
   section.addEventListener('focusin', event => {
     const target = event.target;
     if (target instanceof HTMLElement && doc.activeElement === target) {
@@ -206,7 +218,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
           steps.append(button('Review browser form', 'open', () => void act({ action: 'open', requestId: options.makeId() })));
           break;
         case 'needs_pairing':
-          steps.append(button('Set up Companion', 'pair', options.onSetup));
+          steps.append(button('Set up Companion', 'pair', () => unsaved.requestLeave(options.onSetup)));
           break;
         case 'form':
           drawForm(steps, state);
@@ -222,7 +234,11 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
 
   function drawForm(section: HTMLElement, form: Form) {
     const inputs = new Map<ApplicationControl, HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>();
+    const seen = new Map<string, number>();
     for (const control of form.controls) {
+      const alike = JSON.stringify([control.kind, control.label]);
+      seen.set(alike, (seen.get(alike) ?? 0) + 1);
+      const remembered = alike + seen.get(alike);
       const field = element('label', control.label + (control.required ? ' (required)' : ''));
       const input = element(control.kind === 'file' ? 'select' : control.kind === 'textarea' ? 'textarea' : 'input');
       input.required = control.required;
@@ -239,8 +255,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
         field.append(element('span', ' Accepted formats: ' + control.acceptedMediaTypes.map(type =>
           type === 'application/pdf' ? 'PDF' : 'Word DOCX').join(', ')));
       }
-      input.value = draft.get(control.id) ?? '';
-      input.addEventListener('input', () => { draft.set(control.id, input.value); });
+      input.value = draft.get(remembered) ?? '';
+      input.addEventListener('input', () => { draft.set(remembered, input.value); });
       field.append(input);
       const row = element('p');
       row.append(field);
@@ -294,10 +310,6 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       // Retain the original nodes and any selected text on a check of the same evidence.
       if (!known || known.kind !== next.kind) showReceipt(next);
     } else proof.hidden = true;
-    if (next.kind === 'form' && draftSession !== next.sessionId) {
-      draft.clear();
-      draftSession = next.sessionId;
-    }
     state = next;
     failed = false;
     pending = null;
@@ -311,6 +323,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       pending = { requestId: command.requestId, review: state };
     }
     working = true;
+    if (command.action !== 'status') employerAnswer.replaceChildren();
     const leavingStep = steps.contains(doc.activeElement);
     const progress = command.action === 'status' ? 'Checking saved application status…'
       : command.action === 'review' ? 'Checking the selected information…'
@@ -338,18 +351,37 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       message = statusText(reply.state);
     } catch (error) {
       if (disposed) return;
-      failed = true;
       const refused = error as { code?: unknown; letterVersion?: unknown } | null;
-      const refusal = typeof refused?.code === 'string' && Object.hasOwn(vacancyRefusals, refused.code)
+      const vacancyRefusal = typeof refused?.code === 'string' && Object.hasOwn(vacancyRefusals, refused.code)
         ? vacancyRefusals[refused.code] : undefined;
-      if (refusal) vacancy?.refresh();
+      if (vacancyRefusal) vacancy?.refresh();
+      // The person's word cannot make Kareero submit a form it already filled in.
+      if (command.action !== 'submit' && asksAboutEmployer(refused?.code)) {
+        employerAnswer.replaceChildren(createEmployerAnswer(doc,
+          { goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId }));
+      }
+      let excluded = command.action === 'submit' ? submissionRefusal(refused?.code) : exclusionRefusal(refused?.code);
+      if (excluded && command.action === 'place') {
+        excluded += ' This browser form stays reserved until it expires, within five minutes. Then choose Check browser status and review the form again. What you typed will be filled in again.';
+      }
+      // Nothing was opened or recorded, so the screen stays as it was, with what was typed.
+      failed = !(excluded && (command.action === 'open' || command.action === 'review'));
+      // Checking the status before the form is released keeps saying why it stopped.
+      const refusal = excluded ?? vacancyRefusal;
+      if (refusal && pending) pending.refusal = refusal;
       message = refusal ?? (refused?.code === 'personal_letter_not_delivered'
         ? personalLetterRefusal(typeof refused.letterVersion === 'string' ? refused.letterVersion : undefined)
         : pending
-        ? 'The outcome is still unconfirmed. Check browser status before taking further action.'
+        ? pending.refusal ?? 'The outcome is still unconfirmed. Check browser status before taking further action.'
         : proof.hidden
           ? 'Kareero could not check this application. Check browser status before choosing a channel.'
           : 'Kareero could not refresh this application. The last saved status is shown below.');
+      // The form session can end while the person deals with a refusal.
+      // A changed or closed posting gets no new form to fill.
+      const gone = refused?.code === 'vacancy_changed' || refused?.code === 'vacancy_closed';
+      if (!excluded && !gone && !pending && typedEntries()) {
+        message += ' What you typed is kept and is filled in again when a new form has the same fields.';
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -359,9 +391,19 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
 
   const vacancy = options.vacancyCheck && mountVacancyCheck(doc,
     { campaignId: binding.campaignId, assessmentId: binding.assessmentId }, { adapter: options.vacancyCheck });
-  if (vacancy) section.append(vacancy.element);
+  // Beside the other things to do with this application, before the employer's exclusion.
+  if (vacancy) section.insertBefore(vacancy.element, neverApply);
   host.replaceChildren(section);
+  // Entries are at stake until they are placed in the form.
+  const unsaved = holdTypedForm({
+    host, panel: section, identity: 'application-entries', workspace: options.workspace,
+    unsaved: () => typedEntries() && state?.kind !== 'placed' && !(state && 'phase' in state),
+    typed: () => [...draft],
+    fallback: () => steps.querySelector<HTMLElement>('input, textarea') ?? heading,
+  });
+  // A list which surrounds this screen asks before it removes it.
+  const release = holdOpenWording(section, { requestLeave: unsaved.requestLeave, atStake: unsaved.atStake });
   heading.focus();
   void act({ action: 'status' });
-  return { dispose() { disposed = true; section.remove(); } };
+  return { dispose() { disposed = true; release(); unsaved.dispose(); section.remove(); } };
 }

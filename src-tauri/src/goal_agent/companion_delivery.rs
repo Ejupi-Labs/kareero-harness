@@ -1,6 +1,7 @@
 //! The native interface used by the installed Companion session.
 use super::{
     companion_application::{self as ledger, Binding, ConfirmedEvidence, RequestBinding, State},
+    employer_exclusions,
     store::sha_hex,
     types::{AgentError, text},
 };
@@ -38,6 +39,10 @@ impl Error {
         let code = match error["code"].as_str() {
             Some("application_review_changed") => "application_review_changed",
             Some("duplicate_application") => "duplicate_application",
+            Some("employer_excluded") => "employer_excluded",
+            Some("employer_match_needs_answer") => "employer_match_needs_answer",
+            Some("employer_unknown") => "employer_unknown",
+            Some("employer_exclusions_unavailable") => "employer_exclusions_unavailable",
             Some("history_review_required") => "history_review_required",
             Some("mandate_unavailable") => "mandate_unavailable",
             Some("personal_letter_not_delivered") => "personal_letter_not_delivered",
@@ -552,7 +557,15 @@ fn refuse_withdrawn_posting(root: &Path, selection: &Selection) -> Result<()> {
         selection.assessment_id,
         crate::campaign::now(),
     ) {
-        Ok(Some(code @ ("vacancy_changed" | "vacancy_closed"))) => Err(Error::new(code)),
+        Ok(Some(code @ ("vacancy_changed" | "vacancy_closed"))) => {
+            Err(employer_exclusions::named_first(
+                root,
+                &selection.packet.clone().into(),
+                None,
+                AgentError::new(code),
+            )
+            .into())
+        }
         _ => Ok(()),
     }
 }
@@ -576,6 +589,15 @@ pub struct HostedRoute {
     pub page_url: String,
     pub destination: String,
     pub title: String,
+}
+
+/// Ask about the employer before a form is opened, so that nothing is typed
+/// for an application which would then be refused.
+pub fn check_employer(root: &Path, selection: &Selection) -> Result<()> {
+    let saved = crate::campaign_document_packet::check(root, &selection.packet.clone().into())
+        .map_err(|_| Error::new("store_unavailable"))?
+        .ok_or_else(changed)?;
+    Ok(employer_exclusions::check_saved(root, saved.source())?)
 }
 
 pub fn hosted_route(root: &Path, selection: &Selection) -> Result<HostedRoute> {
@@ -683,7 +705,11 @@ impl ReviewedApplication {
             placement_digest: String::new(),
             expires_at: form.expires_at,
         };
-        let (packet, members) = binding.materials(root)?;
+        let (packet, members) = binding.materials(root).map_err(|refusal| {
+            employer_exclusions::named_first(root, &binding.packet, None, refusal)
+        })?;
+        // Also asked here: an exclusion can be saved while the form is open.
+        employer_exclusions::check_saved(root, packet.source())?;
         let disclosures = select_disclosures(&form.controls, choices, packet.members(), &members)?;
         binding.placement_digest = stable_digest(&("companion-form-placement-v1", &disclosures))?;
         let review_digest = binding.digest()?;

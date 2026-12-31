@@ -373,7 +373,7 @@ pub(super) fn record(
 
 pub(super) fn read(db: &Connection, session: &Session) -> Result<Vec<ReportedReply>> {
     let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    if !(1..=4).contains(&version)
+    if !(1..=5).contains(&version)
         || session.employer_reply_count > MAX_REPORTS
         || session.employer_reply_count as u64 > session.revision
     {

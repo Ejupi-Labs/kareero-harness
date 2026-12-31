@@ -378,7 +378,11 @@ pub(super) fn list_for_goal(root: &Path, input: GoalControls) -> Result<Value> {
                 "pausedAfterLostReplies":paused_after_losses}));
         }
     }
-    Ok(json!({"version":1,"campaigns":campaigns,"nextAfterCampaignId":next}))
+    let mut reply = json!({"version":1,"campaigns":campaigns,"nextAfterCampaignId":next});
+    if let Some(command) = terminal_command() {
+        reply["workerCommand"] = json!(command);
+    }
+    Ok(reply)
 }
 
 pub(super) fn change_for_goal(root: &Path, input: Control, at: i64) -> Result<Value> {
@@ -414,6 +418,19 @@ pub(crate) async fn update_goal_campaign_control(
     tauri::async_runtime::spawn_blocking(move || change_for_goal(&root, input, now()))
         .await
         .map_err(|_| Error::WriteOutcomeUnknown)?
+}
+
+/// The command which runs the installed worker where no release starts it by itself.
+pub(crate) const fn terminal_command() -> Option<&'static str> {
+    if cfg!(target_os = "linux") {
+        Some(r#"echo '{"version":1,"pollSeconds":30}' | ~/.local/bin/kareero-cli campaign worker"#)
+    } else if cfg!(target_os = "macos") {
+        Some(
+            r#"echo '{"version":1,"pollSeconds":30}' | /Applications/Kareero.app/Contents/MacOS/kareero-cli campaign worker"#,
+        )
+    } else {
+        None
+    }
 }
 
 #[cfg(windows)]
