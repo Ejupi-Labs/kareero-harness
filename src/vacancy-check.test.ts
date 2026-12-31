@@ -102,3 +102,20 @@ describe('pause after lost replies', () => {
     expect(expired).toContain('Candidate processing and automatic sending under this plan wait too.');
   });
 });
+
+it('names the replacement in its answer and moves the focus to the reason when the button goes', async () => {
+  const saved = { checkedAt: 1_700_000_000, recent: false, found: null,
+    host: 'boards-api.greenhouse.io', sourceUrl: 'https://boards.greenhouse.io/synthetic/jobs/1' };
+  const announce = vi.fn();
+  const box = mountVacancyCheck(document, { campaignId: 'campaign', assessmentId: 'assessment' }, {
+    initial: saved, announce,
+    adapter: { read: vi.fn(), check: vi.fn(async () => ({ ...saved, found: 'unchanged' as const, replaced: true, result: 'unchanged' as const })) },
+  });
+  document.body.append(box.element);
+  const press = box.element.querySelector('button')!;
+  press.focus(); press.click();
+  await vi.waitFor(() => expect(press.hidden).toBe(true));
+  expect(announce).toHaveBeenLastCalledWith('The posting is unchanged. A newer read of this posting replaced this saved result.');
+  expect(document.activeElement?.textContent).toContain('A newer read of this posting replaced this saved result');
+  expect(document.activeElement).not.toBe(press);
+});

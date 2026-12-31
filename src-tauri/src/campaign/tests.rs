@@ -1166,7 +1166,7 @@ fn retained_assessment_reaches_packet_only_after_distinct_adoption() {
         assert_eq!(
             shortlist()["otherDecisions"][0]["holds"],
             json!([
-                "The search plan was renewed after this result. Start a new campaign to assess the posting again."
+                "The search plan was renewed after this result, so start a new campaign to assess the posting again."
             ])
         );
         assert_eq!(before.1, stored_source().1);

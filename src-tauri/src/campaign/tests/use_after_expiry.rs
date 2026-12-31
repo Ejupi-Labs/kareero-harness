@@ -310,7 +310,7 @@ fn a_result_replaced_by_a_newer_read_says_so_and_offers_no_check() {
         let reason = row["holds"][0].as_str().unwrap();
         assert!(reason.contains("replaced this result"), "{reason}");
         assert_eq!(
-            reason.contains("That search has no matching criteria"),
+            reason.contains("that search has no matching criteria"),
             same_goal,
             "{reason}"
         );
@@ -359,11 +359,11 @@ fn a_newer_search_which_cannot_assess_now_says_what_it_needs() {
             .unwrap()
             .to_owned()
     };
-    assert!(reason().contains("Choose Open retained candidates on that search"));
+    assert!(reason().contains("choose Open retained candidates on that search"));
     change_control(root, newer, 1, 0, "pause").unwrap();
-    assert!(reason().contains("that search is paused. Choose Resume campaign"));
+    assert!(reason().contains("that search is paused: choose Resume campaign"));
     change_control(root, newer, 1, 1, "revoke").unwrap();
-    assert!(reason().contains("revoked before it assessed the posting. Start a new campaign"));
+    assert!(reason().contains("revoked before it assessed the posting, so start a new campaign"));
 }
 
 #[test]

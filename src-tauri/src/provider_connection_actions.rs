@@ -1,9 +1,9 @@
-use provider_connections::actions::{self, ActionStatus, ConnectionAction, ModelList};
+use provider_connections::actions::{self, ActionStatus, ConnectionAction, ModelList, StopReply};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tauri::AppHandle;
 
-use crate::provider_connection_commands::catalog_path;
+use crate::{provider_connection_commands::catalog_path, secret_entry};
 
 fn decode<T: DeserializeOwned>(input: Option<Value>) -> Result<T, &'static str> {
     serde_json::from_value(input.ok_or("invalid_input")?).map_err(|_| "invalid_input")
@@ -15,7 +15,8 @@ pub(crate) async fn configure_provider_connection(
     input: Option<Value>,
 ) -> Result<ConnectionAction, &'static str> {
     let input = decode(input)?;
-    actions::configure(catalog_path(&app)?, input).await
+    let path = catalog_path(&app)?;
+    actions::configure(path, input, move |purpose| secret_entry::ask(app, purpose)).await
 }
 
 #[tauri::command]
@@ -24,7 +25,13 @@ pub(crate) async fn connect_gmail_account(
     input: Option<Value>,
 ) -> Result<ConnectionAction, &'static str> {
     let input = decode(input)?;
-    actions::connect_gmail(catalog_path(&app)?, input).await
+    let path = catalog_path(&app)?;
+    actions::connect_gmail(path, input, move |purpose| secret_entry::ask(app, purpose)).await
+}
+
+#[tauri::command]
+pub(crate) fn stop_gmail_sign_in(input: Option<Value>) -> Result<StopReply, &'static str> {
+    actions::stop_gmail_sign_in(decode(input)?)
 }
 
 #[tauri::command]
