@@ -301,10 +301,22 @@ Saving as PDF then fails, and Word remains. They are rare:
 - Some texts of random characters in Javanese, Toto, Malayalam, Thaana,
   Tifinagh or Osmanya, a row of regional indicators which make no flag, and tag
   characters on their own.
+- In a document with Khmer words, an emoji made of several joined by a zero width
+  joiner, followed later by an emoji which shares a part of it, such as 👩🏽‍💻 and
+  then 👍🏽, 👩‍💻 and then 👩, or ❤️‍🔥 and then 🔥.
 - Two emoji in one document which the emoji file draws with one glyph and which
-  differ otherwise than as above: some couples with skin tones, such as 👫 and
-  👭, Santa Claus 🎅 with Mx Claus 🧑‍🎄, and the flags of Norway and of Svalbard
-  and Jan Mayen.
+  differ otherwise than as above:
+  - couples and families, with a skin tone or without, such as 👫 and 👭, 💑 and
+    👩‍❤️‍👨, 💏 and 👩‍❤️‍💋‍👨, or 👨‍👦 and 🧑‍🧒;
+  - some flags which look the same, such as those of Norway and of Svalbard and
+    Jan Mayen, or of Australia and of Heard Island and McDonald Islands;
+  - in a right-to-left line, some people who face right, such as 🏃‍♀️‍➡️ and then
+    🏃;
+  - Santa Claus 🎅 with Mx Claus 🧑‍🎄, 🧑‍🩰 and then 🧑, and 🤝 with two hands of two
+    skin tones.
+- Some old Korean letters built from single parts, such as ᄫᅳ (U+112B U+1173).
+- The Greek accent sign ΅ (U+0385) on its own in a Chinese, Japanese or Korean
+  document.
 
 ## Committed samples
 
