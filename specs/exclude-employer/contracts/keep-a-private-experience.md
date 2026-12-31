@@ -27,16 +27,20 @@ These stores have fixed file names, and the one-time permission to create cannot
 | --- | --- | --- |
 | Unused, and the marker written in full or in part | Database and journal absent | Completes the marker, adds `Reserved`, continues |
 | `Reserved` | Each file absent or empty | Creates what is missing, adds `Complete` |
-| Last line written in part | It is the beginning of the only possible next line | Completes that line, continues |
-| `Complete` | Both recorded files present and the database empty. The journal is empty, cleared or from a first transaction | Cuts the journal to zero length through its held handle and syncs it |
+| The `Reserved` or `Complete` line written in part | It is the beginning of the only possible next line | Completes that line, continues |
+| `Complete` | Both recorded files present and the database empty. The journal is empty; or cleared and no longer than one header sector (512 bytes), so that it holds no page record; or active with a header which records an original size of zero pages | Cuts the journal to zero length through its held handle and syncs it |
 | `Complete` | Some pages, and an active journal whose header records an original size of zero pages | SQLite rolls back, then as above |
-| `Complete` | Committed pages, or a missing or different file | Not offered. Nothing is changed |
+| `Complete` | Committed pages, no active journal | The store is complete. Set up is not offered and changes nothing |
+| `Complete` | Committed pages and an active journal of a later save | Set up is not offered. **Finish the interrupted save**, below |
+| Anything else | For example a missing or different file, a `Reserved` record beside a file which is not empty, an unused record beside an existing database, an empty database beside a longer cleared journal or another active journal, or a first record line written in part | Cannot be used. Nothing is changed |
+
+A first transaction which rolled back leaves at most that one header sector. A cleared journal which is longer comes from a later save and still holds earlier words, so a database emptied beside it is never set up: the journal may be the last copy. A database emptied after only its first save looks like a rolled-back one, and then no copy of a record is left to lose.
 
 The action then commits the empty tables, so the store opens normally. The person enters the note again. If the action stops, the same action continues later. It does not send the words typed before the stop. Opening, reading and **Check** write nothing. It needs neither a goal nor a posting and uses the existing note command and permissions. An unused record without a marker and without files is the ordinary untouched state: the first Save works as before and nothing is offered.
 
 One exception is deliberate and named. An unused record with a written marker and no database or journal cannot be told apart from a record which someone cut back by hand after deleting both files, a state Kareero otherwise treats as spent. A real stop leaves exactly this state, so the action is offered. Both files must be absent, so nothing existing is overwritten, and the page says that Kareero *found no saved private note*. Saving a note alone still refuses in this state.
 
-A later save which left an active journal is ended at start. If it could not be, the page finds the journal itself and offers **Finish the interrupted save**, which runs SQLite's own rollback under the same custody. A profile without the record has **No storage**, and nothing is offered. A committed note, a missing or replaced file, another profile's record and a linked file never offer an action and stay unchanged. The previous release opens a completed store.
+A later save which left an active journal is ended at start. If it could not be, the page finds the journal itself and offers **Finish the interrupted save**, which runs SQLite's own rollback under the same custody. The change which was being saved is undone and the page says that it must be entered again. A profile with no owner record, marker, database and journal has **No storage**, and nothing is offered; a missing record beside any of the other three is "cannot be used". A complete store is never offered set up, and is offered Finish only while its own recorded journal is active. A missing or replaced file, another profile's record and a linked file never offer an action and stay unchanged. The previous release opens a completed store.
 
 ### Acceptance
 
@@ -44,7 +48,9 @@ A later save which left an active journal is ended at start. If it could not be,
 | --- | --- |
 | After a stop at every row, a restart, the action, one save and one read work, and a second stop inside the action can be continued. | Native cases in the isolated Linux account. |
 | Opening the page changes no byte, and saving a note alone still refuses. | The same cases; the existing refusal tests pass unchanged. |
-| A store with one committed note, a missing or replaced file, another profile's record and a linked file never offer it. | Refusal cases which compare every byte. |
+| A store with one committed note and no active journal, a missing or replaced file, another profile's record and a linked file never offer an action. | Refusal cases which compare every byte. |
+| A database emptied in place after a second save is "cannot be used", and the journal keeps every byte. A missing record beside a marker or database is "cannot be used", not "No storage". | Refusal cases which compare every byte. |
+| A later save stops and start-up recovery is refused. Finish gives back the earlier notes exactly, without the last change. | Native case in the isolated Linux account. |
 | The previous release opens the completed store. | The previous release on the same account. |
 
 ## Direct editing
@@ -76,7 +82,7 @@ First add failing controls for an untouched note store, deliberate first use, fr
 
 ## Open my private note from a saved company in Direct
 
-On an enrolled Linux desktop, from a saved goal in Direct, choose a followed company and verify its current source. Use **Private note** without making an exclusion decision. The invitation shows who the note is for and that only I can read it here. It appears independently of the exclusion controls. Require a deliberate open before retrieving any private text. Keep the existing separate local store, usage limits, evidence and ownership rules, explicit removal, revision checks and lost-reply recovery. A newly enrolled owner can use the prepared unused witness. An existing owner must already have the exact protected unused witness or the established original note pair. Never reconstruct a missing private store or silently provision an earlier applicant.
+On an enrolled Linux desktop, from a saved goal in Direct, choose a followed company and verify its current source. Use **Private note** without making an exclusion decision. The invitation shows who the note is for and that only I can read it here. It appears independently of the exclusion controls. Require a deliberate open before retrieving any private text. Keep the existing separate local store, usage limits, evidence and ownership rules, explicit removal, revision checks and lost-reply recovery. A newly enrolled owner can use the prepared unused witness. An existing owner must already have the exact protected unused witness, the established original note pair, or a stopped first save which the person completes with [set up again](#set-up-private-notes-again). Never reconstruct a missing private store or silently provision an earlier applicant.
 
 Only the original local Linux main window gets the narrow private note command in ordinary use. Reuse the current saved company evidence, live goal session, issuer and enrolled ownership check for each request. Require a strict envelope and company location for Open, Save, Remove and read-only Check. Reject a history selector, history mutation or another action before admission. Preserve the existing controlled history path separately for its established test host. Keep every decision, exclusion view, policy worker, other platform and nonlocal surface at its prior boundary. A note cannot change a suggestion, approve a draft, supply text to a contact, or authorize a worker.
 

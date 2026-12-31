@@ -80,7 +80,7 @@ Start with failing tests. Exercise two same-title postings, distinct goals and a
 
 Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md). The states and words are in [words after a stopped first save](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md).
 
-The application report store has the same record, the same creation order and the same stops as [private notes](../../exclude-employer/contracts/keep-a-private-experience.md#set-up-private-notes-again). The action **completes the same creation** by the same table, with the same named exception; here the page says that Kareero *found no saved report*, and saving a report alone still refuses. A journal which was cleared but kept its length counts as cleared.
+The application report store has the same record, the same creation order and the same stops as [private notes](../../exclude-employer/contracts/keep-a-private-experience.md#set-up-private-notes-again). The action **completes the same creation** by the same table, with the same named exception; here the page says that Kareero *found no saved report*, and saving a report alone still refuses. As there, a cleared journal counts only when it is no longer than one header sector; a longer one beside an empty database is "cannot be used". **Finish the interrupted save** and "No storage" also follow the private note rules.
 
 Formatting a new report pair needs both files at zero length, the held goal and the exact posting, so the action runs from the open **Application history** entry. It is a new main-window command, on Linux only. It writes no report and does not send what was typed before the stop. The person records the report again. A posting lost during the action leaves the store to be completed later, and nothing else changes.
 
@@ -88,10 +88,12 @@ Formatting a new report pair needs both files at zero length, the held goal and 
 
 | Criterion | Verification |
 | --- | --- |
-| After a stop at every row, a restart, the action, one report and one read work, and a second stop inside the action can be continued. | Native cases in the isolated Linux account, including a cleared journal which kept its length. |
+| After a stop at every row, a restart, the action, one report and one read work, and a second stop inside the action can be continued. | Native cases in the isolated Linux account, including a cleared journal which kept its one header sector. |
 | A posting lost during the save and a rolled-back first transaction are covered without a crash. | Native cases with the posting withdrawn. |
 | The existing refusals of silent retry pass unchanged, and one of them is extended with the action to show the named exception. | The personal report cases. |
-| A store with one committed report never offers an action, and the previous release opens a completed store. | Refusal cases which compare every byte, and the previous release on the same account. |
+| A store with one committed report and no active journal never offers an action, and the previous release opens a completed store. | Refusal cases which compare every byte, and the previous release on the same account. |
+| A database emptied in place after a second save is "cannot be used" and its journal keeps every byte. | Refusal case which compares every byte. |
+| A later save stops and start-up recovery is refused. Finish gives back the earlier reports exactly, without the last one. | Native case in the isolated Linux account. |
 | The command is allowed for the main window on Linux only. | `renderer_command_permissions`. |
 
 ## Recovery at the next start
@@ -103,7 +105,7 @@ Today start-up runs SQLite's rollback on every active journal of this store and 
 - Kareero skips a journal beside an empty database, and one whose header records an original size of zero pages. The set up action handles both.
 - The exclusion store is added to the stores recovered at start.
 - Each store returns its own result, and one which cannot be recovered does not stop the next.
-- If a later save could not be ended, the page finds the active journal itself and offers **Finish the interrupted save**.
+- If a later save could not be ended, the page finds the active journal itself and offers **Finish the interrupted save**. It only rolls back, so the report being saved is not kept and the page says to enter it again.
 
 A store whose recorded journal was already removed cannot be repaired: it is "cannot be used" and stays unchanged. The command line and the campaign worker do not recover protected stores; a leftover there makes the store refuse.
 

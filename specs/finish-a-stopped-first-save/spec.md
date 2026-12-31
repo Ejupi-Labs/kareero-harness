@@ -16,10 +16,14 @@ This specification states what Kareero must do. [Tasks](tasks.md) show which par
 
 ## Rules which stay
 
-- No protected store retries a save by itself. A retry is always one deliberate action of the person.
+For protected stores:
+
+- No store retries a save by itself. A retry is always one deliberate action of the person.
 - A copied, moved, linked or replaced folder or file is refused and left unchanged.
 - A missing file of a finished save is never recreated, and never read as "nothing saved".
 - A file Kareero cannot prove to be its own stays byte for byte unchanged.
+
+Ordinary stores carry no record of their original files, so their limits are narrower. A link, a file of another user, a file which others can write (modes are not checked on Windows) and a file with another id or an unknown version are refused and stay byte for byte unchanged. A store with no file and no side file reads as "nothing saved", and the next save creates it. A copy which passes these checks is opened like the original. An empty file of this user is taken as an unfinished first save.
 
 ## Ordinary stores
 
@@ -152,13 +156,13 @@ No macOS job runs these tests. No text may promise anything for macOS about inte
 
 ## What a person sees
 
-Ordinary stores need no new words. After a stopped first save the list, form or button is the one of a first use:
+Ordinary stores need no new words. On Linux and Windows, after a stopped first save the list, form or button is the one of a first use. Nothing is promised here for macOS.
 
 | Store | What the person sees |
 | --- | --- |
 | Documents, history drafts, packets, reviewed materials | An empty list, without an error |
 | Follow-up | An empty follow-up, and the form |
-| Portal passwords | An empty list. On Windows **Add sign-in**; on Linux and macOS the terminal command adds one |
+| Portal passwords | An empty list. On Windows **Add sign-in**; on Linux the terminal command adds one |
 | Browser inbox | An empty inbox. The next listing is saved |
 | Connections | "Not connected", with **Set up**, and no previous action |
 | Search | A new search starts |
@@ -171,6 +175,12 @@ Ordinary stores need no new words. After a stopped first save the list, form or 
 | Two creators leave one winner, and an unsupported rename still gives a working first save which a stop does not close. | The same tests, with two processes and with a rename which reports "unsupported". |
 | For every store of the table, after a stop at each point the public list is empty or "nothing", the first save works and reads back. | One table test through the public functions. A second process is killed at: file created, journal not synced, journal synced with no page written, pages written, before and after publication. |
 | Marker and catalog with mode 0644 work, also with a leftover journal from a later save. | Files made through the earlier opening, not by hand. |
+| A new marker and a new catalog have mode 0600 (FR-06). | Tests of `provider-connections` on Linux read the mode after the first set up. |
+| When another process fills the file between the claim and the creation, the two-column save refuses, leaves that file unchanged and imports nothing twice (FR-05, FR-08). | A test of the document store which creates the other store while the save is paused after its claim. |
+| The desktop ends leftovers in the ordinary stores and then the protected ones before the scheduler starts and the window opens (FR-10). | A test of the start function which records the order of its steps. |
+| `kareero-connection-secret` ends a leftover in the marker and in the catalog before it reads them (FR-11). | A test which runs the tool as a process on each store with a synced and an unsynced journal. |
+| A password file of format 1 still upgrades, a new one is published at format 2 in one step, and a removed password leaves no bytes in the file. | Tests of the portal password store which read the file's bytes after a removal. |
+| The browser is told "saved" only after the commit. | `listing-inbox/tests/handoff.rs`: the helper is stopped before the commit and gives no "saved" reply; after a "saved" reply a new process reads the listing. |
 | After start-up the first public read of every store shows the state before an interrupted save, and a new save works. A live writer and a foreign file stay unchanged. | `ordinary_stores/tests.rs` and `tests/stopped_save_command.rs`, with a synced and an unsynced journal for each of the 22 rows. A search stopped inside its first save starts after a restart. |
 | The goal draft confirmation agrees in both recovery orders. | A kill test which recovers `goals` first and `goal-drafts` first. |
 | Every writing connection of every row and of the Panta ledger reports `synchronous` 3 and `fullfsync` on. | The table test. Removing the setting from one store fails it. |

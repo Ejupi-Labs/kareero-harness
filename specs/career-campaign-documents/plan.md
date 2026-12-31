@@ -141,7 +141,7 @@ A catalogue upgrade that runs inside a save is rolled back the same way, to the 
 
 [Finish a stopped first save](../finish-a-stopped-first-save/spec.md) moves this step into a shared crate and adds the rule for a first save: an unfinished one reads as an empty list, the next save or two-column save fills it, and the start of each process ends leftovers. It also adds `fullfsync` to these stores. See its [tasks](../finish-a-stopped-first-save/tasks.md) for what is built.
 
-Passive readers that promise never to write do not end a stopped save. They refuse until an ordinary opening of that store has ended it. A store that was still being created stays empty after the roll back, and the next save creates it.
+Passive readers that promise never to write do not end a stopped save. They refuse until an ordinary opening of that store has ended it. An unfinished first save is the exception: once [that rule](../finish-a-stopped-first-save/spec.md#one-shared-rule) is built, a reader answers it as nothing saved and writes nothing. A store that was still being created stays empty after the roll back, and the next save creates it.
 
 ### Verification
 
