@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::{Failure, Result};
+use crate::{Failure, Result, connection_setup::ConnectFailure};
 
 const SERVICE: &str = "com.ejupilabs.kareero.connections";
 const PORTAL_SERVICE: &str = "com.ejupilabs.kareero.portal-credentials";
@@ -72,18 +72,32 @@ pub enum StoreProblem {
 }
 
 /// Save a new secret. A save which cannot be confirmed may still have been
-/// written, so it is removed again as far as the store allows.
-pub(crate) fn save_new<V: Vault>(vault: &V, id: &SecretRef, value: &[u8]) -> Result<()> {
-    vault.unlock().map_err(|_| Failure::VaultUnavailable)?;
-    vault.put(id, value).inspect_err(|_| discard(vault, id))
+/// written, so it is removed again, and a removal which fails is reported.
+pub(crate) fn save_new<V: Vault>(
+    vault: &V,
+    id: &SecretRef,
+    value: &[u8],
+) -> std::result::Result<(), ConnectFailure> {
+    // A store which does not unlock has had nothing written to it.
+    vault.unlock().map_err(|_| ConnectFailure::NotStored)?;
+    if vault.put(id, value).is_err() {
+        discard(vault, id)?;
+        return Err(ConnectFailure::NotStored);
+    }
+    Ok(())
 }
 
 /// Remove a secret which no saved connection will use. A store which stays
-/// locked is left alone, so that no unlock window waits without a limit.
-pub(crate) fn discard<V: Vault>(vault: &V, id: &SecretRef) {
-    if vault.unlock() != Err(StoreProblem::Locked) {
-        let _ = vault.remove(id);
+/// locked is left alone, so that no unlock window waits without a limit, and may
+/// answer that it has no such entry although it has one.
+pub(crate) fn discard<V: Vault>(
+    vault: &V,
+    id: &SecretRef,
+) -> std::result::Result<(), ConnectFailure> {
+    if vault.unlock() == Err(StoreProblem::Locked) || vault.remove(id).is_err() {
+        return Err(ConnectFailure::LeftInStore);
     }
+    Ok(())
 }
 
 /// OS credential manager: Windows Credential Manager, macOS Keychain, or
@@ -177,7 +191,13 @@ impl DeviceKeychain {
         Ok(bytes)
     }
 
+    /// An entry which is not there counts as removed. A locked Linux store can
+    /// answer that it has none although it has one, so it is unlocked first,
+    /// with the same limit as before a save.
     pub fn remove(&self, id: &str) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        crate::secret_service_check::unlock(crate::secret_service_check::PROMPT_SECONDS)
+            .map_err(|_| Failure::VaultUnavailable)?;
         let _guard = self.gate.lock().map_err(|_| Failure::VaultUnavailable)?;
         match self.entry(id)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -345,6 +365,117 @@ pub fn prompt_terminal_portal_password() -> Result<Zeroizing<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A store which counts what is asked of it and fails where it is told to.
+    #[derive(Default)]
+    struct Scripted {
+        locked: bool,
+        put_fails: bool,
+        remove_fails: bool,
+        calls: Mutex<Vec<&'static str>>,
+    }
+
+    impl Scripted {
+        fn called(&self, call: &'static str, fails: bool) -> Result<()> {
+            self.calls.lock().unwrap().push(call);
+            if fails {
+                Err(Failure::VaultUnavailable)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn calls(&self) -> Vec<&'static str> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+
+    impl Vault for Scripted {
+        fn put(&self, _: &SecretRef, _: &[u8]) -> Result<()> {
+            self.called("put", self.put_fails)
+        }
+        fn get(&self, _: &SecretRef) -> Result<Zeroizing<Vec<u8>>> {
+            unreachable!()
+        }
+        fn remove(&self, _: &SecretRef) -> Result<()> {
+            self.called("remove", self.remove_fails)
+        }
+        fn unlock(&self) -> std::result::Result<(), StoreProblem> {
+            self.calls.lock().unwrap().push("unlock");
+            if self.locked {
+                Err(StoreProblem::Locked)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_unlocks_first_and_writes_nothing_to_a_store_which_stays_locked() {
+        let id = SecretRef::fresh();
+        let store = Scripted::default();
+        assert_eq!(save_new(&store, &id, b"synthetic"), Ok(()));
+        assert_eq!(store.calls(), ["unlock", "put"]);
+        let store = Scripted {
+            locked: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            save_new(&store, &id, b"synthetic"),
+            Err(ConnectFailure::NotStored)
+        );
+        assert_eq!(store.calls(), ["unlock"]);
+    }
+
+    #[test]
+    fn a_locked_store_is_left_alone_and_a_failed_removal_is_reported() {
+        let id = SecretRef::fresh();
+        let store = Scripted {
+            locked: true,
+            ..Default::default()
+        };
+        assert_eq!(discard(&store, &id), Err(ConnectFailure::LeftInStore));
+        assert_eq!(store.calls(), ["unlock"]);
+        for (remove_fails, saved) in [
+            (false, ConnectFailure::NotStored),
+            (true, ConnectFailure::LeftInStore),
+        ] {
+            let store = Scripted {
+                put_fails: true,
+                remove_fails,
+                ..Default::default()
+            };
+            assert_eq!(save_new(&store, &id, b"synthetic"), Err(saved));
+            assert_eq!(store.calls(), ["unlock", "put", "unlock", "remove"]);
+        }
+    }
+
+    /// Windows and macOS use this check as it is.
+    #[test]
+    fn the_general_store_check_saves_and_removes_a_value() {
+        let store = Scripted::default();
+        assert_eq!(store.check_store(), Ok(()));
+        assert_eq!(store.calls(), ["unlock", "put", "remove"]);
+        for (put_fails, remove_fails) in [(true, false), (false, true)] {
+            let store = Scripted {
+                put_fails,
+                remove_fails,
+                ..Default::default()
+            };
+            assert_eq!(store.check_store(), Err(StoreProblem::Locked));
+            assert_eq!(store.calls(), ["unlock", "put", "remove"]);
+        }
+    }
+
+    /// Run only inside a private session bus with a disposable password store
+    /// which stays locked.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a private session bus with a disposable password store"]
+    fn disposable_locked_store_removes_nothing() {
+        let removed = DeviceKeychain::new("kareero.synthetic".into()).remove("synthetic");
+        assert_eq!(removed, Err(Failure::VaultUnavailable));
+    }
 
     #[test]
     fn an_entered_secret_is_trimmed_and_checked() {

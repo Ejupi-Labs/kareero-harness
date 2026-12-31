@@ -16,23 +16,60 @@ pub(crate) fn unlock(prompt_seconds: u64) -> Result<(), StoreProblem> {
     unlocked(&service).map(drop)
 }
 
+/// The test entry has one name, so one left behind can be found and removed.
+const CHECK_NAME: &str = "store-check";
+
 /// Save a random test value in the default keyring and remove it.
 pub(crate) fn check(prompt_seconds: u64, owner: &str) -> Result<(), StoreProblem> {
     let service = connect(prompt_seconds)?;
     let keyring = unlocked(&service)?;
-    let name = format!("store-check-{}", Uuid::new_v4());
-    let item = keyring
-        .create_item(
-            "Kareero password store check",
-            HashMap::from([("service", owner), ("username", name.as_str())]),
-            Uuid::new_v4().as_bytes(),
-            false,
-            "text/plain",
-        )
-        .map_err(|error| problem(&error))?;
-    item.delete()
-        .or_else(|_| item.delete())
-        .map_err(|error| problem(&error))
+    save_and_remove(&Keyring {
+        keyring: &keyring,
+        attributes: HashMap::from([("service", owner), ("username", CHECK_NAME)]),
+    })
+}
+
+/// What the check does with the store.
+trait TestEntries {
+    fn save(&self) -> Result<(), StoreProblem>;
+    /// Remove every test entry which is there.
+    fn remove(&self) -> Result<(), StoreProblem>;
+}
+
+fn save_and_remove(store: &impl TestEntries) -> Result<(), StoreProblem> {
+    // One left by an earlier attempt. The check does not depend on it.
+    let _ = store.remove();
+    let saved = store.save();
+    // Also after a failed save: the store may have saved and answered late.
+    let removed = store.remove().or_else(|_| store.remove());
+    saved.and(removed)
+}
+
+struct Keyring<'a> {
+    keyring: &'a Collection<'a>,
+    attributes: HashMap<&'a str, &'a str>,
+}
+
+impl TestEntries for Keyring<'_> {
+    fn save(&self) -> Result<(), StoreProblem> {
+        self.keyring
+            .create_item(
+                "Kareero password store check",
+                self.attributes.clone(),
+                Uuid::new_v4().as_bytes(),
+                true,
+                "text/plain",
+            )
+            .map(drop)
+            .map_err(|error| problem(&error))
+    }
+
+    fn remove(&self) -> Result<(), StoreProblem> {
+        self.keyring
+            .search_items(self.attributes.clone())
+            .and_then(|items| items.iter().try_for_each(|item| item.delete()))
+            .map_err(|error| problem(&error))
+    }
 }
 
 fn connect(prompt_seconds: u64) -> Result<SecretService, StoreProblem> {
@@ -86,6 +123,47 @@ fn named(name: Option<&str>) -> StoreProblem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// A store whose answer to a save can be lost after it has saved.
+    #[derive(Default)]
+    struct Entries {
+        kept: Cell<usize>,
+        late: bool,
+        calls: RefCell<Vec<&'static str>>,
+    }
+
+    impl TestEntries for Entries {
+        fn save(&self) -> Result<(), StoreProblem> {
+            self.calls.borrow_mut().push("save");
+            self.kept.set(self.kept.get() + 1);
+            if self.late {
+                Err(StoreProblem::TimedOut)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn remove(&self) -> Result<(), StoreProblem> {
+            self.calls.borrow_mut().push("remove");
+            self.kept.set(0);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_test_entry_is_removed_also_when_the_save_answered_late_and_from_earlier() {
+        for (late, answer) in [(false, Ok(())), (true, Err(StoreProblem::TimedOut))] {
+            let store = Entries {
+                kept: Cell::new(1),
+                late,
+                ..Default::default()
+            };
+            assert_eq!(save_and_remove(&store), answer);
+            assert_eq!(store.kept.get(), 0);
+            assert_eq!(*store.calls.borrow(), ["remove", "save", "remove"]);
+        }
+    }
 
     #[test]
     fn each_store_error_has_its_cause() {

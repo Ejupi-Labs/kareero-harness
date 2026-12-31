@@ -21,6 +21,9 @@ use zeroize::Zeroizing;
 /// with the app's configuration.
 const APP_IDENTIFIER: &str = "com.ejupilabs.kareero";
 const CATALOG: &str = "provider-connections.sqlite3";
+/// How this program starts itself to open the browser. Not for a person to run.
+const OPEN_URL: &str = "open-url";
+const STORE_ENTRY: &str = "under a name containing com.ejupilabs.kareero.connections";
 
 const USAGE: &str = "Usage: kareero-connection-secret add-openai --model MODEL_ID
        kareero-connection-secret connect-gmail --client-id CLIENT_ID
@@ -43,25 +46,75 @@ fn main() -> ExitCode {
         || "kareero-connection-secret".to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
+    let args: Vec<OsString> = args.collect();
+    if args.len() == 1 && args[0] == OPEN_URL {
+        return open_from_standard_input();
+    }
     let said = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime.block_on(run(program, args.collect())),
+        Ok(runtime) => runtime.block_on(run(program, args)),
         Err(_) => Err("Kareero could not start. Run the command again.".to_owned()),
     };
+    // A terminal which was closed cannot be written to; that is not a crash.
     match said {
         Ok(sentence) => {
             if let Some(sentence) = sentence {
-                eprintln!("{sentence}");
+                let _ = writeln!(std::io::stderr(), "{sentence}");
             }
             ExitCode::SUCCESS
         }
         Err(sentence) => {
-            eprintln!("{sentence}");
+            let _ = writeln!(std::io::stderr(), "{sentence}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// Open the address read from standard input, so that it is in no argument.
+fn open_from_standard_input() -> ExitCode {
+    let mut url = String::new();
+    if std::io::stdin().read_line(&mut url).is_ok() && webbrowser::open(url.trim_end()).is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// The browser is started by a second copy of this program in a process group of
+/// its own, so Ctrl+C or a closed terminal does not reach it.
+#[cfg(unix)]
+fn open_apart(url: &str) -> bool {
+    std::env::current_exe()
+        .is_ok_and(|program| apart(std::process::Command::new(program).arg(OPEN_URL), url))
+}
+
+/// Run a command outside this process group, give it one line, and report
+/// whether it succeeded.
+#[cfg(unix)]
+fn apart(command: &mut std::process::Command, line: &str) -> bool {
+    use std::{os::unix::process::CommandExt, process::Stdio};
+
+    let Ok(mut child) = command
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let sent = child
+        .stdin
+        .take()
+        .is_some_and(|mut input| writeln!(input, "{line}").is_ok());
+    child.wait().is_ok_and(|status| status.success()) && sent
+}
+
+#[cfg(not(unix))]
+fn open_apart(url: &str) -> bool {
+    webbrowser::open(url).is_ok()
 }
 
 /// A command with its named values, each given once.
@@ -145,6 +198,17 @@ struct Invocation {
     path: PathBuf,
 }
 
+/// The store which a printed command has to name: the one given, or the usual
+/// one when `XDG_DATA_HOME` chose it, which may have been set for this command
+/// only.
+fn printed_store(given: Option<&Path>, data_home: Option<OsString>, path: &Path) -> Option<String> {
+    let chosen = cfg!(target_os = "linux")
+        && data_home.is_some_and(|folder| Path::new(&folder).is_absolute());
+    given
+        .or_else(|| chosen.then_some(path))
+        .map(|store| store.to_string_lossy().into_owned())
+}
+
 fn shell_word(value: &str) -> String {
     let plain = !value.is_empty()
         && value
@@ -184,9 +248,19 @@ enum Service {
 
 /// The sentence of an outcome which says what happened, so that nothing is left
 /// to review. `None` for every other outcome.
-fn clear_failure(outcome: &str, service: Service) -> Option<String> {
+fn clear_failure(outcome: &str, service: Service, disconnecting: bool) -> Option<String> {
     let gmail = service == Service::Gmail;
     let minutes = oauth::LIFETIME.as_secs() / 60;
+    if disconnecting {
+        let kept = "so nothing was removed and the connection is still saved.";
+        return Some(match outcome {
+            "store_locked" => format!("Your computer's password store is locked or refused Kareero, {kept} Unlock the store, then run the command again."),
+            "store_timeout" => format!("Your computer's password store did not answer in time, {kept} Run the command again."),
+            "store_missing" => format!("Kareero found no password store it can use, {kept} Start your password store, then run the command again."),
+            "left_in_store" => format!("The connection was disconnected in Kareero, but its secret could not be removed. An entry may remain in your computer's password store, {STORE_ENTRY}. Delete it there."),
+            _ => return None,
+        });
+    }
     Some(match outcome {
         "cancelled" => "The sign-in was stopped. Nothing was connected. Run the command again when you are ready.".to_owned(),
         "secret_unusable" if gmail => "The client secret was too long, was the client ID, or had a space or a character that cannot be used. Nothing was connected. Run the command again.".to_owned(),
@@ -197,6 +271,8 @@ fn clear_failure(outcome: &str, service: Service) -> Option<String> {
         "store_timeout" => "Your computer's password store did not answer in time, so Kareero asked for nothing. Run the command again.".to_owned(),
         "not_stored" if gmail => "Kareero could not confirm that your computer's password store saved what Gmail needs, so Gmail was not connected. A permission you already gave may remain in your Google Account. Check that the store is unlocked, then run the command again.".to_owned(),
         "not_stored" => "Kareero could not confirm that your computer's password store saved the key, so OpenAI was not connected. Check that the store is unlocked, then run the command again.".to_owned(),
+        "left_in_store" if gmail => format!("Kareero could not remove what it had just saved, so Gmail was not connected. An unused entry with your client secret or Google's permission may remain in your computer's password store, {STORE_ENTRY}. Unlock the store and delete it there. A permission you already gave may also remain in your Google Account."),
+        "left_in_store" => format!("Kareero could not remove what it had just saved, so OpenAI was not connected. An unused entry with your key may remain in your computer's password store, {STORE_ENTRY}. Unlock the store and delete it there, then run the command again."),
         "no_browser" => "Kareero could not open your web browser, so Gmail was not connected. Choose a default browser, then run the command again.".to_owned(),
         "expired" => format!("The sign-in was not finished within {minutes} minutes. Gmail was not connected. If Google showed an error, follow what its page says. Then run the command again."),
         "refused" if gmail => "Google did not give Kareero the permission, so Gmail was not connected. Run the command again.".to_owned(),
@@ -219,14 +295,19 @@ fn conclude(
 ) -> Said {
     let outcome = result.outcome;
     let request_id = result.request_id.clone();
-    if publish_and_ack(&invocation.path, result, success, disconnected_id).is_ok() {
+    if let Ok(written) = publish_and_ack(&invocation.path, result, success, disconnected_id) {
         let done = if success == "disconnected" {
             "Disconnected"
         } else {
             "Connected"
         };
+        let unwritten = if written {
+            ""
+        } else {
+            " The result could not be written to standard output."
+        };
         return Ok(Some(format!(
-            "{done}. In Kareero, open Settings, then Connections, and choose Refresh status."
+            "{done}.{unwritten} In Kareero, open Settings, then Connections, and choose Refresh status."
         )));
     }
     let review = |lead: &str, id: &str| {
@@ -236,6 +317,9 @@ fn conclude(
         )
     };
     if outcome == "busy" {
+        if actions::change_in_progress(&invocation.path) {
+            return Err("Another connection change is still in progress, for example a sign-in to Google which is still waiting. Finish or stop that one first, then run this command again.".to_owned());
+        }
         return Err(match invocation.marked() {
             Some(id) => format!(
                 "Another connection change is open or waits for your review. Finish it in Kareero under Settings, Connections. If none is open, review the connections, then run: {}",
@@ -245,7 +329,7 @@ fn conclude(
                 .to_owned(),
         });
     }
-    if let Some(sentence) = clear_failure(outcome, service) {
+    if let Some(sentence) = clear_failure(outcome, service, success == "disconnected") {
         let input = ReadInput {
             request_id: Some(request_id.clone()),
         };
@@ -257,7 +341,9 @@ fn conclude(
             review(&sentence, &request_id)
         });
     }
-    let lead = if outcome == "connection_changed" {
+    let lead = if outcome == success {
+        "The change was made, but Kareero could not confirm it against the saved list."
+    } else if outcome == "connection_changed" {
         "The connection changed since you read its ID and generation."
     } else {
         "Kareero could not find out why this failed."
@@ -274,11 +360,29 @@ fn publish_and_ack(
     result: ConnectionAction,
     success: &str,
     disconnected_id: Option<Uuid>,
-) -> Result<(), ()> {
+) -> Result<bool, ()> {
+    publish_to(
+        &mut std::io::stdout().lock(),
+        path,
+        result,
+        success,
+        disconnected_id,
+    )
+}
+
+/// Write the result, and clear the marker of a success which the saved list
+/// confirms, whether or not it could be written. The answer says whether it was.
+fn publish_to(
+    output: &mut impl Write,
+    path: &std::path::Path,
+    result: ConnectionAction,
+    success: &str,
+    disconnected_id: Option<Uuid>,
+) -> Result<bool, ()> {
     let encoded = serde_json::to_string(&result).map_err(|_| ())?;
-    let mut stdout = std::io::stdout().lock();
-    writeln!(stdout, "{encoded}").map_err(|_| ())?;
-    stdout.flush().map_err(|_| ())?;
+    let written = writeln!(output, "{encoded}")
+        .and_then(|()| output.flush())
+        .is_ok();
     if result.outcome != success {
         return Err(());
     }
@@ -312,7 +416,7 @@ fn publish_and_ack(
     if status.state != "none" {
         return Err(());
     }
-    Ok(())
+    Ok(written)
 }
 
 /// The kind of a saved connection, which decides what a disconnection removes.
@@ -340,7 +444,36 @@ fn hidden_prompt(purpose: SecretPurpose) -> EnteredSecret {
         .map_err(|_| ConnectFailure::EntryUnavailable)
 }
 
+/// Ctrl+C, and the hang-up and terminate signals, listened to only from the
+/// first time this is awaited.
+#[cfg(unix)]
+async fn interrupted() {
+    use std::task::Poll;
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut signals: Vec<_> = [
+        SignalKind::interrupt(),
+        SignalKind::hangup(),
+        SignalKind::terminate(),
+    ]
+    .into_iter()
+    .filter_map(|kind| signal(kind).ok())
+    .collect();
+    std::future::poll_fn(|context| {
+        if signals
+            .iter_mut()
+            .any(|signal| signal.poll_recv(context).is_ready())
+        {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
 /// Ctrl+C, listened to only from the first time this is awaited.
+#[cfg(not(unix))]
 async fn interrupted() {
     if tokio::signal::ctrl_c().await.is_err() {
         std::future::pending::<()>().await;
@@ -370,7 +503,7 @@ async fn run(program: String, args: Vec<OsString>) -> Said {
     usable_catalog(&path)?;
     let invocation = Invocation {
         program,
-        given_store: given.map(|store| store.to_string_lossy().into_owned()),
+        given_store: printed_store(given.as_deref(), std::env::var_os("XDG_DATA_HOME"), &path),
         path: path.clone(),
     };
     let request_id = Uuid::new_v4().to_string();
@@ -424,9 +557,10 @@ async fn run(program: String, args: Vec<OsString>) -> Said {
                     model: command.text("--model"),
                 },
             };
-            let result = actions::configure(path, input, hidden_prompt)
-                .await
-                .map_err(|code| {
+            let result =
+                actions::configure_from_terminal(path, input, hidden_prompt, interrupted())
+                    .await
+                    .map_err(|code| {
                     not_started(code, "That model name cannot be used. Copy the model's identifier and run the command again. Nothing was saved.")
                 })?;
             conclude(&invocation, result, "configured", None, Service::OpenAi)
@@ -437,9 +571,14 @@ async fn run(program: String, args: Vec<OsString>) -> Said {
                 client_id: command.text("--client-id"),
                 use_native_client_secret: true,
             };
-            let result =
-                actions::connect_gmail_from_terminal(path, input, hidden_prompt, interrupted())
-                    .await
+            let result = actions::connect_gmail_from_terminal(
+                path,
+                input,
+                hidden_prompt,
+                interrupted(),
+                open_apart,
+            )
+            .await
                     .map_err(|code| {
                         not_started(code, "That is not a Google client ID. A client ID ends in .apps.googleusercontent.com. Copy it again and run the command again. Nothing was saved.")
                     })?;
@@ -641,6 +780,112 @@ mod tests {
             said.ends_with("Nothing was saved. Run the command again."),
             "{said}"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_data_folder_from_the_environment_is_named_in_a_printed_command() {
+        let path = Path::new("/elsewhere/usual.sqlite3");
+        let set = Some(OsString::from("/elsewhere"));
+        assert_eq!(
+            printed_store(None, set.clone(), path).as_deref(),
+            Some("/elsewhere/usual.sqlite3")
+        );
+        assert_eq!(
+            printed_store(Some(Path::new("/given")), set, path).as_deref(),
+            Some("/given")
+        );
+        // A relative value is not used for the data folder.
+        for unused in [None, Some(OsString::from("elsewhere"))] {
+            assert_eq!(printed_store(None, unused, path), None);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_opener_runs_in_a_process_group_of_its_own() {
+        use std::process::Command;
+        // Succeeds only when the shell leads its own group and got the line.
+        let script = r#"read line && read pid name state parent group rest </proc/$$/stat && [ "$group" = "$$" ] && [ "$line" = synthetic ]"#;
+        assert!(apart(Command::new("sh").args(["-c", script]), "synthetic"));
+        assert!(!apart(Command::new("sh").args(["-c", "exit 1"]), "synthetic"));
+        assert!(!apart(&mut Command::new("/absent/opener"), "synthetic"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hang_up_and_terminate_are_held_like_ctrl_c() {
+        for name in ["-HUP", "-TERM", "-INT"] {
+            let mut waiting = std::pin::pin!(interrupted());
+            let first = std::future::poll_fn(|context| {
+                std::task::Poll::Ready(std::future::Future::poll(waiting.as_mut(), context))
+            })
+            .await;
+            assert!(first.is_pending(), "{name}");
+            let sent = std::process::Command::new("kill")
+                .args([name, &std::process::id().to_string()])
+                .status()
+                .unwrap();
+            assert!(sent.success());
+            tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Output which no longer has a reader.
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_success_which_cannot_be_written_is_still_a_success() {
+        let _gate = ONE_AT_A_TIME.lock().await;
+        let (_folder, invocation) = profile();
+        let result = local(&invocation.path).await;
+        assert_eq!(
+            publish_to(&mut Closed, &invocation.path, result, "configured", None),
+            Ok(false)
+        );
+        assert_eq!(marked(&invocation.path), None);
+    }
+
+    #[tokio::test]
+    async fn a_change_still_in_progress_is_to_be_finished_first() {
+        let _gate = ONE_AT_A_TIME.lock().await;
+        let (folder, invocation) = profile();
+        let lock = folder.path().join("provider-connection-action-lock.sqlite3");
+        let other = rusqlite::Connection::open(lock).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let busy = local(&invocation.path).await;
+        assert_eq!(busy.outcome, "busy");
+        let said = conclude(&invocation, busy, "configured", None, Service::OpenAi).unwrap_err();
+        assert!(said.contains("Finish or stop that one first"), "{said}");
+        assert!(!said.contains("acknowledge"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_disconnection_which_removed_nothing_says_so_and_is_cleared() {
+        let _gate = ONE_AT_A_TIME.lock().await;
+        let (_folder, invocation) = profile();
+        for (outcome, sentence) in [
+            ("store_locked", "so nothing was removed"),
+            ("left_in_store", "its secret could not be removed"),
+        ] {
+            let mut result = local(&invocation.path).await;
+            result.outcome = outcome;
+            result.connection = None;
+            let said = conclude(&invocation, result, "disconnected", None, Service::OpenAi)
+                .unwrap_err();
+            assert!(said.contains(sentence), "{said}");
+            assert_eq!(marked(&invocation.path), None);
+        }
     }
 
     #[test]

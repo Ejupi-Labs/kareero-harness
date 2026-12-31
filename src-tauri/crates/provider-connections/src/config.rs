@@ -284,9 +284,9 @@ impl ProviderStore {
             },
         };
         connection.validate()?;
-        save_new(vault, &reference, key.as_bytes()).map_err(|_| ConnectFailure::NotStored)?;
+        save_new(vault, &reference, key.as_bytes())?;
         if let Err(error) = self.save(&connection, None) {
-            discard(vault, &reference);
+            discard(vault, &reference)?;
             return Err(error.into());
         }
         let ProviderRoute::OpenAiApi { model, .. } = connection.route else {
@@ -600,17 +600,28 @@ impl ProviderStore {
     }
 
     /// Disable before deleting an owned API credential. CLI authentication is
-    /// user-managed and is not modified by Kareero.
+    /// user-managed and is not modified by Kareero. A store which does not
+    /// unlock is found before anything changes, so the connection stays.
     pub fn disconnect_provider<V: Vault>(
         &mut self,
         id: Uuid,
         generation: Uuid,
         vault: &V,
-    ) -> Result<()> {
-        let connection = self.resolve(id, generation)?;
+    ) -> std::result::Result<(), ConnectFailure> {
+        let secret = match self.resolve(id, generation)?.route {
+            ProviderRoute::OpenAiApi { credential_ref, .. } => {
+                Some(SecretRef::parse(&credential_ref)?)
+            }
+            _ => None,
+        };
+        if secret.is_some() {
+            vault.unlock()?;
+        }
         self.disable(id, generation)?;
-        if let ProviderRoute::OpenAiApi { credential_ref, .. } = connection.route {
-            vault.remove(&SecretRef::parse(&credential_ref)?)?;
+        if let Some(secret) = secret {
+            vault
+                .remove(&secret)
+                .map_err(|_| ConnectFailure::LeftInStore)?;
         }
         Ok(())
     }
@@ -621,12 +632,14 @@ impl ProviderStore {
         id: Uuid,
         generation: Uuid,
         vault: &V,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), ConnectFailure> {
+        self.resolve_gmail(id, generation)?;
+        vault.unlock()?;
         let account = self.disable_gmail(id, generation)?;
         if crate::gmail::remove_owned_secrets(vault, &account) {
             Ok(())
         } else {
-            Err(Failure::VaultUnavailable)
+            Err(ConnectFailure::LeftInStore)
         }
     }
 

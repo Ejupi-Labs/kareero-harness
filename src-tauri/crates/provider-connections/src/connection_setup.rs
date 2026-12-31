@@ -16,6 +16,8 @@ pub enum ConnectFailure {
     StoreLocked,
     StoreTimeout,
     NotStored,
+    /// Something saved for a connection could not be removed again.
+    LeftInStore,
     EntryUnavailable,
     NoBrowser,
     Expired,
@@ -39,6 +41,7 @@ impl ConnectFailure {
             Self::StoreLocked => "store_locked",
             Self::StoreTimeout => "store_timeout",
             Self::NotStored => "not_stored",
+            Self::LeftInStore => "left_in_store",
             Self::EntryUnavailable => "entry_unavailable",
             Self::NoBrowser => "no_browser",
             Self::Expired => "expired",
@@ -72,7 +75,7 @@ impl From<ConnectFailure> for Failure {
             ConnectFailure::Cancelled => Self::Cancelled,
             ConnectFailure::Expired => Self::Timeout,
             ConnectFailure::Refused => Self::Refused,
-            ConnectFailure::NotStored => Self::VaultUnavailable,
+            ConnectFailure::NotStored | ConnectFailure::LeftInStore => Self::VaultUnavailable,
             ConnectFailure::Unsupported => Self::Unsupported,
             _ => Self::Unavailable,
         }
@@ -109,6 +112,13 @@ impl SignInStop {
             *wait = Wait::Waiting(sender);
         }
         receiver
+    }
+
+    /// Whether a wait is open, so that stopping would end it.
+    pub(crate) fn waiting(&self) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|wait| matches!(*wait, Wait::Waiting(_)))
     }
 
     /// The wait is over. False when it was stopped first.

@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 use crate::{
     Failure, Result,
     config::{ConnectionStatus, ProviderStore},
+    connection_setup::ConnectFailure,
     gmail_handoff::{HandoffAuthority, HandoffRefusal, MailHandoff},
     gmail_handoff_transport::{ReadyTransport, ReleaseError},
     vault::{SecretRef, Vault},
@@ -143,7 +144,10 @@ pub async fn revoke_google_grant<V: Vault>(
     id: Uuid,
     generation: Uuid,
     vault: &V,
-) -> Result<RevocationOutcome> {
+) -> std::result::Result<RevocationOutcome, ConnectFailure> {
+    // A locked store holds the token which revokes, so nothing is changed.
+    store.resolve_gmail(id, generation)?;
+    vault.unlock()?;
     let account = store.begin_google_revocation(id, generation)?;
     let mut confirmed = false;
     if let (Ok(secret), Ok(client)) = (vault.get(&account.refresh_token), client())

@@ -6,6 +6,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
+    task::Poll,
     time::Duration,
 };
 
@@ -186,6 +187,8 @@ fn marker_read(catalog: &Path) -> Result<Option<Uuid>, &'static str> {
     let path = marker_path(catalog)?;
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // Left by an interrupted first write: it records nothing.
+        Ok(meta) if meta.is_file() && meta.len() == 0 => return Ok(None),
         Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => (),
         _ => return Err("connection_status_unavailable"),
     }
@@ -235,50 +238,90 @@ fn marker_read(catalog: &Path) -> Result<Option<Uuid>, &'static str> {
         .transpose()
 }
 
-fn marker_write(catalog: &Path, id: Uuid) -> Result<(), &'static str> {
+/// Change the marker by writing a complete new file beside it and renaming that
+/// over it, so an interruption leaves the old file or the new one. The caller
+/// holds the process lock.
+fn replace_marker(
+    catalog: &Path,
+    change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    const FAILED: &str = "connection_status_unavailable";
     let path = marker_path(catalog)?;
-    std::fs::create_dir_all(path.parent().ok_or("invalid_input")?)
-        .map_err(|_| "connection_status_unavailable")?;
+    std::fs::create_dir_all(path.parent().ok_or("invalid_input")?).map_err(|_| FAILED)?;
+    let existing = match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Ok(meta) if meta.is_file() => meta.len() > 0,
+        _ => return Err(FAILED),
+    };
+    let mut new = path.as_os_str().to_os_string();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    let mut journal = new.as_os_str().to_os_string();
+    journal.push("-journal");
+    for left in [new.as_path(), Path::new(&journal)] {
+        match std::fs::remove_file(left) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(FAILED),
+            _ => (),
+        }
+    }
+    if existing {
+        std::fs::copy(&path, &new).map_err(|_| FAILED)?;
+    }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let mut db =
-        Connection::open_with_flags(path, flags).map_err(|_| "connection_status_unavailable")?;
+    let mut db = Connection::open_with_flags(&new, flags).map_err(|_| FAILED)?;
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_| "connection_status_unavailable")?;
-    let app: i64 = tx
-        .pragma_query_value(None, "application_id", |row| row.get(0))
-        .map_err(|_| "connection_status_unavailable")?;
-    let version: i64 = tx
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(|_| "connection_status_unavailable")?;
-    if (app, version) == (0, 0) {
-        let count: i64 = tx
-            .query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
-                [],
-                |row| row.get(0),
-            )
+        .map_err(|_| FAILED)?;
+    change(&tx)?;
+    tx.commit().map_err(|_| FAILED)?;
+    db.close().map_err(|_| FAILED)?;
+    // Windows does not rename over a file which a reader has open for a moment.
+    for _ in 0..50 {
+        if std::fs::rename(&new, &path).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(FAILED)
+}
+
+fn marker_write(catalog: &Path, id: Uuid) -> Result<(), &'static str> {
+    replace_marker(catalog, |tx| {
+        let app: i64 = tx
+            .pragma_query_value(None, "application_id", |row| row.get(0))
             .map_err(|_| "connection_status_unavailable")?;
-        if count != 0 {
+        let version: i64 = tx
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|_| "connection_status_unavailable")?;
+        if (app, version) == (0, 0) {
+            let count: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| "connection_status_unavailable")?;
+            if count != 0 {
+                return Err("connection_status_unavailable");
+            }
+            tx.execute_batch("CREATE TABLE marker(singleton INTEGER PRIMARY KEY CHECK(singleton=1),request_id TEXT NOT NULL) STRICT; CREATE TABLE used_ids(request_id TEXT PRIMARY KEY NOT NULL) STRICT; PRAGMA application_id=1263551567; PRAGMA user_version=1;").map_err(|_| "connection_status_unavailable")?;
+        } else if (app, version) != (1263551567, 1) {
             return Err("connection_status_unavailable");
         }
-        tx.execute_batch("CREATE TABLE marker(singleton INTEGER PRIMARY KEY CHECK(singleton=1),request_id TEXT NOT NULL) STRICT; CREATE TABLE used_ids(request_id TEXT PRIMARY KEY NOT NULL) STRICT; PRAGMA application_id=1263551567; PRAGMA user_version=1;").map_err(|_| "connection_status_unavailable")?;
-    } else if (app, version) != (1263551567, 1) {
-        return Err("connection_status_unavailable");
-    }
-    let inserted = tx
-        .execute(
-            "INSERT OR IGNORE INTO used_ids(request_id) VALUES(?1)",
-            [id.to_string()],
-        )
-        .map_err(|_| "connection_status_unavailable")?;
-    if inserted != 1 {
-        return Err("invalid_input");
-    }
-    tx.execute("INSERT INTO marker(singleton,request_id) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET request_id=excluded.request_id", [id.to_string()]).map_err(|_| "connection_status_unavailable")?;
-    tx.commit().map_err(|_| "connection_status_unavailable")
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO used_ids(request_id) VALUES(?1)",
+                [id.to_string()],
+            )
+            .map_err(|_| "connection_status_unavailable")?;
+        if inserted != 1 {
+            return Err("invalid_input");
+        }
+        tx.execute("INSERT INTO marker(singleton,request_id) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET request_id=excluded.request_id", [id.to_string()]).map_err(|_| "connection_status_unavailable")?;
+        Ok(())
+    })
 }
 
 pub fn read_action(catalog: &Path, input: ReadInput) -> Result<ActionStatus, &'static str> {
@@ -305,7 +348,11 @@ pub fn read_action(catalog: &Path, input: ReadInput) -> Result<ActionStatus, &'s
     match ledger.entries.get(&id) {
         Some(entry) if entry.result.is_none() => Ok(ActionStatus {
             request_id: Some(id.to_string()),
-            state: "pending",
+            state: if entry.stop.waiting() {
+                "waiting"
+            } else {
+                "pending"
+            },
             result: None,
         }),
         Some(entry) => Ok(ActionStatus {
@@ -360,23 +407,18 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
             result: None,
         });
     }
-    let path = marker_path(catalog)?;
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let mut db =
-        Connection::open_with_flags(path, flags).map_err(|_| "connection_status_unavailable")?;
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_| "connection_status_unavailable")?;
-    let deleted = tx
-        .execute(
-            "DELETE FROM marker WHERE singleton=1 AND request_id=?1",
-            [id.to_string()],
-        )
-        .map_err(|_| "connection_status_unavailable")?;
-    if deleted != 1 {
-        return Err("connection_status_unavailable");
-    }
-    tx.commit().map_err(|_| "connection_status_unavailable")?;
+    replace_marker(catalog, |tx| {
+        let deleted = tx
+            .execute(
+                "DELETE FROM marker WHERE singleton=1 AND request_id=?1",
+                [id.to_string()],
+            )
+            .map_err(|_| "connection_status_unavailable")?;
+        if deleted != 1 {
+            return Err("connection_status_unavailable");
+        }
+        Ok(())
+    })?;
     drop(guard);
     Ok(ActionStatus {
         request_id: None,
@@ -430,6 +472,12 @@ fn acquire_process_lock(catalog: &Path) -> Result<Option<Connection>, &'static s
         Err(_) => Err("connection_status_unavailable"),
     }
 }
+/// Whether a change is running in this or another process, such as a sign-in
+/// which still waits for Google.
+pub fn change_in_progress(catalog: &Path) -> bool {
+    matches!(acquire_process_lock(catalog), Ok(None))
+}
+
 fn admit<T: Serialize>(
     catalog: &Path,
     request_id: &str,
@@ -603,10 +651,12 @@ fn configure_openai<V: Vault>(
     model: String,
     vault: &V,
     ask: impl FnOnce(SecretPurpose) -> EnteredSecret,
+    asked: impl FnOnce(),
 ) -> Result<ConnectionStatus, ConnectFailure> {
     vault.check_store()?;
     let purpose = SecretPurpose::OpenAiApiKey;
     let key = checked(purpose, &ask(purpose)?)?;
+    asked();
     record(path, id)?;
     store(path)?.configure_openai(model, &key, vault)
 }
@@ -618,7 +668,63 @@ pub async fn configure(
     input: ConfigureInput,
     ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
 ) -> Result<ConnectionAction, &'static str> {
-    configure_with(path, input, SystemVault::default(), ask).await
+    configure_with(path, input, SystemVault::default(), ask, || ()).await
+}
+
+/// The terminal helper's setup. `interrupt` is first polled once Kareero has
+/// what it asked for, and from then on does not end the program before the save
+/// is finished.
+pub async fn configure_from_terminal(
+    path: PathBuf,
+    input: ConfigureInput,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+    interrupt: impl Future<Output = ()> + Send + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    let vault = SystemVault::default();
+    configure_interruptible(path, input, vault, ask, interrupt).await
+}
+
+async fn configure_interruptible<V: Vault + 'static>(
+    path: PathBuf,
+    input: ConfigureInput,
+    vault: V,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+    interrupt: impl Future<Output = ()> + Send + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    let (asked, held) = hold_interrupt(interrupt, async {});
+    let result = configure_with(path, input, vault, ask, asked).await;
+    held.abort();
+    result
+}
+
+/// Listen for an interrupt from the moment `asked` is called, so that it no
+/// longer ends the program, and run `then` when one arrives. `asked` must be
+/// called outside the asynchronous runtime; it returns once it is listened to.
+fn hold_interrupt(
+    interrupt: impl Future<Output = ()> + Send + 'static,
+    then: impl Future<Output = ()> + Send + 'static,
+) -> (impl FnOnce() + Send + 'static, tokio::task::JoinHandle<()>) {
+    let (asked, has_asked) = tokio::sync::oneshot::channel();
+    let (listening, is_listening) = std::sync::mpsc::sync_channel(1);
+    let held = tokio::spawn(async move {
+        if has_asked.await.is_err() {
+            return;
+        }
+        let mut interrupt = Box::pin(interrupt);
+        let first =
+            std::future::poll_fn(|context| Poll::Ready(interrupt.as_mut().poll(context))).await;
+        let _ = listening.send(());
+        if first.is_pending() {
+            interrupt.await;
+        }
+        then.await;
+    });
+    let asked = move || {
+        if asked.send(()).is_ok() {
+            let _ = is_listening.recv();
+        }
+    };
+    (asked, held)
 }
 
 async fn configure_with<V: Vault + 'static>(
@@ -626,6 +732,7 @@ async fn configure_with<V: Vault + 'static>(
     input: ConfigureInput,
     vault: V,
     ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+    asked: impl FnOnce() + Send + 'static,
 ) -> Result<ConnectionAction, &'static str> {
     uuid(&input.request_id)?;
     let check = match &input.route {
@@ -658,7 +765,7 @@ async fn configure_with<V: Vault + 'static>(
     let marker = path.clone();
     if let ConfigureRoute::ApiKey { model } = route {
         return execute_asking(&marker, input, request_id, "configure", move |id, _| {
-            configure_openai(&path, id, model, &vault, ask)
+            configure_openai(&path, id, model, &vault, ask, asked)
         })
         .await;
     }
@@ -744,9 +851,13 @@ pub async fn connect_gmail_from_terminal(
     input: ConnectGmailInput,
     ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
     interrupt: impl Future<Output = ()> + Send + 'static,
+    open: impl Fn(&str) -> bool + Send + Sync + 'static,
 ) -> Result<ConnectionAction, &'static str> {
     let vault = SystemVault::default();
-    let google = oauth::Google::default();
+    let google = oauth::Google {
+        open: Box::new(move |url| open(url.as_str())),
+        ..Default::default()
+    };
     connect_gmail_interruptible(path, input, vault, google, ask, interrupt).await
 }
 
@@ -758,13 +869,8 @@ async fn connect_gmail_interruptible<V: Vault + 'static>(
     ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
     interrupt: impl Future<Output = ()> + Send + 'static,
 ) -> Result<ConnectionAction, &'static str> {
-    let (asked, has_asked) = tokio::sync::oneshot::channel();
     let request_id = input.request_id.clone();
-    let stopper = tokio::spawn(async move {
-        if has_asked.await.is_err() {
-            return;
-        }
-        interrupt.await;
+    let (asked, stopper) = hold_interrupt(interrupt, async move {
         // The wait for Google may not have begun yet, so ask until it has.
         while let Ok(StopReply { stopped: false, .. }) = stop_gmail_sign_in(StopInput {
             request_id: request_id.clone(),
@@ -772,9 +878,6 @@ async fn connect_gmail_interruptible<V: Vault + 'static>(
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     });
-    let asked = move || {
-        let _ = asked.send(());
-    };
     let result = sign_in(path, input, vault, google, true, asked, ask).await;
     stopper.abort();
     result
@@ -870,7 +973,7 @@ async fn disconnect_with<V: Vault + 'static>(
             };
             match result {
                 Ok(()) => ("disconnected", None),
-                Err(error) => (fail(error), None),
+                Err(failure) => (failure.outcome(), None),
             }
         },
     )
@@ -902,7 +1005,7 @@ pub async fn revoke_google(
                     ("revoked", None)
                 }
                 Ok(_) => ("revocation_unconfirmed", None),
-                Err(error) => (fail(error), None),
+                Err(failure) => (failure.outcome(), None),
             }
         },
     )
@@ -1155,6 +1258,7 @@ mod tests {
             },
             UntouchedVault,
             |_| panic!("must not ask while another change is open"),
+            || (),
         )
         .await
         .unwrap();

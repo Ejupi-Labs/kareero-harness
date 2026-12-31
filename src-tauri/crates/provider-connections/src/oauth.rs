@@ -52,18 +52,19 @@ impl Default for Google {
     }
 }
 
-/// A newly entered client secret is removed on a best-effort basis on
-/// cancellation, denial or pre-commit error. Once saved, its reference stays native.
-struct NewClientSecret<'a, V: Vault> {
-    vault: &'a V,
-    reference: SecretRef,
-    committed: bool,
+/// The client secret of one sign-in.
+enum ClientSecret {
+    /// Already saved for the account which this grant extends.
+    Saved(SecretRef),
+    /// Typed for this sign-in: held in memory, and saved under this reference
+    /// only together with Google's token.
+    Typed(SecretRef, Zeroizing<String>),
 }
 
-impl<V: Vault> Drop for NewClientSecret<'_, V> {
-    fn drop(&mut self) {
-        if !self.committed {
-            discard(self.vault, &self.reference);
+impl ClientSecret {
+    fn reference(&self) -> &SecretRef {
+        match self {
+            Self::Saved(reference) | Self::Typed(reference, _) => reference,
         }
     }
 }
@@ -82,36 +83,21 @@ pub(crate) async fn authorize_and_save<V: Vault>(
     if !gmail::valid_client_id(&client_id) {
         return Err(Failure::InvalidInput.into());
     }
-    let mut secret = match client_secret {
-        Some(value) => {
-            let reference = SecretRef::fresh();
-            save_new(vault, &reference, value.as_bytes()).map_err(|_| ConnectFailure::NotStored)?;
-            Some(NewClientSecret {
-                vault,
-                reference,
-                committed: false,
-            })
-        }
-        None => None,
-    };
-    let (pending, url) = PendingAuthorization::prepare_scope(
-        client_id,
-        secret.as_ref().map(|s| s.reference.clone()),
-        GMAIL_SEND,
-        google,
-    )
-    .await?;
+    let secret = client_secret.map(|value| ClientSecret::Typed(SecretRef::fresh(), value));
+    let (pending, url) =
+        PendingAuthorization::prepare_scope(client_id, secret, GMAIL_SEND, google).await?;
     if !(google.open)(&url) {
         return Err(ConnectFailure::NoBrowser);
     }
     let account = pending.complete(vault, SecretRef::fresh(), stop).await?;
-    // A catalog which refuses the account must not leave its new token behind.
+    // A catalog which refuses the account must not leave what was just saved.
     if let Err(error) = store.save_gmail(&account, None) {
-        discard(vault, &account.refresh_token);
+        let token = discard(vault, &account.refresh_token);
+        if let Some(reference) = &account.client_secret {
+            discard(vault, reference)?;
+        }
+        token?;
         return Err(error.into());
-    }
-    if let Some(value) = secret.as_mut() {
-        value.committed = true;
     }
     Ok(account.public_status())
 }
@@ -138,7 +124,7 @@ pub struct PendingAuthorization {
     listener: TcpListener,
     redirect: String,
     client_id: String,
-    client_secret: Option<SecretRef>,
+    client_secret: Option<ClientSecret>,
     verifier: Zeroizing<String>,
     state: Zeroizing<String>,
     deadline: Instant,
@@ -161,6 +147,7 @@ impl PendingAuthorization {
         required_scope: &'static str,
     ) -> Result<Self> {
         let google = Google::default();
+        let client_secret = client_secret.map(ClientSecret::Saved);
         let (pending, url) =
             Self::prepare_scope(client_id, client_secret, required_scope, &google).await?;
         if !(google.open)(&url) {
@@ -185,7 +172,7 @@ impl PendingAuthorization {
 
     async fn prepare_scope(
         client_id: String,
-        client_secret: Option<SecretRef>,
+        client_secret: Option<ClientSecret>,
         required_scope: &'static str,
         google: &Google,
     ) -> Result<(Self, Url)> {
@@ -230,7 +217,10 @@ impl PendingAuthorization {
     }
 
     async fn callback(&self) -> Result<Zeroizing<String>> {
-        for _ in 0..10 {
+        // Only a connection which sends a request counts toward the limit, so
+        // silent ones cannot use it up before the real answer.
+        let mut requests = 0;
+        while requests < 10 {
             let (mut stream, peer) = timeout_at(self.deadline, self.listener.accept())
                 .await
                 .map_err(|_| Failure::Timeout)?
@@ -253,6 +243,7 @@ impl PendingAuthorization {
                 }
                 continue;
             }
+            requests += 1;
             let request = std::str::from_utf8(&buf[..n]).unwrap_or("");
             let first = request.lines().next().unwrap_or("");
             let mut parts = first.split_whitespace();
@@ -320,7 +311,12 @@ impl PendingAuthorization {
         reference: SecretRef,
         stop: &SignInStop,
     ) -> std::result::Result<GmailAccount, ConnectFailure> {
-        if !reference.valid() || self.client_secret.as_ref() == Some(&reference) {
+        if !reference.valid()
+            || self
+                .client_secret
+                .as_ref()
+                .is_some_and(|secret| *secret.reference() == reference)
+        {
             return Err(Failure::InvalidInput.into());
         }
         let mut stopped = stop.wait();
@@ -338,15 +334,18 @@ impl PendingAuthorization {
             return Err(ConnectFailure::Cancelled);
         }
         let code = answer?;
-        let secret = match &self.client_secret {
-            Some(id) => Some(vault.get(id)?),
-            None => None,
+        let saved = match &self.client_secret {
+            Some(ClientSecret::Saved(id)) => Some(vault.get(id)?),
+            _ => None,
         };
-        let secret = secret
-            .as_deref()
-            .map(|bytes| std::str::from_utf8(bytes.as_slice()))
-            .transpose()
-            .map_err(|_| Failure::VaultUnavailable)?;
+        let secret = match &self.client_secret {
+            Some(ClientSecret::Typed(_, value)) => Some(value.as_str()),
+            _ => saved
+                .as_deref()
+                .map(|bytes| std::str::from_utf8(bytes.as_slice()))
+                .transpose()
+                .map_err(|_| Failure::VaultUnavailable)?,
+        };
         let mut form = vec![
             ("client_id", self.client_id.as_str()),
             ("code", code.as_str()),
@@ -420,12 +419,31 @@ impl PendingAuthorization {
             google_subject: subject.to_owned(),
             label: email.to_owned(),
             client_id: self.client_id,
-            client_secret: self.client_secret,
+            client_secret: self
+                .client_secret
+                .as_ref()
+                .map(|secret| secret.reference().clone()),
             refresh_token: reference,
         };
-        account.validate()?;
-        save_new(vault, &account.refresh_token, refresh.as_bytes())
-            .map_err(|_| ConnectFailure::NotStored)?;
+        // An address which Kareero cannot read is not a refusal by Google.
+        account
+            .validate()
+            .map_err(|_| ConnectFailure::Unavailable)?;
+        // The secret goes first: should the second save and the removal both
+        // fail, what remains is not the permission.
+        let typed = match &self.client_secret {
+            Some(ClientSecret::Typed(id, value)) => {
+                save_new(vault, id, value.as_bytes())?;
+                Some(id)
+            }
+            _ => None,
+        };
+        if let Err(failure) = save_new(vault, &account.refresh_token, refresh.as_bytes()) {
+            if let Some(id) = typed {
+                discard(vault, id)?;
+            }
+            return Err(failure);
+        }
         Ok(account)
     }
 }
@@ -433,7 +451,6 @@ impl PendingAuthorization {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use tokio::{io::AsyncWriteExt, net::TcpStream};
 
     #[tokio::test]
@@ -479,41 +496,6 @@ mod tests {
         assert_eq!(scope, format!("openid email {GMAIL_READONLY}"));
         assert!(!scope.contains(GMAIL_SEND));
         assert!(!scope.contains(GMAIL_METADATA));
-    }
-
-    struct TrackingVault(Mutex<Vec<String>>);
-    impl Vault for TrackingVault {
-        fn put(&self, _: &SecretRef, _: &[u8]) -> Result<()> {
-            unreachable!()
-        }
-        fn get(&self, _: &SecretRef) -> Result<Zeroizing<Vec<u8>>> {
-            unreachable!()
-        }
-        fn remove(&self, id: &SecretRef) -> Result<()> {
-            self.0.lock().unwrap().push(id.id());
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn pending_client_secret_is_discarded_unless_committed() {
-        let vault = TrackingVault(Mutex::new(Vec::new()));
-        let first = SecretRef::fresh();
-        {
-            let _pending = NewClientSecret {
-                vault: &vault,
-                reference: first.clone(),
-                committed: false,
-            };
-        }
-        {
-            let _saved = NewClientSecret {
-                vault: &vault,
-                reference: SecretRef::fresh(),
-                committed: true,
-            };
-        }
-        assert_eq!(*vault.0.lock().unwrap(), vec![first.id()]);
     }
 
     #[test]
