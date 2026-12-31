@@ -338,8 +338,9 @@ fn verify_discovery(tx: &Transaction<'_>, assessment: &Decision, hash: &str) -> 
     Ok(())
 }
 
-// A claim spends one run, even on failure. Its actual start sets the next
-// due time. Only the selected run and its predecessors can affect this proof.
+// A claim spends one run, even on failure, unless it sent nothing. Its actual
+// start sets the next due time. Only the selected run and its predecessors can
+// affect this proof.
 fn verify_schedule(
     tx: &Transaction<'_>,
     binding: &AssessmentBinding,
@@ -349,7 +350,8 @@ fn verify_schedule(
     let unavailable = Error::ReviewUnavailable;
     let mut statement = tx
         .prepare(
-            "SELECT rowid, CASE WHEN length(CAST(id AS BLOB))=36 THEN id END, due, started, status
+            "SELECT rowid, CASE WHEN length(CAST(id AS BLOB))=36 THEN id END, due, started, status,
+             CASE WHEN json_valid(evidence) THEN json_extract(evidence,'$.notSentSinceDue') END
          FROM attempts WHERE campaign=?1 AND revision=?2
          AND due <= (SELECT due FROM attempts WHERE id=?3)
          ORDER BY due LIMIT ?4",
@@ -360,21 +362,27 @@ fn verify_schedule(
             binding.campaign_id.to_string(),
             binding.revision,
             binding.operation_id.to_string(),
-            approved.max_runs
+            // At most one record of unsent runs stands between two counted ones.
+            2 * u16::from(approved.max_runs) + 1
         ])
         .map_err(database_error)?;
     let mut previous = None;
+    let mut counted = 0_u16;
     while let Some(row) = rows.next().map_err(database_error)? {
         let position: i64 = row.get(0).map_err(database_error)?;
         let id: String = row.get(1).map_err(database_error)?;
         let due: i64 = row.get(2).map_err(database_error)?;
         let started: i64 = row.get(3).map_err(database_error)?;
         let status: String = row.get(4).map_err(database_error)?;
+        let not_sent_since: Option<i64> = row.get(5).map_err(database_error)?;
         let operation = Uuid::parse_str(&id).map_err(|_| unavailable)?;
         ids(1, &[operation])?;
-        if id != operation.to_string()
+        counted += u16::from(not_sent_since.is_none());
+        if counted > u16::from(approved.max_runs)
+            || id != operation.to_string()
             || previous.is_some_and(|last| last >= position)
-            || due != expected_due
+            || not_sent_since.unwrap_or(due) != expected_due
+            || due < expected_due
             || due > started
             || started >= approved.expires_at
         {
@@ -404,7 +412,7 @@ fn verify_schedule(
         }
         if !matches!(
             status.as_str(),
-            "completed" | "unavailable" | "invalid_response"
+            "claimed" | "uncertain" | "completed" | "unavailable" | "invalid_response"
         ) {
             return Err(unavailable);
         }

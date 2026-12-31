@@ -2868,3 +2868,131 @@ it.each([
   expect(f.retry).not.toHaveBeenCalled(); expect(f.check).not.toHaveBeenCalled();
   app.dispose();
 });
+
+it('offers the check of a saved vacancy and reads the list again when the posting closed', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const campaignId = 'c0bf9964-8aa4-4420-9214-ac84005d8ca5';
+  const sourceCheck = {
+    checkedAt: 1_700_000_000, recent: false, found: null,
+    host: 'boards-api.greenhouse.io', sourceUrl: 'https://boards.greenhouse.io/synthetic/jobs/1',
+  };
+  let closed = false;
+  const read = vi.fn(async () => closed
+    ? { goalId: bakeryId, eligible: [], otherDecisions: [{
+      ...baker, campaignId, disposition: 'historical' as const,
+      holds: ['The official source no longer lists this posting.'], sourceCheck: { ...sourceCheck, found: 'closed' as const },
+    }] }
+    : { goalId: bakeryId, eligible: [{ ...baker, campaignId, sourceCheck }], otherDecisions: [] });
+  const check = vi.fn(async () => {
+    closed = true;
+    return { ...sourceCheck, found: 'closed' as const, result: 'closed' as const };
+  });
+  const view = mountCampaignShortlist(host, bakeryId, read, undefined, undefined, undefined, { read: vi.fn(), check });
+  await loadView();
+  expect(host.textContent).toContain('reads the official posting from boards-api.greenhouse.io');
+  const press = [...host.querySelectorAll('button')].find(button => button.textContent === 'Check this vacancy again')!;
+  press.focus();
+  press.click();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  await loadView();
+  // A person still on the button is taken to the list, where the row moved.
+  expect(document.activeElement?.textContent).toBe('Campaign shortlist');
+  expect(check).toHaveBeenCalledWith({ campaignId, assessmentId: baker.assessmentId });
+  expect(host.textContent).toContain('The official source no longer lists this posting.');
+  view.dispose();
+});
+
+it('keeps the person in place, tells rows apart and lets two checks each show their answer', async () => {
+  const host = document.createElement('main');
+  const elsewhere = document.createElement('textarea');
+  document.body.append(host, elsewhere);
+  const campaignId = 'c0bf9964-8aa4-4420-9214-ac84005d8ca5';
+  const checkOf = (job: number) => ({ checkedAt: 1_700_000_000, recent: false, found: null,
+    host: 'boards-api.greenhouse.io', sourceUrl: 'https://boards.greenhouse.io/synthetic/jobs/' + job });
+  const rows = [1, 2].map(job => ({ ...baker, campaignId, sourceCheck: checkOf(job),
+    assessmentId: 'c0bf9964-8aa4-4420-9214-ac84005d8c0' + job }));
+  let closed = false;
+  const read = vi.fn(async () => ({ goalId: bakeryId, eligible: closed ? [rows[1]] : rows,
+    otherDecisions: closed ? [{ ...rows[0], disposition: 'historical' as const,
+      holds: ['The official source no longer lists this posting.'],
+      sourceCheck: { ...rows[0].sourceCheck, found: 'closed' as const } }] : [] }));
+  const answers: Array<(reply: unknown) => void> = [];
+  const check = vi.fn(() => new Promise<never>(resolve => { answers.push(resolve as (reply: unknown) => void); }));
+  const view = mountCampaignShortlist(host, bakeryId, read, undefined, undefined, undefined, { read: vi.fn(), check });
+  await loadView();
+  const press = () => [...host.querySelectorAll<HTMLButtonElement>('.vacancy-check button')];
+  const [first, second] = press();
+  expect(first.getAttribute('aria-label')).toContain(rows[0].sourceCheck.sourceUrl);
+  expect(second.getAttribute('aria-label')).toContain(rows[1].sourceCheck.sourceUrl);
+  first.click();
+  second.click();
+  elsewhere.focus();
+  elsewhere.value = 'half a wor';
+  closed = true;
+  answers[0]({ ...rows[0].sourceCheck, found: 'closed', result: 'closed' });
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  await loadView();
+  expect(document.activeElement).toBe(elsewhere);
+  expect(elsewhere.value).toBe('half a wor');
+  const spoken = () => [...host.querySelectorAll('[role="status"]')].map(node => node.textContent).join(' ');
+  expect(spoken()).toContain('no longer lists this posting');
+  answers[1]({ ...rows[1].sourceCheck, result: 'unconfirmed' });
+  await loadView();
+  expect(spoken()).toContain('Kareero could not confirm the posting.');
+  // The second row shows its own answer, in its own box after the redraw.
+  const box = host.querySelector('[data-assessment-id="' + rows[1].assessmentId + '"] .vacancy-check')!;
+  expect(box.textContent).toContain('open https://boards.greenhouse.io/synthetic/jobs/2 yourself');
+  view.dispose();
+});
+
+it.each(['the second check', 'the evidence summary', 'a control which goes'] as const)(
+  'returns the focus and the open evidence after an answer redraws the list from %s', async from => {
+    const host = document.createElement('main');
+    document.body.append(host);
+    const campaignId = 'c0bf9964-8aa4-4420-9214-ac84005d8ca5';
+    const rows = [1, 2].map(job => ({ ...baker, campaignId,
+      assessmentId: 'c0bf9964-8aa4-4420-9214-ac84005d8c0' + job,
+      sourceCheck: { checkedAt: 1_700_000_000, recent: false, found: null,
+        host: 'boards-api.greenhouse.io', sourceUrl: 'https://boards.greenhouse.io/synthetic/jobs/' + job } }));
+    let closed = false;
+    const read = vi.fn(async () => ({ goalId: bakeryId, eligible: closed ? [rows[1]] : rows,
+      otherDecisions: closed ? [{ ...rows[0], disposition: 'historical' as const,
+        sourceCheck: { ...rows[0].sourceCheck, found: 'closed' as const } }] : [] }));
+    let answer!: (reply: unknown) => void;
+    const check = vi.fn(() => new Promise<never>(resolve => { answer = resolve as (reply: unknown) => void; }));
+    const view = mountCampaignShortlist(host, bakeryId, read, () => ({ dispose() {} }) as never, undefined, undefined,
+      { read: vi.fn(), check });
+    await loadView();
+    const row = (index: number) => host.querySelector<HTMLElement>('[data-assessment-id="' + rows[index].assessmentId + '"]')!;
+    row(0).querySelector<HTMLButtonElement>('.vacancy-check button')!.click();
+    row(1).querySelector('details')!.open = true;
+    const control = () => from === 'the second check' ? row(1).querySelector<HTMLElement>('.vacancy-check button')!
+      : from === 'the evidence summary' ? row(1).querySelector<HTMLElement>('summary')!
+        : [...row(0).querySelectorAll('button')].find(button => button.textContent === 'Prepare application')!;
+    control().focus();
+    expect(document.activeElement).toBe(control());
+    closed = true;
+    answer({ ...rows[0].sourceCheck, found: 'closed', result: 'closed' });
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await loadView();
+    if (from === 'a control which goes') expect(document.activeElement?.textContent).toBe('Campaign shortlist');
+    else expect(document.activeElement).toBe(control());
+    expect(row(1).querySelector('details')!.open).toBe(true);
+    view.dispose();
+  });
+
+it('reads the list again when a newer read replaced an eligible row', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const campaignId = 'c0bf9964-8aa4-4420-9214-ac84005d8ca5';
+  const sourceCheck = { checkedAt: 1_700_000_000, recent: false, found: null,
+    host: 'boards-api.greenhouse.io', sourceUrl: 'https://boards.greenhouse.io/synthetic/jobs/1' };
+  const read = vi.fn(async () => ({ goalId: bakeryId, eligible: [{ ...baker, campaignId, sourceCheck }], otherDecisions: [] }));
+  const check = vi.fn(async () => ({ ...sourceCheck, found: 'unchanged' as const, replaced: true, result: 'unchanged' as const }));
+  const view = mountCampaignShortlist(host, bakeryId, read, undefined, undefined, undefined, { read: vi.fn(), check });
+  await loadView();
+  host.querySelector<HTMLButtonElement>('.vacancy-check button')!.click();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  view.dispose();
+});

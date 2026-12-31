@@ -3,7 +3,18 @@ import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 
 type Scope = { goalId: string; campaignId: string; revision: number };
 type Control = { controlRevision: number; backgroundEnabled: boolean; paused: boolean; revoked: boolean };
-export type RunSettings = Control & { unsettled: boolean };
+export type RunSettings = Control & { unsettled: boolean; pausedAfterLostReplies?: boolean };
+/** Why the plan is paused, and what Resume campaign can still do for it. */
+export function lostRepliesPauseText(plan: { expiresAt: number; maxRuns?: number }, used?: number) {
+  const paused = 'Paused after three searches in a row got no confirmed reply. Each still counts as a run and none is repeated. Candidate processing and automatic sending under this plan wait too. ';
+  if (plan.expiresAt <= Math.floor(Date.now() / 1000)) {
+    return paused + 'This plan has expired, so no further search runs under it.';
+  }
+  const check = 'Check your connection and your provider account';
+  return paused + (used !== undefined && plan.maxRuns !== undefined && used >= plan.maxRuns
+    ? check + '. No approved run is left, so Resume campaign starts no search; it lets candidate processing and automatic sending continue.'
+    : check + ', then choose Resume campaign.');
+}
 export type CampaignAction = 'pause' | 'resume' | 'revoke' | 'enable_background' | 'disable_background';
 export type WorkerAction = 'start' | 'stop' | 'disable';
 export type WorkerState = {
@@ -74,7 +85,8 @@ export function createCampaignRunSettings(call: Invoke = invoke) {
       if (!object(row) || row.campaignId !== campaignId || row.revision !== revision
         || !control(row) || typeof row.unsettled !== 'boolean') throw new Error('Campaign changed');
       return { controlRevision: row.controlRevision, backgroundEnabled: row.backgroundEnabled,
-        paused: row.paused, revoked: row.revoked, unsettled: row.unsettled };
+        paused: row.paused, revoked: row.revoked, unsettled: row.unsettled,
+        ...(row.pausedAfterLostReplies === true ? { pausedAfterLostReplies: true } : {}) };
     },
     async change(scope: Scope, previous: RunSettings, action: CampaignAction, requestId: string) {
       if (!validScope(scope) || !isGoalId(requestId)) throw new Error('Invalid campaign request');

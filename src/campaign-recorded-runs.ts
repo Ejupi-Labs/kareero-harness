@@ -83,7 +83,7 @@ export function mountRecordedRuns(
   status.setAttribute('aria-atomic', 'true');
   checked.className = 'campaign-checked';
   checks.append(status, checked);
-  const reason = el('p', 'An unconfirmed search may already have reached the provider. It blocks another automatic search, even if a later run finished.');
+  const reason = el('p', 'An unconfirmed search may already have reached the provider. It stays counted as a run and is not repeated.');
   reason.className = 'campaign-run-warning';
   // This route starts from a fresh settings read, independent of the older Activity row.
   reason.hidden = !hasUnconfirmed;
@@ -242,6 +242,12 @@ export function mountRecordedRuns(
         candidates.append(line);
       }
       destination.replaceChildren(note, candidates);
+      const { row } = answer;
+      if (row.revoked || row.paused || row.expiresAt <= Math.floor(Date.now() / 1000)) {
+        // This page offers no action under a stopped plan; say where one is.
+        destination.append(el('p', 'This plan starts nothing new. A vacancy which Kareero already found eligible can still be prepared: go back to Today, open the goal “' +
+          original.goal.title + '” and use its Campaign shortlist.'));
+      }
       destination.hidden = false;
       caption(true);
       status.textContent = answer.candidates.length === 1 ? 'One saved result shown.' : answer.candidates.length + ' saved results shown.';
