@@ -14,7 +14,8 @@ This contract holds for any job in any country. No field, format or order belong
 | The details in edited and personal letters | Built, not used yet |
 | New details in a CV which was already edited | Not built yet |
 | The details on the two-column CV | Not built yet |
-| Showing the details on the pages which show a document | Not built yet |
+| Showing the details on the pages which show a CV or a letter | Built, not used yet |
+| Showing the details on the two-column CV pages | Not built yet |
 | Preparing new documents with the details, and saying what was not added | Not built yet |
 | Asking before an application goes out without name or contact details | Not built yet |
 
@@ -138,6 +139,27 @@ Built for CVs and ordinary letters, not used yet.
 - A draft with a block which some part cannot yet carry is refused, never written without its details. Today this is the two-column CV.
 - A revision of a CV keeps the block of the revision before it.
 
+## Showing the details on the pages
+
+Built, not used yet: nothing prepares a document with the block.
+
+One page function lists a document's lines in order, with the style and source of each, as the native function does. Every page which counts or compares lines uses it. A page which builds a letter from its parts puts the name and the details after them, one line each.
+
+| Page | What it shows of a document with the block |
+|---|---|
+| Review and history of a CV or an ordinary letter | Every line in its place, the details marked as the person's contact details |
+| Personal letter, at review, in history and in the letter editor | The details after the sign-off |
+| Letter editor and reviewed letter file | The details after the closing |
+| Saved CV draft and its file review | The details before the narrative and the fact sections |
+| Saved CV text, its comparisons and its required passages | The contact lines in their places, named as contact details. They can be marked as required passages, the name too |
+| Saved packet: the CV and the letters saved separately | The same lines |
+
+- A block with an unknown member, an unknown version, no value, or a value which the rules above would not have written is refused: the page treats the record as one which it cannot confirm and shows nothing from it.
+- A document without the block looks and behaves as before.
+- A change of the block between an earlier saved Word file and the current draft shows as a change of the contact lines.
+- When a saved record holds something which only a later version reads, the page which asked says: **A newer version of Kareero saved this, so update Kareero to open it.** Nothing is changed and typed words stay.
+- A two-column CV cannot carry the block yet. So a plain file with contact lines does not match a two-column file, which holds none.
+
 ## New details in a CV which was already edited
 
 Not built yet.
@@ -205,4 +227,7 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | A two-column CV with a block is refused | Native test |
 | An edited letter and a personal letter with a block end with the name and details once, and are saved, checked, finished and reopened | Native tests with invented details, the personal letter with an invented applicant |
 | Letter claims and personal letters saved before the block keep their records, bytes and digests | Native tests which read stores of invented letters kept in the repository |
+| Each page reader accepts a draft with a block, lists the lines in order and shows them in place | Page tests with invented details |
+| A malformed or later block is refused, and a document without one looks as before | Page tests which change one thing at a time |
+| Each page which receives `later_version` says the sentence above | Page tests |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |
