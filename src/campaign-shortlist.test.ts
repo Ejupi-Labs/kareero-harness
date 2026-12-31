@@ -3319,14 +3319,15 @@ it('returns to the same Panta row after the saved assessments change their order
   const check = vi.fn(async () => ({ ...listCheck(1), found: 'changed' as const, result: 'changed' as const }));
   const view = mountCampaignShortlist(host, bakeryId, read, () => ({ dispose() {} }), true, undefined, { read: vi.fn(), check });
   await loadView();
-  const second = () => [...host.querySelectorAll<HTMLButtonElement>('button')]
-    .find(button => button.getAttribute('aria-label')?.includes('Second saved vacancy'))!;
-  const old = second();
+  // The row which was first moves down, past one with the same button.
+  const moving = () => [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.getAttribute('aria-label')?.includes(rows[0].observation.title))!;
+  const old = moving();
   old.focus();
   swapped = true;
   rowOf(host, 1).querySelector<HTMLButtonElement>('.vacancy-check button')!.click();
-  await vi.waitFor(() => expect(second()).not.toBe(old));
-  expect(document.activeElement).toBe(second());
+  await vi.waitFor(() => expect(moving()).not.toBe(old));
+  expect(document.activeElement).toBe(moving());
   view.dispose();
 });
 
