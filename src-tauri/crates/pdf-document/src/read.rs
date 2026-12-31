@@ -1715,6 +1715,8 @@ struct Row {
     /// Where it stands, known for sure once a glyph without a mark stands there.
     y: f32,
     settled: bool,
+    /// Where the printed line above it on the page stands.
+    above: f32,
     size: f32,
     /// The left edge of the leftmost glyph, the right edge of the rightmost one
     /// which shows something and that of the rightmost of all.
@@ -1730,11 +1732,12 @@ struct Row {
 }
 
 impl Row {
-    fn new(page: usize, glyph: &Glyph) -> Self {
+    fn new(page: usize, glyph: &Glyph, above: f32) -> Self {
         Self {
             page,
             y: glyph.y,
             settled: false,
+            above,
             size: glyph.size,
             left: f32::MAX,
             shown_right: f32::MIN,
@@ -1766,7 +1769,9 @@ impl Row {
         let nothing = glyph.text.chars().all(draws_nothing);
         let space = matches!(&*glyph.text, " " | "\u{a0}");
         if !marked {
-            if self.settled && (glyph.y - self.y).abs() > 0.02 {
+            let off = self.settled && (glyph.y - self.y).abs() > 0.02;
+            let high = glyph.y - self.above < NEXT_LINE * size;
+            if off || high {
                 return Err(MOVED);
             }
             (self.y, self.settled) = (glyph.y, true);
@@ -1833,6 +1838,7 @@ impl Row {
 /// which stands lower, or on a later page. Every line of the text starts a new
 /// printed line.
 fn stand(row: &mut Option<Row>, page: usize, glyph: &Glyph, starts: bool) -> Result<(), Wrong> {
+    let mut above = f32::MIN;
     let next = match row {
         None => true,
         Some(row) if page != row.page => {
@@ -1843,14 +1849,20 @@ fn stand(row: &mut Option<Row>, page: usize, glyph: &Glyph, starts: bool) -> Res
         }
         Some(row) => {
             let down = glyph.y - row.y;
-            let next = down >= NEXT_LINE * glyph.size;
+            // A mark can lift the first glyph of a line, whose baseline is then
+            // held to the line above by the glyphs after it.
+            let lifted = down > OFF_THE_LINE * glyph.size && glyph.text.chars().any(is_mark);
+            let next = down >= NEXT_LINE * glyph.size || lifted;
             if !next && (starts || down.abs() > OFF_THE_LINE * glyph.size) {
                 return Err(MOVED);
+            }
+            if next {
+                above = if row.settled { row.y } else { row.above };
             }
             next
         }
     };
-    if next && let Some(row) = row.replace(Row::new(page, glyph)) {
+    if next && let Some(row) = row.replace(Row::new(page, glyph, above)) {
         row.ends()?;
     }
     row.as_mut().map_or(Ok(()), |row| row.take(glyph))
@@ -2329,7 +2341,36 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::rc::Rc;
 
-    use super::widths_of_cff;
+    use super::{Glyph, MOVED, stand, widths_of_cff};
+
+    fn glyph(x: f32, y: f32, text: &str) -> Glyph {
+        Glyph {
+            x,
+            y,
+            size: 10.0,
+            width: 5.0,
+            text: text.into(),
+            kept: false,
+            font: 0,
+            code: 0,
+            empty: false,
+            every_letter_drawn: false,
+            in_place_of_a_space: false,
+            turned: None,
+        }
+    }
+
+    #[test]
+    fn a_line_behind_a_lifted_glyph_keeps_the_size_from_the_line_above() {
+        let glyphs = |baseline: f32| {
+            let mut row = None;
+            stand(&mut row, 0, &glyph(72.0, 100.0, "a"), true)?;
+            stand(&mut row, 0, &glyph(72.0, 108.0, "x\u{301}"), true)?;
+            stand(&mut row, 0, &glyph(77.0, baseline, "b"), false)
+        };
+        assert_eq!(glyphs(113.0), Ok(()));
+        assert_eq!(glyphs(108.0), Err(MOVED));
+    }
 
     /// A CFF program of one glyph which draws nothing, keyed by character
     /// numbers or not, with or without one subroutine.

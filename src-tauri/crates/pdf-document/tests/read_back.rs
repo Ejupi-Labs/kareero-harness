@@ -701,3 +701,16 @@ fn a_damaged_file_is_refused() {
     own.objects[at].0 = format!("<</Length {} 0 R>>\nstream\nx\nendstream", at + 1);
     refused(&own.bytes(), "a stream does not state its length");
 }
+
+/// An accent on the first sign of a wrapped line lifts it towards the line
+/// above.
+#[test]
+fn a_lifted_sign_at_the_start_of_a_wrapped_line_comes_back() {
+    let text = "/—«a»محدffiffi・‑ﷺนำ「あ」می\u{200c}کשלום.,‑…——㍿\u{301},";
+    let mut input = document("ar", Direction::LeftToRight, &[(Style::Title, text)]);
+    input.regional_form = Some(RegionalForm::Japanese);
+    let Ok(Answer::Written { bytes, pages }) = write(common::fonts(), &input) else {
+        panic!("not written");
+    };
+    assert_eq!(read(&bytes), Ok(expected(&input, pages)));
+}

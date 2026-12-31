@@ -665,6 +665,20 @@ fn lines_keep_their_rows_and_their_order() {
         .clone()
         .stream("BDC", &place(x, second), &place(200.0, first));
     refused(&beside, MOVED);
+    // Two lines end to end on one row, as if they were one: the "a" is 561
+    // thousandths of the size wide.
+    let two = Parts::of(&written("en", Direction::LeftToRight, &["a", "a"]));
+    let content = page(&two).1;
+    let content = String::from_utf8_lossy(&content);
+    let heights: Vec<f32> = content
+        .split(" Tf 1 0 0 -1 72 ")
+        .skip(1)
+        .map(|rest| rest.split(' ').next().and_then(|y| y.parse().ok()))
+        .map(|y| y.expect("a height"))
+        .collect();
+    let after = place(72.0 + 0.561 * 10.5, heights[0]);
+    let joined = two.stream("BDC", &place(72.0, heights[1]), &after);
+    refused(&joined, MOVED);
     // The first line below the second one.
     let below = parts
         .clone()
@@ -781,6 +795,10 @@ fn a_sign_is_not_read_as_its_mirrored_form() {
     let salary = "Salary > 3000 euro";
     let parts = Parts::of(&written("en", Direction::LeftToRight, &[salary]));
     let at = salary.find('>').expect("the sign");
+    refused(&replaced(&parts, 0, at, at + 1, "<"), OTHER_TEXT);
+    // The same in the East Asian font, whose glyphs can be read as their
+    // mirrored form, in a line which is not read from right to left.
+    let parts = Parts::of(&written("ja", Direction::LeftToRight, &[salary]));
     refused(&replaced(&parts, 0, at, at + 1, "<"), OTHER_TEXT);
     let differs = "a line differs from its glyphs";
     for (language, line, other, reason) in [
