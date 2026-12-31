@@ -38,6 +38,6 @@ Parts do not depend on each other and a failed part does not cancel the others. 
 
 One final job, `applicant-account`, named `Reopen saved assessments as a fresh Linux applicant`, needs every part, always runs and fails unless the combined result of the parts is success. A failed, cancelled or skipped part therefore fails it.
 
-Give each part a 50 minute job and a 40 minute step for preparation, builds, the service and cleanup. Each is at least double the expected time. The `linux-native` job keeps all its other steps and takes a 60 minute limit, at least double its expected ordinary time without this check.
+Give each part a 50 minute job and a 40 minute step for preparation, builds, the service and cleanup. Each is at least double the expected time. The other native Linux steps stay outside these parts, in the `linux-native`, `linux-lint` and `linux-saved-criteria-count` jobs, each with a 60 minute limit, at least double their expected ordinary time together without this check.
 
 Verify with the driver's unit tests, the repository tests that read the workflow, a YAML parse of the workflow and a shell syntax check of each changed block. A hosted Linux run with every part and the final job succeeding is required before claiming the check passes or the expected duration.
