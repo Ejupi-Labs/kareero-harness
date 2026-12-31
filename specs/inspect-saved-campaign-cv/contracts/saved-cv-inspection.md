@@ -237,7 +237,7 @@ type UnreadableReviewHistoryItem = {
 }
 ```
 
-A two-column CV review keeps its existing `graphical_unavailable` item. A record from a later version uses the reason `unsupported`.
+A personal letter whose record decodes but cannot be checked for its applicant keeps its existing `local_letter_unavailable` item. A two-column CV review keeps its existing `graphical_unavailable` item. A record from a later version uses the reason `unsupported`.
 
 A record is recognised as written by a later version when it is readable JSON and either carries a field this version does not know or a versioned part with a higher version number. Every other failure is `damaged`. Recognising a later version only chooses the words. It grants nothing and verifies nothing.
 
