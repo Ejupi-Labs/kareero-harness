@@ -254,10 +254,18 @@ fn clear_failure(outcome: &str, service: Service, disconnecting: bool) -> Option
     if disconnecting {
         let kept = "so nothing was removed and the connection is still saved.";
         return Some(match outcome {
-            "store_locked" => format!("Your computer's password store is locked or refused Kareero, {kept} Unlock the store, then run the command again."),
-            "store_timeout" => format!("Your computer's password store did not answer in time, {kept} Run the command again."),
-            "store_missing" => format!("Kareero found no password store it can use, {kept} Start your password store, then run the command again."),
-            "left_in_store" => format!("The connection was disconnected in Kareero, but its secret could not be removed. An entry may remain in your computer's password store, {STORE_ENTRY}. Delete it there."),
+            "store_locked" => format!(
+                "Your computer's password store is locked or refused Kareero, {kept} Unlock the store, then run the command again."
+            ),
+            "store_timeout" => format!(
+                "Your computer's password store did not answer in time, {kept} Run the command again."
+            ),
+            "store_missing" => format!(
+                "Kareero found no password store it can use, {kept} Start your password store, then run the command again."
+            ),
+            "left_in_store" => format!(
+                "The connection was disconnected in Kareero, but its secret could not be removed. An entry may remain in your computer's password store, {STORE_ENTRY}. Delete it there."
+            ),
             _ => return None,
         });
     }
@@ -808,7 +816,10 @@ mod tests {
         // Succeeds only when the shell leads its own group and got the line.
         let script = r#"read line && read pid name state parent group rest </proc/$$/stat && [ "$group" = "$$" ] && [ "$line" = synthetic ]"#;
         assert!(apart(Command::new("sh").args(["-c", script]), "synthetic"));
-        assert!(!apart(Command::new("sh").args(["-c", "exit 1"]), "synthetic"));
+        assert!(!apart(
+            Command::new("sh").args(["-c", "exit 1"]),
+            "synthetic"
+        ));
         assert!(!apart(&mut Command::new("/absent/opener"), "synthetic"));
     }
 
@@ -860,7 +871,9 @@ mod tests {
     async fn a_change_still_in_progress_is_to_be_finished_first() {
         let _gate = ONE_AT_A_TIME.lock().await;
         let (folder, invocation) = profile();
-        let lock = folder.path().join("provider-connection-action-lock.sqlite3");
+        let lock = folder
+            .path()
+            .join("provider-connection-action-lock.sqlite3");
         let other = rusqlite::Connection::open(lock).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let busy = local(&invocation.path).await;
@@ -881,8 +894,8 @@ mod tests {
             let mut result = local(&invocation.path).await;
             result.outcome = outcome;
             result.connection = None;
-            let said = conclude(&invocation, result, "disconnected", None, Service::OpenAi)
-                .unwrap_err();
+            let said =
+                conclude(&invocation, result, "disconnected", None, Service::OpenAi).unwrap_err();
             assert!(said.contains(sentence), "{said}");
             assert_eq!(marked(&invocation.path), None);
         }
