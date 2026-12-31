@@ -847,7 +847,11 @@ fn provider_status_permission_exposes_only_local_catalog_reads() {
     let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
     assert_eq!(
         allowed,
-        BTreeSet::from(["list_provider_connections", "get_provider_catalog_state"])
+        BTreeSet::from([
+            "list_provider_connections",
+            "get_provider_catalog_state",
+            "get_secret_entry",
+        ])
     );
     assert!(allowed.is_subset(&registered_main_commands()));
 }
@@ -863,6 +867,7 @@ fn provider_action_permission_only_exposes_typed_settings_operations() {
         BTreeSet::from([
             "configure_provider_connection",
             "connect_gmail_account",
+            "stop_gmail_sign_in",
             "disconnect_provider_connection",
             "revoke_google_grant",
             "prepare_provider_legacy_reconnection",
