@@ -481,12 +481,15 @@ fn shape(store_file: Option<&[u8]>, journal: Option<&[u8]>) -> tempfile::TempDir
     dir
 }
 
+/// A name, the bytes of the store and those of its journal.
+type Shape<'a> = (&'a str, &'a [u8], Option<Vec<u8>>);
+
 #[test]
 fn every_shape_of_an_unfinished_first_save_reads_as_one_and_is_filled() {
     for kind in KINDS {
         let store = store(kind);
         let partly = store_bytes(store.application_id, *store.versions.last().unwrap());
-        let shapes: [(&str, &[u8], Option<Vec<u8>>); 6] = [
+        let shapes: [Shape; 6] = [
             ("empty", b"", None),
             ("empty with an empty journal", b"", Some(Vec::new())),
             ("empty with a journal never synced", b"", Some(vec![0; 512])),
