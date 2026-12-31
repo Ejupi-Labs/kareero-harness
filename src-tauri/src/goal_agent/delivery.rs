@@ -1071,6 +1071,8 @@ pub(super) async fn send_at_boundary(
     lease.sending()?;
     let attempt = message.attempt_id.clone();
     let reply = dispatch(mail, message, observation).await;
+    // The message may have left. No failure to save the answer may read as a
+    // refusal, which would say that nothing was sent.
     settle(
         &store,
         &input.goal_id,
@@ -1079,6 +1081,7 @@ pub(super) async fn send_at_boundary(
         reply,
         true,
     )
+    .map_err(|_| AgentError::new("write_outcome_unknown"))
 }
 
 async fn bounded(operation: impl Future<Output = MailResult>) -> MailResult {

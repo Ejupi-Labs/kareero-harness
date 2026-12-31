@@ -2748,3 +2748,121 @@ pub(crate) fn allow_employer_again(root: &Path, goal: uuid::Uuid, id: String) {
     )
     .unwrap();
 }
+
+/// A sender whose account check or hand-over never ends, or which leaves a
+/// history that can no longer take its answer.
+struct HeldMail<'a> {
+    fixture: FakeMail,
+    checking: bool,
+    lose_application_in: Option<&'a Path>,
+}
+impl Mail for HeldMail<'_> {
+    fn account(&self, id: &str, generation: &str) -> Result<Account> {
+        self.fixture.account(id, generation)
+    }
+    async fn verify(&self, _: &Account) -> Result<()> {
+        if self.checking {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+    async fn send(&self, _: Envelope) -> MailResult {
+        let Some(root) = self.lose_application_in else {
+            return std::future::pending().await;
+        };
+        rusqlite::Connection::open(root.join("goal-agent.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET state=json_set(state,'$.applications',json('[]'))",
+                [],
+            )
+            .unwrap();
+        MailResult::Sent("synthetic-provider-receipt".into())
+    }
+    async fn reconcile(&self, _: Lookup) -> MailResult {
+        MailResult::Uncertain
+    }
+}
+
+#[test]
+fn a_reply_names_each_send_still_running_and_none_is_saved() {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    for (checking, status) in [
+        (true, DeliveryStatus::Approved),
+        (false, DeliveryStatus::Sending),
+    ] {
+        let f = Fixture::new();
+        f.fact(
+            None,
+            "Mapped coastal plants and documented the observations.",
+        );
+        let app = f.review(FIRST, "example/coast");
+        let id = app.id.clone();
+        let input = f.approve(FIRST, app);
+        let mail = HeldMail {
+            fixture: FakeMail::default(),
+            checking,
+            lose_application_in: None,
+        };
+        let live = LiveOperations::default();
+        let reply = || snapshot(f.session(FIRST), f.root(), &live);
+        // The send keeps its time limits, which need the runtime.
+        tauri::async_runtime::block_on(async {
+            let mut operation = Box::pin(delivery::send(f.root(), &live, &mail, input));
+            assert!(
+                operation
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            let held = reply();
+            assert_eq!(held.running_sends, Some(vec![id.clone()]));
+            assert_eq!(held.applications[0].status, status);
+            assert!(f.session(FIRST).running_sends.is_none());
+            let saved: String = rusqlite::Connection::open(f.root().join("goal-agent.sqlite3"))
+                .unwrap()
+                .query_row(
+                    "SELECT state FROM sessions WHERE goal_id=?1",
+                    [FIRST],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!saved.contains("runningSends"));
+            // A read which began while the send ran still names it.
+            let before = live.keys();
+            drop(operation);
+            assert_eq!(reply().running_sends, Some(Vec::new()));
+            assert_eq!(
+                with_earlier_sends(reply(), &before).running_sends,
+                Some(vec![id])
+            );
+        });
+    }
+}
+
+#[test]
+fn a_failure_to_save_after_the_hand_over_is_never_a_refusal() {
+    let f = Fixture::new();
+    f.fact(
+        None,
+        "Mapped coastal plants and documented the observations.",
+    );
+    let app = f.review(FIRST, "example/coast");
+    let input = f.approve(FIRST, app);
+    let mail = HeldMail {
+        fixture: FakeMail::default(),
+        checking: false,
+        lose_application_in: Some(f.root()),
+    };
+    let error = tauri::async_runtime::block_on(delivery::send(
+        f.root(),
+        &LiveOperations::default(),
+        &mail,
+        input,
+    ))
+    .unwrap_err();
+    assert_eq!(error.code, "write_outcome_unknown");
+}
