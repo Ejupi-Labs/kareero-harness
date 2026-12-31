@@ -9,7 +9,7 @@ This contract holds for any job in any country. No field, format or order belong
 | Part | State |
 |---|---|
 | Saving, changing and clearing the details in Career profile, kept on this device | Built |
-| Writing the details into a Word file and reading them back | Not built yet |
+| Writing the details into a Word file and reading them back | Built, not used yet |
 | Checking saved documents which hold the details | Not built yet |
 | The details in edited and personal letters | Not built yet |
 | New details in a CV which was already edited | Not built yet |
@@ -84,19 +84,43 @@ It is a closed, versioned type with the rules of the details above. It is absent
 
 ## The Word file
 
-Not built yet.
+Built, not used yet: nothing prepares a document with the block.
 
-The present way of writing stays byte for byte, and is used for every draft without the block. A second way is used only when the block is present.
+The way of writing files without details stays byte for byte and is used for every draft without the block. Word files made before this work are kept in the repository and checked against it. A second way is used only when the block is present.
 
-- CV: the name as the title, one body line for each detail, then the job title as the smaller heading, then the rest.
-- Letter: as today, then after the closing the name and the details, one line each.
-- Two-column CV: the same lines first, across the full width, then the lines which were there before.
-- Every paragraph whose first strong letter is right to left is marked so, and complex scripts get the same size and weight. Direction comes from Unicode data.
-- Block version 1 is written this way forever. A later change of look needs version 2.
-- The text reader learns exactly this markup and nothing else. The block has room for 7 lines beside the present limit of lines.
-- Long values stay whole. There is no hyperlink part.
+### Order of the lines
 
-One native function returns the document's lines in order, with style and source, and both the writer and the retained text use it. One page function does the same for every page which counts or compares lines.
+| Document | Lines, in order |
+|---|---|
+| CV | The name as the title. Then email, phone, place and each free line, one body line each. Then the job title as the smaller heading. Then the rest, unchanged |
+| Letter | The letter as it is. Then, after the closing, the name, email, phone, place and each free line, one body line each |
+| Two-column CV | The lines of a CV across the full width, then the lines which were there before. Not built yet |
+
+A CV without a name starts with the other details, and its job title is still the smaller heading. An absent value gives no line. Each value stays one whole paragraph, however long it is, and no label and no hyperlink is added.
+
+### Direction and complex scripts
+
+- A paragraph whose first strong letter is right to left is marked as a right-to-left paragraph with a right-to-left run. Every paragraph is judged by itself: the details, the job title and the text. A line with no strong letter, such as a phone number, is not marked.
+- The first strong letter is the first character whose Unicode bidirectional class is L, R or AL. The class comes from Unicode data, not from a list of scripts.
+- Every run states the size of complex scripts, equal to the size of its paragraph style, and titles and headings state their weight. The style sheet is the same as before.
+
+The markup of one paragraph is exactly:
+
+```xml
+<w:p><w:pPr><w:pStyle w:val="Title"/><w:bidi/></w:pPr><w:r><w:rPr><w:bCs/><w:szCs w:val="44"/><w:rtl/></w:rPr><w:t xml:space="preserve">…</w:t></w:r></w:p>
+```
+
+`w:bidi` and `w:rtl` are both present or both absent. The styles are `Title` (size 44, with `w:bCs`), `Heading1` (size 28, with `w:bCs`) and `Normal` (size 24, without it). The package parts and the page settings are those of the other way of writing.
+
+Block version 1 is written this way forever. A later change of look needs version 2.
+
+### Reading the file back
+
+- The text reader learns exactly the markup above and nothing else. It refuses a file which mixes the two forms, a direction mark which does not agree with the text, and any other property, order or size.
+- A review with contact lines accepts only the second form, and a review without them only the first.
+- The contact lines have room for 7 lines beside the 64 lines of the rest.
+
+One native function, not built yet, returns a draft's lines in order with style and source, and both the writer and the retained text use it. One page function does the same for every page which counts or compares lines.
 
 ## Checking saved documents
 
@@ -163,3 +187,7 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | Limits and refused characters | Native and page tests with invented values in several scripts |
 | Typed text stays after leaving, a refusal, a lost reply and a change elsewhere | Page tests |
 | Both commands are granted to the main window and nothing else is changed | Renderer command permission test |
+| Word files without details keep their bytes | Native test against files kept in the repository |
+| Name, details, job title and text are written once each and read back as typed, in several scripts and at the longest lengths | Native writer and reader tests with invented values |
+| Markup outside the two forms is refused | Native reader tests which change one thing at a time |
+| Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |
