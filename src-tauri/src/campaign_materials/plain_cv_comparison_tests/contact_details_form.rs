@@ -5,7 +5,7 @@ use crate::{
     contact_details::{self, Details, SaveInput, Stored, TypedDetails},
     packet_export::{
         doc_bytes,
-        with_contact_details::{self, cv_lines, letter_lines},
+        with_contact_details::{self, Document, cv_lines, letter_lines},
     },
     saved_cv_inspection::{
         contract::ReviewKey,
@@ -135,7 +135,7 @@ fn samples() -> Vec<Sample> {
             details: saved(
                 "Zoë O’Exämple d'Invented",
                 "zoe.o'example@example.invalid",
-                "+00 (0)00 000-000",
+                "+00 (0)12 345-678",
                 "Genève & <Rhône>",
                 // The same letters, typed as letter and combining accent.
                 &["Zoe\u{308} Exa\u{308}mple", "Signal: \"zoe\" & <co>"],
@@ -148,9 +148,9 @@ fn samples() -> Vec<Sample> {
             details: saved(
                 "ليلى المثال",
                 "layla@example.invalid",
-                "+00 000 000 000",
+                "+٠٠ ١٢٣ ٤٥٦ ٧٨٩",
                 "عمّان، الأردن",
-                &["واتساب: متاحة صباحًا"],
+                &["واتساب: +00 123 456 789"],
             ),
             title: "وظيفة في المخبز",
             body: &[
@@ -163,7 +163,7 @@ fn samples() -> Vec<Sample> {
             details: saved(
                 "נועה לדוגמה",
                 "noa@example.invalid",
-                "000-000-0000",
+                "012-345-6789",
                 "חיפה",
                 &["זמינה בבקרים (לא בשבת)."],
             ),
@@ -187,12 +187,33 @@ fn samples() -> Vec<Sample> {
             details: saved(
                 "示例明",
                 "ming@example.invalid",
-                "+00 000 0000 0000",
+                "+00 123 4567 8901",
                 "示例市示例路1号",
                 &["微信：shili-ming"],
             ),
             title: "面包房职位",
             body: &["我每天早上核对库存，并记录到表格里。"],
+        },
+        Sample {
+            case: "hebrew-name-english-text",
+            details: saved("נועה לדוגמה", "noa@example.invalid", "+00 123 456", "", &[]),
+            title: "Bakery role",
+            body: &["I checked the first crate for the afternoon shift."],
+        },
+        Sample {
+            case: "english-job-title-hebrew-text",
+            details: saved(
+                "Noa Example",
+                "noa@example.invalid",
+                "+00 123 456 789",
+                "חיפה, Haifa",
+                &["Portfolio: עבודות נבחרות", "+٠٠ ١٢٣-٤٥٦-٧٨٩"],
+            ),
+            title: "Bakery role",
+            body: &[
+                "שמרתי על המלאי במחסן, ואז רשמתי ארגזים.",
+                "רשמתי כל ארגז בטבלה לפני סוף המשמרת.",
+            ],
         },
         Sample {
             case: "long",
@@ -202,7 +223,7 @@ fn samples() -> Vec<Sample> {
         },
         Sample {
             case: "unbroken",
-            details: saved(&unbroken_name, "", "+00 000", "", &[&long_words]),
+            details: saved(&unbroken_name, "", "+00 123", "", &[&long_words]),
             title: "Bakery role",
             body: &["I logged crate 01."],
         },
@@ -242,7 +263,8 @@ fn a_cv_holds_name_details_job_title_and_text_once_each_as_typed() {
             title,
             body,
         } = sample;
-        let lines = cv_lines(&details, &cv(title, body));
+        let contents = cv_lines(&details, &cv(title, body));
+        let lines = &contents.lines;
 
         let mut expected = Vec::new();
         if let Some(name) = &details.name {
@@ -257,13 +279,13 @@ fn a_cv_holds_name_details_job_title_and_text_once_each_as_typed() {
         }
         expected.push((ParagraphStyle::Heading, title));
         expected.extend(body.iter().map(|line| (ParagraphStyle::Body, *line)));
-        assert_eq!(pairs(&lines), expected, "{case}");
+        assert_eq!(pairs(lines), expected, "{case}");
 
-        let bytes = with_contact_details::doc_bytes(&lines).unwrap();
+        let bytes = with_contact_details::doc_bytes(&contents).unwrap();
         keep(&format!("cv-{case}.docx"), &bytes);
         let read =
-            compare_retained_text(&bytes, &review(&lines, 0, contact_count(&details))).unwrap();
-        assert_eq!(read, read_paragraphs(&lines), "{case}");
+            compare_retained_text(&bytes, &review(lines, 0, contact_count(&details))).unwrap();
+        assert_eq!(read, read_paragraphs(lines), "{case}");
     }
 }
 
@@ -276,12 +298,10 @@ fn a_letter_ends_with_the_name_and_details_after_its_closing() {
             title,
             body,
         } = sample;
-        let letter: Vec<_> = std::iter::once(title)
-            .chain(body.iter().copied())
-            .chain(["Sincerely,"])
-            .map(|line| text(ParagraphStyle::Body, line))
-            .collect();
-        let lines = letter_lines(&details, &letter);
+        let mut letter = cv(title, body);
+        letter.push(text(ParagraphStyle::Body, "Sincerely,"));
+        let contents = letter_lines(&details, &letter);
+        let lines = &contents.lines;
         assert_eq!(&lines[..letter.len()], letter.as_slice(), "{case}");
         let signature: Vec<_> = details
             .name
@@ -294,14 +314,14 @@ fn a_letter_ends_with_the_name_and_details_after_its_closing() {
             .collect();
         assert_eq!(pairs(&lines[letter.len()..]), signature, "{case}");
 
-        let bytes = with_contact_details::doc_bytes(&lines).unwrap();
+        let bytes = with_contact_details::doc_bytes(&contents).unwrap();
         keep(&format!("letter-{case}.docx"), &bytes);
         let read = compare_retained_text(
             &bytes,
-            &review(&lines, letter.len(), contact_count(&details)),
+            &review(lines, letter.len(), contact_count(&details)),
         )
         .unwrap();
-        assert_eq!(read, read_paragraphs(&lines), "{case}");
+        assert_eq!(read, read_paragraphs(lines), "{case}");
     }
 }
 
@@ -309,16 +329,21 @@ fn a_letter_ends_with_the_name_and_details_after_its_closing() {
 fn contact_lines_have_room_beside_the_longest_cv() {
     let details = saved("A", "b", "c", "d", &["e", "f", "g"]);
     let body = vec!["I logged a crate."; 63];
-    let lines = cv_lines(&details, &cv("Bakery role", &body));
+    let contents = cv_lines(&details, &cv("Bakery role", &body));
+    let lines = contents.lines.clone();
     assert_eq!(lines.len(), 71);
-    let bytes = with_contact_details::doc_bytes(&lines).unwrap();
+    let bytes = with_contact_details::doc_bytes(&contents).unwrap();
     assert!(compare_retained_text(&bytes, &review(&lines, 0, 7)).is_ok());
 
     // One more line of text, or an eighth contact line, is too many.
     let mut longer = lines.clone();
     longer.push(text(ParagraphStyle::Body, "One more."));
     for (lines, contact) in [(&longer, 7), (&longer, 8), (&lines, 8), (&lines, 6)] {
-        let bytes = with_contact_details::doc_bytes(lines).unwrap();
+        let contents = Document {
+            lines: lines.clone(),
+            right_to_left: false,
+        };
+        let bytes = with_contact_details::doc_bytes(&contents).unwrap();
         assert!(compare_retained_text(&bytes, &review(lines, 0, contact)).is_err());
     }
 }
@@ -363,36 +388,184 @@ fn with_document(bytes: &[u8], document: &str) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// One paragraph as the writer must produce it.
+fn paragraph(style: &str, size: u8, direction: bool, far_end: bool, value: &str) -> String {
+    let weight = if style == "Normal" { "" } else { "<w:bCs/>" };
+    let bidi = if direction { "<w:bidi/>" } else { "" };
+    let align = if far_end {
+        r#"<w:jc w:val="right"/>"#
+    } else {
+        ""
+    };
+    let rtl = if direction { "<w:rtl/>" } else { "" };
+    format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>{bidi}{align}</w:pPr><w:r><w:rPr>{weight}<w:szCs w:val="{size}"/>{rtl}</w:rPr><w:t xml:space="preserve">{value}</w:t></w:r></w:p>"#
+    )
+}
+
 #[test]
-fn each_paragraph_states_its_own_direction_and_complex_script_size() {
-    let details = saved("נועה לדוגמה", "noa@example.invalid", "+00 000", "", &[]);
-    let lines = cv_lines(&details, &cv("2024: מאפייה", &["I logged crate 01."]));
-    let bytes = with_contact_details::doc_bytes(&lines).unwrap();
+fn each_paragraph_reads_its_own_way_and_stands_on_the_side_of_the_document() {
+    let details = saved("נועה לדוגמה", "noa@example.invalid", "+00 123", "", &[]);
+    // A right-to-left document: what reads from left to right is aligned to its
+    // far end, which is the right side.
+    let contents = cv_lines(
+        &details,
+        &cv("2024: מאפייה", &["I logged 01.", "שמרתי על המלאי."]),
+    );
+    assert!(contents.right_to_left);
+    let bytes = with_contact_details::doc_bytes(&contents).unwrap();
     let document = part(&bytes, "word/document.xml");
-    for paragraph in [
-        r#"<w:p><w:pPr><w:pStyle w:val="Title"/><w:bidi/></w:pPr><w:r><w:rPr><w:bCs/><w:szCs w:val="44"/><w:rtl/></w:rPr><w:t xml:space="preserve">נועה לדוגמה</w:t></w:r></w:p>"#,
-        r#"<w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:rPr><w:szCs w:val="24"/></w:rPr><w:t xml:space="preserve">noa@example.invalid</w:t></w:r></w:p>"#,
-        // A line without a strong letter is not marked.
-        r#"<w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:rPr><w:szCs w:val="24"/></w:rPr><w:t xml:space="preserve">+00 000</w:t></w:r></w:p>"#,
+    for expected in [
+        paragraph("Title", 44, true, false, "נועה לדוגמה"),
+        paragraph("Normal", 24, false, true, "noa@example.invalid"),
+        // A line without a strong letter is not marked as right to left.
+        paragraph("Normal", 24, false, true, "+00 123"),
         // Digits before the first letter do not decide.
-        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:bidi/></w:pPr><w:r><w:rPr><w:bCs/><w:szCs w:val="28"/><w:rtl/></w:rPr><w:t xml:space="preserve">2024: מאפייה</w:t></w:r></w:p>"#,
+        paragraph("Heading1", 28, true, false, "2024: מאפייה"),
+        paragraph("Normal", 24, false, true, "I logged 01."),
+        paragraph("Normal", 24, true, false, "שמרתי על המלאי."),
     ] {
-        assert!(document.contains(paragraph), "{paragraph}");
+        assert!(document.contains(&expected), "{expected}");
     }
     // The other parts, the style sheet among them, are those of every Word file.
-    let present = doc_bytes(&lines).unwrap();
+    let present = doc_bytes(&contents.lines).unwrap();
     for (name, content) in parts(&present) {
         if name != "word/document.xml" {
             assert_eq!(part(&bytes, &name), content, "{name}");
         }
+    }
+
+    // A left-to-right document: the Hebrew name is aligned to its far end, which
+    // is the left side.
+    let contents = cv_lines(&details, &cv("Bakery role", &["I logged crate 01."]));
+    assert!(!contents.right_to_left);
+    let bytes = with_contact_details::doc_bytes(&contents).unwrap();
+    let document = part(&bytes, "word/document.xml");
+    for expected in [
+        paragraph("Title", 44, true, true, "נועה לדוגמה"),
+        paragraph("Normal", 24, false, false, "noa@example.invalid"),
+        paragraph("Heading1", 28, false, false, "Bakery role"),
+    ] {
+        assert!(document.contains(&expected), "{expected}");
+    }
+}
+
+#[test]
+fn the_job_title_and_text_decide_the_side_and_the_contact_details_do_not() {
+    let long_link = of_length("https://example.invalid/portfolio/", 200);
+    let latin = saved("Noa Example", "noa@example.invalid", "", "", &[&long_link]);
+    let hebrew = saved(
+        "נועה לדוגמה",
+        "noa@example.invalid",
+        "",
+        "נועה נועה נועה",
+        &[],
+    );
+    for (details, title, body, right_to_left) in [
+        (&latin, "מאפייה", "שמרתי על המלאי.", true),
+        (&hebrew, "Bakery role", "I logged crate 01.", false),
+        // The longer text decides, not the first letter of the job title.
+        (&latin, "Bakery", "שמרתי על המלאי במחסן.", true),
+        (&hebrew, "מאפייה", "I checked the first crate.", false),
+        // A tie and a text without a letter stay on the left.
+        (&latin, "ab", "אב", false),
+        (&hebrew, "2024", "+00 123", false),
+    ] {
+        let text = cv(title, &[body]);
+        let cv = cv_lines(details, &text);
+        let letter = letter_lines(details, &text);
+        assert_eq!(
+            (cv.right_to_left, letter.right_to_left),
+            (right_to_left, right_to_left),
+            "{title} {body}"
+        );
+        let count = contact_count(details);
+        for (contents, start) in [(&cv, 0), (&letter, text.len())] {
+            let bytes = with_contact_details::doc_bytes(contents).unwrap();
+            let review = review(&contents.lines, start, count);
+            assert!(
+                compare_retained_text(&bytes, &review).is_ok(),
+                "{title} {body}"
+            );
+            // The same lines on the other side are not this document.
+            let other = Document {
+                lines: contents.lines.clone(),
+                right_to_left: !right_to_left,
+            };
+            let bytes = with_contact_details::doc_bytes(&other).unwrap();
+            assert!(
+                matches!(
+                    compare_retained_text(&bytes, &review),
+                    Err(ContentError::UnsupportedDocument)
+                ),
+                "{title} {body}"
+            );
+        }
+    }
+}
+
+/// Version 1 of the details in a document is written this way forever. These files
+/// were made by its first writer, one for each side.
+#[test]
+fn files_with_contact_details_keep_their_bytes() {
+    let cv_file = cv_lines(
+        &saved(
+            "Noa Example",
+            "noa@example.invalid",
+            "+00 123 456 789",
+            "חיפה, Haifa",
+            &["Portfolio: עבודות נבחרות", "+٠٠ ١٢٣-٤٥٦-٧٨٩"],
+        ),
+        &cv(
+            "Bakery role",
+            &[
+                "שמרתי על המלאי במחסן, ואז רשמתי ארגזים.",
+                "רשמתי כל ארגז בטבלה לפני סוף המשמרת.",
+            ],
+        ),
+    );
+    let letter_file = letter_lines(
+        &saved(
+            "נועה לדוגמה",
+            "noa@example.invalid",
+            "012-345-6789",
+            "",
+            &[],
+        ),
+        &cv(
+            "Bakery role",
+            &[
+                "Dear hiring team,",
+                "שלום רב, אני מצרפת בקשה.",
+                "I checked the first crate for the afternoon shift.",
+                "Sincerely,",
+            ],
+        ),
+    );
+    for (name, contents, saved) in [
+        (
+            "contact-cv.docx",
+            cv_file,
+            &include_bytes!("saved_word_files/contact-cv.docx")[..],
+        ),
+        (
+            "contact-letter.docx",
+            letter_file,
+            &include_bytes!("saved_word_files/contact-letter.docx")[..],
+        ),
+    ] {
+        let bytes = with_contact_details::doc_bytes(&contents).unwrap();
+        keep(name, &bytes);
+        assert_eq!(bytes, saved, "{name}");
     }
 }
 
 #[test]
 fn any_other_markup_is_refused() {
     let details = saved("נועה לדוגמה", "noa@example.invalid", "", "", &[]);
-    let lines = cv_lines(&details, &cv("Bakery role", &["I logged crate 01."]));
-    let bytes = with_contact_details::doc_bytes(&lines).unwrap();
+    let contents = cv_lines(&details, &cv("Bakery role", &["I logged crate 01."]));
+    let lines = contents.lines.clone();
+    let bytes = with_contact_details::doc_bytes(&contents).unwrap();
     let expected = review(&lines, 0, 2);
     let document = part(&bytes, "word/document.xml");
     assert!(compare_retained_text(&with_document(&bytes, &document), &expected).is_ok());
@@ -404,8 +577,16 @@ fn any_other_markup_is_refused() {
         ("<w:bidi/>", ""),
         ("<w:rtl/>", ""),
         (
-            r#"<w:bidi/></w:pPr><w:r><w:rPr><w:bCs/><w:szCs w:val="44"/><w:rtl/>"#,
-            r#"</w:pPr><w:r><w:rPr><w:bCs/><w:szCs w:val="44"/>"#,
+            r#"<w:bidi/><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:bCs/><w:szCs w:val="44"/><w:rtl/>"#,
+            r#"<w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:bCs/><w:szCs w:val="44"/>"#,
+        ),
+        // Alignment which is missing, written another way or out of order.
+        (r#"<w:jc w:val="right"/>"#, ""),
+        (r#"<w:jc w:val="right"/>"#, r#"<w:jc w:val="left"/>"#),
+        (r#"<w:jc w:val="right"/>"#, r#"<w:jc w:val="end"/>"#),
+        (
+            r#"<w:bidi/><w:jc w:val="right"/>"#,
+            r#"<w:jc w:val="right"/><w:bidi/>"#,
         ),
         (
             r#"<w:pStyle w:val="Normal"/></w:pPr><w:r><w:rPr><w:szCs w:val="24"/>"#,

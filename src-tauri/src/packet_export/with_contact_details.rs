@@ -4,40 +4,59 @@
 //!
 //! This is version 1 of the details in a document. A saved file is checked by
 //! writing it again, so these bytes stay as they are forever.
+//!
+//! The whole document stands on the side of its text. Each paragraph keeps the
+//! reading direction of its own first letter.
 use super::{DOCUMENT_END, DOCUMENT_START, escaped, package};
 use crate::{
     application_packet::{Paragraph, ParagraphStyle},
     contact_details::Details,
-    saved_cv_inspection::plain_content::right_to_left,
+    saved_cv_inspection::plain_content::{right_to_left, text_reads_right_to_left},
 };
 use std::io;
 
+/// The lines of a document with contact details, and the side on which it stands.
+pub(crate) struct Document {
+    pub(crate) lines: Vec<Paragraph>,
+    /// Decided by the job title and the text. The contact details do not count.
+    pub(crate) right_to_left: bool,
+}
+
+impl Document {
+    fn new(lines: Vec<Paragraph>, text: &[Paragraph]) -> Self {
+        Self {
+            lines,
+            right_to_left: text_reads_right_to_left(text.iter().map(|line| line.text.as_str())),
+        }
+    }
+}
+
 /// A CV: the name as the title, one line for each detail, then the job title as
 /// the smaller heading and the rest of the CV.
-pub(crate) fn cv_lines(details: &Details, cv: &[Paragraph]) -> Vec<Paragraph> {
+pub(crate) fn cv_lines(details: &Details, cv: &[Paragraph]) -> Document {
     let name = details
         .name
         .iter()
         .map(|name| line(ParagraphStyle::Title, name));
     let contact = contact(details).map(|value| line(ParagraphStyle::Body, value));
-    let text = cv.iter().map(|paragraph| {
+    let rest = cv.iter().map(|paragraph| {
         let style = match paragraph.style {
             ParagraphStyle::Title => ParagraphStyle::Heading,
             _ => paragraph.style.clone(),
         };
         line(style, &paragraph.text)
     });
-    name.chain(contact).chain(text).collect()
+    Document::new(name.chain(contact).chain(rest).collect(), cv)
 }
 
 /// A letter: as it is, then after its closing the name and the details.
-pub(crate) fn letter_lines(details: &Details, letter: &[Paragraph]) -> Vec<Paragraph> {
+pub(crate) fn letter_lines(details: &Details, letter: &[Paragraph]) -> Document {
     let signature = details
         .name
         .iter()
         .chain(contact(details))
         .map(|value| line(ParagraphStyle::Body, value));
-    letter.iter().cloned().chain(signature).collect()
+    Document::new(letter.iter().cloned().chain(signature).collect(), letter)
 }
 
 fn contact(details: &Details) -> impl Iterator<Item = &String> {
@@ -56,22 +75,31 @@ fn line(style: ParagraphStyle, text: &str) -> Paragraph {
 
 /// Writes lines which already hold the contact details. Each run states the size
 /// of complex scripts, and a paragraph which starts from right to left says so.
-pub(crate) fn doc_bytes(lines: &[Paragraph]) -> io::Result<Vec<u8>> {
+/// A paragraph which reads against the side of the document is aligned to its far
+/// end, which is that side.
+pub(crate) fn doc_bytes(contents: &Document) -> io::Result<Vec<u8>> {
     let mut document = String::from(DOCUMENT_START);
-    for paragraph in lines {
+    for paragraph in &contents.lines {
         // The sizes are those of the paragraph styles, in half points.
         let (style, complex) = match paragraph.style {
             ParagraphStyle::Title => ("Title", r#"<w:bCs/><w:szCs w:val="44"/>"#),
             ParagraphStyle::Heading => ("Heading1", r#"<w:bCs/><w:szCs w:val="28"/>"#),
             ParagraphStyle::Body => ("Normal", r#"<w:szCs w:val="24"/>"#),
         };
-        let (bidi, rtl) = if right_to_left(&paragraph.text) {
+        let marked = right_to_left(&paragraph.text);
+        let (bidi, rtl) = if marked {
             ("<w:bidi/>", "<w:rtl/>")
         } else {
             ("", "")
         };
+        // "right" is the end of a paragraph in its own reading direction.
+        let align = if marked == contents.right_to_left {
+            ""
+        } else {
+            r#"<w:jc w:val="right"/>"#
+        };
         let text = escaped(&paragraph.text);
-        document.push_str(&format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>{bidi}</w:pPr><w:r><w:rPr>{complex}{rtl}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#));
+        document.push_str(&format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>{bidi}{align}</w:pPr><w:r><w:rPr>{complex}{rtl}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#));
     }
     document.push_str(DOCUMENT_END);
     package(&document)
