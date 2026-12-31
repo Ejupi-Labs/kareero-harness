@@ -32,7 +32,8 @@ owns protected key entry, official runtime selection and OAuth authorization.
 
 A mutation result is `{requestId,outcome,connection}`. Its outcome is one of
 `configured`, `connected`, `disconnected`, `revoked`,
-`revocation_unconfirmed`, `cancelled`, `expired`, `refused`, `unsupported`,
+`revocation_unconfirmed`, `revoked_left_in_store`,
+`revocation_unconfirmed_left_in_store`, `cancelled`, `expired`, `refused`, `unsupported`,
 `unavailable`, `connection_changed`, `busy`, `store_missing`, `store_locked`,
 `store_timeout`, `not_stored`, `secret_unusable`, `entry_unavailable`,
 `no_browser`, `client_refused`, `google_unreachable` or `left_in_store`; `connection` is either one
@@ -40,7 +41,8 @@ validated `ConnectionStatus` or null. `no_browser`, `client_refused` and
 `google_unreachable` belong to a Gmail connection only. `not_stored`,
 `secret_unusable` and `entry_unavailable` belong to a Gmail or API-key
 connection. The three `store_` outcomes also answer a disconnection or a
-revocation, and `left_in_store` also a disconnection. `expired` does not answer an
+revocation, and `left_in_store` also a disconnection. The two outcomes ending in
+`_left_in_store` answer a revocation only. `expired` does not answer an
 API-key setup. An outcome which answers another action is a mismatched result. Invalid input fails with a fixed
 `invalid_input`. Unknown fields, uncorrelated results and malformed projections
 are rejected. Provider output, credential values and authorization URLs are not

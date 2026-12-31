@@ -110,7 +110,7 @@ minutes.
 | `expired` | Not used | The sign-in was not finished within N minutes. Gmail was not connected. If Google showed an error, follow what its page says. Then choose Set up to try again. |
 | `refused` | Kareero refused this setup, so OpenAI was not connected. Choose Set up to try again. | Google did not give Kareero the permission, so Gmail was not connected. Choose Set up to try again. |
 | `client_refused` | Not used | Depends on how the secret is entered, see below |
-| `left_in_store` | Kareero could not remove what it had just saved, so OpenAI was not connected. An unused entry with your key may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Unlock the store and delete it there, then choose Set up to try again. | Kareero could not remove what it had just saved, so Gmail was not connected. An unused entry with your client secret or Google’s permission may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Unlock the store and delete it there. A permission you already gave may also remain in your Google Account. |
+| `left_in_store` | Kareero could not remove what it had just saved, so OpenAI was not connected. An unused entry with your key may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Your other connections use similar names, so keep their entries. Unlock the store and delete it there, then choose Set up to try again. | Kareero could not remove what it had just saved, so Gmail was not connected. An unused entry with your client secret or Google’s permission may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Your other connections use similar names, so keep their entries. Unlock the store and delete it there. A permission you already gave may also remain in your Google Account. |
 | `google_unreachable` | Not used | Google could not be reached or could not finish the sign-in just now. Gmail was not connected. Check your internet connection, then choose Set up to try again. |
 | `unsupported` | Kareero cannot make this connection on this computer, so OpenAI was not connected. You can set up a local AI model instead. | Kareero cannot make this connection on this computer, so Gmail was not connected. Check for a newer version of Kareero. |
 | `unavailable` | OpenAI was not connected, and Kareero could not find out why. | Gmail was not connected, and Kareero could not find out why. |
@@ -130,14 +130,19 @@ Gmail was not connected.** and then leads to the secret on this computer.
   run the command below in Terminal with your client ID.** The command of the
   Gmail editor is shown with this sentence.
 
-## What a disconnection or revocation says when nothing was removed
+## What a disconnection or revocation says when the password store gets in the way
 
 | Outcome | Disconnect | Revoke |
 | --- | --- | --- |
 | `store_locked` | Your computer’s password store is locked or refused Kareero, so nothing was removed and the connection is still saved. Unlock the store, then disconnect again. | Your computer’s password store is locked or refused Kareero, so nothing was removed, Google was not contacted and the connection is still saved. Unlock the store, then revoke again. |
 | `store_timeout` | Your computer’s password store did not answer in time, so nothing was removed and the connection is still saved. Disconnect again. | Your computer’s password store did not answer in time, so nothing was removed, Google was not contacted and the connection is still saved. Revoke again. |
 | `store_missing` | Kareero found no password store it can use, so nothing was removed and the connection is still saved. Start your password store, then disconnect again. | Kareero found no password store it can use, so nothing was removed, Google was not contacted and the connection is still saved. Start your password store, then revoke again. |
-| `left_in_store` | The connection was disconnected in Kareero, but its secret could not be removed. An entry may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Delete it there. | Not used |
+| `left_in_store` | Kareero could not remove everything this connection keeps in your computer’s password store, so the connection is still saved. Unlock the store, then disconnect again. | Not used |
+| `revoked_left_in_store` | Not used | Google access was revoked and the connection was disconnected in Kareero, but Kareero could not remove its secrets. Entries may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Your other connections use similar names, so keep their entries. Delete the unused ones there. |
+| `revocation_unconfirmed_left_in_store` | Not used | The connection is turned off in Kareero, but Google did not confirm the revocation, so remove Kareero’s access in your Google Account. Kareero also could not remove its secrets: unlock your computer’s password store, then choose Disconnect to try again. |
+
+The last two wait for the person’s review. A connection whose revocation is
+unconfirmed offers **Disconnect** only.
 
 ## Actions that wait for a person
 
@@ -160,13 +165,15 @@ While the page waits it says what to do, beginning with what happens first.
 | A client secret | If your computer asks you to unlock its password store, unlock it. Then enter the client secret in the window Kareero opens. To stop, cancel there. |
 | Google, without a secret window | If your computer asks you to unlock its password store, unlock it. Kareero then opens Google in your browser: sign in and give the permission within N minutes. |
 | Google's answer | Finish in your browser: sign in to Google and give the permission within N minutes. If no browser page opened, choose Stop sign-in and check your default browser. |
+| After the wait for Google | Kareero is no longer waiting for your browser and is finishing the sign-in. If your computer asks you to unlock its password store, unlock it. |
 | A disconnection or revocation | Waiting for the connection service… If your computer asks you to unlock its password store, unlock it. |
 
 The minutes the page states are the native limit, and a test compares them.
 
 **Stop sign-in** is offered only while the native side reports `waiting`, so it
-always has something to stop. The page asks for that state about once a second
-while a Gmail sign-in is not settled. A previous action found `waiting` when the
+always has something to stop. The page asks for that state about twice a second
+until a Gmail sign-in is settled or has stopped waiting for Google. From then on
+it offers no stop and says that the sign-in is being finished. A previous action found `waiting` when the
 page opens offers it too; one found `pending` asks the person to finish or cancel
 in the window or terminal which waits. The reply to the original request, or the
 explicit check, then reports the outcome, and the page shows that settled result
@@ -174,6 +181,9 @@ also when it did not start the request itself. When the native side answers that
 it is not waiting for Google, or does not answer, the page says so and keeps
 waiting. When no reply arrives within the limit, the page offers the explicit
 check.
+
+After the review of a known result which the page did not start itself, it keeps
+that result and adds **You can make another change.**
 
 A known result stays known. When the connection list cannot be read after it,
 refreshing the status or checking the previous action shows that result again and
