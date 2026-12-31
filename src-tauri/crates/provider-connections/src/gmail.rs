@@ -1,4 +1,5 @@
 use std::{
+    future::Future,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime},
 };
@@ -207,37 +208,19 @@ pub(crate) fn client() -> Result<Client> {
         .map_err(|_| Failure::Unavailable)
 }
 
-pub(crate) async fn bounded(response: reqwest::Response) -> Result<Value> {
-    if !response.status().is_success() {
+// Not `async`: a further layer of futures overflows the stack of a debug build.
+pub(crate) fn bounded(response: reqwest::Response) -> impl Future<Output = Result<Value>> {
+    reply(response, false)
+}
+
+/// A successful reply within the size limit. With `token`, Google's refusal of a
+/// token request is read too: a permission or client which it no longer honours
+/// is `Refused`, and every other failure says nothing about the sign-in.
+async fn reply(mut response: reqwest::Response, token: bool) -> Result<Value> {
+    let refused = token && matches!(response.status().as_u16(), 400 | 401);
+    if !response.status().is_success() && !refused {
         return Err(Failure::Unavailable);
     }
-    body(response).await
-}
-
-/// Google's reply to a token request. A permission or client which it no longer
-/// honours is `Refused`; every other failure says nothing about the sign-in.
-async fn token_reply(response: reqwest::Response) -> Result<Value> {
-    if !matches!(response.status().as_u16(), 400 | 401) {
-        return bounded(response).await;
-    }
-    let ended = matches!(
-        body(response).await?["error"].as_str(),
-        Some(
-            "invalid_grant"
-                | "invalid_client"
-                | "deleted_client"
-                | "disabled_client"
-                | "unauthorized_client"
-        )
-    );
-    Err(if ended {
-        Failure::Refused
-    } else {
-        Failure::Unavailable
-    })
-}
-
-async fn body(mut response: reqwest::Response) -> Result<Value> {
     if response
         .content_length()
         .is_some_and(|n| n > MAX_REPLY as u64)
@@ -251,7 +234,20 @@ async fn body(mut response: reqwest::Response) -> Result<Value> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| Failure::Unavailable)
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Unavailable)?;
+    if !refused {
+        return Ok(value);
+    }
+    Err(match value["error"].as_str() {
+        Some(
+            "invalid_grant"
+            | "invalid_client"
+            | "deleted_client"
+            | "disabled_client"
+            | "unauthorized_client",
+        ) => Failure::Refused,
+        _ => Failure::Unavailable,
+    })
 }
 
 pub(crate) fn valid_client_id(value: &str) -> bool {
@@ -450,7 +446,7 @@ async fn refresh_access_token<V: Vault>(
     }
     let token_request = client.post(endpoints.token).form(&form);
     observe(RequestObservation::TokenHandoff);
-    let token = token_reply(send_request(token_request, observe).await?).await?;
+    let token = reply(send_request(token_request, observe).await?, true).await?;
     let access = token["access_token"]
         .as_str()
         .filter(|v| valid_header(v, 8192))
