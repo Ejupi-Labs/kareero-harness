@@ -224,7 +224,7 @@ T002 implements the actual passive command as owner-only with storage unavailabl
 
 Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md). These statuses are added to the closed set above. No other field, identity or physical fact is returned.
 
-- `{"status":"set_up_again","newEntry":true}` when [set up again](followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow) is offered. `newEntry` is true when the action appends `set_up_again`, so that the page warns about earlier versions, and false after entry 1.
+- `{"status":"set_up_again","newEntry":true}` when [set up again](followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow) is offered. `newEntry` is true when the action appends `set_up_again`, so that the page warns about earlier versions. It is false after entry 1, and when the entry is already there and the action only completes the row.
 - `{"status":"unfinished_first_follow"}` when the first company is saved and the list can be finished.
 - `{"status":"unfinished_save"}` when a ready store has an active journal which the start-up recovery did not end.
 - `{"status":"unusable"}` when Kareero positively finds storage which it cannot use.

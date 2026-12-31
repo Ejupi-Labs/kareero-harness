@@ -49,20 +49,21 @@ The first follow writes seven entries in the company log and three changes of th
 | Last entry of the attempt | What is on disk | Offered |
 | --- | --- | --- |
 | 1, `migration_started` | Company table missing, or its row written | **Set up again**: write the missing row and add entry 2. No new kind of entry |
-| 2, `migration_settled` | Row `never_used` | Nothing is needed. The empty shelf and Follow work, as today |
+| 2, `migration_settled`, or a `set_up_again` whose registry row matches it | Row `never_used` of this attempt | Nothing is needed. The empty shelf and Follow work, as today |
+| `set_up_again`, and the registry row still belongs to the abandoned attempt | The earlier row and the abandoned folder | **Set up again**, which only completes the row |
 | 3, `provisioning_started` | Perhaps a folder | **Set up again** |
 | 4 or 5, `directory_created` or `main_created` | The recorded folder, empty files | **Set up again** |
 | 6, `journal_created`: nothing committed | The registry says `provisioning`. Both files empty or rolled back, or an active journal whose header records an original size of zero pages | **Set up again** |
 | 6: the first company committed | Exactly one saved outcome with the recorded intent. The registry says `provisioning` or already `ready` | **Finish the interrupted save** |
 | 7, `ready` | Complete, no active journal | Nothing is offered |
-| 7, `ready` | The database is not empty and the recorded journal is active: a later save stopped and start-up did not end it | Never set up. **Finish the interrupted save** |
-| Anything else, after any entry | For example a missing, moved or different folder or file, another active journal, a main file which is not empty before entry 6, a journal beside an emptied database of a `ready` list, or a registry which says `ready` while no company can be read | Cannot be used |
+| 7, `ready` | The database is not empty and the recorded journal is active and records an original size above zero pages: a later save stopped and start-up did not end it | Never set up. **Finish the interrupted save** |
+| Anything else, after any entry | For example a missing, moved or different folder or file, another active journal, a main file which is not empty before entry 6, a journal beside an emptied database of a `ready` list, an active journal of a `ready` list which records an original size of zero pages, or a registry which says `ready` while no company can be read | Cannot be used |
 
 Set up again is offered only while the registry row says `never_used` or `provisioning`, or, after entry 1, while the company table is still missing. The row turns `ready` only after the first company was committed and read back, so a `ready` list with nothing readable has lost a company and is never set up.
 
 An active journal at entry 6 is the likeliest stop. The start-up recovery of a company store does not reach it, because the shelf is not ready. Kareero reads only the header of the recorded journal. An original size of zero proves that the first follow did not commit, because a commit clears that header. Nothing in the folder is changed.
 
-On a `ready` list, a journal beside an empty database is left alone, at start and by Finish, as for [application reports](../../record-prior-application/contracts/prior-application-history.md#recovery-at-the-next-start). SQLite would delete it, so neither may open the pair, and the page says "cannot be used". Today the start-up step checks only that the journal is active. This follows from reading the code; a test must show it failing before the change.
+On a `ready` list, two journals are left alone, at start and by Finish, as for [application reports](../../record-prior-application/contracts/prior-application-history.md#recovery-at-the-next-start): a journal beside an empty database, which SQLite would delete, and a journal which records an original size of zero pages, whose rollback would cut the database to nothing. Neither may open the pair, and the page says "cannot be used". Such a journal is not the leftover of a later save, because a commit clears the header of the first one before the list turns `ready`. Today the start-up step checks only that the journal is active. This follows from reading the code and from plain SQLite; a test must show both cases failing before the change.
 
 **Set up again** after entries 3 to 6:
 
@@ -73,7 +74,7 @@ On a `ready` list, a journal beside an empty database is left alone, at start an
 
 The abandoned folder and its files are never opened for writing, renamed or deleted. The company folders allowed under the writing folder are exactly those named in this profile's own log.
 
-It is offered only while the extension has at least 24,792 bytes left below its limit: room for this entry and the five which a follow adds after it, at 4,096 bytes and a 36-byte header each. At least two further attempts fit. Without that room the state is "cannot be used".
+An action which appends the entry is offered only while the extension has at least 24,792 bytes left below its limit: room for this entry and the five which a follow adds after it, at 4,096 bytes and a 36-byte header each. At least two further attempts fit. Without that room the state is "cannot be used". Completing the row appends nothing and needs no room.
 
 **Finish** requires exactly one saved outcome whose digest equals the recorded intent. It writes `ready` in the registry if that is missing and then adds entry 7. If the registry already says `ready`, it adds entry 7 alone. The Follow does not run again, and no request leaves the computer.
 
