@@ -13,6 +13,8 @@ export type RefusalScreen = {
   reserved: boolean;
   /** Whether "Check this vacancy again" is shown. */
   checkButton: boolean;
+  /** Whether "Review with Gmail" can be used. */
+  email: boolean;
   /** The vacancy as read after this refusal. */
   since?: VacancyCheck;
   typed: boolean;
@@ -21,18 +23,22 @@ export type RefusalScreen = {
 type Words = {
   cause: string;
   /** What to do, with the button that does it when the screen has one. */
-  next?: (button: string | null, step: FormStep) => string;
+  next?: (button: string | null, step: FormStep, email: boolean) => string;
   /** What to do with a filled form which Kareero will not submit. */
   byHand?: string;
   /** No new form can follow for this application. */
   noNewForm?: boolean;
+  /** The page in Chrome could not be checked, so it may have been sent by hand or closed. */
+  unseen?: boolean;
 };
 
 const choose = (button: string | null) => button ? `Choose ${button} to try again.` : '';
-const onTheSite = () => 'Apply on the site yourself, or choose Review with Gmail.';
+const onTheSite = (_button: string | null, _step: FormStep, email: boolean) =>
+  email ? 'Apply on the site yourself, or choose Review with Gmail.' : 'Apply on the site yourself.';
 const unreached: Words = {
   cause: 'Kareero could not reach Chrome.',
   next: button => 'Check that Chrome is open with Kareero Companion.' + (button ? ` Then choose ${button}.` : ''),
+  unseen: true,
 };
 
 const words = {
@@ -52,7 +58,7 @@ const words = {
     noNewForm: true,
   },
   companion_session_active: {
-    cause: 'Another application form is still open in Chrome.',
+    cause: 'An application form is still open in Chrome.',
     next: button => 'Its session ends within two minutes.' + (button ? ` Then choose ${button}.` : ''),
   },
   duplicate_application: {
@@ -74,10 +80,27 @@ const words = {
   companion_session_unavailable: {
     cause: 'The connection to Chrome ended.',
     next: button => button ? `Choose ${button} to open the form again.` : '',
+    unseen: true,
   },
   application_form_changed: {
     cause: 'The page in Chrome changed since Kareero read it.',
     next: button => (button ? `Choose ${button} to open the form again. ` : '') + 'If it keeps changing, apply on the site yourself.',
+    unseen: true,
+  },
+  form_needs_person: {
+    cause: 'The page in Chrome asks for something only you can answer, such as a captcha, a sign-in, a list or a tick box.',
+    next: (button, step, email) => onTheSite(button, step, email) +
+      (button ? ` If you have answered it and the page no longer asks, choose ${button}.` : ''),
+    unseen: true,
+  },
+  other_page_attached: {
+    cause: 'The tab you attached shows a different page from the application.',
+    next: button => button ? `Choose ${button}, then attach the tab with the application page.` : '',
+  },
+  stale_packet: {
+    cause: 'The saved documents, or the facts they were written from, changed since your review.',
+    next: () => 'Choose Back to packet and review your documents again.',
+    noNewForm: true,
   },
   application_review_changed: {
     cause: 'Something changed since your review: the form, the posting or the files.',
@@ -87,7 +110,7 @@ const words = {
   },
   chrome_unreached: unreached,
   companion_unavailable: unreached,
-  unsupported_form: { cause: 'Kareero cannot fill in this form.', next: onTheSite, noNewForm: true },
+  unsupported_form: { cause: 'Kareero cannot fill in this form.', next: onTheSite, noNewForm: true, unseen: true },
   unsupported_platform: {
     cause: 'Browser forms work only on Windows in this version of Kareero.',
     next: onTheSite,
@@ -154,7 +177,12 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
   }
   const cause = code === null ? 'The posting was checked and is unchanged.' : entry!.cause;
   if (step === 'submit') {
-    return join(cause, 'Kareero did not submit the form and will not submit it. What it filled in is still in your browser.',
+    const stopped = 'Kareero did not submit the form and will not submit it.';
+    // Nobody checked the page, so the person may already have submitted it.
+    if (entry?.unseen) {
+      return join(cause, stopped, 'Look at the page in Chrome first. Submit it there yourself only if it was not submitted already.');
+    }
+    return join(cause, stopped, 'What it filled in is still in your browser.',
       entry?.byHand ?? 'If you still want to apply, submit it there yourself.');
   }
   // A placement can also fail after the first fields were written.
@@ -167,7 +195,7 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
       ? screen.checkButton
         ? 'Use Check this vacancy again' + (screen.button ? `, then choose ${screen.button}.` : '.')
         : 'Apply on the site yourself.'
-      : entry!.next?.(screen.button, step);
+      : entry!.next?.(screen.button, step, screen.email);
   return join(cause, outcome, next, reservation, again());
 }
 

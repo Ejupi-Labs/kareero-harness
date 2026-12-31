@@ -875,3 +875,73 @@ it('names the system and offers no setup where no browser form can be filled', a
   expect(key('pair')).toBeNull();
   expect(key('email')!.disabled).toBe(false);
 });
+
+it.each(['inspect', 'open'] as const)('says that nothing was filled in or sent when %s fails without a reason', async step => {
+  delivery(command => {
+    if (command.action !== 'status') throw new Error();
+    return step === 'inspect' ? { kind: 'can_inspect', origin } : { kind: 'ready' };
+  });
+  await flush();
+  click(step);
+  await flush();
+  expect(feedback()).toContain('Nothing was filled in or sent.');
+  expect(feedback()).not.toContain('unconfirmed');
+});
+
+it.each(['open', 'review'])('takes the form buttons away after an unsupported form at %s', async step => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' }
+    : command.action === step ? Promise.reject({ code: 'unsupported_form' }) : letter);
+  await flush();
+  click('open');
+  await flush();
+  if (step === 'review') {
+    fill();
+    click('review');
+    await flush();
+  }
+  expect(feedback()).toContain('Kareero cannot fill in this form.');
+  expect(feedback()).toContain('choose Review with Gmail');
+  expect(key('open')).toBeNull();
+  expect(key('review')).toBeNull();
+  expect(key('email')!.disabled).toBe(false);
+});
+
+it('offers the form again for a page which asks the person at review', async () => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' }
+    : command.action === 'open' ? letter : Promise.reject({ code: 'form_needs_person' }));
+  await openLetter();
+  click('review');
+  await flush();
+  expect(feedback()).toContain('asks for something only you can answer');
+  expect(feedback()).toContain('choose Review browser form.');
+  expect(key('open')).not.toBeNull();
+});
+
+it('says that nothing was submitted, not that nothing was filled in, after a change at placement', async () => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : command.action === 'open' ? letter
+    : command.action === 'review' ? { ...review, kind: 'review' }
+      : Promise.reject({ code: 'application_review_changed' }));
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(feedback()).toContain('Nothing was submitted.');
+  expect(feedback()).not.toContain('Nothing was filled in.');
+});
+
+it('reads the vacancy check again once the form is open', async () => {
+  let age = () => {};
+  const screen = checkedDelivery(command => {
+    if (command.action === 'status') return { kind: 'ready' };
+    age();
+    return letter;
+  });
+  age = screen.age;
+  await flush();
+  const notice = 'Use Check this vacancy again below before you type anything.';
+  expect(root.textContent).not.toContain(notice);
+  click('open');
+  await flush();
+  expect(root.textContent).toContain(notice);
+});

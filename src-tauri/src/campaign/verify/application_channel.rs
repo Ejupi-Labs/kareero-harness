@@ -699,7 +699,18 @@ mod tests {
         .await
     }
 
-    fn exercise_bound_claim(root: &Path, inspection: CurrentInspection, delivery: Option<bool>) {
+    /// How a reviewed delivery ends.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Journey {
+        Confirmed,
+        UnmatchedReceipt,
+        /// The goals cannot be read after the first field was written.
+        GoalsLostFillingIn,
+        /// The goals cannot be read after the form was sent.
+        GoalsLostSubmitting,
+    }
+
+    fn exercise_bound_claim(root: &Path, inspection: CurrentInspection, delivery: Option<Journey>) {
         let CurrentInspection {
             reference,
             assessment_id,
@@ -745,7 +756,7 @@ mod tests {
             )
             .unwrap();
         let packet = reviews.save(root, &reviewed.operation).unwrap().operation;
-        if let Some(accepted) = delivery {
+        if let Some(journey) = delivery {
             exercise_reviewed_delivery(
                 root,
                 reference,
@@ -753,7 +764,7 @@ mod tests {
                 inspection_id,
                 packet,
                 &saved.file_version_id,
-                accepted,
+                journey,
             );
             return;
         }
@@ -783,8 +794,14 @@ mod tests {
 
     #[test]
     fn reviewed_companion_delivery_verifies_placement_and_settles_only_a_matching_receipt() {
-        exercise_official_channel(Some(true));
-        exercise_official_channel(Some(false));
+        exercise_official_channel(Some(Journey::Confirmed));
+        exercise_official_channel(Some(Journey::UnmatchedReceipt));
+    }
+
+    #[test]
+    fn a_filled_or_sent_form_never_reads_as_refused_when_the_goals_cannot_be_read() {
+        exercise_official_channel(Some(Journey::GoalsLostFillingIn));
+        exercise_official_channel(Some(Journey::GoalsLostSubmitting));
     }
 
     fn exercise_reviewed_delivery(
@@ -794,7 +811,7 @@ mod tests {
         inspection_id: Uuid,
         packet: campaign_document_packet::Operation,
         file_version_id: &str,
-        accepted: bool,
+        journey: Journey,
     ) {
         use crate::reviewed_application::{
             self as delivery, Approval, Choice, Control, ControlKind, Disclosure, MediaType,
@@ -984,6 +1001,34 @@ mod tests {
             .unwrap();
         assert_eq!(code(refused), "vacancy_closed");
         check(Found::Unchanged);
+        let goals = root.join("goals.sqlite3");
+        let hidden = root.join("goals.hidden");
+        let saved_state = || {
+            delivery::status(root, reference.goal_id, review.attempt_id)
+                .unwrap()
+                .attempt
+                .unwrap()
+                .state
+        };
+        if journey == Journey::GoalsLostFillingIn {
+            let mut written = 0;
+            let request = grant(Uuid::new_v4(), review.expected_revision);
+            let error = session
+                .place(root, &form, request, |_| {
+                    written += 1;
+                    if written == 1 {
+                        std::fs::rename(&goals, &hidden).unwrap();
+                    }
+                    written == 1
+                })
+                .err()
+                .unwrap();
+            assert_eq!(code(error), "write_outcome_unknown");
+            assert_eq!(written, 2);
+            std::fs::rename(&hidden, &goals).unwrap();
+            assert_eq!(saved_state(), "placement_uncertain");
+            return;
+        }
         let place_id = Uuid::new_v4();
         let mut placements = 0;
         let placed = session
@@ -1026,6 +1071,28 @@ mod tests {
             .unwrap();
         crate::goal_agent::tests::before_submission(root, reference.goal_id, review.attempt_id);
         let send_id = Uuid::new_v4();
+        let accepted = journey == Journey::Confirmed;
+        if journey == Journey::GoalsLostSubmitting {
+            let error = session
+                .submit(
+                    root,
+                    &form,
+                    grant(send_id, placed.revision),
+                    |attempt, _| {
+                        std::fs::rename(&goals, &hidden).unwrap();
+                        Some(ProviderReceipt {
+                            attempt_id: attempt,
+                            provider_reference: "synthetic-acceptance".into(),
+                        })
+                    },
+                )
+                .err()
+                .unwrap();
+            assert_eq!(code(error), "write_outcome_unknown");
+            std::fs::rename(&hidden, &goals).unwrap();
+            assert_eq!(saved_state(), "uncertain");
+            return;
+        }
         let sent = session
             .submit(
                 root,
@@ -1083,7 +1150,7 @@ mod tests {
         assert_eq!(archived.status.attempt.unwrap().state, observed);
     }
 
-    fn exercise_official_channel(delivery: Option<bool>) {
+    fn exercise_official_channel(delivery: Option<Journey>) {
         tauri::async_runtime::block_on(async {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();

@@ -618,11 +618,12 @@ fn drive_reviewed_application(installed: &Installed) -> io::Result<()> {
     else {
         return Err(invalid());
     };
-    if attached != origin
-        || url != route.page_url
-        || installed.registration()?.as_ref() != Some(&registration)
-    {
+    if attached != origin || installed.registration()?.as_ref() != Some(&registration) {
         return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    // Another page of the same site: say so before the session ends.
+    if url != route.page_url {
+        return super::application_delivery::refuse(&mut output, delivery::HostStop::OtherPage);
     }
     let session_id = Uuid::new_v4();
     let expiry = super::portal::utc_ms() + 85_000;

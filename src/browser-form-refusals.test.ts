@@ -26,6 +26,7 @@ const exclusions = [...native('goal_agent/employer_exclusions')
 /** The codes of the form steps, where the native side writes them. */
 const stepCodes = [
   ...named(delivery), ...named(native('goal_agent/companion_application')), ...vacancy, ...exclusions,
+  ...named(native('goal_agent/material_claim')),
   ...['check_delivery', 'check_application', 'claim_application']
     .flatMap(name => named(body('goal_agent/history', name))),
   ...[...body('goal_agent/companion_delivery', 'from(stop: HostStop)').matchAll(/=> "([a-z_]+)"/gu)].map(match => match[1]),
@@ -34,7 +35,8 @@ const desktopCodes = [...named(native('companion_delivery_commands')), ...named(
 
 it('has words for every code which can reach a browser form', () => {
   for (const found of ['unsupported_form', 'application_history_requires_review', 'application_form_changed',
-    'chrome_unreached', 'duplicate_application', 'vacancy_check_needed', 'employer_unknown']) expect(stepCodes).toContain(found);
+    'chrome_unreached', 'duplicate_application', 'vacancy_check_needed', 'employer_unknown', 'form_needs_person',
+    'other_page_attached', 'stale_packet']) expect(stepCodes).toContain(found);
   const shown = new Set([...stepCodes, ...desktopCodes, ...fromHost]);
   const missing = [...shown].filter(code => !isFormRefusal(code, 'open') && !unconfirmedFormCodes.includes(code) &&
     // Only the pairing of the Companion answers with this.
@@ -47,7 +49,7 @@ it('receives each code of a form step from the host under its own name', () => {
 });
 
 it('says at every step what did not happen, and never calls an unknown outcome refused', () => {
-  const screen = { button: null, reserved: false, checkButton: false, typed: false };
+  const screen = { button: null, reserved: false, checkButton: false, typed: false, email: false };
   const steps: FormStep[] = ['inspect', 'open', 'review', 'place', 'submit'];
   for (const code of new Set([...stepCodes, ...desktopCodes])) {
     for (const step of steps) {
@@ -60,4 +62,39 @@ it('says at every step what did not happen, and never calls an unknown outcome r
     for (const code of [...unconfirmedFormCodes, 'a_code_of_tomorrow', undefined]) expect(isFormRefusal(code, step)).toBe(false);
   }
   for (const step of ['place', 'submit'] as const) expect(isFormRefusal('companion_unavailable', step)).toBe(false);
+});
+
+const shown = { button: 'Review entries', reserved: false, checkButton: true, typed: false, email: true };
+const since = { checkedAt: 1, recent: true, found: null, host: 'api.lever.co', sourceUrl: 'https://jobs.lever.co/synthetic' };
+
+it.each(['duplicate_application', 'application_history_requires_review'])(
+  'does not advise submitting by hand after %s', code => {
+    const sentence = formRefusal({ code, step: 'submit' }, shown);
+    expect(sentence).toContain('before you do anything with this form');
+    expect(sentence).not.toContain('submit it there yourself');
+  });
+
+it.each(['application_form_changed', 'chrome_unreached', 'companion_session_unavailable', 'unsupported_form',
+  'form_needs_person'])('asks for a look at the page after %s at submission', code => {
+  const sentence = formRefusal({ code, step: 'submit' }, shown);
+  expect(sentence).toContain('Kareero did not submit the form and will not submit it. Look at the page in Chrome first.');
+  expect(sentence).toContain('only if it was not submitted already');
+  expect(sentence).not.toContain('still in your browser');
+});
+
+it.each(['changed', 'closed'] as const)('names a posting which a later check found %s', found => {
+  const sentence = formRefusal({ code: 'vacancy_check_needed', step: 'review' }, { ...shown, since: { ...since, found } });
+  expect(sentence).toContain(found === 'changed' ? 'The posting changed' : 'no longer lists this posting');
+  expect(sentence).not.toContain('24 hours');
+});
+
+it('names only the buttons which the screen has', () => {
+  const old = { code: 'vacancy_check_needed', step: 'review' } as const;
+  expect(formRefusal(old, shown)).toContain('Use Check this vacancy again');
+  expect(formRefusal(old, { ...shown, checkButton: false })).toContain('Apply on the site yourself.');
+  expect(formRefusal(old, { ...shown, checkButton: false })).not.toContain('Check this vacancy again');
+  for (const code of ['unsupported_form', 'form_needs_person']) {
+    expect(formRefusal({ code, step: 'open' }, shown)).toContain('Review with Gmail');
+    expect(formRefusal({ code, step: 'place' }, { ...shown, email: false })).not.toContain('Review with Gmail');
+  }
 });

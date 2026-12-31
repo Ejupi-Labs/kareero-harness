@@ -4,8 +4,8 @@ use super::{
     read_packet, write_packet,
 };
 use kareero_lib::reviewed_application::{
-    self as delivery, Approval, Choice, Control, ControlKind, Disclosure, HostStop, HostedRoute,
-    Placement, ProviderReceipt, ReviewedApplication, Selection, WitnessedForm,
+    self as delivery, Approval, Choice, ControlKind, Disclosure, HostStop, HostedRoute,
+    ObservedForm, Placement, ProviderReceipt, ReviewedApplication, Selection, WitnessedForm,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,23 +21,13 @@ enum Step {
     Stop { approval: Approval },
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Observed {
-    outcome: String,
-    witness: Uuid,
-    form_digest: String,
-    destination: String,
-    controls: Vec<Control>,
-}
-
-/// What Chrome shows now. A command which gets no answer, a page which is no
-/// longer the reviewed one and a session past its end are told apart.
+/// What Chrome shows now. A command which gets no answer and a session past its
+/// end are told apart from what the Companion answered about the page.
 fn observed(
     reply: io::Result<Value>,
     route: &HostedRoute,
     expiry_ms: i64,
-) -> Result<Observed, HostStop> {
+) -> Result<ObservedForm, HostStop> {
     let reply = reply.map_err(|_| {
         if portal::utc_ms() >= expiry_ms {
             HostStop::SessionEnded
@@ -45,11 +35,7 @@ fn observed(
             HostStop::ChromeUnreached
         }
     })?;
-    let reply: Observed = serde_json::from_value(reply).map_err(|_| HostStop::FormChanged)?;
-    if reply.outcome != "observed" || reply.destination != route.destination {
-        return Err(HostStop::FormChanged);
-    }
-    Ok(reply)
+    delivery::read_form(reply, &route.destination)
 }
 
 struct Live<'a> {

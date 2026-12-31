@@ -38,7 +38,12 @@ impl Error {
     pub(crate) fn ends_session(&self) -> bool {
         matches!(
             self.code,
-            "application_form_changed" | "chrome_unreached" | "companion_session_unavailable"
+            "application_form_changed"
+                | "chrome_unreached"
+                | "companion_session_unavailable"
+                | "form_needs_person"
+                | "other_page_attached"
+                | "unsupported_form"
         )
     }
 
@@ -57,11 +62,14 @@ impl Error {
             Some("employer_match_needs_answer") => "employer_match_needs_answer",
             Some("employer_unknown") => "employer_unknown",
             Some("employer_exclusions_unavailable") => "employer_exclusions_unavailable",
+            Some("form_needs_person") => "form_needs_person",
             Some("goal_unavailable") => "goal_unavailable",
             Some("history_source_unavailable") => "history_source_unavailable",
             Some("mandate_unavailable") => "mandate_unavailable",
+            Some("other_page_attached") => "other_page_attached",
             Some("personal_letter_not_delivered") => "personal_letter_not_delivered",
             Some("request_conflict") => "request_conflict",
+            Some("stale_packet") => "stale_packet",
             Some("stale_revision") => "stale_revision",
             Some("store_unavailable") => "store_unavailable",
             Some("unsupported_form") => "unsupported_form",
@@ -89,6 +97,9 @@ pub enum HostStop {
     SessionEnded,
     ChromeUnreached,
     FormChanged,
+    FormUnsupported,
+    PersonNeeded,
+    OtherPage,
 }
 
 impl From<HostStop> for Error {
@@ -97,8 +108,43 @@ impl From<HostStop> for Error {
             HostStop::SessionEnded => "companion_session_unavailable",
             HostStop::ChromeUnreached => "chrome_unreached",
             HostStop::FormChanged => "application_form_changed",
+            HostStop::FormUnsupported => "unsupported_form",
+            HostStop::PersonNeeded => "form_needs_person",
+            HostStop::OtherPage => "other_page_attached",
         })
     }
+}
+
+/// A form as the Companion read it from the attached page.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObservedForm {
+    pub witness: Uuid,
+    pub form_digest: String,
+    pub destination: String,
+    pub controls: Vec<Control>,
+}
+
+/// Read what the Companion answered about the form. It gives no other field
+/// with an answer which is not a form, so that answer decides the reason.
+pub fn read_form(
+    mut reply: serde_json::Value,
+    destination: &str,
+) -> std::result::Result<ObservedForm, HostStop> {
+    let outcome = reply
+        .as_object_mut()
+        .and_then(|fields| fields.remove("outcome"));
+    match outcome.as_ref().and_then(serde_json::Value::as_str) {
+        Some("observed") => {}
+        Some("unsupported") => return Err(HostStop::FormUnsupported),
+        Some("awaiting_person") => return Err(HostStop::PersonNeeded),
+        Some("busy") => return Err(HostStop::ChromeUnreached),
+        _ => return Err(HostStop::FormChanged),
+    }
+    serde_json::from_value::<ObservedForm>(reply)
+        .ok()
+        .filter(|form| form.destination == destination)
+        .ok_or(HostStop::FormChanged)
 }
 
 impl From<AgentError> for Error {
@@ -784,7 +830,7 @@ impl ReviewedApplication {
         root: &Path,
         current: &WitnessedForm,
         approval: Approval,
-        mut place: impl FnMut(Placement<'_>) -> bool,
+        place: impl FnMut(Placement<'_>) -> bool,
     ) -> Result<Status> {
         let request = self.action(current, approval)?;
         let documents = self
@@ -795,8 +841,18 @@ impl ReviewedApplication {
         let Some(reserved) =
             ledger::reserve_placement(root, &self.goal, &request, self.binding.clone(), documents)?
         else {
-            return status(root, self.binding.reference.goal_id, self.attempt);
+            return unknown_on_failure(status(root, self.binding.reference.goal_id, self.attempt));
         };
+        // The form is reserved and may hold part of the data from here on.
+        unknown_on_failure(self.fill(root, reserved, place))
+    }
+
+    fn fill(
+        &self,
+        root: &Path,
+        reserved: ledger::PlacementReservation,
+        mut place: impl FnMut(Placement<'_>) -> bool,
+    ) -> Result<Status> {
         if reserved.receipt.state != State::PlacementUncertain {
             return Err(changed());
         }
@@ -852,12 +908,12 @@ impl ReviewedApplication {
             ..request
         };
         if ledger::claim(root, &self.goal, &claim, || Ok(self.binding.clone()))?.is_none() {
-            return after_claim(status(root, self.binding.reference.goal_id, self.attempt));
+            return unknown_on_failure(status(root, self.binding.reference.goal_id, self.attempt));
         }
         if let Some(receipt) = submit(self.attempt, &self.disclosures)
             && receipt.attempt_id == self.attempt
         {
-            after_claim(
+            unknown_on_failure(
                 ledger::confirm(
                     root,
                     &self.goal,
@@ -872,13 +928,13 @@ impl ReviewedApplication {
                 .map_err(Error::from),
             )?;
         }
-        after_claim(status(root, self.binding.reference.goal_id, self.attempt))
+        unknown_on_failure(status(root, self.binding.reference.goal_id, self.attempt))
     }
 }
 
-/// Once the submission is claimed, the form may have been sent. No failure from
-/// here on may reach the page as a refusal.
-fn after_claim<T>(result: Result<T>) -> Result<T> {
+/// Once the form is reserved for filling or its submission is claimed, data may
+/// have left. No failure from then on may reach the page as a refusal.
+fn unknown_on_failure<T>(result: Result<T>) -> Result<T> {
     result.map_err(|_| Error::new("write_outcome_unknown"))
 }
 
@@ -915,6 +971,9 @@ mod host_refusal_tests {
             "application_history_requires_review",
             "chrome_unreached",
             "companion_session_unavailable",
+            "form_needs_person",
+            "other_page_attached",
+            "stale_packet",
             "unsupported_form",
         ] {
             let error = Error::from_host(&serde_json::json!({ "code": code }));
@@ -924,6 +983,9 @@ mod host_refusal_tests {
             HostStop::SessionEnded,
             HostStop::ChromeUnreached,
             HostStop::FormChanged,
+            HostStop::FormUnsupported,
+            HostStop::PersonNeeded,
+            HostStop::OtherPage,
         ] {
             let sent = serde_json::to_value(Error::from(stop)).unwrap();
             assert!(Error::from_host(&sent).ends_session());
@@ -932,9 +994,37 @@ mod host_refusal_tests {
     }
 
     #[test]
+    fn a_form_which_cannot_be_filled_in_is_not_reported_as_a_changed_page() {
+        let destination = "https://jobs.lever.co/synthetic/apply";
+        let observed = serde_json::json!({
+            "outcome":"observed","witness":Uuid::new_v4(),"formDigest":"0".repeat(64),
+            "destination":destination,"controls":[]
+        });
+        assert!(read_form(observed.clone(), destination).is_ok());
+        let code = |reply| {
+            let stop = read_form(reply, destination).err().unwrap();
+            let sent = serde_json::to_value(Error::from(stop)).unwrap();
+            Error::from_host(&sent).code
+        };
+        for (outcome, expected) in [
+            ("unsupported", "unsupported_form"),
+            ("awaiting_person", "form_needs_person"),
+            ("busy", "chrome_unreached"),
+            ("stale", "application_form_changed"),
+            ("uncertain", "application_form_changed"),
+        ] {
+            assert_eq!(code(serde_json::json!({ "outcome": outcome })), expected);
+        }
+        let mut elsewhere = observed;
+        elsewhere["destination"] = "https://jobs.lever.co/another/apply".into();
+        assert_eq!(code(elsewhere), "application_form_changed");
+        assert_eq!(code(serde_json::json!({})), "application_form_changed");
+    }
+
+    #[test]
     fn nothing_after_the_claim_reads_as_a_refusal() {
         for code in ["application_receipt_changed", "goal_unavailable"] {
-            let error = after_claim::<()>(Err(Error::new(code))).unwrap_err();
+            let error = unknown_on_failure::<()>(Err(Error::new(code))).unwrap_err();
             assert_eq!(error.code, "write_outcome_unknown");
         }
     }

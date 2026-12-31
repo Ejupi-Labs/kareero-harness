@@ -188,9 +188,14 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     }
   });
 
-  function canReviewEmail() {
-    return !!state && !working && !failed && !pending
+  // Whether Gmail can follow from here once the step which is running has ended.
+  function emailOpen() {
+    return !!state && !failed && !pending
       && state.kind !== 'uncertain' && state.kind !== 'confirmed' && state.kind !== 'placed';
+  }
+
+  function canReviewEmail() {
+    return !working && emailOpen();
   }
 
   type Receipt = Extract<DeliveryState, BrowserReceipt>;
@@ -259,7 +264,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   function refusalText() {
     const current = refusal!;
     const sentence = formRefusal(current, {
-      button: stepButton(), reserved: !!pending, since: current.since, typed: typedEntries(),
+      button: stepButton(), reserved: !!pending, since: current.since, typed: typedEntries(), email: emailOpen(),
       checkButton: !!vacancyRead?.host && !vacancyRead.replaced,
     });
     return sentence + (current.step !== 'submit' && !endsBrowserForms(current, current.since) &&
@@ -465,7 +470,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       if (code === 'unsupported_form') state = { kind: 'not_available' };
       else if (code === 'unsupported_platform') state = { kind: 'unsupported' };
       else if (step === 'review' && ['companion_session_unavailable', 'chrome_unreached', 'application_form_changed',
-        'companion_unavailable'].includes(code)) state = { kind: 'ready' };
+        'form_needs_person', 'companion_unavailable'].includes(code)) state = { kind: 'ready' };
     }
     return refusalText();
   }
