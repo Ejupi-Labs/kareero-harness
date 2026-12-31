@@ -1,5 +1,5 @@
 use super::{
-    Error, OfficialIdentity, OfficialObservation, Origin, Positive, Publications, Uuid,
+    Error, Found, OfficialIdentity, OfficialObservation, Origin, Positive, Publications, Uuid,
     positive_age, reviewed_application::qualified_employer,
 };
 use crate::vacancy_assessment::matching::AssessmentBinding;
@@ -171,6 +171,33 @@ fn campaign_and_company_age_must_each_pass_at_the_final_second() {
     assert!(confirm(AT, AT + 1).is_err());
     assert!(confirm(AT + 86_400, AT + 1).is_err());
     assert!(confirm(AT + 86_399, AT - 1).is_err());
+}
+
+#[test]
+fn the_application_refuses_a_publication_which_a_later_check_found_changed_or_closed() {
+    let reviewed = binding();
+    let observation = positive(&reviewed, AT).observation;
+    let confirm = |withdrawn| {
+        let group = Publications {
+            verified: vec![Positive {
+                withdrawn,
+                ..positive(&reviewed, AT)
+            }],
+            incomplete: false,
+        };
+        qualified_employer(
+            &group,
+            &reviewed,
+            &observation,
+            AT,
+            PLAN_OUTLIVES_OBSERVATIONS,
+            |_, _| Some("same employer"),
+        )
+    };
+    assert_eq!(confirm(None), Ok("same employer"));
+    for found in [Found::Changed, Found::Closed] {
+        assert_eq!(confirm(Some(found)), Err(Error::StaleEvidence));
+    }
 }
 
 #[test]
