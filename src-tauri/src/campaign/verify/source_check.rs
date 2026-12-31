@@ -5,6 +5,13 @@ use super::*;
 use crate::campaign::matching;
 use crate::vacancy_assessment::official_observation::OfficialIdentity;
 use provider_connections::{ats_posting, greenhouse};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 /// A reviewed send needs an official read younger than this. An official public
 /// listing counts as current for one day here too.
@@ -37,6 +44,12 @@ pub(super) struct LaterCheck {
     found: Found,
 }
 
+impl LaterCheck {
+    pub(super) fn withdrawn(self) -> Option<Found> {
+        (self.found != Found::Unchanged).then_some(self.found)
+    }
+}
+
 /// What the person sees before and after a check.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +60,9 @@ pub(crate) struct Status {
     /// Absent when Kareero has no reader for this source.
     pub host: Option<String>,
     pub source_url: String,
+    /// A newer read of the same posting took this saved result's place, so no
+    /// check can make this one usable again.
+    pub replaced: bool,
 }
 
 /// The answer of one read.
@@ -139,7 +155,22 @@ fn describe(tx: &Transaction<'_>, selected: &Selected, at: i64) -> Result<Status
         found,
         host: receipt.as_ref().and_then(reader).map(|(_, host)| host),
         source_url: selected.source_url.clone(),
+        replaced: match &receipt {
+            Some(receipt) => verify::replaced_by(tx, receipt)?.is_some(),
+            None => false,
+        },
     })
+}
+
+/// The plan whose newer read of the same posting replaced this saved result.
+pub(in crate::campaign) fn replaced_by(
+    tx: &Transaction<'_>,
+    binding: &AssessmentBinding,
+) -> Result<Option<Uuid>> {
+    match saved_receipt(tx, binding)? {
+        Some(receipt) => verify::replaced_by(tx, &receipt),
+        None => Ok(None),
+    }
 }
 
 pub(in crate::campaign) fn status_in(
@@ -156,10 +187,7 @@ pub(in crate::campaign) fn withdrawn(
     tx: &Transaction<'_>,
     binding: &AssessmentBinding,
 ) -> Result<Option<Found>> {
-    Ok(saved_receipt(tx, binding)?
-        .and_then(|row| row.later_check)
-        .map(|check| check.found)
-        .filter(|found| *found != Found::Unchanged))
+    Ok(saved_receipt(tx, binding)?.and_then(|row| row.withdrawn()))
 }
 
 pub(crate) fn status(
@@ -287,6 +315,27 @@ fn save_for_posting(
     Ok(())
 }
 
+/// The order in which the sources answered the checks of this process.
+static ANSWERS: AtomicU64 = AtomicU64::new(0);
+/// The latest answer saved for each posting of each workspace.
+static SAVED_ANSWERS: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+
+/// Save one answer as a check of the person would, for every saved read.
+#[cfg(test)]
+pub(in crate::campaign) fn save_answer(
+    root: &Path,
+    posting: &OfficialIdentity,
+    at: i64,
+    found: Found,
+) {
+    let mut db = open(root, false).unwrap().unwrap();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    save_for_posting(&tx, posting, at, |_| Some(found)).unwrap();
+    tx.commit().unwrap();
+}
+
 /// One read of the official posting which the person asked for.
 pub(crate) async fn check<F>(
     root: &Path,
@@ -315,6 +364,9 @@ where
         (selected, request)
     };
     let reread = read(request).await;
+    // Taken as soon as the source answered: a save can be overtaken, this cannot.
+    let answered = ANSWERS.fetch_add(1, Ordering::SeqCst) + 1;
+    let at = clock();
     let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -325,7 +377,6 @@ where
         .as_ref()
         .ok_or(Error::ReviewUnavailable)?
         .identity;
-    let at = clock();
     let answer = match reread {
         Reread::Gone => None,
         Reread::Answered(outcome) => Some(outcome.without_reported_page()),
@@ -337,13 +388,21 @@ where
     let Some(found) = against(&pressed) else {
         return reply(describe(&tx, &selected, at)?, "unconfirmed");
     };
-    save_for_posting(&tx, posting, at, against)?;
-    tx.commit().map_err(database_error)?;
-    let result = serde_json::to_value(found).map_err(|_| Error::StoreUnavailable)?;
-    reply(
-        status(root, campaign_id, assessment_id, at)?,
-        result.as_str().ok_or(Error::StoreUnavailable)?,
-    )
+    let key = digest(&(root, posting))?;
+    let mut saved = SAVED_ANSWERS.lock().map_err(|_| Error::StoreUnavailable)?;
+    // An answer which the source gave before the saved one says nothing new.
+    if saved.get(&key).is_none_or(|latest| *latest < answered) {
+        save_for_posting(&tx, posting, at, against)?;
+        tx.commit().map_err(database_error)?;
+        saved.insert(key, answered);
+    } else {
+        drop(tx);
+    }
+    drop(saved);
+    let status = status(root, campaign_id, assessment_id, at)?;
+    let result =
+        serde_json::to_value(status.found.unwrap_or(found)).map_err(|_| Error::StoreUnavailable)?;
+    reply(status, result.as_str().ok_or(Error::StoreUnavailable)?)
 }
 
 fn local_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf> {

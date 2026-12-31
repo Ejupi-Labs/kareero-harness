@@ -32,7 +32,7 @@ import type { PacketReceipt } from './campaign-document-packet';
 import { mountApplicationDelivery, type ApplicationDelivery } from './application-delivery';
 import { mountCompanionSetup, type CompanionSetup } from './companion-setup';
 import { createNativeCompanionSetup } from './native-companion-setup';
-import { createVacancyCheckAdapter } from './vacancy-check';
+import { createVacancyCheckAdapter, type VacancyCheckAdapter } from './vacancy-check';
 import { createNativeApplicationDelivery, createNativeApplicationReadiness } from './native-application-delivery';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import type { PreviousReportSaves } from './previous-report-saves';
@@ -155,6 +155,7 @@ type Options = {
   vacancySourceInvoke?: Invoke;
   applicationDelivery?: ApplicationDelivery;
   companionInvoke?: Invoke;
+  vacancyCheck?: VacancyCheckAdapter;
   companionSetup?: CompanionSetup;
   makeId?: () => string;
   entrance?: boolean;
@@ -356,7 +357,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let companionSettings: Mounted | null = null;
   let vacancySourceTrial: Mounted | null = null;
   const companionSetup = options.companionSetup ?? createNativeCompanionSetup(options.companionInvoke);
-  const vacancyCheck = createVacancyCheckAdapter();
+  const vacancyCheck = options.vacancyCheck ?? createVacancyCheckAdapter();
   const applicationDelivery = options.applicationDelivery
     ?? createNativeApplicationDelivery(createNativeApplicationReadiness(options.companionInvoke), options.companionInvoke);
   const portalScreen = createPortalCredentialSettings({

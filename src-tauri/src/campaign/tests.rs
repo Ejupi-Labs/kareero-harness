@@ -1052,6 +1052,9 @@ fn retained_assessment_reaches_packet_only_after_distinct_adoption() {
             shortlist()["eligible"][0]["assessmentId"],
             json!(eligible_id)
         );
+        // An adopted result is sent under the same rule, so it can be checked.
+        assert!(shortlist()["eligible"][0]["sourceCheck"]["sourceUrl"].is_string());
+        assert!(pending_shortlist["otherDecisions"][0]["sourceCheck"].is_null());
         let approved_row = lookup(goal_id, eligible_id).unwrap();
         assert_eq!(approved_row["status"], "candidate");
         assert_eq!(approved_row["officialIdentity"], row["officialIdentity"]);

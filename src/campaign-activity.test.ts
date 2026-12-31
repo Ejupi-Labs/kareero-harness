@@ -249,6 +249,17 @@ it('names a pause after lost replies and shows a search that was never sent with
   await view.key(view.button('Campaign activity'));
   expect(view.host.textContent).toContain('Not sent: no connection');
   expect(view.host.textContent).toContain('Paused after three searches without a confirmed reply');
+  expect(view.host.textContent).toContain('under this plan wait too. Open Run settings to resume');
+});
+
+it('offers no Resume after lost replies when no approved run is left', async () => {
+  const spent = { ...second, paused: true, pausedAfterLostReplies: true, used: second.maxRuns, unresolvedCurrent: true,
+    last: { kind: 'attempt', revision: second.revision, startedAt: checkedAt - 60, outcome: 'uncertain' } };
+  const view = openApp(vi.fn<Invoke>().mockResolvedValueOnce(page([spent])));
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  expect(view.host.textContent).toContain('under this plan wait too');
+  expect(view.host.textContent).not.toContain('Open Run settings to resume');
 });
 
 function viewportAt960By700(control: HTMLElement, top: number) {

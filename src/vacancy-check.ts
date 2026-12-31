@@ -9,6 +9,8 @@ export type VacancyCheck = {
   /** Absent when Kareero has no reader for this source. */
   host?: string | null;
   sourceUrl: string;
+  /** A newer read of the posting took this saved result's place. */
+  replaced?: boolean;
 };
 export type VacancyCheckResult = 'unchanged' | 'changed' | 'closed' | 'unconfirmed' | 'unsupported';
 export type VacancyCheckAdapter = {
@@ -21,7 +23,8 @@ function isCheck(value: unknown): value is VacancyCheck {
   return !!check && typeof check === 'object' && Number.isSafeInteger(check.checkedAt) &&
     typeof check.recent === 'boolean' && typeof check.sourceUrl === 'string' &&
     [null, 'unchanged', 'changed', 'closed'].includes(check.found) &&
-    (check.host === undefined || check.host === null || typeof check.host === 'string');
+    (check.host === undefined || check.host === null || typeof check.host === 'string') &&
+    (check.replaced === undefined || typeof check.replaced === 'boolean');
 }
 
 export function createVacancyCheckAdapter(call: Invoke = invoke): VacancyCheckAdapter {
@@ -43,7 +46,10 @@ function explain(check: VacancyCheck) {
     return 'The posting changed since Kareero read it, so Kareero will not send for it. Apply on the site yourself, or search again to have the new text assessed.';
   }
   if (check.found === 'closed') {
-    return 'The official source no longer lists this posting, so Kareero will not send for it.';
+    return 'The official source no longer lists this posting, so Kareero will not send for it. It may have moved to another address: search again to find it, or look for it on the employer’s own site and apply there.';
+  }
+  if (check.replaced) {
+    return 'A newer read of this posting replaced this saved result, so checking it again does not make it usable. Open the goal’s Campaign shortlist and use the newer result there.';
   }
   if (!check.host) {
     return 'Kareero cannot check this vacancy itself. ' + (check.recent ? sendsFor + ' After that, open' : 'Open') +
@@ -52,11 +58,26 @@ function explain(check: VacancyCheck) {
   return check.recent ? '' : 'Check it again before you send. ' + sendsFor;
 }
 
+function answered(check: VacancyCheck & { result: VacancyCheckResult }) {
+  switch (check.result) {
+    case 'unchanged': return 'The posting is unchanged.';
+    case 'changed': return 'Checked: the posting changed since Kareero read it.';
+    case 'closed': return 'Checked: the official source no longer lists this posting.';
+    case 'unconfirmed': return 'Kareero could not confirm the posting. Nothing was changed. Check your connection, or open ' + check.sourceUrl + ' yourself.';
+    default: return '';
+  }
+}
+
 /** The time of the last official read of one vacancy, and the person's way to read it again. */
 export function mountVacancyCheck(doc: Document, reference: VacancyReference, options: {
   adapter: VacancyCheckAdapter;
   initial?: VacancyCheck;
-  onResult?(check: VacancyCheck): void;
+  /** Which vacancy the button belongs to, where a page has several. */
+  label?: string;
+  /** For a page which redraws its rows: it says each answer in its own lasting status. */
+  announce?(text: string): void;
+  /** `focused` says whether the person is still on the button they pressed. */
+  onResult?(check: VacancyCheck, focused: boolean): void;
 }) {
   const element = doc.createElement('div');
   element.className = 'vacancy-check';
@@ -66,24 +87,25 @@ export function mountVacancyCheck(doc: Document, reference: VacancyReference, op
     return paragraph;
   };
   const checked = line(), state = line(), source = line(), contact = line(), outcome = line();
-  outcome.setAttribute('role', 'status');
+  if (!options.announce) outcome.setAttribute('role', 'status');
   const action = doc.createElement('button');
   action.type = 'button';
   action.className = 'button button-secondary';
   action.textContent = 'Check this vacancy again';
+  if (options.label) action.setAttribute('aria-label', action.textContent + ' · ' + options.label);
   element.append(checked, state, source, contact, action, outcome);
   let busy = false;
 
   function show(check: VacancyCheck | undefined) {
     checked.hidden = !check;
-    action.hidden = !!check && !check.host;
+    action.hidden = !!check && (!check.host || !!check.replaced);
     const explanation = check ? explain(check) : '';
     state.textContent = explanation;
     state.hidden = !explanation;
     const open = !!check && (!check.host || check.found === 'changed' || check.found === 'closed');
     source.textContent = open ? 'Posting: ' + check.sourceUrl : '';
     source.hidden = !open;
-    contact.textContent = check?.host
+    contact.textContent = check?.host && !check.replaced
       ? 'Check this vacancy again reads the official posting from ' + check.host + '. It does not search and costs nothing.'
       : '';
     contact.hidden = !contact.textContent;
@@ -107,15 +129,18 @@ export function mountVacancyCheck(doc: Document, reference: VacancyReference, op
     busy = true;
     action.setAttribute('aria-disabled', 'true');
     outcome.textContent = 'Checking the official posting…';
+    options.announce?.('');
+    const say = (text: string) => {
+      outcome.textContent = text;
+      options.announce?.(text);
+    };
     void options.adapter.check(reference).then(check => {
+      const focused = doc.activeElement === action;
       show(check);
-      outcome.textContent = check.result === 'unchanged' ? 'The posting is unchanged.'
-        : check.result === 'unconfirmed'
-          ? 'Kareero could not confirm the posting. Nothing was changed. Check your connection, or open ' + check.sourceUrl + ' yourself.'
-          : '';
-      if (check.result !== 'unconfirmed') options.onResult?.(check);
+      say(answered(check));
+      if (check.result !== 'unconfirmed') options.onResult?.(check, focused);
     }, () => {
-      outcome.textContent = 'Kareero could not check this vacancy. Try again.';
+      say('Kareero could not check this vacancy. Try again.');
     }).finally(() => {
       busy = false;
       action.removeAttribute('aria-disabled');
@@ -124,5 +149,10 @@ export function mountVacancyCheck(doc: Document, reference: VacancyReference, op
 
   show(options.initial);
   if (!options.initial) void read();
-  return { element, refresh: () => { if (!busy) void read(); } };
+  return {
+    element,
+    refresh: () => { if (!busy) void read(); },
+    /** Take a newer saved state, unless an answer is still on its way. */
+    update: (check: VacancyCheck) => { if (!busy) show(check); },
+  };
 }

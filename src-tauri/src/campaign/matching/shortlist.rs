@@ -87,6 +87,35 @@ fn display_source(
     }
 }
 
+/// Why a result which was eligible cannot be used, and what is missing.
+fn unusable_reason(
+    tx: &Transaction<'_>,
+    binding: &AssessmentBinding,
+    assessed: &MatchingPlan,
+    at: i64,
+) -> Result<&'static str> {
+    if let Some(newer) = source_check::replaced_by(tx, binding)? {
+        let (_, plan) = current_plan(tx, newer)?;
+        return Ok(if plan.goal_id != binding.goal_id {
+            "A search for another goal read this posting again and replaced this result. Start a new campaign for this goal to assess the newer read."
+        } else if plan.matching.is_none() {
+            "A newer search read this posting again and replaced this result. That search has no matching criteria, so it did not assess the posting. Start a new campaign with matching criteria."
+        } else if plan.expires_at <= at {
+            "A newer search read this posting again and replaced this result. That search ended before it assessed the posting. Start a new campaign to assess it."
+        } else {
+            "A newer search read this posting again and replaced this result. The newer read is not assessed yet. Choose Open retained candidates on that search to assess it."
+        });
+    }
+    let (revision, plan) = current_plan(tx, binding.campaign_id)?;
+    Ok(
+        if revision != binding.revision && plan.matching.as_ref() != Some(assessed) {
+            "The matching criteria of this search plan changed after this result. Start a new campaign to assess the posting again."
+        } else {
+            "This saved result no longer passes the current eligibility check."
+        },
+    )
+}
+
 fn project(
     root: &Path,
     tx: &Transaction<'_>,
@@ -151,23 +180,30 @@ fn project(
         .into_iter()
         .map(|reason| reason.text())
         .collect::<Vec<_>>();
-    let source_check = if saved.status == DecisionStatus::Eligible && !assessment_only {
-        match source_check::status_in(tx, saved.binding.campaign_id, saved.assessment_id, at) {
-            Ok(status) => Some(status),
-            Err(Error::ReviewUnavailable) => None,
-            Err(error) => return Err(error),
-        }
-    } else {
-        None
-    };
+    // A result awaiting adoption cannot be sent, so it has nothing to check yet.
+    let mut source_check =
+        if saved.status == DecisionStatus::Eligible && disposition != Disposition::AdoptionReview {
+            match source_check::status_in(tx, saved.binding.campaign_id, saved.assessment_id, at) {
+                Ok(status) => Some(status),
+                Err(Error::ReviewUnavailable) => None,
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
     if disposition == Disposition::Historical {
-        holds.push(
-            source_check
-                .as_ref()
-                .and_then(|check| check.found)
-                .and_then(source_check::Found::hold_text)
-                .unwrap_or("This saved result no longer passes the current eligibility check."),
-        );
+        let withdrawn = source_check
+            .as_ref()
+            .and_then(|check| check.found)
+            .and_then(source_check::Found::hold_text);
+        holds.push(match withdrawn {
+            Some(reason) => reason,
+            None => {
+                // Another check would change nothing, so none is offered.
+                source_check = None;
+                unusable_reason(tx, &saved.binding, &saved.plan, at)?
+            }
+        });
     }
     let (title, location) =
         observation.map_or((None, None), |source| (Some(source.title), source.location));

@@ -238,6 +238,152 @@ fn hold(vacancy: &Vacancy) -> Option<&'static str> {
     source_check::send_hold(vacancy.root(), vacancy.campaign, vacancy.assessment, now()).unwrap()
 }
 
+/// A later search of a plan without matching criteria reads the posting again.
+fn read_again_without_criteria(vacancy: &Vacancy, goal: Uuid) {
+    let root = vacancy.root();
+    let campaign = Uuid::new_v4();
+    let at = now();
+    let mut plan = review_plan(goal, campaign, "Weekly hours", at);
+    plan.matching = None;
+    authorize_plan(root, plan, at);
+    tauri::async_runtime::block_on(async {
+        let attempt = run_due(
+            root,
+            RunDue { version: 1 },
+            worker::Mode::Manual,
+            || at,
+            accept,
+            |_| async {
+                completed(vec![Lead {
+                    source_url: URL.into(),
+                    title: "Synthetic bakery posting".into(),
+                }])
+            },
+        )
+        .await
+        .unwrap();
+        let input = stored(
+            &json!({"version":1,"campaignId":campaign,"operationId":attempt["operationId"],
+                "sourceUrl":URL,
+                "allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"]})
+            .to_string(),
+        )
+        .unwrap();
+        verify::execute(
+            root,
+            input,
+            || at,
+            |_| async {
+                verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(posting(
+                    CONTENT,
+                ))))
+            },
+        )
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
+fn a_result_replaced_by_a_newer_read_says_so_and_offers_no_check() {
+    for same_goal in [true, false] {
+        let vacancy = found(DAY * 2);
+        let goal = if same_goal {
+            vacancy.goal
+        } else {
+            let goal = Uuid::new_v4();
+            GoalStore::new(vacancy.root())
+                .create_goal(crate::goals::CreateGoalInput {
+                    id: goal.to_string(),
+                    title: "Synthetic second goal".into(),
+                    aim: None,
+                })
+                .unwrap();
+            goal
+        };
+        read_again_without_criteria(&vacancy, goal);
+        let row = shortlist(&vacancy)["otherDecisions"][0].clone();
+        assert_eq!(row["disposition"], "historical");
+        let reason = row["holds"][0].as_str().unwrap();
+        assert!(reason.contains("replaced this result"), "{reason}");
+        assert_eq!(
+            reason.contains("That search has no matching criteria"),
+            same_goal,
+            "{reason}"
+        );
+        assert_eq!(reason.contains("for another goal"), !same_goal, "{reason}");
+        assert!(row.get("sourceCheck").is_none(), "{row}");
+        // The box beside an application prepared earlier says the same.
+        let reply = check(&vacancy, read_of(CONTENT));
+        assert_eq!(reply["result"], "unchanged");
+        assert_eq!(reply["replaced"], true);
+        assert_eq!(usable(&vacancy), Err(Error::ReviewUnavailable));
+    }
+}
+
+#[test]
+fn of_two_overlapping_checks_the_later_answer_of_the_source_wins() {
+    let vacancy = found(DAY * 2);
+    let (root, campaign, assessment) = (vacancy.root(), vacancy.campaign, vacancy.assessment);
+    let overtaken = Cell::new(false);
+    // The source answers this press first; another press is answered and saved
+    // before this one is saved.
+    let first = tauri::async_runtime::block_on(source_check::check(
+        root,
+        campaign,
+        assessment,
+        || {
+            if !overtaken.replace(true) {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        tauri::async_runtime::block_on(source_check::check(
+                            root,
+                            campaign,
+                            assessment,
+                            now,
+                            |_| std::future::ready(source_check::Reread::Gone),
+                        ))
+                        .unwrap();
+                    });
+                });
+            }
+            now()
+        },
+        |_| std::future::ready(read_of(CONTENT)),
+    ))
+    .unwrap();
+    assert_eq!(first["result"], "closed");
+    assert_eq!(hold(&vacancy), Some("vacancy_closed"));
+}
+
+#[test]
+fn a_stopped_plan_does_not_call_a_usable_vacancy_expired() {
+    let vacancy = found(DAY * 2);
+    let operation: String = open(vacancy.root(), false)
+        .unwrap()
+        .unwrap()
+        .query_row("SELECT id FROM attempts", [], |row| row.get(0))
+        .unwrap();
+    let candidates = || {
+        let scope = stored(
+            &json!({"version":1,"campaignId":vacancy.campaign,"expectedRevision":1,
+                "operationId":operation})
+            .to_string(),
+        )
+        .unwrap();
+        advance::inspect(vacancy.root(), vacancy.goal, scope, now(), false).unwrap()
+    };
+    let view = candidates();
+    assert_eq!(view["candidates"][0]["stage"], "eligible", "{view}");
+    assert_eq!(view["status"], "shortlisted");
+    assert_eq!(view["shortlist"], json!([vacancy.assessment]));
+    check(&vacancy, source_check::Reread::Gone);
+    let view = candidates();
+    assert_eq!(view["candidates"][0]["stage"], "blocked");
+    assert_eq!(view["candidates"][0]["reason"], "expired");
+    assert_eq!(view["status"], "blocked");
+}
+
 /// Press the check once, against what the source answers.
 fn check(vacancy: &Vacancy, answer: source_check::Reread) -> Value {
     let reads = Cell::new(0);

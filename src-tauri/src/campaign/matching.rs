@@ -112,7 +112,7 @@ pub(super) fn active_plan(
     Ok(plan)
 }
 
-fn current_plan(tx: &Transaction<'_>, campaign_id: Uuid) -> Result<(i64, Plan)> {
+pub(super) fn current_plan(tx: &Transaction<'_>, campaign_id: Uuid) -> Result<(i64, Plan)> {
     let active: Option<(i64, String)> = tx
         .query_row(
             "SELECT revision,plan FROM campaigns WHERE id=?1",

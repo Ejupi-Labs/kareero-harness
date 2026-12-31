@@ -278,7 +278,9 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
       showPlan(campaign.plan, campaign.effectiveSearchBudget),
       facts([['Runs used', String(campaign.used)], ['Next scheduled run', utc(campaign.nextDue)]]));
     if (campaign.status === 'paused' && campaign.pausedAfterLostReplies === true) {
-      card.append(el('p', lostRepliesPauseText(campaign.plan, campaign.used) + ' Resume is in Run settings.'));
+      // An expired plan's text offers no Resume, so nothing says where it is.
+      const where = campaign.plan.expiresAt > Math.floor(Date.now() / 1000) ? ' Resume is in Run settings.' : '';
+      card.append(el('p', lostRepliesPauseText(campaign.plan, campaign.used) + where));
     }
     const now = Math.floor(Date.now() / 1000);
     if (campaign.plan.expiresAt <= now) {

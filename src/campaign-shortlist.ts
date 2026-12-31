@@ -99,6 +99,13 @@ export function mountCampaignShortlist(
   heading.dataset.focus = 'campaign-shortlist-heading';
   region.append(heading, status, content);
   const listHeading = heading;
+  // Outside the rows, so that an answer is still heard when they are redrawn.
+  const answer = element('p', '', 'visually-hidden');
+  answer.setAttribute('role', 'status');
+  region.append(answer);
+  // Kept across redraws, so that each row keeps its own answer and running check.
+  const checks = new Map<string, ReturnType<typeof mountVacancyCheck>>();
+  const listed = new Map<string, boolean>();
   host.replaceChildren(region);
 
   const { evidence, requirementRow } = assessmentEvidence(document);
@@ -213,17 +220,28 @@ export function mountCampaignShortlist(
     } else if (actions.childElementCount) row.append(actions);
     if (entry.campaignId && entry.sourceCheck) {
       const reference = { campaignId: entry.campaignId, assessmentId: entry.assessmentId };
-      row.append(mountVacancyCheck(document, reference, {
-        adapter: vacancyCheck,
-        initial: entry.sourceCheck,
-        // A posting which changed, closed or came back belongs in another part of the list.
-        onResult: check => {
-          const listed = check.found === 'unchanged';
-          if (!live || listed === (entry.disposition === 'eligible')) return;
-          listHeading.focus();
-          void load();
-        },
-      }).element);
+      const key = entry.campaignId + '/' + entry.assessmentId;
+      const title = entry.title ?? 'Earlier verified vacancy';
+      listed.set(key, entry.disposition === 'eligible');
+      let shown = checks.get(key);
+      if (shown) shown.update(entry.sourceCheck);
+      else {
+        shown = mountVacancyCheck(document, reference, {
+          adapter: vacancyCheck,
+          initial: entry.sourceCheck,
+          label: [title, source?.organization, entry.sourceCheck.sourceUrl].filter(Boolean).join(' · '),
+          announce: text => { answer.textContent = text && title + ': ' + text; },
+          // A posting which changed, closed or came back belongs in another part of the list.
+          onResult: (check, focused) => {
+            if (!live || (check.found === 'unchanged') === listed.get(key)) return;
+            // Someone who has moved on keeps their place and what they type there.
+            if (focused) listHeading.focus();
+            void load();
+          },
+        });
+        checks.set(key, shown);
+      }
+      row.append(shown.element);
     }
     row.append(details);
     return row;

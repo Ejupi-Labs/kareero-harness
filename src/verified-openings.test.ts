@@ -110,6 +110,7 @@ it('discards a delayed preview after Back and focuses the results heading when t
 it.each([
   ['expired', 'expired'], ['newer_verified', 'newer revision'], ['refresh_inconclusive', 'inconclusive'],
   ['provenance_unavailable', 'could not be confirmed'],
+  ['posting_changed', 'changed since Kareero read it'], ['posting_closed', 'may have moved to another address'],
 ] as const)('reports the original %s hold without changing the saved goal or query', async (reason, wording) => {
   const { host, input, button } = mount({ preview: async () => ({ status: 'held', reason }) });
   input.value = 'Engineer'; input.form!.requestSubmit();

@@ -153,3 +153,15 @@ it('retires the other action but keeps its saved text when a sibling record chan
   expect(host.querySelector('.recorded-candidate-choice')).toBeNull();
   expect(call).toHaveBeenCalledTimes(3);
 });
+
+it('says where a found vacancy is prepared when the plan starts nothing new', async () => {
+  const ended = { ...row, expiresAt: 1 };
+  const call = vi.fn<Invoke>().mockResolvedValueOnce({ ...page([run(4)]), row: ended })
+    .mockResolvedValueOnce({ version: 1, ...saved(4), row: ended });
+  const host = document.body.appendChild(document.createElement('main'));
+  close = mountRecordedRuns(host, ended, createLocalCampaignActivity(call), () => close?.());
+  await flush();
+  [...host.querySelectorAll('button')].find(b => b.textContent === 'Show saved results')!.click();
+  await flush();
+  expect(host.textContent).toContain('open the goal “Support” and use its Campaign shortlist.');
+});

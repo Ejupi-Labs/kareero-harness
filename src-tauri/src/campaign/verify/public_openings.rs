@@ -1,5 +1,6 @@
 //! Passive workspace-owned search and exact preview of verified public openings.
 use super::public_opening_request::{Continuation, Preview, Search};
+use super::source_check::Found;
 use super::{
     Error, Evidence, MAX_PRODUCER_BYTES, PRODUCER_KEY, ProducerRoute, Receipt, Result,
     database_error, digest, employer_opening, greenhouse_approval_matches, stored, stored_producer,
@@ -106,6 +107,8 @@ pub(crate) enum SourceHold {
     RefreshInconclusive,
     ProvenanceUnavailable,
     EmployerUnconfirmed,
+    PostingChanged,
+    PostingClosed,
 }
 
 #[derive(Serialize)]
@@ -170,6 +173,8 @@ struct Positive {
     current_campaign: bool,
     observation: OfficialObservation,
     employer_page: Option<employer_opening::CheckedReversePage>,
+    /// What a later check of the person found against this read.
+    withdrawn: Option<Found>,
 }
 
 #[derive(Default)]
@@ -255,7 +260,7 @@ fn verified_receipt(
             .any(|lead| lead.source_url == receipt.source_url)
         || !producer.matches_receipt(campaign, operation, &receipt, ProducerRoute::Greenhouse)?
         || !greenhouse_approval_matches(&receipt.source_url, &receipt.approval)?
-        || receipt.complete_greenhouse_observation().is_none()
+        || receipt.read_greenhouse_observation().is_none()
     {
         return Ok(None);
     }
@@ -593,6 +598,7 @@ fn add_publication(
         return Ok(());
     };
     let current_campaign = attempt.revision == current_revision;
+    let withdrawn = receipt.withdrawn();
     let employer_page = if current_campaign {
         employer_opening::checked(
             employer_opening::ProducerSlot {
@@ -630,6 +636,7 @@ fn add_publication(
         current_campaign,
         observation,
         employer_page,
+        withdrawn,
     });
     Ok(())
 }
@@ -663,6 +670,17 @@ fn latest_eligible(group: &Publications, now: i64) -> std::result::Result<&Posit
         })
     {
         return Err(SourceHold::RefreshInconclusive);
+    }
+    // The newest read decides: a posting read again after a check is current.
+    if let Some(found) = verified
+        .iter()
+        .filter(|candidate| candidate.observation.observed_at == latest_at)
+        .find_map(|candidate| candidate.withdrawn)
+    {
+        return Err(match found {
+            Found::Closed => SourceHold::PostingClosed,
+            _ => SourceHold::PostingChanged,
+        });
     }
     let selected = verified
         .iter()
@@ -1078,6 +1096,7 @@ fn preview(root: &Path, goal: Uuid, input: Preview, now: i64) -> Result<PublicOp
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::campaign::source_check::Found;
     use crate::campaign::{
         EnvelopeState, GoalCampaignSearch, Lead, Plan, ProviderStatus, ResponseDiagnostic, open,
         wire,
@@ -1572,6 +1591,62 @@ mod tests {
                 Err(Error::StaleRevision)
             ));
             assert_eq!(native_files(root), baseline);
+        });
+    }
+
+    #[test]
+    fn a_later_check_keeps_an_unchanged_opening_and_names_why_another_is_withheld() {
+        tauri::async_runtime::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let origin = goal(root, "Origin goal");
+            let destination = goal(root, "Destination goal");
+            verified(root, origin, 4301, 1_000, false).await;
+            let page = local_search(root, destination, "", None, 1_100).unwrap();
+            let identity = page.openings[0].identity.clone();
+            let previewed = |reference: &str, at| {
+                preview(
+                    root,
+                    destination,
+                    Preview {
+                        reference: reference.to_owned(),
+                    },
+                    at,
+                )
+                .unwrap()
+            };
+            let reference = page.openings[0].reference.clone();
+            let check =
+                |found| crate::campaign::source_check::save_answer(root, &identity, 1_200, found);
+
+            check(Found::Unchanged);
+            let after = local_search(root, destination, "", None, 1_300).unwrap();
+            assert_eq!(after.openings.len(), 1);
+            assert!(after.unavailable_sources.is_empty());
+            assert!(matches!(
+                previewed(&reference, 1_300),
+                PublicOpeningPreview::Available { .. }
+            ));
+
+            for (found, held) in [
+                (Found::Changed, SourceHold::PostingChanged),
+                (Found::Closed, SourceHold::PostingClosed),
+            ] {
+                check(found);
+                let after = local_search(root, destination, "", None, 1_300).unwrap();
+                assert!(after.openings.is_empty());
+                assert_eq!(after.unavailable_sources, BTreeSet::from([held]));
+                assert!(matches!(
+                    previewed(&reference, 1_300),
+                    PublicOpeningPreview::Held { reason, citation: Some(_) } if reason == held
+                ));
+            }
+
+            // A read made after the check is current again.
+            verified(root, origin, 4301, 1_400, false).await;
+            let after = local_search(root, destination, "", None, 1_500).unwrap();
+            assert_eq!(after.openings.len(), 1);
+            assert!(after.unavailable_sources.is_empty());
         });
     }
 

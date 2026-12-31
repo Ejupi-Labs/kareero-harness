@@ -59,8 +59,8 @@ type Options = {
 
 const vacancyRefusals: Record<string, string> = {
   vacancy_check_needed: 'This vacancy was last checked more than 24 hours ago. Use Check this vacancy again, then continue.',
-  vacancy_changed: 'The posting changed since Kareero read it. Kareero will not send for it.',
-  vacancy_closed: 'The official source no longer lists this posting. Kareero will not send for it.',
+  vacancy_changed: 'The posting changed since Kareero read it. Kareero will not send for it. Search again to have the new text assessed, or apply on the site yourself.',
+  vacancy_closed: 'The official source no longer lists this posting. Kareero will not send for it. It may have moved to another address: search again to find it, or look on the employer’s own site.',
 };
 
 function matches(expected: DeliveryContext, actual: DeliveryContext) {

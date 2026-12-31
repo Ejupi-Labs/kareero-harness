@@ -178,8 +178,8 @@ const deliveryState: Record<AgentApplication['status'], string> = {
 const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   stale_revision: 'This session changed. Check its current state before continuing.',
   vacancy_check_needed: 'Nothing was sent. This vacancy was last checked more than 24 hours ago. Use Check this vacancy again, then continue.',
-  vacancy_changed: 'Nothing was sent. The posting changed since Kareero read it.',
-  vacancy_closed: 'Nothing was sent. The official source no longer lists this posting.',
+  vacancy_changed: 'Nothing was sent. The posting changed since Kareero read it. Search again to have the new text assessed, or apply on the site yourself.',
+  vacancy_closed: 'Nothing was sent. The official source no longer lists this posting. It may have moved to another address: search again to find it, or look on the employer’s own site.',
   request_conflict: 'This request conflicts with work already recorded. Check the current session.',
   validation: 'The current input could not be used. Review the fields and try again.',
   application_not_found: 'This application is no longer available.',
@@ -205,17 +205,26 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument;
   const openSavedSearch = view.openSavedSearch === true;
   // Kept across redraws, so that a result stays on the page.
-  const vacancyChecks = new Map<string, HTMLElement>();
-  function vacancyCheck(parent: HTMLElement, packet: CampaignMailPacket) {
+  // One box for each place which names the check: the form and each open record.
+  const vacancyChecks = new Map<string, { reference: string; view: ReturnType<typeof mountVacancyCheck> }>();
+  const refreshVacancyChecks = (except?: string) => {
+    for (const [place, check] of vacancyChecks) if (place !== except) check.view.refresh();
+  };
+  function vacancyCheck(parent: HTMLElement, packet: CampaignMailPacket, place: string, title: string) {
     if (!options.vacancyCheck || !('campaignId' in packet)) return;
     const { campaignId, assessmentId } = packet;
-    const key = campaignId + '/' + assessmentId;
-    let shown = vacancyChecks.get(key);
-    if (!shown) {
-      shown = mountVacancyCheck(doc, { campaignId, assessmentId }, { adapter: options.vacancyCheck }).element;
-      vacancyChecks.set(key, shown);
+    const reference = campaignId + '/' + assessmentId;
+    let shown = vacancyChecks.get(place);
+    if (shown?.reference !== reference) {
+      const view = mountVacancyCheck(doc, { campaignId, assessmentId }, {
+        adapter: options.vacancyCheck, label: title,
+        // The other boxes of this vacancy show the same saved answer.
+        onResult: () => refreshVacancyChecks(place),
+      });
+      shown = { reference, view };
+      vacancyChecks.set(place, shown);
     }
-    parent.append(shown);
+    parent.append(shown.view.element);
   }
   const openingPress = openSavedSearch ? view.savedSearchOpeningPress : undefined;
   delete view.openSavedSearch;
@@ -1565,6 +1574,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         writeFence(sending, null);
       }
       setStatus(result.ok ? failure.unconfirmed : refusalText(result));
+      // A refusal for the vacancy shows its saved state beside the application.
+      if (code.startsWith('vacancy_')) refreshVacancyChecks();
     }
     const active = doc.activeElement;
     const stillOwnsFocus = initiating && active instanceof HTMLElement && active.dataset.agentFocus === initiating;
@@ -3206,7 +3217,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
     if (campaign) {
       parent.append(el('p', 'Selected campaign packet for ' + campaign.title + '.', 'supporting'));
-      vacancyCheck(parent, campaign.packet);
+      vacancyCheck(parent, campaign.packet, 'form', campaign.title);
       parent.append(actions(button('Clear campaign packet', 'clear-campaign-mail', () => {
         if (dirtyMail()) { setStatus('Clear your application draft before choosing other materials.'); return; }
         delete options.view.campaignMail;
@@ -3268,7 +3279,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     heldCapturedReview: boolean;
   };
   const updateApplications = listRows<ApplicationRow>(applicationList,
-    row => [row, revokeId === row.item.id, submittingApplication === row.item.id, sendStorageUnavailable],
+    row => [row, revokeId === row.item.id, submittingApplication === row.item.id, sendStorageUnavailable,
+      // The form above holds the check for the chosen packet, so choosing redraws.
+      options.view.campaignMail?.packet.assessmentId ?? null],
     ({ item, held, packetOperation, connected, heldCapturedReview }) => {
       const reviewed = item.review;
       const record = el('article', undefined, 'agent-record');
@@ -3305,7 +3318,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       // One check for one vacancy: the draft form above already shows it for its packet.
       if (reviewed.campaignMail && (item.status === 'review' || item.status === 'approved')) {
         const packet = reviewed.campaignMail.packet;
-        if (packet.assessmentId !== options.view.campaignMail?.packet.assessmentId) vacancyCheck(record, packet);
+        if (packet.assessmentId !== options.view.campaignMail?.packet.assessmentId) {
+          vacancyCheck(record, packet, item.id, reviewed.vacancyTitle);
+        }
       }
       if (item.receipt) {
         record.append(facts([['Acceptance recorded', item.receipt.settledAt], ['Provider reference', item.receipt.providerRef]]),

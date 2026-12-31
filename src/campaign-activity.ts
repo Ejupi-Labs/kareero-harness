@@ -28,7 +28,9 @@ function blockers(row: ActivityRow, checkedAt: number) {
   if (row.unresolvedEarlier) items.push('An earlier search is unconfirmed');
   if (row.revoked) items.push('Authorization revoked');
   if (row.pausedAfterLostReplies) {
-    items.push('Paused after three searches without a confirmed reply. Open Run settings to resume');
+    const another = row.expiresAt > checkedAt && row.used < row.maxRuns;
+    items.push('Paused after three searches without a confirmed reply. Candidate processing and automatic sending under this plan wait too' +
+      (another ? '. Open Run settings to resume' : ''));
   } else if (row.paused) items.push('Paused');
   if (row.expiresAt <= checkedAt) items.push('Expired');
   if (row.used >= row.maxRuns) items.push('Run limit reached');

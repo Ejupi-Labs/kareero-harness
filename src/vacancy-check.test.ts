@@ -45,6 +45,15 @@ describe('vacancy check', () => {
     }
   });
 
+  it('names the next step for a closed posting and offers no check of a replaced result', () => {
+    mount({ read: vi.fn(), check: vi.fn() }, { ...old, found: 'closed' });
+    expect(document.body.textContent).toContain('It may have moved to another address: search again');
+    mount({ read: vi.fn(), check: vi.fn() }, { ...old, replaced: true });
+    expect(document.body.textContent).toContain('A newer read of this posting replaced this saved result');
+    expect(document.body.textContent).not.toContain('Check it again before you send');
+    expect(button().hidden).toBe(true);
+  });
+
   it('tells the person what to do where Kareero has no reader', () => {
     mount({ read: vi.fn(), check: vi.fn() }, { ...old, host: null });
     expect(document.body.textContent).toContain('Kareero cannot check this vacancy itself. Open the posting');

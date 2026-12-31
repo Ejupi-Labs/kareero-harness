@@ -542,7 +542,23 @@ fn select_disclosures(
     Ok(selected)
 }
 
+/// Name a changed or closed posting before the inspection check, which refuses
+/// it too but cannot say why. Opening a form sends nothing, so an old check may
+/// still open one.
+fn refuse_withdrawn_posting(root: &Path, selection: &Selection) -> Result<()> {
+    match crate::campaign::source_check::send_hold(
+        root,
+        selection.reference.campaign_id,
+        selection.assessment_id,
+        crate::campaign::now(),
+    ) {
+        Ok(Some(code @ ("vacancy_changed" | "vacancy_closed"))) => Err(Error::new(code)),
+        _ => Ok(()),
+    }
+}
+
 pub fn page_to_attach(root: &Path, selection: &Selection) -> Result<String> {
+    refuse_withdrawn_posting(root, selection)?;
     current_inspection(
         root,
         selection.reference,
@@ -563,6 +579,7 @@ pub struct HostedRoute {
 }
 
 pub fn hosted_route(root: &Path, selection: &Selection) -> Result<HostedRoute> {
+    refuse_withdrawn_posting(root, selection)?;
     let inspection = current_inspection(
         root,
         selection.reference,
@@ -637,6 +654,7 @@ impl ReviewedApplication {
         form: WitnessedForm,
         choices: Vec<Choice>,
     ) -> Result<Self> {
+        refuse_withdrawn_posting(root, &selection)?;
         let inspection = current_inspection(
             root,
             selection.reference,
