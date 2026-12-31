@@ -17,8 +17,9 @@ Kareero will not send an application to an excluded employer or fill in its form
 ### What a person does
 
 - Chooses **Never apply to this employer** on a reviewed application or on a saved vacancy, or **Excluded employers** on a goal, and saves a name with **This goal** or **All my goals**. Neither is preselected. A web domain is optional. The job board account is taken from the job when there is one.
-- Reads the list of exclusions which apply to the goal, with scope and date, and removes one with **Allow this employer again**. On a job, each entry which matches it says how: the job itself, the job board account, the web domain or the name. An entry which cannot be read is listed as such and can be removed; nothing is sent while it is there. Vacancies which automatic sending already passed by are not sent later.
-- When Kareero asks whether a job belongs to an excluded employer, can answer **This job is not from an excluded employer**. The answer covers that job and the exclusions saved at that moment only. It never changes a match on the job itself, the job board account or the web domain. The answer is offered beside the refusal which asks for it, on the Gmail application, the browser form and the test portal.
+- Reads the list of exclusions which apply to the goal, with scope and date, and removes one with **Allow this employer again**. On a job, each entry which matches the saved job says how: the job itself, the job board account, the web domain or the name. An entry which cannot be read is listed as such and can be removed; nothing is sent while it is there. Vacancies which automatic sending already passed by are not sent later.
+- When Kareero asks whether a job belongs to an excluded employer, can answer **This job is not from an excluded employer**. The answer covers that job and the exclusions saved at that moment only. It never changes a match on the job itself, the job board account or the web domain. The answer is offered beside the refusal which asks for it: when a Gmail application is approved or sent, when a browser form is reviewed or filled in, and on the test portal.
+- After the browser form refuses to fill in, the form stays reserved until it expires, within five minutes, and the refusal says so: then the person checks the browser status and reviews the form again. After it refuses to submit, Kareero cannot submit that form again. The refusal says that what was filled in stays in the browser and that the person can submit it there, and offers no answer.
 
 ### Matching
 
@@ -28,7 +29,7 @@ One check, made where the sending record is claimed and therefore before any row
 | --- | --- | --- |
 | The job the exclusion was made on, its job board account, or its web domain (also a subdomain) in the recipient address or the posting address | Refused | Refused |
 | The name alone, ignoring case, spacing, punctuation, accents and the other marks often left out in typing, and reading letters such as ß or ø as ss or o | Asks | Waits |
-| One name begins with the other as whole words and goes on, such as with a legal form | Asks | Waits |
+| One name begins with the other as whole words and goes on, such as with a legal form, however short the name | Asks | Waits |
 | Another name which contains the excluded name, or is contained in it | Proceeds | Waits |
 | The job names no employer while an exclusion applies | Says so and asks | Waits |
 | A recurring approval for new employers which accepts any email domain, while an exclusion applies | Not applicable | Waits |
@@ -38,7 +39,7 @@ Shared job boards, public mail providers and the endings which many organisation
 
 ### Records
 
-Exclusions and answers are stored with the application history on this device. The history gains schema version 5 when the first one is saved, in one transaction: every earlier record is kept, a stop at any point leaves either the old history or the new one, and an earlier Kareero refuses the newer history instead of sending without the exclusions. Below version 5 the list is empty. Every part of Kareero reads and writes the list in the folder which holds the application history. Saving and removing report the list as it was saved, so a saved change is never reported as failed.
+Exclusions and answers are stored with the application history on this device. The history gains schema version 5 when the first one is saved, in one transaction: every earlier record is kept, a stop at any point leaves either the old history or the new one, and an earlier Kareero refuses the newer history instead of sending without the exclusions. Below version 5 the list is empty. Every part of Kareero reads and writes the list in the folder which holds the application history. Saving and removing report the list as it was saved, so a saved change is never reported as failed. An entry whose stored text cannot be read, whatever it holds, stays listed and removable, and the refusal for it says to remove it.
 
 ### Limits
 
