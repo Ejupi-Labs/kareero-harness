@@ -4,8 +4,10 @@ use provider_connections::actions::{
     ReadInput,
 };
 use provider_connections::config::ProviderStore;
+use provider_connections::connection_setup::ConnectFailure;
 use std::{io::Write, path::PathBuf, process::ExitCode};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 fn main() -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -124,9 +126,13 @@ async fn run() -> Result<(), ()> {
                 model: args[4].to_str().ok_or(())?.to_owned(),
             },
         };
-        let result = actions::configure_openai_from_terminal(path.clone(), input)
-            .await
-            .map_err(|_| ())?;
+        let result = actions::configure(path.clone(), input, |_| {
+            rpassword::prompt_password("OpenAI API key (input hidden): ")
+                .map(Zeroizing::new)
+                .map_err(|_| ConnectFailure::Unavailable)
+        })
+        .await
+        .map_err(|_| ())?;
         return publish_and_ack(&path, result, "configured", None);
     }
     eprintln!("Usage: kareero-connection-secret add-openai --store ABSOLUTE_PATH --model MODEL_ID");
@@ -155,7 +161,9 @@ mod tests {
                 model: "fixture".into(),
             },
         };
-        let result = actions::configure(path.clone(), input).await.unwrap();
+        let result = actions::configure(path.clone(), input, |_| unreachable!())
+            .await
+            .unwrap();
         let mut uncertain = result.clone();
         uncertain.outcome = "unavailable";
         uncertain.connection = None;

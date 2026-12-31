@@ -42,6 +42,48 @@ pub trait Vault: Send + Sync {
     fn put(&self, id: &SecretRef, value: &[u8]) -> Result<()>;
     fn get(&self, id: &SecretRef) -> Result<Zeroizing<Vec<u8>>>;
     fn remove(&self, id: &SecretRef) -> Result<()>;
+
+    /// Make sure the store is unlocked before it is written to. Where the
+    /// store has an unlock window, this waits for it for a fixed time only.
+    fn unlock(&self) -> std::result::Result<(), StoreProblem> {
+        Ok(())
+    }
+
+    /// Whether the store can save, found out by saving a random test value and
+    /// removing it, so an unlock window appears before a secret is typed.
+    fn check_store(&self) -> std::result::Result<(), StoreProblem> {
+        self.unlock()?;
+        let id = SecretRef::fresh();
+        let saved = self.put(&id, Uuid::new_v4().to_string().as_bytes());
+        let removed = self.remove(&id);
+        saved.and(removed).map_err(|_| StoreProblem::Locked)
+    }
+}
+
+/// Why the password store cannot save, as far as Kareero can tell.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoreProblem {
+    /// No password store, or no default keyring.
+    Missing,
+    /// It stayed locked or refused.
+    Locked,
+    /// It did not answer in time.
+    TimedOut,
+}
+
+/// Save a new secret. A save which cannot be confirmed may still have been
+/// written, so it is removed again as far as the store allows.
+pub(crate) fn save_new<V: Vault>(vault: &V, id: &SecretRef, value: &[u8]) -> Result<()> {
+    vault.unlock().map_err(|_| Failure::VaultUnavailable)?;
+    vault.put(id, value).inspect_err(|_| discard(vault, id))
+}
+
+/// Remove a secret which no saved connection will use. A store which stays
+/// locked is left alone, so that no unlock window waits without a limit.
+pub(crate) fn discard<V: Vault>(vault: &V, id: &SecretRef) {
+    if vault.unlock() != Err(StoreProblem::Locked) {
+        let _ = vault.remove(id);
+    }
 }
 
 /// OS credential manager: Windows Credential Manager, macOS Keychain, or
@@ -69,6 +111,19 @@ impl Vault for SystemVault {
 
     fn remove(&self, id: &SecretRef) -> Result<()> {
         self.device.remove(&id.id())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unlock(&self) -> std::result::Result<(), StoreProblem> {
+        crate::secret_service_check::unlock(crate::secret_service_check::PROMPT_SECONDS)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_store(&self) -> std::result::Result<(), StoreProblem> {
+        crate::secret_service_check::check(
+            crate::secret_service_check::PROMPT_SECONDS,
+            &self.device.service,
+        )
     }
 }
 
@@ -132,15 +187,39 @@ impl DeviceKeychain {
 }
 
 /// Native-only purposes. The renderer never receives the entered value.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SecretPurpose {
     OpenAiApiKey,
     GoogleClientSecret,
 }
 
-/// Native-only secret entry. On unsupported platforms callers must report it.
+/// Why an entered value cannot be used as a secret.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Unusable {
+    /// Empty, too long, or with a space or a character outside printable ASCII.
+    Characters,
+    /// A Google client ID entered where its client secret belongs.
+    ClientId,
+}
+
+/// The one check of an entered secret, shared by the windows and the terminal.
+pub fn usable_secret(
+    purpose: SecretPurpose,
+    entered: &str,
+) -> std::result::Result<Zeroizing<String>, Unusable> {
+    let value = entered.trim_matches(' ');
+    if value.is_empty() || value.len() > 4096 || !value.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Unusable::Characters);
+    }
+    if purpose == SecretPurpose::GoogleClientSecret && crate::gmail::valid_client_id(value) {
+        return Err(Unusable::ClientId);
+    }
+    Ok(Zeroizing::new(value.to_owned()))
+}
+
+/// The Windows credential window. It only asks: the caller checks and stores.
 #[cfg(windows)]
-pub fn prompt_secret<V: Vault>(vault: &V, purpose: SecretPurpose) -> Result<SecretRef> {
+pub fn prompt_windows_secret(purpose: SecretPurpose) -> Result<Zeroizing<String>> {
     let (target_text, caption_text, message_text) = match purpose {
         SecretPurpose::OpenAiApiKey => (
             "Kareero OpenAI API key",
@@ -153,13 +232,7 @@ pub fn prompt_secret<V: Vault>(vault: &V, purpose: SecretPurpose) -> Result<Secr
             "Enter your Google OAuth desktop client secret in the password field. Kareero stores it in Windows Credential Manager.",
         ),
     };
-    let key = prompt_windows_value(0, target_text, caption_text, message_text, "Secret")?;
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(Failure::InvalidInput);
-    }
-    let reference = SecretRef::fresh();
-    vault.put(&reference, key.as_bytes())?;
-    Ok(reference)
+    prompt_windows_value(0, target_text, caption_text, message_text, "Secret")
 }
 
 #[cfg(windows)]
@@ -257,11 +330,6 @@ fn prompt_windows_value(
     ))
 }
 
-#[cfg(not(windows))]
-pub fn prompt_secret<V: Vault>(_: &V, _: SecretPurpose) -> Result<SecretRef> {
-    Err(Failure::Unsupported)
-}
-
 #[cfg(unix)]
 pub fn prompt_terminal_portal_password() -> Result<Zeroizing<String>> {
     use std::io::IsTerminal;
@@ -277,6 +345,56 @@ pub fn prompt_terminal_portal_password() -> Result<Zeroizing<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entered_secret_is_trimmed_and_checked() {
+        let key = SecretPurpose::OpenAiApiKey;
+        let secret = SecretPurpose::GoogleClientSecret;
+        let client = "synthetic.apps.googleusercontent.com";
+        assert_eq!(
+            &*usable_secret(key, "  synthetic-value  ").unwrap(),
+            "synthetic-value"
+        );
+        for bad in [
+            "",
+            "   ",
+            "synthetic value",
+            "synthetic-value\n",
+            "synth\u{e9}tic",
+        ] {
+            assert_eq!(
+                usable_secret(key, bad),
+                Err(Unusable::Characters),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            usable_secret(key, &"a".repeat(4097)),
+            Err(Unusable::Characters)
+        );
+        assert!(usable_secret(key, &"a".repeat(4096)).is_ok());
+        assert_eq!(
+            usable_secret(secret, &format!(" {client} ")),
+            Err(Unusable::ClientId)
+        );
+        assert!(usable_secret(secret, "synthetic-secret").is_ok());
+    }
+
+    /// Run only inside a private session bus with a disposable password store.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a private session bus with a disposable password store"]
+    fn disposable_password_store_check() {
+        let expected = std::env::var("KAREERO_DISPOSABLE_STORE").unwrap();
+        let found = crate::secret_service_check::check(2, "kareero.synthetic");
+        let found = match found {
+            Ok(()) => "ready",
+            Err(StoreProblem::Missing) => "missing",
+            Err(StoreProblem::Locked) => "locked",
+            Err(StoreProblem::TimedOut) => "timeout",
+        };
+        assert_eq!(found, expected);
+    }
 
     #[test]
     #[ignore = "creates and removes a unique synthetic system credential"]

@@ -48,7 +48,7 @@ const nativeKinds: Record<ConnectionKind, NativeConnectionStatus['kind']> = {
 };
 // The native side gives the person this long to answer on Google's page, then
 // makes two requests to Google, each limited to the reply time.
-const consentMs = 120_000, googleReplyMs = 30_000;
+const consentMs = 300_000, googleReplyMs = 30_000;
 /**
  * How long the page waits for an action that waits for a person: all of the above, and time to
  * store the result. Typing in a protected window has no limit; the later reply is still accepted.

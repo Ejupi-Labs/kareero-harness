@@ -608,7 +608,7 @@ describe('signing in to Gmail', () => {
   it.each([
     ['cancelled', 'The sign-in was cancelled. Gmail was not connected.'],
     ['refused', 'Google did not give Kareero the permission, so Gmail was not connected.'],
-    ['expired', 'The sign-in was not finished within 2 minutes. Gmail was not connected.'],
+    ['expired', 'The sign-in was not finished within 5 minutes. Gmail was not connected.'],
     ['unavailable', 'Gmail was not connected, and Kareero could not find out why.'],
   ])('says what happened and what to do when the sign-in is %s', async (outcome, text) => {
     const ui = await signingIn();
@@ -849,7 +849,7 @@ const gmailOutcomes: Outcome[] = [...both,
   ['cancelled', 'The sign-in was cancelled. Gmail was not connected.'],
   ['secret_unusable', 'The client secret was empty, too long, the client ID itself'],
   ['refused', 'Google did not give Kareero the permission'],
-  ['expired', 'The sign-in was not finished within 2 minutes.'],
+  ['expired', 'The sign-in was not finished within 5 minutes.'],
   ['no_browser', 'Kareero could not open your web browser'],
   ['client_refused', 'Google refused to finish the sign-in'],
   ['google_unreachable', 'Google could not be reached or could not finish the sign-in'],

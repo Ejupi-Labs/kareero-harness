@@ -1,4 +1,4 @@
-use std::{net::Ipv4Addr, time::Duration};
+use std::{future::Future, net::Ipv4Addr, task::Poll, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::header;
@@ -15,8 +15,9 @@ use zeroize::Zeroizing;
 use crate::{
     Failure, Result,
     config::ProviderStore,
+    connection_setup::{ConnectFailure, SignInStop},
     gmail::{self, GmailAccount},
-    vault::{SecretPurpose, SecretRef, Vault, prompt_secret},
+    vault::{SecretRef, Vault, discard, save_new},
 };
 
 const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -25,7 +26,30 @@ const USERINFO: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const GMAIL_SEND: &str = "https://www.googleapis.com/auth/gmail.send";
 const GMAIL_METADATA: &str = "https://www.googleapis.com/auth/gmail.metadata";
 const GMAIL_READONLY: &str = "https://www.googleapis.com/auth/gmail.readonly";
-const LIFETIME: Duration = Duration::from_secs(120);
+const LIFETIME: Duration = Duration::from_secs(300);
+/// How long one connection to the callback may take to send its request, so
+/// that a silent one does not hold back the real answer.
+const REQUEST_WAIT: Duration = Duration::from_secs(3);
+
+/// Where a sign-in goes. Tests answer on loopback addresses in Google's place.
+pub(crate) struct Google {
+    pub(crate) token: String,
+    pub(crate) userinfo: String,
+    pub(crate) consent: Duration,
+    /// Opens the consent page. False when no web browser could be started.
+    pub(crate) open: Box<dyn Fn(&Url) -> bool + Send + Sync>,
+}
+
+impl Default for Google {
+    fn default() -> Self {
+        Self {
+            token: TOKEN.to_owned(),
+            userinfo: USERINFO.to_owned(),
+            consent: LIFETIME,
+            open: Box::new(|url| webbrowser::open(url.as_str()).is_ok()),
+        }
+    }
+}
 
 /// A newly entered client secret is removed on a best-effort basis on
 /// cancellation, denial or pre-commit error. Once saved, its reference stays native.
@@ -38,39 +62,74 @@ struct NewClientSecret<'a, V: Vault> {
 impl<V: Vault> Drop for NewClientSecret<'_, V> {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = self.vault.remove(&self.reference);
+            discard(self.vault, &self.reference);
         }
     }
 }
 
 /// User-initiated native flow. The renderer supplies the public client ID only;
-/// the optional client secret and OAuth callback remain outside the webview.
-pub async fn authorize_and_save<V: Vault>(
+/// the optional client secret and OAuth callback remain outside the webview. The
+/// secret was asked for before this, outside the asynchronous runtime.
+pub(crate) async fn authorize_and_save<V: Vault>(
     client_id: String,
-    requires_client_secret: bool,
+    client_secret: Option<Zeroizing<String>>,
     vault: &V,
     store: &mut ProviderStore,
-) -> Result<crate::config::ConnectionStatus> {
+    google: &Google,
+    stop: &SignInStop,
+) -> std::result::Result<crate::config::ConnectionStatus, ConnectFailure> {
     if !gmail::valid_client_id(&client_id) {
-        return Err(Failure::InvalidInput);
+        return Err(Failure::InvalidInput.into());
     }
-    let mut secret = if requires_client_secret {
-        Some(NewClientSecret {
-            vault,
-            reference: prompt_secret(vault, SecretPurpose::GoogleClientSecret)?,
-            committed: false,
-        })
-    } else {
-        None
+    let mut secret = match client_secret {
+        Some(value) => {
+            let reference = SecretRef::fresh();
+            save_new(vault, &reference, value.as_bytes()).map_err(|_| ConnectFailure::NotStored)?;
+            Some(NewClientSecret {
+                vault,
+                reference,
+                committed: false,
+            })
+        }
+        None => None,
     };
-    let pending =
-        PendingAuthorization::begin(client_id, secret.as_ref().map(|s| s.reference.clone()))
-            .await?;
-    let account = pending.finish_and_save(vault, store).await?;
+    let (pending, url) = PendingAuthorization::prepare_scope(
+        client_id,
+        secret.as_ref().map(|s| s.reference.clone()),
+        GMAIL_SEND,
+        google,
+    )
+    .await?;
+    if !(google.open)(&url) {
+        return Err(ConnectFailure::NoBrowser);
+    }
+    let account = pending.complete(vault, SecretRef::fresh(), stop).await?;
+    // A catalog which refuses the account must not leave its new token behind.
+    if let Err(error) = store.save_gmail(&account, None) {
+        discard(vault, &account.refresh_token);
+        return Err(error.into());
+    }
     if let Some(value) = secret.as_mut() {
         value.committed = true;
     }
     Ok(account.public_status())
+}
+
+/// The token or identity request, with the causes a person can act on told
+/// apart by the status alone. Google's text is neither shown nor logged.
+async fn ask_google(
+    request: reqwest::RequestBuilder,
+    token: bool,
+) -> std::result::Result<serde_json::Value, ConnectFailure> {
+    let response = request
+        .send()
+        .await
+        .map_err(|_| ConnectFailure::GoogleUnreachable)?;
+    match response.status().as_u16() {
+        400 | 401 | 403 if token => Err(ConnectFailure::ClientRefused),
+        408 | 429 | 500.. => Err(ConnectFailure::GoogleUnreachable),
+        _ => Ok(gmail::bounded(response).await?),
+    }
 }
 
 /// Kept only in native memory; never serialize a verifier, state or callback code.
@@ -83,6 +142,8 @@ pub struct PendingAuthorization {
     state: Zeroizing<String>,
     deadline: Instant,
     required_scope: &'static str,
+    token_endpoint: String,
+    identity_endpoint: String,
 }
 
 fn random_token() -> Zeroizing<String> {
@@ -93,40 +154,39 @@ fn random_token() -> Zeroizing<String> {
 }
 
 impl PendingAuthorization {
-    /// Opens Google's consent page in the user's system browser. The returned
-    /// pending owner remains native; the renderer never gets the callback code.
-    pub async fn begin(client_id: String, client_secret: Option<SecretRef>) -> Result<Self> {
-        let (pending, url) = Self::prepare(client_id, client_secret).await?;
-        webbrowser::open(url.as_str()).map_err(|_| Failure::Unavailable)?;
+    async fn begin_scope(
+        client_id: String,
+        client_secret: Option<SecretRef>,
+        required_scope: &'static str,
+    ) -> Result<Self> {
+        let google = Google::default();
+        let (pending, url) =
+            Self::prepare_scope(client_id, client_secret, required_scope, &google).await?;
+        if !(google.open)(&url) {
+            return Err(Failure::Unavailable);
+        }
         Ok(pending)
-    }
-
-    async fn prepare(client_id: String, client_secret: Option<SecretRef>) -> Result<(Self, Url)> {
-        Self::prepare_scope(client_id, client_secret, GMAIL_SEND).await
     }
 
     pub(crate) async fn begin_metadata(
         client_id: String,
         client_secret: Option<SecretRef>,
     ) -> Result<Self> {
-        let (pending, url) = Self::prepare_scope(client_id, client_secret, GMAIL_METADATA).await?;
-        webbrowser::open(url.as_str()).map_err(|_| Failure::Unavailable)?;
-        Ok(pending)
+        Self::begin_scope(client_id, client_secret, GMAIL_METADATA).await
     }
 
     pub(crate) async fn begin_readonly(
         client_id: String,
         client_secret: Option<SecretRef>,
     ) -> Result<Self> {
-        let (pending, url) = Self::prepare_scope(client_id, client_secret, GMAIL_READONLY).await?;
-        webbrowser::open(url.as_str()).map_err(|_| Failure::Unavailable)?;
-        Ok(pending)
+        Self::begin_scope(client_id, client_secret, GMAIL_READONLY).await
     }
 
     async fn prepare_scope(
         client_id: String,
         client_secret: Option<SecretRef>,
         required_scope: &'static str,
+        google: &Google,
     ) -> Result<(Self, Url)> {
         if !gmail::valid_client_id(&client_id) {
             return Err(Failure::InvalidInput);
@@ -160,8 +220,10 @@ impl PendingAuthorization {
             client_secret,
             verifier,
             state,
-            deadline: Instant::now() + LIFETIME,
+            deadline: Instant::now() + google.consent,
             required_scope,
+            token_endpoint: google.token.clone(),
+            identity_endpoint: google.userinfo.clone(),
         };
         Ok((pending, url))
     }
@@ -177,17 +239,17 @@ impl PendingAuthorization {
             }
             let mut buf = [0u8; 8192];
             let mut n = 0;
+            let read_by = self.deadline.min(Instant::now() + REQUEST_WAIT);
             while n < buf.len() && !buf[..n].windows(4).any(|window| window == b"\r\n\r\n") {
-                let count = timeout_at(self.deadline, stream.read(&mut buf[n..]))
-                    .await
-                    .map_err(|_| Failure::Timeout)?
-                    .map_err(|_| Failure::Unavailable)?;
-                if count == 0 {
-                    break;
+                match timeout_at(read_by, stream.read(&mut buf[n..])).await {
+                    Ok(Ok(count)) if count > 0 => n += count,
+                    _ => break,
                 }
-                n += count;
             }
             if !buf[..n].windows(4).any(|window| window == b"\r\n\r\n") {
+                if Instant::now() >= self.deadline {
+                    return Err(Failure::Timeout);
+                }
                 continue;
             }
             let request = std::str::from_utf8(&buf[..n]).unwrap_or("");
@@ -238,22 +300,43 @@ impl PendingAuthorization {
         Err(Failure::Unavailable)
     }
 
-    /// Completes consent, verifies the Google identity over TLS, and stores the
-    /// refresh token in the system vault. No send or mailbox read occurs here.
-    pub async fn finish<V: Vault>(self, vault: &V) -> Result<GmailAccount> {
-        self.finish_reserved(vault, SecretRef::fresh()).await
-    }
-
     /// The native owner persists this reserved reference before starting OAuth.
     pub(crate) async fn finish_reserved<V: Vault>(
         self,
         vault: &V,
         reference: SecretRef,
     ) -> Result<GmailAccount> {
+        Ok(self
+            .complete(vault, reference, &SignInStop::default())
+            .await?)
+    }
+
+    /// Completes consent, verifies the Google identity over TLS, and stores the
+    /// refresh token in the system vault. No send or mailbox read occurs here.
+    async fn complete<V: Vault>(
+        self,
+        vault: &V,
+        reference: SecretRef,
+        stop: &SignInStop,
+    ) -> std::result::Result<GmailAccount, ConnectFailure> {
         if !reference.valid() || self.client_secret.as_ref() == Some(&reference) {
-            return Err(Failure::InvalidInput);
+            return Err(Failure::InvalidInput.into());
         }
-        let code = self.callback().await?;
+        let mut stopped = stop.wait();
+        let answer = {
+            let mut callback = std::pin::pin!(self.callback());
+            std::future::poll_fn(|context| {
+                if std::pin::Pin::new(&mut stopped).poll(context).is_ready() {
+                    return Poll::Ready(Err(Failure::Cancelled));
+                }
+                callback.as_mut().poll(context)
+            })
+            .await
+        };
+        if !stop.answered() {
+            return Err(ConnectFailure::Cancelled);
+        }
+        let code = answer?;
         let secret = match &self.client_secret {
             Some(id) => Some(vault.get(id)?),
             None => None,
@@ -274,15 +357,7 @@ impl PendingAuthorization {
             form.push(("client_secret", value));
         }
         let client = gmail::client()?;
-        let token = gmail::bounded(
-            client
-                .post(TOKEN)
-                .form(&form)
-                .send()
-                .await
-                .map_err(|_| Failure::Unavailable)?,
-        )
-        .await?;
+        let token = ask_google(client.post(&self.token_endpoint).form(&form), true).await?;
         let scopes = token["scope"].as_str().ok_or(Failure::Unavailable)?;
         if !["openid", self.required_scope]
             .iter()
@@ -291,7 +366,7 @@ impl PendingAuthorization {
                 .split_whitespace()
                 .any(|s| s == "email" || s == "https://www.googleapis.com/auth/userinfo.email")
         {
-            return Err(Failure::Refused);
+            return Err(ConnectFailure::Refused);
         }
         if matches!(self.required_scope, GMAIL_METADATA | GMAIL_READONLY)
             && scopes.split_whitespace().any(|scope| {
@@ -301,7 +376,7 @@ impl PendingAuthorization {
                 ) && scope != self.required_scope
             })
         {
-            return Err(Failure::Refused);
+            return Err(ConnectFailure::Refused);
         }
         let access = Zeroizing::new(
             token["access_token"]
@@ -320,13 +395,11 @@ impl PendingAuthorization {
         let mut auth = header::HeaderValue::from_str(&format!("Bearer {}", &*access))
             .map_err(|_| Failure::Unavailable)?;
         auth.set_sensitive(true);
-        let identity = gmail::bounded(
+        let identity = ask_google(
             client
-                .get(USERINFO)
-                .header(header::AUTHORIZATION, auth)
-                .send()
-                .await
-                .map_err(|_| Failure::Unavailable)?,
+                .get(&self.identity_endpoint)
+                .header(header::AUTHORIZATION, auth),
+            false,
         )
         .await?;
         let subject = identity["sub"]
@@ -338,7 +411,7 @@ impl PendingAuthorization {
             .filter(|v| gmail::valid_header(v, 254))
             .ok_or(Failure::Unavailable)?;
         if identity["email_verified"].as_bool() != Some(true) {
-            return Err(Failure::Refused);
+            return Err(ConnectFailure::Unavailable);
         }
         let account = GmailAccount {
             id: Uuid::new_v4(),
@@ -350,22 +423,8 @@ impl PendingAuthorization {
             refresh_token: reference,
         };
         account.validate()?;
-        vault.put(&account.refresh_token, refresh.as_bytes())?;
-        Ok(account)
-    }
-
-    /// Commits only a verified native account. If the catalog refuses it, the
-    /// newly acquired refresh token is removed rather than silently orphaned.
-    pub async fn finish_and_save<V: Vault>(
-        self,
-        vault: &V,
-        store: &mut ProviderStore,
-    ) -> Result<GmailAccount> {
-        let account = self.finish(vault).await?;
-        if let Err(error) = store.save_gmail(&account, None) {
-            vault.remove(&account.refresh_token)?;
-            return Err(error);
-        }
+        save_new(vault, &account.refresh_token, refresh.as_bytes())
+            .map_err(|_| ConnectFailure::NotStored)?;
         Ok(account)
     }
 }
@@ -382,6 +441,7 @@ mod tests {
             "synthetic.apps.googleusercontent.com".into(),
             None,
             GMAIL_METADATA,
+            &Google::default(),
         )
         .await
         .unwrap();
@@ -405,6 +465,7 @@ mod tests {
             "synthetic.apps.googleusercontent.com".into(),
             None,
             GMAIL_READONLY,
+            &Google::default(),
         )
         .await
         .unwrap();
@@ -464,10 +525,14 @@ mod tests {
 
     #[tokio::test]
     async fn callback_requires_the_matching_unique_state_on_loopback() {
-        let (pending, _) =
-            PendingAuthorization::prepare("synthetic.apps.googleusercontent.com".into(), None)
-                .await
-                .unwrap();
+        let (pending, _) = PendingAuthorization::prepare_scope(
+            "synthetic.apps.googleusercontent.com".into(),
+            None,
+            GMAIL_SEND,
+            &Google::default(),
+        )
+        .await
+        .unwrap();
         let address = pending.listener.local_addr().unwrap();
         let state = pending.state.to_string();
         let server = tokio::spawn(async move { pending.callback().await });

@@ -3382,6 +3382,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "copilot-sdk",
+ "dbus-secret-service",
  "html5ever",
  "http-body-util",
  "hyper",

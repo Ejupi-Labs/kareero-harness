@@ -14,8 +14,9 @@ use uuid::Uuid;
 
 use crate::{
     Failure, Result,
+    connection_setup::ConnectFailure,
     gmail::GmailAccount,
-    vault::{SecretPurpose, SecretRef, Vault, prompt_secret},
+    vault::{SecretRef, Vault, discard, save_new},
 };
 
 /// Safe renderer projection. Credential references and Google subjects remain native.
@@ -265,30 +266,28 @@ impl ProviderStore {
         tx.commit().map_err(|_| Failure::Unavailable)
     }
 
-    /// Called only by a user-initiated native settings command. The secret is
-    /// acquired in an OS dialog and never crosses the renderer boundary.
+    /// Called only by a user-initiated native settings command, with the key it
+    /// asked for. The key never crosses the renderer boundary.
     pub fn configure_openai<V: Vault>(
         &mut self,
         model: String,
+        key: &str,
         vault: &V,
-    ) -> Result<ConnectionStatus> {
-        let candidate = ProviderConnection {
+    ) -> std::result::Result<ConnectionStatus, ConnectFailure> {
+        let reference = SecretRef::fresh();
+        let connection = ProviderConnection {
             id: Uuid::new_v4(),
             generation: Uuid::new_v4(),
             route: ProviderRoute::OpenAiApi {
                 model,
-                credential_ref: SecretRef::fresh().id(),
+                credential_ref: reference.id(),
             },
         };
-        candidate.validate()?;
-        let reference = prompt_secret(vault, SecretPurpose::OpenAiApiKey)?;
-        let mut connection = candidate;
-        if let ProviderRoute::OpenAiApi { credential_ref, .. } = &mut connection.route {
-            *credential_ref = reference.id();
-        }
+        connection.validate()?;
+        save_new(vault, &reference, key.as_bytes()).map_err(|_| ConnectFailure::NotStored)?;
         if let Err(error) = self.save(&connection, None) {
-            vault.remove(&reference)?;
-            return Err(error);
+            discard(vault, &reference);
+            return Err(error.into());
         }
         let ProviderRoute::OpenAiApi { model, .. } = connection.route else {
             unreachable!()
