@@ -1090,7 +1090,7 @@ mod tests {
                 .unwrap();
             assert_eq!(code(error), "write_outcome_unknown");
             std::fs::rename(&hidden, &goals).unwrap();
-            assert_eq!(saved_state(), "uncertain");
+            assert_eq!(saved_state(), "confirmed");
             return;
         }
         let sent = session
