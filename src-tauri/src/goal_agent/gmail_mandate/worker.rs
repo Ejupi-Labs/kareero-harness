@@ -263,7 +263,13 @@ fn record_turn(tx: &Transaction<'_>, mandate: &mut Mandate, mut outcome: Value) 
 const PASSED_BY_KEPT: usize = 20;
 
 impl Mandate {
-    fn pass_by(&mut self, job: &AttemptSnapshot, reason: &str, at: i64) {
+    fn pass_by(
+        &mut self,
+        job: &AttemptSnapshot,
+        reason: &str,
+        exclusion: Option<String>,
+        at: i64,
+    ) {
         self.passed_by.push(PassedBy {
             title: job.title.clone(),
             employer: job
@@ -271,6 +277,7 @@ impl Mandate {
                 .clone()
                 .unwrap_or_else(|| job.official_identity.tenant.clone()),
             reason: reason.into(),
+            exclusion,
             at,
         });
         let extra = self.passed_by.len().saturating_sub(PASSED_BY_KEPT);
@@ -559,7 +566,13 @@ impl Ready {
                                         | employer_exclusions::UNKNOWN
                                 )
                             }) {
-                                active.pass_by(job, error.code, at);
+                                let exclusion = employer_exclusions::stopped_by(
+                                    root,
+                                    tx,
+                                    &payload.source,
+                                    Some(&job.recipient),
+                                );
+                                active.pass_by(job, error.code, exclusion, at);
                             }
                             return self.hold(tx, &mut active, error.code, at);
                         }
@@ -1673,6 +1686,33 @@ pub(crate) mod tests {
             gmail_candidates::check_future_employer(root, class, ids[8], &[], at + 2, now())
                 .is_err()
         );
+        {
+            // Including the employer changes what the worker does with its vacancy.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = SyntheticMail {
+                id: mail.id.clone(),
+                generation: mail.generation.clone(),
+                messages: Mutex::default(),
+            };
+            execute(
+                root,
+                serde_json::from_value(json!({"version":1,"action":"control","goalId":goal,
+                    "requestId":new_id(),"mandateId":narrow_id,"expectedRevision":2,
+                    "change":"include_employer"}))
+                .unwrap(),
+                &sent,
+                at,
+            )
+            .unwrap();
+            let ready = next_ready(root, now()).unwrap().unwrap();
+            assert_eq!(ready.assessment_id, ids[0]);
+            let turn = run(root, &ready, &sent, now, |claim| Some(claim()))
+                .await
+                .unwrap();
+            assert_eq!(turn["reason"], Value::Null, "{turn}");
+            assert_eq!(sent.messages.lock().unwrap().len(), 1);
+        }
         for (assessment_id, reason) in ids.iter().zip([
             "employer_has_specific_approval",
             "candidate_outside_class",
@@ -1721,6 +1761,7 @@ pub(crate) mod tests {
             let passed = &listed["mandates"][0]["passedBy"];
             assert_eq!(passed.as_array().unwrap().len(), 1);
             assert_eq!(passed[0]["reason"], "employer_match_needs_answer");
+            assert_eq!(passed[0]["exclusion"], "Synthetic first-new-bakery");
             assert!(!passed[0]["title"].as_str().unwrap().is_empty());
             assert!(!passed[0]["employer"].as_str().unwrap().is_empty());
             let ready = next_ready(root, now()).unwrap().unwrap();
@@ -2265,6 +2306,37 @@ pub(crate) mod tests {
             assert_eq!(row["status"], status);
         }
         assert!(next_ready(root, now()).unwrap().is_none());
+        {
+            let saved = |id: &str| {
+                Store::new(root)
+                    .read_history(|db| load(db, id))
+                    .unwrap()
+                    .unwrap()
+            };
+            // An approval which reached its cap is not written to again.
+            let capped = saved(&second);
+            record_checks(root, now() + 600, |_| true).unwrap();
+            assert_eq!(saved(&second), capped);
+            let mut corrected = saved(&first);
+            assert_eq!(
+                corrected.last_check.as_ref().unwrap()["checkedAt"],
+                now() + 600
+            );
+            // A turn recorded while the clock was ahead does not outweigh the
+            // later check made after the clock was corrected.
+            corrected.last_check = Some(json!({"at":now() + 3000,"checkedAt":now()}));
+            assert_eq!(
+                standing(root, None, &corrected, now(), true),
+                ("active", None)
+            );
+            // A campaign which cannot be read is not reported as changed.
+            let profile = copy_profile(root);
+            std::fs::write(profile.path().join("campaigns.sqlite3"), b"not a database").unwrap();
+            assert_eq!(
+                standing(profile.path(), None, &corrected, now(), true),
+                ("held", Some(json!("campaign_unreadable")))
+            );
+        }
         control("revoke", &first, 3);
         // The question the worker asks before it sends for a new employer.
         let held = || {

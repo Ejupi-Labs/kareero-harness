@@ -2,6 +2,8 @@ import { asksAboutEmployer, createEmployerAnswer, createNeverApply, exclusionRef
 import { personalLetterRefusal } from './personal-letter-delivery';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
 import { revealWorkspaceControl } from './workspace-focus';
+import { holdOpenWording, holdTypedForm } from './unsaved-wording-departure';
+import type { CvDraftWorkspace } from './campaign-cv-draft';
 import './application-delivery.css';
 import type { PacketOperation, PacketReceipt, PacketRole } from './campaign-document-packet';
 
@@ -54,6 +56,8 @@ type Options = {
   announce: (message: string) => void;
   makeId: () => string;
   deadlineMs?: number;
+  /** Where exits outside this screen find the entries typed here. */
+  workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
 };
 
 function matches(expected: DeliveryContext, actual: DeliveryContext) {
@@ -147,9 +151,14 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const files = element('ul');
   for (const member of binding.members) files.append(element('li', member.filename + ' · ' + roleLabel[member.role]));
   saved.append(element('h2', 'Saved documents'), files);
-  const back = button('Back to packet', 'back', options.onBack);
+  // Choosing a saved document is not typing.
+  const typedEntries = () => [...draft].some(([field, value]) => !field.startsWith('["file"') && !!value.trim());
+  const back = button('Back to packet', 'back', () => unsaved.requestLeave(options.onBack));
   const email = button('Review with Gmail', 'email', () => {
-    if (canReviewEmail()) options.onReviewEmail();
+    if (!canReviewEmail()) return;
+    // The application asks every screen for its typed words on this way out.
+    if (options.workspace) options.onReviewEmail();
+    else unsaved.requestLeave(options.onReviewEmail);
   });
   const actions = element('div');
   actions.className = 'actions';
@@ -201,7 +210,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
           steps.append(button('Review browser form', 'open', () => void act({ action: 'open', requestId: options.makeId() })));
           break;
         case 'needs_pairing':
-          steps.append(button('Set up Companion', 'pair', options.onSetup));
+          steps.append(button('Set up Companion', 'pair', () => unsaved.requestLeave(options.onSetup)));
           break;
         case 'form':
           drawForm(steps, state);
@@ -355,6 +364,10 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
         : proof.hidden
           ? 'Kareero could not check this application. Check browser status before choosing a channel.'
           : 'Kareero could not refresh this application. The last saved status is shown below.');
+      // The form session can end while the person deals with a refusal.
+      if (!excluded && !pending && typedEntries()) {
+        message += ' What you typed is kept and is filled in again when a new form has the same fields.';
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -363,7 +376,16 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   }
 
   host.replaceChildren(section);
+  // Entries are at stake until they are placed in the form.
+  const unsaved = holdTypedForm({
+    host, panel: section, identity: 'application-entries', workspace: options.workspace,
+    unsaved: () => typedEntries() && state?.kind !== 'placed' && !(state && 'phase' in state),
+    typed: () => [...draft],
+    fallback: () => steps.querySelector<HTMLElement>('input, textarea') ?? heading,
+  });
+  // A list which surrounds this screen asks before it removes it.
+  const release = holdOpenWording(section, { requestLeave: unsaved.requestLeave, atStake: unsaved.atStake });
   heading.focus();
   void act({ action: 'status' });
-  return { dispose() { disposed = true; section.remove(); } };
+  return { dispose() { disposed = true; release(); unsaved.dispose(); section.remove(); } };
 }

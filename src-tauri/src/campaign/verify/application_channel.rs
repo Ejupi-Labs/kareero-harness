@@ -873,6 +873,9 @@ mod tests {
         // An excluded employer is refused when the form is opened, before
         // anything is typed, and again when the entries are reviewed.
         delivery::check_employer(root, &selection).unwrap();
+        // The command which opens a form asks before it reaches the browser.
+        let open_form = || crate::companion_delivery_commands::open_code(root, &selection);
+        assert_ne!(open_form(), "employer_excluded");
         let vacancy =
             crate::campaign_document_packet::check(root, &selection.packet.clone().into())
                 .unwrap()
@@ -893,7 +896,9 @@ mod tests {
                 "employer_excluded"
             );
         }
+        assert_eq!(open_form(), "employer_excluded");
         crate::goal_agent::tests::allow_employer_again(root, reference.goal_id, excluded);
+        assert_ne!(open_form(), "employer_excluded");
         assert!(
             ReviewedApplication::review(root, selection.clone(), form.clone(), Vec::new()).is_err()
         );

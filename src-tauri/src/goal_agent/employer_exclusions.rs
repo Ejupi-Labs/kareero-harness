@@ -215,6 +215,16 @@ fn optional_mark(c: char) -> bool {
 
 /// The words of a name, without case, spacing, punctuation or accents.
 fn words(name: &str) -> Vec<String> {
+    spelled(name, false)
+}
+
+/// Both ways a name is typed: ä, ö and ü without their dots, or as ae, oe and
+/// ue. A letter written without dots is never read as one which has them.
+fn spellings(name: &str) -> [Vec<String>; 2] {
+    [spelled(name, false), spelled(name, true)]
+}
+
+fn spelled(name: &str, dots_as_e: bool) -> Vec<String> {
     let mut plain = String::new();
     for c in DecomposingNormalizerBorrowed::new_nfkd()
         .normalize(name)
@@ -222,6 +232,8 @@ fn words(name: &str) -> Vec<String> {
         .chars()
     {
         match c {
+            // The two dots over a, o or u.
+            '\u{308}' if dots_as_e && plain.ends_with(['a', 'o', 'u']) => plain.push('e'),
             c if optional_mark(c) => {}
             'ß' => plain.push_str("ss"),
             'æ' => plain.push_str("ae"),
@@ -243,9 +255,16 @@ fn words(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether two names compare alike, both spelled the same way.
+fn alike(a: &str, b: &str, compare: fn(Vec<String>, Vec<String>) -> bool) -> bool {
+    spellings(a)
+        .into_iter()
+        .zip(spellings(b))
+        .any(|(a, b)| compare(a, b))
+}
+
 fn same_name(a: &str, b: &str) -> bool {
-    let a = words(a).concat();
-    !a.is_empty() && a == words(b).concat()
+    alike(a, b, |a, b| !a.is_empty() && a.concat() == b.concat())
 }
 
 /// The fewest letters of a shortened name which mean something.
@@ -253,29 +272,35 @@ fn enough(joined: &str) -> usize {
     if joined.is_ascii() { 4 } else { 2 }
 }
 
-/// One name begins with the other as whole words and goes on, as with a legal
-/// form written after it.
+/// One whole name is the first words of the other, as with a legal form written
+/// after it. Either may be typed without its spaces.
 fn leading_name(a: &str, b: &str) -> bool {
-    let (a, b) = (words(a), words(b));
-    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    !short.is_empty() && long.starts_with(&short)
+    fn leads(whole: &[String], longer: &[String]) -> bool {
+        let whole = whole.concat();
+        let mut start = String::new();
+        !whole.is_empty()
+            && longer.iter().any(|word| {
+                start.push_str(word);
+                start == whole
+            })
+    }
+    alike(a, b, |a, b| leads(&a, &b) || leads(&b, &a))
 }
 
 /// One name holds the other: as whole words, or as a run long enough to mean
 /// something in a script which writes a company's form against its name.
 fn similar_name(a: &str, b: &str) -> bool {
-    let (a, b) = (words(a), words(b));
-    let (short, long) = if a.concat().len() <= b.concat().len() {
-        (a, b)
-    } else {
-        (b, a)
-    };
-    let joined = short.concat();
-    if joined.is_empty() {
-        return false;
-    }
-    long.windows(short.len()).any(|run| run == short)
-        || (joined.chars().count() >= enough(&joined) && long.concat().contains(&joined))
+    alike(a, b, |a, b| {
+        let (short, long) = if a.concat().len() <= b.concat().len() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let joined = short.concat();
+        !joined.is_empty()
+            && (long.windows(short.len()).any(|run| run == short)
+                || (joined.chars().count() >= enough(&joined) && long.concat().contains(&joined)))
+    })
 }
 
 /// The host of a web address, mail address or bare domain, in one spelling.
@@ -340,14 +365,30 @@ fn board_of(address: &str) -> Option<Board> {
         "jobs.smartrecruiters.com" => "smartrecruiters",
         _ => return None,
     };
-    let tenant = url
-        .path_segments()?
-        .next()
-        .filter(|site| !site.is_empty())?;
+    let segments: Vec<_> = url.path_segments()?.collect();
+    let tenant = segments.first().copied().filter(|site| !site.is_empty())?;
+    // Only a company page or a posting says which account a SmartRecruiters
+    // address belongs to. Other forms begin with a word of the site itself.
+    if authority == "smartrecruiters" && !smartrecruiters_account(&segments[1..]) {
+        return None;
+    }
     Some(Board {
         authority: authority.into(),
         tenant: tenant.to_ascii_lowercase(),
     })
+}
+
+/// What may follow the account in a SmartRecruiters address: nothing, or one
+/// posting, which begins with its number.
+fn smartrecruiters_account(rest: &[&str]) -> bool {
+    match rest {
+        [] | [""] => true,
+        [posting] | [posting, ""] => posting
+            .split('-')
+            .next()
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit())),
+        _ => false,
+    }
 }
 
 fn same_board(a: &Board, b: &Board) -> bool {
@@ -601,6 +642,32 @@ pub(super) fn check(
     let job = job(root, goal, vacancy, Some(source)).map_err(unreadable)?;
     decide(&list, &answered, &job, goal, vacancy, contact)
         .map_or(Ok(()), |code| Err(AgentError::new(code)))
+}
+
+/// The name of the exclusion which stopped an application, for the person to read
+/// beside a vacancy which automatic sending passed by.
+pub(super) fn stopped_by(
+    root: &Path,
+    db: &Connection,
+    source: &EvidenceSource,
+    recipient: Option<&str>,
+) -> Option<String> {
+    let (goal, vacancy) = (source.goal_id.as_str(), source.vacancy_id.as_str());
+    let list = applicable(db, goal).ok()?;
+    let answered = answered(db, goal, vacancy).ok()?;
+    let job = job(root, goal, vacancy, Some(source)).ok()?;
+    let recipient = recipient.and_then(host);
+    let open = |item: &&Exclusion| !answered.contains(&item.id);
+    let named = |alike: fn(&str, &str) -> bool| {
+        list.iter()
+            .filter(open)
+            .find(|item| job.names.iter().any(|name| alike(&item.name, name)))
+    };
+    list.iter()
+        .find(|item| refusing_match(item, &job, goal, vacancy, recipient.as_deref()).is_some())
+        .or_else(|| named(asks_name))
+        .or_else(|| named(similar_name))
+        .map(|item| item.name.clone())
 }
 
 /// Read the saved history and apply the check, for a step which claims nothing.

@@ -218,6 +218,9 @@ struct PassedBy {
     title: String,
     employer: String,
     reason: String,
+    /// The name of the exclusion which covers or resembles the employer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exclusion: Option<String>,
     at: i64,
 }
 

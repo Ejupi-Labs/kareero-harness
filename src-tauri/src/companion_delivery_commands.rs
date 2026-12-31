@@ -113,8 +113,8 @@ pub(crate) struct LiveApplication {
 }
 
 #[tauri::command]
-pub(crate) async fn manage_companion_application(
-    app: AppHandle,
+pub(crate) async fn manage_companion_application<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, std::sync::Arc<LiveApplication>>,
     input: ApplicationChange,
 ) -> Result<Value, Error> {
@@ -142,6 +142,47 @@ pub(crate) async fn manage_companion_application(
         let _ = (state, input);
         Err(Error::new("unsupported_platform"))
     }
+}
+
+/// Open a browser form through the desktop command itself, in a desktop whose
+/// data folder is `root`. Returns the code it answered with.
+#[cfg(test)]
+pub(crate) fn open_code(root: &std::path::Path, selection: &Selection) -> String {
+    use tauri::{
+        WebviewWindowBuilder,
+        ipc::{CallbackFn, InvokeBody},
+        test::{INVOKE_KEY, get_ipc_response, mock_builder},
+        webview::InvokeRequest,
+    };
+    let mut context = tauri::generate_context!();
+    // An absolute identifier names the data folder itself.
+    context.config_mut().identifier = root.to_str().unwrap().into();
+    let app = mock_builder()
+        .manage(std::sync::Arc::new(LiveApplication::default()))
+        .invoke_handler(tauri::generate_handler![manage_companion_application])
+        .build(context)
+        .unwrap();
+    assert_eq!(app.path().app_local_data_dir().unwrap(), root);
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let error = get_ipc_response(
+        &window,
+        InvokeRequest {
+            cmd: "manage_companion_application".into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: "tauri://localhost/index.html".parse().unwrap(),
+            body: InvokeBody::Json(serde_json::json!({
+                "input":{"action":"open","selection":selection}
+            })),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.into(),
+        },
+    )
+    .map(|_| ())
+    .unwrap_err();
+    error["code"].as_str().unwrap().into()
 }
 
 #[tauri::command]

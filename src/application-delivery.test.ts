@@ -535,3 +535,69 @@ it.each(['open', 'review'])('leaves the screen as it was when the employer is as
   await flush();
   expect(deliver.mock.calls.at(-1)![1].action).toBe(step);
 });
+
+const answerQuestion = (label: string) => Array.from(root.querySelectorAll('button'))
+  .find(node => node.textContent === label && !node.closest('[hidden]'));
+
+it('asks before typed entries would be left, on each button of the screen', async () => {
+  const { onBack, onReviewEmail } = delivery(command => command.action === 'status' ? { kind: 'ready' } : letter);
+  await flush();
+  click('open');
+  await flush();
+  fill();
+  for (const [exit, leave] of [['back', onBack], ['email', onReviewEmail]] as const) {
+    click(exit);
+    expect(leave).not.toHaveBeenCalled();
+    expect(root.textContent).toContain('Your wording has not been saved.');
+    answerQuestion('Keep editing')!.click();
+    expect(answerQuestion('Keep editing')).toBeUndefined();
+    expect(filled()).toEqual([disclosures[0].value, id(7), typed]);
+    click(exit);
+    answerQuestion('Discard unsaved wording')!.click();
+    expect(leave).toHaveBeenCalledOnce();
+  }
+});
+
+it('leaves at once when only a document was chosen, and once the entries are in the form', async () => {
+  const { onBack } = delivery(command => command.action === 'status' ? { kind: 'ready' }
+    : command.action === 'open' ? letter
+      : command.action === 'place' ? { ...review, kind: 'placed', revision: review.revision + 1 }
+        : { ...review, kind: 'review' });
+  await flush();
+  click('open');
+  await flush();
+  const file = root.querySelector<HTMLSelectElement>('select')!;
+  file.value = id(7);
+  file.dispatchEvent(new Event('input'));
+  click('back');
+  expect(onBack).toHaveBeenCalledOnce();
+  fill();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  click('back');
+  expect(onBack).toHaveBeenCalledTimes(2);
+});
+
+it('says the entries are kept when the form session ends during a refusal', async () => {
+  let refused = false;
+  delivery(command => {
+    if (command.action === 'status') return { kind: 'ready' };
+    if (command.action === 'open') return letter;
+    const code = refused ? 'session_ended' : 'employer_unknown';
+    refused = true;
+    return Promise.reject({ code });
+  });
+  await flush();
+  click('open');
+  await flush();
+  fill();
+  click('review');
+  await flush();
+  expect(root.textContent).not.toContain('What you typed is kept');
+  click('review');
+  await flush();
+  expect(root.textContent).toContain('Kareero could not check this application.');
+  expect(root.textContent).toContain('What you typed is kept and is filled in again');
+});

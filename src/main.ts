@@ -1454,7 +1454,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         let view: Mounted;
         const showDelivery = () => {
           view = mountApplicationDelivery(panel, {
-            packet: receipt, deliver: applicationDelivery, onBack: backToPacket, announce, makeId,
+            packet: receipt, deliver: applicationDelivery, onBack: backToPacket, announce, makeId, workspace: cvDraftWorkspace,
             onReviewEmail: () => reviewCampaignEmail(receipt),
             onSetup: () => {
               view.dispose();

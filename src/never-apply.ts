@@ -59,6 +59,8 @@ const problems: Record<string, string> = {
 };
 /** What was typed stays for as long as the app runs, also when the page is drawn again. */
 const drafts = new Map<string, Draft>();
+/** How each field reads the shared draft again, so that two panels of one job show the same. */
+const readsDraft = new WeakMap<HTMLInputElement, () => void>();
 let nextId = 0;
 
 /** Whether the person's word about this one job would let it through. */
@@ -123,6 +125,17 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
   }
 
   const root = element('div', undefined, 'never-apply');
+  // Show in every panel of this job what was last typed or chosen in one.
+  const share = () => {
+    for (const input of doc.querySelectorAll('input')) {
+      if (input.closest<HTMLElement>('[data-never-apply]')?.dataset.neverApply === key) readsDraft.get(input)?.();
+    }
+  };
+  root.dataset.neverApply = key;
+  // A panel which was away while another was typed in catches up when it is used.
+  root.addEventListener('focusin', () => {
+    for (const input of root.querySelectorAll('input')) readsDraft.get(input)?.();
+  });
   const toggle = button(options.vacancyId ? 'Never apply to this employer' : 'Excluded employers', () => {
     // Two panels for one job share what is typed; each opens and closes itself.
     draft.open = !!panel.hidden;
@@ -155,7 +168,9 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
       if (input.action === 'add') { draft.name = null; draft.domain = null; draft.scope = ''; }
       status.textContent = done;
       draw();
-      if (held && !root.contains(doc.activeElement)) status.focus();
+      if (input.action === 'add') share();
+      // Only a focus which was lost with what was redrawn comes here.
+      if (held && (!doc.activeElement || doc.activeElement === doc.body)) status.focus();
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
       status.textContent = typeof code === 'string' && problems[code]
@@ -165,24 +180,26 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
     }
   }
 
-  function field(label: string, value: string, change: (value: string) => void) {
+  function field(label: string, value: () => string, change: (value: string) => void) {
     const wrapper = element('label', label);
     const input = element('input');
     input.type = 'text';
-    input.value = value;
+    input.value = value();
     input.maxLength = 200;
-    input.oninput = () => change(input.value);
+    input.oninput = () => { change(input.value); share(); };
+    readsDraft.set(input, () => { if (input.value !== value()) input.value = value(); });
     wrapper.append(input);
     return wrapper;
   }
 
-  function choice(type: 'radio' | 'checkbox', label: string, checked: boolean, change: (checked: boolean) => void) {
+  function choice(type: 'radio' | 'checkbox', label: string, checked: () => boolean, change: (checked: boolean) => void) {
     const wrapper = element('label');
     const input = element('input');
     input.type = type;
     if (type === 'radio') input.name = 'never-apply-scope-' + id;
-    input.checked = checked;
-    input.onchange = () => change(input.checked);
+    input.checked = checked();
+    input.onchange = () => { change(input.checked); share(); };
+    readsDraft.set(input, () => { input.checked = checked(); });
     wrapper.append(input, ' ' + label);
     return wrapper;
   }
@@ -194,6 +211,7 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
     if (!state) return;
     const { entries, job } = state;
     const list = element('ul');
+    const names = new Map<HTMLButtonElement, { label: string; board: string }>();
     for (const entry of entries) {
       const scoped = entry.goalId ? 'This goal' : 'All my goals';
       const name = entry.damaged ? 'An exclusion which cannot be read' : entry.name;
@@ -206,10 +224,26 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
         'Removed. Vacancies which automatic sending already passed by are not sent later.'));
       // Two entries of one name are told apart by where and for what they apply.
       const namesake = entries.some(other => other !== entry && other.name === entry.name);
-      remove.setAttribute('aria-label', entry.damaged ? 'Remove the unreadable exclusion'
-        : [`Allow ${name} again`, ...(namesake ? [scoped, entry.domain] : [])].filter(Boolean).join(', '));
+      names.set(remove, {
+        label: entry.damaged ? 'Remove the unreadable exclusion'
+          : [`Allow ${name} again`, ...(namesake ? [scoped, entry.domain] : [])].filter(Boolean).join(', '),
+        board: entry.board ? `${boardName(entry.board)} board ${entry.board.tenant}` : '',
+      });
       row.append(remove);
       list.append(row);
+    }
+    // Buttons which would read alike add the job board account, and then a number.
+    const count = (all: string[], one: string) => all.filter(other => other === one).length;
+    const plain = [...names.values()].map(item => item.label);
+    for (const item of names.values()) {
+      if (item.board && count(plain, item.label) > 1) item.label += `, ${item.board}`;
+    }
+    const all = [...names.values()].map(item => item.label);
+    const seen: string[] = [];
+    for (const [remove, { label }] of names) {
+      seen.push(label);
+      remove.setAttribute('aria-label',
+        count(all, label) > 1 ? `${label}, ${count(seen, label)} of ${count(all, label)}` : label);
     }
     body.append(entries.length ? list : element('p', 'No employer is excluded for this goal.'));
     if (options.vacancyId && entries.length) {
@@ -218,15 +252,15 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
     const form = element('form');
     const scope = element('fieldset');
     scope.append(element('legend', 'Exclude for'),
-      choice('radio', 'This goal', draft.scope === 'goal', on => { if (on) draft.scope = 'goal'; }),
-      choice('radio', 'All my goals', draft.scope === 'all', on => { if (on) draft.scope = 'all'; }));
+      choice('radio', 'This goal', () => draft.scope === 'goal', on => { if (on) draft.scope = 'goal'; }),
+      choice('radio', 'All my goals', () => draft.scope === 'all', on => { if (on) draft.scope = 'all'; }));
     form.append(
-      field('Employer name', draft.name ?? job?.name ?? '', value => { draft.name = value; }),
-      field('Web domain (optional, only the employer’s own)', draft.domain ?? job?.domain ?? '', value => { draft.domain = value; }),
+      field('Employer name', () => draft.name ?? job?.name ?? '', value => { draft.name = value; }),
+      field('Web domain (optional, only the employer’s own)', () => draft.domain ?? job?.domain ?? '', value => { draft.domain = value; }),
     );
     if (job?.board) {
       form.append(choice('checkbox', `Also the ${boardName(job.board)} job board account ${job.board.tenant}`,
-        draft.board, on => { draft.board = on; }));
+        () => draft.board, on => { draft.board = on; }));
     }
     const save = element('button', 'Save exclusion', 'button button-secondary');
     save.type = 'submit';

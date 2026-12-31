@@ -151,4 +151,59 @@ describe('the panel of excluded employers', () => {
     await settle();
     expect(button(second, 'Never apply to this employer').getAttribute('aria-expanded')).toBe('true');
   });
+
+  it('leaves the focus where the person went while an answer was on its way', async () => {
+    let answer!: () => void;
+    const slow: Invoke = async (_, args) => (args as { input: { action: string } }).input.action === 'remove'
+      ? new Promise(resolve => { answer = () => resolve({ entries: [], job: null }); })
+      : { entries: [entry], job: null };
+    const host = createNeverApply(document, { goalId: '12345678-0000-4000-8000-000000000023', call: slow });
+    const elsewhere = document.createElement('textarea');
+    document.body.append(host, elsewhere);
+    button(host, 'Excluded employers').click();
+    await settle();
+    const remove = button(host, 'Allow this employer again');
+    remove.focus();
+    remove.click();
+    elsewhere.focus();
+    answer();
+    await settle();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it('gives entries of one name distinct button names', async () => {
+    const acme = (tenant: string) => ({ ...entry, id: tenant, board: { authority: 'lever', tenant } });
+    const twins: Invoke = async () => ({ entries: [acme('acme-one'), acme('acme-two'), acme('acme-two')], job: null });
+    const host = createNeverApply(document, { goalId: '12345678-0000-4000-8000-000000000024', call: twins });
+    document.body.append(host);
+    button(host, 'Excluded employers').click();
+    await settle();
+    const names = Array.from(host.querySelectorAll('li button'), node => node.getAttribute('aria-label'));
+    expect(names).toEqual([
+      'Allow Acme Bakery again, This goal, Lever board acme-one',
+      'Allow Acme Bakery again, This goal, Lever board acme-two, 1 of 2',
+      'Allow Acme Bakery again, This goal, Lever board acme-two, 2 of 2',
+    ]);
+  });
+
+  it('shows the same typed text and choices in both panels of one job', async () => {
+    const sent = vi.fn<Invoke>(async () => ({ entries: [], job: { name: 'Acme', domain: null, board: null } }));
+    const options = { goalId: '12345678-0000-4000-8000-000000000025', vacancyId: 'vacancy-a', call: sent };
+    const first = createNeverApply(document, options);
+    const second = createNeverApply(document, options);
+    document.body.append(first, second);
+    for (const host of [first, second]) {
+      button(host, 'Never apply to this employer').click();
+      await settle();
+    }
+    type(input(first, 'Employer name'), 'Typed in one');
+    input(first, ' All my goals').click();
+    expect(input(second, 'Employer name').value).toBe('Typed in one');
+    expect(input(second, ' All my goals').checked).toBe(true);
+    button(second, 'Save exclusion').click();
+    await settle();
+    expect(sent.mock.calls.at(-1)![1]).toMatchObject({ input: { name: 'Typed in one', allGoals: true } });
+    // Once saved, neither panel keeps showing what is no longer held.
+    expect(input(first, 'Employer name').value).toBe('Acme');
+  });
 });

@@ -326,10 +326,60 @@ describe('A Gmail approval reads active only when it can send', () => {
     expect(entries()[0].textContent).toContain('Night baker · Harbour Ovens · a name like one you excluded');
   });
 
+  it('says which exclusion a passed-by vacancy resembled and what can be done with it', async () => {
+    const at = 1_700_000_000;
+    const { entries } = mountSaved([{ passedBy: [
+      { title: 'Night baker', employer: 'Harbour Ovens', reason: 'employer_match_needs_answer', exclusion: 'Harbour', at },
+      { title: 'Day baker', employer: 'North Mill', reason: 'employer_excluded', exclusion: 'North Mill', at },
+    ] }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    const text = entries()[0].textContent;
+    expect(text).toContain('Night baker · Harbour Ovens · a name like your exclusion “Harbour”');
+    expect(text).toContain('Day baker · North Mill · covered by your exclusion “North Mill”');
+    expect(text).toContain('This approval does not send these later, also not after you allow the employer again.');
+    expect(text).toContain('review and send it yourself');
+  });
+
+  it.each(['connection_unavailable', 'account_unavailable'])('has a sentence for %s', async reason => {
+    const { entries } = mountSaved([{ status: 'held', holdReason: 'account_disconnected', lastCheck: { reason } }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    const text = entries()[0].textContent;
+    expect(text).not.toContain('Active');
+    expect(text).toContain('under Settings');
+    expect(text).not.toContain('The latest vacancy needs review.');
+  });
+
+  it('asks for a refresh, never a revocation, when the campaign cannot be read', async () => {
+    const { entries } = mountSaved([{ status: 'held', holdReason: 'campaign_unreadable' }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(entries()[0].textContent).toContain('Kareero could not read this campaign just now. Choose Refresh.');
+    expect(entries()[0].textContent).not.toContain('Revoke this approval, then');
+  });
+
+  it('says right after saving that no check is recorded yet, not that nothing runs', async () => {
+    const { entries } = mountSaved([{ status: 'not_running' }], {
+      workerCommand: '/Applications/Kareero.app/Contents/MacOS/kareero-cli campaign worker' });
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    const text = entries()[0].textContent;
+    expect(text).toContain('Approved, no recent check');
+    expect(text).toContain('No check of this approval is recorded yet. A running worker checks within about a minute, then choose Refresh.');
+    expect(text).not.toContain('nothing is running');
+    expect(text).not.toContain('nothing will be sent');
+    expect(text).toContain('Change the path if Kareero is installed somewhere else.');
+  });
+
+  it('says before an inclusion what it covers and what stays possible', async () => {
+    const { entries, button } = mountSaved([{ status: 'revoked' }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    button('Include this employer again')!.click();
+    expect(entries()[0].textContent).toContain('also ones found earlier and not yet considered');
+    expect(entries()[0].textContent).toContain('cannot be narrowed again: you can only pause or revoke it, or exclude the employer.');
+  });
+
   it('says that nothing is running and shows the command which starts it', async () => {
     const { entries, button } = mountSaved([{ status: 'not_running' }], { workerCommand: command });
     await vi.waitFor(() => expect(entries()).toHaveLength(1));
-    expect(entries()[0].textContent).toContain('Gmail approval · Approved, nothing is running');
+    expect(entries()[0].textContent).toContain('Gmail approval · Approved, no recent check');
     expect(entries()[0].querySelector('code')?.textContent).toBe(command);
     expect(button('Pause approval')).toBeDefined();
   });

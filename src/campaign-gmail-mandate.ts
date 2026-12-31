@@ -42,7 +42,7 @@ type Attempt = {
 };
 type Mandate = {
   id: string; revision: number; status: string; review: Review; used: number; nextAt: number;
-  lastCheck?: { reason?: string }; passedBy?: { title: string; employer: string; reason: string; at: number }[]; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
+  lastCheck?: { reason?: string }; passedBy?: { title: string; employer: string; reason: string; exclusion?: string; at: number }[]; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
 };
 type List = {
   status: 'listed'; campaigns: CampaignClass[]; instructions?: ObservedInstruction[]; mandates: Mandate[];
@@ -60,7 +60,7 @@ const command = 'manage_goal_gmail_mandate';
 const futureScope = 'future-verified-employers';
 const statuses: Record<string, string> = {
   active: 'Active', paused: 'Paused', revoked: 'Revoked', expired: 'Expired', cap_reached: 'Attempt cap reached',
-  cannot_send: 'Cannot send in this version', held: 'Approved, cannot send now', not_running: 'Approved, nothing is running',
+  cannot_send: 'Cannot send in this version', held: 'Approved, cannot send now', not_running: 'Approved, no recent check',
   uncertain: 'Outcome uncertain', not_sent: 'Not sent', connector_accepted: 'Accepted by Gmail',
 };
 const waiting: Record<string, string> = {
@@ -102,11 +102,14 @@ const errors: Record<string, string> = {
   employer_exclusions_need_domains: 'While you exclude an employer, an approval for any email domain waits. Revoke it and approve one with named domains, or allow the employer again.',
   employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sent nothing. Open Excluded employers on this goal and remove any entry which cannot be read. If the list does not open, close Kareero and open it again.',
 };
-const passedByReasons: Record<string, string> = {
-  employer_excluded: 'an employer you excluded',
-  employer_match_needs_answer: 'a name like one you excluded',
-  employer_unknown: 'no employer named',
-};
+/** Why a vacancy was passed by, naming the exclusion which the employer matched or resembles. */
+function passedByReason(reason: string, exclusion?: string) {
+  if (reason === 'employer_excluded') return exclusion ? `covered by your exclusion “${exclusion}”` : 'an employer you excluded';
+  if (reason === 'employer_match_needs_answer') {
+    return exclusion ? `a name like your exclusion “${exclusion}”` : 'a name like one you excluded';
+  }
+  return reason === 'employer_unknown' ? 'no employer named' : undefined;
+}
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const stamp = (seconds: number) => new Date(seconds * 1000).toLocaleString();
 const reviewWindowOpen = (review: Review) => review.confirmUntil > Math.floor(Date.now() / 1000);
@@ -604,7 +607,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       actions.append(button('Include this employer again', () => choose(mandate.id, 'Confirm: include this employer')));
     }
     for (const action of actions.querySelectorAll('button')) action.disabled = !approvalsCurrent;
-    return confirmInclude === mandate.id ? [held, el('p', 'If you include it, an approval for new verified employers may send this employer applications for its matching vacancies, also ones found earlier and not yet considered. Including it sends nothing by itself and cannot be undone, and this approval stays revoked. You can still pause or revoke the wider approval, or exclude the employer.'), actions] : [held, actions];
+    return confirmInclude === mandate.id ? [held, el('p', 'If you include it, an approval for new verified employers may send this employer applications for its matching vacancies, also ones found earlier and not yet considered. Including it sends nothing by itself and cannot be undone, and this approval stays revoked. The wider approval cannot be narrowed again: you can only pause or revoke it, or exclude the employer.'), actions] : [held, actions];
   }
 
   function showApprovals() {
@@ -625,7 +628,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       if (mandate.status === 'held') entry.append(el('p', waiting[mandate.holdReason ?? ''] ?? 'The campaign for this approval cannot be used now.'));
       if (mandate.status === 'not_running') {
         const command = listing?.workerCommand;
-        entry.append(el('p', 'No check of this approval is recorded in the last few minutes. A running worker checks within about a minute, then choose Refresh. '
+        entry.append(el('p', (mandate.lastCheck ? 'No check of this approval is recorded in the last few minutes.'
+          : 'No check of this approval is recorded yet.') + ' A running worker checks within about a minute, then choose Refresh. '
           + (command ? 'If none is running, start it in a terminal with this command and keep the terminal open.'
             + (command.includes('.app/') ? ' Change the path if Kareero is installed somewhere else.' : '')
             : 'If none is running, open Run settings and start the worker on this device.')));
@@ -665,8 +669,10 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       if (mandate.passedBy?.length) {
         const passed = el('ul');
         for (const job of [...mandate.passedBy].reverse()) passed.append(el('li',
-          [job.title, job.employer, passedByReasons[job.reason], stamp(job.at)].filter(Boolean).join(' · ')));
-        entry.append(el('h4', 'Passed by because of your excluded employers'), passed);
+          [job.title, job.employer, passedByReason(job.reason, job.exclusion), stamp(job.at)].filter(Boolean).join(' · ')));
+        entry.append(el('h4', 'Passed by because of your excluded employers'), el('p',
+          'This approval does not send these later, also not after you allow the employer again. To apply to one, open it in this goal and review and send it yourself. Allow an excluded employer again first. For a similar or missing name, choose “This job is not from an excluded employer” when Kareero asks.'),
+          passed);
       }
       const summary = el('details');
       summary.dataset.readback = 'approval/' + mandate.id;

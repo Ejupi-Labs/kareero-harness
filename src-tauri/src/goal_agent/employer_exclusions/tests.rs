@@ -248,10 +248,8 @@ fn the_list_says_what_of_a_job_an_entry_matches() {
 #[test]
 fn no_command_opens_another_data_folder_than_the_senders() {
     let mut files = Vec::new();
-    read(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"));
+    read(from, &from.join("src"), &mut files);
     for (name, code) in files {
         for other in [".app_data_dir(", ".data_dir("] {
             assert!(!code.contains(other), "{name} opens {other}");
@@ -636,20 +634,35 @@ fn a_history_from_a_later_version_is_refused() {
     );
 }
 
-/// Each source file outside the tests, with its code.
-fn read(dir: &Path, files: &mut Vec<(String, String)>) {
+/// Unit tests at the end of a file are not senders. A test module which is only
+/// declared there, without its body, ends nothing.
+fn without_unit_tests(text: &str) -> &str {
+    let end = text.match_indices("#[cfg(test)]\n").find(|(at, attribute)| {
+        let line = text[at + attribute.len()..].lines().next().unwrap_or("");
+        line.trim_start_matches("pub(crate) ").starts_with("mod ") && line.ends_with('{')
+    });
+    end.map_or(text, |(at, _)| &text[..at])
+}
+
+/// Each source file outside the tests, with its code. Paths are read relative to
+/// `from`, so the name of the folder which holds the repository does not matter.
+fn read(from: &Path, dir: &Path, files: &mut Vec<(String, String)>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        let name = path.to_string_lossy().replace('\\', "/");
+        let name = path
+            .strip_prefix(from)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if name.split('/').any(|part| part.contains("test")) {
+            continue;
+        }
         if path.is_dir() {
-            read(&path, files);
-        } else if name.ends_with(".rs") && !name.contains("test") {
-            let text = std::fs::read_to_string(&path).unwrap();
-            // Unit tests at the end of a file are not senders.
-            let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
-            let code = code.split("#[cfg(test)]\npub(crate) mod tests").next();
-            let name = name.rsplit_once("/src/").unwrap().1.to_owned();
-            files.push((name, code.unwrap().to_owned()));
+            read(from, &path, files);
+        } else if name.ends_with(".rs") {
+            let text = std::fs::read_to_string(&path).unwrap().replace('\r', "");
+            let name = name.strip_prefix("src/").unwrap_or(&name).to_owned();
+            files.push((name, without_unit_tests(&text).to_owned()));
         }
     }
 }
@@ -661,10 +674,10 @@ fn read(dir: &Path, files: &mut Vec<(String, String)>) {
 #[test]
 fn nothing_hands_an_application_over_without_claiming_it() {
     let mut files = Vec::new();
-    read(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"));
+    read(from, &from.join("src"), &mut files);
+    read(from, &from.join("crates"), &mut files);
+    assert!(files.iter().any(|(name, _)| name.starts_with("crates/")));
     let calls = |needle: &str, only: &str| {
         let mut found: Vec<(&str, usize)> = files
             .iter()
@@ -698,10 +711,46 @@ fn nothing_hands_an_application_over_without_claiming_it() {
         "",
         &[("application_actions.rs", 1), ("goal_agent/history.rs", 1)],
     );
-    // A message reaches a mail provider through these calls. Nothing else in the
-    // app posts to a web address.
-    check("send_claimed", "", &[("goal_agent/providers.rs", 4)]);
-    check(".post(", "", &[]);
+    // A message reaches a mail provider through these calls.
+    check(
+        "send_claimed",
+        "",
+        &[
+            ("crates/provider-connections/src/gmail.rs", 4),
+            ("goal_agent/providers.rs", 4),
+        ],
+    );
+    // Every way to post to a web address: none of these carries an application
+    // without a claim before it. They ask a model or search service for text,
+    // sign in to Gmail, send the claimed message and speak to the test portal.
+    check(
+        ".post(",
+        "",
+        &[
+            ("crates/provider-connections/src/discovery.rs", 1),
+            ("crates/provider-connections/src/generation.rs", 1),
+            ("crates/provider-connections/src/gmail.rs", 3),
+            ("crates/provider-connections/src/oauth.rs", 1),
+        ],
+    );
+    check(
+        "Method::POST",
+        "",
+        &[
+            ("controlled_portal.rs", 2),
+            ("crates/provider-connections/src/gmail.rs", 1),
+            ("crates/provider-connections/src/gmail_handoff_transport.rs", 1),
+            ("model_transport.rs", 2),
+            ("model_transport/reviewed_letter.rs", 1),
+            ("portal_checkpoint.rs", 1),
+        ],
+    );
+    check("Method::PUT", "", &[("portal_checkpoint.rs", 1)]);
+    check("::post(", "", &[]);
+    check(".method(\"P", "", &[]);
+    check("Method::PATCH", "", &[]);
+    check(".patch(\"", "", &[]);
+    check("Method::from", "", &[]);
     check(
         "send_expiring(",
         "",
@@ -796,5 +845,96 @@ fn every_address_form_names_the_account_which_official_checks_name() {
             Some(EXCLUDED),
             "{address}"
         );
+    }
+}
+
+#[test]
+fn umlauts_written_as_two_letters_still_match_in_both_directions() {
+    for (typed, named) in [
+        ("Mueller", "M\u{fc}ller"),
+        ("Muller", "M\u{fc}ller"),
+        ("Baeckerei Koehler", "B\u{e4}ckerei K\u{f6}hler"),
+        ("MUELLERBAU", "M\u{fc}ller Bau"),
+        // Written with a letter and combining dots.
+        ("Mueller", "Mu\u{308}ller"),
+    ] {
+        for (excluded, employer_name) in [(typed, named), (named, typed)] {
+            for contact in [REVIEWED, AUTOMATIC] {
+                assert_eq!(
+                    verdict(&[exclusion(excluded)], &employer(employer_name), contact),
+                    Some(NEEDS_ANSWER),
+                    "{excluded} {employer_name}"
+                );
+            }
+        }
+    }
+    // The two letters are never read as one letter: ordinary words stay apart.
+    for (excluded, other) in [
+        ("Mueller", "Muller"),
+        ("Blue Harbour", "Blu Harbour"),
+        ("Shoe House", "Sho House"),
+        ("Aero", "Aro"),
+    ] {
+        for (excluded, other) in [(excluded, other), (other, excluded)] {
+            for contact in [REVIEWED, AUTOMATIC] {
+                assert_eq!(
+                    verdict(&[exclusion(excluded)], &employer(other), contact),
+                    None,
+                    "{excluded} {other}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_typed_without_its_space_is_asked_about_in_a_reviewed_send() {
+    for (excluded, employer_name) in [
+        ("AcmeBakery", "Acme Bakery GmbH"),
+        ("Acme Bakery", "AcmeBakery GmbH"),
+        ("Acme Bakery GmbH", "AcmeBakery"),
+        ("AcmeBakery Holdings", "Acme Bakery"),
+    ] {
+        assert_eq!(
+            verdict(&[exclusion(excluded)], &employer(employer_name), REVIEWED),
+            Some(NEEDS_ANSWER),
+            "{excluded} {employer_name}"
+        );
+    }
+    // Only whole words of the longer name count.
+    assert_eq!(
+        verdict(&[exclusion("Acme Bake")], &employer("Acme Bakery"), REVIEWED),
+        None
+    );
+}
+
+#[test]
+fn only_a_company_page_or_a_posting_names_a_smartrecruiters_account() {
+    for address in [
+        "https://jobs.smartrecruiters.com/Acme",
+        "https://jobs.smartrecruiters.com/Acme/",
+        "https://jobs.smartrecruiters.com/Acme/744000012-baker",
+        "https://jobs.smartrecruiters.com/Acme/744000012-baker/",
+    ] {
+        assert_eq!(
+            board_of(address).map(|board| board.tenant),
+            Some("acme".into()),
+            "{address}"
+        );
+    }
+    let mut saved = [exclusion("Elsewhere")];
+    for address in [
+        "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/1",
+        "https://jobs.smartrecruiters.com/ni/Acme/0d5a1b2e-3c4f-4a5b-8c6d-7e8f9a0b1c2d-baker",
+        "https://jobs.smartrecruiters.com/oneclick-ui/company",
+    ] {
+        assert_eq!(board_of(address), None, "{address}");
+        // So an exclusion saved from such a page refuses no other employer.
+        saved[0].board = board_of(address);
+        let other = Job {
+            boards: board_of(address).into_iter().collect(),
+            ..employer("Another name")
+        };
+        assert_eq!(verdict(&saved, &other, Contact::FORM), None, "{address}");
     }
 }
