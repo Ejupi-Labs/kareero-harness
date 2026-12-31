@@ -9,11 +9,43 @@ From a verified saved company I can write down what happened, revise my note or 
 
 ## Separate local store
 
-- Use an independent prepared SQLite pair in the original applicant's held workspace with its own owner, spent witness, database, journal and distinct owner purpose. Issue only the protected unused marker on both fresh enrollment paths. Do not initialize storage on read, on opening or cancelling an editor, or on an exclusion. Missing legacy evidence, partial initialization, loss or replacement cannot mean empty or authorize provisioning.
+- Use an independent prepared SQLite pair in the original applicant's held workspace with its own owner, spent witness, database, journal and distinct owner purpose. Issue only the protected unused marker on both fresh enrollment paths. Do not initialize storage on read, on opening or cancelling an editor, or on an exclusion. Missing legacy evidence, partial initialization, loss or replacement cannot mean empty or authorize provisioning. A first save which stopped may be completed only by the person's own [set up again](#set-up-private-notes-again).
 - A deliberate first Save may consume only that unused marker. The current record is keyed by original employer and held account, with a fresh native revision after every change, including removal. Store one current value or a deletion marker with no previous text. Keep a single bounded plain-text note of at most 4096 UTF-8 bytes per employer, without NUL or control characters except newlines and tabs. Reject blank input. Do not silently truncate or convert an empty Save into Remove. Use an exact bounded format, original owner checks, and compare the expected revision under the exclusive writer. Two editors cannot overwrite one another silently or revive a deleted note. Keep the existing private store protections and limits. Deletion covers the current logical record and any retained native projections. It makes no claim of forensic erasure.
 - A passive read distinguishes no note, saved text, removed and unavailable. On ambiguous settlement show Check, re-read only the current value for that same owner and employer and reconcile against the original intended change. Require the original operation or intended revision. A different change, even to identical text, cannot confirm an earlier operation. Never retry a write automatically. No independent note failure may change or prevent exclusion, reinstatement, history or eligibility. Never use the decision ledger or its capacity for notes.
 
 A later save which stopped inside its transaction is ended at the next start as described in the [followed company contract](../../follow-companies/contracts/followed-company.md#durable-recovery-and-compatibility).
+
+## Set up private notes again
+
+Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md). The states and words are in [words after a stopped first save](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md).
+
+The first Save writes the spent marker, the `Reserved` line of the owner record, an empty database, an empty journal, the `Complete` line and only then SQLite's first transaction. Today only an unused record may create, so every later stop leaves notes unavailable for good. No crash is needed: a visit which ends during that save, or a first transaction which rolls back, leaves the same state. Application reports use the same record and [the same action](../../record-prior-application/contracts/prior-application-history.md#set-up-application-reports-again).
+
+These stores have fixed file names, and the one-time permission to create cannot be issued again. The action therefore **completes the same creation**. It only appends to the record and only fills files which are proven empty.
+
+| Owner record | Files | What the action does |
+| --- | --- | --- |
+| Unused, and the marker written in full or in part | Database and journal absent | Completes the marker, adds `Reserved`, continues |
+| `Reserved` | Each file absent or empty | Creates what is missing, adds `Complete` |
+| Last line written in part | It is the beginning of the only possible next line | Completes that line, continues |
+| `Complete` | Both recorded files present and the database empty. The journal is empty, cleared or from a first transaction | Cuts the journal to zero length through its held handle and syncs it |
+| `Complete` | Some pages, and an active journal whose header records an original size of zero pages | SQLite rolls back, then as above |
+| `Complete` | Committed pages, or a missing or different file | Not offered. Nothing is changed |
+
+The action then commits the empty tables, so the store opens normally. The person enters the note again. If the action stops, the same action continues later. It does not send the words typed before the stop. Opening, reading and **Check** write nothing. It needs neither a goal nor a posting and uses the existing note command and permissions. An unused record without a marker and without files is the ordinary untouched state: the first Save works as before and nothing is offered.
+
+One exception is deliberate and named. An unused record with a written marker and no database or journal cannot be told apart from a record which someone cut back by hand after deleting both files, a state Kareero otherwise treats as spent. A real stop leaves exactly this state, so the action is offered. Both files must be absent, so nothing existing is overwritten, and the page says that Kareero *found no saved private note*. Saving a note alone still refuses in this state.
+
+A later save which left an active journal is ended at start. If it could not be, the page finds the journal itself and offers **Finish the interrupted save**, which runs SQLite's own rollback under the same custody. A profile without the record has **No storage**, and nothing is offered. A committed note, a missing or replaced file, another profile's record and a linked file never offer an action and stay unchanged. The previous release opens a completed store.
+
+### Acceptance
+
+| Criterion | Verification |
+| --- | --- |
+| After a stop at every row, a restart, the action, one save and one read work, and a second stop inside the action can be continued. | Native cases in the isolated Linux account. |
+| Opening the page changes no byte, and saving a note alone still refuses. | The same cases; the existing refusal tests pass unchanged. |
+| A store with one committed note, a missing or replaced file, another profile's record and a linked file never offer it. | Refusal cases which compare every byte. |
+| The previous release opens the completed store. | The previous release on the same account. |
 
 ## Direct editing
 
@@ -24,6 +56,19 @@ While a save is unconfirmed or the note cannot be read, keep showing the written
 A note editor lasts five minutes. Save and Remove on an editor whose time has run out write nothing and answer that it expired. The page says the note was not saved or removed, keeps the draft, and offers to read the current note into a new editor. Verified by the renumbered company check through the company note command, the note adapter test and the private note renderer test.
 
 A company note editor holds a review of that company with file watchers, of which the system allows each person only a few. Further editors of the same shown company share one review. Editors are dropped when their time has run out, before the company is read for another editor and before the expired answer, and when the company detail they belong to is retired or replaced. Closing the note alone keeps the one review of the company still on screen. Verified by the renumbered company check, which counts the file watchers held after repeated opening, a new reading of the company, leaving the detail and an expired save.
+
+## Share one review with the open application
+
+Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
+
+Linux allows each person only a limited number of file watches, shared by all programs. A company detail holds one review with file watches. Today the private note and the open application each take their own, so a company with both holds that many more.
+
+- The company detail keeps a weak reference to its current review. The note and **Prepare an open application** ask one function for it. That function first drops expired editors and an offer whose review has ended. It then returns the live review, or takes a new one.
+- The two readings inside one review stay, because they are independent on purpose.
+- A saved note changes nothing the review watches, so no new review follows it. **Prepare** reads the exclusions and the documents again each time.
+- After any change of the company files, **Prepare** releases the old review and then takes a new one.
+
+Verify with the watches counted: note then Prepare, and Prepare then note, hold exactly as many as the note alone. Reading the code gives 20; the test confirms or corrects that number. After a saved note, Prepare still works and refuses an employer which was excluded meanwhile. Leaving the company releases all of them.
 
 ## Required proof
 

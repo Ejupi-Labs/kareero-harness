@@ -68,10 +68,43 @@ A person opening **Application history** on a saved Campaign posting needs to re
 ### Native boundaries
 
 - The original main-window owner may lend the settled first applicant to the existing History purpose for this route only. Require current stable profile, applicant and selection generations, live goal and child, original enrollment, exact Campaign posting and current authority through close and publication. Hold the writing lock under that same verified enrollment. Keep read, deliberate Save and any settlement distinct. A public reader, renderer-supplied path, applicant ID or reconstructed posting cannot confer authority. Preserve the existing controls on all other purposes and platforms.
-- Bind the profile separately from the allocated workspace and its original writing directory. Use the prepared main database and persistent rollback journal under that directory. Bind their original identities to the settled owner independently of the files they describe. Only a deliberate first Save with conclusive unused state may initialize them. A read, open, offer, passive Check or failure cannot create or repair storage. Missing or replaced committed files, a mismatched owner, partial initialization or ambiguous custody must hold, never reset existing data or imply absence. Keep the existing writing-direction and assessment stores independent and usable.
+- Bind the profile separately from the allocated workspace and its original writing directory. Use the prepared main database and persistent rollback journal under that directory. Bind their original identities to the settled owner independently of the files they describe. Only a deliberate first Save with conclusive unused state may initialize them. A read, open, offer, passive Check or failure cannot create or repair storage. Missing or replaced committed files, a mismatched owner, partial initialization or ambiguous custody must hold, never reset existing data or imply absence. A first save which stopped may be completed only by the person's own [set up again](#set-up-application-reports-again). Keep the existing writing-direction and assessment stores independent and usable.
 - Use the existing native offer, claim, durable retention, guarded record and cold receipt verification. Validate canonical channel and optional calendar date and the recovery bound before admission. An unresolved save prevents unrelated replacement. No new request may push this posting beyond the 20 reachable original admissions. A previously authorized matching read remains available at the bound. Never infer absence from an empty join or silently hide a committed receipt.
 - Add only narrowly typed commands needed by the ordinary main window. Expose a distinct personal result with attributable current records, original requests, their observed states and any positive permission to start a new report. Preserve the separate combined History contract and its independent attempt proof. Keep unknown commands, malformed responses, stale owners and conflicting records unavailable.
 
 ### Acceptance
 
 Start with failing tests. Exercise two same-title postings, distinct goals and accounts, a first and later report, a cold return after normal Save, interruption after retention, loss of a committed response, passive Check, repeated or changed intent, ownership and posting loss, the retention bound, and a late writer against any retry fence. Verify zero mail, provider, application, duplicate-policy and follow-up effects. Confirm the original writing preference and verified-opening decisions remain unchanged. Observe the actual Linux account and cold processes separately from fixture results. Review keyboard and pointer access, status and visible focus at 600 × 480 and 960 × 700 with both themes and doubled text. Keep report correction and withdrawal, all-attempt completeness, and other platforms open until their own acceptance.
+
+## Set up application reports again
+
+Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md). The states and words are in [words after a stopped first save](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md).
+
+The application report store has the same record, the same creation order and the same stops as [private notes](../../exclude-employer/contracts/keep-a-private-experience.md#set-up-private-notes-again). The action **completes the same creation** by the same table, with the same named exception; here the page says that Kareero *found no saved report*, and saving a report alone still refuses. A journal which was cleared but kept its length counts as cleared.
+
+Formatting a new report pair needs both files at zero length, the held goal and the exact posting, so the action runs from the open **Application history** entry. It is a new main-window command, on Linux only. It writes no report and does not send what was typed before the stop. The person records the report again. A posting lost during the action leaves the store to be completed later, and nothing else changes.
+
+### Acceptance
+
+| Criterion | Verification |
+| --- | --- |
+| After a stop at every row, a restart, the action, one report and one read work, and a second stop inside the action can be continued. | Native cases in the isolated Linux account, including a cleared journal which kept its length. |
+| A posting lost during the save and a rolled-back first transaction are covered without a crash. | Native cases with the posting withdrawn. |
+| The existing refusals of silent retry pass unchanged, and one of them is extended with the action to show the named exception. | The personal report cases. |
+| A store with one committed report never offers an action, and the previous release opens a completed store. | Refusal cases which compare every byte, and the previous release on the same account. |
+| The command is allowed for the main window on Linux only. | `renderer_command_permissions`. |
+
+## Recovery at the next start
+
+Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
+
+Today start-up runs SQLite's rollback on every active journal of this store and of private notes. A journal beside an empty database is then deleted by SQLite, although the owner record names that exact file, and the store can never open again. This follows from reading the code and was not reproduced; a test must show it failing before the change.
+
+- Kareero skips a journal beside an empty database, and one whose header records an original size of zero pages. The set up action handles both.
+- The exclusion store is added to the stores recovered at start.
+- Each store returns its own result, and one which cannot be recovered does not stop the next.
+- If a later save could not be ended, the page finds the active journal itself and offers **Finish the interrupted save**.
+
+A store whose recorded journal was already removed cannot be repaired: it is "cannot be used" and stays unchanged. The command line and the campaign worker do not recover protected stores; a leftover there makes the store refuse.
+
+Verify that a stop between the synced journal and the first database page leaves both recorded files after a restart, seen to fail on the present code first.

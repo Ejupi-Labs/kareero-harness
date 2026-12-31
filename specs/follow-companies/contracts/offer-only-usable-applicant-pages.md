@@ -24,9 +24,13 @@ Both messages come with the sentence about what applicant setup unlocks and with
 
 The records which let a person keep private company notes and report applications sent elsewhere are issued only while a profile is being confirmed. A profile confirmed by an earlier version has none, and they cannot be issued later. When a private note or this history cannot be read, the page also says that such a profile cannot use it yet and that nothing saved is removed. Checked by renderer tests.
 
+The **No storage** state of [words after a stopped first save](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md) replaces this sentence. A stop while confirming can leave the same state. Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
+
 ## After a stop during a first save
 
-Kareero keeps a partial first save and does not rebuild it, so a stop during the first follow, the first private note or the first report can leave that record unavailable in this version. The page does not know which cause made a record unavailable, so it names this one as a possibility. When followed companies, a private note or this history cannot be read, the page says that it can stay unavailable after such a stop and that nothing saved is removed. Checked by renderer tests.
+Today Kareero keeps a partial first save, so a stop during the first follow, the first private note or the first report can leave that record unavailable. The page does not know which cause made a record unavailable, so it names this one as a possibility: when followed companies, a private note or this history cannot be read, it says that it can stay unavailable after such a stop and that nothing saved is removed. Checked by renderer tests.
+
+This changes. The pages read the state and offer at most one deliberate action, with [the shared words](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md). Kareero still never completes or retries a save by itself. Each page removes the sentence above when it receives its states. Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
 
 ## Acceptance
 

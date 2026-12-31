@@ -16,6 +16,10 @@ On Linux and macOS, use the packaged `kareero-cli portal-passwords` entry. Suppo
 
 Reuse protected terminal input with echo disabled for add and replace. Require an interactive terminal and report unsupported or unavailable input without accepting a redirected password. Keep password material in zeroizing native memory and use the real isolated service of the platform keychain. Existing native checks and cleanup control the result of add, replace and remove. Terminal commands manage only local entries. The browser continues to require a separately reviewed person choice or a valid delegated registration mandate.
 
+## After a stopped first save
+
+A stop during the first save can leave an empty catalog file. Today reading it fails, so the Windows page offers no **Add sign-in** and only a save from the Linux or macOS terminal repairs it. [Finish a stopped first save](../../finish-a-stopped-first-save/spec.md) requires that it reads as an empty list, that the Windows page offers **Add sign-in** and the terminal adds one elsewhere, that a new catalog is published complete at format 2, and that a format 1 catalog still upgrades. A removed password must not return after a power cut, so the catalog keeps overwriting deleted data and saves with `synchronous=EXTRA` and `fullfsync`. Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
+
 ## Verification
 
 1. Reopen a catalog of more than 128 synthetic identities, page through each exactly once and add a further identity. Check bounded pages, final cursor absence, case-insensitive search, malformed and cross-search cursors, and continuation after removal of a cursor anchor. Repeat the ceiling regression for delegated staging when the registration broker is integrated.

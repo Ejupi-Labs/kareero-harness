@@ -14,6 +14,16 @@ Give a fresh account an independent, single-use exclusion owner during positivel
 - Retain the exact versioned original request, public employer name and official cue in independent owner custody before admitting its decision. Keep the private Follow reason out. Distinguish an original that can be checked from a review that may submit once. Preserve all original committed outcomes. Use a bounded durable in-flight record and a separate closure reserve. Do not turn an unresolved original into an empty policy, consume a permanent closure slot for a no-effect attempt or evict an active decision to make space. Verify the last settled state and its possible one pending successor under the same lock. An ambiguous close or lost reply can only be resolved against the original. Never write from Check. A passive reader that cannot establish its exact history reports uncertainty.
 - Qualify original main and journal identity, contents, size, mode, owner, namespace, interrupted creation, stale replacement, outstanding requests, journal state and independently retained history. Bound the intent history and both SQLite files to documented sizes sufficient for the actual maximum legal history. Reject inconsistent ownership, interrupted recovery and malformed or unsupported states. Maintain the same behavior on return in a fresh process.
 
+## Recovery at the next start
+
+Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
+
+At start, before the window opens, Kareero ends a stopped transaction of the exclusion store as it does for [application reports and private notes](../../record-prior-application/contracts/prior-application-history.md#recovery-at-the-next-start), with the same two cases left alone: a journal beside an empty database, and a journal whose original size is zero pages. It never removes a journal which the owner record names. Each store returns its own result.
+
+A first exclusion which stopped is not set up again: no registered command can write an exclusion, so nobody can reach that state in the ordinary application. The change which registers such a command must first add the action with [the shared words](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md). Until then the rule above stands: interrupted provisioning is not repaired through another submission or a passive read.
+
+Verify that a later exclusion save stopped at both journal cuts gives back the earlier decisions exactly.
+
 ## Required evidence
 
 Run the earlier native controls and the equivalent prepared-pair cases with enrolled owners. Prove a one-time deliberate first use, protected subsequent use, read-only cold recovery around commit, competing operations, rollback, restored selection and switched or replaced storage. Prove zero writes on an unused shelf, review, Check and Back. Count original main and journal changes separately from retained original changes. Prove active and overlapping choices for different goals, identical names and separate applicants. Verify original withdrawal, exact reinstatement and every reserved closure with interrupted attempts at capacity. No network or delivery effect. Keep older-account migration, installed acceptance and search, proposal, worker and handoff enforcement open until each is proved.

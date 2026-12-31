@@ -139,6 +139,8 @@ SQLite then takes its writer lock and rolls a synced journal back itself. A jour
 
 A catalogue upgrade that runs inside a save is rolled back the same way, to the earlier catalogue and its rows.
 
+[Finish a stopped first save](../finish-a-stopped-first-save/spec.md) moves this step into a shared crate and adds the rule for a first save: an unfinished one reads as an empty list, the next save or two-column save fills it, and the start of each process ends leftovers. It also adds `fullfsync` to these stores. See its [tasks](../finish-a-stopped-first-save/tasks.md) for what is built.
+
 Passive readers that promise never to write do not end a stopped save. They refuse until an ordinary opening of that store has ended it. A store that was still being created stays empty after the roll back, and the next save creates it.
 
 ### Verification
