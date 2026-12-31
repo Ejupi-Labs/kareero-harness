@@ -39,6 +39,7 @@ base64 = "=0.22.1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 tokio = { version = "1", features = ["macros", "net", "signal", "sync", "time"] }
 controlled-portal = { path = "crates/controlled-portal" }
 cv-photo = { path = "crates/cv-photo" }
