@@ -100,9 +100,11 @@ A CV without a name starts with the other details, and its job title is still th
 
 ### Direction and complex scripts
 
+- A strong letter is a character whose Unicode bidirectional class is L, R or AL. The class comes from Unicode data, not from a list of scripts. R and AL read from right to left.
 - A paragraph whose first strong letter is right to left is marked as a right-to-left paragraph with a right-to-left run. Every paragraph is judged by itself: the details, the job title and the text. A line with no strong letter, such as a phone number, is not marked.
-- The first strong letter is the first character whose Unicode bidirectional class is L, R or AL. The class comes from Unicode data, not from a list of scripts.
-- Each line therefore sits on the side of its own first letter. In a right-to-left document an email address, a phone number or a line of Latin text stays on the left.
+- The whole document stands on one side. It is the right side when more strong letters of the job title and text are right to left than left to right, counted together. The contact details, the name among them, do not count. A tie, and a text without a strong letter, stay on the left.
+- A paragraph which reads against that side is aligned to its far end with `w:jc`, so that it stands with the others and keeps its own reading order. So in a right-to-left document an email address or a line of Latin text stands on the right, and in a left-to-right document a Hebrew name stands on the left.
+- The order of characters within a line is the one the Unicode rules give. Groups of Arabic-Indic digits separated by spaces or hyphens, and digits which follow a right-to-left word in the same line, can show the last group first from the left, as these rules order them. The stored text is exactly as typed.
 - Every run states the size of complex scripts, equal to the size of its paragraph style, and titles and headings state their weight. The style sheet is the same as before.
 
 The markup of one paragraph is exactly:
@@ -111,13 +113,14 @@ The markup of one paragraph is exactly:
 <w:p><w:pPr><w:pStyle w:val="Title"/><w:bidi/></w:pPr><w:r><w:rPr><w:bCs/><w:szCs w:val="44"/><w:rtl/></w:rPr><w:t xml:space="preserve">…</w:t></w:r></w:p>
 ```
 
-`w:bidi` and `w:rtl` are both present or both absent. The styles are `Title` (size 44, with `w:bCs`), `Heading1` (size 28, with `w:bCs`) and `Normal` (size 24, without it). The package parts and the page settings are those of the other way of writing.
+`w:bidi` and `w:rtl` are both present or both absent. A paragraph which reads against the side of its document has `<w:jc w:val="right"/>` after the place of `w:bidi`, which is the end of its own reading direction; every other paragraph has no `w:jc`. The styles are `Title` (size 44, with `w:bCs`), `Heading1` (size 28, with `w:bCs`) and `Normal` (size 24, without it). The package parts and the page settings are those of the other way of writing.
 
-Block version 1 is written this way forever. A later change of look needs version 2.
+Block version 1 is written this way forever. A later change of look, or of the rule for the side, needs version 2. A CV and a letter of version 1 are kept in the repository and checked against the writer byte for byte.
 
 ### Reading the file back
 
-- The text reader learns exactly the markup above and nothing else. It refuses a file which mixes the two forms, a direction mark which does not agree with the text, and any other property, order or size.
+- Inside a paragraph, the text reader learns exactly the markup above and nothing else. It refuses a file which mixes the two forms, a direction mark or an alignment which does not agree with the text, and any other property, order or size.
+- What stands around the paragraphs, the other package parts and the ways of writing a character in XML are read as in files without contact details. There the reader checks the shape and not every value, for example of the page size.
 - A review with contact lines accepts only the second form, and a review without them only the first.
 - The contact lines have room for 7 lines beside the 64 lines of the rest.
 
@@ -189,6 +192,8 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | Typed text stays after leaving, a refusal, a lost reply and a change elsewhere | Page tests |
 | Both commands are granted to the main window and nothing else is changed | Renderer command permission test |
 | Word files without details keep their bytes | Native test against files kept in the repository |
+| Word files with details keep their bytes | Native test against files kept in the repository |
+| One side for the whole document, decided by the job title and text | Native writer and reader tests with mixed scripts |
 | Name, details, job title and text are written once each and read back as typed, in several scripts and at the longest lengths | Native writer and reader tests with invented values |
 | Markup outside the two forms is refused | Native reader tests which change one thing at a time |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |
