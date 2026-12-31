@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 /// Arrays and dictionaries inside one another.
 const DEEPEST: usize = 16;
 const MOST_OBJECTS: usize = 100_000;
+/// The longest number of the writer, and the most digits which count in it.
+const LONGEST_NUMBER: usize = 17;
+const MOST_DIGITS: usize = 10;
 
 /// Why something is not what the writer writes.
 pub(crate) type Wrong = &'static str;
@@ -165,6 +168,14 @@ impl<'a> Parser<'a> {
                 if word.is_empty() || !word.iter().all(|byte| b"+-.0123456789".contains(byte)) {
                     return Err("a value is expected");
                 }
+                let digits = word
+                    .iter()
+                    .filter(|byte| byte.is_ascii_digit())
+                    .skip_while(|&&digit| digit == b'0')
+                    .count();
+                if word.len() > LONGEST_NUMBER || digits > MOST_DIGITS || word.contains(&b'+') {
+                    return Err("a number is not written as the writer writes it");
+                }
                 if references && word.iter().all(u8::is_ascii_digit) {
                     let after = self.at;
                     if self.whole() == Ok(0) && self.keyword(b"R").is_ok() {
@@ -233,6 +244,8 @@ impl<'a> Parser<'a> {
                     });
                     continue;
                 }
+                // Other programs read a bare line end as another byte.
+                0..b' ' | 0x7f.. => return Err("a string holds a byte which is not escaped"),
                 _ => {}
             }
             text.push(byte);
@@ -280,25 +293,18 @@ pub(crate) fn file<'a>(
     }
     let mut objects = Vec::new();
     let mut places = Vec::new();
-    loop {
-        parser.skip_space();
-        if parser.rest().starts_with(b"xref") {
-            break;
-        }
+    // Between the objects stands the line end of the writer and nothing else.
+    // Bytes which nothing here reads could be an object to another program.
+    while !parser.rest().starts_with(b"xref\n") {
         if objects.len() >= MOST_OBJECTS {
             return Err("too many objects");
         }
         places.push(parser.at);
-        if parser.whole()? != places.len() || parser.whole()? != 0 {
-            return Err("the objects are not numbered one after another");
+        if !parser.take(format!("{} 0 obj\n", places.len()).as_bytes()) {
+            return Err("the objects do not follow one another");
         }
-        parser.keyword(b"obj")?;
         let value = parser.value(0, true)?;
-        parser.skip_space();
-        let stream = if parser.take(b"stream") {
-            if !parser.take(b"\n") && !parser.take(b"\r\n") {
-                return Err("a stream does not start on a new line");
-            }
+        let stream = if parser.take(b"\nstream\n") {
             let Value::Dict(dict) = &value else {
                 return Err("a stream has no dictionary");
             };
@@ -313,35 +319,34 @@ pub(crate) fn file<'a>(
                 .get(..length as usize)
                 .ok_or("a stream states a wrong length")?;
             parser.at += bytes.len();
-            parser.keyword(b"endstream")?;
+            if !parser.take(b"\nendstream") {
+                return Err("a stream states a wrong length");
+            }
             Some(bytes)
         } else {
             None
         };
-        parser.keyword(b"endobj")?;
+        if !parser.take(b"\nendobj\n") {
+            return Err("the objects do not follow one another");
+        }
         objects.push(Object { value, stream });
     }
+    // The table of places to the letter: other programs cut it into records of
+    // 20 bytes.
     let table = parser.at;
-    parser.keyword(b"xref")?;
-    if parser.whole()? != 0 || parser.whole()? != objects.len() + 1 {
-        return Err("the table of places has a wrong size");
+    let mut expected = format!("xref\n0 {}\n0000000000 65535 f\r\n", places.len() + 1);
+    for place in places {
+        expected.push_str(&format!("{place:010} 00000 n\r\n"));
     }
-    if parser.whole()? != 0 || parser.whole()? != 65535 {
+    expected.push_str("trailer\n");
+    if !parser.take(expected.as_bytes()) {
         return Err("the table of places is wrong");
     }
-    parser.keyword(b"f")?;
-    for place in places {
-        if parser.whole()? != place || parser.whole()? != 0 {
-            return Err("the table of places is wrong");
-        }
-        parser.keyword(b"n")?;
-    }
-    parser.keyword(b"trailer")?;
     let Value::Dict(trailer) = parser.value(0, true)? else {
         return Err("the trailer is not a dictionary");
     };
-    parser.keyword(b"startxref")?;
-    if parser.whole()? != table || !parser.take(b"\n") || parser.rest() != tail {
+    let end = format!("\nstartxref\n{table}\n");
+    if !parser.take(end.as_bytes()) || parser.rest() != tail {
         return Err("the file does not end as it should");
     }
     Ok((objects, trailer))
@@ -387,6 +392,12 @@ mod tests {
             "/A%",
             "%",
             "1e9",
+            "+1",
+            "0.000000000000000001",
+            "12345678901",
+            // Other programs read these two as a line feed.
+            "(a\rb)",
+            "(a\r\nb)",
             "nan",
             "",
         ] {

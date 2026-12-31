@@ -81,8 +81,10 @@ reference to learn the length of a stream and decompresses without a limit.
 - A font whose name is not the same in the font, its descendant and its
   description, is not that of a face of the set, or has a program of the other
   kind. A character in the map of the emoji font which its file does not hold.
-- A visible glyph which has an outline and no width, unless its text is only
-  marks, which stack over their letter.
+- A visible glyph which has an outline and no width, unless its text holds a
+  mark, which stacks over its letter, a character which a font of the set draws
+  without a width, or a letter of Warang Citi, whose font has such forms of its
+  letters.
 - A glyph with code 0 or without an entry in the map to text, and a map which
   names more glyphs than a font of TrueType outlines holds.
 - A map to text with anything before its first table or after its last one other
@@ -145,11 +147,11 @@ A letter of several characters is drawn as a whole by its first glyph, and each
 further character has an empty glyph of its own, which stands beside it: after it
 from left to right, before it from right to left. An empty glyph which carries
 something visible is refused when no glyph with an outline and of the same font
-stands there, with only other such glyphs and joiners between, and with the same
-script. The visible characters of one letter are equally wide, so an empty glyph
-which takes a width takes that of its first glyph. In a line with both directions
-the side is that of the character of the empty glyph, and either side when it has
-none of its own. Wherever the same first glyph
+stands there, with only other such glyphs and joiners between. The visible characters of one letter are equally wide, so an empty glyph
+which takes a width takes that of its first glyph. The side is that of the character
+of the empty glyph, and either side when it has no direction of its own, as a
+mark has none, or the line overrides the direction. A mark which takes the least
+width can also stand beside a space or joiner which draws nothing. Wherever the same first glyph
 stands, the same further characters stand beside it. So one first glyph exchanged
 for that of another letter which starts with the same character, such as one
 vowel sign for another, is refused when the file shows either letter a second
@@ -216,7 +218,7 @@ Words which only the glyph codes exchange within the rules above are not noticed
 in three cases: every occurrence of a shared letter changed alike; a shared
 letter which the file shows only once, exchanged for a glyph which carries the
 same further characters; and an empty glyph put in place of a letter which
-follows, in the same font and script, a letter which the file shows only once and
+follows, in the same font, a letter which the file shows only once and
 which is as wide as the empty glyph, or which the empty glyph follows without
 taking a width, as a mark does. Within one letter of several glyphs, the order of its
 characters and, where its glyphs carry the same text, how often one of them

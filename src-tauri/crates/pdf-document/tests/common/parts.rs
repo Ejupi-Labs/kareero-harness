@@ -69,7 +69,14 @@ impl Parts {
             match stream {
                 None => bytes.extend(head.bytes()),
                 Some(body) => {
-                    let mut head = head.replace("/Filter/FlateDecode", "");
+                    // A stream held decompressed goes back in as the writer
+                    // writes it.
+                    let body = if head.contains("/Filter/FlateDecode") {
+                        &miniz_oxide::deflate::compress_to_vec_zlib(body, 6)
+                    } else {
+                        body
+                    };
+                    let mut head = head.clone();
                     let from = head.find("/Length ").expect("a length") + 8;
                     let to = from + head[from..].find(['/', '>']).expect("its end");
                     head.replace_range(from..to, &body.len().to_string());
@@ -91,8 +98,8 @@ impl Parts {
         bytes
     }
 
-    /// Put a stream in compressed. The space keeps the filter, which `bytes`
-    /// takes away from the streams it holds decompressed.
+    /// Put a stream in as these compressed bytes. The space tells `bytes` to
+    /// leave them as they are.
     pub fn compressed(mut self, at: usize, data: Vec<u8>) -> Self {
         let head = &self.objects[at].0;
         let from = head.find("<<").expect("a dictionary") + 2;
@@ -164,4 +171,9 @@ pub fn written(language: &str, direction: Direction, lines: &[&str]) -> Vec<u8> 
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The same code `times` over as one string.
+pub fn repeated_code(code: u16, times: usize) -> Vec<u8> {
+    format!("<{}>Tj", format!("{code:04X}").repeat(times)).into_bytes()
 }

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_document::Direction;
 
-use parts::{Parts, find, refused, written};
+use parts::{Parts, find, refused, repeated_code, written};
 
 static HELD: AtomicUsize = AtomicUsize::new(0);
 static MOST: AtomicUsize = AtomicUsize::new(0);
@@ -63,10 +63,7 @@ fn repeated(characters: usize, often: usize) -> Vec<u8> {
         |at| at + 2,
     );
     let to = from + find(&content[from..], b"TJ").expect("its end") + 2;
-    let mut shown = b"(".to_vec();
-    shown.extend(code.to_be_bytes().repeat(often));
-    shown.extend(b")Tj");
-    content.splice(from..to, shown);
+    content.splice(from..to, repeated_code(code, often));
     parts = parts.compressed(map, compress_to_vec_zlib(&longer, 9));
     parts
         .compressed(page, compress_to_vec_zlib(&content, 9))

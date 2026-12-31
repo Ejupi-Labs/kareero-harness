@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_document::{Answer, Direction, Document, Line, RegionalForm, Style, read, write};
 
-use parts::{Parts, find, refused, written};
+use parts::{Parts, find, refused, repeated_code, written};
 
 const OTHER_TEXT: &str = "replacement text differs from its glyphs";
 const MOVED: &str = "text does not stand where it is read";
@@ -429,13 +429,8 @@ fn a_stream_ends_with_its_compressed_data_and_within_its_limits() {
 #[test]
 fn more_glyphs_fonts_or_characters_than_a_file_holds_are_refused() {
     let parts = english();
-    let space = code_of(&parts, ' ').to_be_bytes();
-    let many = rewritten(&parts, 0, |_| {
-        let mut shown = b"(".to_vec();
-        shown.extend(space.repeat(200_001));
-        shown.extend(b")Tj");
-        shown
-    });
+    let space = code_of(&parts, ' ');
+    let many = rewritten(&parts, 0, |_| repeated_code(space, 200_001));
     // Uncompressed it would be larger than any file of the writer.
     let many = Parts::of(&many);
     let (at, content) = page(&many);
@@ -980,18 +975,13 @@ fn an_outline_of_a_letter_has_a_width() {
 fn a_line_draws_no_more_text_than_it_can_hold() {
     // The space of a right-to-left line, given a long text and shown often.
     let parts = Parts::of(&written("he", Direction::RightToLeft, &["שלום עולם"]));
-    let space = code_of(&parts, ' ').to_be_bytes();
+    let space = code_of(&parts, ' ');
     let long = Parts::of(&parts.clone().stream(
         "beginbfchar",
         "> <0020>",
         &format!("> <{}>", "0020".repeat(64)),
     ));
-    let many = rewritten(&long, 0, |_| {
-        let mut shown = b"(".to_vec();
-        shown.extend(space.repeat(700));
-        shown.extend(b")Tj");
-        shown
-    });
+    let many = rewritten(&long, 0, |_| repeated_code(space, 700));
     refused(&many, "a line is too long");
     // 23 lines of 4,480 characters each.
     let line = "a".repeat(70);
@@ -1003,4 +993,369 @@ fn a_line_draws_no_more_text_than_it_can_hold() {
         &format!("> <{}>", "0061".repeat(64)),
     );
     refused(&longer, "too many characters");
+}
+
+#[test]
+fn the_table_of_places_and_the_bytes_between_objects_are_exact() {
+    let bytes = written("en", Direction::LeftToRight, &ENGLISH);
+    let table = find(&bytes, b"\nxref\n").expect("the table") + 1;
+    let entry = table + find(&bytes[table..], b" 00000 n\r\n").expect("an entry") - 10;
+    // An entry written short, after which other programs, which cut the table
+    // into records of 20 bytes, find another place.
+    let mut short = bytes.clone();
+    let zeros = bytes[entry..].iter().take_while(|&&b| b == b'0').count();
+    short.drain(entry..entry + zeros);
+    refused(&short, "the table of places is wrong");
+    // The same places in other white space.
+    let mut spaced = bytes.clone();
+    spaced.splice(entry + 18..entry + 20, *b" \n");
+    refused(&spaced, "the table of places is wrong");
+    // Room between two objects, where a further one could hide.
+    let second = find(&bytes, b"2 0 obj").expect("an object");
+    let mut apart = bytes.clone();
+    apart.splice(second..second, *b"  ");
+    refused(&apart, "the objects do not follow one another");
+}
+
+/// The number of the object which the entry `key` of a head names.
+fn named_in(parts: &Parts, key: &str) -> usize {
+    let head = &parts.objects[parts.holding(key)].0;
+    let from = head.find(key).expect("the entry") + key.len();
+    let number = head[from..].split_whitespace().next();
+    number
+        .and_then(|number| number.parse::<usize>().ok())
+        .expect("a number")
+        - 1
+}
+
+#[test]
+fn a_set_of_glyphs_names_the_glyphs_of_its_font_and_nothing_else() {
+    let parts = english();
+    let set = named_in(&parts, "/CIDSet ");
+    let mut other = parts.clone();
+    let length = other.objects[set].1.as_ref().expect("a stream").len();
+    other.objects[set].1 = Some(vec![b'M'; length]);
+    refused(&other.bytes(), "a font names other glyphs than it has");
+    let mut longer = parts.clone();
+    let body = longer.objects[set].1.as_mut().expect("a stream");
+    body.extend(b"Maria Rossi");
+    refused(&longer.bytes(), "a font names other glyphs than it has");
+    let mut plain = parts.clone();
+    let head = &mut plain.objects[set].0;
+    *head = head.replace("/Filter/FlateDecode", "");
+    refused(&plain.bytes(), "a stream has another filter");
+}
+
+#[test]
+fn large_steps_which_cancel_are_refused() {
+    let parts = english();
+    for (far, back, reason) in [
+        (
+            "1000000",
+            "-1000000",
+            "a step is larger than any of the writer",
+        ),
+        (
+            "10000000000000000",
+            "-10000000000000000",
+            "a number is not written as the writer writes it",
+        ),
+    ] {
+        let changed = rewritten(&parts, 1, |mut items| {
+            items.insert(at_code(&items, 5), Item::Step(far.into()));
+            items.insert(at_code(&items, 6), Item::Step(back.into()));
+            show(&items)
+        });
+        refused(&changed, reason);
+    }
+}
+
+#[test]
+fn a_page_has_no_parent_of_its_own() {
+    let parts = english();
+    let page = &parts.objects[parts.holding("/MediaBox")].0;
+    let from = page.find("/Parent ").expect("a parent");
+    let parent = page[from..from + page[from..].find(" R").expect("its end") + 2].to_string();
+    for own in ["/CropBox[0 0 595.276 755]", "/Rotate 180"] {
+        let other = format!("/Parent<</Type/Pages{own}>>");
+        let changed = parts.clone().head("/MediaBox", &parent, &other);
+        refused(&changed, "a page has another parent");
+    }
+}
+
+/// The width the file states for a code of its only font.
+fn width_of(parts: &Parts, code: u16) -> f32 {
+    let head = &parts.objects[parts.holding("/CIDFontType2")].0;
+    let from = head.find("/W[").expect("widths") + 3;
+    let to = from + head[from..].find(']').expect("their end");
+    let numbers: Vec<f32> = head[from..to]
+        .split(' ')
+        .map(|number| number.parse().expect("a number"))
+        .collect();
+    numbers
+        .chunks(3)
+        .find(|range| (range[0]..=range[1]).contains(&f32::from(code)))
+        .map_or(0.0, |range| range[2])
+}
+
+#[test]
+fn a_word_lower_than_its_line_is_refused() {
+    let parts = english();
+    let (items, x, y) = line_of(&parts, 1);
+    let at = ENGLISH[1].find("Mary").expect("the word");
+    let at = at_code(&items, at);
+    // Where the word stands, so that only its height differs.
+    let before: f32 = items[..at]
+        .iter()
+        .map(|item| match item {
+            Item::Code(_) => width_of(&parts, code(item)),
+            Item::Step(step) => -step.trim().parse::<f32>().expect("a step"),
+        })
+        .sum();
+    let lowered = |down: f32| {
+        rewritten(&parts, 1, |items| {
+            let place = format!(
+                "\n1 0 0 -1 {} {} Tm\n",
+                x + before / 1000.0 * 10.5,
+                y + down
+            );
+            [show(&items[..at]), place.into_bytes(), show(&items[at..])].concat()
+        })
+    };
+    assert!(read(&lowered(0.0)).is_ok());
+    refused(&lowered(0.5 * 10.5), MOVED);
+}
+
+/// The code of the `count`th glyph of a line.
+fn nth_code(parts: &Parts, line: usize, count: usize) -> Item {
+    let items = line_of(parts, line).0;
+    items[at_code(&items, count)].clone()
+}
+
+#[test]
+fn a_glyph_without_an_outline_cannot_stand_for_a_letter() {
+    let alone = "a letter without an outline stands on its own";
+    // The writer draws "ffi" and "fl" with their first glyph, so the file holds
+    // an "i" and an "l" without an outline.
+    let line = "Contratto illimitato";
+    let parts = Parts::of(&written(
+        "it",
+        Direction::LeftToRight,
+        &[line, "Ufficio flussi e finanza"],
+    ));
+    let empty_i = nth_code(&parts, 1, 3);
+    let empty_l = nth_code(&parts, 1, 9);
+    let start = line.find('i').expect("the word");
+    for (at, other) in [
+        // After a space.
+        (start, &empty_i),
+        // After another empty glyph, after a space.
+        (start + 1, &empty_l),
+        // After a letter of another width.
+        (start + 2, &empty_l),
+    ] {
+        let changed = rewritten(&parts, 0, |mut items| {
+            if at == start + 1 {
+                let before = at_code(&items, start);
+                items[before] = empty_i.clone();
+            }
+            let at = at_code(&items, at);
+            assert_ne!(code(&items[at]), code(other));
+            items[at] = other.clone();
+            show(&items)
+        });
+        refused(&changed, alone);
+    }
+    // In Hindi the conjunct of "अन्न" leaves a "न" without an outline.
+    let line = "मैं दोषी नहीं हूँ";
+    let parts = Parts::of(&written("hi", Direction::LeftToRight, &[line, "अन्न"]));
+    let (empty_n, _) = first_of_the_last(&parts, 1, 'न');
+    let (_, at) = first_of(&parts, 0, 'न');
+    let changed = rewritten(&parts, 0, |mut items| {
+        assert_ne!(code(&items[at]), code(&empty_n));
+        items[at] = empty_n.clone();
+        show(&items)
+    });
+    refused(&changed, alone);
+}
+
+/// The last glyph of a line which the map gives a character.
+fn first_of_the_last(parts: &Parts, line: usize, character: char) -> (Item, usize) {
+    let map = parts.holding("beginbfchar");
+    let entry = format!("> <{:04X}>", u32::from(character));
+    let map = String::from_utf8_lossy(parts.objects[map].1.as_ref().expect("a stream"));
+    let items = line_of(parts, line).0;
+    let at = items
+        .iter()
+        .rposition(|item| {
+            matches!(item, Item::Code(_)) && map.contains(&format!("<{:04X}{entry}", code(item)))
+        })
+        .expect("the letter");
+    (items[at].clone(), at)
+}
+
+#[test]
+fn a_replacement_text_drops_no_mark_and_keeps_the_order() {
+    for (language, line, at, other) in [
+        ("en", "Salary ≠ 3000 euro", 7, "="),
+        ("de", "schön", 3, "o"),
+        ("ja", "かぎ", 1, "か"),
+        ("ja", "バイト", 0, "ハ"),
+        ("ja", "㉑年", 0, "12"),
+    ] {
+        let parts = Parts::of(&written(language, Direction::LeftToRight, &[line]));
+        refused(&replaced(&parts, 0, at, at + 1, other), OTHER_TEXT);
+    }
+}
+
+#[test]
+fn a_font_keeps_its_name() {
+    let parts = Parts::of(&written("th", Direction::LeftToRight, &["ผมขายข้าว"]));
+    let renamed = |holding: &[&str], name: &str| {
+        let mut changed = parts.clone();
+        for holding in holding {
+            let at = changed.holding(holding);
+            let head = &mut changed.objects[at].0;
+            assert!(head.contains("NotoSansThai-Regular"), "{head}");
+            *head = head.replace("NotoSansThai-Regular", name);
+        }
+        changed.bytes()
+    };
+    let described = "a font is described otherwise";
+    let everywhere = ["/Type0", "/CIDFontType2", "/FontName"];
+    for name in ["NotoSansCJKjp-Regular", "MariaRossi"] {
+        for holding in everywhere {
+            refused(&renamed(&[holding], name), described);
+        }
+        // The kind of its program is not the one of the face.
+        refused(&renamed(&everywhere, name), described);
+    }
+    // Also with the description of the emoji face, whose letters are not asked
+    // to be drawn as elsewhere.
+    let emoji = Parts::of(&written("en", Direction::LeftToRight, &["🦀"]));
+    let described_as_emoji = emoji.objects[emoji.holding("/FontName")].0.clone();
+    let name = described_as_emoji
+        .split(['+', '/'])
+        .find(|part| part.starts_with("NotoEmoji"));
+    let name = name.expect("the face");
+    let mut changed = Parts::of(&renamed(&everywhere, name));
+    let at = changed.holding("/FontName");
+    let keys = [
+        "/Flags ",
+        "/ItalicAngle ",
+        "/Ascent ",
+        "/Descent ",
+        "/CapHeight ",
+        "/StemV ",
+    ];
+    for key in keys {
+        let value = |head: &str| {
+            let from = head.find(key).expect("an entry") + key.len();
+            let to = from + head[from..].find(['/', '>']).expect("its end");
+            from..to
+        };
+        let head = &mut changed.objects[at].0;
+        let new = described_as_emoji[value(&described_as_emoji)].to_string();
+        head.replace_range(value(head), &new);
+    }
+    refused(
+        &changed.bytes(),
+        "a font holds another character than its file",
+    );
+}
+
+/// Set every width in a program with TrueType outlines to nothing.
+fn without_widths(program: &mut [u8]) {
+    let number = |program: &[u8], at: usize| {
+        u32::from_be_bytes(program[at..at + 4].try_into().expect("four bytes")) as usize
+    };
+    let tables = usize::from(u16::from_be_bytes([program[4], program[5]]));
+    let record = (0..tables)
+        .map(|table| 12 + table * 16)
+        .find(|&at| &program[at..at + 4] == b"hmtx")
+        .expect("the widths");
+    let (from, length) = (number(program, record + 8), number(program, record + 12));
+    program[from..from + length].fill(0);
+}
+
+#[test]
+fn a_letter_without_a_width_is_refused() {
+    let mut parts = english();
+    let program = named_in(&parts, "/FontFile2 ");
+    without_widths(parts.objects[program].1.as_mut().expect("a stream"));
+    let font = parts.holding("/CIDFontType2");
+    let head = &mut parts.objects[font].0;
+    let from = head.find("/W[").expect("widths") + 3;
+    let to = from + head[from..].find(']').expect("their end");
+    head.replace_range(from..to, "");
+    refused(&parts.bytes(), "a letter has no width");
+}
+
+#[test]
+fn entries_without_text_hold_the_value_of_the_writer() {
+    let parts = english();
+    let other = "an entry is not what the writer writes";
+    let tags = "the parent tree differs from the tags";
+    let described = "a font is described otherwise";
+    let stream = "a stream is described otherwise";
+    for (holding, from, to, reason) in [
+        ("/MediaBox", "/Tabs/S", "/Tabs(Maria)", other),
+        ("/ProcSet", "/ImageB", "/Maria", other),
+        ("/Type/Pages", "/Type/Pages", "/Type/Maria", other),
+        ("/RoleMap", "/Type/StructTreeRoot", "/Type/Maria", other),
+        (
+            "/RoleMap",
+            "/ParentTreeNextKey 1",
+            "/ParentTreeNextKey 1980",
+            tags,
+        ),
+        ("/RoleMap", "/Nums[0 ", "/Nums[5 ", tags),
+        (
+            "/FontName",
+            "/ItalicAngle 0",
+            "/ItalicAngle 1980",
+            described,
+        ),
+        ("/FontName", "/Ascent ", "/Ascent 1", described),
+        ("/FontName", "/Flags ", "/Flags 1", described),
+        ("/CMap", "/Type/CMap", "/Type/Maria", stream),
+        ("/CMap", "/WMode 0", "/WMode 1", stream),
+        ("/Metadata/", "/Type/Metadata", "/Type/Maria", stream),
+    ] {
+        refused(&parts.clone().head(holding, from, to), reason);
+    }
+}
+
+#[test]
+fn the_glyphs_under_replacement_texts_count_like_the_texts() {
+    // One ideograph with 63 marks as the text of its glyph, shown twice under
+    // the same text: the texts stay within their limit, the glyphs do not.
+    let parts = Parts::of(&written("ja", Direction::LeftToRight, &["一"]));
+    let letter = format!("一{}", "\u{3099}".repeat(63));
+    let changed = Parts::of(&parts.clone().stream(
+        "beginbfchar",
+        "> <4E00>",
+        &format!("> <4E00{}>", "3099".repeat(63)),
+    ));
+    let code = code_of(&parts, '一');
+    for (times, reason) in [(700, MOVED), (900, "too many characters")] {
+        let (at, mut content) = page(&changed);
+        let from = find(&content, b" Tm").expect("the text") + 3;
+        let to = from + find(&content[from..], b"ET").expect("its end");
+        let size = find(&content, b" Tf ").expect("a font") + 4;
+        let place = content[size..from].to_vec();
+        // Each at the same place, so that the margins do not end the reading.
+        let one = [
+            [b" ".as_slice(), &place].concat(),
+            format!("/Span<</ActualText<{}>>>BDC\n", utf16(&letter)).into_bytes(),
+            repeated_code(code, 2),
+            b"\nEMC\n".to_vec(),
+        ]
+        .concat();
+        content.splice(from..to, one.repeat(times));
+        let many = changed
+            .clone()
+            .compressed(at, compress_to_vec_zlib(&content, 9));
+        refused(&many.bytes(), reason);
+    }
 }
