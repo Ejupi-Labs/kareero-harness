@@ -239,4 +239,5 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | An edited CV takes new details, or none, and keeps order, wording, left-out sections and its earlier revision and file; the next edits keep them; a repeated request adds no revision; details which change after staging leave nothing pending | Native journey tests with invented details |
 | A revision whose block has no recorded request is refused, and each rebuild uses the block of the revision rather than of the original review | Native tests with a revision whose block differs from the original's |
 | A pending order request stays checkable after the details changed | Native test |
+| A block which does not fit the record is refused before anything is recorded | Native test with a CV just below the record limit |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |
