@@ -1,7 +1,6 @@
 //! A pass-through SQLite VFS that holds one store's save at a chosen sync, so
 //! that the public save itself is what another process kills.
 
-use super::Cut;
 use rusqlite::ffi;
 use std::{
     ffi::{CStr, c_char, c_int},
@@ -11,6 +10,24 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+/// Where in a save a process is held.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cut {
+    /// The journal has been written and not yet synced; the store is untouched.
+    Journal,
+    /// The journal is synced and the pages are in the store; the save is not finished.
+    Pages,
+}
+impl Cut {
+    pub const BOTH: [Self; 2] = [Self::Journal, Self::Pages];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Journal => "journal",
+            Self::Pages => "pages",
+        }
+    }
+}
 
 struct Target {
     name: String,
@@ -23,12 +40,12 @@ static TARGET: OnceLock<Target> = OnceLock::new();
 static BASE: OnceLock<usize> = OnceLock::new();
 
 /// Only connections opened after this call are held.
-pub(crate) fn arm(leaf: &str, cut: Cut, signal: &Path) {
+pub fn arm(leaf: &str, cut: Cut, signal: &Path) {
     arm_after(0, leaf, cut, signal);
 }
 
 /// Hold the sync which follows the first `skip` of them.
-pub(crate) fn arm_after(skip: usize, leaf: &str, cut: Cut, signal: &Path) {
+pub fn arm_after(skip: usize, leaf: &str, cut: Cut, signal: &Path) {
     let journal = cut == Cut::Journal;
     let name = if journal {
         format!("{leaf}-journal")
@@ -139,7 +156,7 @@ static BASE_SYNC: OnceLock<XSync> = OnceLock::new();
 
 /// Follow the removals of this store's journal. `cut_power` shows what the disk
 /// could still hold.
-pub(crate) fn watch_removals(root: &Path, leaf: &str) {
+pub fn watch_removals(root: &Path, leaf: &str) {
     let removal = Removal {
         journal: root.join(format!("{leaf}-journal")),
         removed: Mutex::new(None),
@@ -149,7 +166,7 @@ pub(crate) fn watch_removals(root: &Path, leaf: &str) {
 }
 
 /// Put back a removal which nothing made durable, then wait to be killed.
-pub(crate) fn cut_power(signal: &Path) -> ! {
+pub fn cut_power(signal: &Path) -> ! {
     let removal = REMOVAL.get().unwrap();
     if let Some(journal) = removal.removed.lock().unwrap().take() {
         std::fs::write(&removal.journal, journal).unwrap();

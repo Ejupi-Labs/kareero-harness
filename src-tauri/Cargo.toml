@@ -15,7 +15,7 @@ verified-employer-openings = []
 protected-employer-discovery = ["verified-employer-openings"]
 
 [workspace]
-members = ["crates/listing-inbox", "crates/controlled-portal", "crates/windows-distribution", "crates/provider-connections", "crates/campaign-launcher", "crates/cv-photo"]
+members = ["crates/ordinary-store", "crates/listing-inbox", "crates/controlled-portal", "crates/windows-distribution", "crates/provider-connections", "crates/campaign-launcher", "crates/cv-photo"]
 exclude = ["crates/panta-source", "crates/private-sqlite"]
 default-members = ["."]
 resolver = "3"
@@ -47,6 +47,7 @@ reqwest = { version = "=0.13.5", default-features = false }
 raw-window-handle = "=0.6.2"
 regex = "1"
 listing-inbox = { path = "crates/listing-inbox" }
+ordinary-store = { path = "crates/ordinary-store" }
 dirs = "6"
 dom_query = "=0.27.0"
 getrandom = "=0.4.3"
@@ -68,6 +69,7 @@ tempfile = "3"
 [dev-dependencies]
 tauri = { version = "=2.11.5", features = ["test"] }
 controlled-portal = { path = "crates/controlled-portal", features = ["owned-vault-test"] }
+ordinary-store = { path = "crates/ordinary-store", features = ["test-support"] }
 panta-source = { path = "crates/panta-source", features = ["fixture-responses"] }
 provider-connections = { path = "crates/provider-connections", features = ["owned-portal-keychain", "campaign-network-fixture"] }
 

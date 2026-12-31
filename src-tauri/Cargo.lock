@@ -2338,6 +2338,7 @@ dependencies = [
  "kareero-setup",
  "libc",
  "listing-inbox",
+ "ordinary-store",
  "panta-source",
  "private-sqlite",
  "provider-connections",
@@ -2490,6 +2491,7 @@ name = "listing-inbox"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "ordinary-store",
  "rusqlite",
  "rustix",
  "serde",
@@ -3042,6 +3044,16 @@ checksum = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50"
 dependencies = [
  "futures-core",
  "pin-project-lite",
+]
+
+[[package]]
+name = "ordinary-store"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rusqlite",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
