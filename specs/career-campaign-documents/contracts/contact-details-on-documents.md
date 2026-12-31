@@ -34,7 +34,7 @@ There is one name, one email, one phone, one place and up to three free lines, f
 
 Email, phone, place and the free lines together stay within 600 characters, counting one line break between each two of them. A character is one Unicode scalar value.
 
-Each value is one line. White space at its two ends is removed, and nothing else in it is changed. A value which is empty after that is absent, and empty free lines are dropped while the others keep their order. A value may not hold a control character, a line or paragraph separator (U+2028, U+2029), a direction override or isolate (U+202A to U+202E, U+2066 to U+2069), U+FFFE or U+FFFF. Zero-width joiners and non-joiners stay.
+Each value is one line. White space at its two ends is removed, and nothing else in it is changed. A value is absent when it is empty after that or holds no visible character: it is made only of white space, of characters which Unicode calls default ignorable, such as zero-width joiners and direction marks, and of the blank braille pattern (U+2800). The page and the native side follow the same rule. Absent free lines are dropped while the others keep their order. A value may not hold a control character, a line or paragraph separator (U+2028, U+2029), a direction override or isolate (U+202A to U+202E, U+2066 to U+2069), U+FFFE or U+FFFF. Zero-width joiners and non-joiners stay in a value which has a visible character.
 
 A refusal names the field and says what to change. Nothing typed is removed or shortened.
 
@@ -49,11 +49,13 @@ A refusal names the field and says what to change. Nothing typed is removed or s
 An absent value has no member. `lines` is always there and may be empty. The record is closed: an unknown member, an unknown version or a value which the rules above would not have written makes the file unreadable.
 
 - A save writes a temporary file beside it, syncs it and renames it over the file. A stop during a save leaves the old or the new details.
+- A stop between writing the temporary file and the rename can leave `contact-details.json.new`, with the details which were being saved, until the next save removes it. Reading ignores it and Kareero does not remove it at another moment. On Linux and macOS only its owner can read it.
 - A separate `contact-details.lock` file is locked while a save reads, compares and renames. A save which cannot take the lock in two seconds writes nothing.
 - A save names what it replaces: nothing, a revision, or an unreadable file by the digest of its bytes. If the file is no longer that, nothing is written and the person is told. Of two processes saving from the same revision, one wins and the other is told.
 - The new revision is the ID of the save request. Repeating a request which already took effect answers as saved and writes nothing again.
 - Reading takes no lock and creates no file or folder.
 - A damaged file is reported as unreadable, never as empty. The person can type the details again and choose to replace it. A file which cannot be opened at all is left as it is.
+- A save which writes nothing, and a file which cannot be opened, name the reason where the system tells it apart: the disk is full or a quota is used up, the account lacks a permission or the disk is read-only, or something which is not a file, such as a folder or a link, stands in the place of the file, its temporary file or its lock file. Any other reason is reported without a name.
 - Clearing every field saves a record with no details.
 
 The details are not kept with the confirmed facts, because an earlier version of Kareero would then refuse to open them.
@@ -63,12 +65,14 @@ The details are not kept with the confirmed facts, because an earlier version of
 Career profile offers **Name and contact details**. The page says in one sentence that these are the name and the ways an employer can reach the person, and that they stay on this device. It says that contact details typed inside a fact are part of that fact and go with it, also to the model which assesses a job.
 
 - Nothing is saved until the person presses the save button.
+- **Discard changes** stands beside it, as in the fact editor. It drops what was typed since the details were last saved and returns to Career profile, which says so. The next visit shows the saved details. It is not offered while a save is running, nor while the page asks about details which were changed elsewhere, where the question has its own choice to drop what was typed.
 - Changes which are not saved stay while Kareero is open, also after leaving the page, and Career profile says that they are not saved. They are lost when Kareero closes, which the page says.
 - A save which is refused, fails or cannot be confirmed keeps every typed word. After a lost reply the page reads the saved details to learn whether the save took effect.
+- A refusal says what happened and what the person can do. For a full disk: free some space. For a missing permission: give the account permission to read or write in Kareero's data folder. For something standing in a file's place: move away the folder or link named after the contact details. Without a known reason the page offers to try again.
 - When the details were changed elsewhere, the page shows the saved ones and asks whether to replace them or to drop what was typed.
 - When the saved file is damaged, the page says so and the save button says that it replaces them.
 
-Keyboard focus moves to the heading on arrival and to the first refused field after a refusal. After a save made with the button it moves to the outcome, unless the person has moved on in the meantime; a save made with Enter from a field leaves the focus in that field and announces the outcome.
+After **Discard changes** the focus is on the button of Career profile which opens this page. Keyboard focus moves to the heading on arrival and to the first refused field after a refusal. After a save made with the button it moves to the outcome, unless the person has moved on in the meantime; a save made with Enter from a field leaves the focus in that field and announces the outcome.
 
 ## The details in a document
 
@@ -101,8 +105,8 @@ A CV without a name starts with the other details, and its job title is still th
 ### Direction and complex scripts
 
 - A strong letter is a character whose Unicode bidirectional class is L, R or AL. The class comes from Unicode data, not from a list of scripts. R and AL read from right to left.
-- A paragraph whose first strong letter is right to left is marked as a right-to-left paragraph with a right-to-left run. Every paragraph is judged by itself: the details, the job title and the text. A line with no strong letter, such as a phone number, is not marked.
-- The whole document stands on one side, which the job title and text decide. All strong letters of a paragraph count for the reading direction of that paragraph, so a product name, a company name or a link in Latin letters inside a Hebrew or Arabic sentence counts for the sentence. It is the right side when the right-to-left paragraphs hold more strong letters than the left-to-right paragraphs. The contact details, the name among them, do not count. A tie, and a text without a strong letter, stay on the left.
+- A paragraph reads from right to left when its first strong letter does, or when more than half of its strong letters do. So a Hebrew sentence which begins with the Latin name of a tool reads from right to left, and a Latin list of tools with one Hebrew word does not. Such a paragraph is marked as a right-to-left paragraph with a right-to-left run. Every paragraph is judged by itself: the details, the job title and the text. A line with no strong letter, such as a phone number, is not marked.
+- The whole document stands on one side, which the job title and text decide. All strong letters of a paragraph count for the reading direction of that paragraph, as the rule above gives it, so a product name, a company name or a link in Latin letters inside or before a Hebrew or Arabic sentence counts for the sentence. It is the right side when the right-to-left paragraphs hold more strong letters than the left-to-right paragraphs. The contact details, the name among them, do not count. A tie, and a text without a strong letter, stay on the left.
 - A paragraph which reads against that side is aligned to its far end with `w:jc`, so that it stands with the others and keeps its own reading order. So in a right-to-left document an email address or a line of Latin text stands on the right, and in a left-to-right document a Hebrew name stands on the left.
 - The order of characters within a line is the one the Unicode rules give. Groups of Arabic-Indic digits separated by spaces or hyphens, and digits which follow a right-to-left word in the same line, can show the last group first from the left, as these rules order them. The stored text is exactly as typed.
 - Every run states the size of complex scripts, equal to the size of its paragraph style, and titles and headings state their weight. The style sheet is the same as before.
@@ -115,7 +119,7 @@ The markup of one paragraph is exactly:
 
 `w:bidi` and `w:rtl` are both present or both absent. A paragraph which reads against the side of its document has `<w:jc w:val="right"/>` after the place of `w:bidi`, which is the end of its own reading direction; every other paragraph has no `w:jc`. The styles are `Title` (size 44, with `w:bCs`), `Heading1` (size 28, with `w:bCs`) and `Normal` (size 24, without it). The package parts and the page settings are those of the other way of writing.
 
-Block version 1 is written this way forever. A later change of look, or of the rule for the side, needs version 2. Files of version 1 are kept in the repository and checked against the writer byte for byte: a CV and a letter which hold Hebrew, and a CV which holds Arabic with Latin names inside its lines.
+Block version 1 is written this way forever. A later change of look, or of the rule for the side, needs version 2. Files of version 1 are kept in the repository and checked against the writer byte for byte: a CV and a letter which hold Hebrew, a CV which holds Arabic with Latin names inside its lines, and a CV whose right-to-left lines begin with Latin names.
 
 ### Reading the file back
 
@@ -186,6 +190,10 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | Behavior | Check |
 |---|---|
 | Save, change and clear every field, and find them again in a new process | Native store tests |
+| A value without a visible character is absent | Native store and page tests |
+| A full disk, a missing permission and something in a file's place are told apart, and each refusal says what to do | Native store tests, the full disk by its system error codes, and page tests |
+| Discard changes drops what was typed, returns to Career profile and places the focus | Page tests |
+| Leaving through Today, Settings or Back keeps what was typed, without a question | Test through the application |
 | Reading creates no file or folder | Native store test on an empty and on a missing folder |
 | A stop during a save leaves the old or the new details | Native test which kills a second process during a save |
 | Two processes from the same revision: one wins, the other is told | Native test with a second process |
@@ -196,6 +204,7 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | Word files without details keep their bytes | Native test against files kept in the repository |
 | Word files with details keep their bytes | Native test against files kept in the repository |
 | One side for the whole document, decided by the job title and text, also when Latin names inside right-to-left lines outnumber the other letters | Native writer and reader tests with mixed scripts |
+| A line reads from right to left by its first strong letter or by most of its strong letters, and only letters count | Native writer and reader tests with mixed scripts |
 | Name, details, job title and text are written once each and read back as typed, in several scripts and at the longest lengths | Native writer and reader tests with invented values |
 | Markup outside the two forms is refused | Native reader tests which change one thing at a time |
 | Stores written before the block keep their records, bytes, digests and text | Native test which reads stores of invented CVs and letters kept in the repository |
@@ -203,6 +212,11 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | An ordinary letter with a block is reviewed, reopened and saved | Native test |
 | A later block version is its own error, and a changed or empty block is refused | Native store and decoding tests |
 | A two-column CV with a block is refused | Native test |
+| A saved two-column record with a block is refused, and one with a later block version has its own error | Native test which alters a kept store |
+| A saved personal letter whose record holds a later block version has its own error | Native test which alters a kept store |
+| A personal letter which fits its limits only without its details is refused with its own reason, at the check and at preparation, and nothing is kept | Native test with an invented applicant, page test for the words |
+| An edited letter with a block survives a stop inside the claim, after the reservation, before and after the import | Native test which stops a second process |
+| A personal edited letter with a block opens through the packet's reader of saved letters | Native test with an invented applicant |
 | An edited letter and a personal letter with a block end with the name and details once, and are saved, checked, finished and reopened | Native tests with invented details, the personal letter with an invented applicant |
 | Letter claims and personal letters saved before the block keep their records, bytes and digests | Native tests which read stores of invented letters kept in the repository |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |
