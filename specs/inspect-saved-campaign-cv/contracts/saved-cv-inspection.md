@@ -252,7 +252,7 @@ Each held row says what it is (**CV review**, **Cover letter review**, **Documen
 | Later version | This review was saved by a later version of Kareero. Update Kareero to open it. |
 | Damaged | Kareero cannot read this saved review. Refresh to try again. If it still cannot be read, prepare the document again from its vacancy. |
 
-In History the row stays keyboard reachable and marked unavailable. Choosing it repeats the words, keeps focus on the row and sends no request. The count of shown reviews includes held rows and says how many cannot be read. The saved drafts list of a vacancy shows the same words without an Open control. Refreshing that list after the record can be read again restores the ordinary row. A held record is never changed, repaired or removed.
+In History the row stays keyboard reachable and marked unavailable, with the words beside it. Choosing it sends no request and keeps focus on the row. Finding its review ID repeats the words. The count of shown reviews includes held rows and says how many cannot be read. The saved drafts list of a vacancy shows the same words without an Open control. Refreshing that list after the record can be read again restores the ordinary row. A held record is never changed, repaired or removed.
 
 ### Verification
 
