@@ -145,8 +145,9 @@ pub(crate) async fn manage_companion_application<R: tauri::Runtime>(
 }
 
 /// Open a browser form through the desktop command itself, in a desktop whose
-/// data folder is `root`. Returns the code it answered with.
-#[cfg(test)]
+/// data folder is `root`. Returns the code it answered with. Linux only: on Windows
+/// a simulated desktop needs a manifest which unit test programs do not have.
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn open_code(root: &std::path::Path, selection: &Selection) -> String {
     use tauri::{
         WebviewWindowBuilder,

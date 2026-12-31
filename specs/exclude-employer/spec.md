@@ -55,7 +55,7 @@ An application already claimed when the exclusion is saved can still leave. A fo
 | Criterion | Verified by |
 | --- | --- |
 | On the single Gmail, list, recurring, form placement, form claim and test portal routes: approve, exclude, send. The exact refusal, no new sending row, no use counted and no provider call, while another employer is sent exactly once. | Native tests with counting transports; the test portal test connects to a counting loopback receiver |
-| The desktop command which opens a browser form refuses an excluded employer itself. | Native test which calls the command |
+| The desktop command which opens a browser form refuses an excluded employer itself. | On every system, a native test of the check which the command uses, for an excluded employer and one which is not. On Linux, the same test also calls the command. |
 | The history of versions 1 to 4 upgrades without loss; a stop during the upgrade leaves a readable history; a version above 5 is refused. | Native tests |
 | An unreadable list refuses to send. After a hold the worker serves the next approval. | Native tests |
 | No command opens another data folder for the list than the one senders read. | Native source test |
