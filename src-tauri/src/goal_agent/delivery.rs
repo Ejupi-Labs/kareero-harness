@@ -939,12 +939,14 @@ async fn close_unconfirmed_claim(
     attempt: &str,
     claimed: std::time::Instant,
 ) -> Result<Option<Session>> {
-    const NOT_CLAIMED: &str = "delivery_not_claimed";
     save_until_limit(root, claimed, || {
+        // Set when the history holds no claim of this attempt, so nothing is written.
+        let mut unclaimed = false;
         let closed = store.checkpoint(goal, |tx, session| {
             let app = session.application(id)?;
             if app.attempt_id.as_deref() != Some(attempt) {
-                return Err(AgentError::new(NOT_CLAIMED));
+                unclaimed = true;
+                return Err(unavailable());
             }
             if app.status != DeliveryStatus::Uncertain {
                 return Ok(());
@@ -959,7 +961,7 @@ async fn close_unconfirmed_claim(
         });
         match closed {
             Ok((session, ())) => Ok(Some(session)),
-            Err(error) if error.code == NOT_CLAIMED => Ok(None),
+            Err(_) if unclaimed => Ok(None),
             Err(error) => Err(error),
         }
     })
