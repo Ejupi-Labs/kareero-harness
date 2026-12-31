@@ -3,6 +3,7 @@ import { holdTypedForm, leaveOpenWording } from './unsaved-wording-departure';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
 import type { Goal } from './local-goals';
 import { mountCampaignRunSettings } from './campaign-run-settings';
+import { lostRepliesPauseText } from './local-campaign-run-settings';
 import { createProfileAdapter, type Fact, type ProfileAdapter } from './local-profile-facts';
 import { newMatching, prepareMatching, type MatchingDraft } from './campaign-matching';
 import { matchingForm, matchingSummary } from './campaign-matching-form';
@@ -256,6 +257,9 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
           return 'Search saved. Checking approved official sources.';
         }
       }
+      if (outcome === 'not_sent') {
+        return 'Nothing was sent because the connection could not be opened. No run was used.';
+      }
       return outcome === 'idle' ? 'That scheduled run is no longer available. Current campaign state is shown.'
         : 'The saved campaign result is shown below.';
     }, 'This search could not be confirmed. Check campaigns before another action.', true);
@@ -273,7 +277,15 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
     card.append(el('h2', 'Campaign'), el('p', campaignStates[campaign.status]),
       showPlan(campaign.plan, campaign.effectiveSearchBudget),
       facts([['Runs used', String(campaign.used)], ['Next scheduled run', utc(campaign.nextDue)]]));
+    if (campaign.status === 'paused' && campaign.pausedAfterLostReplies === true) {
+      // An expired plan's text offers no Resume, so nothing says where it is.
+      const where = campaign.plan.expiresAt > Math.floor(Date.now() / 1000) ? ' Resume is in Run settings.' : '';
+      card.append(el('p', lostRepliesPauseText(campaign.plan, campaign.used) + where));
+    }
     const now = Math.floor(Date.now() / 1000);
+    if (campaign.plan.expiresAt <= now) {
+      card.append(el('p', 'No new search runs under this plan. What it already found stays usable.'));
+    }
     const canRun = campaign.status === 'active' && campaign.nextDue <= now && campaign.plan.expiresAt > now
       && state?.connections?.some(item => item.id === campaign.plan.connectionId && item.generation === campaign.plan.connectionGeneration);
     const settings = button('Run settings', () => {

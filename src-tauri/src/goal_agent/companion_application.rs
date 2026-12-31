@@ -3,6 +3,7 @@
 use super::material_claim::MaterialClaim;
 use super::{
     companion_delivery::{ReviewedDocument, role_name},
+    employer_exclusions::{self, Contact},
     history,
     store::Store,
     types::*,
@@ -85,6 +86,18 @@ impl Binding {
         &self,
         root: &Path,
     ) -> Result<(campaign_document_packet::Receipt, Vec<VerifiedMember>)> {
+        // Asked first: the inspection check also refuses a changed or closed
+        // posting, without saying which.
+        match campaign::source_check::send_hold(
+            root,
+            self.reference.campaign_id,
+            self.assessment_id,
+            campaign::now(),
+        ) {
+            Ok(None) => {}
+            Ok(Some(code)) => return Err(AgentError::new(code)),
+            Err(_) => return Err(AgentError::new("application_review_changed")),
+        }
         let inspection = campaign::application_channel::current_inspection(
             root,
             self.reference,
@@ -268,7 +281,7 @@ pub(crate) fn reserve_placement(
                 {
                     return Err(AgentError::new("application_review_changed"));
                 }
-                history::check_application(root, tx, packet.source())?;
+                history::check_application(root, tx, packet.source(), Contact::FORM)?;
                 let receipt = Receipt {
                     attempt_id: request.attempt_id,
                     review_digest: request.review_digest.clone(),
@@ -282,7 +295,8 @@ pub(crate) fn reserve_placement(
             },
         )
     })
-    .map_err(|_| AgentError::new("application_review_changed"))??;
+    .map_err(|_| AgentError::new("application_review_changed"))?
+    .map_err(|refusal| employer_exclusions::named_first(root, &current.packet, None, refusal))?;
     Ok(change.effect)
 }
 
@@ -331,7 +345,7 @@ pub(crate) fn approve(
             key,
             "approve_companion_application",
             &input,
-            |_, session, materials| {
+            |tx, session, materials| {
                 let item = lookup(session, request.attempt_id)?;
                 if item.state != State::Placed
                     || item.review_digest != request.review_digest
@@ -339,14 +353,18 @@ pub(crate) fn approve(
                 {
                     return Err(AgentError::new("application_review_changed"));
                 }
-                let (_, members) = current.materials(root)?;
+                let (packet, members) = current.materials(root)?;
+                // The form holds the person's data; an exclusion saved since
+                // it was filled still stops the submission here.
+                employer_exclusions::check(root, tx, packet.source(), Contact::FORM)?;
                 *materials = MaterialClaim::from_files(root, &members)?;
                 item.state = State::Approved;
                 Ok(())
             },
         )
     })
-    .map_err(|_| AgentError::new("application_review_changed"))??;
+    .map_err(|_| AgentError::new("application_review_changed"))?
+    .map_err(|refusal| employer_exclusions::named_first(root, &current.packet, None, refusal))?;
     Ok(read_record(change.session, request.attempt_id))
 }
 
@@ -416,13 +434,25 @@ pub(crate) fn claim(
                     packet.source(),
                     &attempt_id,
                     history::SubmissionChannel::Portal,
+                    Contact::FORM,
                 )?;
                 item.state = State::Uncertain;
                 Ok(item.clone())
             },
         )
     })
-    .map_err(|_| AgentError::new("application_review_changed"))??;
+    .map_err(|_| AgentError::new("application_review_changed"))?
+    .map_err(|refusal| {
+        let saved = Store::new(root).read(goal).ok().and_then(|mut session| {
+            lookup(&mut session, request.attempt_id)
+                .ok()
+                .map(|item| item.binding.packet.clone())
+        });
+        match saved {
+            Some(packet) => employer_exclusions::named_first(root, &packet, None, refusal),
+            None => refusal,
+        }
+    })?;
     Ok(change.effect)
 }
 

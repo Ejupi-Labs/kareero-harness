@@ -2,6 +2,7 @@ import { rowPacketNavigation, samePublication, sameSelection, type PacketPublica
 import type { PacketSelection } from './campaign-document-packet';
 import { appendPriorApplicationSummaries, type ApplicantReport, type SelectedHistoryPosting } from './prior-application-history';
 import { invoke } from '@tauri-apps/api/core';
+import { createVacancyCheckAdapter, mountVacancyCheck, type VacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
 import { assessmentEvidence, type Citation, type Requirement } from './assessment-evidence';
 import { isGoalId } from './local-goals';
 import { channelLabels, samePosting, type PersonalHistorySummary } from './prior-application-history-page';
@@ -25,6 +26,7 @@ type ShortlistEntry = {
   findings: Requirement[];
   holds: string[];
   unresolvedCitations: Citation[];
+  sourceCheck?: VacancyCheck;
 };
 
 export type CampaignShortlist = {
@@ -62,6 +64,7 @@ export function mountCampaignShortlist(
   includeRetainedPanta = false,
   history?: { goalTitle: string; returnTo?: SelectedHistoryPosting; open(posting: SelectedHistoryPosting): void;
     takeReturnedSummary?(): Promise<PersonalHistorySummary | null | undefined> },
+  vacancyCheck: VacancyCheckAdapter = createVacancyCheckAdapter(),
 ) {
   const document = host.ownerDocument;
   const region = host.ownerDocument.createElement('section');
@@ -90,11 +93,18 @@ export function mountCampaignShortlist(
 
   const status = element('p', '', 'supporting');
   status.setAttribute('role', 'status');
-  const content = element('div');
+  const content = element('div', undefined, 'shortlist-content');
   const heading = element('h2', 'Campaign shortlist');
   heading.tabIndex = -1;
   heading.dataset.focus = 'campaign-shortlist-heading';
   region.append(heading, status, content);
+  // Outside the rows, so that an answer is still heard when they are redrawn.
+  const answer = element('p', '', 'visually-hidden');
+  answer.setAttribute('role', 'status');
+  region.append(answer);
+  // Kept across redraws, so that each row keeps its own answer and running check.
+  const checks = new Map<string, ReturnType<typeof mountVacancyCheck>>();
+  const listed = new Map<string, boolean>();
   host.replaceChildren(region);
 
   const { evidence, requirementRow } = assessmentEvidence(document);
@@ -168,7 +178,15 @@ export function mountCampaignShortlist(
     const findings = element('ul', undefined, 'shortlist-findings');
     const detailHeading = heading === 'h3' ? 'h4' : 'h5';
     findings.append(...entry.findings.map(requirement => requirementRow(requirement, detailHeading)));
-    details.append(...entry.holds.map(reason => element('p', reason)), findings);
+    if (entry.disposition !== 'historical') details.append(...entry.holds.map(reason => element('p', reason)));
+    else {
+      // The check beside the row already says that its posting changed or is closed.
+      const check = entry.campaignId ? entry.sourceCheck : undefined;
+      if (check?.replaced || (check?.found !== 'changed' && check?.found !== 'closed')) {
+        summary.after(...entry.holds.map(reason => element('p', reason)));
+      }
+    }
+    details.append(findings);
     if (entry.unresolvedCitations.length) {
       details.append(
         element(detailHeading, 'Unresolved evidence'),
@@ -207,6 +225,31 @@ export function mountCampaignShortlist(
       row.append(actions);
       appendPriorApplicationSummaries(row, entry.priorApplicationReports, detailHeading);
     } else if (actions.childElementCount) row.append(actions);
+    if (entry.campaignId && entry.sourceCheck) {
+      const reference = { campaignId: entry.campaignId, assessmentId: entry.assessmentId };
+      const key = entry.campaignId + '/' + entry.assessmentId;
+      const title = entry.title ?? 'Earlier verified vacancy';
+      listed.set(key, entry.disposition === 'eligible');
+      let shown = checks.get(key);
+      if (shown) shown.update(entry.sourceCheck);
+      else {
+        shown = mountVacancyCheck(document, reference, {
+          adapter: vacancyCheck,
+          initial: entry.sourceCheck,
+          label: [title, source?.organization, entry.sourceCheck.sourceUrl].filter(Boolean).join(' · '),
+          announce: text => { answer.textContent = text && title + ': ' + text; },
+          // A posting which changed, closed or came back belongs in another part of the list.
+          onResult: check => {
+            const eligible = listed.get(key);
+            // A row which a newer read replaced is out of date wherever it stands.
+            if (!live || ((check.found === 'unchanged') === eligible && !check.replaced)) return;
+            void load();
+          },
+        });
+        checks.set(key, shown);
+      }
+      row.append(shown.element);
+    }
     row.append(details);
     return row;
   }
@@ -215,6 +258,8 @@ export function mountCampaignShortlist(
     const row = element('li', undefined, 'vacancy-item');
     row.dataset.focusContext = '';
     const { observation, selection, contextId, assessmentId } = entry;
+    row.dataset.assessmentId = assessmentId;
+    row.dataset.contextId = contextId;
     const { title, organization, location, identity } = observation;
     const source = [organization, location, `Panta · ${identity.authority} / ${identity.tenant} / ${identity.postingId}`]
       .filter(Boolean).join(' · ');
@@ -230,7 +275,7 @@ export function mountCampaignShortlist(
   }
 
   function retryControl() {
-    const retry = element('button', 'Check saved shortlist again', 'button button-secondary');
+    const retry = element('button', 'Check saved shortlist again', 'button button-secondary shortlist-retry');
     retry.type = 'button';
     retry.addEventListener('click', () => {
       if (!live || !region.isConnected || !host.contains(region) || !content.contains(retry)) return;
@@ -242,6 +287,7 @@ export function mountCampaignShortlist(
 
   function showDecisions(saved: CampaignShortlist, returningTo?: PantaPacketRow) {
     let target: HTMLButtonElement | undefined;
+    const drawn = document.createDocumentFragment();
     const panta = includeRetainedPanta ? saved.retainedPanta : undefined;
     const pantaRows = panta?.rows.filter(entry => entry?.selection?.goalId === goalId &&
       isGoalId(entry.contextId) && isGoalId(entry.assessmentId) && isGoalId(entry.observation?.verificationId) &&
@@ -257,21 +303,21 @@ export function mountCampaignShortlist(
       ranked.setAttribute('role', 'list');
       ranked.setAttribute('aria-label', 'Eligible vacancies in ranked order');
       ranked.append(...saved.eligible.map(entry => posting(entry, 'h3')));
-      content.append(ranked);
+      drawn.append(ranked);
     }
     if (saved.otherDecisions.length) {
       const other = element('section', undefined, 'vacancy-shelf');
       const list = element('ul', undefined, 'shortlist-postings');
       list.append(...saved.otherDecisions.map(entry => posting(entry, 'h4')));
       other.append(element('h3', 'Other decisions'), list);
-      content.append(other);
+      drawn.append(other);
     }
     if (pantaRows.length) {
       const retained = element('section', undefined, 'vacancy-shelf');
       const list = element('ul', undefined, 'shortlist-postings');
       list.append(...pantaRows.map(pantaPosting));
       retained.append(element('h3', 'Assessed vacancies from Panta'), list);
-      content.append(retained);
+      drawn.append(retained);
       if (returningTo) {
         const index = pantaRows.findIndex(row => row.contextId === returningTo.contextId &&
           row.assessmentId === returningTo.assessmentId && sameSelection(row.selection, returningTo.selection) &&
@@ -283,21 +329,118 @@ export function mountCampaignShortlist(
       status.textContent = 'Some vacancy assessments from Panta are unavailable. Check the saved shortlist again.';
     }
     if (panta?.unavailable || panta?.rows.length) {
-      content.append(retryControl());
+      drawn.append(retryControl());
     }
+    content.replaceChildren(drawn);
     return target;
+  }
+
+  // Where the person is in the list, so that a redraw can leave them there.
+  const controls = 'button, summary, a[href]';
+  const rowSelector = 'li[data-assessment-id]';
+  const rowOf = (node: Element) => node.closest<HTMLElement>(rowSelector);
+  const rowKey = (row: HTMLElement | null) => row ? row.dataset.assessmentId + '/' + (row.dataset.contextId ?? '') : '';
+  const findRow = (key: string) => [...content.querySelectorAll<HTMLElement>(rowSelector)].find(row => rowKey(row) === key);
+  // A control's place: its row, its wording and its turn among the controls worded alike.
+  // The count of gaps after a section title is not part of its wording.
+  function placeOf(control: Element) {
+    const row = rowOf(control);
+    const wording = (item: Element) => item.tagName + ' ' + item.textContent!.split(' · ')[0];
+    const alike = [...(row ?? content).querySelectorAll(controls)].filter(item => wording(item) === wording(control));
+    return { row: rowKey(row), wording: wording(control), turn: alike.indexOf(control), find: () => {
+      const scope = row ? findRow(rowKey(row)) : content;
+      return [...scope?.querySelectorAll<HTMLElement>(controls) ?? []]
+        .filter(item => wording(item) === wording(control))[alike.indexOf(control)];
+    } };
+  }
+
+  /** Holds the height in the window of what the person is at, through a change of the list. */
+  function holdHeight() {
+    const view = document.defaultView!;
+    const top = view.visualViewport?.offsetTop ?? 0;
+    const bottom = top + (view.visualViewport?.height ?? view.innerHeight);
+    const anchors: Array<{ before: DOMRect; find(): Element | undefined; edge: 'top' | 'bottom' }> = [];
+    function hold(element: Element, find: () => Element | undefined, edge: 'top' | 'bottom' = 'top') {
+      anchors.push({ before: element.getBoundingClientRect(), find, edge });
+    }
+    const onScreen = (element: Element) => {
+      const box = element.getBoundingClientRect();
+      return Math.max(0, Math.min(box.bottom, bottom) - Math.max(box.top, top));
+    };
+    const active = document.activeElement;
+    if (active && content.contains(active)) {
+      if (onScreen(active)) {
+        const place = placeOf(active);
+        hold(active, place.find);
+        const row = rowOf(active);
+        if (row) hold(row, () => findRow(place.row));
+      }
+    // Only what follows the list moves when it changes length.
+    } else if (active && content.compareDocumentPosition(active) === Node.DOCUMENT_POSITION_FOLLOWING && onScreen(active)) {
+      hold(active, () => active.isConnected ? active : undefined);
+    }
+    const list = content.getBoundingClientRect();
+    // Someone below the list, which then ends high in the window, is held by its end.
+    const below = list.bottom <= top || (!(active && content.contains(active)) &&
+      !!content.querySelector(rowSelector) && list.bottom < (top + bottom) / 2);
+    if (below) hold(content, () => content, 'bottom');
+    // With the start of the list in view, nothing above the reader can change.
+    else if (list.top < top) {
+      // The row which fills most of the window is the one being read.
+      const rows = [...content.querySelectorAll<HTMLElement>(rowSelector)].map(row => ({ row, height: onScreen(row) }))
+        .filter(item => item.height).sort((left, right) => right.height - left.height);
+      for (const { row } of rows) {
+        const key = rowKey(row);
+        hold(row, () => findRow(key));
+      }
+    }
+    return () => {
+      for (const anchor of anchors) {
+        const element = anchor.find();
+        if (!element) continue;
+        const after = element.getBoundingClientRect();
+        if (element !== content && after.height <= 0) continue;
+        const distance = after[anchor.edge] - anchor.before[anchor.edge];
+        if (distance) view.scrollTo({ top: view.scrollY + distance, behavior: 'instant' });
+        return;
+      }
+    };
+  }
+
+  /** Changes the rows in one step and leaves the person where they were. */
+  function redraw(render: () => void) {
+    const active = document.activeElement;
+    const focused = active && content.contains(active) ? placeOf(active) : undefined;
+    const opened = [...content.querySelectorAll('details[open] > summary')].map(summary => placeOf(summary));
+    const restoreHeight = holdHeight();
+    render();
+    for (const place of opened) {
+      const details = place.find()?.parentElement;
+      if (details instanceof HTMLDetailsElement) details.open = true;
+    }
+    restoreHeight();
+    // Someone who is elsewhere keeps their place.
+    if (!focused) return;
+    const target = focused.find();
+    if (target && !target.hidden) return focusWithoutMovingReadingPosition(target);
+    // The control went. Its row is where the page is, so the focus goes there too.
+    const title = findRow(focused.row)?.querySelector<HTMLElement>('h3, h4');
+    if (title) title.tabIndex = -1;
+    focusWithoutMovingReadingPosition(title ?? heading);
   }
 
   const reads = savedSourceReads(region);
   let reading = 0;
+  let unread = false;
   async function load(returningTo?: PantaPacketRow, fromHistory?: SelectedHistoryPosting) {
     const sequence = ++reading;
     const handback = fromHistory ? history?.takeReturnedSummary?.().catch(() => undefined) : undefined;
     const position = reads.begin(returningTo || fromHistory ? heading : undefined);
     position.update(() => {
-      clearPersonalHistory();
-      status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
-      content.replaceChildren();
+      // Rows on the page stay until the new ones replace them.
+      if (unread || !content.querySelector(rowSelector)) {
+        status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
+      }
       region.setAttribute('aria-busy', 'true');
       // Reveal the waiting heading before the read records where the person started.
       if (returningTo && document.activeElement === heading) revealWorkspaceControl(heading, region);
@@ -310,7 +453,11 @@ export function mountCampaignShortlist(
       const summary = handback && await handback;
       if (!live || sequence !== reading) return;
       position.update(() => {
-        target = showDecisions(saved, returningTo);
+        redraw(() => {
+          clearPersonalHistory();
+          target = showDecisions(saved, returningTo);
+        });
+        unread = false;
         if (fromHistory) {
           target = historyAction(saved, fromHistory);
           if (target?.isConnected && host.contains(region) && summary !== undefined && (summary === null || (summary.goalId === goalId
@@ -322,8 +469,13 @@ export function mountCampaignShortlist(
     } catch {
       if (!live || sequence !== reading) return;
       position.update(() => {
-        status.textContent = 'Kareero could not open the saved shortlist.';
-        content.replaceChildren(retryControl());
+        unread = true;
+        redraw(() => {
+          status.textContent = 'Kareero could not open the saved shortlist.';
+          const used = content.querySelector('.shortlist-retry');
+          if (used) used.replaceWith(retryControl());
+          else content.prepend(retryControl());
+        });
         region.removeAttribute('aria-busy');
       });
     } finally {

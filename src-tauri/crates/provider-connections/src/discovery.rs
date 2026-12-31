@@ -1,7 +1,7 @@
 //! Reviewed campaign discovery. Leads are citations, not verified vacancies.
 //! The caller owns authorization, spend admission, durable claims and retries.
 
-use std::future::Future;
+use std::{future::Future, time::Duration};
 
 use reqwest::{Client, header};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,8 @@ use crate::{
 };
 
 const ENDPOINT: &str = "https://api.openai.com/v1/responses";
+/// A connection which is not open by then was never used for the request.
+const CONNECT_LIMIT: Duration = Duration::from_secs(20);
 const MAX_RESPONSE: usize = 256 * 1024;
 const MAX_CANDIDATES: u16 = 50;
 const MAX_DOMAINS: usize = 100;
@@ -100,6 +102,8 @@ pub enum DiscoveryOutcome {
     },
     /// Invalid request, unsupported/disconnected route, vault or local setup failure.
     NotDispatched,
+    /// The connection never opened, so no byte of the request left this device.
+    NotConnected,
     /// The request may have reached the provider; never automatically repeat it.
     Uncertain,
     /// The provider refused this attempt; this never authorizes a retry.
@@ -542,7 +546,10 @@ where
         return DiscoveryOutcome::NotDispatched;
     };
     authorization.set_sensitive(true);
-    let Ok(client) = generation::client() else {
+    let Ok(client) = generation::client_builder()
+        .connect_timeout(CONNECT_LIMIT)
+        .build()
+    else {
         return DiscoveryOutcome::NotDispatched;
     };
     let mut tool = json!({"type":"web_search", "external_web_access":true});
@@ -560,8 +567,12 @@ where
     else {
         return DiscoveryOutcome::NotDispatched;
     };
-    let Ok(mut response) = send(client, wire).await else {
-        return DiscoveryOutcome::Uncertain;
+    let mut response = match send(client, wire).await {
+        Ok(response) => response,
+        // A connect error is reported only while the connection is being opened,
+        // before the request is written to it.
+        Err(error) if error.is_connect() => return DiscoveryOutcome::NotConnected,
+        Err(_) => return DiscoveryOutcome::Uncertain,
     };
     if !response.status().is_success() {
         return match response.status().as_u16() {
@@ -614,7 +625,6 @@ mod tests {
         io::{Read, Write},
         net::TcpListener,
         thread,
-        time::Duration,
     };
 
     struct FixtureVault(SecretRef);
@@ -1627,7 +1637,39 @@ mod tests {
         )
         .await;
         assert!(called.load(Ordering::SeqCst));
-        assert_eq!(result, DiscoveryOutcome::Uncertain);
+        assert_eq!(result, DiscoveryOutcome::NotConnected);
+    }
+
+    #[tokio::test]
+    async fn a_failed_handshake_sends_nothing_and_a_dropped_connection_stays_uncertain() {
+        for (scheme, expected) in [
+            ("https", DiscoveryOutcome::NotConnected),
+            ("http", DiscoveryOutcome::Uncertain),
+        ] {
+            let (connection, vault, request) = setup();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            // The server reads what arrives first and closes without an answer.
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut input = [0; 4096];
+                let _ = stream.read(&mut input).unwrap();
+            });
+            let outcome = discover_with_transport(
+                connection,
+                &vault,
+                request,
+                move |client, mut wire| async move {
+                    *wire.url_mut() = format!("{scheme}://{address}/v1/responses")
+                        .parse()
+                        .unwrap();
+                    client.execute(wire).await
+                },
+            )
+            .await;
+            server.join().unwrap();
+            assert_eq!(outcome, expected, "{scheme}");
+        }
     }
 
     #[tokio::test]

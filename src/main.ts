@@ -28,10 +28,12 @@ import { samePublication, sameSelection, type PacketEntryTarget } from './campai
 import { mountGoalMaterialHistory, type HistoryLetterEntry, type HistoryGraphicalEntry } from './goal-material-history';
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
 import { mountCampaignGmailMandate } from './campaign-gmail-mandate';
+import { createNeverApply } from './never-apply';
 import type { PacketReceipt } from './campaign-document-packet';
 import { mountApplicationDelivery, type ApplicationDelivery } from './application-delivery';
 import { mountCompanionSetup, type CompanionSetup } from './companion-setup';
 import { createNativeCompanionSetup } from './native-companion-setup';
+import { createVacancyCheckAdapter, type VacancyCheckAdapter } from './vacancy-check';
 import { createNativeApplicationDelivery, createNativeApplicationReadiness } from './native-application-delivery';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import type { PreviousReportSaves } from './previous-report-saves';
@@ -154,6 +156,7 @@ type Options = {
   vacancySourceInvoke?: Invoke;
   applicationDelivery?: ApplicationDelivery;
   companionInvoke?: Invoke;
+  vacancyCheck?: VacancyCheckAdapter;
   companionSetup?: CompanionSetup;
   makeId?: () => string;
   entrance?: boolean;
@@ -359,6 +362,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let companionSettings: Mounted | null = null;
   let vacancySourceTrial: Mounted | null = null;
   const companionSetup = options.companionSetup ?? createNativeCompanionSetup(options.companionInvoke);
+  const vacancyCheck = options.vacancyCheck ?? createVacancyCheckAdapter();
   const applicationDelivery = options.applicationDelivery
     ?? createNativeApplicationDelivery(createNativeApplicationReadiness(options.companionInvoke), options.companionInvoke);
   const portalScreen = createPortalCredentialSettings({
@@ -467,6 +471,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           <div class="panta-shelf"></div>
         </div>
         ${options.employerExclusion ? '<div data-excluded-employers></div>' : ''}
+        <div data-never-apply></div>
       </section>
       <div class="goal-task" data-focus-context>
         <div><h2>Add a listing</h2><p>Review a waiting browser listing or enter a posting yourself.</p></div>
@@ -485,6 +490,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function mountGoalExclusions(view: Detail) {
+    const neverApply = view.goal && content.querySelector<HTMLElement>('[data-never-apply]');
+    if (neverApply && !neverApply.childElementCount) {
+      neverApply.append(createNeverApply(doc, { goalId: view.goal!.id }));
+    }
     if (!options.employerExclusion || !view.entry || exclusionsGoal === view) return;
     const host = content.querySelector<HTMLElement>('[data-excluded-employers]');
     const port = host && options.employerExclusion.forGoal(view.entry);
@@ -722,6 +731,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           assess: vacancyId => openAgentTool(session, { kind: 'assessment', vacancyId }),
           packet: (vacancyId, captured) => openAgentTool(session, { kind: 'packet', vacancyId, captured }),
           campaignPacket: () => openAgentTool(session, { kind: 'campaign-packet' }),
+          vacancyCheck,
           gmailApprovals: () => openAgentTool(session, { kind: 'gmail-approvals' }),
         });
       }
@@ -1471,7 +1481,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         let view: Mounted;
         const showDelivery = () => {
           view = mountApplicationDelivery(panel, {
-            packet: receipt, deliver: applicationDelivery, onBack: backToPacket, announce, makeId,
+            packet: receipt, deliver: applicationDelivery, onBack: backToPacket, announce, makeId, workspace: cvDraftWorkspace,
+            vacancyCheck,
             onReviewEmail: () => reviewCampaignEmail(receipt),
             onSetup: () => {
               view.dispose();

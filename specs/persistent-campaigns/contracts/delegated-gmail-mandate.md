@@ -1,6 +1,6 @@
 # Delegate Gmail applications for a reviewed class
 
-The person can separately authorize future qualifying vacancies in one saved goal and campaign revision. The first class supports a verified Greenhouse board, one explicitly approved mailbox and a supported complete CV-by-email instruction. The person reviews the campaign's exact matching criteria and confirmed fact revisions, the connected Gmail account generation and sender, the literal subject and body, one exact CV original, the interval between claims, a total attempt cap and an expiry. A reviewed class can disclose only those literal fields and approved bytes to that mailbox. A later account, source, plan, fact, template or document change needs review. The existing individual application review remains available.
+The person can separately authorize future qualifying vacancies in one saved goal and campaign revision. The first class names a verified Greenhouse board, one explicitly approved mailbox and a supported complete CV-by-email instruction. No current build can send for it, so it is not offered. [A status that means sending](#a-status-that-means-sending) states what a person sees. The rules below that concern this class apply to saved approvals and to a build that can send for it. The person reviews the campaign's exact matching criteria and confirmed fact revisions, the connected Gmail account generation and sender, the literal subject and body, one exact CV original, the interval between claims, a total attempt cap and an expiry. A reviewed class can disclose only those literal fields and approved bytes to that mailbox. A later account, source, plan, fact, template or document change needs review. The existing individual application review remains available.
 
 ## Review and controls
 
@@ -134,3 +134,40 @@ Verify the selector using synthetic Cargo output with valid, unrelated, ambiguou
 The future-employer HTTP journey includes three further eligible postings on approved mailbox domains before the accepted candidate. Two contain only a withdrawn CV instruction (HTML `del` and `s` respectively). The third has an active CV instruction but also asks for a photograph in a paragraph the search plan lists as context. Fetch each official posting once via the controlled HTTP reader. None may produce a mail claim or submission. Preserve the exact held assessment IDs and their verified source IDs in the receiver evidence, alongside the single accepted or uncertain attempt.
 
 The future-employer network run also serves a distinct posting whose complete weekly-hours field asks for a portrait. Use a matching rule that still extracts the required numeric hours, so the real fit decision is eligible. The instruction must remain inadmissible for automatic delivery. Give this posting its own otherwise permitted mailbox and join its held assessment to the official source. Count all MIME POST recipients independently and require zero for that exact address after cold readback, both after acceptance and after acknowledgement loss.
+
+## A status that means sending
+
+A person reads an approval as **Active** only while the worker would send for it. The desktop takes that status from the checks the worker applies when it chooses and serves an approval. It keeps no second copy of those rules.
+
+### The approval which names one employer
+
+The worker serves an approval for one board and mailbox only when the installed build can guard the sending record up to the moment of sending. Ask the worker's own readiness check. No current build passes it, on any system.
+
+While that check fails:
+
+- The form offers **Allow sending to new verified employers** only, and says that approvals for one employer are not offered in this version and that the new approval can be limited to named email domains. Native review and authorization refuse a draft that names one employer, say why and name that alternative.
+- A saved approval of this kind, active or paused, is kept and shown as **Cannot send in this version**, with the reason. It can be revoked. It cannot be resumed, and the page offers neither a pause nor a resume. No saved approval is rewritten, converted or widened, and the page offers no copy of one into another scope.
+
+### What holds an approval that could send
+
+Show the first of these that applies, with what the person can do:
+
+- revoked, expired, paused or attempt cap reached, as before;
+- **Approved, cannot send now** when the worker's campaign check refuses the approved campaign revision. Say which: background search is off, the campaign is paused, the campaign revision is revoked or expired, or the campaign or its criteria changed. When the campaign cannot be read, say so and ask for a refresh; do not report a change;
+- **Approved, cannot send now** when the Gmail account this approval names is no longer connected as it was approved, for example after a disconnect or a new sign-in. Say that a new sign-in needs a new approval, and ask for a refresh first;
+- **Approved, no recent check** until the worker has recorded a check of this approval within the last five minutes. Say that no check is recorded yet, or none lately, that a running worker checks within about a minute, and when to choose **Refresh**. Do not say that nothing is running or that nothing will be sent. The recorded time nearest to now counts, so that a corrected clock does not hide a current check. An approval which reached its attempt cap gets no further record;
+- **Active** otherwise.
+
+A check is recorded when a worker turn considers the approval, whether or not a vacancy was waiting. The record adds only a time to the approval's last-check receipt, at most once a minute, and keeps the last outcome and reason. An approval the worker cannot serve gets no record. A failure to record a check changes nothing else and does not stop the worker.
+
+### Running the worker on Linux and macOS
+
+**Run settings** offers **Allow background search** on every system. On macOS the page tells the person to use the path where Kareero is installed. Systems without automatic start show the terminal command that runs the installed worker, in **Run settings** and beside each approval that is waiting for it. On Linux the command is `echo '{"version":1,"pollSeconds":30}' | ~/.local/bin/kareero-cli campaign worker`. On macOS it names the program inside `/Applications/Kareero.app`. The person keeps the terminal open and can stop the worker with Ctrl+C. Opening the desktop or granting an approval still starts nothing.
+
+### The employer held by an earlier approval
+
+An approval for one employer keeps its board outside **New verified employers** after it is revoked or expires, as before. The person can lift that hold on a revoked or expired approval with **Include this employer again**, after reading what it allows and confirming. The confirmation says that vacancies found earlier and not yet considered are included, and that the wider approval cannot be narrowed again: it can be paused or revoked, or the employer excluded. Revoking never lifts it. The action is refused while another approval for the same board in the campaign is neither revoked nor expired. It marks the earlier approvals of that board as released, leaves them revoked, grants nothing by itself and sends nothing: a separate approval for new verified employers, with its own domains and limits, is still needed, and publications already applied to stay blocked by the application history. Keep every unreleased approval of this kind in the list, however old, so that the hold stays visible and can be lifted.
+
+### Verification
+
+With the installed sender, an existing one-employer approval reads as unable to send, a new one is refused, and storage is unchanged by worker turns. A campaign with background search off, a campaign paused and an approval with no recent check each read as not active. A recorded check makes it read active, and an older one does not. A revoked approval keeps its board held until the person includes it, an open approval for that board refuses the inclusion, and inclusion adds no approval, attempt or message. On Linux, the controlled network journey for new verified employers sends one message to the loopback receiver and none on a later turn. The renderer shows each status, its reason, the command and the confirmation.

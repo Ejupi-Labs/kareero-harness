@@ -75,6 +75,13 @@ impl Scope {
                 .map_err(|_| Error::GoalUnavailable)?;
             verify::load_for_matching(tx, &self.binding())?
         };
+        if crate::campaign::source_check::withdrawn(tx, &self.binding())?.is_some() {
+            return Err(if draft {
+                Error::StaleRevision
+            } else {
+                Error::ReviewUnavailable
+            });
+        }
         observation
             .filter(OfficialObservation::has_adoptable_identity)
             .ok_or(Error::ReviewUnavailable)

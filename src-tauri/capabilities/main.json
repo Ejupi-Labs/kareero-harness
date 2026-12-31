@@ -8,6 +8,7 @@
     "allow-goal-campaign-controls",
     "allow-read-campaign-activity",
     "allow-goal-gmail-mandate",
+    "allow-employer-exclusions",
     "allow-career-document-reads",
     "allow-career-document-selection",
     "allow-history-draft-staging",

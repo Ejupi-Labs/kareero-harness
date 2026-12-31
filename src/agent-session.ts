@@ -1,4 +1,6 @@
+import { asksAboutEmployer, createEmployerAnswer, createNeverApply, exclusionRefusalCodes, exclusionRefusals } from './never-apply';
 import { createAssessmentAdapter } from './local-assessments';
+import { mountVacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
 import { personalLetterRefusal } from './personal-letter-delivery';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import { mountApplicationPacket, mountEnteredApplication, preventRepeatedPacketOpen, type ApplicationProfile, type PacketDepartureApproval, type PersonalPacketWord, type RegisterGoalPacket } from './application-packet';
@@ -62,6 +64,7 @@ type Options = {
   packet: (vacancyId: string, entry?: Extract<CapturedPacketEntry, { origin: 'agent' }>) => void;
   campaignPacket?: () => void;
   gmailApprovals?: () => void;
+  vacancyCheck?: VacancyCheckAdapter;
   returnCapturedMail?: (packet: AgentPacket | null) => void;
   registerPacket?: RegisterGoalPacket;
   leave?: (enter: () => void, opener: HTMLButtonElement,
@@ -175,6 +178,9 @@ const deliveryState: Record<AgentApplication['status'], string> = {
 };
 const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   stale_revision: 'This session changed. Check its current state before continuing.',
+  vacancy_check_needed: 'Nothing was sent. This vacancy was last checked more than 24 hours ago. Use Check this vacancy again, then continue.',
+  vacancy_changed: 'Nothing was sent. The posting changed since Kareero read it. Search again to have the new text assessed, or apply on the site yourself.',
+  vacancy_closed: 'Nothing was sent. The official source no longer lists this posting. It may have moved to another address: search again to find it, or look on the employer’s own site.',
   request_conflict: 'This request conflicts with work already recorded. Check the current session.',
   validation: 'The current input could not be used. Review the fields and try again.',
   application_not_found: 'This application is no longer available.',
@@ -188,6 +194,7 @@ const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   application_email_unverified: 'This address is not evidenced as an application destination on the saved publication.',
   unsupported_mail_attachments: 'This packet exceeds the Gmail attachment limits or contains an unsupported filename.',
   personal_letter_not_delivered: personalLetterRefusal(),
+  ...exclusionRefusals,
   unavailable: 'Kareero could not check the saved session. Check again or return to the goal. If this keeps happening, close Kareero and open it again.',
   unconfirmed: 'Kareero could not confirm this action. Check the saved session before continuing.',
 };
@@ -199,6 +206,28 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const { goal, adapter, view } = options;
   const doc = host.ownerDocument;
   const openSavedSearch = view.openSavedSearch === true;
+  // Kept across redraws, so that a result stays on the page.
+  // One box for each place which names the check: the form and each open record.
+  const vacancyChecks = new Map<string, { reference: string; view: ReturnType<typeof mountVacancyCheck> }>();
+  const refreshVacancyChecks = (except?: string) => {
+    for (const [place, check] of vacancyChecks) if (place !== except) check.view.refresh();
+  };
+  function vacancyCheck(parent: HTMLElement, packet: CampaignMailPacket, place: string, title: string) {
+    if (!options.vacancyCheck || !('campaignId' in packet)) return;
+    const { campaignId, assessmentId } = packet;
+    const reference = campaignId + '/' + assessmentId;
+    let shown = vacancyChecks.get(place);
+    if (shown?.reference !== reference) {
+      const view = mountVacancyCheck(doc, { campaignId, assessmentId }, {
+        adapter: options.vacancyCheck, label: title,
+        // The other boxes of this vacancy show the same saved answer.
+        onResult: () => refreshVacancyChecks(place),
+      });
+      shown = { reference, view };
+      vacancyChecks.set(place, shown);
+    }
+    parent.append(shown.view.element);
+  }
   const openingPress = openSavedSearch ? view.savedSearchOpeningPress : undefined;
   delete view.openSavedSearch;
   delete view.savedSearchOpeningPress;
@@ -223,6 +252,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let retryLocal: Request | null = null;
   let review: ModelReview | null = null;
   let revokeId: string | null = null;
+  /** The application whose send was refused until the person says who the employer is not. */
+  let askedAboutEmployer: string | null = null;
   let poll: ReturnType<typeof setTimeout> | null = null;
   let instructionEdited = view.instruction !== undefined;
   let uncertainTurn: { id: string; expectedRevision: number; resumed: boolean } | null = null;
@@ -1500,6 +1531,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       }
     }
     if (sending) submittingApplication = sending;
+    askedAboutEmployer = null;
     if (model) startingTurn = true;
     else mutating = true;
     retryLocal = null;
@@ -1541,10 +1573,19 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (code === 'unconfirmed' && mutation.command === 'control_goal_agent_turn' && mutation.action === 'resume') {
         uncertainTurn = { id: mutation.turnId, expectedRevision: request.expectedRevision, resumed: true };
       }
-      if (sending && ['stale_revision', 'validation', 'application_not_found'].includes(code)) {
+      // An employer or vacancy refusal is made before the send is claimed, so it can be tried again.
+      const refusedBeforeSending: string[] = ['stale_revision', 'validation', 'application_not_found',
+        'vacancy_check_needed', 'vacancy_changed', 'vacancy_closed', ...exclusionRefusalCodes];
+      const approving = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'approve_application'
+        ? mutation.action.applicationId : null;
+      const asked = sending ?? approving;
+      if (asked && asksAboutEmployer(code)) askedAboutEmployer = asked;
+      if (sending && refusedBeforeSending.includes(code)) {
         writeFence(sending, null);
       }
       setStatus(result.ok ? failure.unconfirmed : refusalText(result));
+      // A refusal for the vacancy shows its saved state beside the application.
+      if (code.startsWith('vacancy_')) refreshVacancyChecks();
     }
     const active = doc.activeElement;
     const stillOwnsFocus = initiating && active instanceof HTMLElement && active.dataset.agentFocus === initiating;
@@ -2883,6 +2924,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       ]));
       research.append(finding);
     }
+    research.append(createNeverApply(doc, { goalId: goal.id, vacancyId: choice.id }));
     return research;
   }
 
@@ -3186,6 +3228,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
     if (campaign) {
       parent.append(el('p', 'Selected campaign packet for ' + campaign.title + '.', 'supporting'));
+      vacancyCheck(parent, campaign.packet, 'form', campaign.title);
       parent.append(actions(button('Clear campaign packet', 'clear-campaign-mail', () => {
         if (dirtyMail()) { setStatus('Clear your application draft before choosing other materials.'); return; }
         delete options.view.campaignMail;
@@ -3247,7 +3290,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     heldCapturedReview: boolean;
   };
   const updateApplications = listRows<ApplicationRow>(applicationList,
-    row => [row, revokeId === row.item.id, submittingApplication === row.item.id, sendStorageUnavailable],
+    row => [row, revokeId === row.item.id, submittingApplication === row.item.id, sendStorageUnavailable,
+      askedAboutEmployer === row.item.id,
+      // The form above holds the check for the chosen packet, so choosing redraws.
+      options.view.campaignMail?.packet.assessmentId ?? null],
     ({ item, held, packetOperation, connected, heldCapturedReview }) => {
       const reviewed = item.review;
       const record = el('article', undefined, 'agent-record');
@@ -3260,6 +3306,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const stateLabel = el('p', status, 'agent-state');
       stateLabel.id = 'agent-application-status-' + item.id;
       applicationHeading.setAttribute('aria-describedby', stateLabel.id);
+      const neverApply = createNeverApply(doc, {
+        goalId: goal.id, vacancyId: reviewed.vacancyId, recipient: reviewed.recipient,
+      });
       record.append(applicationHeading, stateLabel, facts([
         ['Gmail account', reviewed.accountLabel], ['Recipient', reviewed.recipient], ['Subject', reviewed.subject],
         ...(!item.receipt ? [['Message', reviewed.body] as [string, string]] : []),
@@ -3281,6 +3330,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         proof.append(summary, facts([['Message', reviewed.body]]), el('h4', 'Attachments'), files);
         record.append(proof);
       } else record.append(el('h4', 'Attachments'), files);
+      // One check for one vacancy: the draft form above already shows it for its packet.
+      if (reviewed.campaignMail && (item.status === 'review' || item.status === 'approved')) {
+        const packet = reviewed.campaignMail.packet;
+        if (packet.assessmentId !== options.view.campaignMail?.packet.assessmentId) {
+          vacancyCheck(record, packet, item.id, reviewed.vacancyTitle);
+        }
+      }
       if (item.receipt) {
         record.append(facts([['Acceptance recorded', item.receipt.settledAt], ['Provider reference', item.receipt.providerRef]]),
           el('p', 'Recipient delivery remains unknown.', 'supporting'), replyHistory.open(item),
@@ -3297,6 +3353,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           () => start({ command: 'reconcile_goal_agent_application', applicationId: item.id }))),
         el('p', 'Checking keeps the original attempt. With Gmail send-only access, the outcome can remain unconfirmed.', 'supporting'));
       }
+      if (askedAboutEmployer === item.id) {
+        record.append(createEmployerAnswer(doc, { goalId: goal.id, vacancyId: reviewed.vacancyId }));
+      }
+      record.append(neverApply);
       return record;
     });
 

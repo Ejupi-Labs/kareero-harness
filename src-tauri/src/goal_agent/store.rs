@@ -3,7 +3,7 @@ pub(super) mod protected_application;
 
 use super::{
     delivery::ExpiringAccountVerification,
-    employer_replies,
+    employer_exclusions, employer_replies,
     gmail_mandate::SCHEMA as MANDATE_SCHEMA,
     history_storage::{LEGACY_DATABASE, LegacyHistoryAdmission},
     material_claim::MaterialClaim,
@@ -198,7 +198,7 @@ impl<'a> Store<'a> {
             }
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if !matches!(header, (APPLICATION_ID, 1..=4)) {
+        } else if !matches!(header, (APPLICATION_ID, 1..=5)) {
             return Err(unavailable());
         }
         verify_schema(&tx, header.1)?;
@@ -296,7 +296,7 @@ impl<'a> Store<'a> {
                         "SELECT application_id,user_version FROM pragma_application_id,pragma_user_version",
                         [], |row| Ok((row.get(0)?, row.get(1)?)),
                     )?;
-                        if application_id != APPLICATION_ID || !(1..=4).contains(&version) {
+                        if application_id != APPLICATION_ID || !(1..=5).contains(&version) {
                             return Err(unavailable());
                         }
                         verify_schema(conn, version)?;
@@ -633,12 +633,19 @@ fn verify_schema(conn: &Connection, version: i64) -> Result<()> {
     } else {
         &[]
     };
-    if schema.len() != SCHEMA.len() + extensions.len() + mandates.len() + reports.len()
+    let excluded: &[(&str, &str)] = if version >= 5 {
+        &employer_exclusions::SCHEMA
+    } else {
+        &[]
+    };
+    if schema.len()
+        != SCHEMA.len() + extensions.len() + mandates.len() + reports.len() + excluded.len()
         || !SCHEMA
             .iter()
             .chain(extensions)
             .chain(mandates)
             .chain(reports)
+            .chain(excluded)
             .all(|(name, sql)| {
                 schema
                     .iter()
@@ -661,7 +668,7 @@ pub(super) fn verify_mail_history(conn: &Connection, delegated: bool) -> Result<
 pub(super) fn verified_application_history_version(conn: &Connection) -> Result<i64> {
     let app: i64 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if app != APPLICATION_ID || !matches!(version, 1..=4) {
+    if app != APPLICATION_ID || !matches!(version, 1..=5) {
         return Err(unavailable());
     }
     verify_schema(conn, version)?;
@@ -696,6 +703,17 @@ pub(super) fn ensure_employer_replies(tx: &Transaction<'_>) -> Result<()> {
             tx.execute(schema, [])?;
         }
         tx.pragma_update(None, "user_version", 4)?;
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_exclusions(tx: &Transaction<'_>) -> Result<()> {
+    ensure_employer_replies(tx)?;
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 4 {
+        for (_, schema) in employer_exclusions::SCHEMA {
+            tx.execute(schema, [])?;
+        }
+        tx.pragma_update(None, "user_version", 5)?;
     }
     Ok(())
 }

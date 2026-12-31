@@ -28,6 +28,8 @@ pub use verify::application_channel;
 mod activity_tests;
 mod advance;
 mod verify;
+#[cfg(test)]
+pub(crate) use verify::RouteOutcome;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use verify::public_openings::assessment::personal::{
     ComputedPersonalOpening, personal_opening_fixture,
@@ -43,7 +45,9 @@ pub(crate) use verify::public_openings::entry::{
 pub(crate) use verify::public_openings::reviewed_application::{
     ReviewedApplication, with_reviewed_application,
 };
+pub(crate) use verify::source_check;
 pub(crate) mod worker;
+pub(crate) use worker::terminal_command as terminal_worker_command;
 
 use crate::vacancy_assessment;
 use provider_connections::{
@@ -73,6 +77,9 @@ use uuid::Uuid;
 const FILE: &str = "campaigns.sqlite3";
 const APPLICATION_ID: i64 = 1263752014;
 const MAX_INPUT: u64 = 32 * 1024;
+/// A claim with no result this close to now may still belong to a waiting worker.
+const RECENT_CLAIM_SECONDS: i64 = 10 * 60;
+const LOST_REPLIES_BEFORE_PAUSE: usize = 3;
 const SCHEMA: &str = "
 CREATE TABLE campaigns(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, plan TEXT NOT NULL, next_due INTEGER NOT NULL, used INTEGER NOT NULL CHECK(used >= 0)) STRICT;
 CREATE TABLE reviews(digest TEXT PRIMARY KEY, campaign TEXT NOT NULL, revision INTEGER NOT NULL, plan TEXT NOT NULL) STRICT;
@@ -161,6 +168,21 @@ struct Evidence {
     partial: Option<PartialAdmission>,
     #[serde(default)]
     postings: Vec<verify::Receipt>,
+    /// Set when nothing was sent. One record stands for an unbroken stretch of
+    /// such runs, and this is the due time of the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    not_sent_since_due: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loss_pause: Option<LossPause>,
+}
+
+/// Marks the newest of the lost replies which paused a plan. Counting of later
+/// losses starts after it.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LossPause {
+    Paused,
+    Resumed,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -183,6 +205,7 @@ impl Evidence {
     fn outcome<'a>(&self, stored: &'a str) -> &'a str {
         match stored {
             "claimed" => "uncertain",
+            "unavailable" if self.not_sent_since_due.is_some() => "not_sent",
             "unavailable" if self.rejection.is_some() => "rejected",
             "completed" if self.partial.is_some() => "partial",
             state => state,
@@ -990,12 +1013,7 @@ fn authorize_in_goal(
     {
         return Err(Error::ReviewUnavailable);
     }
-    let unsettled: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM attempts WHERE campaign=?1 AND status IN ('claimed','uncertain'))",
-        [input.campaign_id.to_string()],
-        |row| row.get(0),
-    ).map_err(database_error)?;
-    if unsettled {
+    if recently_claimed(&tx, &input.campaign_id.to_string(), at)? {
         return Err(Error::UncertainAttempt);
     }
     check_binding(root, &approved)?;
@@ -1036,8 +1054,7 @@ fn status_in_goal(root: &Path, input: Status, at: i64, goal: Option<Uuid>) -> Re
     let mut rows = Vec::new();
     if let Some(mut db) = open(root, false)? {
         let tx = db.transaction().map_err(database_error)?;
-        let mut query = tx.prepare("SELECT id,revision,plan,next_due,used,
-            EXISTS(SELECT 1 FROM attempts WHERE campaign=campaigns.id AND status IN ('claimed','uncertain'))
+        let mut query = tx.prepare("SELECT id,revision,plan,next_due,used
             FROM campaigns WHERE (?1 IS NULL OR id=?1) AND (?2 IS NULL OR json_extract(plan,'$.goalId')=?2)
             ORDER BY next_due,id LIMIT 20").map_err(database_error)?;
         let mapped = query
@@ -1050,13 +1067,12 @@ fn status_in_goal(root: &Path, input: Status, at: i64, goal: Option<Uuid>) -> Re
                         r.get::<_, String>(2)?,
                         r.get::<_, i64>(3)?,
                         r.get::<_, u8>(4)?,
-                        r.get::<_, bool>(5)?,
                     ))
                 },
             )
             .map_err(database_error)?;
         for row in mapped {
-            let (id, revision, plan, due, used, uncertain) = row.map_err(database_error)?;
+            let (id, revision, plan, due, used) = row.map_err(database_error)?;
             let plan: Plan = stored(&plan)?;
             let mut query = tx
                 .prepare(
@@ -1105,7 +1121,10 @@ fn status_in_goal(root: &Path, input: Status, at: i64, goal: Option<Uuid>) -> Re
                 })
                 .collect::<Result<Vec<_>>>()?;
             let control = worker::settings(&tx, &id, revision)?;
-            let state = if uncertain {
+            let paused_after_losses = control.paused
+                && !control.revoked
+                && worker::paused_after_losses(&tx, &id, revision)?;
+            let state = if recently_claimed(&tx, &id, at)? {
                 "uncertain"
             } else if control.revoked {
                 "revoked"
@@ -1121,6 +1140,7 @@ fn status_in_goal(root: &Path, input: Status, at: i64, goal: Option<Uuid>) -> Re
             rows.push(
                 json!({"campaignId":id,"revision":revision,"plan":plan,"nextDue":due,
                 "used":used,"status":state,"control":control,"attempts":attempts,
+                "pausedAfterLostReplies":paused_after_losses,
                 "effectiveSearchBudget":plan.effective_search_budget()}),
             );
         }
@@ -1165,6 +1185,8 @@ struct Claim {
     id: Uuid,
     campaign: String,
     revision: i64,
+    due: i64,
+    at: i64,
     plan: Plan,
 }
 
@@ -1251,15 +1273,28 @@ fn claim_in_goal(
         } else {
             (None, None, None)
         };
-    let filter = worker::claim_filter(&tx, mode)?;
-    let row: Option<(String, i64, String, i64)> = tx.query_row(
-        &format!("SELECT id,revision,plan,next_due FROM campaigns WHERE next_due<=?1
-        AND json_extract(plan,'$.expiresAt')>?1 AND used<json_extract(plan,'$.maxRuns')
-        AND NOT EXISTS(SELECT 1 FROM attempts WHERE campaign=campaigns.id AND status IN ('claimed','uncertain'))
-        AND (?2 IS NULL OR (id=?2 AND revision=?3))
-        {filter} ORDER BY next_due,id LIMIT 1"), params![at, selected_campaign, selected_revision], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
-    ).optional().map_err(database_error)?;
+    let mut paused_any = false;
+    let row = loop {
+        let filter = worker::claim_filter(&tx, mode)?;
+        let row: Option<(String, i64, String, i64)> = tx.query_row(
+            &format!("SELECT id,revision,plan,next_due FROM campaigns WHERE next_due<=?1
+            AND json_extract(plan,'$.expiresAt')>?1 AND used<json_extract(plan,'$.maxRuns')
+            AND NOT EXISTS(SELECT 1 FROM attempts WHERE campaign=campaigns.id AND status='claimed' AND abs(started-?1)<?4)
+            AND (?2 IS NULL OR (id=?2 AND revision=?3))
+            {filter} ORDER BY next_due,id LIMIT 1"), params![at, selected_campaign, selected_revision, RECENT_CLAIM_SECONDS], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+        ).optional().map_err(database_error)?;
+        // A process which stopped before recording its third lost reply.
+        match &row {
+            Some((campaign, revision, ..)) if pause_after_losses(&tx, campaign, *revision, at)? => {
+                paused_any = true;
+            }
+            _ => break row,
+        }
+    };
     let Some((campaign, revision, raw, due)) = row else {
+        if paused_any {
+            tx.commit().map_err(database_error)?;
+        }
         return Ok(Admission::Idle);
     };
     let id = request.unwrap_or_else(Uuid::new_v4);
@@ -1289,8 +1324,117 @@ fn claim_in_goal(
         id,
         campaign,
         revision,
+        due,
+        at,
         plan,
     })))
+}
+
+fn recently_claimed(db: &Connection, campaign: &str, at: i64) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempts WHERE campaign=?1 AND status='claimed' AND abs(started-?2)<?3)",
+        params![campaign, at, RECENT_CLAIM_SECONDS],
+        |row| row.get(0),
+    )
+    .map_err(database_error)
+}
+
+/// Pause the plan when its newest sent searches all went without a confirmed
+/// reply. Runs which sent nothing neither count nor break the row.
+fn pause_after_losses(db: &Connection, campaign: &str, revision: i64, at: i64) -> Result<bool> {
+    let mut query = db
+        .prepare(
+            "SELECT id,status,started,evidence FROM attempts
+             WHERE campaign=?1 AND revision=?2 ORDER BY due DESC",
+        )
+        .map_err(database_error)?;
+    let mut rows = query
+        .query(params![campaign, revision])
+        .map_err(database_error)?;
+    let mut newest = None;
+    let mut lost = 0;
+    while lost < LOST_REPLIES_BEFORE_PAUSE {
+        let Some(row) = rows.next().map_err(database_error)? else {
+            return Ok(false);
+        };
+        let status: String = row.get(1).map_err(database_error)?;
+        if !matches!(status.as_str(), "claimed" | "uncertain" | "unavailable") {
+            return Ok(false);
+        }
+        let started: i64 = row.get(2).map_err(database_error)?;
+        let evidence: Evidence = stored(&row.get::<_, String>(3).map_err(database_error)?)?;
+        if status == "unavailable" {
+            if evidence.not_sent_since_due.is_some() {
+                continue;
+            }
+            return Ok(false);
+        }
+        // A newer or recent claim may still be answered.
+        if status == "claimed" && started > at - RECENT_CLAIM_SECONDS {
+            continue;
+        }
+        if evidence.loss_pause.is_some() {
+            return Ok(false);
+        }
+        if newest.is_none() {
+            newest = Some((row.get::<_, String>(0).map_err(database_error)?, evidence));
+        }
+        lost += 1;
+    }
+    let Some((id, mut evidence)) = newest else {
+        return Ok(false);
+    };
+    evidence.loss_pause = Some(LossPause::Paused);
+    db.execute(
+        "UPDATE attempts SET evidence=?2 WHERE id=?1",
+        params![id, wire(&evidence)?],
+    )
+    .map_err(database_error)?;
+    worker::pause(db, campaign, revision)?;
+    Ok(true)
+}
+
+/// Give back the run of a claim which sent nothing, and keep a single record
+/// for an unbroken stretch of them.
+fn return_unsent_run(db: &Connection, claim: &Claim) -> Result<()> {
+    db.execute(
+        "UPDATE campaigns SET used=used-1 WHERE id=?1 AND revision=?2 AND used>0",
+        params![claim.campaign, claim.revision],
+    )
+    .map_err(database_error)?;
+    let id = claim.id.to_string();
+    let (due, raw): (i64, String) = db
+        .query_row(
+            "SELECT due,evidence FROM attempts WHERE id=?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(database_error)?;
+    let previous: Option<(String, String)> = db
+        .query_row(
+            "SELECT id,evidence FROM attempts WHERE campaign=?1 AND revision=?2 AND due<?3
+             ORDER BY due DESC LIMIT 1",
+            params![claim.campaign, claim.revision, due],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(database_error)?;
+    let Some((previous, earlier)) = previous else {
+        return Ok(());
+    };
+    let Some(since) = stored::<Evidence>(&earlier)?.not_sent_since_due else {
+        return Ok(());
+    };
+    let mut evidence: Evidence = stored(&raw)?;
+    evidence.not_sent_since_due = Some(since);
+    db.execute("DELETE FROM attempts WHERE id=?1", [previous])
+        .map_err(database_error)?;
+    db.execute(
+        "UPDATE attempts SET evidence=?2 WHERE id=?1",
+        params![id, wire(&evidence)?],
+    )
+    .map_err(database_error)?;
+    Ok(())
 }
 
 fn lead_is_valid(lead: &Lead, plan: &Plan) -> bool {
@@ -1357,7 +1501,7 @@ fn candidate_evidence(
 }
 
 fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
-    let (status, evidence) = match result {
+    let (status, mut evidence) = match result {
         DiscoveryResult::Completed {
             leads,
             model,
@@ -1392,12 +1536,28 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
                 ..Evidence::default()
             },
         ),
+        DiscoveryResult::NotConnected => (
+            "unavailable",
+            Evidence {
+                not_sent_since_due: Some(claim.due),
+                ..Evidence::default()
+            },
+        ),
         DiscoveryResult::Uncertain => ("uncertain", Evidence::default()),
     };
     let mut db = open(root, false)?.ok_or(Error::StoreUnavailable)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database_error)?;
+    // A late result keeps the mark left on its claim while it had none.
+    let earlier: String = tx
+        .query_row(
+            "SELECT evidence FROM attempts WHERE id=?1",
+            [claim.id.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(database_error)?;
+    evidence.loss_pause = stored::<Evidence>(&earlier)?.loss_pause;
     if tx
         .execute(
             "UPDATE attempts SET status=?2,evidence=?3 WHERE id=?1 AND status='claimed'",
@@ -1410,6 +1570,15 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
     }
     if status == "completed" {
         advance::admit_from_search_plan(&tx, &claim, &evidence)?;
+    }
+    if evidence.not_sent_since_due.is_some() {
+        return_unsent_run(&tx, &claim)?;
+    }
+    if status == "uncertain"
+        && Uuid::parse_str(&claim.campaign)
+            .is_ok_and(|id| revision(&tx, id, claim.revision).is_ok())
+    {
+        pause_after_losses(&tx, &claim.campaign, claim.revision, claim.at)?;
     }
     tx.commit().map_err(database_error)?;
     Ok(attempt_receipt(

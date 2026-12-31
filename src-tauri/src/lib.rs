@@ -101,6 +101,7 @@ mod saved_cv_inspection;
 mod schedule_commands;
 mod search_schedule;
 mod search_schedule_store;
+mod secret_entry;
 mod sqlite_header;
 mod stopped_save;
 #[cfg_attr(unix, path = "store_file_unix.rs")]
@@ -623,6 +624,7 @@ pub fn run() {
             campaign::worker::update_goal_campaign_control,
             campaign::worker::manage_installed_campaign_worker,
             goal_agent::gmail_mandate::manage_goal_gmail_mandate,
+            goal_agent::employer_exclusions::manage_employer_exclusions,
             career_document_commands::list_career_documents,
             career_document_commands::check_career_document_import,
             career_document_picker::choose_career_document,
@@ -707,6 +709,8 @@ pub fn run() {
             provider_connection_commands::get_provider_catalog_state,
             provider_connection_actions::configure_provider_connection,
             provider_connection_actions::connect_gmail_account,
+            provider_connection_actions::stop_gmail_sign_in,
+            secret_entry::get_secret_entry,
             provider_connection_actions::disconnect_provider_connection,
             provider_connection_actions::revoke_google_grant,
             provider_connection_actions::prepare_provider_legacy_reconnection,
@@ -859,6 +863,8 @@ pub fn run() {
             vacancy_commands::check_vacancy_assessment,
             vacancy_commands::list_vacancy_assessments,
             campaign::matching::shortlist::list_goal_campaign_shortlist,
+            campaign::source_check::read_vacancy_check,
+            campaign::source_check::check_vacancy_again,
             application_commands::prepare_application_review,
             application_commands::dismiss_application_review,
             application_commands::approve_application_review,

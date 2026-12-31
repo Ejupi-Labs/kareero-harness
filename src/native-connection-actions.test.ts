@@ -127,4 +127,36 @@ describe('native connection action boundary', () => {
     expect(await native.checkSavedLocalModel(id, generation)).toEqual({status: 'unavailable'});
   });
 
+  it('reads how a secret is entered and prefers the window', async () => {
+    const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>();
+    const native = createNativeConnectionActions(call);
+    for (const [nativeEntry, terminalEntry, expected] of [[true, false, 'window'], [true, true, 'window'], [false, true, 'terminal'], [false, false, 'unavailable']] as const) {
+      call.mockResolvedValueOnce({nativeEntry, terminalEntry});
+      expect(await native.secretEntry()).toBe(expected);
+      expect(call).toHaveBeenLastCalledWith('get_secret_entry');
+    }
+    for (const reply of [null, {nativeEntry: true}, {nativeEntry: 1, terminalEntry: false}, {nativeEntry: true, terminalEntry: false, extra: true}]) {
+      call.mockResolvedValueOnce(reply);
+      expect(await native.secretEntry()).toBeNull();
+    }
+    call.mockRejectedValueOnce(new Error('private'));
+    expect(await native.secretEntry()).toBeNull();
+  });
+
+  it('stops a sign-in by its request and accepts only the matching answer', async () => {
+    const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async () => ({requestId, stopped: true}));
+    const native = createNativeConnectionActions(call);
+    expect(await native.stopSignIn(requestId)).toBe('stopping');
+    expect(call).toHaveBeenCalledExactlyOnceWith('stop_gmail_sign_in', {input: {requestId}});
+    call.mockResolvedValueOnce({requestId, stopped: false});
+    expect(await native.stopSignIn(requestId)).toBe('not_waiting');
+    for (const reply of [{requestId: id, stopped: true}, {requestId, stopped: 'yes'}, {requestId, stopped: true, extra: 1}]) {
+      call.mockResolvedValueOnce(reply as never);
+      expect(await native.stopSignIn(requestId)).toBe('unconfirmed');
+    }
+    call.mockRejectedValueOnce(new Error('private'));
+    expect(await native.stopSignIn(requestId)).toBe('unconfirmed');
+    expect(await native.stopSignIn('not-an-id')).toBe('unconfirmed');
+    expect(call).toHaveBeenCalledTimes(6);
+  });
 });

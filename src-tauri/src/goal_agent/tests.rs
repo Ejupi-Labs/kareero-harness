@@ -3,6 +3,7 @@ use super::*;
 mod captured_packet_attachments;
 mod employer_replies;
 mod employer_reply_journey;
+mod excluded_employers;
 #[cfg(target_os = "linux")]
 mod expiring_batch_transport;
 #[path = "network_mail_journey.rs"]
@@ -1653,6 +1654,10 @@ impl Mail for CampaignMailFixture {
     }
 }
 
+/// The posting a returning person checks again before sending, when the
+/// journey has one.
+type Returning<'a> = Option<&'a dyn Fn() -> provider_connections::greenhouse::PostingObservation>;
+
 pub(crate) async fn exercise_campaign_gmail(
     root: &Path,
     goal: &str,
@@ -1660,7 +1665,7 @@ pub(crate) async fn exercise_campaign_gmail(
     source: &crate::vacancy_assessment::EvidenceSource,
     letter_version: &str,
     documents: [&[u8]; 2],
-    lost: bool,
+    (lost, returning): (bool, Returning<'_>),
 ) {
     exercise_scoped_gmail(
         root,
@@ -1669,7 +1674,7 @@ pub(crate) async fn exercise_campaign_gmail(
         source,
         (letter_version, "letter.docx"),
         documents,
-        lost,
+        (lost, returning),
     )
     .await;
 }
@@ -2045,7 +2050,7 @@ pub(crate) async fn exercise_panta_gmail(
         source,
         (letter_version, "Cover letter.docx"),
         documents,
-        lost,
+        (lost, None),
     )
     .await;
 }
@@ -2057,9 +2062,36 @@ async fn exercise_scoped_gmail(
     source: &crate::vacancy_assessment::EvidenceSource,
     (letter_version, letter_filename): (&str, &str),
     documents: [&[u8]; 2],
-    lost: bool,
+    (lost, returning): (bool, Returning<'_>),
 ) {
+    use crate::campaign::source_check;
     let store = Store::new(root);
+    let checked = match &binding {
+        MailPacketBinding::Campaign(packet) => returning.map(|_| packet.clone()),
+        MailPacketBinding::Panta(_) => None,
+    };
+    let check = |listed: bool| {
+        let packet = checked.clone().unwrap();
+        let answer = if listed {
+            let source = returning.unwrap()();
+            source_check::Reread::Answered(Box::new(crate::campaign::RouteOutcome::Greenhouse(
+                provider_connections::greenhouse::VerifyOutcome::Verified(Box::new(source)),
+            )))
+        } else {
+            source_check::Reread::Gone
+        };
+        async move {
+            source_check::check(
+                root,
+                packet.campaign_id,
+                packet.assessment_id,
+                crate::campaign::now,
+                |_| std::future::ready(answer),
+            )
+            .await
+            .unwrap()
+        }
+    };
     let mail = CampaignMailFixture {
         sent: Mutex::default(),
         lost,
@@ -2115,6 +2147,16 @@ async fn exercise_scoped_gmail(
             mandate_id: approved.mandate_id.clone().unwrap(),
         }
     };
+    if returning.is_some() {
+        assert_eq!(
+            review(binding.clone(), "hiring@example.invalid")
+                .err()
+                .unwrap()
+                .code,
+            "vacancy_check_needed"
+        );
+        assert_eq!(check(true).await["result"], "unchanged");
+    }
     assert_eq!(
         review(binding.clone(), "other@example.invalid")
             .err()
@@ -2134,6 +2176,45 @@ async fn exercise_scoped_gmail(
     let send = approval();
     assert!(mail.sent.lock().unwrap().is_empty());
     let send_wire = serde_json::to_string(&send).unwrap();
+    if returning.is_some() {
+        // The posting closes between the approval and the send.
+        assert_eq!(check(false).await["result"], "closed");
+        let refused = delivery::send(
+            root,
+            &live,
+            &mail,
+            serde_json::from_str(&send_wire).unwrap(),
+        )
+        .await;
+        assert_eq!(refused.err().unwrap().code, "vacancy_closed");
+        assert!(mail.sent.lock().unwrap().is_empty());
+        // With the employer excluded as well, that is the reason named, and a
+        // check which finds the posting unchanged lifts no exclusion.
+        let owner = uuid::Uuid::parse_str(goal).unwrap();
+        let excluded = exclude_employer_of(root, owner, &source.vacancy_id);
+        for listed_again in [false, true] {
+            if listed_again {
+                assert_eq!(check(true).await["result"], "unchanged");
+            }
+            let refused = delivery::send(
+                root,
+                &live,
+                &mail,
+                serde_json::from_str(&send_wire).unwrap(),
+            )
+            .await;
+            assert_eq!(refused.err().unwrap().code, "employer_excluded");
+            assert_eq!(
+                review(binding.clone(), "hiring@example.invalid")
+                    .err()
+                    .unwrap()
+                    .code,
+                "employer_excluded"
+            );
+        }
+        assert!(mail.sent.lock().unwrap().is_empty());
+        allow_employer_again(root, owner, excluded);
+    }
     let saved = delivery::send(
         root,
         &live,
@@ -2183,6 +2264,18 @@ async fn exercise_scoped_gmail(
                 ),
             ]
         );
+    }
+    if returning.is_some() {
+        // The same request again answers with the recorded outcome.
+        delivery::send(
+            root,
+            &live,
+            &mail,
+            serde_json::from_str(&send_wire).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mail.sent.lock().unwrap().len(), 1);
     }
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -2414,6 +2507,51 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
 
     let attempt = Uuid::new_v4();
     let placement = request(attempt, stopped.revision);
+    let vacancy = reviewed_packet.source().vacancy_id.clone();
+    let excluded = |run: &dyn Fn() -> Option<&'static str>| {
+        use super::employer_exclusions::{Input, execute};
+        let listed = execute(
+            root,
+            Input::Add {
+                goal_id: goal.clone(),
+                name: "Excluded employer".into(),
+                domain: None,
+                all_goals: false,
+                vacancy_id: Some(vacancy.clone()),
+                include_board: false,
+            },
+        )
+        .unwrap();
+        let revision = companion_application::status(root, &goal, attempt)
+            .unwrap()
+            .revision;
+        assert_eq!(run(), Some("employer_excluded"));
+        assert_eq!(
+            companion_application::status(root, &goal, attempt)
+                .unwrap()
+                .revision,
+            revision
+        );
+        execute(
+            root,
+            Input::Remove {
+                goal_id: goal.clone(),
+                id: listed["entries"][0]["id"].as_str().unwrap().into(),
+            },
+        )
+        .unwrap();
+    };
+    excluded(&|| {
+        companion_application::reserve_placement(
+            root,
+            &goal,
+            &placement,
+            binding.clone(),
+            documents.clone(),
+        )
+        .err()
+        .map(|error| error.code)
+    });
     let reserved = companion_application::reserve_placement(
         root,
         &goal,
@@ -2471,6 +2609,16 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
     )
     .unwrap();
     assert_eq!(placed.receipt.unwrap().state, State::Placed);
+    excluded(&|| {
+        companion_application::approve(
+            root,
+            &goal,
+            &request(attempt, placed.revision),
+            binding.clone(),
+        )
+        .err()
+        .map(|error| error.code)
+    });
     let approved = companion_application::approve(
         root,
         &goal,
@@ -2479,6 +2627,11 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
     )
     .unwrap();
     let submission = request(attempt, approved.revision);
+    excluded(&|| {
+        companion_application::claim(root, &goal, &submission, || Ok(binding.clone()))
+            .err()
+            .map(|error| error.code)
+    });
     let mut stale_witness = binding.clone();
     stale_witness.form_witness_digest = "0".repeat(64);
     let mut stale_inspection = binding.clone();
@@ -2566,4 +2719,32 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
             .revision,
         verified.revision
     );
+}
+
+/// Exclude the employer of one job; the returned identity allows it again.
+pub(crate) fn exclude_employer_of(root: &Path, goal: uuid::Uuid, vacancy: &str) -> String {
+    let listed = employer_exclusions::execute(
+        root,
+        employer_exclusions::Input::Add {
+            goal_id: goal.to_string(),
+            name: "Synthetic excluded employer".into(),
+            domain: None,
+            all_goals: true,
+            vacancy_id: Some(vacancy.into()),
+            include_board: false,
+        },
+    )
+    .unwrap();
+    listed["entries"][0]["id"].as_str().unwrap().into()
+}
+
+pub(crate) fn allow_employer_again(root: &Path, goal: uuid::Uuid, id: String) {
+    employer_exclusions::execute(
+        root,
+        employer_exclusions::Input::Remove {
+            goal_id: goal.to_string(),
+            id,
+        },
+    )
+    .unwrap();
 }

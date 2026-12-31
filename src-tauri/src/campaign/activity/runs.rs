@@ -156,7 +156,7 @@ pub(in crate::campaign) fn check_recorded(
     {
         return Err(Error::ReviewUnavailable);
     }
-    if unresolved(tx, &id, revision).map_err(|_| Error::StoreUnavailable)? != (false, false) {
+    if recently_claimed(tx, &id, checked_at)? {
         return Err(Error::UncertainAttempt);
     }
     let attempt = exact(

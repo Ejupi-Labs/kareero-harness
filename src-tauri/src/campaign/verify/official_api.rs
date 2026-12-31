@@ -330,6 +330,7 @@ where
                 authority: review.target.authority.clone(),
                 apply_url: None,
             }),
+            later_check: None,
         });
         update(tx, reference.campaign_id, reference.operation_id, &evidence)?;
         (review.target, id, revision)

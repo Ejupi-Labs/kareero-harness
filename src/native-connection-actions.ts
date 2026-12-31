@@ -11,10 +11,17 @@ export type ConnectionAction =
   | {kind: 'revoke'; id: string; generation: string}
   | {kind: 'legacy'};
 export type ActionOutcome = 'configured' | 'connected' | 'disconnected' | 'revoked' | 'revocation_unconfirmed' |
-  'cancelled' | 'expired' | 'refused' | 'unsupported' | 'unavailable' | 'connection_changed' | 'busy' | 'prepared';
+  'cancelled' | 'expired' | 'refused' | 'unsupported' | 'unavailable' | 'connection_changed' | 'busy' | 'prepared' |
+  'revoked_left_in_store' | 'revocation_unconfirmed_left_in_store' | NewConnectionFailure;
+/** Why a new OpenAI or Gmail connection was not made, where the native side can tell. */
+export type NewConnectionFailure = 'store_missing' | 'store_locked' | 'store_timeout' | 'not_stored' |
+  'secret_unusable' | 'entry_unavailable' | 'no_browser' | 'client_refused' | 'google_unreachable' | 'left_in_store';
+/** Where a secret is typed here: a window Kareero opens, only the terminal helper, or nowhere. */
+export type SecretEntry = 'window' | 'terminal' | 'unavailable';
 export type ActionResult = {requestId: string; outcome: ActionOutcome; connection: NativeConnectionStatus | null};
-export type ActionRead = {state: 'pending' | 'unknown'; result: null} | {state: 'settled'; result: ActionResult};
-export type MarkerRead = {state: 'none'; requestId: null; result: null} | {state: 'pending' | 'unknown'; requestId: string; result: null} | {state: 'settled'; requestId: string; result: ActionResult} | {state: 'unavailable'; requestId: null; result: null};
+/** `waiting` is a Google sign-in which waits for Google's answer, so it can be stopped. */
+export type ActionRead = {state: 'pending' | 'waiting' | 'unknown'; result: null} | {state: 'settled'; result: ActionResult};
+export type MarkerRead = {state: 'none'; requestId: null; result: null} | {state: 'pending' | 'waiting' | 'unknown'; requestId: string; result: null} | {state: 'settled'; requestId: string; result: ActionResult} | {state: 'unavailable'; requestId: null; result: null};
 export type ReportedModel = {id: string; label: string; source: 'reported'};
 export type SavedLocalModelCheck =
   | {status: 'stale' | 'unavailable' | 'needs_model' | 'incompatible'}
@@ -27,7 +34,9 @@ const exact = (value: unknown, keys: string[]): value is Record<string, unknown>
 export const validPort = (port: number) => Number.isSafeInteger(port) && port > 0 && port <= 65535;
 export const validModel = (model: string, copilot = false) => model.length > 0 && model.length <= 128 && !model.startsWith('-') && !/^sk-[A-Za-z0-9_-]{20,}$/i.test(model) && /^[A-Za-z0-9_.:/-]+$/.test(model) && (!copilot || (!/[:/]/.test(model) && !/^(auto|fusion)$/i.test(model)));
 export const validGoogleClientId = (value: string) => value.length <= 256 && /^[A-Za-z0-9.-]+\.apps\.googleusercontent\.com$/.test(value);
-const outcomes: readonly string[] = ['configured', 'connected', 'disconnected', 'revoked', 'revocation_unconfirmed', 'cancelled', 'expired', 'refused', 'unsupported', 'unavailable', 'connection_changed', 'busy', 'prepared'];
+const outcomes: readonly string[] = ['configured', 'connected', 'disconnected', 'revoked', 'revocation_unconfirmed', 'cancelled', 'expired', 'refused', 'unsupported', 'unavailable', 'connection_changed', 'busy', 'prepared',
+  'store_missing', 'store_locked', 'store_timeout', 'not_stored', 'secret_unusable', 'entry_unavailable', 'no_browser', 'client_refused', 'google_unreachable', 'left_in_store',
+  'revoked_left_in_store', 'revocation_unconfirmed_left_in_store'];
 
 function parseResult(value: unknown, requestId: string): ActionResult | null {
   if (!exact(value, ['requestId', 'outcome', 'connection']) || value.requestId !== requestId || typeof value.outcome !== 'string' || !outcomes.includes(value.outcome)) return null;
@@ -60,7 +69,7 @@ export function createNativeConnectionActions(call: Invoke = (command, args) => 
     if (!exact(value, ['requestId','state','result'])) return unavailable;
     if (value.state === 'none' && value.requestId === null && value.result === null) return {state:'none',requestId:null,result:null};
     if (typeof value.requestId !== 'string' || !uuid(value.requestId)) return unavailable;
-    if ((value.state === 'pending' || value.state === 'unknown') && value.result === null) return {state:value.state,requestId:value.requestId,result:null};
+    if ((value.state === 'pending' || value.state === 'waiting' || value.state === 'unknown') && value.result === null) return {state:value.state,requestId:value.requestId,result:null};
     const result = value.state === 'settled' ? parseResult(value.result,value.requestId) : null;
     return result ? {state:'settled',requestId:value.requestId,result} : unavailable;
   };
@@ -75,7 +84,7 @@ export function createNativeConnectionActions(call: Invoke = (command, args) => 
       try {
         const answer = await call('read_provider_connection_action', {input: {requestId}});
         if (!exact(answer, ['requestId', 'state', 'result']) || answer.requestId !== requestId) return {state: 'unknown', result: null};
-        if ((answer.state === 'pending' || answer.state === 'unknown') && answer.result === null) return {state: answer.state, result: null};
+        if ((answer.state === 'pending' || answer.state === 'waiting' || answer.state === 'unknown') && answer.result === null) return {state: answer.state, result: null};
         const result = answer.state === 'settled' ? parseResult(answer.result, requestId) : null;
         return result ? {state: 'settled', result} : {state: 'unknown', result: null};
       } catch { return {state: 'unknown', result: null}; }
@@ -83,6 +92,23 @@ export function createNativeConnectionActions(call: Invoke = (command, args) => 
     async latest(): Promise<MarkerRead> {
       try { return marker(await call('read_provider_connection_action', {input:{requestId:null}})); }
       catch { return {state:'unavailable',requestId:null,result:null}; }
+    },
+    /** Fixed for a build. Reads no password store. Null when the answer cannot be read. */
+    async secretEntry(): Promise<SecretEntry | null> {
+      try {
+        const answer = await call('get_secret_entry');
+        if (!exact(answer, ['nativeEntry', 'terminalEntry']) || typeof answer.nativeEntry !== 'boolean' || typeof answer.terminalEntry !== 'boolean') return null;
+        return answer.nativeEntry ? 'window' : answer.terminalEntry ? 'terminal' : 'unavailable';
+      } catch { return null; }
+    },
+    /** Ends a wait for Google. The stopped request still reports its own result. */
+    async stopSignIn(requestId: string): Promise<'stopping' | 'not_waiting' | 'unconfirmed'> {
+      if (!uuid(requestId)) return 'unconfirmed';
+      try {
+        const answer = await call('stop_gmail_sign_in', {input: {requestId}});
+        if (!exact(answer, ['requestId', 'stopped']) || answer.requestId !== requestId || typeof answer.stopped !== 'boolean') return 'unconfirmed';
+        return answer.stopped ? 'stopping' : 'not_waiting';
+      } catch { return 'unconfirmed'; }
     },
     async catalog(): Promise<'currentOrAbsent' | 'legacyReconnectionRequired' | 'unavailable'> {
       try { const result = await call('get_provider_catalog_state'); return result === 'currentOrAbsent' || result === 'legacyReconnectionRequired' ? result : 'unavailable'; }

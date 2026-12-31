@@ -13,7 +13,7 @@ The contract describes values across the native boundary. Command names and regi
 - The bundled main webview calls `list_provider_connections` without arguments and receives `ConnectionStatus[]` or the fixed error `connection_status_unavailable`. The command reads the same local catalog as goal agent choices, including configured entries that are currently unusable. An absent catalog returns an empty list without creating the catalog or its directory. Reading Settings does not open the vault or contact providers. Credential presence may be unknown until an explicit test.
 - Native catalog inspection can report `legacyReconnectionRequired` for the unpublished v1 test format. Explicit recovery retains the old records and vault entries, disables the previous connections and enables fresh setup with new IDs and revisions. Earlier approvals remain invalid. Recovery makes no Google revocation request. It is transactional and preserves malformed data if validation fails.
 - `configureProvider(input) -> ConnectionStatus` validates the route and model and binds a separately acquired native vault credential reference. Secrets do not cross the renderer boundary. A protected native entry operation, if supported by the platform, writes directly to the system vault; otherwise the operation reports unavailable. Destination and credential are bound together. Connection tests are explicit.
-- `disconnectConnection(id) -> ConnectionStatus` disables the connection and removes its owned secret. CLI sign-in and its credentials remain under the user's control. Google revocation is a separate explicit action, because Google documents that it can revoke all scopes granted to the same project. Its result distinguishes confirmed and unconfirmed remote revocation.
+- `disconnectConnection(id) -> ConnectionStatus` removes the connection's owned secret, then disables the connection. CLI sign-in and its credentials remain under the user's control. Google revocation is a separate explicit action, because Google documents that it can revoke all scopes granted to the same project. Its result distinguishes confirmed and unconfirmed remote revocation.
 - `generate(turn) -> GenerationResult` accepts an instruction, bounded explicitly selected session context, connection ID and revision. It returns only a bounded typed proposal or a closed failure, not direct tool authority. Messages and model response belong to the agent session; the settings interface never receives credentials. Results are `completed`, `refused`, `cancelled`, `timeout` or `unavailable`.
 - `beginGmailAuthorization(clientId, clientSecretRef) -> AuthorizationAttempt` initiates system-browser OAuth with `gmail.send`, OpenID identity, PKCE and state; a client secret, if required by the registered desktop client, comes from the vault. `AuthorizationAttempt` exposes an opaque ID and `pending`, `connected`, `denied`, `expired` or `unavailable`, never a code or token.
 - The agent session owner performs `review_application`, one-use `approve_application`, durable claim, and duplicate protection. The connector does not expose a generic renderer send command. Its native boundary resolves a configured account, then accepts the same account and revision plus the already claimed immutable attempt, RFC Message-ID, recipient, subject, body and named attachment bytes. Its result is `Sent` with Google's message ID, `NotSent` only with affirmative evidence of failure before possible submission, or `Uncertain`. A successful response proves API acceptance, not recipient delivery.
@@ -26,20 +26,97 @@ The bundled main window calls these commands with an `{ input }` envelope. Each 
 | Command | Input fields in addition to `requestId` |
 | --- | --- |
 | `configure_provider_connection` | `route` with `kind: api_key` and `model`, `kind: local_server` with `port` and `model`, or `kind: copilot_subscription` and `model`. The native layer chooses the official subscription runtime. |
-| `connect_gmail_account` | `clientId`, `useNativeClientSecret`. When requested, the native credential dialog acquires the client secret. The system browser handles Google's consent. |
-| `disconnect_provider_connection` | `id`, `generation`, `kind` equal to `provider` or `gmail`. This disables the exact saved connection locally. |
+| `connect_gmail_account` | `clientId`, `useNativeClientSecret`. When requested, a protected Kareero window acquires the client secret. The system browser handles Google's consent. |
+| `disconnect_provider_connection` | `id`, `generation`, `kind` equal to `provider` or `gmail`. This removes the secret of the exact saved connection and disables it locally, as [Removing a secret](#removing-a-secret) describes. |
 | `revoke_google_grant` | `id`, `generation` of the Gmail connection. The person separately reviews the effect on the Google project's grant. |
 | `prepare_provider_legacy_reconnection` | No further fields. After explicit review of a legacy catalog, disable its old connections and prepare for fresh setup. |
 
-A mutation returns `{ requestId, outcome, connection }`. `connection` is a `ConnectionStatus` or `null`. The outcome is `configured`, `connected`, `disconnected`, `revoked`, `revocation_unconfirmed`, `prepared`, `cancelled`, `expired`, `refused`, `unsupported`, `unavailable`, `connection_changed` or `busy`. Catalog recovery returns `prepared` with a null connection. Disconnection and revocation require the current stored revision. The renderer never receives or provides a credential, runtime pathname, authorization URI, callback output or provider error.
+A mutation returns `{ requestId, outcome, connection }`. `connection` is a `ConnectionStatus` or `null`. The outcome is `configured`, `connected`, `disconnected`, `revoked`, `revocation_unconfirmed`, `revoked_left_in_store`, `revocation_unconfirmed_left_in_store`, `prepared`, `cancelled`, `expired`, `refused`, `unsupported`, `unavailable`, `connection_changed`, `busy`, `store_missing`, `store_locked`, `store_timeout`, `not_stored`, `secret_unusable`, `entry_unavailable`, `no_browser`, `client_refused`, `google_unreachable` or `left_in_store`. [Outcomes of a new connection](#outcomes-of-a-new-connection) gives the cause of each. Catalog recovery returns `prepared` with a null connection. Disconnection and revocation require the current stored revision. The renderer never receives or provides a credential, runtime pathname, authorization URI, callback output or provider error.
 
 `get_provider_catalog_state` takes no arguments and returns `currentOrAbsent` or `legacyReconnectionRequired`. This read does not create, migrate or disable any catalog record. Settings offers recovery only for the legacy state and checks the updated catalog before acknowledging the operation. Terminal setup shares the native Settings admission ledger and the recovery boundary.
 
-`read_provider_connection_action({ input: { requestId } })` returns `{ requestId, state, result }`. Pass the original UUID to check a specific action. Pass `null` to read the last unresolved marker on Settings open. `state` is `none` with `requestId: null`, `pending`, `settled` with the original mutation result, or `unknown` with no result. A repeated or conflicting request ID cannot start another operation. The native worker records only the admitted request identity before a side effect and keeps outcome details in process. After a lost response, use the correlated read and refresh the separate inventory when settled. After a restart, the unresolved identity remains available with state `unknown`. Neither status read starts a mutation or retries the original request.
+`read_provider_connection_action({ input: { requestId } })` returns `{ requestId, state, result }`. Pass the original UUID to check a specific action. Pass `null` to read the last unresolved marker on Settings open. `state` is `none` with `requestId: null`, `pending`, `waiting` while a Google sign-in waits for Google's answer and can be stopped, `settled` with the original mutation result, or `unknown` with no result. A repeated or conflicting request ID cannot start another operation. The native worker records only the admitted request identity before a side effect and keeps outcome details in process. After a lost response, use the correlated read and refresh the separate inventory when settled. After a restart, the unresolved identity remains available with state `unknown`. Neither status read starts a mutation or retries the original request.
 
 `acknowledge_provider_connection_action({ input: { requestId } })` uses the same result shape and clears only the matching marker when no action is running. A confirmed settlement can be acknowledged when its outcome is shown and the inventory has refreshed. An unknown outcome requires the person's explicit acknowledgement after inspecting the current inventory. Acknowledgement does not retry the operation or make the original UUID reusable. A new action requires a fresh review and request ID.
 
 `list_provider_models({ input })` is a separate, explicit discovery operation with `input` equal to `{ kind: local_server, port }` or `{ kind: copilot_subscription }`. The port is an integer in `1..65535`. It returns `{ outcome, models }` with `outcome` equal to `available`, `refused`, `unsupported` or `unavailable`. Models contain `id`, `label` and `source: reported`. Model IDs accept up to 128 ASCII letters, digits or `_.:/-` and cannot start with a hyphen. Copilot also rejects `/`, `:`, `auto` and `fusion`. Labels contain up to 128 characters without control characters. Connection discovery does not generate a message or invoke a model. API-key configuration takes the model identifier entered by the person. The renderer does not invent an available model when discovery is unavailable.
+
+## Entering a secret
+
+The page sends only a model name, or a client ID and a yes or no. A secret is typed only into a protected Kareero window or a hidden terminal prompt, and native code alone receives it.
+
+`get_secret_entry` takes no arguments and returns `{ nativeEntry, terminalEntry }`, the two facts the portal password list already reports. It opens no password store, contacts nobody and belongs to the permission which lets the main window read connection status.
+
+| System | `nativeEntry` | `terminalEntry` | How a secret is entered from Settings |
+| --- | --- | --- | --- |
+| Windows | true | false | The Windows credential window |
+| Linux | true | true | A Kareero window. The terminal helper stays available |
+| macOS | false | true | The terminal helper. A window comes later, when one can be looked at on a Mac |
+| Any other | false | false | Not offered |
+
+Asking for a secret and storing it are separate native steps. A request runs in this order.
+
+1. Is another connection change open or waiting for review? If so the outcome is `busy` and nothing is asked.
+2. Can the password store save? Kareero saves a random test value and removes it, so any unlock window appears before a secret is typed and before Google opens. No store or no default keyring gives `store_missing`. A store which stays locked, whose unlock window is closed or not answered within its limit, or which refuses gives `store_locked`. A store which does not answer in time gives `store_timeout`. The unlock window has a fixed limit of at most two minutes. These three outcomes are returned only by this step.
+3. Ask for the secret, outside the asynchronous runtime. While Kareero asks, the request is held in memory: its read answers `pending`, another change answers `busy`, and no durable marker exists. Closing Kareero here leaves nothing behind.
+4. Record the durable marker, then do the work. For Gmail a typed client secret stays in memory while the person is at Google. It is saved only together with Google's token, after consent has succeeded: first the secret, then the token. Ending or killing Kareero or the helper while it waits for Google therefore leaves no secret. Ending or killing it in the short moment after consent, while the two values are being saved, can leave an entry which no connection uses. The same holds for the short moment between saving an OpenAI key and recording its connection. A save which fails gives `not_stored`, after Kareero has removed what that sign-in or setup had written. When a removal cannot be done or confirmed, the outcome is `left_in_store` and its sentence says what may remain and where.
+
+The marker file is never changed in place: Kareero writes a complete new file beside it and renames it over the old one. An interruption leaves the old file or the new one. An empty marker file records nothing.
+
+A request which ends at steps 2 or 3 has written no marker. Its result is read as `settled` while the process lives, its ID cannot be used again, and acknowledging it answers `none`.
+
+One shared check serves the window and the helper. It removes spaces at both ends and refuses an empty value, one over 4096 bytes, one with a space or a character outside printable ASCII, and a Google client ID given as the client secret.
+
+The Linux window is modal and attached to the main window. It needs a visible main window, not a focused one. It hides what is typed, keeps its save button inactive while the field is empty, and clears the field after reading it. A value the shared check refuses keeps the window open and says why. Cancel, Escape and closing the window give `cancelled`. A window which cannot be shown gives `entry_unavailable`.
+
+| Window | Title | Text | Field | Buttons |
+| --- | --- | --- | --- | --- |
+| OpenAI | Connect OpenAI | Paste your OpenAI API key. Kareero keeps it in your computer’s password store. | API key | Cancel, Save key |
+| Google | Connect Gmail | Paste the client secret that Google gave you with your client ID. Kareero keeps it in your computer’s password store, then opens Google in your browser. | Client secret | Cancel, Continue |
+
+An unusable value shows **This is empty, too long, or has a space or a character that cannot be used. Copy it again and paste it here.** A client ID given as the secret shows **This is the client ID. Paste the client secret.**
+
+## Signing in to Google
+
+Consent has five minutes. Each connection to the loopback callback gets a few seconds to send its request, so a silent one cannot hold back the real answer. Kareero reads at most ten requests; a connection which sends none is not counted.
+
+`stop_gmail_sign_in({ input: { requestId } })` returns `{ requestId, stopped }`. `stopped` is true when that request was waiting for Google: Kareero ends the wait at once and settles the original request as `cancelled`. Nothing has been saved at that point. It is false for every other request, also one which has not reached Google or has already had Google's answer, and changes nothing. The terminal helper uses the same stop when Ctrl+C arrives, and on Linux and macOS also when the hang-up or terminate signal arrives.
+
+## Outcomes of a new connection
+
+| Outcome | Cause |
+| --- | --- |
+| `cancelled` | The window was closed or cancelled, or the sign-in was stopped |
+| `secret_unusable` | The shared check refused a value which could not be corrected in place |
+| `store_missing` | No password store, or no default keyring |
+| `store_locked` | The store stayed locked or refused before anything was asked |
+| `store_timeout` | The store did not answer in time before anything was asked |
+| `not_stored` | A later save could not be confirmed, and nothing of it remains |
+| `left_in_store` | A secret was saved, or may have been, for a connection which was not made, and Kareero could not remove it. After a disconnection the connection stays saved, so it can be tried again |
+| `entry_unavailable` | The window could not be shown |
+| `no_browser` | No web browser could be started. A browser which starts and then fails is not detected |
+| `expired` | Consent was not finished in time |
+| `refused` | Google's answer to the callback did not give the permission. For a key, Kareero refused the setup itself |
+| `client_refused` | The token request was answered 400, 401 or 403 |
+| `google_unreachable` | No answer to the token or identity request, or an answer of 408, 429 or 500 and above |
+| `unsupported` | This build cannot make this connection on this system |
+| `unavailable` | Any other cause, also an identity which Google has not verified or an address which Kareero cannot read |
+
+Only the status of Google's reply is read for these outcomes. Its text is neither shown nor logged. None of the outcomes of a new connection changes the catalog. A failed sign-in leaves no secret behind, except where `left_in_store` says so. Only `unavailable` and `connection_changed` ask the person to review the connections. Model requests, campaigns and portal passwords keep their present errors.
+
+## Removing a secret
+
+A locked password store can answer that it has no such entry. Before Kareero removes a secret on Linux it therefore asks for the unlock, with the same limit as before a save. A store which truly has no such entry counts as removed.
+
+`disconnect_provider_connection` and `revoke_google_grant` ask for the unlock before they change anything. When the store stays locked, does not answer or is missing, the outcome is `store_locked`, `store_timeout` or `store_missing`: the connection stays saved, nothing is removed, Google is not contacted, and the person can try again. A connection which owns no secret asks for no unlock.
+
+A disconnection removes the secrets first and disables the connection only when all are gone. When a removal fails, the outcome is `left_in_store` and the connection stays saved, so the person can disconnect again. Ending Kareero or the helper between the two leaves a saved connection whose secret is gone; disconnecting it again removes it from the list.
+
+A revocation needs Google's token. It reads it before it changes anything: when the store does not give it out, the outcome is `store_locked`, the connection stays saved and Google is not contacted. A token which the store truly does not have is no reason to refuse; the revocation then stays unconfirmed. The connection is disabled before Google is contacted. When the secrets cannot be removed afterwards, the outcome is `revoked_left_in_store` if Google confirmed, and `revocation_unconfirmed_left_in_store` if it did not. A connection whose revocation is unconfirmed stays in the list. It can be disconnected, which removes what is left and takes it off the list; it cannot be revoked again from Kareero.
+
+The same rule about the unlock covers the removal after a failed save and the removal of a saved portal password, whose record stays for a later attempt.
+
+The store check saves its test entry under a fixed name. It removes one left by an earlier attempt, and tries to remove its own also when the answer to the save did not arrive.
 
 ## Compatibility and failure rules
 

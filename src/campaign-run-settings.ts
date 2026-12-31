@@ -1,10 +1,10 @@
 import {
   type CampaignAction, type CampaignSettingsService, type RunSettings,
-  type WorkerState, type WorkerReview, type WorkerAction, workerRecoveryMessage,
+  type WorkerState, type WorkerReview, type WorkerAction, lostRepliesPauseText, workerRecoveryMessage,
 } from './local-campaign-run-settings';
 import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
-type CampaignSummary = { campaignId: string; revision: number; plan: {
+type CampaignSummary = { campaignId: string; revision: number; used?: number; plan: {
   goalId: string; query: string; expiresAt: number; maxRuns?: number;
 } };
 type Options = { campaign: CampaignSummary; service: CampaignSettingsService; makeId: () => string; back: () => void; backLabel?: string;
@@ -290,6 +290,9 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
     if (campaignState) {
       const current = campaignState;
       plan.append(element('p', current.revoked ? 'Authorization revoked.' : current.paused ? 'Paused.' : 'Authorized.'));
+      if (!current.revoked && current.paused && current.pausedAfterLostReplies) {
+        plan.append(element('p', lostRepliesPauseText(options.campaign.plan, options.campaign.used)));
+      }
       if (current.unsettled) {
         plan.append(element('p', 'An existing search is in progress or its outcome is uncertain.'));
         if (reviewUnconfirmed && !busy) {
@@ -303,7 +306,8 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
           control => change(current.paused ? 'resume' : 'pause', control));
         plan.append(campaignToggle);
         plan.append(element('p', current.backgroundEnabled ? 'Background search is allowed.' : 'Background search is off.'));
-        if (current.backgroundEnabled || device) {
+        // Where nothing starts the worker by itself, the person still allows its work here.
+        if (current.backgroundEnabled || deviceAvailable) {
           plan.append(button(current.backgroundEnabled ? 'Turn off background search' : 'Allow background search',
               () => change(current.backgroundEnabled ? 'disable_background' : 'enable_background')));
         }
@@ -328,8 +332,15 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
     worker.append(element('h2', 'Worker on this device'),
       element('p', 'Device controls apply to all campaigns authorized to run in the background on this device.'));
     if (!device) {
-      worker.append(element('p', deviceAvailable ? 'Automatic start is available on an installed Windows release.'
-        : 'Worker status unavailable.'));
+      const command = deviceAvailable ? campaignState?.workerCommand : undefined;
+      worker.append(element('p', command
+        ? 'This system does not start the worker by itself. Start it in a terminal with this command and keep the terminal open. Press Ctrl+C there to stop it.'
+        : deviceAvailable ? 'Automatic start is available on an installed Windows release.' : 'Worker status unavailable.'));
+      if (command) {
+        const code = element('code', command);
+        code.className = 'agent-verbatim';
+        worker.append(code);
+      }
     } else {
       const current = device;
       const registration = { missing: 'No sign-in task registered.', owned: 'Kareero sign-in task registered.',

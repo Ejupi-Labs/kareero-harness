@@ -110,6 +110,7 @@ it('discards a delayed preview after Back and focuses the results heading when t
 it.each([
   ['expired', 'expired'], ['newer_verified', 'newer revision'], ['refresh_inconclusive', 'inconclusive'],
   ['provenance_unavailable', 'could not be confirmed'],
+  ['posting_changed', 'changed since Kareero read it'], ['posting_closed', 'may have moved to another address'],
 ] as const)('reports the original %s hold without changing the saved goal or query', async (reason, wording) => {
   const { host, input, button } = mount({ preview: async () => ({ status: 'held', reason }) });
   input.value = 'Engineer'; input.form!.requestSubmit();
@@ -1689,6 +1690,16 @@ it('presents the unconfirmed exact preview as held and permits only its original
   await flush();
   expect(host.textContent).toContain('Original verification available.');
   expect(button('Review followed companies')).toBeUndefined();
+});
+
+it.each(['posting_changed', 'posting_closed'] as const)('accepts an opening which a later check withheld as %s', async withheld => {
+  const child: SavedGoalFeatureEntry<'verified_openings'> = { feature: 'verified_openings',
+    useCurrent: work => work('child'), returnToParent: () => undefined, close: () => {} };
+  const call = vi.fn().mockResolvedValueOnce({ ...page([]), unavailableSources: [withheld] })
+    .mockResolvedValueOnce({ status: 'held', reason: withheld });
+  const reader = nativeVerifiedOpenings(child, call)!;
+  await expect(reader.search({ terms: '', continuation: null })).resolves.toMatchObject({ unavailableSources: [withheld] });
+  await expect(reader.preview({ reference: opening.reference })).resolves.toEqual({ status: 'held', reason: withheld });
 });
 
 it('recognizes the protected hold at the native boundary without accepting an attached eligible result', async () => {
