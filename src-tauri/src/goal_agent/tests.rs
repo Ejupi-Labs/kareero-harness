@@ -8,6 +8,7 @@ mod excluded_employers;
 mod expiring_batch_transport;
 #[path = "network_mail_journey.rs"]
 mod network_mail_journey;
+mod saved_answers;
 mod saved_manual_listings;
 mod stopped_history;
 use crate::{
@@ -26,11 +27,13 @@ pub(crate) use employer_reply_journey::{
 };
 pub(crate) use network_mail_journey::submit_mail as network_mail_attempt;
 pub(crate) use network_mail_journey::{saved_mail_applications, submit_observed_mail};
+pub(crate) use saved_answers::save_elsewhere;
 use serde_json::value::to_raw_value;
 use std::{
     collections::VecDeque,
     sync::atomic::{AtomicUsize, Ordering},
 };
+pub(crate) use stopped_history::leave_a_stopped_save;
 pub(crate) use stopped_history::{before_submission, provider_reached};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -216,6 +219,8 @@ struct FakeMail {
     response: Mutex<Option<MailResult>>,
     checked: Mutex<Option<MailResult>>,
     envelopes: Mutex<Vec<Envelope>>,
+    /// Another process starts to save this profile as Gmail answers.
+    saved_elsewhere_at_answer: Option<std::path::PathBuf>,
 }
 impl Mail for FakeMail {
     fn account(&self, id: &str, generation: &str) -> Result<Account> {
@@ -255,6 +260,9 @@ impl Mail for FakeMail {
         );
         self.envelopes.lock().unwrap().push(message);
         self.sends.fetch_add(1, Ordering::SeqCst);
+        if let Some(root) = &self.saved_elsewhere_at_answer {
+            save_elsewhere(root);
+        }
         self.response
             .lock()
             .unwrap()

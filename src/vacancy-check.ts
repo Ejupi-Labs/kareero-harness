@@ -76,8 +76,7 @@ export function mountVacancyCheck(doc: Document, reference: VacancyReference, op
   label?: string;
   /** For a page which redraws its rows: it says each answer in its own lasting status. */
   announce?(text: string): void;
-  /** `focused` says whether the person is still on the button they pressed. */
-  onResult?(check: VacancyCheck, focused: boolean): void;
+  onResult?(check: VacancyCheck): void;
 }) {
   const element = doc.createElement('div');
   element.className = 'vacancy-check';
@@ -137,8 +136,15 @@ export function mountVacancyCheck(doc: Document, reference: VacancyReference, op
     void options.adapter.check(reference).then(check => {
       const focused = doc.activeElement === action;
       show(check);
-      say(answered(check));
-      if (check.result !== 'unconfirmed') options.onResult?.(check, focused);
+      const replaced = check.replaced ? 'A newer read of this posting replaced this saved result.' : '';
+      say([answered(check), replaced].filter(Boolean).join(' '));
+      // A replaced result is out of date whatever this read could confirm.
+      if (check.result !== 'unconfirmed' || check.replaced) options.onResult?.(check);
+      // A page which did not move the focus leaves it at the reason for the button which went.
+      if (focused && action.hidden && (doc.activeElement === action || doc.activeElement === doc.body)) {
+        state.tabIndex = -1;
+        state.focus({ preventScroll: true });
+      }
     }, () => {
       say('Kareero could not check this vacancy. Try again.');
     }).finally(() => {

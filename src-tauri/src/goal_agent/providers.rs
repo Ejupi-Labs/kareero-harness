@@ -362,6 +362,7 @@ fn mail_outcome(response: DeliveryOutcome) -> MailResult {
     match response {
         DeliveryOutcome::Sent { provider_ref } => MailResult::Sent(provider_ref),
         DeliveryOutcome::NotSent => MailResult::NotSent,
+        DeliveryOutcome::NotConnected => MailResult::NotConnected,
         DeliveryOutcome::Uncertain => MailResult::Uncertain,
     }
 }

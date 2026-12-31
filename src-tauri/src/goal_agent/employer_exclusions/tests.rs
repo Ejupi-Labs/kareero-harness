@@ -115,7 +115,7 @@ fn a_name_alone_asks_in_a_reviewed_send_and_waits_in_an_automatic_one() {
 
 #[test]
 fn accents_and_letters_often_typed_without_them_still_match() {
-    for (typed, named) in [
+    for (row, (typed, named)) in [
         ("Nestle", "Nestl\u{e9}"),
         ("Societe Generale", "Soci\u{e9}t\u{e9} G\u{e9}n\u{e9}rale"),
         ("Muller", "M\u{fc}ller"),
@@ -132,13 +132,16 @@ fn accents_and_letters_often_typed_without_them_still_match() {
             "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
             "\u{5e9}\u{5b8}\u{5c1}\u{5dc}\u{5d5}\u{5b9}\u{5dd}",
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         for (excluded, employer_name) in [(typed, named), (named, typed)] {
             for contact in [REVIEWED, AUTOMATIC] {
                 assert_eq!(
                     verdict(&[exclusion(excluded)], &employer(employer_name), contact),
                     Some(NEEDS_ANSWER),
-                    "{excluded} {employer_name}"
+                    "pair {row}"
                 );
             }
         }
@@ -855,7 +858,7 @@ fn every_address_form_names_the_account_which_official_checks_name() {
 
 #[test]
 fn umlauts_written_as_two_letters_still_match_in_both_directions() {
-    for (typed, named) in [
+    for (row, (typed, named)) in [
         ("Mueller", "M\u{fc}ller"),
         ("Muller", "M\u{fc}ller"),
         ("Baeckerei Koehler", "B\u{e4}ckerei K\u{f6}hler"),
@@ -873,27 +876,33 @@ fn umlauts_written_as_two_letters_still_match_in_both_directions() {
         ("Malmoe", "Malm\u{f6} Energi"),
         ("Jyvaeskylae", "Jyv\u{e4}skyl\u{e4} Energia"),
         ("Aloe", "Al\u{f6} Energy"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         for (excluded, employer_name) in [(typed, named), (named, typed)] {
             for contact in [REVIEWED, AUTOMATIC] {
                 assert_eq!(
                     verdict(&[exclusion(excluded)], &employer(employer_name), contact),
                     Some(NEEDS_ANSWER),
-                    "{excluded} {employer_name}"
+                    "pair {row}"
                 );
             }
         }
     }
     // A dotted letter may also lie inside another name, as either spelling.
-    for (excluded, employer_name) in [
+    for (row, (excluded, employer_name)) in [
         ("M\u{fc}ller", "Stadtmueller Kontor"),
         ("Mueller Kohler", "Gebr\u{fc}der M\u{fc}ller K\u{f6}hler"),
         ("eller Kontor", "M\u{fc}ller Kontor"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert_eq!(
             verdict(&[exclusion(excluded)], &employer(employer_name), AUTOMATIC),
             Some(NEEDS_ANSWER),
-            "{excluded} {employer_name}"
+            "inside {row}"
         );
     }
     // The two letters are never read as one letter: ordinary words stay apart.
@@ -991,16 +1000,19 @@ fn short_names_compare_as_every_spelling_of_them_does() {
 
 #[test]
 fn a_name_typed_without_its_space_is_asked_about_in_a_reviewed_send() {
-    for (excluded, employer_name) in [
+    for (row, (excluded, employer_name)) in [
         ("AcmeBakery", "Acme Bakery GmbH"),
         ("Acme Bakery", "AcmeBakery GmbH"),
         ("Acme Bakery GmbH", "AcmeBakery"),
         ("AcmeBakery Holdings", "Acme Bakery"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert_eq!(
             verdict(&[exclusion(excluded)], &employer(employer_name), REVIEWED),
             Some(NEEDS_ANSWER),
-            "{excluded} {employer_name}"
+            "pair {row}"
         );
     }
     // Only whole words of the longer name count.
