@@ -52,6 +52,7 @@ fn positive(binding: &AssessmentBinding, observed_at: i64) -> Positive {
             application_email: None,
         },
         employer_page: None,
+        withdrawn: None,
     }
 }
 
