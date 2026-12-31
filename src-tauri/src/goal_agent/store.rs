@@ -87,6 +87,12 @@ fn keep_last_commit(conn: &mut Connection) -> Result<()> {
     save().map_err(|_| AgentError::new("write_outcome_unknown"))
 }
 
+// Stands for a save which is reported as unknown. The value says whether it
+// reached the disk all the same.
+#[cfg(test)]
+thread_local!(pub(super) static NEXT_SAVE_UNKNOWN: std::cell::Cell<Option<bool>> =
+    const { std::cell::Cell::new(None) });
+
 pub(super) struct Store<'a> {
     root: &'a Path,
 }
@@ -575,11 +581,21 @@ impl<'a> Store<'a> {
         write_state(&tx, &mut session)?;
         opened.admission.check()?;
         opened.file.recheck().map_err(|_| unavailable())?;
+        #[cfg(test)]
+        let unknown = NEXT_SAVE_UNKNOWN.take();
+        #[cfg(test)]
+        if unknown == Some(false) {
+            return Err(AgentError::new("write_outcome_unknown"));
+        }
         materials.commit(self.root, || {
             tx.commit()
                 .map_err(|_| AgentError::new("write_outcome_unknown"))
         })?;
         keep_last_commit(&mut opened.connection)?;
+        #[cfg(test)]
+        if unknown == Some(true) {
+            return Err(AgentError::new("write_outcome_unknown"));
+        }
         Ok(Mutation {
             session,
             effect: Some(effect),

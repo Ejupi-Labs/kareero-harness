@@ -461,6 +461,7 @@ impl Ready {
         verified_expiring: Option<&ExpiringAccountVerification>,
         clock: &impl Fn() -> i64,
         observed_clock: HandoffClock,
+        saving: &mut Option<Attempt>,
     ) -> ClaimResult {
         campaign::with_application_claim(root, || {
             Store::new(root).write_history_with_materials_commit(
@@ -623,6 +624,10 @@ impl Ready {
                             encode(&record)?
                         ],
                     )?;
+                    // A claim without a timed admission is one ordinary save.
+                    if envelope.authority.is_none() {
+                        *saving = Some(record.clone());
+                    }
                     active.used += 1;
                     active.next_at = at + i64::from(draft.interval_minutes) * 60;
                     active.cursor = self.cursor;
@@ -651,44 +656,100 @@ impl Ready {
     }
 }
 
-fn settle(root: &Path, goal: &str, mut record: Attempt, reply: MailResult) -> Result<Value> {
+/// Whether an earlier try of this same save already stored this answer.
+fn already_saved(claimed: &Attempt, current: &Attempt, reply: &MailResult) -> bool {
+    let mut before = current.clone();
+    before.status.clone_from(&claimed.status);
+    before.provider_reference = None;
+    before.expiry_before_handoff = None;
+    before == *claimed
+        && match reply {
+            MailResult::Sent(reference) => {
+                current.status == "connector_accepted"
+                    && current.provider_reference.as_ref() == Some(reference)
+            }
+            MailResult::NotSent | MailResult::ExpiredBeforeHandoff { .. } => {
+                current.status == "not_sent"
+            }
+            _ => false,
+        }
+}
+
+fn settle(root: &Path, goal: &str, claimed: &Attempt, reply: &MailResult) -> Result<Value> {
+    Store::new(root).write_history(|tx| settle_in(tx, goal, claimed, reply))
+}
+
+/// A claim whose save reported a failure was never handed to Gmail. Close it as
+/// not sent if it was saved after all, and answer `None` if it was not.
+fn close_unconfirmed_claim(root: &Path, goal: &str, claimed: &Attempt) -> Result<Option<Value>> {
     Store::new(root).write_history(|tx| {
-        let current: String = tx.query_row(
-            "SELECT record FROM gmail_mandate_attempts WHERE id=?1 AND assessment=?2",
-            params![record.attempt_id, record.assessment_id.to_string()], |row| row.get(0),
+        let saved: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM gmail_mandate_attempts WHERE id=?1)",
+            [&claimed.attempt_id],
+            |row| row.get(0),
         )?;
-        let current_record: Attempt = decode(&current)?;
-        if current_record != record {
-            return Err(unavailable());
-        }
-        match reply {
-            MailResult::Sent(reference) if text(&reference, 256, false, false).as_deref() == Ok(reference.as_str()) => {
-                history::settle_mail(tx, &record.attempt_id, true)?;
-                record.status = "connector_accepted".into();
-                record.provider_reference = Some(reference);
-            }
-            MailResult::NotSent => {
-                history::settle_mail(tx, &record.attempt_id, false)?;
-                record.status = "not_sent".into();
-            }
-            MailResult::ExpiredBeforeHandoff { proof, original: original @ OriginalMailAuthority::EmployerMandate(_) } => {
-                record.expiry_before_handoff = Some(original.close_expired(tx, goal, &record.attempt_id, proof)?);
-                record.status = "not_sent".into();
-            }
-            MailResult::HandoffRefused(provider_connections::gmail_handoff::HandoffRefusal::AuthorityEnded) => {
-                return Ok(json!({"status":record.status,"attempt":record,"handoffRefusal":"authority_ended_before_first_write"}));
-            }
-            _ => return Ok(json!({"status":record.status,"attempt":record})),
-        }
-        if tx.execute(
-            "UPDATE gmail_mandate_attempts SET record=?2 WHERE id=?1 AND record=?3",
-            params![record.attempt_id, encode(&record)?, current],
-        )? != 1
-        {
-            return Err(unavailable());
-        }
-        Ok(json!({"status":record.status,"attempt":record}))
+        saved
+            .then(|| settle_in(tx, goal, claimed, &MailResult::NotSent))
+            .transpose()
     })
+}
+
+fn settle_in(
+    tx: &Transaction<'_>,
+    goal: &str,
+    claimed: &Attempt,
+    reply: &MailResult,
+) -> Result<Value> {
+    let current: String = tx.query_row(
+        "SELECT record FROM gmail_mandate_attempts WHERE id=?1 AND assessment=?2",
+        params![claimed.attempt_id, claimed.assessment_id.to_string()],
+        |row| row.get(0),
+    )?;
+    let current_record: Attempt = decode(&current)?;
+    if current_record != *claimed {
+        if already_saved(claimed, &current_record, reply) {
+            return Ok(json!({"status":current_record.status,"attempt":current_record}));
+        }
+        return Err(unavailable());
+    }
+    let mut record = claimed.clone();
+    match reply {
+        MailResult::Sent(reference)
+            if text(reference, 256, false, false).as_deref() == Ok(reference.as_str()) =>
+        {
+            history::settle_mail(tx, &record.attempt_id, true)?;
+            record.status = "connector_accepted".into();
+            record.provider_reference = Some(reference.clone());
+        }
+        MailResult::NotSent => {
+            history::settle_mail(tx, &record.attempt_id, false)?;
+            record.status = "not_sent".into();
+        }
+        MailResult::ExpiredBeforeHandoff {
+            proof,
+            original: original @ OriginalMailAuthority::EmployerMandate(_),
+        } => {
+            record.expiry_before_handoff =
+                Some(original.close_expired(tx, goal, &record.attempt_id, *proof)?);
+            record.status = "not_sent".into();
+        }
+        MailResult::HandoffRefused(
+            provider_connections::gmail_handoff::HandoffRefusal::AuthorityEnded,
+        ) => {
+            return Ok(
+                json!({"status":record.status,"attempt":record,"handoffRefusal":"authority_ended_before_first_write"}),
+            );
+        }
+        _ => return Ok(json!({"status":record.status,"attempt":record})),
+    }
+    if tx.execute(
+        "UPDATE gmail_mandate_attempts SET record=?2 WHERE id=?1 AND record=?3",
+        params![record.attempt_id, encode(&record)?, current],
+    )? != 1
+    {
+        return Err(unavailable());
+    }
+    Ok(json!({"status":record.status,"attempt":record}))
 }
 
 async fn run(
@@ -732,6 +793,8 @@ async fn run(
     } else {
         (None, None)
     };
+    let claimed_at = std::time::Instant::now();
+    let mut saving = None;
     let mut claimed = false;
     let admission = gate(&mut || {
         if std::mem::replace(&mut claimed, true) {
@@ -744,12 +807,27 @@ async fn run(
             verified_expiring.as_ref(),
             &clock,
             observed_clock,
+            &mut saving,
         )
     });
     let Some(admission) = admission else {
         return Ok(json!({"status":"idle"}));
     };
-    let Admission { outcome, delivery } = admission?;
+    let goal = review.class.goal_id.to_string();
+    let Admission { outcome, delivery } = match admission {
+        Ok(admission) => admission,
+        Err(refusal) => {
+            if let Some(attempt) = &saving
+                && let Ok(Some(closed)) = delivery::save_until_limit(claimed_at, || {
+                    close_unconfirmed_claim(root, &goal, attempt)
+                })
+                .await
+            {
+                return Ok(closed);
+            }
+            return Err(refusal);
+        }
+    };
     if let Some((attempt, mut envelope)) = delivery {
         let observation = if envelope.authority.is_some() {
             // The campaign admission callback and its history writer have returned.
@@ -760,7 +838,8 @@ async fn run(
             observation.claimed(&attempt.attempt_id)
         };
         let reply = delivery::dispatch(mail, envelope, observation).await;
-        return settle(root, &review.class.goal_id.to_string(), attempt, reply);
+        return delivery::save_until_limit(claimed_at, || settle(root, &goal, &attempt, &reply))
+            .await;
     }
     Ok(outcome)
 }
@@ -1006,6 +1085,62 @@ pub(crate) mod tests {
         messages: Mutex<Vec<Envelope>>,
     }
 
+    /// Answers like `inner`, while another process starts to save the profile.
+    struct AnswersDuringAnotherSave<'a> {
+        inner: &'a SyntheticMail,
+        root: &'a Path,
+        refused: bool,
+    }
+
+    impl Mail for AnswersDuringAnotherSave<'_> {
+        fn account(&self, id: &str, generation: &str) -> Result<Account> {
+            self.inner.account(id, generation)
+        }
+
+        async fn send(&self, envelope: Envelope) -> MailResult {
+            let answer = self.inner.send(envelope).await;
+            crate::goal_agent::tests::save_elsewhere(self.root);
+            if self.refused {
+                MailResult::NotSent
+            } else {
+                // The first synthetic reply is lost, so answer in its place.
+                drop(answer);
+                MailResult::Sent("synthetic-gmail-receipt".into())
+            }
+        }
+
+        async fn reconcile(&self, lookup: Lookup) -> MailResult {
+            self.inner.reconcile(lookup).await
+        }
+    }
+
+    /// Ten more turns by two workers on one profile reach nobody a second time.
+    async fn no_second_message(root: &Path, workers: [&SyntheticMail; 2], from: i64, sent: usize) {
+        for turn in 0..10 {
+            let at = from + turn * 300;
+            let clock = || at;
+            if let Some(ready) = next_ready(root, at).unwrap() {
+                let worker = workers[usize::try_from(turn % 2).unwrap()];
+                run(root, &ready, worker, clock, |claim| Some(claim()))
+                    .await
+                    .unwrap();
+            }
+        }
+        let recipients: Vec<_> = workers
+            .iter()
+            .flat_map(|worker| {
+                let messages = worker.messages.lock().unwrap();
+                messages
+                    .iter()
+                    .map(|message| message.recipient.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let distinct: std::collections::HashSet<_> = recipients.iter().collect();
+        assert_eq!(distinct.len(), recipients.len());
+        assert!(recipients.len() >= sent);
+    }
+
     impl Mail for SyntheticMail {
         fn account(&self, id: &str, generation: &str) -> Result<Account> {
             if id != self.id || generation != self.generation {
@@ -1036,6 +1171,26 @@ pub(crate) mod tests {
 
         async fn reconcile(&self, _: Lookup) -> MailResult {
             MailResult::Uncertain
+        }
+    }
+
+    /// Takes the message like `inner` and never answers.
+    struct NeverAnswers<'a> {
+        inner: &'a SyntheticMail,
+    }
+
+    impl Mail for NeverAnswers<'_> {
+        fn account(&self, id: &str, generation: &str) -> Result<Account> {
+            self.inner.account(id, generation)
+        }
+
+        async fn send(&self, envelope: Envelope) -> MailResult {
+            drop(self.inner.send(envelope).await);
+            std::future::pending().await
+        }
+
+        async fn reconcile(&self, lookup: Lookup) -> MailResult {
+            self.inner.reconcile(lookup).await
         }
     }
 
@@ -1731,6 +1886,74 @@ pub(crate) mod tests {
         );
         let first = next_ready(root, now()).unwrap().unwrap();
         assert_eq!(first.assessment_id, ids[8]);
+        let synthetic = || SyntheticMail {
+            id: mail.id.clone(),
+            generation: mail.generation.clone(),
+            messages: Mutex::default(),
+        };
+        for refused in [false, true] {
+            // Another process is saving when Gmail answers.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            let busy = AnswersDuringAnotherSave {
+                inner: &sent,
+                root,
+                refused,
+            };
+            let ready = next_ready(root, now()).unwrap().unwrap();
+            let turn = run(root, &ready, &busy, now, |claim| Some(claim()))
+                .await
+                .unwrap();
+            let expected = if refused {
+                "not_sent"
+            } else {
+                "connector_accepted"
+            };
+            assert_eq!(turn["status"], expected);
+            assert_eq!(sent.messages.lock().unwrap().len(), 1);
+            no_second_message(root, [&sent, &synthetic()], at + 20, 1).await;
+        }
+        {
+            // The claim is saved and its save is reported as unknown: the
+            // message is never handed over.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            let ready = next_ready(root, now()).unwrap().unwrap();
+            let turn = run(root, &ready, &sent, now, |claim| {
+                assert!(claim().is_ok());
+                Some(Err(AgentError::new("write_outcome_unknown")))
+            })
+            .await
+            .unwrap();
+            assert_eq!(turn["status"], "not_sent");
+            assert!(sent.messages.lock().unwrap().is_empty());
+            let listed = list(root, goal, now(), true).unwrap();
+            assert_eq!(listed["mandates"][0]["used"], 1);
+            assert_eq!(listed["mandates"][0]["attempts"][0]["status"], "not_sent");
+            assert_eq!(document_counts(root, &sent).2, 0);
+            no_second_message(root, [&sent, &synthetic()], at + 20, 0).await;
+        }
+        {
+            // The worker stops while Gmail has not answered.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            let silent = NeverAnswers { inner: &sent };
+            let ready = next_ready(root, now()).unwrap().unwrap();
+            let turn = run(root, &ready, &silent, now, |claim| Some(claim()));
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_secs(3), turn)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(sent.messages.lock().unwrap().len(), 1);
+            no_second_message(root, [&sent, &synthetic()], at + 20, 1).await;
+            let listed = list(root, goal, now(), true).unwrap();
+            let attempts = listed["mandates"][0]["attempts"].as_array().unwrap();
+            assert!(attempts.iter().any(|row| row["status"] == "uncertain"));
+        }
         {
             // The employer's name is read with the vacancy. The excluded one is
             // passed by and the next employer receives exactly one message.

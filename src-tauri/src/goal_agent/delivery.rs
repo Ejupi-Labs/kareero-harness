@@ -891,12 +891,72 @@ fn claim(
     Ok((message, docs.claim, reserved))
 }
 
+/// Only the save of Gmail's answer is repeated, and only until this long after the claim.
+const ANSWER_SAVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Repeat a save which another save, or a history that did not answer, stopped.
+/// The caller claimed its attempt at `claimed`. Nothing is contacted or claimed again.
+pub(super) async fn save_until_limit<T>(
+    claimed: std::time::Instant,
+    mut save: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let pause = std::time::Duration::from_millis(250);
+    loop {
+        match save() {
+            Err(error)
+                if matches!(error.code, "store_unavailable" | "write_outcome_unknown")
+                    && claimed.elapsed() + pause < ANSWER_SAVE_LIMIT =>
+            {
+                tokio::time::sleep(pause).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// The save of a claim reported a failure, so no message was handed to Gmail.
+/// Read the attempt again and, if the claim was saved after all, close it as not
+/// sent. `None` when there is no claim to close.
+async fn close_unconfirmed_claim(
+    store: &Store<'_>,
+    goal: &str,
+    id: &str,
+    attempt: &str,
+    claimed: std::time::Instant,
+) -> Result<Option<Session>> {
+    const NOT_CLAIMED: &str = "delivery_not_claimed";
+    save_until_limit(claimed, || {
+        let closed = store.checkpoint(goal, |tx, session| {
+            let app = session.application(id)?;
+            if app.attempt_id.as_deref() != Some(attempt) {
+                return Err(AgentError::new(NOT_CLAIMED));
+            }
+            if app.status != DeliveryStatus::Uncertain {
+                return Ok(());
+            }
+            store::release(tx, goal, attempt)?;
+            super::history::settle_mail(tx, attempt, false)?;
+            app.status = DeliveryStatus::NotSent;
+            session.event(
+                "delivery_outcome",
+                "Kareero could not confirm that it had recorded the attempt, so it did not send the application.",
+            )
+        });
+        match closed {
+            Ok((session, ())) => Ok(Some(session)),
+            Err(error) if error.code == NOT_CLAIMED => Ok(None),
+            Err(error) => Err(error),
+        }
+    })
+    .await
+}
+
 fn settle(
     store: &Store<'_>,
     goal: &str,
     id: &str,
     attempt: &str,
-    reply: MailResult,
+    reply: &MailResult,
     dispatch: bool,
 ) -> Result<Session> {
     store
@@ -910,13 +970,13 @@ fn settle(
             }
             let detail = match reply {
                 MailResult::Sent(reference)
-                    if text(&reference, 256, false, false).as_deref() == Ok(reference.as_str()) =>
+                    if text(reference, 256, false, false).as_deref() == Ok(reference.as_str()) =>
                 {
                     super::history::settle_mail(tx, attempt, true)?;
                     app.status = DeliveryStatus::Sent;
                     app.receipt = Some(DeliveryReceipt {
                         attempt_id: attempt.into(),
-                        provider_ref: reference,
+                        provider_ref: reference.clone(),
                         settled_at: now()?,
                     });
                     "The mail connector accepted the application."
@@ -931,7 +991,7 @@ fn settle(
                     proof,
                     original: original @ OriginalMailAuthority::DirectBatch(_),
                 } if dispatch => {
-                    let closure = original.close_expired(tx, goal, attempt, proof)?;
+                    let closure = original.close_expired(tx, goal, attempt, *proof)?;
                     store::release(tx, goal, attempt)?;
                     app.status = DeliveryStatus::NotSent;
                     app.expiry_before_handoff = Some(closure);
@@ -1035,7 +1095,9 @@ pub(super) async fn send_at_boundary(
     if boundary == SendBoundary::BeforeClaim {
         return Ok(before);
     }
-    let commit = || {
+    let claimed_at = std::time::Instant::now();
+    let mut claiming = None;
+    let mut commit = || {
         store.apply_with_materials(input.request(), "send", &input, |tx, session, materials| {
             let (message, checked, _) = claim(
                 root,
@@ -1051,14 +1113,34 @@ pub(super) async fn send_at_boundary(
                 "delivery_claimed",
                 "Kareero claimed the reviewed application for one submission.",
             )?;
+            claiming = Some(message.attempt_id.clone());
             Ok(message)
         })
     };
     let change = if app.review.campaign_mail.is_some() {
         campaign::with_application_claim(root, commit)
-            .map_err(|_| AgentError::new("stale_evidence"))??
+            .map_err(|_| AgentError::new("stale_evidence"))
+            .and_then(|change| change)
     } else {
-        commit()?
+        commit()
+    };
+    let change = match change {
+        Ok(change) => change,
+        Err(refusal) => {
+            if let Some(attempt) = claiming
+                && let Ok(Some(session)) = close_unconfirmed_claim(
+                    &store,
+                    &input.goal_id,
+                    &input.application_id,
+                    &attempt,
+                    claimed_at,
+                )
+                .await
+            {
+                return Ok(session);
+            }
+            return Err(refusal);
+        }
     };
     let Some(message) = change.effect else {
         return Ok(change.session);
@@ -1071,14 +1153,17 @@ pub(super) async fn send_at_boundary(
     lease.sending()?;
     let attempt = message.attempt_id.clone();
     let reply = dispatch(mail, message, observation).await;
-    settle(
-        &store,
-        &input.goal_id,
-        &input.application_id,
-        &attempt,
-        reply,
-        true,
-    )
+    save_until_limit(claimed_at, || {
+        settle(
+            &store,
+            &input.goal_id,
+            &input.application_id,
+            &attempt,
+            &reply,
+            true,
+        )
+    })
+    .await
 }
 
 async fn bounded(operation: impl Future<Output = MailResult>) -> MailResult {
@@ -1195,7 +1280,7 @@ pub(super) async fn reconcile(
         &input.goal_id,
         &input.application_id,
         &attempt,
-        reply,
+        &reply,
         false,
     )
 }
@@ -1358,6 +1443,7 @@ pub(super) async fn batch(
             status = BatchStatus::Stopped;
             break;
         };
+        let claimed_at = std::time::Instant::now();
         let progress =
             store
                 .checkpoint_with_commit(
@@ -1451,10 +1537,13 @@ pub(super) async fn batch(
         lease.sending()?;
         let reply = dispatch(mail, message, Operation::default()).await;
         let expired = matches!(&reply, MailResult::ExpiredBeforeHandoff { .. });
-        let still_uncertain = settle(&store, &input.goal_id, &id, &attempt, reply, true)?
-            .applications
-            .iter()
-            .any(|app| app.id == id && app.status == DeliveryStatus::Uncertain);
+        let still_uncertain = save_until_limit(claimed_at, || {
+            settle(&store, &input.goal_id, &id, &attempt, &reply, true)
+        })
+        .await?
+        .applications
+        .iter()
+        .any(|app| app.id == id && app.status == DeliveryStatus::Uncertain);
         if still_uncertain {
             status = BatchStatus::Uncertain;
             break;

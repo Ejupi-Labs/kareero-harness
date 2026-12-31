@@ -661,7 +661,8 @@ async fn send_guarded<V: Vault>(
     .await
     {
         Ok(connected) => connected,
-        Err(_) => return HandoffRefused(HandoffRefusal::TransportUnavailable),
+        // Nothing is queued before a connection is ready: no message left.
+        Err(_) => return Delivery(DeliveryOutcome::NotSent),
     };
     let identity = match (identity_transport.stage(), gate.for_release()) {
         (Ok(staged), Ok(cutoff)) => match staged.release(cutoff, authority).await {
@@ -706,7 +707,7 @@ async fn send_guarded<V: Vault>(
             .await
         {
             Ok(connected) => connected,
-            Err(_) => return HandoffRefused(HandoffRefusal::TransportUnavailable),
+            Err(_) => return Delivery(DeliveryOutcome::NotSent),
         };
     let active = match (transport.stage(), gate.for_release()) {
         (Ok(staged), Ok(cutoff)) => match staged.release(cutoff, authority).await {
@@ -795,8 +796,11 @@ async fn send_with_observer<V: Vault>(
         return DeliveryOutcome::NotSent;
     }
     observe(RequestObservation::SendHandoff);
-    let Ok(response) = request.send().await else {
-        return DeliveryOutcome::Uncertain;
+    let response = match request.send().await {
+        Ok(response) => response,
+        // The connection never opened, so no byte of the message left.
+        Err(error) if error.is_connect() => return DeliveryOutcome::NotSent,
+        Err(_) => return DeliveryOutcome::Uncertain,
     };
     let Ok(reply) = bounded(response).await else {
         return DeliveryOutcome::Uncertain;
@@ -1204,6 +1208,57 @@ mod tests {
             };
             assert_eq!(outcome, GuardedDeliveryOutcome::Delivery(expected));
             assert_eq!(*observed.lock().unwrap(), ["/token", "/userinfo", "/send"]);
+        }
+    }
+
+    /// An address on this computer at which nothing listens.
+    fn closed_address() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_connection_which_never_opened_is_not_sent() {
+        for guarded in [false, true] {
+            let (base, observed, handle) = server(false, false, true, false);
+            let token = format!("{base}/token");
+            let userinfo = format!("{base}/userinfo");
+            let send = format!("{}/send", closed_address());
+            let endpoints = Endpoints {
+                token: &token,
+                userinfo: &userinfo,
+                send: &send,
+            };
+            let (account, mut message) = account_and_message();
+            if guarded {
+                message.expires_at = Some(SystemTime::now() + Duration::from_secs(20));
+                let gate = MailHandoff::new(
+                    message.attempt_id,
+                    message.expires_at,
+                    crate::gmail_handoff::HandoffClock::sample(),
+                );
+                let outcome = send_guarded(
+                    &account,
+                    &message,
+                    &FakeVault,
+                    &endpoints,
+                    gate,
+                    &CurrentClaim,
+                    &mut GuardedMailObservations::default(),
+                )
+                .await;
+                assert_eq!(
+                    outcome,
+                    GuardedDeliveryOutcome::Delivery(DeliveryOutcome::NotSent)
+                );
+            } else {
+                assert_eq!(
+                    send_with(&account, &message, &FakeVault, &endpoints).await,
+                    DeliveryOutcome::NotSent
+                );
+            }
+            handle.join().unwrap();
+            assert_eq!(*observed.lock().unwrap(), ["/token", "/userinfo"]);
         }
     }
 
