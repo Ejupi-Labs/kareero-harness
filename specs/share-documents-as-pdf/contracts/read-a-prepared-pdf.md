@@ -373,15 +373,19 @@ holds already.
 
 | File | PDF | Time | Memory | All images | Largest image |
 | --- | --- | --- | --- | --- | --- |
-| Three-page Chinese CV | 41 KB | 10 ms | 1.3 MiB | 518 KB | 174 KB |
-| Three pages of Chinese, every character another one | 904 KB | 57 ms | 13 MiB | 3.5 MB | 1.5 MB |
-| 96 pages of Chinese | 369 KB | 272 ms | 26 MiB | 12.8 MB | 134 KB |
-| 46 pages of a narrow Latin letter | 256 KB | 141 ms | 13 MiB | 9.5 MB | 211 KB |
-| Five pages of emoji | 358 KB | 222 ms | 30 MiB | 17.1 MB | 3.4 MB |
+| Three-page Chinese CV | 36 KB | 10 ms | 1.1 MiB | 479 KB | 175 KB |
+| Three pages of Chinese, another character each time | 1.0 MB | 63 ms | 15 MiB | 4.1 MB | 1.5 MB |
+| 87 pages of Chinese | 353 KB | 290 ms | 24 MiB | 15.1 MB | 175 KB |
+| 24 pages of a narrow Latin letter | 87 KB | 140 ms | 14 MiB | 10.0 MB | 422 KB |
+| One page of emoji, another one each time | 387 KB | 52 ms | 16 MiB | 4.0 MB | 4.0 MB |
+| Five pages of emoji | 613 KB | 249 ms | 44 MiB | 21.4 MB | 5.1 MB |
+| 59 pages of Chinese titles | 450 KB | 268 ms | 32 MiB | 24.0 MB | 415 KB |
 
-The most memory of any measured call was 55 MiB, of one answered as too large:
-59 pages of Chinese titles, after 394 ms. Titles in a script without a bold font
-are outlined, and each such glyph is a shape of its own.
+Files of 10 pages of emoji and more, and 100 pages of Chinese titles, were
+answered as too large. The most memory of any measured call was 74 MiB and the
+longest call for a file of the writer 472 ms, both of emoji answered so. Titles in
+a script without a bold font are outlined, and each such glyph is a shape of its
+own.
 
 ### Compared with another program
 

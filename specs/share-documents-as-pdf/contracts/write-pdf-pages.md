@@ -49,7 +49,8 @@ Only the glyphs used are embedded. A file of the set is replaced only for a stat
 reason, because each one stays in the history of the repository.
 
 The files are 31.6 MB, and a program which uses the writer grows by that much,
-besides about 7 MB for the code of the crate and its libraries. Only the parts of
+besides about 8 MB for the code which writes and reads back, and about 4 MB more
+with the page images. Only the parts of
 the files which are used are loaded: in a release build on Linux ARM64, getting
 the set ready took the memory of a process from 2 MB to 14 MB, and writing and
 reading back Latin, Japanese and Arabic documents took it to 23 MB.
@@ -240,7 +241,7 @@ Windows, and the tests of the measuring script.
 | Accented Greek, Ќ and Ѓ in East Asian documents come back once, and signs the East Asian file draws alike keep their own text. | `character_maps`, unit tests |
 | A sign moves to another font only when its partner is in the document, also in a written file. | `character_maps`, unit tests |
 | A right-to-left line draws no soft hyphen and its tags hold it. | `character_maps` |
-| Every font file is the one `fonts/sources.json` names, and no other file stands in the folder. | `answers` |
+| Every font file is the one `fonts/sources.json` names, and no other font file stands in the folder. | `answers` |
 | Thai and Hindi letters come back once and in order from the map of the glyphs; Arabic words come back from the glyphs and Arabic lines from the tags. These fail when a letter carries its whole text on each glyph. | `character_maps` |
 | A right-to-left line with glyphs of several kinds of font is written. | `answers` |
 | In samples of seven scripts the new glyphs put ink where the glyphs of the fonts put it, a right-to-left line has one font, and marks are one unit wide. | unit tests |
