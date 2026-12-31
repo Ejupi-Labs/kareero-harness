@@ -136,3 +136,171 @@ checks of the repository yet, because the fonts are not committed.
 4. Which character each glyph stands for, chosen by measuring the ways on all
    samples, and the results of the chosen one.
 
+## Measured
+
+Measured with `tests/measure_extraction.py`, each sample as a CV and a letter
+together. Readers: poppler 26.08.0; pypdfium2 5.16.1 with PDFium 161.0.8216.0;
+pdf.js 7.0.182 of Firefox 162.0.2; pypdf 7.4.2; veraPDF 1.30.4.
+
+Each cell gives Kareero and then, after a slash, the LibreOffice mark of the same
+lines from [the mark](pdf-pages.md#the-mark-to-beat). Reader columns count lines
+under the reader's rule, poppler and PDFium without the direction controls a reader
+adds by itself. Extra lines, text which belongs to no expected line, are Kareero's
+as *poppler / pdfium / pdf.js / pypdf*; the tags have none. **Way** is the first of
+the three ways which passes for the sample, or 3, the best of them, where none
+does: 1 the library as it is, 2 Kareero's own characters for each glyph with
+replacement text where they differ, 3 new glyphs in a private copy of the font.
+veraPDF reports no failure for any file, and two separate runs gave every file the
+same bytes.
+
+| Script or sample | Way | Lines | poppler | pdfium | pdf.js | pypdf | Tags | Extra lines | Largest bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| arabic | 3 | 18 | 13 / 1 | 16 / 2 | 18 / 0 | 15 / 0 | 18 / 0 | 6 / 2 / 0 / 3 | 19861 / 22344 |
+| armenian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 16842 / 18663 |
+| bengali | 3 | 18 | 18 / 12 | 18 / 12 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 20795 / 22127 |
+| bulgarian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 13919 / 16309 |
+| burmese | 3 | 17 | 17 / 17 | 17 / 10 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 21409 / 22417 |
+| chinese-hong-kong | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 19967 / 33703 |
+| chinese-simplified | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 17639 / 30968 |
+| chinese-taiwan | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 20032 / 34930 |
+| emoji-sequence | 1 | 18 | 18 / 18 | 18 / 17 | 18 / 17 | 18 / 17 | 18 / 17 | 0 / 0 / 0 / 0 | 16406 / 18495 |
+| ethiopic | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 18247 / 19894 |
+| georgian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 16974 / 15596 |
+| greek | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 14988 / 17148 |
+| gujarati | 3 | 17 | 17 / 11 | 17 / 14 | 17 / 1 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 19451 / 20898 |
+| gurmukhi | 3 | 17 | 17 / 17 | 17 / 12 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 18623 / 20307 |
+| hebrew | 3 | 18 | 12 / 12 | 16 / 13 | 18 / 12 | 14 / 12 | 18 / 0 | 7 / 2 / 0 / 4 | 15742 / 17114 |
+| hindi | 3 | 18 | 18 / 15 | 18 / 11 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 19693 / 21245 |
+| japanese-variant-name | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 18455 / 33201 |
+| japanese | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 19300 / 34805 |
+| kannada | 3 | 18 | 18 / 18 | 18 / 16 | 18 / 1 | 18 / 1 | 18 / 18 | 0 / 0 / 0 / 0 | 24142 / 25129 |
+| khmer | 3 | 17 | 17 / 14 | 17 / 7 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 19377 / 21322 |
+| korean | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 12812 / 26634 |
+| lao | 3 | 17 | 17 / 1 | 17 / 9 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 16987 / 19226 |
+| latin | 1 | 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 0 / 0 / 0 / 0 | 28971 / 30037 |
+| malayalam | 3 | 18 | 18 / 18 | 18 / 11 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 24482 / 24921 |
+| marathi | 3 | 18 | 18 / 15 | 18 / 14 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 19015 / 20757 |
+| oriya | 3 | 17 | 17 / 4 | 17 / 14 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 20712 / 22307 |
+| persian | 3 | 17 | 12 / 2 | 15 / 4 | 15 / 0 | 14 / 0 | 17 / 0 | 6 / 2 / 3 / 3 | 18814 / 21504 |
+| russian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 14181 / 16547 |
+| serbian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 14032 / 16366 |
+| sindhi | 3 | 17 | 12 / 2 | 15 / 2 | 16 / 0 | 14 / 0 | 17 / 0 | 7 / 2 / 1 / 3 | 18709 / 21849 |
+| sinhala | 3 | 17 | 17 / 2 | 17 / 12 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 23416 / 24846 |
+| tamil | 3 | 17 | 17 / 17 | 17 / 17 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 20426 / 21625 |
+| telugu | 3 | 18 | 18 / 14 | 18 / 17 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 23903 / 24951 |
+| thaana | 3 | 17 | 12 / 0 | 6 / 0 | 1 / 0 | 14 / 0 | 17 / 0 | 6 / 12 / 17 / 3 | 23814 / 25723 |
+| thai | 3 | 18 | 18 / 18 | 18 / 15 | 18 / 3 | 18 / 1 | 18 / 18 | 0 / 0 / 0 / 0 | 17855 / 19999 |
+| tibetan | 3 | 17 | 17 / 4 | 17 / 15 | 17 / 4 | 17 / 4 | 17 / 17 | 0 / 0 / 0 / 0 | 19112 / 17753 |
+| urdu | 3 | 17 | 13 / 3 | 15 / 8 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 17806 / 20599 |
+| urdu-nastaliq | 3 | 17 | 13 / 0 | 15 / 0 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 23215 / 25649 |
+| vietnamese | 3 | 17 | 17 / 17 | 17 / 17 | 17 / 13 | 17 / 10 | 17 / 17 | 0 / 0 / 0 / 0 | 14859 / 17568 |
+
+No sample reads worse in any reader than the LibreOffice file of the same lines.
+
+Right-to-left samples, each cell as *exact / direction controls removed / letters
+only*:
+
+| Sample | Lines | poppler | pdfium | pdf.js | pypdf |
+| --- | --- | --- | --- | --- | --- |
+| arabic | 18 | 0 / 13 / 16 | 13 / 16 / 16 | 18 / 18 / 18 | 15 / 15 / 15 |
+| hebrew | 18 | 0 / 12 / 16 | 16 / 16 / 16 | 18 / 18 / 18 | 14 / 14 / 14 |
+| persian | 17 | 0 / 12 / 15 | 15 / 15 / 15 | 12 / 15 / 17 | 14 / 14 / 14 |
+| sindhi | 17 | 0 / 12 / 15 | 15 / 15 / 15 | 16 / 16 / 17 | 14 / 14 / 14 |
+| thaana | 17 | 0 / 12 / 15 | 6 / 6 / 6 | 1 / 1 / 7 | 14 / 14 / 14 |
+| urdu | 17 | 0 / 13 / 15 | 15 / 15 / 15 | 17 / 17 / 17 | 15 / 15 / 15 |
+| urdu-nastaliq | 17 | 0 / 13 / 15 | 15 / 15 / 15 | 17 / 17 / 17 | 15 / 15 / 15 |
+
+### Pass conditions
+
+| Condition | Holds for | Does not hold for |
+| --- | --- | --- |
+| 1. A person has looked at every page | **Nothing yet.** No person, and no reader of the languages, has judged the pages of this writer. | all |
+| 2. poppler and PDFium give every line exactly, and no other | every left-to-right sample | Arabic, Persian, Sindhi, Urdu in both styles, Thaana, Hebrew |
+| 3. Firefox gives every line and no other; pypdf too for left-to-right | every left-to-right sample, Arabic, Hebrew, Urdu in both styles | Persian, Sindhi, Thaana |
+| 4. The tags give every line in reading order; veraPDF has no failure | every sample; right-to-left lines through their replacement text | |
+| 5. A Latin CV under 100 KB, every sample under 1 MiB | every sample | |
+| 6. The same bytes twice | every sample | |
+
+**Arabic, Persian, Urdu and Hebrew do not pass any of the three ways.** Under
+[pass condition](pdf-pages.md#when-a-script-fails-all-three-ways) this needs a
+decision before a PDF is offered for them. Sindhi and Thaana read better than the
+LibreOffice file.
+
+What fails, as far as the files and the readers' output show:
+
+- **poppler** keeps a comma or full stop and the space after it in the order of the
+  page, as if they were written from left to right. It does the same with the
+  LibreOffice files.
+- **PDFium** puts a comma before a number which begins a right-to-left line.
+  Thaana loses most lines.
+- **Firefox** reads a space before a nonspacing mark which ends a word, in
+  Persian, Sindhi and most Thaana lines. Giving the mark and its letter one glyph
+  with both characters in reading order made every right-to-left sample pass in
+  Firefox, and cost PDFium and poppler lines (Arabic in PDFium 13 lines of 18
+  instead of 16, Thaana none). Both orders inside one glyph were tried; neither
+  suits all three readers. The glyphs stay apart.
+
+### What the ways gave
+
+Samples which the library as it is does not pass, in lines which came back from
+*poppler / pdfium / pdf.js / pypdf*:
+
+| Sample | Lines | Way 1: poppler / pdfium / pdf.js / pypdf | Way 2 | Way 3 |
+| --- | --- | --- | --- | --- |
+| arabic | 18 | 1 / 2 / 0 / 0 | 1 / 2 / 0 / 0 | 13 / 16 / 18 / 15 |
+| bengali | 18 | 12 / 12 / 0 / 0 | 1 / 6 / 1 / 1 | 18 / 18 / 18 / 18 |
+| burmese | 17 | 17 / 10 / 0 / 0 | 2 / 13 / 2 / 1 | 17 / 17 / 17 / 17 |
+| gujarati | 17 | 11 / 14 / 0 / 0 | 7 / 16 / 9 / 9 | 17 / 17 / 17 / 17 |
+| gurmukhi | 17 | 17 / 12 / 0 / 0 | 10 / 17 / 10 / 10 | 17 / 17 / 17 / 17 |
+| hebrew | 18 | 12 / 16 / 3 / 3 | 12 / 16 / 6 / 6 | 12 / 16 / 18 / 14 |
+| hindi | 18 | 15 / 11 / 0 / 0 | 8 / 13 / 9 / 7 | 18 / 18 / 18 / 18 |
+| kannada | 18 | 18 / 18 / 1 / 1 | 8 / 14 / 6 / 6 | 18 / 18 / 18 / 18 |
+| khmer | 17 | 14 / 10 / 0 / 0 | 2 / 5 / 2 / 2 | 17 / 17 / 17 / 17 |
+| lao | 17 | 1 / 9 / 0 / 0 | 3 / 1 / 17 / 1 | 17 / 17 / 17 / 17 |
+| malayalam | 18 | 18 / 12 / 0 / 0 | 7 / 15 / 4 / 5 | 18 / 18 / 18 / 18 |
+| marathi | 18 | 15 / 16 / 0 / 0 | 10 / 14 / 9 / 9 | 18 / 18 / 18 / 18 |
+| oriya | 17 | 4 / 14 / 0 / 0 | 2 / 4 / 9 / 2 | 17 / 17 / 17 / 17 |
+| persian | 17 | 2 / 4 / 0 / 0 | 2 / 4 / 0 / 0 | 12 / 15 / 15 / 14 |
+| sindhi | 17 | 2 / 2 / 0 / 0 | 2 / 2 / 0 / 0 | 12 / 15 / 16 / 14 |
+| sinhala | 17 | 2 / 12 / 0 / 0 | 3 / 4 / 7 / 2 | 17 / 17 / 17 / 17 |
+| tamil | 17 | 17 / 17 / 0 / 0 | 4 / 15 / 3 / 3 | 17 / 17 / 17 / 17 |
+| telugu | 18 | 14 / 17 / 0 / 0 | 14 / 15 / 10 / 10 | 18 / 18 / 18 / 18 |
+| thaana | 17 | 0 / 0 / 0 / 0 | 0 / 1 / 1 / 1 | 12 / 6 / 1 / 14 |
+| thai | 18 | 18 / 15 / 1 / 1 | 11 / 15 / 18 / 18 | 18 / 18 / 18 / 18 |
+| tibetan | 17 | 4 / 14 / 3 / 3 | 4 / 4 / 17 / 4 | 17 / 17 / 17 / 17 |
+| urdu | 17 | 3 / 8 / 0 / 0 | 3 / 8 / 0 / 0 | 13 / 15 / 17 / 15 |
+| urdu-nastaliq | 17 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 | 13 / 15 / 17 / 15 |
+| vietnamese | 17 | 17 / 17 / 10 / 10 | 17 / 17 / 10 / 10 | 17 / 17 / 17 / 17 |
+
+Way 2 is worse than way 1 for many scripts of India and South-East Asia. It cannot
+serve a letter with more glyphs than characters, and it keeps one glyph for two
+characters where the font does. No sample needs way 2, so it is not in the crate. Way 3 changes no
+page: at 110 dots an inch no dark pixel of the pages of way 3 is further than one
+pixel from ink of way 1, or the reverse.
+
+### Right-to-left lines
+
+Measured before the line became one piece, with each word its own piece and the
+`ReversedChars` mark, lines of 18 for Arabic and Hebrew and of 17 for the others,
+*poppler / pdfium / pdf.js / pypdf*:
+
+| Sample | As on the page | In reading order |
+| --- | --- | --- |
+| arabic | 13 / 16 / 3 / 3 | 13 / 16 / 3 / 17 |
+| hebrew | 12 / 16 / 3 / 3 | 12 / 16 / 4 / 17 |
+| persian | 12 / 15 / 2 / 2 | 12 / 15 / 2 / 16 |
+
+Firefox cuts such a line at every mark, so neither drawing order can pass there.
+Replacement text on the page for a whole line gave no line in poppler or PDFium.
+Without any mark and with the pieces in one sequence, Arabic reached 10 lines in
+Firefox; with one font for the line as well, all 18. Only the drawing as on the
+page is in the crate.
+
+### The pages
+
+Page images of all samples were compared with those of the library as it is, by
+pixels and, for a few, by eye. **No reader of the languages has judged them.**
+Orca, PDFBox, pdfminer.six, Preview and Acrobat were not tried.
+
+Run `tests/measure_extraction.py` on the folder written with `KAREERO_PDF_OUT`;
+[PDF pages](pdf-pages.md#repeat-the-measurement) gives the commands.
