@@ -21,7 +21,7 @@ The answer is one of:
 | Answer | When |
 | --- | --- |
 | The bytes and the number of pages | every character can be written |
-| The characters no font can show, each with its line | a character is in no font of the set, or a control or other sign which cannot be written: line and paragraph separators, the byte order mark, the sign for a removed object, the deprecated format characters U+206A to U+206F, and the Korean tone marks U+302E and U+302F after an ASCII letter or digit |
+| The characters no font can show, each with its line | a character is in no font of the set, or a control or other sign which cannot be written: line and paragraph separators, the byte order mark, the sign for a removed object, the deprecated format characters U+206A to U+206F, and the Korean tone marks U+302E and U+302F on a letter which starts with an ASCII letter or digit |
 | The exact forms no font has, each with its line | a variation selector asks for a form the font of its character does not hold |
 | A regional form is needed, with the lines | there are Chinese characters and no regional form |
 | Too large, with the limit | more than 2,000 lines, 100,000 characters, 10,000 characters in a line, 64 characters in one cluster such as a letter with its marks, 65,535 glyphs in one font, 100 pages or 1 MiB |

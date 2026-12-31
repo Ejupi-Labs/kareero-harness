@@ -38,11 +38,15 @@ reference to learn the length of a stream and decompresses without a limit.
   A stream is decompressed to at most 4 MiB, all of them together to 16 MiB,
   and ends where its compressed data ends.
 - At most 200,000 glyphs, 256 fonts, 64 characters in the text of one glyph or
-  of one replacement on a page, 10,000 characters in a line and 100,000 in all
-  lines. The text of a code is held once however often it is shown. Ranges of
-  widths rise without overlap, so none is written out twice.
+  of one replacement on a page, 100,000 characters in all replacements on pages,
+  10,000 characters in a line and 100,000 in all lines. The text of a code is
+  held once however often it is shown. Ranges of widths rise without overlap, so
+  none is written out twice, and all fonts together state at most 200,000 widths.
+- Whether two characters share a glyph is looked up in a table made once, so
+  that no comparison opens a font.
 - No comment, encryption, object stream or cross-reference stream. No name twice
-  in one dictionary. No object which nothing uses.
+  in one dictionary, and no name written with `#`, which other readers take for
+  one character. No object which nothing uses.
 - Following references never recurses without a bound.
 - No input stops the program. A failure inside is a refusal.
 
@@ -58,28 +62,70 @@ reference to learn the length of a stream and decompresses without a limit.
   content with a number.
 - A glyph with code 0 or without an entry in the map to text, and a map which
   names more glyphs than a font of TrueType outlines holds.
+- A map to text with anything before its first table or after its last one other
+  than the writing library writes, to the letter, and a table of ranges. Other
+  programs read the whole map.
 - A visible glyph whose origin or width reaches outside the margins, by more than
   a quarter of the size of the text, or for a mark by more than the size.
 - A width which is not the one the embedded font program states for that glyph.
 - For the East Asian font, whose program is of the other kind: a program which
-  cannot be drawn or has subroutines, which the writing library takes apart, and
-  a visible character without an outline. The signs which show an empty place
-  need none.
+  cannot be drawn, is not keyed by character numbers, has subroutines, which the
+  writing library takes apart, or gives a glyph another character number than its
+  own place; and a visible character without an outline. The signs which show an
+  empty place need none.
+- A font description whose numbers no font has, or whose name is not that of a
+  subset of a family of the set; another character set; other roles of tags; a
+  tag which names another parent; marked content of another name than the writer
+  gives it; an outline of thickness which was not set.
 - Marked content which the tags do not hold exactly once.
-- A line which stands higher than the line before it, a glyph with a width which
-  starts left of the one before it, and a letter which starts more than a quarter
-  of the size before the end of the letter before it. Marks and white space do
-  not end a letter. A glyph without a width, as a stacked mark, is not held to a
-  place; which glyphs have no width is checked against the font as above.
+- Glyphs which do not stand as the writer places them. See
+  [below](#where-glyphs-stand).
+- A letter shared out among several glyphs which is not drawn as elsewhere in the
+  file. See [below](#letters-of-several-glyphs).
 - A right-to-left line which does not stand as it is read. See
   [below](#lines-of-two-directions).
 - Replacement text on a page which its glyphs do not support.
-- Outline entries or the title of a heading tag which differ from the lines, and
-  a title or language which differ between the places which hold them.
+- Outline entries or the title of a heading tag which differ from the lines, a
+  destination other than the top of a place at the left margin of a page, wrong
+  links or a wrong count in the outline, and a title or language which differ
+  between the places which hold them.
 - Metadata other than the writer's to the letter, apart from title, language,
   number of pages and identifier; an identifier in the trailer which is not the
   one of the metadata; other settings of marking and of the window title than the
   writer's.
+
+## Where glyphs stand
+
+A glyph with a width is held to the place the writer gives it. The distances are
+parts of the size of the text, measured over every pair of the signs of the font
+set.
+
+- The glyphs of a printed line stand on one baseline. Only a glyph with a mark
+  may stand up to 0.65 above or below it.
+- A line starts at the left margin or ends at the right one. The next one stands
+  at least the size lower, or on a later page, and every line of the input starts
+  a new printed line.
+- From left to right, a glyph never starts before the one before it; a glyph with
+  a mark may, by 0.25.
+- After the last glyph which takes room, the next starts no earlier than 0.25
+  before its end, and leaves at least 0.42 of its width. The Armenian signs which
+  hang over the letter before them may start 0.5 before it.
+- A space keeps at least 0.19. So it cannot vanish.
+- No gap is wider than 0.12, or 0.2 after a letter with a tilde or a caron, or a
+  Tibetan bracket. Kerning leaves no more.
+- A sign which takes no room takes none: the next glyph starts within 0.05.
+
+## Letters of several glyphs
+
+A letter of several characters is drawn as a whole by its first glyph, and each
+further character has an empty glyph of its own. Wherever the same first glyph
+stands, the same further characters stand beside it. So one first glyph exchanged
+for that of another letter which starts with the same character, such as one
+vowel sign for another, is refused when the file shows either letter a second
+time, or when the glyph exchanged in had no further characters before. In a line
+with right-to-left text this is asked only of letters whose direction says on
+which side their further glyphs stand, and not of a line with a mark which
+overrides the direction.
 
 ## Lines of two directions
 
@@ -88,7 +134,8 @@ order of reading. The reader puts the paragraph together and orders each printed
 line for display by the Unicode rules for text of two directions, with the same
 library as the layout of the writer. The glyphs on the page have to give every
 character of the line in that order: words, digits, addresses, spaces and signs.
-Only the characters of one letter may stand in any order.
+Only the characters of one letter may stand in any order. A glyph carries the
+character as it was written, also where its shape is the mirrored one.
 
 The direction of the paragraph is not in the file. It is right to left when its
 printed lines end at the right margin, and left to right when they start at the
@@ -102,8 +149,7 @@ Text is compared as written or after compatibility decomposition, without the
 signs which draw nothing (soft hyphen, joiners, marks of direction, variation
 selectors, skin tones). The two-em and three-em dash count as two and three
 dashes. Two characters also count as one when the East Asian or emoji file draws
-them with the same glyph, or when a right-to-left line draws one as the mirrored
-form of the other. An empty replacement text is never believed.
+them with the same glyph. An empty replacement text is never believed.
 
 - On a page, the replacement text of one glyph holds the same characters as that
   glyph, in any order, or the glyph holds the text among further marks or spaces,
@@ -112,6 +158,11 @@ form of the other. An empty replacement text is never believed.
 - A sign which draws nothing can stand for the glyph of a space, if the next
   glyph of the line starts within a twentieth of the size: the sign takes no
   room. A space can stand for the glyph of such a sign.
+- One glyph of the East Asian file shows a sign from left to right and its
+  mirrored form, such as the other bracket, from right to left, and carries
+  whichever the writer met first. It can stand for the mirrored form of what it
+  carries where that sign is read from right to left in its line, or when the
+  same glyph elsewhere carries its character where it is read from right to left.
 - Several glyphs are believed only as one letter (one grapheme cluster) of the
   East Asian or emoji file, without an ASCII letter or digit, except the digit of
   a key cap. There are no more glyphs than characters; every character stands as
@@ -123,13 +174,25 @@ form of the other. An empty replacement text is never believed.
 ## What it cannot prove
 
 That a glyph has the shape of its character: the person looks at the pages. The
-outlines of TrueType programs are not looked at, and a damaged one can lose a
-letter from the page. That a left-to-right line says what the writer was given:
-the caller compares. A file whose glyph codes and maps were changed together
-reads as other words, which the comparison then refuses. Within one letter of
-several glyphs, the order of its characters and, where its glyphs carry the same
-text, how often one of them stands. Where a glyph without a width stands is not
-checked.
+outlines of TrueType programs are not looked at beyond whether they are empty,
+and a damaged one can lose a letter from the page. That a left-to-right line says
+what the writer was given: the caller compares. A file whose glyph codes and maps
+were changed together reads as other words, which the comparison then refuses.
+Words which only the glyph codes exchange within the rules above are not noticed
+in two cases: every occurrence of a shared letter changed alike, and a shared
+letter which the file shows only once, exchanged for a glyph which carries the
+same further characters. Within one letter of several glyphs, the order of its
+characters and, where its glyphs carry the same text, how often one of them
+stands. Where a glyph without a width stands is not checked. A gap of up to 0.12
+of the size between two letters can look like a narrow space.
+
+## Files of the writer which it does not read
+
+Saving as PDF then fails, and Word remains. They are rare:
+
+- A Thai sara am after a space or a letter of another script, beside
+  right-to-left text.
+- A lone Korean filler sign, or a lone combining mark, in a right-to-left line.
 
 ## Committed samples
 
@@ -151,6 +214,11 @@ In the folder of the crate, `cargo test --locked`.
 | Lines which the map from glyphs to text alone gives wrongly come back right: shared glyphs, letters of several glyphs, blank lines. | `read_back` |
 | A file of another program is refused as not made by this writer. | `read_back` |
 | Each of these changes to a file is refused or changes the answer: one changed word, two swapped lines, moved right-to-left words, other replacement text, invisible text, text outside the margins, an attachment, a script, encryption, a missing glyph. | `read_back` |
+| Words exchanged by steps in either direction, a vanished space, an added gap, a moved decimal point, two lines on one row, a line above the one before, an earlier page. | `refused_changes` |
+| A table after the map to text, a table of ranges, a changed start of a map, a name written with codes, other character numbers of the East Asian program, mirrored signs, one letter exchanged in Hindi and Thai. | `refused_changes` |
+| Many replacement texts are answered quickly. | `refused_changes` |
+| Other parents, roles, names, destinations, outline counts, font descriptions and outlines without a thickness, two sizes in a line, too long drawn text and too many characters or parent lists. | `refused_changes` |
+| A program which is not keyed by character numbers or has subroutines. | unit tests |
 | Each of these is refused with its own reason: another amount, a reordered sentence or a repeated digit as replacement text; a word read as nothing; removed, changed or overlapping widths; a word drawn back over itself; digits, words and an address of a right-to-left line out of place, in the tags or on the page; an East Asian glyph without its width or outline; data after a compressed stream; too large streams, too many glyphs, fonts or characters; other metadata, settings, identifiers, outline, parent tree and margins. | `refused_changes` |
 | A wrapped right-to-left line with a mark of direction which nothing closes comes back. | `refused_changes` |
 | A small file with a long text for one glyph, or a short one shown very often, asks for little memory. | `memory_of_reading` |
