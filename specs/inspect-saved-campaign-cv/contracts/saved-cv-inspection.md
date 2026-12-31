@@ -221,9 +221,9 @@ Document review history and the saved drafts list of a vacancy stay open when a 
 
 ### What is held
 
-A review position is listed as one held item when its own record, or a record it depends on, fails to decode or to verify. This includes a CV review, a cover letter review, a personal letter review and a two-column CV review. The other positions on the page are read and verified as before. Order, the 20 position limit and `nextBefore` do not change: a held item keeps its position and may be the cursor.
+A review position is listed as one held item when its own record, or a record it depends on, fails to decode or to verify. This includes a CV review, a cover letter review, a personal letter review and a two-column CV review. Every refusal about that one record holds its position, whatever its name, including an identity that another saved document also holds. The other positions on the page are read and verified as before. Order, the 20 position limit and `nextBefore` do not change: a held item keeps its position and may be the cursor.
 
-The page itself still fails when the store cannot be read: it cannot be opened, its schema is not recognised, the list of positions cannot be read, a position has no usable identity, the raw record of a failing position cannot be read back, or the store is replaced during the read. Exact reads, original-letter reads, draft reads, presentation, saving, inspection, packets and sending stay strict. They never accept a held item.
+The page itself still fails when the request is refused, such as for an unknown cursor or another goal's cursor, or when the store cannot be read: it cannot be opened, its schema is not recognised, the list of positions cannot be read, a position has no usable identity, the raw record of a failing position cannot be read back, or the store is replaced during the read. Exact reads, original-letter reads, draft reads, presentation, saving, inspection, packets and sending stay strict. They never accept a held item.
 
 For CV and cover letter reviews the alternative carries only these keys:
 
@@ -239,7 +239,7 @@ type UnreadableReviewHistoryItem = {
 
 A personal letter whose record decodes but cannot be checked for its applicant keeps its existing `local_letter_unavailable` item. A two-column CV review keeps its existing `graphical_unavailable` item. A record from a later version uses the reason `unsupported`.
 
-A record is recognised as written by a later version when it is readable JSON and either carries a field this version does not know or a versioned part with a higher version number. Every other failure is `damaged`. Recognising a later version only chooses the words. It grants nothing and verifies nothing.
+Kareero always reads a record the ordinary way first. Only when that has failed does it look at the record to choose the words, so a record that reads well is never judged by a list of known fields. A record that failed is recognised as written by a later version when it, or its revision record, is readable JSON and either carries a field this version does not know or a versioned part with a higher version number. Every other failure is `damaged`. Recognising a later version only chooses the words. It grants nothing and verifies nothing.
 
 The item carries no job title, wording, file or status from the record. `kind` is what the record names, or null.
 
@@ -250,13 +250,13 @@ Each held row says what it is (**CV review**, **Cover letter review**, **Documen
 | Reason | Words |
 | --- | --- |
 | Later version | This review was saved by a later version of Kareero. Update Kareero to open it. |
-| Damaged | Kareero cannot read this saved review. Refresh to try again. If it still cannot be read, prepare the document again from its vacancy. |
+| Damaged | Kareero cannot read this saved review. Refresh to try again. If it still cannot be read, prepare a new document from the vacancy you need it for. |
 
-In History the row stays keyboard reachable and marked unavailable, with the words beside it. Choosing it sends no request and keeps focus on the row. Finding its review ID repeats the words. The count of shown reviews includes held rows and says how many cannot be read. The saved drafts list of a vacancy shows the same words without an Open control. Refreshing that list after the record can be read again restores the ordinary row. A held record is never changed, repaired or removed.
+In History the row stays keyboard reachable and marked unavailable, with the words beside it. Choosing it sends no request and keeps focus on the row. Finding its review ID repeats the words. This also holds for a review on an older page that is not shown yet: when the review cannot be checked, Kareero reads the older pages up to that ID, without showing them, and repeats the words of its held row. The count of shown reviews includes held rows and says how many cannot be read. The saved drafts list of a vacancy shows the same words without an Open control. A held record does not say which vacancy it was made for, so the list there covers the whole goal: the held rows and the unavailable personal letters stand together under one sentence, **These saved documents belong to this goal. Kareero cannot tell for which vacancy they were made.** Refreshing that list after the record can be read again restores the ordinary row. A held record is never changed, repaired or removed.
 
 ### Verification
 
-With 25 reviews of one goal and the third damaged, the first page lists 19 readable rows and one held row, and the next page works. A record with an added versioned part is one held row that says it is from a later version. A store that cannot be read still fails the page. Native tests cover CV, cover letter, personal letter and two-column records on both history views and unchanged store bytes. Page tests cover the words, the count, focus and paging.
+With 25 reviews of one goal and the third damaged, the first page lists 19 readable rows and one held row, and the next page works. A record with an added versioned part is one held row that says it is from a later version. A store that cannot be read still fails the page. A review whose only newer part is its revision record says that it is from a later version. CV, personal letter and two-column records that read well keep their rows when no field name is treated as known. Native tests cover CV, cover letter, personal letter and two-column records on both history views and unchanged store bytes. Page tests cover the words, the count, focus, paging, the sentence on a vacancy and finding a review on an older page.
 
 ## Local boundary
 
