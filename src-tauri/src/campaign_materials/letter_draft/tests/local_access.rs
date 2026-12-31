@@ -691,28 +691,28 @@ fn a_personal_letter_which_fits_only_without_its_details_is_refused_before_anyth
             .unwrap();
         length as usize
     };
+    // How the record grows with a fact, measured far below the limit: a fixed
+    // part for each fact and a part for each of its characters.
+    let mut facts = vec![fact(1000)];
+    let one = record_of(&facts);
+    facts.push(fact(1000));
+    let two = record_of(&facts);
+    facts.push(fact(2000));
+    let per_thousand = (record_of(&facts) - two) - (two - one);
+    let fixed = (two - one) - per_thousand;
+    let of = |length: usize| fixed + per_thousand * length / 1000;
     // Aim between the limit and the limit less the details.
     let target = 128 * 1024 - block_bytes / 2;
-    let mut facts = vec![fact(1000)];
-    let first = record_of(&facts);
-    facts.push(fact(1000));
-    let each = record_of(&facts) - first;
-    while record_of(&facts) + 2 * each < target {
+    let mut length = record_of(&facts);
+    while target - length > of(2000) + of(1000) {
         facts.push(fact(2000));
+        length += of(2000);
     }
-    facts.push(fact(1));
-    let short = record_of(&facts);
-    facts.pop();
-    facts.push(fact(1001));
-    let per_thousand = record_of(&facts) - short;
-    facts.pop();
-    let missing = (target - short) * 1000 / per_thousand;
-    let mut left = missing + 1;
-    while left > 2000 {
-        facts.push(fact(2000));
-        left -= (record_of(&facts) - short) * 1000 / per_thousand;
+    if target - length > of(2000) {
+        facts.push(fact(1000));
+        length += of(1000);
     }
-    facts.push(fact(left.max(1)));
+    facts.push(fact((target - length - fixed) * 1000 / per_thousand));
     let length = record_of(&facts);
     assert!(
         length <= 128 * 1024 && length + block_bytes > 128 * 1024,
