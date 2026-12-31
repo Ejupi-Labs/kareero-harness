@@ -9,7 +9,7 @@ struct Row {
     id: Option<String>,
     plain_exists: bool,
     graphical_exists: bool,
-    plain_digest: Option<String>,
+    plain_digest: Option<Vec<u8>>,
     graphical_digest: Option<Vec<u8>>,
     graphical_record: Option<Vec<u8>>,
 }
@@ -49,7 +49,7 @@ pub(super) fn positions(
             ) ORDER BY operation DESC LIMIT 21
         ) SELECT CASE WHEN length(CAST(positions.operation AS BLOB))=36 THEN positions.operation END,
             p.operation IS NOT NULL, g.operation IS NOT NULL,
-            CASE WHEN p.goal=?1 AND g.operation IS NULL AND length(CAST(p.review_digest AS BLOB))=64 THEN p.review_digest END,
+            CASE WHEN p.goal=?1 AND g.operation IS NULL AND length(CAST(p.review_digest AS BLOB))=64 THEN CAST(p.review_digest AS BLOB) END,
             CASE WHEN g.goal=?1 AND p.operation IS NULL AND length(CAST(g.review_digest AS BLOB))=64 THEN CAST(g.review_digest AS BLOB) END,
             CASE WHEN g.goal=?1 AND p.operation IS NULL AND length(CAST(g.record AS BLOB))<=?3 THEN CAST(g.record AS BLOB) END
           FROM positions LEFT JOIN material_reviews p ON p.operation=positions.operation
@@ -85,14 +85,7 @@ pub(super) fn positions(
             // A photo edit can hold this identity as well. Hold this position
             // alone, before reading a record that another file owns.
             (true, false) => match storage_schema::require_no_graphical_review(db, id) {
-                Ok(()) => legacy_position(
-                    db,
-                    goal,
-                    Operation {
-                        operation_id: id,
-                        review_digest: row.plain_digest.ok_or(Error::StoreUnavailable)?,
-                    },
-                )?,
+                Ok(()) => review_position(db, goal, id, row.plain_digest)?,
                 Err(Error::RequestConflict) => Position::Held(id, Collision),
                 Err(error) => return Err(error),
             },
@@ -128,11 +121,17 @@ fn graphical_position(
     if validate_operation(&operation).is_err() {
         return Ok(Position::Held(id, Unavailable));
     }
-    let version = record
+    let record = record
         .as_deref()
-        .and_then(|record| serde_json::from_slice::<Value>(record).ok())
+        .and_then(|record| serde_json::from_slice::<Value>(record).ok());
+    let version = record
+        .as_ref()
         .and_then(|record| record.get("version")?.as_u64());
     Ok(match version {
+        // A later version may only have changed what the frozen CV holds.
+        Some(1 | 2) if record.as_ref().is_some_and(unreadable::graphical_is_newer) => {
+            Position::Held(id, Unsupported)
+        }
         // Version 1 is Photo off as first reviewed; version 2 follows a photo edit.
         Some(1 | 2) => Position::Graphical(operation),
         Some(3..) => Position::Held(id, Unsupported),

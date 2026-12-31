@@ -15,6 +15,7 @@ import { attachSavedFileReader } from './saved-graphical-contents';
 import { resumeGraphicalDraft } from './graphical-cv-history-editor';
 import './goal-graphical-history.css';
 import { paintHistoryChoice, referenceCues, shortJobTitle } from './history-choice';
+import { laterVersionWords, unreadableReviewWords, type UnreadableReview } from './unreadable-review';
 import { bindingForReview, exactOperation, sameGroups, sameOrder, sameValue, validDraftView, validOrderCheck, validOrderPage, type CvDraftWorkspace, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
 import { observeReviewText } from './review-text-interaction';
 import { captureDocumentScroll } from './document-recovery-feedback';
@@ -58,6 +59,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   // The first review shown with each file version. Another one adds its own review label.
   const fileOwners = new Map<string, string>();
   const graphRows = new Map<string, GraphicalItem>();
+  const unreadableRows = new Map<string, UnreadableReview>();
   let deferredItems: readonly DocumentHistoryItem[] = [];
   let openedGraphical: { review: GraphicalReview; view: ReturnType<typeof graphicalHistoryDetail>; held: boolean;
     fileReader?: ReturnType<typeof attachSavedFileReader>;
@@ -730,13 +732,14 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   function reportCatalogSize(recovered: string[] = []) {
-    const count = rows.size + unavailable.size + graphRows.size;
+    const count = rows.size + unavailable.size + graphRows.size + unreadableRows.size;
+    const unread = unreadableRows.size;
     const localHeld = [...unavailable.values()].filter(row => 'kind' in row).length;
     const cvHeld = unavailable.size - localHeld;
     const localRestored = recovered.some(id => { const identity = sectionIdentities.get(id); return identity && 'kind' in identity; });
     const notice = recovered.length === 1 ? `${localRestored ? 'Local cover letter' : 'CV section review'} ${recovered[0]} is available. `
       : recovered.length ? `${recovered.length} ${localRestored ? 'document' : 'CV section'} reviews are available again. ` : '';
-    catalogMessage.textContent = count ? `${notice}${count} document reviews shown.${cvHeld ? ` Unavailable CV section reviews: ${cvHeld}.` : ''}${localHeld ? ` Unavailable local cover letters: ${localHeld}.` : ''}`
+    catalogMessage.textContent = count ? `${notice}${count} document reviews shown.${cvHeld ? ` Unavailable CV section reviews: ${cvHeld}.` : ''}${localHeld ? ` Unavailable local cover letters: ${localHeld}.` : ''}${unread ? ` Reviews that cannot be read: ${unread}.` : ''}`
       : 'No document reviews have been recorded for this goal.';
   }
   function rememberSection(row: MaterialReview | UnavailableReview) {
@@ -759,6 +762,16 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (!('graphical' in observed) || !sameGraphicalVersion(openedGraphical.review, observed.graphical)) {
       graphicalRefusal(openedGraphical.review.operation.operationId);
     }
+  }
+
+  // There is no action on this row. Its words stand beside it.
+  function paintUnreadableChoice(control: HTMLButtonElement, unread: UnreadableReview) {
+    const words = unreadableReviewWords(unread), id = unread.operationId;
+    const label = [words.title, words.state, cues.label('Review', id)].join(' · ');
+    control.setAttribute('aria-disabled', 'true');
+    paintHistoryChoice(control, { binding: `${id}:unreadable`, label, name: `${label} · ${words.nextStep}`,
+      reference: `Review ID ${id}`, reviewReference: '', title: words.title, filename: '', source: '', order: '',
+      reason: words.nextStep });
   }
 
   async function loadPage(before: string | null) {
@@ -809,7 +822,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       const { items, nextBefore } = result.value;
       const ids = items.map(historyPosition);
       if (new Set(ids).size === ids.length && items.every(item => !('review' in item) || validHistoricalMaterial(item.review, goalId))
-          && (!before || ids.every(id => !rows.has(id) && !unavailable.has(id) && !graphRows.has(id)))
+          && (!before || ids.every(id => !rows.has(id) && !unavailable.has(id) && !graphRows.has(id) && !unreadableRows.has(id)))
           && (nextBefore === null || (isGoalId(nextBefore) && items.length === 20 && ids.at(-1) === nextBefore))) {
         const focused = activeElement();
         const laterScroll = !selection && position.unchanged() ? undefined : captureDocumentScroll(doc);
@@ -819,7 +832,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         const previouslyHeld = new Set(unavailable.keys());
         const elements: HTMLLIElement[] = [];
         let retained: HTMLLIElement | undefined;
-        if (before === null) { rows.clear(); unavailable.clear(); heldFiles.clear(); graphRows.clear(); }
+        if (before === null) { rows.clear(); unavailable.clear(); heldFiles.clear(); graphRows.clear(); unreadableRows.clear(); }
         for (const observed of items) {
           cues.note(historyPosition(observed));
           const listed = isGraphicalItem(observed) ? ('graphical' in observed ? observed.graphical : null)
@@ -829,6 +842,27 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         for (const observed of items) {
           // A receipt can finish opening while the page waits for a text selection.
           checkGraphicalIdentity(observed);
+          if ('unreadable' in observed) {
+            const id = observed.unreadable.operationId;
+            unreadableRows.set(id, observed.unreadable);
+            recordedChoices.delete(id); letterChoices.delete(id); knownLetterFiles.delete(id);
+            // An earlier letter must not stay on screen as confirmed.
+            if (displayed?.review.operation.operationId === id && displayed.review.draft.request.kind === 'letter') {
+              localDirection?.dispose(); localDirection = undefined;
+              displayed = null; detail.replaceChildren(); displayedReview = 0;
+            }
+            if (reader && focusedReview === `${id}:unreadable` && reader.parentElement instanceof HTMLLIElement) {
+              retained = reader.parentElement;
+              paintUnreadableChoice(reader, observed.unreadable);
+              elements.push(retained);
+            } else {
+              const control = button('', () => {});
+              const element = doc.createElement('li');
+              element.append(control); elements.push(element);
+              paintUnreadableChoice(control, observed.unreadable);
+            }
+            continue;
+          }
           if (isGraphicalItem(observed)) {
             const id = historyPosition(observed);
             graphRows.set(id, observed);
@@ -1107,9 +1141,15 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   async function open(id: string, trigger: HTMLElement, row?: MaterialReview, lookup?: number) {
+    const unread = unreadableRows.get(id);
+    if (unread) { claimRecoveryIntent(); reviewMessage.textContent = unreadableReviewWords(unread).nextStep; return; }
     const exactGraphical = graphRows.get(id);
     if (exactGraphical) {
-      if ('graphicalUnavailable' in exactGraphical) { claimRecoveryIntent(); graphicalRefusal(id); return; }
+      if ('graphicalUnavailable' in exactGraphical) {
+        claimRecoveryIntent(); graphicalRefusal(id);
+        if (exactGraphical.graphicalUnavailable.reason === 'unsupported') reviewMessage.textContent = laterVersionWords;
+        return;
+      }
       return openGraphical({ goalId, requestId: id, reviewDigest: exactGraphical.graphical.operation.reviewDigest },
         trigger, lookup, exactGraphical.graphical);
     }
@@ -1162,7 +1202,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       if (page.outcome === 'available' && page.value.nextBefore === null && page.value.items.length === 1) {
         const [item] = page.value.items;
         if ('review' in item) found = item.review;
-        else if (item.unavailable.operation.operationId === id) rememberSection(item.unavailable);
+        else if ('unavailable' in item && item.unavailable.operation.operationId === id) rememberSection(item.unavailable);
       }
     }
     if (!stillCurrent()) return;

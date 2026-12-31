@@ -284,7 +284,7 @@ fn a_partial_history_keeps_the_twentieth_identity_and_exact_recovery_in_the_regi
             assert!(check_file(&root, export(held)).is_err());
             assert!(present_file(&reviews, &root, export(held)).is_err());
             assert_eq!(more(identity).unwrap(), older);
-            reject_damaged_pages(&root, &window, &catalogue);
+            hold_damaged_positions(&root, &window, &catalogue);
             let observed = first();
             if let Err(reason) = &observed {
                 capture("discovery-error", reason);
@@ -308,16 +308,47 @@ fn a_partial_history_keeps_the_twentieth_identity_and_exact_recovery_in_the_regi
         },
     );
 }
-fn reject_damaged_pages(root: &Path, window: &WebviewWindow<MockRuntime>, catalogue: &Catalogue) {
+fn hold_damaged_positions(root: &Path, window: &WebviewWindow<MockRuntime>, catalogue: &Catalogue) {
     let path = root.join(crate::campaign_materials::FILE);
     let original = fs::read(&path).unwrap();
     let held = &catalogue.held;
     let operation = held.head.operation.operation_id.to_string();
     let revision = catalogue.original.operation_id.to_string();
     let first = || invoke(window, json!({"goalId":catalogue.goal,"before":null}));
+    let intact = first().unwrap();
     let altered = |label: &str| {
         let bytes = fs::read(&path).unwrap();
-        assert!(first().is_err(), "{label} must fail the whole page");
+        let page = first().unwrap_or_else(|reason| panic!("{label} closed the page: {reason}"));
+        let rows = page["reviews"].as_array().unwrap();
+        assert_eq!(rows.len(), 20, "{label}");
+        let held_rows: Vec<_> = rows
+            .iter()
+            .filter(|row| row["state"] == "unreadable_review")
+            .collect();
+        assert!(!held_rows.is_empty(), "{label} held nothing");
+        for row in held_rows {
+            assert_eq!(row.as_object().unwrap().len(), 5, "{label}");
+            let newer = label == "unknown field";
+            assert_eq!(
+                row["reason"],
+                if newer { "newer" } else { "damaged" },
+                "{label}"
+            );
+        }
+        // A renamed operation moves to another position; every other damage keeps its place.
+        if label != "invalid operation" {
+            assert_eq!(page["nextBefore"], intact["nextBefore"], "{label}");
+            for (row, before) in rows.iter().zip(intact["reviews"].as_array().unwrap()) {
+                if row["state"] == "unreadable_review" {
+                    let id = before
+                        .get("operation")
+                        .map(|operation| &operation["operationId"]);
+                    assert_eq!(Some(&row["operationId"]), id, "{label}");
+                } else {
+                    assert_eq!(row, before, "{label}");
+                }
+            }
+        }
         assert_eq!(fs::read(&path).unwrap(), bytes);
         // Each injection owns this temporary directory. Restore the original closed store.
         fs::write(&path, &original).unwrap();
@@ -603,7 +634,7 @@ fn a_missing_root_cannot_hide_contradictory_capture_wording_or_eligibility() {
                 }
                 reseal_material(&path, &held, record, false);
                 let unchanged = fs::read(&path).unwrap();
-                if page().is_ok() {
+                if page().unwrap()["reviews"][0]["state"] != "unreadable_review" {
                     accepted.push(case);
                 }
                 assert!(exact().is_err());
@@ -669,7 +700,7 @@ fn a_later_wording_change_preserves_one_hidden_source_through_reorder_and_restor
             edit["confirmedSourceDigest"] = json!("0".repeat(64));
             reseal_material(&path, &changed, record, false);
             let damaged = fs::read(&path).unwrap();
-            let rejected = page().is_err();
+            let rejected = page().unwrap()["reviews"][0]["state"] == "unreadable_review";
             assert_eq!(fs::read(&path).unwrap(), damaged);
             fs::write(&path, baseline).unwrap();
             replace_support(&root, previous);
@@ -684,7 +715,14 @@ fn a_later_wording_change_preserves_one_hidden_source_through_reorder_and_restor
             }
             reseal_material(&path, &changed, record, false);
             let damaged = fs::read(&path).unwrap();
-            let crossed_parent = page().is_err();
+            let crossed_parent = page().unwrap()["reviews"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| {
+                    row["state"] == "unreadable_review"
+                        && row["operationId"] == json!(changed.head.operation.operation_id)
+                });
             assert_eq!(fs::read(&path).unwrap(), damaged);
             fs::write(&path, baseline).unwrap();
             for row in missing {
@@ -766,7 +804,7 @@ fn a_missing_immediate_parent_does_not_erase_an_earlier_omission_capture() {
             let mut accepted = Vec::new();
             let mut require_refusal = |case| {
                 let unchanged = fs::read(&path).unwrap();
-                if page().is_ok() {
+                if page().unwrap()["reviews"][0]["state"] != "unreadable_review" {
                     accepted.push(case);
                 }
                 assert!(exact().is_err());
@@ -904,7 +942,16 @@ fn a_missing_original_material_keeps_an_all_unavailable_page_and_older_positions
                         .unwrap(),
                     1
                 );
-                assert!(list(None).is_err());
+                let held = list(None).unwrap();
+                let rows = held["reviews"].as_array().unwrap();
+                assert_eq!(rows.len(), expected.len());
+                for (row, item) in rows.iter().zip(&expected) {
+                    assert_eq!(row["state"], "unreadable_review", "{sql}");
+                    assert_eq!(
+                        row["operationId"], item["operation"]["operationId"],
+                        "{sql}"
+                    );
+                }
                 fs::write(&path, &bytes).unwrap();
             }
             remove_support(&root, &original.root);
@@ -946,4 +993,125 @@ fn a_missing_original_material_keeps_an_all_unavailable_page_and_older_positions
 
 fn keyed_content(root: &Path, operation: &Operation) -> String {
     lookup_in_test(root, operation).digest
+}
+
+/// Twenty five reviews of one goal, newest first.
+fn many_reviews(root: &Path, reviews: &Reviews) -> (Uuid, Vec<Operation>) {
+    let goal_id = goal(root);
+    let adoption =
+        tauri::async_runtime::block_on(draft_order_fixture::current_campaign(root, goal_id, "42"));
+    let row = material(&adoption, Kind::Cv, vec![fact(root, "Sorted cartons.")]);
+    let operations = (0..25)
+        .map(|position| {
+            let mut row = row.clone();
+            row.operation_id = Some(controlled_id(false, 25 - position));
+            reviews.review(root, row).unwrap().operation
+        })
+        .collect();
+    (goal_id, operations)
+}
+
+#[test]
+fn one_unreadable_record_keeps_its_place_and_the_rest_of_history_open() {
+    registered_test(
+        "one_unreadable_record_keeps_its_place_and_the_rest_of_history_open",
+        |root, window, reviews| {
+            let (goal, operations) = many_reviews(&root, &reviews);
+            let third = operations[2].operation_id;
+            let twentieth = operations[19].operation_id;
+            let path = root.join(crate::campaign_materials::FILE);
+            let baseline = fs::read(&path).unwrap();
+            let page = |before: Option<Uuid>, history: bool| {
+                let mut input = json!({"goalId":goal,"before":before});
+                if history {
+                    input["view"] = json!("document_history");
+                }
+                invoke(&window, input)
+            };
+            let healthy = page(None, false).unwrap();
+            let older = page(Some(twentieth), false).unwrap();
+            assert_eq!(older["reviews"].as_array().unwrap().len(), 5);
+            let damage = |sql: &str, id: Uuid| {
+                fs::write(&path, &baseline).unwrap();
+                assert_eq!(
+                    Connection::open(&path)
+                        .unwrap()
+                        .execute(sql, [id.to_string()])
+                        .unwrap(),
+                    1
+                );
+            };
+            for (sql, kind, reason) in [
+                (
+                    "UPDATE material_reviews SET record='{' WHERE operation=?",
+                    json!(null),
+                    "damaged",
+                ),
+                (
+                    "UPDATE material_reviews SET docx=zeroblob(length(docx)) WHERE operation=?",
+                    json!("cv"),
+                    "damaged",
+                ),
+                (
+                    "UPDATE material_reviews SET review_digest='short' WHERE operation=?",
+                    json!("cv"),
+                    "damaged",
+                ),
+                (
+                    "UPDATE material_reviews SET review_digest=CAST(X'ff' AS TEXT) WHERE operation=?",
+                    json!("cv"),
+                    "damaged",
+                ),
+                (
+                    "UPDATE material_reviews SET record=CAST(X'80' AS TEXT) WHERE operation=?",
+                    json!(null),
+                    "damaged",
+                ),
+                (
+                    // A later version adds a part and computes its digests over it.
+                    r#"UPDATE material_reviews SET draft_digest=lower(hex(zeroblob(32))),
+                       record=json_set(record,'$.contactDetails',json('{"version":"1"}'))
+                       WHERE operation=?"#,
+                    json!("cv"),
+                    "newer",
+                ),
+                (
+                    r#"UPDATE material_reviews SET
+                       record=json_set(record,'$.authoredWording',json('{"version":"2"}'))
+                       WHERE operation=?"#,
+                    json!("cv"),
+                    "newer",
+                ),
+            ] {
+                damage(sql, third);
+                let bytes = fs::read(&path).unwrap();
+                let held = json!({"state":"unreadable_review","goalId":goal,"operationId":third,
+                    "kind":kind,"reason":reason});
+                let mut expected = healthy.clone();
+                expected["reviews"][2] = held.clone();
+                assert_eq!(page(None, false).expect(sql), expected, "{sql}");
+                assert_eq!(page(None, true).expect(sql)["reviews"][2], held);
+                assert_eq!(page(Some(twentieth), false).unwrap(), older);
+                let exact = json!({"goalId":goal,"before":null,"operationId":third});
+                assert!(invoke(&window, exact).is_err(), "{sql}");
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+            }
+            // A held twentieth position is still the cursor for the next page.
+            damage(
+                "UPDATE material_reviews SET review_digest='short' WHERE operation=?",
+                twentieth,
+            );
+            assert_eq!(page(None, false).unwrap()["nextBefore"], json!(twentieth));
+            assert_eq!(page(Some(twentieth), false).unwrap(), older);
+            assert_eq!(
+                page(Some(twentieth), true).unwrap()["reviews"],
+                older["reviews"]
+            );
+
+            // A store that cannot be read still fails the page.
+            fs::write(&path, b"not a database").unwrap();
+            assert!(page(None, false).is_err());
+            assert!(page(None, true).is_err());
+        },
+    );
 }

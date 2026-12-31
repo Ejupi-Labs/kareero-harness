@@ -38,6 +38,13 @@ pub(crate) enum CatalogueItem {
         operation: Operation,
         content_digest: String,
     },
+    Unreadable {
+        state: &'static str,
+        goal_id: Uuid,
+        operation_id: Uuid,
+        kind: Option<Kind>,
+        reason: UnreadableReason,
+    },
 }
 
 pub(crate) type CataloguePage = ReviewPage<CatalogueItem>;
@@ -73,6 +80,8 @@ impl CataloguePage {
 }
 
 mod mixed;
+mod unreadable;
+use unreadable::UnreadableReason;
 
 struct Snapshot {
     goal: Uuid,
@@ -95,6 +104,12 @@ enum Position {
     },
     Graphical(Operation),
     Held(Uuid, GraphicalUnavailableReason),
+    /// A CV or letter review whose record cannot be read.
+    Unreadable {
+        operation_id: Uuid,
+        kind: Option<Kind>,
+        reason: UnreadableReason,
+    },
 }
 
 impl Reviews {
@@ -160,7 +175,8 @@ impl Snapshot {
         mixed: bool,
     ) -> Result<Self, Error> {
         // Read cursor, positions, immutable rows and dependencies from one snapshot.
-        // A failed read or a replaced store cannot become a held item.
+        // One unreadable record is a held item. A store that cannot be read, or a
+        // replaced store, fails the page.
         let tx = bound
             .db
             .transaction()
@@ -205,6 +221,17 @@ impl Snapshot {
                 },
                 Position::Graphical(operation) => mixed::project(root, self.goal, operation),
                 Position::Held(id, reason) => mixed::unavailable(self.goal, id, reason),
+                Position::Unreadable {
+                    operation_id,
+                    kind,
+                    reason,
+                } => CatalogueItem::Unreadable {
+                    state: "unreadable_review",
+                    goal_id: self.goal,
+                    operation_id,
+                    kind,
+                    reason,
+                },
                 Position::Personal {
                     operation,
                     content_digest,
@@ -237,7 +264,15 @@ fn legacy_positions(
     graphical: bool,
 ) -> Result<(Vec<Position>, Option<Uuid>), Error> {
     if let Some(cursor) = before {
-        if operation_in_goal(db, &goal.to_string(), cursor)?.is_none() {
+        // A held record still keeps its place as a cursor.
+        let present: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE goal=?1 AND operation=?2)",
+                params![goal.to_string(), cursor.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|_| Error::StoreUnavailable)?;
+        if !present {
             return Err(Error::ReviewUnavailable);
         }
         if graphical {
@@ -247,7 +282,7 @@ fn legacy_positions(
     let rows = db
         .prepare(
             "SELECT CASE WHEN length(CAST(operation AS BLOB))=36 THEN operation END,
-                CASE WHEN length(CAST(review_digest AS BLOB))=64 THEN review_digest END
+                CASE WHEN length(CAST(review_digest AS BLOB))=64 THEN CAST(review_digest AS BLOB) END
          FROM material_reviews WHERE goal=?1 AND (?2 IS NULL OR operation<?2)
          ORDER BY operation DESC LIMIT 21",
         )
@@ -258,7 +293,7 @@ fn legacy_positions(
                     |row| {
                         Ok((
                             row.get::<_, Option<String>>(0)?,
-                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<Vec<u8>>>(1)?,
                         ))
                     },
                 )?
@@ -270,11 +305,7 @@ fn legacy_positions(
     let mut selected = Vec::new();
     for (id, digest) in rows.into_iter().take(20) {
         let operation_id = ordered_identity(id, last)?;
-        let operation = Operation {
-            operation_id,
-            review_digest: digest.ok_or(Error::StoreUnavailable)?,
-        };
-        selected.push(legacy_position(db, goal, operation)?);
+        selected.push(review_position(db, goal, operation_id, digest)?);
         last = Some(operation_id);
     }
     Ok((selected, if more { last } else { None }))
@@ -292,6 +323,29 @@ fn ordered_identity(id: Option<String>, last: Option<Uuid>) -> Result<Uuid, Erro
     Ok(operation)
 }
 
+/// Read one CV or letter position. What cannot be read about this record alone
+/// holds its place and leaves the rest of the page as it is.
+fn review_position(
+    db: &rusqlite::Connection,
+    goal: Uuid,
+    operation_id: Uuid,
+    review_digest: Option<Vec<u8>>,
+) -> Result<Position, Error> {
+    let Some(review_digest) = review_digest.and_then(|bytes| String::from_utf8(bytes).ok()) else {
+        return unreadable::position(db, goal, operation_id);
+    };
+    let operation = Operation {
+        operation_id,
+        review_digest,
+    };
+    match legacy_position(db, goal, operation) {
+        Err(Error::StoreUnavailable | Error::ReviewUnavailable) => {
+            unreadable::position(db, goal, operation_id)
+        }
+        read => read,
+    }
+}
+
 fn legacy_position(
     db: &rusqlite::Connection,
     goal: Uuid,
@@ -299,6 +353,17 @@ fn legacy_position(
 ) -> Result<Position, Error> {
     validate_operation(&operation)?;
     if prepared_letter::is_local(db, &operation)? {
+        // Its applicant cannot be asked about a letter this version cannot decode.
+        let held = unreadable::position(db, goal, operation.operation_id)?;
+        if matches!(
+            held,
+            Position::Unreadable {
+                reason: UnreadableReason::Newer,
+                ..
+            }
+        ) {
+            return Ok(held);
+        }
         let content_digest: Option<String> = db
             .query_row(
                 "SELECT CASE WHEN length(CAST(content_digest AS BLOB))=64 THEN content_digest END
