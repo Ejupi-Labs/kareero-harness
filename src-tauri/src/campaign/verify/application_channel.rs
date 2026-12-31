@@ -870,6 +870,30 @@ mod tests {
         assert_eq!(context.inspection_id, Some(inspection_id));
         assert_eq!(context.channel_review.unwrap()["authorizesSend"], false);
         assert!(context.status.attempt.is_none());
+        let identity = current_inspection(root, reference, assessment_id, inspection_id)
+            .unwrap()
+            .identity;
+        let check = |found| {
+            crate::campaign::source_check::save_answer(root, &identity, now(), found);
+        };
+        use crate::campaign::source_check::Found;
+        let code = |error| serde_json::to_value(error).unwrap()["code"].clone();
+        for (found, reason) in [
+            (Found::Closed, "vacancy_closed"),
+            (Found::Changed, "vacancy_changed"),
+        ] {
+            check(found);
+            let refused =
+                ReviewedApplication::review(root, selection.clone(), form.clone(), choices())
+                    .err()
+                    .unwrap();
+            assert_eq!(code(refused), reason);
+            let refused = delivery::hosted_route(root, &selection).err().unwrap();
+            assert_eq!(code(refused), reason);
+            let refused = delivery::page_to_attach(root, &selection).err().unwrap();
+            assert_eq!(code(refused), reason);
+        }
+        check(Found::Unchanged);
         assert!(
             ReviewedApplication::review(root, selection.clone(), form.clone(), Vec::new()).is_err()
         );
@@ -894,6 +918,18 @@ mod tests {
                 )
                 .is_err()
         );
+        check(Found::Closed);
+        let refused = session
+            .place(
+                root,
+                &form,
+                grant(Uuid::new_v4(), review.expected_revision),
+                |_| panic!("a closed posting reached the browser"),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(code(refused), "vacancy_closed");
+        check(Found::Unchanged);
         let place_id = Uuid::new_v4();
         let mut placements = 0;
         let placed = session

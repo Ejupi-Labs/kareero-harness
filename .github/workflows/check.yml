@@ -9,12 +9,32 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      part:
+        description: Which checks to run
+        type: choice
+        default: everything
+        options:
+          - everything
+          - linux
+          - windows
+          - accounts
+          - interface
+          - others
+
+# A newer manual start of the same branch and part replaces the older one. Other runs keep a group of their own.
+concurrency:
+  group: >-
+    checks-${{ github.event_name == 'workflow_dispatch' && github.ref || github.run_id }}-${{
+    inputs.part == 'linux' && 'linux' || inputs.part == 'windows' && 'windows' || inputs.part == 'accounts' && 'accounts' || inputs.part == 'interface' && 'interface' || inputs.part == 'others' && 'others' || 'everything' }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 permissions:
   contents: read
 
 jobs:
   linux-native:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -31,10 +51,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev
-          rustup toolchain install 1.96.0 --profile minimal --component clippy --component rustfmt
+          rustup toolchain install 1.96.0 --profile minimal
       - run: npm ci
       - run: npm run build
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
       - name: Run native tests with an owner-only fixture directory
         run: |
           # A hosted home can have a group-writable ancestor. Keep the tests unprivileged.
@@ -55,11 +74,8 @@ jobs:
             jq -r 'select(.reason == "compiler-artifact" and .target.name == "kareero_lib" and .profile.test and .executable) | .executable')"
           test -x "$binary"
           KAREERO_TEST_PACKET_BINARY="$binary" python3 -B -m unittest discover -s tests/application-delivery -p 'test_*.py' -v
-      - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
       # The PDF writer and reader build alone, with their own lockfile.
-      - run: cargo fmt --manifest-path src-tauri/crates/pdf-document/Cargo.toml --check
-      - run: cargo clippy --manifest-path src-tauri/crates/pdf-document/Cargo.toml --locked --all-targets --target-dir src-tauri/target/pdf-document -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/pdf-document/Cargo.toml --locked --target-dir src-tauri/target/pdf-document
       - run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_*.py' -v
       - name: Check installed Linux browser registrations with the built receiver
@@ -68,6 +84,44 @@ jobs:
         run: |
           cargo build --manifest-path src-tauri/Cargo.toml --locked -p listing-inbox --bin kareero-listing-host
           python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
+
+  linux-lint:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev
+          rustup toolchain install 1.96.0 --profile minimal --component clippy --component rustfmt
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
+      - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
+      - run: cargo fmt --manifest-path src-tauri/crates/pdf-document/Cargo.toml --check
+      - run: cargo clippy --manifest-path src-tauri/crates/pdf-document/Cargo.toml --locked --all-targets -- -D warnings
+
+  linux-saved-criteria-count:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev
+          rustup toolchain install 1.96.0 --profile minimal
+      - name: Fetch the locked native dependencies
+        run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked
       - name: Count the confirmed search after reopening local criteria
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         timeout-minutes: 18
@@ -81,7 +135,7 @@ jobs:
           driver=tests/saved-criteria-http/compare.py
           python3 -ISB tests/saved-criteria-http/test_compare.py
 
-          # Compile only a library test in its own copy, using dependencies already fetched by this job.
+          # Compile only a library test in its own copy, using dependencies fetched by the step above.
           space="$(mktemp -d "$RUNNER_TEMP/saved-criteria.XXXXXXXXXX")"
           stage=
           cleanup() {
@@ -124,6 +178,7 @@ jobs:
 
   applicant-account-part:
     name: Applicant account part (${{ matrix.part }})
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'accounts'
     runs-on: ubuntu-26.04
     timeout-minutes: 50
     strategy:
@@ -232,7 +287,7 @@ jobs:
   applicant-account:
     name: Reopen saved assessments as a fresh Linux applicant
     needs: applicant-account-part
-    if: always()
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'accounts')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -244,6 +299,7 @@ jobs:
   linux-installed-applicant:
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others') &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-26.04
@@ -296,6 +352,7 @@ jobs:
           bash tests/desktop-distribution/run_installed_applicant.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
 
   windows-arm64:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows'
     runs-on: windows-11-arm
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
@@ -328,6 +385,7 @@ jobs:
 
   every-test-is-run:
     name: Every test file is run or listed
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'interface'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -337,6 +395,7 @@ jobs:
       - run: python3 -B tests/check_every_test_is_run.py
 
   interface-tests-linux:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'interface'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -351,6 +410,7 @@ jobs:
       - run: npm test
 
   script-tests:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -372,6 +432,7 @@ jobs:
       - run: node --test tests/linux-desktop/capability-close.seam.mjs tests/linux-desktop/display-checks/index.seam.mjs
 
   retained-cv-tests:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others'
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     steps:
@@ -385,6 +446,7 @@ jobs:
       - run: python3 -B -m unittest discover -s tests/retained-cv -p 'test_*.py' -v
 
   windows-script-tests:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows'
     runs-on: windows-11-arm
     timeout-minutes: 10
     steps:
@@ -399,6 +461,7 @@ jobs:
         shell: pwsh
 
   ordinary-saved-pages-arm64:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 50
     env:

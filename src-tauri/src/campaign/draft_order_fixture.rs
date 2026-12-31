@@ -1063,11 +1063,18 @@ async fn check_original_source_lifetimes(published: bool, accepted: i64, expired
         let eligible = (evidence.certify)(&evidence.observation, &[]).unwrap();
         assert_eq!(eligible.goal_id, goal);
         assert_eq!(eligible.assessment_id, adoption.assessment);
-        assert_eq!(evidence.expires_at, adoption.source_created_at + expired);
-        assert!(matches!(
-            original_evidence(expired),
-            Err(Error::StaleRevision)
-        ));
+        // A campaign result outlives the plan's permission to search; a
+        // separately approved Panta selection keeps its own expiry.
+        if panta {
+            assert_eq!(evidence.expires_at, adoption.source_created_at + expired);
+            assert!(matches!(
+                original_evidence(expired),
+                Err(Error::StaleRevision)
+            ));
+        } else {
+            assert_eq!(evidence.expires_at, i64::MAX);
+            assert!(original_evidence(expired).is_ok());
+        }
         crate::career_document_db::check_read_snapshot(&witness, root, FILE).unwrap();
     }
 }

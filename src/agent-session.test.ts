@@ -92,7 +92,8 @@ const deferred = () => {
 type Call = (name: string, args?: Record<string, unknown>) => Promise<unknown>;
 const noConnectionAction = { state: 'none', requestId: null, result: null };
 const readConnectionMarker = ['read_provider_connection_action', { input: { requestId: null } }];
-const openConnectionReads = [readConnectionMarker, ['get_provider_catalog_state'], ['list_provider_connections']];
+const openConnectionReads = [readConnectionMarker, ['get_provider_catalog_state'], ['list_provider_connections'], ['get_secret_entry']];
+const windowEntry = { nativeEntry: true, terminalEntry: false };
 const mounted: Array<() => void> = [];
 afterEach(() => {
   for (const dispose of mounted.splice(0)) dispose();
@@ -1888,7 +1889,7 @@ describe('goal agent session through the normal desktop shell', () => {
       .toEqual(Array.from({ length: 2 }, () => ({ version: 1, action: 'list', goalId })));
   });
 
-  it.each([['campaign', false], ['Panta', false], ['campaign', true]] as const)('moves an exact saved %s packet into the ordinary Gmail review without sending (personal letter refused: %s)', async (scope, refused) => {
+  it.each([['campaign', false], ['Panta', false], ['campaign', true], ['campaign', 'vacancy']] as const)('moves an exact saved %s packet into the ordinary Gmail review without sending (refused: %s)', async (scope, refused) => {
     const campaign = scope === 'campaign';
     const localContextId = '123e4567-e89b-42d3-a456-426614174006';
     const officialIdentity = { authority: 'greenhouse', tenant: 'example-bakery', postingId: '42' };
@@ -1932,6 +1933,7 @@ describe('goal agent session through the normal desktop shell', () => {
         recipient: 'hiring@example.org', subject: 'Application', body: 'Synthetic application',
         ...(campaign ? { campaignPacket: packet } : { pantaPacket: packet }),
       } } });
+      if (refused === 'vacancy') return Promise.reject({ code: 'vacancy_closed' });
       if (refused) return Promise.reject({ code: 'personal_letter_not_delivered', letterVersion: laterId });
       const application = applicant('review');
       application.review.campaignMail = { packet, verificationId: observation.verificationId,
@@ -1940,14 +1942,21 @@ describe('goal agent session through the normal desktop shell', () => {
       application.review.vacancyId = selection.vacancyId;
       application.review.vacancyTitle = candidate.title;
       application.review.attachments = [{ name: attachment.filename, sha256: attachment.contentDigest, bytes: 42 }];
-      state = { ...state, revision: 1, applications: [application] };
+      // A second open record of the same packet, which the page may hold too.
+      const applications = [application, { ...application, id: laterId }];
+      state = { ...state, revision: 1, applications };
       return state;
     });
+    const sourceCheck = { checkedAt: 1_700_000_000, recent: false, found: null,
+      host: 'boards-api.greenhouse.io', sourceUrl: 'https://boards.greenhouse.io/example-bakery/jobs/42' };
+    const vacancyRead = vi.fn(async () => sourceCheck);
     const companionInvoke = vi.fn<Call>(async name => {
       expect(name).toBe('get_companion_application_context');
       return { revision: 0, attempt: null, channelReview: null, reference: null, inspectionId: null };
     });
-    const view = setup(native, undefined, { careerDocumentsInvoke: documents, companionInvoke });
+    const view = setup(native, undefined, { careerDocumentsInvoke: documents, companionInvoke,
+      vacancyCheck: { read: vacancyRead,
+        check: vi.fn(async () => ({ ...sourceCheck, recent: true, result: 'unchanged' as const })) } });
     await view.open();
     view.button('Review campaign documents').click(); await flush();
     const choice = view.button('Bread production · Example bakery · Publication greenhouse / example-bakery / 42');
@@ -1969,7 +1978,14 @@ describe('goal agent session through the normal desktop shell', () => {
     edit(view.root, 'agent-recipient', 'hiring@example.org');
     edit(view.root, 'agent-subject', 'Application');
     edit(view.root, 'agent-message', 'Synthetic application');
+    const readBefore = vacancyRead.mock.calls.length;
     view.button('Review application').click(); await flush();
+    if (refused === 'vacancy') {
+      expect(view.root.textContent).toContain('It may have moved to another address');
+      // The box beside the draft reads the saved state again.
+      expect(vacancyRead.mock.calls.length).toBeGreaterThan(readBefore);
+      return;
+    }
     if (refused) {
       expect(view.root.textContent).toContain(`Cover letter.docx, version ${laterId}, is a personal letter, which Kareero cannot send yet. Nothing was sent.`);
       expect((view.root.querySelector('#agent-message') as HTMLTextAreaElement).value).toBe('Synthetic application');
@@ -1980,6 +1996,19 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(view.root.textContent).toContain('original.pdf');
     expect(native.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(1);
     expect(native.mock.calls.some(([name]) => name.includes('send'))).toBe(false);
+    if (!campaign) return;
+    // While the packet is chosen its one box is above the records.
+    expect(view.root.querySelectorAll('.vacancy-check')).toHaveLength(1);
+    view.button('Clear campaign packet').click(); await flush();
+    const boxes = [...view.root.querySelectorAll('.vacancy-check')];
+    expect(boxes.map(box => box.closest('.agent-record') !== null)).toEqual([true, true]);
+    expect(boxes[0].querySelector('button')!.getAttribute('aria-label'))
+      .toBe('Check this vacancy again · ' + candidate.title);
+    await flush();
+    const readsBeforeCheck = vacancyRead.mock.calls.length;
+    boxes[0].querySelector('button')!.click(); await flush();
+    // The other record of the same vacancy reads the saved answer again.
+    expect(vacancyRead.mock.calls.length).toBeGreaterThan(readsBeforeCheck);
   });
 
   it('uses the exact earlier goal, saves offline, restores focus, and reopens its own saved note', async () => {
@@ -2278,6 +2307,7 @@ describe('goal agent session through the normal desktop shell', () => {
     const connectionInvoke = vi.fn<Call>(async name => {
       if (name === 'list_provider_connections') return [connection];
       if (name === 'get_provider_catalog_state') return 'currentOrAbsent';
+      if (name === 'get_secret_entry') return windowEntry;
       return noConnectionAction;
     });
     const view = setup(native, { models: [], accounts: [] }, { connectionInvoke });
@@ -2306,7 +2336,8 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(view.root.textContent).toContain(earlier.title);
     expect(view.root.querySelector<HTMLTextAreaElement>('#agent-instruction')?.value).toBe('Unfinished instruction');
     expect(native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
-    expect(connectionInvoke.mock.calls).toEqual([...openConnectionReads, ...openConnectionReads]);
+    // How a secret is entered is fixed for a build, so it is read only the first time.
+    expect(connectionInvoke.mock.calls).toEqual([...openConnectionReads, ...openConnectionReads.slice(0, -1)]);
   });
 
   it('configures a local model through Settings only after explicit submission', async () => {
@@ -2320,6 +2351,7 @@ describe('goal agent session through the normal desktop shell', () => {
     const connectionInvoke = vi.fn<Call>(async name => {
       if (name === 'read_provider_connection_action' || name === 'acknowledge_provider_connection_action') return noConnectionAction;
       if (name === 'get_provider_catalog_state') return 'currentOrAbsent';
+      if (name === 'get_secret_entry') return windowEntry;
       if (name === 'list_provider_connections') return entries;
       if (name === 'configure_provider_connection') return configure.promise;
       throw new Error('Unexpected connection command');

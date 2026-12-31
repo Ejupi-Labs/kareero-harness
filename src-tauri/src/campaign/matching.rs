@@ -95,22 +95,24 @@ struct Work {
     facts: Vec<ProfileFact>,
 }
 
+/// The current plan while it still permits new work under this revision.
 pub(super) fn active_plan(
     tx: &Transaction<'_>,
     campaign_id: Uuid,
     revision: i64,
     at: i64,
 ) -> Result<Plan> {
-    read_active_plan(tx, campaign_id, revision, at, Error::ReviewUnavailable)
+    let (active_revision, plan) = current_plan(tx, campaign_id)?;
+    if active_revision != revision {
+        return Err(Error::StaleRevision);
+    }
+    if plan.expires_at <= at || plan.matching.is_none() {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(plan)
 }
 
-fn read_active_plan(
-    tx: &Transaction<'_>,
-    campaign_id: Uuid,
-    revision: i64,
-    at: i64,
-    ineligible: Error,
-) -> Result<Plan> {
+pub(super) fn current_plan(tx: &Transaction<'_>, campaign_id: Uuid) -> Result<(i64, Plan)> {
     let active: Option<(i64, String)> = tx
         .query_row(
             "SELECT revision,plan FROM campaigns WHERE id=?1",
@@ -119,16 +121,26 @@ fn read_active_plan(
         )
         .optional()
         .map_err(database_error)?;
-    let (active_revision, json) = active.ok_or(Error::ReviewUnavailable)?;
-    if active_revision != revision {
+    let (revision, json) = active.ok_or(Error::ReviewUnavailable)?;
+    Ok((revision, stored(&json)?))
+}
+
+/// Using what was found needs no permission to search, so the plan may have
+/// expired. A renewed plan keeps the result while its criteria are the same.
+fn plan_for_use(tx: &Transaction<'_>, saved: &Decision) -> Result<Plan> {
+    let (revision, plan) = current_plan(tx, saved.binding.campaign_id)?;
+    if revision != saved.binding.revision && plan.matching.as_ref() != Some(&saved.plan) {
         return Err(Error::StaleRevision);
     }
-    let plan: Plan = stored(&json)?;
-    if plan.expires_at <= at || plan.matching.is_none() {
-        return Err(ineligible);
+    if plan.goal_id != saved.binding.goal_id || plan.matching.is_none() {
+        return Err(Error::ReviewUnavailable);
     }
     Ok(plan)
 }
+
+/// A saved campaign result itself does not expire. The send, a new search and
+/// every automatic action keep their own limits.
+const NO_EXPIRY: i64 = i64::MAX;
 
 pub(super) fn selected_snapshot(root: &Path) -> Result<Vec<ProfileFact>> {
     ProfileFactStore::new(root)
@@ -551,8 +563,7 @@ fn adopt_for_packet_if(
         check(&adopted.eligibility)?;
         return Ok(adopted);
     }
-    let (eligibility, observation) =
-        eligible_campaign_assessment(root, &tx, campaign_id, receipt, at)?;
+    let (eligibility, observation) = eligible_campaign_assessment(root, &tx, receipt, at)?;
     check(&eligibility)?;
     adopt_selection(root, &eligibility, &observation)
 }
@@ -646,7 +657,7 @@ pub(super) fn eligible_source(
         let (adopted, observation) = retained::adoption::approved(root, tx, &receipt, at)?;
         return Ok((adopted.eligibility, observation));
     }
-    eligible_campaign_assessment(root, tx, campaign_id, receipt, at)
+    eligible_campaign_assessment(root, tx, receipt, at)
 }
 
 pub(super) fn draft_evidence(
@@ -661,15 +672,12 @@ pub(super) fn draft_evidence(
         return retained::adoption::draft_evidence(root, tx, receipt, at);
     }
     let saved = receipt.assessment;
-    let active = read_active_plan(
-        tx,
-        campaign_id,
-        saved.binding.revision,
-        at,
-        Error::StaleRevision,
-    )?;
-    if active.goal_id != saved.binding.goal_id {
-        return Err(Error::ReviewUnavailable);
+    let active = plan_for_use(tx, &saved).map_err(|error| match error {
+        Error::ReviewUnavailable => Error::StaleRevision,
+        error => error,
+    })?;
+    if source_check::withdrawn(tx, &saved.binding)?.is_some() {
+        return Err(Error::StaleRevision);
     }
     GoalStore::new(root)
         .require_draft_goal(&active.goal_id.to_string())
@@ -688,11 +696,11 @@ pub(super) fn draft_evidence(
     Ok(DraftEvidence {
         observation,
         adopted_selection: None,
-        expires_at: active.expires_at,
+        expires_at: NO_EXPIRY,
         model,
         certify: Box::new(move |source, facts| {
             saved
-                .eligible(&saved.binding, active.expires_at, at, &plan, source, facts)
+                .eligible(&saved.binding, NO_EXPIRY, at, &plan, source, facts)
                 .ok_or(Error::StaleRevision)
         }),
     })
@@ -797,7 +805,6 @@ pub(super) fn assessment_reference(
 fn eligible_campaign_assessment(
     root: &Path,
     tx: &Transaction<'_>,
-    campaign_id: Uuid,
     receipt: Receipt,
     at: i64,
 ) -> Result<(Eligibility, OfficialObservation)> {
@@ -807,8 +814,8 @@ fn eligible_campaign_assessment(
         _ => return Err(Error::ReviewUnavailable),
     };
     let saved = receipt.assessment;
-    let active = active_plan(tx, campaign_id, saved.binding.revision, at)?;
-    if active.goal_id != saved.binding.goal_id {
+    let active = plan_for_use(tx, &saved)?;
+    if source_check::withdrawn(tx, &saved.binding)?.is_some() {
         return Err(Error::ReviewUnavailable);
     }
     GoalStore::new(root)
@@ -821,7 +828,7 @@ fn eligible_campaign_assessment(
     let latest = verify::load_for_matching(tx, &saved.binding)?.ok_or(Error::ReviewUnavailable)?;
     let facts = selected_snapshot(root)?;
     let eligibility = saved
-        .eligible(&saved.binding, active.expires_at, at, plan, &latest, &facts)
+        .eligible(&saved.binding, NO_EXPIRY, at, plan, &latest, &facts)
         .ok_or(Error::ReviewUnavailable)?;
     Ok((eligibility, latest))
 }

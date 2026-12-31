@@ -687,8 +687,11 @@ fn snapshot(
     for index in 0..evidence.leads.len() {
         let (mut row, next) = candidate(&tx, root, &permit, &plan, &evidence, index, at)?;
         if let Some(reason) = stop {
-            row.stage = "blocked";
-            row.reason = reason;
+            // A stopped plan starts nothing new. What it found stays usable.
+            if background || row.stage != "eligible" {
+                row.stage = "blocked";
+                row.reason = reason;
+            }
         } else if work.is_none() {
             work = next;
         }
@@ -706,8 +709,10 @@ fn snapshot(
         .collect::<Vec<_>>();
     let status = if review {
         "review"
-    } else if stop.is_some() {
+    } else if stop.is_some() && (background || shortlist.is_empty()) {
         "blocked"
+    } else if stop.is_some() {
+        "shortlisted"
     } else if work.is_some() {
         "progressed"
     } else if rows.iter().any(|r| r.stage == "waiting_for_companion") {

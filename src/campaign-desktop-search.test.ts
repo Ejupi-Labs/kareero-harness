@@ -243,3 +243,29 @@ it('opens Run settings and executes the selected due campaign on a later catalog
   expect(submitted).toBe(1);
   view.dispose();
 });
+
+describe('a plan which can no longer search', () => {
+  it('offers no Resume for an expired plan paused after lost replies', async () => {
+    const paused: Campaign = { ...old, status: 'paused', pausedAfterLostReplies: true,
+      plan: { ...old.plan, maxRuns: 5, expiresAt: 1 } };
+    const call = vi.fn(async () => ({ version: 1, status: 'ok', campaigns: [paused], choices: { connections: [connection] } }));
+    const h = host(), view = mountOnlineDiscovery(h, { goal, makeId: () => id(10),
+      service: createOnlineDiscovery(call), back: vi.fn(), connections: vi.fn() });
+    await settle();
+    expect(h.textContent).toContain('This plan has expired, so no further search runs under it.');
+    expect(h.textContent).not.toContain('Resume');
+    view.dispose();
+  });
+
+  it('says an ended plan keeps what it found instead of calling it authorized', async () => {
+    const scope = { goalId: goal.id, campaignId: old.campaignId, expectedRevision: 1, operationId: id(11) };
+    const candidates = async (): Promise<CandidateState> => ({ ...scope, status: 'exhausted', authorized: false,
+      hasMatching: false, reviewDigest: 'a'.repeat(64), expiresAt: 1, candidates: [], shortlist: [], matching: null });
+    const h = host(), view = mountCandidateReview(h, scope, { candidates }, vi.fn());
+    await settle();
+    expect(h.textContent).toContain('This plan ended ');
+    expect(h.textContent).toContain('Vacancies already found eligible can still be prepared.');
+    expect(h.textContent).not.toContain('Authorization expires');
+    view.dispose();
+  });
+});
