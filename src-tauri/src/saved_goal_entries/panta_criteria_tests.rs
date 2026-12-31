@@ -336,7 +336,7 @@ fn malformed_linked_oversized_and_replaced_goal_storage_never_becomes_empty() {
     assert!(entries.release_criteria(&f.caller, &receipt).is_err());
     assert_eq!(
         f.read(&entries, entry, f.first).err(),
-        Some(CriteriaError::Unreadable)
+        Some(CriteriaError::Unavailable)
     );
     let reopened = f.open(&entries, f.first);
     assert_eq!(
