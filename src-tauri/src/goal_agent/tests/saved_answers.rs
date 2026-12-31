@@ -171,6 +171,9 @@ fn a_claim_which_was_not_saved_keeps_the_approval_and_reaches_nobody() {
 
 #[test]
 fn only_the_save_repeats_and_it_ends_a_minute_after_the_claim() {
+    // A profile without a history, so that the repair has nothing to end.
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile.path();
     tauri::async_runtime::block_on(async {
         let claimed_ago = |seconds| {
             Instant::now()
@@ -179,7 +182,7 @@ fn only_the_save_repeats_and_it_ends_a_minute_after_the_claim() {
         };
         for code in ["store_unavailable", "write_outcome_unknown"] {
             let tries = Cell::new(0);
-            let saved = save_until_limit(claimed_ago(0), || {
+            let saved = save_until_limit(root, claimed_ago(0), || {
                 tries.set(tries.get() + 1);
                 if tries.get() < 3 {
                     Err(AgentError::new(code))
@@ -192,9 +195,9 @@ fn only_the_save_repeats_and_it_ends_a_minute_after_the_claim() {
             assert_eq!(tries.get(), 3);
         }
         // Past the limit the save is tried once and the answer stays unsaved.
-        for (age, most) in [(59, 4), (60, 1), (600, 1)] {
+        for (age, most) in [(59, 4), (60, 1), (61, 1)] {
             let tries = Cell::new(0);
-            let saved: Result<()> = save_until_limit(claimed_ago(age), || {
+            let saved: Result<()> = save_until_limit(root, claimed_ago(age), || {
                 tries.set(tries.get() + 1);
                 Err(AgentError::new("store_unavailable"))
             })
@@ -204,7 +207,7 @@ fn only_the_save_repeats_and_it_ends_a_minute_after_the_claim() {
         }
         // Any other refusal is final.
         let tries = Cell::new(0);
-        let saved: Result<()> = save_until_limit(claimed_ago(0), || {
+        let saved: Result<()> = save_until_limit(root, claimed_ago(0), || {
             tries.set(tries.get() + 1);
             Err(AgentError::new("request_conflict"))
         })

@@ -668,9 +668,9 @@ fn already_saved(claimed: &Attempt, current: &Attempt, reply: &MailResult) -> bo
                 current.status == "connector_accepted"
                     && current.provider_reference.as_ref() == Some(reference)
             }
-            MailResult::NotSent | MailResult::ExpiredBeforeHandoff { .. } => {
-                current.status == "not_sent"
-            }
+            MailResult::NotSent
+            | MailResult::NotConnected
+            | MailResult::ExpiredBeforeHandoff { .. } => current.status == "not_sent",
             _ => false,
         }
 }
@@ -721,7 +721,7 @@ fn settle_in(
             record.status = "connector_accepted".into();
             record.provider_reference = Some(reference.clone());
         }
-        MailResult::NotSent => {
+        MailResult::NotSent | MailResult::NotConnected => {
             history::settle_mail(tx, &record.attempt_id, false)?;
             record.status = "not_sent".into();
         }
@@ -817,7 +817,7 @@ async fn run(
         Ok(admission) => admission,
         Err(refusal) => {
             if let Some(attempt) = &saving
-                && let Ok(Some(closed)) = delivery::save_until_limit(claimed_at, || {
+                && let Ok(Some(closed)) = delivery::save_until_limit(root, claimed_at, || {
                     close_unconfirmed_claim(root, &goal, attempt)
                 })
                 .await
@@ -837,8 +837,10 @@ async fn run(
             observation.claimed(&attempt.attempt_id)
         };
         let reply = delivery::dispatch(mail, envelope, observation).await;
-        return delivery::save_until_limit(claimed_at, || settle(root, &goal, &attempt, &reply))
-            .await;
+        return delivery::save_until_limit(root, claimed_at, || {
+            settle(root, &goal, &attempt, &reply)
+        })
+        .await;
     }
     Ok(outcome)
 }
@@ -1106,6 +1108,30 @@ pub(crate) mod tests {
                 drop(answer);
                 MailResult::Sent("synthetic-gmail-receipt".into())
             }
+        }
+
+        async fn reconcile(&self, lookup: Lookup) -> MailResult {
+            self.inner.reconcile(lookup).await
+        }
+    }
+
+    /// Answers like `inner`, after another process died in the middle of a save.
+    struct AnswersBesideAStoppedSave<'a> {
+        inner: &'a SyntheticMail,
+        root: &'a Path,
+        cut: crate::stopped_save::tests::Cut,
+    }
+
+    impl Mail for AnswersBesideAStoppedSave<'_> {
+        fn account(&self, id: &str, generation: &str) -> Result<Account> {
+            self.inner.account(id, generation)
+        }
+
+        async fn send(&self, envelope: Envelope) -> MailResult {
+            drop(self.inner.send(envelope).await);
+            crate::goal_agent::tests::leave_a_stopped_save(self.root, self.cut);
+            // The first synthetic reply is lost, so answer in its place.
+            MailResult::Sent("synthetic-gmail-receipt".into())
         }
 
         async fn reconcile(&self, lookup: Lookup) -> MailResult {
@@ -1912,6 +1938,48 @@ pub(crate) mod tests {
             assert_eq!(turn["status"], expected);
             assert_eq!(sent.messages.lock().unwrap().len(), 1);
             no_second_message(root, [&sent, &synthetic()], at + 20, 1).await;
+        }
+        for cut in crate::stopped_save::tests::Cut::BOTH {
+            // Another process dies in the middle of its save as Gmail answers.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            let beside = AnswersBesideAStoppedSave {
+                inner: &sent,
+                root,
+                cut,
+            };
+            let ready = next_ready(root, now()).unwrap().unwrap();
+            let turn = run(root, &ready, &beside, now, |claim| Some(claim()))
+                .await
+                .unwrap();
+            assert_eq!(turn["status"], "connector_accepted");
+            assert_eq!(sent.messages.lock().unwrap().len(), 1);
+            no_second_message(root, [&sent, &synthetic()], at + 20, 1).await;
+        }
+        {
+            // The claim is saved, its save is reported as unknown and the history
+            // stays unreadable for the whole minute: nothing is handed over and
+            // the attempt stays unconfirmed with its use.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            let barrier = root.join("application-history-recovery");
+            let ready = next_ready(root, now()).unwrap().unwrap();
+            let refusal = run(root, &ready, &sent, now, |claim| {
+                assert!(claim().is_ok());
+                std::fs::create_dir(&barrier).unwrap();
+                Some(Err(AgentError::new("write_outcome_unknown")))
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(refusal.code, "write_outcome_unknown");
+            assert!(sent.messages.lock().unwrap().is_empty());
+            std::fs::remove_dir(&barrier).unwrap();
+            let listed = list(root, goal, now(), true).unwrap();
+            assert_eq!(listed["mandates"][0]["used"], 1);
+            assert_eq!(listed["mandates"][0]["attempts"][0]["status"], "uncertain");
+            no_second_message(root, [&sent, &synthetic()], at + 20, 0).await;
         }
         {
             // The claim is saved and its save is reported as unknown: the

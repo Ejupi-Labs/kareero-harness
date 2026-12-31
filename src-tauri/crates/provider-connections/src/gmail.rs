@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant, SystemTime},
+};
 
 use base64::{
     Engine as _,
@@ -107,8 +110,12 @@ pub struct ClaimedEmail {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum DeliveryOutcome {
-    Sent { provider_ref: String },
+    Sent {
+        provider_ref: String,
+    },
     NotSent,
+    /// Not sent, because a connection which was needed never opened.
+    NotConnected,
     Uncertain,
 }
 
@@ -119,6 +126,8 @@ pub enum RequestObservation {
     IdentityHandoff,
     SendHandoff,
     FinalExpiryRefused,
+    /// A request never left, because its connection did not open.
+    ConnectionNeverOpened,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -414,18 +423,25 @@ async fn refresh_access_token<V: Vault>(
     }
     let token_request = client.post(endpoints.token).form(&form);
     observe(RequestObservation::TokenHandoff);
-    let token = bounded(
-        token_request
-            .send()
-            .await
-            .map_err(|_| Failure::Unavailable)?,
-    )
-    .await?;
+    let token = bounded(send_request(token_request, observe).await?).await?;
     let access = token["access_token"]
         .as_str()
         .filter(|v| valid_header(v, 8192))
         .ok_or(Failure::Unavailable)?;
     Ok(Zeroizing::new(access.to_owned()))
+}
+
+/// Send one request, and report a connection which never opened.
+async fn send_request(
+    request: reqwest::RequestBuilder,
+    observe: &(dyn Fn(RequestObservation) + Sync),
+) -> Result<reqwest::Response> {
+    request.send().await.map_err(|error| {
+        if error.is_connect() {
+            observe(RequestObservation::ConnectionNeverOpened);
+        }
+        Failure::Unavailable
+    })
 }
 
 fn authorize_header(access: &str) -> Result<header::HeaderValue> {
@@ -467,13 +483,7 @@ async fn checked_access_token<V: Vault>(
         .get(endpoints.userinfo)
         .header(header::AUTHORIZATION, authorization);
     observe(RequestObservation::IdentityHandoff);
-    let identity = bounded(
-        identity_request
-            .send()
-            .await
-            .map_err(|_| Failure::Unavailable)?,
-    )
-    .await?;
+    let identity = bounded(send_request(identity_request, observe).await?).await?;
     if let Some(check) = check {
         check()?;
     }
@@ -643,10 +653,12 @@ async fn send_guarded<V: Vault>(
     let (Ok(raw), Ok(client)) = (mime(account, message), client()) else {
         return Delivery(DeliveryOutcome::NotSent);
     };
+    let opened = AtomicBool::new(true);
+    let watch = |seen: RequestObservation| note_unopened(&opened, seen);
     let Ok(token) =
-        refresh_access_token(account, vault, &client, endpoints, None, None, &|_| {}).await
+        refresh_access_token(account, vault, &client, endpoints, None, None, &watch).await
     else {
-        return Delivery(DeliveryOutcome::NotSent);
+        return Delivery(not_sent(&opened));
     };
     let Ok(authorization) = authorize_header(&token) else {
         return Delivery(DeliveryOutcome::NotSent);
@@ -662,7 +674,7 @@ async fn send_guarded<V: Vault>(
     {
         Ok(connected) => connected,
         // Nothing is queued before a connection is ready: no message left.
-        Err(_) => return Delivery(DeliveryOutcome::NotSent),
+        Err(_) => return Delivery(DeliveryOutcome::NotConnected),
     };
     let identity = match (identity_transport.stage(), gate.for_release()) {
         (Ok(staged), Ok(cutoff)) => match staged.release(cutoff, authority).await {
@@ -707,7 +719,7 @@ async fn send_guarded<V: Vault>(
             .await
         {
             Ok(connected) => connected,
-            Err(_) => return Delivery(DeliveryOutcome::NotSent),
+            Err(_) => return Delivery(DeliveryOutcome::NotConnected),
         };
     let active = match (transport.stage(), gate.for_release()) {
         (Ok(staged), Ok(cutoff)) => match staged.release(cutoff, authority).await {
@@ -761,6 +773,21 @@ pub(crate) async fn send_with<V: Vault>(
     send_with_observer(account, message, vault, endpoints, &|_| {}).await
 }
 
+fn note_unopened(opened: &AtomicBool, seen: RequestObservation) {
+    if seen == RequestObservation::ConnectionNeverOpened {
+        opened.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Why nothing was sent, after a step before the message failed.
+fn not_sent(opened: &AtomicBool) -> DeliveryOutcome {
+    if opened.load(Ordering::SeqCst) {
+        DeliveryOutcome::NotSent
+    } else {
+        DeliveryOutcome::NotConnected
+    }
+}
+
 async fn send_with_observer<V: Vault>(
     account: &GmailAccount,
     message: &ClaimedEmail,
@@ -774,10 +801,15 @@ async fn send_with_observer<V: Vault>(
     let Ok(client) = client() else {
         return DeliveryOutcome::NotSent;
     };
+    let opened = AtomicBool::new(true);
+    let watch = |seen: RequestObservation| {
+        note_unopened(&opened, seen);
+        observe(seen);
+    };
     let Ok(token) =
-        checked_access_token(account, vault, &client, endpoints, None, None, observe).await
+        checked_access_token(account, vault, &client, endpoints, None, None, &watch).await
     else {
-        return DeliveryOutcome::NotSent;
+        return not_sent(&opened);
     };
     let Ok(mut authorization) = header::HeaderValue::from_str(&format!("Bearer {}", &*token))
     else {
@@ -799,7 +831,7 @@ async fn send_with_observer<V: Vault>(
     let response = match request.send().await {
         Ok(response) => response,
         // The connection never opened, so no byte of the message left.
-        Err(error) if error.is_connect() => return DeliveryOutcome::NotSent,
+        Err(error) if error.is_connect() => return DeliveryOutcome::NotConnected,
         Err(_) => return DeliveryOutcome::Uncertain,
     };
     let Ok(reply) = bounded(response).await else {
@@ -1249,17 +1281,37 @@ mod tests {
                 .await;
                 assert_eq!(
                     outcome,
-                    GuardedDeliveryOutcome::Delivery(DeliveryOutcome::NotSent)
+                    GuardedDeliveryOutcome::Delivery(DeliveryOutcome::NotConnected)
                 );
             } else {
                 assert_eq!(
                     send_with(&account, &message, &FakeVault, &endpoints).await,
-                    DeliveryOutcome::NotSent
+                    DeliveryOutcome::NotConnected
                 );
             }
             handle.join().unwrap();
             assert_eq!(*observed.lock().unwrap(), ["/token", "/userinfo"]);
         }
+    }
+
+    /// The sign-in of the account is confirmed before the message. A connection
+    /// for that which never opens is reported in the same way.
+    #[tokio::test]
+    async fn a_sign_in_which_cannot_be_reached_is_not_connected() {
+        let closed = closed_address();
+        let token = format!("{closed}/token");
+        let userinfo = format!("{closed}/userinfo");
+        let send = format!("{closed}/send");
+        let endpoints = Endpoints {
+            token: &token,
+            userinfo: &userinfo,
+            send: &send,
+        };
+        let (account, message) = account_and_message();
+        assert_eq!(
+            send_with(&account, &message, &FakeVault, &endpoints).await,
+            DeliveryOutcome::NotConnected
+        );
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ use std::{
 pub(super) const LEGACY_DATABASE: &str = "goal-agent.sqlite3";
 const RECOVERY_CONTROL: &str = "application-history-recovery";
 /// How long one opening waits for another process's save to finish.
-const OTHER_SAVE_WAIT: Duration = Duration::from_secs(1);
+pub(super) const OTHER_SAVE_WAIT: Duration = Duration::from_secs(1);
 
 pub(super) struct LegacyHistoryAdmission<'a> {
     root: &'a Path,

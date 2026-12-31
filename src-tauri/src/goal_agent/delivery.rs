@@ -258,6 +258,8 @@ pub(crate) struct Lookup {
 pub(crate) enum MailResult {
     Sent(String),
     NotSent,
+    /// No connection to Gmail opened, so nothing was sent.
+    NotConnected,
     #[cfg_attr(
         not(target_os = "linux"),
         expect(
@@ -894,19 +896,31 @@ fn claim(
 /// Only the save of Gmail's answer is repeated, and only until this long after the claim.
 const ANSWER_SAVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// After this many failures in a row, and after as many again, a repeat ends a save
+/// which a stopped process left behind.
+const FAILURES_BEFORE_REPAIR: u32 = 3;
+
 /// Repeat a save which another save, or a history that did not answer, stopped.
 /// The caller claimed its attempt at `claimed`. Nothing is contacted or claimed again.
 pub(super) async fn save_until_limit<T>(
+    root: &Path,
     claimed: std::time::Instant,
     mut save: impl FnMut() -> Result<T>,
 ) -> Result<T> {
     let pause = std::time::Duration::from_millis(250);
+    let mut failures = 0_u32;
     loop {
         match save() {
             Err(error)
                 if matches!(error.code, "store_unavailable" | "write_outcome_unknown")
                     && claimed.elapsed() + pause < ANSWER_SAVE_LIMIT =>
             {
+                failures += 1;
+                // A process which died in the middle of its save keeps the history
+                // closed. The repair leaves a save alone which is still being made.
+                if failures.is_multiple_of(FAILURES_BEFORE_REPAIR) {
+                    super::store::end_stopped_save(root);
+                }
                 tokio::time::sleep(pause).await;
             }
             result => return result,
@@ -918,6 +932,7 @@ pub(super) async fn save_until_limit<T>(
 /// Read the attempt again and, if the claim was saved after all, close it as not
 /// sent. `None` when there is no claim to close.
 async fn close_unconfirmed_claim(
+    root: &Path,
     store: &Store<'_>,
     goal: &str,
     id: &str,
@@ -925,7 +940,7 @@ async fn close_unconfirmed_claim(
     claimed: std::time::Instant,
 ) -> Result<Option<Session>> {
     const NOT_CLAIMED: &str = "delivery_not_claimed";
-    save_until_limit(claimed, || {
+    save_until_limit(root, claimed, || {
         let closed = store.checkpoint(goal, |tx, session| {
             let app = session.application(id)?;
             if app.attempt_id.as_deref() != Some(attempt) {
@@ -981,11 +996,15 @@ fn settle(
                     });
                     "The mail connector accepted the application."
                 }
-                MailResult::NotSent if dispatch => {
+                MailResult::NotSent | MailResult::NotConnected if dispatch => {
                     store::release(tx, goal, attempt)?;
                     super::history::settle_mail(tx, attempt, false)?;
                     app.status = DeliveryStatus::NotSent;
-                    "The connector refused the application before submission."
+                    if matches!(reply, MailResult::NotConnected) {
+                        "Nothing was sent. Kareero could not reach Gmail. Check your network, then review the application again."
+                    } else {
+                        "The connector refused the application before submission."
+                    }
                 }
                 MailResult::ExpiredBeforeHandoff {
                     proof,
@@ -1129,6 +1148,7 @@ pub(super) async fn send_at_boundary(
         Err(refusal) => {
             if let Some(attempt) = claiming
                 && let Ok(Some(session)) = close_unconfirmed_claim(
+                    root,
                     &store,
                     &input.goal_id,
                     &input.application_id,
@@ -1155,7 +1175,7 @@ pub(super) async fn send_at_boundary(
     let reply = dispatch(mail, message, observation).await;
     // The message may have left. No failure to save the answer may read as a
     // refusal, which would say that nothing was sent.
-    save_until_limit(claimed_at, || {
+    save_until_limit(root, claimed_at, || {
         settle(
             &store,
             &input.goal_id,
@@ -1239,7 +1259,7 @@ pub(super) async fn dispatch(
     let result = send_with_existing_timeout(mail, message, observation).await;
     observation.dispatch_finished(match &result {
         MailResult::Sent(_) => DispatchOutcome::Accepted,
-        MailResult::NotSent => DispatchOutcome::NotSent,
+        MailResult::NotSent | MailResult::NotConnected => DispatchOutcome::NotSent,
         MailResult::Uncertain
         | MailResult::HandoffRefused(_)
         | MailResult::ExpiredBeforeHandoff { .. } => DispatchOutcome::Uncertain,
@@ -1540,7 +1560,7 @@ pub(super) async fn batch(
         lease.sending()?;
         let reply = dispatch(mail, message, Operation::default()).await;
         let expired = matches!(&reply, MailResult::ExpiredBeforeHandoff { .. });
-        let still_uncertain = save_until_limit(claimed_at, || {
+        let still_uncertain = save_until_limit(root, claimed_at, || {
             settle(&store, &input.goal_id, &id, &attempt, &reply, true)
         })
         .await?

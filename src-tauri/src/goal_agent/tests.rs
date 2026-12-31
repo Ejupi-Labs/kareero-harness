@@ -33,6 +33,7 @@ use std::{
     collections::VecDeque,
     sync::atomic::{AtomicUsize, Ordering},
 };
+pub(crate) use stopped_history::leave_a_stopped_save;
 pub(crate) use stopped_history::{before_submission, provider_reached};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
