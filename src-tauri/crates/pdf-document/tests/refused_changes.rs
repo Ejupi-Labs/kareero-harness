@@ -109,7 +109,7 @@ fn show(items: &[Item]) -> Vec<u8> {
 /// Change what the marked sequence `number` of the first page shows.
 fn rewritten(parts: &Parts, number: usize, change: impl Fn(Vec<Item>) -> Vec<u8>) -> Vec<u8> {
     let mut parts = parts.clone();
-    let page = parts.holding("BT");
+    let page = parts.holding("BDC");
     let body = parts.objects[page].1.as_mut().expect("a stream");
     let from = find(body, format!("/MCID {number}>>BDC").as_bytes()).expect("the line");
     let start = from
@@ -165,6 +165,26 @@ fn another_amount_or_sentence_over_several_glyphs_is_refused() {
     refused(&replaced(&parts, 0, 5, 9, "1000"), OTHER_TEXT);
 }
 
+/// Two glyphs, the second given a combining accent by the map, with one
+/// replacement text which holds what both say.
+fn joined(language: &str, line: &str, second: char, text: &str) -> Vec<u8> {
+    let parts = Parts::of(&written(language, Direction::LeftToRight, &[line]));
+    let entry = format!("> <{:04X}>", u32::from(second));
+    let changed = parts.stream("beginbfchar", &entry, "> <0301>");
+    replaced(&Parts::of(&changed), 0, 0, 2, text)
+}
+
+#[test]
+fn only_a_letter_of_the_east_asian_or_emoji_font_is_several_glyphs() {
+    // One letter of two glyphs, but of a font whose glyphs carry one each.
+    refused(
+        &joined("en", "\u{3b1}\u{3b2}", '\u{3b2}', "\u{3b1}\u{301}"),
+        OTHER_TEXT,
+    );
+    // Of the East Asian font, but with an ASCII letter.
+    refused(&joined("ja", "ab", 'b', "a\u{301}"), OTHER_TEXT);
+}
+
 #[test]
 fn a_glyph_cannot_be_read_as_nothing() {
     let parts = english();
@@ -177,6 +197,9 @@ fn a_glyph_cannot_be_read_as_nothing() {
         &replaced(&parts, 2, not + 3, not + 4, "\u{200b}"),
         OTHER_TEXT,
     );
+    // An invisible sign of the file, read as no text at all.
+    let sign = Parts::of(&written("en", Direction::LeftToRight, &["a\u{200b}b"]));
+    refused(&replaced(&sign, 0, 1, 2, ""), OTHER_TEXT);
     // One glyph read as more than it shows.
     refused(&replaced(&parts, 2, not, not + 1, "no"), OTHER_TEXT);
 }
@@ -220,6 +243,17 @@ fn text_drawn_back_over_itself_is_refused() {
         show(&items)
     });
     refused(&back, MOVED);
+    // A step which does not pass the glyph before still covers it.
+    let over = rewritten(&parts, 1, |mut items| {
+        let at = items
+            .iter()
+            .position(|item| matches!(item, Item::Code(_)))
+            .expect("a code");
+        // After the "o", which is wider than the step.
+        items.insert(at + 2, Item::Step("350".into()));
+        show(&items)
+    });
+    refused(&over, MOVED);
     // The four digits of the amount, each before the one read earlier.
     let reversed = rewritten(&parts, 0, |items| {
         let mut changed = Vec::new();
@@ -318,16 +352,19 @@ fn an_unclosed_mark_of_direction_over_wrapped_lines_comes_back() {
 }
 
 #[test]
-fn a_glyph_of_the_east_asian_font_fits_its_width_and_has_an_outline() {
+fn a_glyph_of_the_east_asian_font_has_its_width_and_an_outline() {
     let parts = Parts::of(&written("ja", Direction::LeftToRight, &["漢字 〜 ～"]));
     let font = parts.holding("/CIDFontType0");
     let head = parts.objects[font].0.clone();
     let from = head.find("/W[").expect("widths") + 3;
     let to = from + head[from..].find(']').expect("their end");
-    for widths in ["", "0 60 200"] {
+    // One width a little smaller than the program gives it.
+    let one = head[from..to].replacen(" 1000", " 900", 1);
+    assert_ne!(one, head[from..to]);
+    for widths in ["", "0 60 200", &one] {
         let mut changed = parts.clone();
         changed.objects[font].0 = format!("{}{widths}{}", &head[..from], &head[to..]);
-        refused(&changed.bytes(), "a width does not fit its glyph");
+        refused(&changed.bytes(), "a width differs from its font");
     }
     // The glyph of the space, said to be a letter.
     refused(
@@ -344,12 +381,13 @@ fn the_text_of_one_letter_of_two_glyphs_counts_once() {
     let parts = Parts::of(&written("zh", Direction::RightToLeft, &["👍🏽 ខ"]));
     let changed = parts
         .clone()
-        .stream("/Span<<", &utf16("👍🏽"), &utf16("👍👍🏽"));
+        // Joined, so still one letter.
+        .stream("/Span<<", &utf16("👍🏽"), &utf16("👍\u{200d}👍🏽"));
     refused(&changed, OTHER_TEXT);
 }
 
 fn page(parts: &Parts) -> (usize, Vec<u8>) {
-    let at = parts.holding("BT");
+    let at = parts.holding("BDC");
     (at, parts.objects[at].1.clone().expect("a stream"))
 }
 
@@ -459,8 +497,17 @@ fn what_nobody_sees_is_that_of_the_writer_too() {
         ),
         settings,
     );
-    let mut other = parts.clone();
-    other.trailer = other.trailer.replace("/ID[(", "/ID[(Maria Rossi, ");
+    // Another text in every place which holds the identifier.
+    let from = parts.trailer.find("/ID[(").expect("identifiers") + 5;
+    let id = parts.trailer[from..from + 24].to_string();
+    let other = Parts::of(&parts.clone().stream(
+        "xmpmeta",
+        &format!("InstanceID>{id}"),
+        "InstanceID>Maria",
+    ));
+    let mut other =
+        Parts::of(&other.stream("xmpmeta", &format!("DocumentID>{id}"), "DocumentID>Maria"));
+    other.trailer = other.trailer.replace(&id, "Maria");
     refused(
         &other.bytes(),
         "the identifiers are not those of the writer",

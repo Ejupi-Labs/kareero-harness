@@ -56,7 +56,7 @@ fn repeated(characters: usize, often: usize) -> Vec<u8> {
         u16::from_str_radix(&String::from_utf8_lossy(&body[at - 7..at - 3]), 16).expect("a code");
     let mut longer = body.clone();
     longer.splice(at..at + 4, "0020".repeat(characters).bytes());
-    let page = parts.holding("BT");
+    let page = parts.holding("BDC");
     let mut content = parts.objects[page].1.clone().expect("a stream");
     let from = find(&content, b"Tm[").map_or_else(
         || find(&content, b"Tm\n[").expect("the text") + 3,

@@ -11,10 +11,9 @@ use icu_normalizer::DecomposingNormalizer;
 use icu_properties::CodePointMapData;
 use icu_properties::props::{BidiMirroringGlyph, GeneralCategory, GeneralCategoryGroup};
 use parley_engine::{Analysis, AnalysisDataSources, AnalysisOptions, Analyzer, BaseDirection};
-use skrifa::instance::{LocationRef, Size};
-use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::outline::OutlinePen;
+use skrifa::raw::ps::cff::CffFontRef;
 use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
-use write_fonts::FontBuilder;
 
 use crate::fonts::kept_as_they_are;
 use crate::layout::{self, MARGIN, PAGE_HEIGHT, PAGE_WIDTH};
@@ -40,9 +39,6 @@ const BEYOND: f32 = 0.25;
 /// How far a glyph may start before the end of the one it follows, as a part of
 /// its size: what a font moves together when it kerns two letters.
 const CLOSER: f32 = 0.25;
-/// How far the outline of a glyph of the East Asian font may reach beyond its
-/// width, in thousandths of the size.
-const OVER_ITS_WIDTH: f32 = 100.0;
 /// How far a line may stand from the margin it starts at, in points.
 const AT_THE_MARGIN: f32 = 1.5;
 
@@ -430,9 +426,8 @@ fn unescaped(text: &str) -> String {
 struct PageFont {
     texts: HashMap<u16, Rc<str>>,
     widths: HashMap<u16, f32>,
-    /// For the East Asian font, how far right the outline of each code reaches,
-    /// in thousandths of the size. A code without an outline is left out.
-    outlines: Option<HashMap<u16, f32>>,
+    /// For the East Asian font, the codes whose glyphs have no outline.
+    empty: Option<HashSet<u16>>,
     /// The East Asian or the emoji file, whose letters can be several glyphs.
     kept: bool,
 }
@@ -515,43 +510,50 @@ fn font(file: &mut File<'_>, at: &Value) -> Result<PageFont, Wrong> {
         "FontFile3"
     };
     let (_, program) = file.stream(entry(&descriptor, program)?)?;
-    let outlines = if with_outlines_of_truetype {
-        widths_of_the_program(&program, &texts, &widths)?;
+    let empty = if with_outlines_of_truetype {
+        widths_of_truetype(&program, &texts, &widths)?;
         None
     } else {
-        Some(outlines_of_cff(&program, &texts)?)
+        Some(widths_of_cff(&program, &texts, &widths)?)
     };
 
     Ok(PageFont {
         texts,
         widths,
-        outlines,
+        empty,
         kept,
     })
 }
 
-/// Every width of a font with TrueType outlines is the one its program states.
-fn widths_of_the_program(
+const UNREADABLE: Wrong = "a font program cannot be read";
+
+/// The width a font states for a code is the one its program gives the glyph.
+fn same_width(widths: &HashMap<u16, f32>, code: u16, own: f32) -> Result<(), Wrong> {
+    let stated = widths.get(&code).copied().unwrap_or(0.0);
+    if (own - stated).abs() > 0.01 {
+        return Err("a width differs from its font");
+    }
+    Ok(())
+}
+
+/// Check the widths of a font with TrueType outlines.
+fn widths_of_truetype(
     program: &[u8],
     texts: &HashMap<u16, Rc<str>>,
     widths: &HashMap<u16, f32>,
 ) -> Result<(), Wrong> {
-    const WRONG: Wrong = "a font program cannot be read";
-    let font = FontRef::new(program).map_err(|_| WRONG)?;
+    let font = FontRef::new(program).map_err(|_| UNREADABLE)?;
     let table = |tag: &[u8; 4]| Some(font.table_data(Tag::new(tag))?.as_bytes());
     let number = |tag: &[u8; 4], at: usize| {
         let bytes = table(tag)?.get(at..at + 2)?;
         Some(u16::from_be_bytes(bytes.try_into().ok()?))
     };
-    let glyphs = number(b"maxp", 4).ok_or(WRONG)?;
-    let units = f32::from(
-        number(b"head", 18)
-            .filter(|&units| units > 0)
-            .ok_or(WRONG)?,
-    );
+    let glyphs = number(b"maxp", 4).ok_or(UNREADABLE)?;
+    let units = number(b"head", 18).filter(|&units| units > 0);
+    let units = f32::from(units.ok_or(UNREADABLE)?);
     let last = number(b"hhea", 34)
         .and_then(|metrics| metrics.checked_sub(1))
-        .ok_or(WRONG)?;
+        .ok_or(UNREADABLE)?;
     if texts
         .keys()
         .chain(widths.keys())
@@ -560,77 +562,76 @@ fn widths_of_the_program(
         return Err("a glyph is missing from its font");
     }
     for &code in texts.keys() {
-        let own = number(b"hmtx", usize::from(code.min(last)) * 4).ok_or(WRONG)?;
-        let stated = widths.get(&code).copied().unwrap_or(0.0);
-        if (f32::from(own) * 1000.0 / units - stated).abs() > 0.01 {
-            return Err("a width differs from its font");
-        }
+        let own = number(b"hmtx", usize::from(code.min(last)) * 4).ok_or(UNREADABLE)?;
+        same_width(widths, code, f32::from(own) * 1000.0 / units)?;
     }
     Ok(())
 }
 
-/// The furthest point to the right which an outline reaches.
-struct Rightmost(f32);
+/// Whether an outline has any point.
+#[derive(Default)]
+struct Drawn(bool);
 
-impl OutlinePen for Rightmost {
-    fn move_to(&mut self, x: f32, _: f32) {
-        self.0 = self.0.max(x);
+impl OutlinePen for Drawn {
+    fn move_to(&mut self, _: f32, _: f32) {}
+    fn line_to(&mut self, _: f32, _: f32) {
+        self.0 = true;
     }
-    fn line_to(&mut self, x: f32, _: f32) {
-        self.0 = self.0.max(x);
+    fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {
+        self.0 = true;
     }
-    fn quad_to(&mut self, a: f32, _: f32, x: f32, _: f32) {
-        self.0 = self.0.max(a).max(x);
-    }
-    fn curve_to(&mut self, a: f32, _: f32, b: f32, _: f32, x: f32, _: f32) {
-        self.0 = self.0.max(a).max(b).max(x);
+    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
+        self.0 = true;
     }
     fn close(&mut self) {}
 }
 
-/// Draw each code of a CFF program, whose glyphs count in thousandths. The
-/// outline library takes a whole font, so the program is put into one.
-fn outlines_of_cff(
+/// Check the widths of a CFF program, whose glyphs count in thousandths, and
+/// answer the codes whose glyphs draw nothing. The writing library takes the
+/// subroutines of a program apart, so a program with any is not its own: with
+/// them a few bytes can take without end to draw.
+fn widths_of_cff(
     program: &[u8],
     texts: &HashMap<u16, Rc<str>>,
-) -> Result<HashMap<u16, f32>, Wrong> {
-    let mut head = [0_u8; 54];
-    head[1] = 1;
-    head[18..20].copy_from_slice(&1000_u16.to_be_bytes());
-    let mut builder = FontBuilder::new();
-    builder.add_raw(write_fonts::types::Tag::new(b"CFF "), program);
-    builder.add_raw(write_fonts::types::Tag::new(b"head"), head.to_vec());
-    // Version 0.5 with as many glyphs as a number can name.
-    builder.add_raw(
-        write_fonts::types::Tag::new(b"maxp"),
-        vec![0, 0, 0x50, 0, 0xff, 0xff],
-    );
-    // The library also asks for the widths of a whole font; they are not used.
-    let mut hhea = [0_u8; 36];
-    hhea[1] = 1;
-    hhea[35] = 1;
-    builder.add_raw(write_fonts::types::Tag::new(b"hhea"), hhea.to_vec());
-    builder.add_raw(write_fonts::types::Tag::new(b"hmtx"), vec![0; 4]);
-    let data = builder.build();
-    let font = FontRef::new(&data).map_err(|_| "a font program cannot be read")?;
-    let glyphs = font.outline_glyphs();
-    let mut outlines = HashMap::new();
+    widths: &HashMap<u16, f32>,
+) -> Result<HashSet<u16>, Wrong> {
+    let font = CffFontRef::new_cff(program, 0, None).map_err(|_| UNREADABLE)?;
+    let subfonts = (0..font.num_subfonts())
+        .map(|index| font.subfont(index, &[]).map_err(|_| UNREADABLE))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !font.is_cid()
+        || font.global_subrs().count() != 0
+        || subfonts.iter().any(|subfont| subfont.subrs_offset() != 0)
+    {
+        return Err(UNREADABLE);
+    }
+    let mut empty = HashSet::new();
+    // No glyph is longer than the program, so neither are all of them.
+    let mut read = 0;
     for &code in texts.keys() {
-        let glyph = glyphs
-            .get(GlyphId::new(u32::from(code)))
-            .ok_or("a font program cannot be read")?;
-        let mut pen = Rightmost(f32::MIN);
-        glyph
-            .draw(
-                DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
-                &mut pen,
-            )
-            .map_err(|_| "a font program cannot be read")?;
-        if pen.0 > f32::MIN {
-            outlines.insert(code, pen.0);
+        let glyph = GlyphId::new(u32::from(code));
+        read += font
+            .charstrings()
+            .get(usize::from(code))
+            .map_err(|_| UNREADABLE)?
+            .len();
+        if read > program.len() {
+            return Err(UNREADABLE);
+        }
+        let subfont = font
+            .subfont_index(glyph)
+            .and_then(|index| subfonts.get(usize::from(index)))
+            .ok_or(UNREADABLE)?;
+        let mut pen = Drawn::default();
+        let width = font
+            .draw(subfont, glyph, &[], None, &mut pen)
+            .map_err(|_| UNREADABLE)?;
+        same_width(widths, code, width.ok_or(UNREADABLE)?)?;
+        if !pen.0 {
+            empty.insert(code);
         }
     }
-    Ok(outlines)
+    Ok(empty)
 }
 
 /// The widths of `W`: a first and a last code with one width, or a first code
@@ -725,10 +726,8 @@ struct Glyph {
     /// Shared with the map of its font, and never copied for each glyph.
     text: Rc<str>,
     kept: bool,
-    /// Of the East Asian font: how far right the outline reaches from `x`, or
-    /// `None` for a glyph without an outline.
-    reaches: Option<f32>,
-    east_asian: bool,
+    /// A glyph of the East Asian font without an outline.
+    empty: bool,
     /// Read as a sign which draws nothing though it is the glyph of a space,
     /// so it may take next to no room.
     in_place_of_a_space: bool,
@@ -934,7 +933,7 @@ fn content_of(
                     replace(glyphs, from, replacement)?;
                 } else if !state.in_text && state.turned.is_empty() {
                     for glyph in glyphs.iter() {
-                        fits_its_outline(glyph)?;
+                        has_an_outline(glyph)?;
                     }
                     let (id, glyphs) = (*id, std::mem::take(glyphs));
                     if marked.len() <= id {
@@ -1001,11 +1000,6 @@ fn show(
             if visible && !inside {
                 return Err("text stands outside the margins");
             }
-            let reaches = font
-                .outlines
-                .as_ref()
-                .and_then(|outlines| outlines.get(&code))
-                .map(|right| right / 1000.0 * size);
             glyphs.push(Glyph {
                 x,
                 y,
@@ -1013,8 +1007,10 @@ fn show(
                 width,
                 text: text.clone(),
                 kept: font.kept,
-                reaches,
-                east_asian: font.outlines.is_some(),
+                empty: font
+                    .empty
+                    .as_ref()
+                    .is_some_and(|empty| empty.contains(&code)),
                 in_place_of_a_space: false,
             });
             x += width;
@@ -1144,11 +1140,8 @@ fn replace(glyphs: &mut Vec<Glyph>, from: usize, replacement: String) -> Result<
     for glyph in glyphs_of_it {
         let x = whole.x.min(glyph.x);
         let end = (whole.x + whole.width).max(glyph.x + glyph.width);
-        let reaches = [(whole.x, whole.reaches), (glyph.x, glyph.reaches)]
-            .into_iter()
-            .filter_map(|(at, reaches)| Some(at + reaches?))
-            .reduce(f32::max);
-        whole.reaches = reaches.map(|right| right - x);
+        // The letter shows something when one of its glyphs does.
+        whole.empty &= glyph.empty;
         (whole.x, whole.width) = (x, end - x);
     }
     whole.text = replacement.into();
@@ -1157,23 +1150,14 @@ fn replace(glyphs: &mut Vec<Glyph>, from: usize, replacement: String) -> Result<
     Ok(())
 }
 
-/// The East Asian font shows the whole of a letter it draws: it has an outline,
-/// and a width which the outline fits.
-fn fits_its_outline(glyph: &Glyph) -> Result<(), Wrong> {
+/// The East Asian font draws every letter it shows.
+fn has_an_outline(glyph: &Glyph) -> Result<(), Wrong> {
     let visible = glyph
         .text
         .chars()
         .any(|c| !c.is_whitespace() && !draws_nothing(c) && !is_blank_sign(c));
-    if !glyph.east_asian || !visible {
-        return Ok(());
-    }
-    let Some(reaches) = glyph.reaches else {
+    if glyph.empty && visible {
         return Err("a glyph has no outline");
-    };
-    let over = OVER_ITS_WIDTH / 1000.0 * glyph.size;
-    let narrow = glyph.width == 0.0 || reaches > glyph.width + over;
-    if narrow && !glyph.text.chars().all(takes_no_room) {
-        return Err("a width does not fit its glyph");
     }
     Ok(())
 }
@@ -1184,14 +1168,6 @@ fn is_blank_sign(character: char) -> bool {
         character,
         '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
     )
-}
-
-/// Marks, and the vowels and final consonants of a Korean syllable.
-fn takes_no_room(character: char) -> bool {
-    is_mark(character)
-        || character.is_whitespace()
-        || draws_nothing(character)
-        || matches!(character, '\u{1160}'..='\u{11ff}' | '\u{d7b0}'..='\u{d7ff}')
 }
 
 /// Whether a glyph holds the text, and either nothing further but marks and
@@ -1406,7 +1382,7 @@ fn tags(
                     Part {
                         page: page(on)?,
                         marked: whole(marked)?,
-                        reading: Some(line_of(text(entry(&span, "ActualText")?)?)?),
+                        reading: Some(text(entry(&span, "ActualText")?)?),
                         owner: *span_number,
                     }
                 }
@@ -1432,14 +1408,6 @@ fn tags(
     }
     parent_tree(file, entry(&root, "ParentTree")?, pages, &held)?;
     Ok(elements)
-}
-
-/// No longer than a line of the writer.
-fn line_of(text: String) -> Result<String, Wrong> {
-    if text.chars().count() > MOST_CHARACTERS_IN_A_LINE {
-        return Err("a line is too long");
-    }
-    Ok(text)
 }
 
 /// The parent tree names for every marked sequence the tag which holds it.
@@ -1561,7 +1529,11 @@ fn lines(pages: &[Page], elements: &[Element]) -> Result<Vec<ReadLine>, Wrong> {
             .iter()
             .map(|piece| piece.reading.unwrap_or(&piece.drawn))
             .collect();
-        characters += line.chars().count();
+        let length = line.chars().count();
+        if length > MOST_CHARACTERS_IN_A_LINE {
+            return Err("a line is too long");
+        }
+        characters += length;
         if characters > MOST_CHARACTERS {
             return Err("too many characters");
         }
