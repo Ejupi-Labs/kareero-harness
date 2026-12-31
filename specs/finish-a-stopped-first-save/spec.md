@@ -66,8 +66,10 @@ Stores which already publish a complete file (`application-packets`, `applicatio
   2. Unfinished first save: take SQLite's writer lock, which rolls the file back to empty, check again that it is empty and add the tables in that same file.
   3. Another process finished first: an ordinary caller opens that store. The two-column save refuses, as before.
   4. The file system cannot rename without replacing: create the final name exclusively and add the tables there. A stop then leaves an unfinished first save. No hard link is used, because a stop between link and unlink leaves two links and such a file stays refused.
+
+  The store's folder exists before this: the store creates it under its own rules. A creator which finds a store, or anything it cannot prove to be unfinished, writes nothing. While another process is still filling the file it answers "busy" after 500 ms.
 - **FR-06.** A new marker or catalog file is readable only by its owner; for the marker this is the complete file which a replacement writes. SQLite itself created the existing ones, normally with mode 0644, so for these two stores a file and journal which no one else can write are accepted.
-- **FR-07.** `goals`, `goal-search`, `career-profile` and `credentials` carry no application id. Before recovery they must show id 0, a known format version, the rollback header, their page size and the matching change counter. Another file is not rolled back.
+- **FR-07.** `goals`, `goal-search`, `career-profile` and `credentials` carry no application id. Before recovery they must show id 0, a known format version, the rollback header, the page size of a new SQLite database (4096 bytes, which none of them changes) and the matching change counter. Another file is not rolled back.
 - **FR-08.** The document store answers "absent" for an unfinished first save, and the creation of a claimed two-column store may fill one. The claim and the imported bytes are otherwise unchanged.
 
 An old empty marker or catalog does not prove that no connection action had started, because earlier versions saved the marker without syncing the journal's removal. Kareero accepts it as "nothing saved" all the same. These actions only set up, connect, disconnect or revoke, nothing is sent to an employer, and the page shows the real connections.
