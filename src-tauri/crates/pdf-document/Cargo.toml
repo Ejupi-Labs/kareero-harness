@@ -16,6 +16,9 @@ write-fonts = "=0.48.1"
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 miniz_oxide = "0.9"
 serde_json = "1"
+# The pages as images. Without its features it holds no font and no character
+# table of its own.
+hayro-svg = { version = "=0.10.0", default-features = false }
 
 [build-dependencies]
 serde_json = "1"

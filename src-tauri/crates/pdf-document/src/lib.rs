@@ -12,6 +12,7 @@ mod characters;
 mod fonts;
 mod glyph_text;
 mod layout;
+mod page_images;
 mod pages;
 mod pdf_syntax;
 mod private_font;
@@ -19,6 +20,9 @@ mod read;
 mod write;
 
 pub use fonts::FontSet;
+pub use page_images::{
+    MOST_BYTES_IN_A_PAGE_IMAGE, MOST_BYTES_IN_ALL_PAGE_IMAGES, NoPageImages, page_images,
+};
 pub use read::{ReadLine, Reading, Refusal, read};
 
 /// More than these is answered with [`Answer::TooLarge`].
