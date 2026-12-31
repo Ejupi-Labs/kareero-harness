@@ -85,6 +85,8 @@ label { display: block; font-weight: 650; }
 .hint { font-size: .9rem; margin: .3rem 0 .5rem; }
 input, textarea { width: 100%; border: 1px solid #85756b; border-radius: .4rem; padding: .7rem .8rem; background: var(--surface); color: var(--ink); caret-color: var(--action); }
 textarea { min-height: 7rem; resize: vertical; }
+.never-apply input:is([type="radio"], [type="checkbox"]) { width: auto; margin-inline-end: .4rem; accent-color: var(--action); }
+.never-apply :is(li, label) { overflow-wrap: anywhere; }
 input[readonly], textarea[readonly] { background: var(--soft); }
 [aria-invalid="true"] { border: 2px solid var(--action); }
 .field-error { color: var(--action); font-weight: 600; margin-top: .4rem; }

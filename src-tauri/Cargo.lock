@@ -2333,6 +2333,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "icu_normalizer",
  "icu_properties",
  "icu_properties_data",
  "json-patch",

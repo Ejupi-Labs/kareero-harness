@@ -331,6 +331,12 @@ pub(super) fn reread_saved_record(
     Ok((stored.draft, projection))
 }
 
+/// Whether the ordinary read of a personal letter's record succeeds. It asks no
+/// applicant and grants no access to the letter.
+pub(super) fn record_reads(db: &Connection, operation: &Operation) -> bool {
+    matches!(read_in(db, operation), Ok(Some(_)))
+}
+
 /// Check the recorded operation before asking which direction is current.
 /// A scoped caller may use the same material APIs for a source-only original.
 pub(crate) fn with_original<T>(

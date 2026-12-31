@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-employer-exclusions"
+description = "List, add and remove the employers the person never applies to."
+commands.allow = ["manage_employer_exclusions"]

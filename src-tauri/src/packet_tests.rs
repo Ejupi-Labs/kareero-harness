@@ -595,6 +595,104 @@ fn retain_synthetic_word_documents() {
     println!("Synthetic packet: {}", destination.keep().display());
 }
 
+/// A certificate which only lets the portal client be built. Its key was not
+/// kept, so the receiver below counts a connection and answers nothing.
+const PORTAL_CERTIFICATE: &str = "\
+-----BEGIN CERTIFICATE-----\n\
+MIIBbDCCAROgAwIBAgIUXJlXMJTIkvo1X8vwRqUgGFz/PIswCgYIKoZIzj0EAwIw\n\
+FDESMBAGA1UEAwwJMTI3LjAuMC4xMB4XDTI2MTIzMTA4NDg1MFoXDTM2MTIyODA4\n\
+NDg1MFowFDESMBAGA1UEAwwJMTI3LjAuMC4xMFkwEwYHKoZIzj0CAQYIKoZIzj0D\n\
+AQcDQgAEHnInFfcIrJr5Mq7LAQz1HUE+YRi7JawuxKu1YNvuOy2y6ShaiCeSoGyZ\n\
+a7Ea3kKF8zcYnaIShO29LE+3SjslQaNDMEEwHQYDVR0OBBYEFFwu2crqdC4TOkFt\n\
+o3KKGz7pWlrVMA8GA1UdEwEB/wQFMAMBAf8wDwYDVR0RBAgwBocEfwAAATAKBggq\n\
+hkjOPQQDAgNHADBEAiB/+ew/V/4AIMYb1YuoDQ5QkMa5GQvlEDojU5QMyAjXIAIg\n\
+TY/bXCfoEtcVhu5lJWZ01LCEcsHzZMVMbhOhgksyGe4=\n\
+-----END CERTIFICATE-----\n\
+";
+
+#[test]
+fn the_test_portal_is_not_contacted_for_an_excluded_employer() {
+    use crate::{
+        application_actions as actions, application_commands, controlled_portal::ControlledPortal,
+    };
+    use std::{net::TcpListener, thread, time::Duration};
+
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let (_, draft, _) = sample(&f);
+    let packets = PacketReviews::default();
+    let saved = packets
+        .save(dir, packets.preview(dir, draft).unwrap().operation.unwrap())
+        .unwrap();
+    let receiver = TcpListener::bind("127.0.0.1:0").unwrap();
+    receiver.set_nonblocking(true).unwrap();
+    fs::write(
+        dir.join("controlled-portal.json"),
+        serde_json::json!({
+            "version":1,"destinationId":Uuid::new_v4().to_string(),
+            "port":receiver.local_addr().unwrap().port(),"token":"0".repeat(64),
+            "certificate":PORTAL_CERTIFICATE,"requireCheckpoint":false,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            dir.join("controlled-portal.json"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+    let form = actions::ApplicationForm {
+        name: "Alex Marin".into(),
+        reply_address: "alex@example.invalid".into(),
+        message: "Please review the enclosed water research application.".into(),
+    };
+    let review = application_commands::review_packet(dir, id(&saved), form).unwrap();
+    let approved = actions::approve(dir, &review).unwrap();
+    let authority = actions::approved(dir, &approved.attempt_id, &approved.preview_id).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let send = || {
+        runtime.block_on(async {
+            let portal = ControlledPortal::open(dir).unwrap();
+            actions::dispatch(dir, &authority, &portal).await
+        })
+    };
+    let goal = Uuid::parse_str(&saved.operation.goal_id).unwrap();
+    let excluded =
+        crate::goal_agent::tests::exclude_employer_of(dir, goal, &saved.operation.vacancy_id);
+
+    assert_eq!(send().unwrap_err(), "employer_excluded");
+    assert_eq!(
+        receiver.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        actions::application_history(dir).unwrap()[0].state,
+        actions::ActionState::Approved
+    );
+
+    // Allowed again, the same approval reaches the receiver once.
+    crate::goal_agent::tests::allow_employer_again(dir, goal, excluded);
+    let listening = receiver.try_clone().unwrap();
+    let counted = thread::spawn(move || {
+        for _ in 0..500 {
+            if listening.accept().is_ok() {
+                return 1;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        0
+    });
+    assert_eq!(send().unwrap_err(), "portal_unconfirmed");
+    assert_eq!(counted.join().unwrap(), 1);
+}
+
 #[test]
 #[ignore = "Requires a fresh paired synthetic HTTPS receiver"]
 fn deliver_saved_word_packet_to_paired_receiver() {

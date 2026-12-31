@@ -52,6 +52,7 @@ fn prior_unavailable() -> AgentError {
         code: "store_unavailable",
         revision: None,
         letter_version: None,
+        application_id: None,
     }
 }
 

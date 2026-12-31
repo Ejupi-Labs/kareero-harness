@@ -215,6 +215,49 @@ Treat a later wheel interaction as a change of reading intent even if the person
 
 A delayed service result still owned by the initiating action gives one readable, polite outcome through the existing feedback path. Identify the source, whether the page or excerpt is available and the existing retry on failure. Keep later reading and feedback undisturbed. If another interaction owns the view, keep relevant source status readable without a delayed announcement over that interaction. An obsolete request gives no result. Focus restoration, redraw and clearing a selection cannot repeat an announcement. No new announcement service, permission, binding call or write is part of this adjustment.
 
+## One record that cannot be read
+
+Document review history and the saved drafts list of a vacancy stay open when a single saved record cannot be read. This covers a damaged record and a record written by a later version of Kareero.
+
+### What is held
+
+A review position is listed as one held item when its own record, or a record it depends on, fails to decode or to verify. This includes a CV review, a cover letter review, a personal letter review and a two-column CV review. Every refusal about that one record holds its position, whatever its name, including an identity that another saved document also holds. The other positions on the page are read and verified as before. Order, the 20 position limit and `nextBefore` do not change: a held item keeps its position and may be the cursor.
+
+The page itself still fails when the request is refused, such as for an unknown cursor or another goal's cursor, or when the store cannot be read: it cannot be opened, its schema is not recognised, the list of positions cannot be read, a position has no usable identity, the raw record of a failing position cannot be read back, or the store is replaced during the read. Exact reads, original-letter reads, draft reads, presentation, saving, inspection, packets and sending stay strict. They never accept a held item.
+
+For CV and cover letter reviews the alternative carries only these keys:
+
+```ts
+type UnreadableReviewHistoryItem = {
+  state: 'unreadable_review'
+  goalId: string
+  operationId: string
+  kind: 'cv' | 'letter' | null
+  reason: 'damaged' | 'newer'
+}
+```
+
+A personal letter whose record decodes but cannot be checked for its applicant keeps its existing `local_letter_unavailable` item. A two-column CV review keeps its existing `graphical_unavailable` item. A record from a later version uses the reason `unsupported`.
+
+Kareero always reads a record the ordinary way first. Only when that has failed does it look at the record to choose the words, so a record that reads well is never judged by a list of known fields. A record that failed is recognised as written by a later version when it, or its revision record, is readable JSON and either carries a field this version does not know or a versioned part with a higher version number. Every other failure is `damaged`. Recognising a later version only chooses the words. It grants nothing and verifies nothing.
+
+The item carries no job title, wording, file or status from the record. `kind` is what the record names, or null.
+
+### What the person reads
+
+Each held row says what it is (**CV review**, **Cover letter review**, **Document review** or **Graphical CV review**), its review ID and what to do:
+
+| Reason | Words |
+| --- | --- |
+| Later version | This review was saved by a later version of Kareero. Update Kareero to open it. |
+| Damaged | Kareero cannot read this saved review. Refresh to try again. If it still cannot be read, prepare a new document from the vacancy you need it for. |
+
+In History the row stays keyboard reachable and marked unavailable, with the words beside it. Choosing it sends no request and keeps focus on the row. Finding its review ID repeats the words. This also holds for a review on an older page that is not shown yet: when the review cannot be checked, Kareero reads the older pages up to that ID, without showing them, and repeats the words of its held row. This covers every held item: for a two-column CV review that is not from a later version, and for a personal letter that cannot be checked, these are the words which choosing the shown row gives. The count of shown reviews includes held rows and says how many cannot be read. The saved drafts list of a vacancy shows the same words without an Open control. A held record does not say which vacancy it was made for, so the list there covers the whole goal: the held rows and the unavailable personal letters stand together under one sentence, **These saved documents belong to this goal. Kareero cannot tell for which vacancy they were made.** Refreshing that list after the record can be read again restores the ordinary row. A held record is never changed, repaired or removed.
+
+### Verification
+
+With 25 reviews of one goal and the third damaged, the first page lists 19 readable rows and one held row, and the next page works. A record with an added versioned part is one held row that says it is from a later version. A store that cannot be read still fails the page. A review whose only newer part is its revision record says that it is from a later version. CV, personal letter and two-column records that read well keep their rows when no field name is treated as known. Native tests cover CV, cover letter, personal letter and two-column records on both history views and unchanged store bytes. Page tests cover the words, the count, focus, paging, the sentence on a vacancy and finding a review on an older page.
+
 ## Local boundary
 
 Use the native app-owned profile and a bounded main-window IPC seam with closed inputs. The desktop supplies opaque identifiers and intended actions. Native code resolves storage, source bytes, staged inputs and artifacts. The view receives bounded display metadata, page images and text for the exact authorized binding. Paths, source DOCX and conversion output containers remain native. Treat review content and decoded text as data. Use a local renderer and decoder with no network or other external handoff. [Runtime authority](../../career-campaign-documents/contracts/runtime-import-export.md#authority-and-identity)

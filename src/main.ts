@@ -28,6 +28,7 @@ import { samePublication, sameSelection, type PacketEntryTarget } from './campai
 import { mountGoalMaterialHistory, type HistoryLetterEntry, type HistoryGraphicalEntry } from './goal-material-history';
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
 import { mountCampaignGmailMandate } from './campaign-gmail-mandate';
+import { createNeverApply } from './never-apply';
 import type { PacketReceipt } from './campaign-document-packet';
 import { mountApplicationDelivery, type ApplicationDelivery } from './application-delivery';
 import { mountCompanionSetup, type CompanionSetup } from './companion-setup';
@@ -473,6 +474,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           <div class="panta-shelf"></div>
         </div>
         ${options.employerExclusion ? '<div data-excluded-employers></div>' : ''}
+        <div data-never-apply></div>
       </section>
       <div class="goal-task" data-focus-context>
         <div><h2>Add a listing</h2><p>Review a waiting browser listing or enter a posting yourself.</p></div>
@@ -491,6 +493,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function mountGoalExclusions(view: Detail) {
+    const neverApply = view.goal && content.querySelector<HTMLElement>('[data-never-apply]');
+    if (neverApply && !neverApply.childElementCount) {
+      neverApply.append(createNeverApply(doc, { goalId: view.goal!.id }));
+    }
     if (!options.employerExclusion || !view.entry || exclusionsGoal === view) return;
     const host = content.querySelector<HTMLElement>('[data-excluded-employers]');
     const port = host && options.employerExclusion.forGoal(view.entry);
@@ -1478,7 +1484,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         let view: Mounted;
         const showDelivery = () => {
           view = mountApplicationDelivery(panel, {
-            packet: receipt, deliver: applicationDelivery, onBack: backToPacket, announce, makeId,
+            packet: receipt, deliver: applicationDelivery, onBack: backToPacket, announce, makeId, workspace: cvDraftWorkspace,
             vacancyCheck,
             onReviewEmail: () => reviewCampaignEmail(receipt),
             onSetup: () => {

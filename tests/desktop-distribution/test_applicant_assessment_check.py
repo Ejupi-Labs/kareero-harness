@@ -889,7 +889,11 @@ class AssessmentChecks(unittest.TestCase):
         self.assertIn("    runs-on: ubuntu-26.04\n    timeout-minutes: 50\n", job)
         self.assertIn("      fail-fast: false\n", job)
         self.assertNotIn("continue-on-error", job)
-        self.assertNotIn("    if:", job)
+        # Only a manual start for another part may leave the parts out.
+        selection = ("    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || "
+                     "inputs.part == 'everything' || inputs.part == 'accounts'\n")
+        self.assertEqual(job.count(selection), 1)
+        self.assertNotIn("    if:", job.replace(selection, ""))
         matrix = job.split("        include:\n", 1)[1].split("    env:\n", 1)[0]
         entries = [line.strip() for line in matrix.splitlines() if line.strip()]
         self.assertEqual(entries, [line for part in driver.PART_CASES for line in (
@@ -963,7 +967,10 @@ class AssessmentChecks(unittest.TestCase):
         final = workflow.split("\n  applicant-account:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual([line.strip() for line in final.splitlines()], [
             "name: Reopen saved assessments as a fresh Linux applicant",
-            "needs: applicant-account-part", "if: always()", "runs-on: ubuntu-26.04", "timeout-minutes: 5",
+            "needs: applicant-account-part",
+            "if: always() && (github.event_name != 'workflow_dispatch' || inputs.part == '' || "
+            "inputs.part == 'everything' || inputs.part == 'accounts')",
+            "runs-on: ubuntu-26.04", "timeout-minutes: 5",
             "steps:", "- name: Require every part of the applicant check", "env:",
             "PARTS_RESULT: ${{ needs.applicant-account-part.result }}",
             'run: test "$PARTS_RESULT" = success',

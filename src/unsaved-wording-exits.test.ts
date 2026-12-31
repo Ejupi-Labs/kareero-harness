@@ -212,7 +212,7 @@ async function openGmailApproval(review: Invoke = async () => { throw Error('Une
       if (command === 'list_career_documents') return { documents: [gmailCv], nextBefore: null };
       const input = args?.input as Record<string, unknown>;
       if (command === 'manage_goal_gmail_mandate' && input.action === 'list') {
-        return { status: 'listed', campaigns: [gmailCampaign], instructions, mandates };
+        return { status: 'listed', oneEmployer: true, campaigns: [gmailCampaign], instructions, mandates };
       }
       return review(command, args);
     },
@@ -660,7 +660,7 @@ it('keeps the return to the Gmail field until a running refresh ends', async () 
       if (command === 'list_career_documents') return { documents: [gmailCv], nextBefore: null };
       if ((args?.input as Record<string, unknown>).action !== 'list') throw Error('Unexpected approval write');
       if (hold) await new Promise<void>(resolve => { answer = resolve; });
-      return { status: 'listed', campaigns: [gmailCampaign], instructions: [], mandates: [] };
+      return { status: 'listed', oneEmployer: true, campaigns: [gmailCampaign], instructions: [], mandates: [] };
     },
   });
   await press(action('open-recent'));
@@ -1156,6 +1156,33 @@ it('keeps words typed in a reopened schedule while permission is being recorded'
   await settle();
   await press(named('Back to Today')[0]);
   expect(asking()).toBe(1);
+});
+
+it('asks about typed form entries on every way out of the browser form', async () => {
+  const native = packetNative();
+  replaced.picker = false;
+  const controls = [{ id: 'field-1', label: 'Why this work', required: false, kind: 'textarea' as const, acceptedMediaTypes: [] }];
+  await openRetainedCandidates({ careerDocumentsInvoke: native.call,
+    applicationDelivery: async (context, command) => ({ context, state: command.action === 'status' ? { kind: 'ready' }
+      : { kind: 'form', sessionId: fixtureId(70), revision: 1, origin: 'https://boards.greenhouse.io', controls } }) });
+  await press(named('Review documents for this vacancy')[0]);
+  await press(material('open-' + fixtureId(60)));
+  await press(material('review-delivery'));
+  await press(named('Review browser form')[0]);
+  const entry = document.querySelector<HTMLTextAreaElement>('.application-delivery textarea')!;
+  type(words, entry);
+  const route = () => document.querySelector('.app-shell')?.getAttribute('data-route');
+  const before = route();
+
+  for (const exit of ['Back to packet', 'Review with Gmail', 'Settings', 'Today', 'Back to campaigns']) {
+    await press(named(exit)[0]);
+    expect([exit, asking()]).toEqual([exit, 1]);
+    await press(named('Keep editing')[0]);
+    expect([exit, entry.isConnected, entry.value, route()]).toEqual([exit, true, words, before]);
+  }
+  await press(named('Settings')[0]);
+  await press(named('Discard unsaved wording')[0]);
+  expect(route()).not.toBe(before);
 });
 
 async function reviewSchedule() {

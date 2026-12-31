@@ -19,6 +19,7 @@ import { createGraphicalFileService, validGraphicalReview, type GraphicalReview 
 import { createCvPhotoService } from './native-cv-photo';
 import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
 import type { WritingPreferenceAccess } from './writing-preference-view-contract';
+import type { UnreadableReview } from './unreadable-review';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 type Options = WritingPreferenceAccess & { onLocateSavedFile?: (file: SavedMaterialLocation, current: () => boolean) => Promise<boolean>; cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; letterPublication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; makeId?: () => string };
@@ -112,6 +113,14 @@ function unavailableSection(row: Record<string, unknown>, goalId: string): Unava
   return { operation: row.operation, root: row.root, contentDigest: row.contentDigest };
 }
 
+function unreadableReview(row: Record<string, unknown>, goalId: string): UnreadableReview | null {
+  const { operationId, kind, reason } = row;
+  if (!exactKeys(row, ['state', 'goalId', 'operationId', 'kind', 'reason']) || row.goalId !== goalId ||
+      typeof operationId !== 'string' || !isGoalId(operationId) || (kind !== 'cv' && kind !== 'letter' && kind !== null) ||
+      (reason !== 'damaged' && reason !== 'newer')) return null;
+  return { operationId, kind, reason };
+}
+
 function legacyItem(item: Record<string, unknown>, input: ListInput): HistoryItem | null {
   const { goalId, operationId, originalLetter } = input;
   if (item.state === 'local_letter_unavailable') {
@@ -119,6 +128,10 @@ function legacyItem(item: Record<string, unknown>, input: ListInput): HistoryIte
         item.goalId !== goalId || !operation(item.operation) || typeof item.contentDigest !== 'string' ||
         !/^[0-9a-f]{64}$/u.test(item.contentDigest)) return null;
     return { unavailable: { kind: 'local_letter', operation: item.operation, contentDigest: item.contentDigest } };
+  }
+  if (item.state === 'unreadable_review') {
+    const unread = unreadableReview(item, goalId);
+    return (operationId ?? originalLetter?.operationId) !== undefined || !unread ? null : { unreadable: unread };
   }
   if (item.state === 'section_unavailable') {
     const identity = unavailableSection(item, goalId);
@@ -145,12 +158,12 @@ async function readCatalogue(call: Call, input: ListInput): Promise<HistoryPage>
     const items: HistoryItem[] = [];
     let previous = before;
     for (const item of result.reviews) {
-      if (!object(item) || !operation(item.operation)) return unavailable;
-      const current = item.operation.operationId;
+      if (!object(item)) return unavailable;
+      const decoded = item.state === 'unreadable_review' || operation(item.operation) ? legacyItem(item, input) : null;
+      if (!decoded) return unavailable;
+      const current = position(decoded);
       if ((previous !== null && current >= previous) || (id !== undefined && current !== id)) return unavailable;
       previous = current;
-      const decoded = legacyItem(item, input);
-      if (!decoded) return unavailable;
       items.push(decoded);
     }
     const { nextBefore } = result;
@@ -186,6 +199,7 @@ function mixedItem(value: unknown, goalId: string): DocumentHistoryItem | null {
         (value.reason !== 'collision' && value.reason !== 'unsupported' && value.reason !== 'unavailable')) return null;
     return { graphicalUnavailable: { operationId: value.operationId, reason: value.reason } };
   }
+  if (value.state === 'unreadable_review') return legacyItem(value, { goalId, before: null });
   if (value.state === 'local_letter_unavailable') return operation(value.operation) ? legacyItem(value, { goalId, before: null }) : null;
   if (value.state === 'section_unavailable') {
     if (!fields(value, ['state', 'goalId', 'operation', 'contentDigest', 'root']) ||
@@ -197,6 +211,7 @@ function mixedItem(value: unknown, goalId: string): DocumentHistoryItem | null {
 function position(item: DocumentHistoryItem): string {
   if ('graphical' in item) return item.graphical.operation.operationId;
   if ('graphicalUnavailable' in item) return item.graphicalUnavailable.operationId;
+  if ('unreadable' in item) return item.unreadable.operationId;
   return 'review' in item ? item.review.operation.operationId : item.unavailable.operation.operationId;
 }
 
@@ -205,7 +220,7 @@ async function resolveHistoryRoots<T extends DocumentHistoryItem>(call: Call, go
   for (const item of rows) {
     if ('review' in item && item.review.draft.sectionMembership === undefined) {
       roots.set(item.review.operation.operationId, item.review);
-    } else if ('graphical' in item || 'graphicalUnavailable' in item) {
+    } else if ('graphical' in item || 'graphicalUnavailable' in item || 'unreadable' in item) {
       // This position cannot establish an ordinary revision, even if a later
       // exact read were to return a conflicting ordinary identity.
       roots.set(position(item), null);
@@ -269,7 +284,7 @@ function completeReviews(page: HistoryPage): Awaited<ReturnType<MaterialService[
   if (page.outcome !== 'available') return page;
   const reviews: MaterialReview[] = [];
   for (const item of page.value.items) {
-    if ('unavailable' in item) return unavailable;
+    if (!('review' in item)) return unavailable;
     reviews.push(item.review);
   }
   return { outcome: 'available', value: { reviews, nextBefore: page.value.nextBefore } };

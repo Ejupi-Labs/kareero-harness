@@ -1,3 +1,4 @@
+import { asksAboutEmployer, createEmployerAnswer, createNeverApply, exclusionRefusalCodes, exclusionRefusals } from './never-apply';
 import { createAssessmentAdapter } from './local-assessments';
 import { mountVacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
 import { personalLetterRefusal } from './personal-letter-delivery';
@@ -193,6 +194,7 @@ const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   application_email_unverified: 'This address is not evidenced as an application destination on the saved publication.',
   unsupported_mail_attachments: 'This packet exceeds the Gmail attachment limits or contains an unsupported filename.',
   personal_letter_not_delivered: personalLetterRefusal(),
+  ...exclusionRefusals,
   unavailable: 'Kareero could not check the saved session. Check again or return to the goal. If this keeps happening, close Kareero and open it again.',
   unconfirmed: 'Kareero could not confirm this action. Check the saved session before continuing.',
 };
@@ -250,6 +252,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let retryLocal: Request | null = null;
   let review: ModelReview | null = null;
   let revokeId: string | null = null;
+  /** The application whose send was refused until the person says who the employer is not. */
+  let askedAboutEmployer: string | null = null;
   let poll: ReturnType<typeof setTimeout> | null = null;
   let instructionEdited = view.instruction !== undefined;
   let uncertainTurn: { id: string; expectedRevision: number; resumed: boolean } | null = null;
@@ -1527,6 +1531,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       }
     }
     if (sending) submittingApplication = sending;
+    askedAboutEmployer = null;
     if (model) startingTurn = true;
     else mutating = true;
     retryLocal = null;
@@ -1568,9 +1573,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (code === 'unconfirmed' && mutation.command === 'control_goal_agent_turn' && mutation.action === 'resume') {
         uncertainTurn = { id: mutation.turnId, expectedRevision: request.expectedRevision, resumed: true };
       }
-      // A vacancy which needs a check refuses before the send attempt is claimed.
-      if (sending && ['stale_revision', 'validation', 'application_not_found',
-        'vacancy_check_needed', 'vacancy_changed', 'vacancy_closed'].includes(code)) {
+      // An employer or vacancy refusal is made before the send is claimed, so it can be tried again.
+      const refusedBeforeSending: string[] = ['stale_revision', 'validation', 'application_not_found',
+        'vacancy_check_needed', 'vacancy_changed', 'vacancy_closed', ...exclusionRefusalCodes];
+      const approving = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'approve_application'
+        ? mutation.action.applicationId : null;
+      const asked = sending ?? approving;
+      if (asked && asksAboutEmployer(code)) askedAboutEmployer = asked;
+      if (sending && refusedBeforeSending.includes(code)) {
         writeFence(sending, null);
       }
       setStatus(result.ok ? failure.unconfirmed : refusalText(result));
@@ -2914,6 +2924,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       ]));
       research.append(finding);
     }
+    research.append(createNeverApply(doc, { goalId: goal.id, vacancyId: choice.id }));
     return research;
   }
 
@@ -3280,6 +3291,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   };
   const updateApplications = listRows<ApplicationRow>(applicationList,
     row => [row, revokeId === row.item.id, submittingApplication === row.item.id, sendStorageUnavailable,
+      askedAboutEmployer === row.item.id,
       // The form above holds the check for the chosen packet, so choosing redraws.
       options.view.campaignMail?.packet.assessmentId ?? null],
     ({ item, held, packetOperation, connected, heldCapturedReview }) => {
@@ -3294,6 +3306,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const stateLabel = el('p', status, 'agent-state');
       stateLabel.id = 'agent-application-status-' + item.id;
       applicationHeading.setAttribute('aria-describedby', stateLabel.id);
+      const neverApply = createNeverApply(doc, {
+        goalId: goal.id, vacancyId: reviewed.vacancyId, recipient: reviewed.recipient,
+      });
       record.append(applicationHeading, stateLabel, facts([
         ['Gmail account', reviewed.accountLabel], ['Recipient', reviewed.recipient], ['Subject', reviewed.subject],
         ...(!item.receipt ? [['Message', reviewed.body] as [string, string]] : []),
@@ -3338,6 +3353,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           () => start({ command: 'reconcile_goal_agent_application', applicationId: item.id }))),
         el('p', 'Checking keeps the original attempt. With Gmail send-only access, the outcome can remain unconfirmed.', 'supporting'));
       }
+      if (askedAboutEmployer === item.id) {
+        record.append(createEmployerAnswer(doc, { goalId: goal.id, vacancyId: reviewed.vacancyId }));
+      }
+      record.append(neverApply);
       return record;
     });
 

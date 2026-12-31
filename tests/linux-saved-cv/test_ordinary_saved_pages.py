@@ -19,7 +19,12 @@ class OrdinarySavedPageBuild(unittest.TestCase):
         # Nothing else builds the optional workspace, so no condition may narrow these events.
         self.assertIn("\n  push:\n    branches:\n      - main\n", self.workflow)
         self.assertIn("\n  pull_request:\n    branches: [main]\n", self.workflow)
-        self.assertNotRegex(self.job, r"(?m)^    (if|needs):")
+        # The one condition lets a manual start choose another part; push and pull request always run.
+        selection = ("    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || "
+                     "inputs.part == 'everything' || inputs.part == 'others'\n")
+        self.assertEqual(self.job.count(selection), 1)
+        job = self.job.replace(selection, "")
+        self.assertNotRegex(job, r"(?m)^    (if|needs):")
         for required in ("runs-on: ubuntu-26.04-arm", "timeout-minutes: 50", "ref: ${{ github.sha }}",
                          'test "$(uname -m)" = aarch64', 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
                          "persist-credentials: false", "package-manager-cache: false", "npm ci", "npm run build"):
@@ -30,7 +35,7 @@ class OrdinarySavedPageBuild(unittest.TestCase):
         ])
         for denied in ("upload-artifact", "secrets.", "inputs.", "self-hosted", "permissions:", "workflow_dispatch",
                        "actions/cache", "cache: npm", "cargo run", "cargo install", "tauri build", "--all-features"):
-            self.assertNotIn(denied, self.job)
+            self.assertNotIn(denied, job)
 
     def test_optional_application_build_is_separate_from_the_exact_native_controls(self):
         options = "--manifest-path src-tauri/Cargo.toml --locked --package kareero --lib"
