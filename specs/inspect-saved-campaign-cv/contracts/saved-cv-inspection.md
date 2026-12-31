@@ -215,6 +215,49 @@ Treat a later wheel interaction as a change of reading intent even if the person
 
 A delayed service result still owned by the initiating action gives one readable, polite outcome through the existing feedback path. Identify the source, whether the page or excerpt is available and the existing retry on failure. Keep later reading and feedback undisturbed. If another interaction owns the view, keep relevant source status readable without a delayed announcement over that interaction. An obsolete request gives no result. Focus restoration, redraw and clearing a selection cannot repeat an announcement. No new announcement service, permission, binding call or write is part of this adjustment.
 
+## One record that cannot be read
+
+Document review history and the saved drafts list of a vacancy stay open when a single saved record cannot be read. This covers a damaged record and a record written by a later version of Kareero.
+
+### What is held
+
+A review position is listed as one held item when its own record, or a record it depends on, fails to decode or to verify. This includes a CV review, a cover letter review, a personal letter review and a two-column CV review. The other positions on the page are read and verified as before. Order, the 20 position limit and `nextBefore` do not change: a held item keeps its position and may be the cursor.
+
+The page itself still fails when the store cannot be read: it cannot be opened, its schema is not recognised, the list of positions cannot be read, a position has no usable identity, the raw record of a failing position cannot be read back, or the store is replaced during the read. Exact reads, original-letter reads, draft reads, presentation, saving, inspection, packets and sending stay strict. They never accept a held item.
+
+For CV and cover letter reviews the alternative carries only these keys:
+
+```ts
+type UnreadableReviewHistoryItem = {
+  state: 'unreadable_review'
+  goalId: string
+  operationId: string
+  kind: 'cv' | 'letter' | null
+  reason: 'damaged' | 'newer'
+}
+```
+
+A two-column CV review keeps its existing `graphical_unavailable` item. A record from a later version uses the reason `unsupported`.
+
+A record is recognised as written by a later version when it is readable JSON and either carries a field this version does not know or a versioned part with a higher version number. Every other failure is `damaged`. Recognising a later version only chooses the words. It grants nothing and verifies nothing.
+
+The item carries no job title, wording, file or status from the record. `kind` is what the record names, or null.
+
+### What the person reads
+
+Each held row says what it is (**CV review**, **Cover letter review**, **Document review** or **Graphical CV review**), its review ID and what to do:
+
+| Reason | Words |
+| --- | --- |
+| Later version | This review was saved by a later version of Kareero. Update Kareero to open it. |
+| Damaged | Kareero cannot read this saved review. Refresh to try again. If it still cannot be read, prepare the document again from its vacancy. |
+
+In History the row stays keyboard reachable and marked unavailable. Choosing it repeats the words, keeps focus on the row and sends no request. The count of shown reviews includes held rows and says how many cannot be read. The saved drafts list of a vacancy shows the same words without an Open control. Refreshing that list after the record can be read again restores the ordinary row. A held record is never changed, repaired or removed.
+
+### Verification
+
+With 25 reviews of one goal and the third damaged, the first page lists 19 readable rows and one held row, and the next page works. A record with an added versioned part is one held row that says it is from a later version. A store that cannot be read still fails the page. Native tests cover CV, cover letter, personal letter and two-column records on both history views and unchanged store bytes. Page tests cover the words, the count, focus and paging.
+
 ## Local boundary
 
 Use the native app-owned profile and a bounded main-window IPC seam with closed inputs. The desktop supplies opaque identifiers and intended actions. Native code resolves storage, source bytes, staged inputs and artifacts. The view receives bounded display metadata, page images and text for the exact authorized binding. Paths, source DOCX and conversion output containers remain native. Treat review content and decoded text as data. Use a local renderer and decoder with no network or other external handoff. [Runtime authority](../../career-campaign-documents/contracts/runtime-import-export.md#authority-and-identity)
