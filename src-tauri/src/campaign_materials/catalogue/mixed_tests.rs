@@ -90,7 +90,41 @@ fn mixed_history_holds_one_collision_at_the_page_boundary_without_exposing_other
         reviews.mixed_catalogue(None, root, goal, Some(position(23))),
         Err(Error::ReviewUnavailable)
     ));
-    assert!(reviews.catalogue(root, goal, None).is_err());
+    // The list without two-column reviews holds each shared identity on its own.
+    assert_eq!(
+        serde_json::to_value(reviews.catalogue(root, goal, None).unwrap()).unwrap(),
+        json!({"reviews":[
+            unreadable(goal, position(24), None, "damaged"),
+            unreadable(goal, position(4), None, "damaged"),
+        ],"nextBefore":null})
+    );
+    assert_eq!(std::fs::read(root.join(FILE)).unwrap(), baseline);
+}
+
+#[test]
+fn a_shared_identity_at_the_page_end_still_reaches_the_older_reviews() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let goal = Uuid::new_v4();
+    {
+        let bound = graphical_store(root);
+        for ordinal in 1..=22 {
+            legacy_row(&bound.db, goal, position(ordinal));
+        }
+        graphical_row(&bound.db, goal, position(3), "{");
+    }
+    let baseline = std::fs::read(root.join(FILE)).unwrap();
+    let list = |before| {
+        serde_json::to_value(Reviews::default().catalogue(root, goal, before).unwrap()).unwrap()
+    };
+    assert_eq!(list(None)["nextBefore"], json!(position(3)));
+    assert_eq!(
+        list(Some(position(3))),
+        json!({"reviews":[
+            unreadable(goal, position(2), None, "damaged"),
+            unreadable(goal, position(1), None, "damaged"),
+        ],"nextBefore":null})
+    );
     assert_eq!(std::fs::read(root.join(FILE)).unwrap(), baseline);
 }
 
@@ -207,9 +241,73 @@ fn photo_ownership_of_another_position_does_not_hide_a_damaged_legacy_row() {
         tx.commit().unwrap();
     }
     let before = std::fs::read(root.join(FILE)).unwrap();
-    assert!(matches!(
-        Reviews::default().mixed_catalogue(None, root, goal, None),
-        Err(Error::StoreUnavailable)
-    ));
+    assert_eq!(
+        page(root, goal, None),
+        json!({"reviews":[
+            unavailable(goal, position(2), "collision"),
+            unreadable(goal, position(1), None, "damaged"),
+        ],"nextBefore":null})
+    );
+    assert_eq!(std::fs::read(root.join(FILE)).unwrap(), before);
+}
+
+fn unreadable(goal: Uuid, id: Uuid, kind: Option<&str>, reason: &str) -> Value {
+    json!({"state":"unreadable_review","goalId":goal,"operationId":id,"kind":kind,"reason":reason})
+}
+
+#[test]
+fn mixed_history_holds_letters_and_two_column_records_from_a_later_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let goal = Uuid::new_v4();
+    {
+        let bound = graphical_store(root);
+        for (ordinal, record) in [
+            // Personal letters, then ordinary ones: later versions and one damaged.
+            (
+                7,
+                r#"{"localLetterRecord":"v2","sourceDraft":{"request":{"kind":"letter"}}}"#,
+            ),
+            (
+                6,
+                r#"{"localLetterRecord":"v1","sourceDraft":{"request":{"kind":"letter"},"contactDetails":{"version":"1"}},"proof":{}}"#,
+            ),
+            (
+                5,
+                r#"{"request":{"kind":"letter"},"contactDetails":{"version":"1"}}"#,
+            ),
+            (4, r#"{"request":{"kind":"letter"}}"#),
+        ] {
+            legacy_row(&bound.db, goal, position(ordinal));
+            bound
+                .db
+                .execute(
+                    // The other columns of a personal letter are well formed.
+                    "UPDATE material_reviews SET record=?2,content_digest=review_digest WHERE operation=?1",
+                    [position(ordinal).to_string(), record.to_owned()],
+                )
+                .unwrap();
+        }
+        for (ordinal, record) in [
+            (3, r#"{"version":2,"draft":{"contactDetails":{}}}"#),
+            (2, r#"{"version":2,"later":1,"draft":{}}"#),
+            (1, r#"{"version":2,"draft":{"facts":[]}}"#),
+        ] {
+            graphical_row(&bound.db, goal, position(ordinal), record);
+        }
+    }
+    let before = std::fs::read(root.join(FILE)).unwrap();
+    assert_eq!(
+        page(root, goal, None),
+        json!({"reviews":[
+            unreadable(goal, position(7), Some("letter"), "newer"),
+            unreadable(goal, position(6), Some("letter"), "newer"),
+            unreadable(goal, position(5), Some("letter"), "newer"),
+            unreadable(goal, position(4), Some("letter"), "damaged"),
+            unavailable(goal, position(3), "unsupported"),
+            unavailable(goal, position(2), "unsupported"),
+            unavailable(goal, position(1), "unavailable"),
+        ],"nextBefore":null})
+    );
     assert_eq!(std::fs::read(root.join(FILE)).unwrap(), before);
 }

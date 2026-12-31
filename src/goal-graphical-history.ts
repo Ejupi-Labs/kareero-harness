@@ -5,6 +5,7 @@ import { frozenPhotoAppearance } from './career-document-origin';
 import type { HistoryItem } from './campaign-reviewed-material';
 import type { DocumentHistoryItem } from './native-campaign-reviewed-material';
 import { paintHistoryChoice, shortJobTitle, type referenceCues } from './history-choice';
+import { laterVersionWords } from './unreadable-review';
 
 export type GraphicalItem = Exclude<DocumentHistoryItem, HistoryItem>;
 export const isGraphicalItem = (item: DocumentHistoryItem): item is GraphicalItem =>
@@ -13,6 +14,7 @@ export const isGraphicalItem = (item: DocumentHistoryItem): item is GraphicalIte
 export function historyPosition(item: DocumentHistoryItem) {
   if ('graphicalUnavailable' in item) return item.graphicalUnavailable.operationId;
   if ('graphical' in item) return item.graphical.operation.operationId;
+  if ('unreadable' in item) return item.unreadable.operationId;
   return ('review' in item ? item.review : item.unavailable).operation.operationId;
 }
 
@@ -38,15 +40,17 @@ export function graphicalRowKey(item: GraphicalItem) {
 export function paintGraphicalChoice(button: HTMLButtonElement, item: GraphicalItem, cues: ReturnType<typeof referenceCues>) {
   const review = 'graphical' in item ? item.graphical : null;
   const id = historyPosition(item), file = review?.document;
-  const title = review ? `Graphical CV · ${review.paragraphs[0].text}` : 'Document review unavailable';
-  let state = '', reason = '';
+  const title = review ? `Graphical CV · ${review.paragraphs[0].text}` : 'Graphical CV review unavailable';
+  let state = '', nextStep = '';
   if (review) {
     state = stateText(review);
     button.removeAttribute('aria-disabled');
   } else if ('graphicalUnavailable' in item) {
     const why = item.graphicalUnavailable.reason;
     state = why === 'collision' ? 'Conflicting reviews share this ID.' :
-      why === 'unsupported' ? 'This version needs a compatible app.' : 'The original document could not be verified.';
+      why === 'unsupported' ? 'Needs a later version of Kareero.' : 'The original document could not be verified.';
+    nextStep = why === 'unsupported' ? laterVersionWords :
+      'Refresh to try again. If this does not change, save the two-column CV again from its saved CV.';
     button.setAttribute('aria-disabled', 'true');
   }
   const action = review ? 'Open graphical CV review' : 'Graphical CV review unavailable';
@@ -58,7 +62,7 @@ export function paintGraphicalChoice(button: HTMLButtonElement, item: GraphicalI
     reference: file ? `File version ${file.fileVersionId}` : `Review ID ${id}`,
     reviewReference: file ? `Review ID ${id}` : '',
     title, filename: file?.filename ?? '', source: '', order: '',
-    reason: description,
+    reason: description || nextStep,
   });
 }
 

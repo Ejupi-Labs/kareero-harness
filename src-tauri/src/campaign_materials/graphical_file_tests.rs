@@ -187,6 +187,12 @@ fn exact_graphical_review_save_and_cold_read_keep_plain_and_equal_byte_siblings_
                 .filter(|row| row["state"] == "graphical_cv")
                 .collect::<Vec<_>>();
             assert_eq!(graphical.len(), 2);
+            {
+                // Records which read well are not judged by the known field names.
+                let _forgotten = crate::campaign_materials::catalogue::forget_known_fields();
+                let again = history.mixed_catalogue(None, root, goal_id, None).unwrap();
+                assert!(serde_json::to_value(again).unwrap() == page);
+            }
             for (reviewed, document) in [(&review, &file), (&sibling_review, &sibling_file)] {
                 let expected = json!(reviewed.operation);
                 let entry = graphical
