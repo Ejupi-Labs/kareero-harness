@@ -309,14 +309,49 @@ impl ProviderStore {
         Self::catalog_snapshot(path).map(|(statuses, _)| statuses)
     }
 
+    /// The saved Gmail account with this identity and generation, read as
+    /// `read_snapshot` reads. No other record is read.
+    pub fn read_gmail(path: &Path, id: Uuid, generation: Uuid) -> Result<GmailAccount> {
+        match Self::open_snapshot(path)? {
+            Some((store, 2)) => store.resolve_gmail(id, generation),
+            _ => Err(Failure::Disconnected),
+        }
+    }
+
+    /// Let SQLite undo a save which a stopped process left unfinished: beside its
+    /// journal every read-only opening is refused. A save in progress is left alone.
+    pub fn end_stopped_save(path: &Path) {
+        let mut journal = path.as_os_str().to_os_string();
+        journal.push("-journal");
+        if Path::new(&journal).exists() && path.is_file() {
+            // Opening reads the store, which is what rolls a stopped save back.
+            let _ = Self::open(path);
+        }
+    }
+
     fn catalog_snapshot(path: &Path) -> Result<(Vec<ConnectionStatus>, Option<i64>)> {
+        let Some((store, version)) = Self::open_snapshot(path)? else {
+            return Ok((Vec::new(), None));
+        };
+        let mut statuses = store.list_connections()?;
+        if version == 1 {
+            for status in &mut statuses {
+                status.state = "unavailable";
+            }
+        }
+        Ok((statuses, Some(version)))
+    }
+
+    /// The catalog opened to be read and never changed, with its version. `None`
+    /// while there is no catalog.
+    fn open_snapshot(path: &Path) -> Result<Option<(Self, i64)>> {
         if !path.is_absolute() || path.parent().is_none() {
             return Err(Failure::InvalidInput);
         }
         let metadata = match std::fs::symlink_metadata(path) {
             Ok(value) => value,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((Vec::new(), None));
+                return Ok(None);
             }
             Err(_) => return Err(Failure::Unavailable),
         };
@@ -380,13 +415,7 @@ impl ProviderStore {
         if !matches!((version, app_id), (1 | 2, 1263551566)) {
             return Err(Failure::Unavailable);
         }
-        let mut statuses = Self { db }.list_connections()?;
-        if version == 1 {
-            for status in &mut statuses {
-                status.state = "unavailable";
-            }
-        }
-        Ok((statuses, Some(version)))
+        Ok(Some((Self { db }, version)))
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -988,6 +1017,80 @@ mod tests {
                 .unwrap()
                 .contains("owner@example.org")
         );
+    }
+
+    fn synthetic_gmail() -> GmailAccount {
+        GmailAccount {
+            id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+            google_subject: "synthetic-subject".into(),
+            label: "sender@example.invalid".into(),
+            client_id: "synthetic.apps.googleusercontent.com".into(),
+            client_secret: None,
+            refresh_token: SecretRef::fresh(),
+        }
+    }
+
+    #[test]
+    fn one_gmail_account_is_read_without_the_other_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.sqlite3");
+        let account = synthetic_gmail();
+        let read = |generation| ProviderStore::read_gmail(&path, account.id, generation);
+        assert_eq!(read(account.generation).err(), Some(Failure::Disconnected));
+        assert!(!path.exists());
+        let mut store = ProviderStore::open(&path).unwrap();
+        store.save_gmail(&account, None).unwrap();
+        let damaged = "INSERT INTO provider_connections VALUES ('other','other',1,'{}')";
+        store.db.execute(damaged, []).unwrap();
+        assert!(ProviderStore::read_snapshot(&path).is_err());
+        assert!(read(account.generation).is_ok());
+        assert_eq!(read(Uuid::new_v4()).err(), Some(Failure::Disconnected));
+        // A catalog of an earlier version has to be connected again.
+        store.db.pragma_update(None, "user_version", 1).unwrap();
+        assert_eq!(read(account.generation).err(), Some(Failure::Disconnected));
+        store.db.pragma_update(None, "user_version", 2).unwrap();
+        // Google did not confirm the revocation: still listed, never usable.
+        store
+            .begin_google_revocation(account.id, account.generation)
+            .unwrap();
+        assert_eq!(read(account.generation).err(), Some(Failure::Disconnected));
+    }
+
+    #[test]
+    fn a_save_which_was_stopped_is_undone_and_a_running_one_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.sqlite3");
+        let journal = dir.path().join("connections.sqlite3-journal");
+        let account = synthetic_gmail();
+        ProviderStore::open(&path)
+            .unwrap()
+            .save_gmail(&account, None)
+            .unwrap();
+        let read = || ProviderStore::read_gmail(&path, account.id, account.generation);
+        // A small cache makes SQLite write the store before the save ends.
+        let saving = Connection::open(&path).unwrap();
+        saving
+            .execute_batch(
+                "PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE gmail_connections SET active=0;
+                 CREATE TABLE filler(data BLOB); INSERT INTO filler VALUES (randomblob(200000));",
+            )
+            .unwrap();
+        let left = (
+            std::fs::read(&path).unwrap(),
+            std::fs::read(&journal).unwrap(),
+        );
+        ProviderStore::end_stopped_save(&path);
+        assert!(journal.exists());
+        saving.execute_batch("ROLLBACK;").unwrap();
+        drop(saving);
+        // The two files as a stopped process leaves them.
+        std::fs::write(&path, left.0).unwrap();
+        std::fs::write(&journal, left.1).unwrap();
+        assert!(read().is_err());
+        ProviderStore::end_stopped_save(&path);
+        assert!(!journal.exists());
+        assert!(read().is_ok());
     }
 
     #[test]

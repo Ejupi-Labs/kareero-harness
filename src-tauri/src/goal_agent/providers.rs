@@ -523,22 +523,18 @@ impl Mail for Connections<'_> {
         })
     }
 
-    /// The sender identity is not listed. A new generation is made for every
-    /// saved sign-in, so it stands for the record which was approved.
+    /// A new generation is made for every saved sign-in, so with the address it
+    /// stands for the record which was approved.
     fn saved_account(&self, approved: &Account) -> Result<()> {
         let path = self.root.join(CATALOG);
-        let older = ProviderStore::read_catalog_state(&path).map_err(connection_error)?
-            == CatalogState::LegacyReconnectionRequired;
-        let saved = ProviderStore::read_snapshot(&path).map_err(connection_error)?;
-        let held = !older
-            && saved.iter().any(|item| {
-                item.kind == "gmailSend"
-                    && item.state != "revocationUnconfirmed"
-                    && item.id.to_string() == approved.id
-                    && item.generation.to_string() == approved.generation
-                    && item.account_label.as_deref() == Some(approved.label.as_str())
-            });
-        if !held {
+        let (id, generation) = binding(&approved.id, &approved.generation)?;
+        ProviderStore::end_stopped_save(&path);
+        let saved =
+            ProviderStore::read_gmail(&path, id, generation).map_err(|error| match error {
+                Failure::Disconnected => AgentError::new("connection_changed"),
+                other => connection_error(other),
+            })?;
+        if saved.label != approved.label {
             return Err(AgentError::new("connection_changed"));
         }
         Ok(())

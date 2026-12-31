@@ -352,9 +352,11 @@ describe('A Gmail approval reads active only when it can send', () => {
 
   it.each([
     ['account_unavailable', 'Gmail could not be reached at the last check. That check sent nothing. Kareero tries again by itself.'],
-    ['sign_in_refused', 'Google no longer accepts this sign-in. The last check sent nothing. Under Settings, set up Gmail again'],
+    ['sign_in_refused', 'Google no longer accepts this sign-in. The last check sent nothing. Under Settings, disconnect this Gmail account and set it up again'],
     ['vault_unavailable', 'password store at the last check. That check sent nothing. Unlock it; Kareero tries again at '],
     ['stale_packet', 'Nothing was sent at the last check. Kareero tries again by itself.'],
+    ['original_required', 'Nothing was sent at the last check. Revoke this approval, then approve one with another document.'],
+    ['unsupported_mail_attachments', 'Nothing was sent at the last check. Revoke this approval, then approve one with another document.'],
   ])('says what the last check met while it holds the approval (%s)', async (reason, text) => {
     const { entries } = mountSaved([{ status: 'held', holdReason: reason, lastCheck: { reason }, nextAt: 1_999_999_999 }]);
     await vi.waitFor(() => expect(entries()).toHaveLength(1));

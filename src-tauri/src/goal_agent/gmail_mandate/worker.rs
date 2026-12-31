@@ -1755,6 +1755,29 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    /// The connections file and its journal as a process leaves them which stops
+    /// in the middle of a save. A read-only opening is refused beside them.
+    fn leave_a_stopped_connections_save(catalog: &Path) {
+        let mut journal = catalog.to_path_buf().into_os_string();
+        journal.push("-journal");
+        let saving = rusqlite::Connection::open(catalog).unwrap();
+        saving
+            .execute_batch(
+                "PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE gmail_connections SET active=0;
+                 CREATE TABLE filler(data BLOB); INSERT INTO filler VALUES (randomblob(200000));",
+            )
+            .unwrap();
+        let left = (
+            std::fs::read(catalog).unwrap(),
+            std::fs::read(&journal).unwrap(),
+        );
+        saving.execute_batch("ROLLBACK;").unwrap();
+        drop(saving);
+        std::fs::write(catalog, left.0).unwrap();
+        std::fs::write(&journal, left.1).unwrap();
+        assert!(ProviderStore::read_snapshot(catalog).is_err());
+    }
+
     async fn a_disconnected_account_holds_its_approvals(
         root: &Path,
         goal: Uuid,
@@ -1799,6 +1822,21 @@ pub(crate) mod tests {
             // A full turn with this account saved would ask Google.
             record_checks(root, time_now(), |_| false).unwrap();
             open_row("active", None);
+            // Another saved connection which cannot be read holds nothing.
+            let other = rusqlite::Connection::open(&catalog).unwrap();
+            other
+                .execute(
+                    "INSERT INTO provider_connections VALUES ('other','other',1,'{}')",
+                    [],
+                )
+                .unwrap();
+            open_row("active", None);
+            other
+                .execute("DELETE FROM provider_connections", [])
+                .unwrap();
+            drop(other);
+            leave_a_stopped_connections_save(&catalog);
+            open_row("active", None);
             if signed_in_again {
                 let previous = Uuid::parse_str(&mail.generation).unwrap();
                 store.save_gmail(&saved(&new_id()), Some(previous)).unwrap();
@@ -1810,10 +1848,15 @@ pub(crate) mod tests {
             }
             drop(store);
             let connections = std::fs::read(&catalog).unwrap();
+            // The worker ends a stopped save by itself and passes the approval over.
+            leave_a_stopped_connections_save(&catalog);
             let turn = poll_ready(root, |_| panic!("no claim without the account"))
                 .await
                 .unwrap();
             assert_eq!(turn["status"], "idle");
+            let mut journal = catalog.clone().into_os_string();
+            journal.push("-journal");
+            assert!(!Path::new(&journal).exists());
             open_row("held", Some("account_disconnected"));
             assert_eq!(std::fs::read(&catalog).unwrap(), connections);
             std::fs::write(&catalog, b"not a database").unwrap();
@@ -2568,6 +2611,51 @@ pub(crate) mod tests {
         reject_overlap();
         control("resume", &first, 2);
         let new_employer = retain_candidates().await;
+        {
+            // An approval whose account cannot be used is passed over, and the
+            // approval of another account sends.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let other = SyntheticMail {
+                id: new_id(),
+                generation: new_id(),
+                messages: Mutex::default(),
+            };
+            let invoke = |value: Value| {
+                execute(root, serde_json::from_value(value).unwrap(), &other, at).unwrap()
+            };
+            invoke(
+                json!({"version":1,"action":"control","goalId":goal,"requestId":new_id(),
+                "mandateId":second,"expectedRevision":3,"change":"revoke"}),
+            );
+            let mut draft = b["review"]["draft"].clone();
+            draft["accountId"] = json!(other.id);
+            draft["accountGeneration"] = json!(other.generation);
+            let staged = invoke(json!({"version":1,"action":"review","goalId":goal,
+                "requestId":new_id(),"draft":draft}));
+            let third = new_id();
+            invoke(
+                json!({"version":1,"action":"authorize","goalId":goal,"requestId":third,
+                "reviewId":staged["review"]["id"],"reviewDigest":staged["reviewDigest"]}),
+            );
+            assert_eq!(next_ready(root, now()).unwrap().unwrap().mandate.id, first);
+            let connected = |mandate: &Mandate| account_hold(&other, &mandate.review).is_none();
+            // It passes by the vacancies of other employers, then sends to its own.
+            for _ in 0..12 {
+                let Next::Ready(ready) = select_ready(root, now(), connected, |_| true).unwrap()
+                else {
+                    break;
+                };
+                assert_eq!(ready.mandate.id, third);
+                let turn = run(root, &ready, &other, now, |claim| Some(claim()))
+                    .await
+                    .unwrap();
+                if turn["status"] == "connector_accepted" {
+                    break;
+                }
+            }
+            assert_eq!(other.messages.lock().unwrap().len(), 1);
+        }
         {
             // One excluded employer holds its own approval. The worker goes on
             // to the other approval, which sends exactly once.

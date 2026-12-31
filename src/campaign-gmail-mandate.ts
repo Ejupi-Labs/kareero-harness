@@ -127,7 +127,7 @@ function checkTrouble(reason: string, holds: boolean, nextAt: number): string | 
       return `Gmail could not be reached at the last${at} check. That check sent nothing.`
         + (holds ? ' Kareero tries again by itself.' : '');
     case 'sign_in_refused':
-      return `Google no longer accepts this sign-in. The last${at} check sent nothing. Under Settings, set up Gmail again, then revoke this approval and approve a new one.`;
+      return `Google no longer accepts this sign-in. The last${at} check sent nothing. Under Settings, disconnect this Gmail account and set it up again, then revoke this approval and approve a new one.`;
     case 'vault_unavailable':
       // A time which has passed is never named.
       return `Kareero could not open this computer’s password store at the last${at} check. That check sent nothing.`
@@ -139,6 +139,11 @@ function checkTrouble(reason: string, holds: boolean, nextAt: number): string | 
     case 'connection_unavailable':
     case 'connection_unsupported':
       return `Kareero could not use the saved Gmail connection at the last${at} check. That check sent nothing. Check it under Settings. A new sign-in needs a new approval.`;
+    case 'original_required':
+    case 'unsupported_mail_attachments':
+      // The approved document is fixed, so no later check can send it.
+      return errors[reason] + (holds
+        ? ' Nothing was sent at the last check. Revoke this approval, then approve one with another document.' : '');
     default:
       return documentTroubles.includes(reason)
         ? errors[reason] + (holds ? ' Nothing was sent at the last check. Kareero tries again by itself.' : '')
