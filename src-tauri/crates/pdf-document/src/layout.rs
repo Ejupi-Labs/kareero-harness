@@ -32,23 +32,26 @@ pub(crate) const PAGE_HEIGHT: f32 = 841.89;
 pub(crate) const MARGIN: f32 = 72.0;
 pub(crate) const LINE_HEIGHT: f32 = 1.3;
 // Stacked and hanging letters need more, or the lines run into each other.
-const NASTALIQ_LINE_HEIGHT: f32 = 2.0;
 const TIBETAN_LINE_HEIGHT: f32 = 1.7;
 const BURMESE_LINE_HEIGHT: f32 = 1.6;
+const KHMER_LINE_HEIGHT: f32 = 1.5;
+const LAO_LINE_HEIGHT: f32 = 1.45;
 
-/// The line height of a paragraph. Nastaliq is a style of the whole document.
-fn line_height_of(text: &str, nastaliq: bool) -> f32 {
+/// The line height of a paragraph.
+fn line_height_of(text: &str) -> f32 {
     let scripts = CodePointMapData::<Script>::new();
     let has = |script| {
         text.chars()
             .any(|character| scripts.get(character) == script)
     };
-    if nastaliq {
-        NASTALIQ_LINE_HEIGHT
-    } else if has(Script::Tibetan) {
+    if has(Script::Tibetan) {
         TIBETAN_LINE_HEIGHT
     } else if has(Script::Myanmar) {
         BURMESE_LINE_HEIGHT
+    } else if has(Script::Khmer) {
+        KHMER_LINE_HEIGHT
+    } else if has(Script::Lao) {
+        LAO_LINE_HEIGHT
     } else {
         LINE_HEIGHT
     }
@@ -180,14 +183,13 @@ pub(crate) fn lay_out(
                 names.rotate_left(1);
                 names
             });
-    let nastaliq = chain.iter().any(Face::is_nastaliq);
     let in_the_document: HashSet<char> = document
         .lines
         .iter()
         .flat_map(|line| line.text.chars())
         .collect();
     let chinese = matches!(
-        RegionalForm::from_language(&document.language),
+        document.regional_form,
         Some(RegionalForm::Simplified | RegionalForm::Taiwan | RegionalForm::HongKong)
     );
     let elsewhere = |character| shares_an_east_asian_glyph(character, &in_the_document, chinese);
@@ -210,7 +212,7 @@ pub(crate) fn lay_out(
         .iter()
         .enumerate()
         .map(|(number, line)| {
-            let line_height = line_height_of(&line.text, nastaliq);
+            let line_height = line_height_of(&line.text);
             let mut paragraph = Paragraph {
                 style: line.style,
                 text: line.text.clone(),
@@ -457,8 +459,10 @@ fn assign_text(
     // No line breaks at a soft hyphen, so it shows nothing. Drawn at the start of
     // a line read from right to left, readers take it for a word divided at the
     // line's end. The tags of such a line hold it.
-    if right_to_left {
-        atoms.retain(|atom| &text[atom.range.clone()] != "\u{ad}");
+    let soft_hyphen = |atom: &Atom| &text[atom.range.clone()] == "\u{ad}";
+    // A line of nothing else keeps it, so that the file holds the line.
+    if right_to_left && !atoms.iter().all(soft_hyphen) {
+        atoms.retain(|atom| !soft_hyphen(atom));
     }
     give_spaces_the_font_of_their_word(atoms, text, fonts);
     if right_to_left {
@@ -582,7 +586,8 @@ fn shares_an_east_asian_glyph(
         '\u{2bb}' => [Some('\u{2018}'), None, None],
         '\u{2003}' => [Some('\u{3000}'), None, None],
         '\u{2012}' => [Some('\u{2013}'), None, None],
-        '\u{2015}' => [Some('\u{2014}'), None, None],
+        // The two-em dash is the glyph of two dashes side by side.
+        '\u{2015}' => [Some('\u{2014}'), Some('\u{2e3a}'), None],
         '\u{2022}' if chinese => [Some('\u{b7}'), Some('\u{2027}'), Some('\u{30fb}')],
         '\u{2027}' if chinese => [Some('\u{b7}'), Some('\u{2022}'), Some('\u{30fb}')],
         '\u{2027}' => [Some('\u{30fb}'), None, None],
@@ -916,26 +921,25 @@ mod tests {
 
     fn fonts() -> &'static FontSet {
         static FONTS: std::sync::OnceLock<FontSet> = std::sync::OnceLock::new();
-        FONTS.get_or_init(|| {
-            let folder = std::env::var_os("KAREERO_PDF_FONTS")
-                .expect("set KAREERO_PDF_FONTS to the folder with the files of fonts/sources.json");
-            FontSet::load(Path::new(&folder)).expect("the font set loads")
-        })
+        FONTS.get_or_init(FontSet::new)
+    }
+
+    fn font_file(name: &str) -> Vec<u8> {
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fonts")
+                .join(name),
+        )
+        .expect("a font of the set")
     }
 
     /// Shape every line, give its glyphs their text, and compare each line on the
     /// page with what was shaped. Answer every piece with its line.
-    fn drawn(
-        language: &str,
-        direction: Direction,
-        nastaliq: bool,
-        lines: &[(Style, String)],
-    ) -> Vec<Vec<Piece>> {
+    fn drawn(language: &str, direction: Direction, lines: &[(Style, String)]) -> Vec<Vec<Piece>> {
         let document = Document {
             title: "Ink".into(),
             language: language.into(),
             regional_form: RegionalForm::from_language(language),
-            nastaliq,
             letter: false,
             lines: lines
                 .iter()
@@ -1047,19 +1051,11 @@ mod tests {
     #[test]
     fn new_glyphs_draw_the_shaped_letters_where_they_were() {
         let mut marks = 0;
-        // In the Nastaliq style letters stand at different heights.
-        for (name, nastaliq) in [
-            ("arabic", false),
-            ("urdu", false),
-            ("urdu", true),
-            ("thaana", false),
-            ("hebrew", false),
-            ("hindi", false),
-            ("thai", false),
-            ("tibetan", false),
+        for name in [
+            "arabic", "urdu", "thaana", "hebrew", "hindi", "thai", "tibetan",
         ] {
             let (language, direction, lines) = sample(name);
-            for line in drawn(&language, direction, nastaliq, &lines) {
+            for line in drawn(&language, direction, &lines) {
                 if direction == Direction::RightToLeft {
                     // Firefox reads each stretch of one font by itself.
                     assert!(
@@ -1087,9 +1083,7 @@ mod tests {
     /// which carry its other characters, and its parts have to move back.
     #[test]
     fn a_letter_of_two_characters_read_from_right_to_left_stays_in_place() {
-        let folder = std::env::var_os("KAREERO_PDF_FONTS").expect("the folder of the fonts");
-        let data = std::fs::read(Path::new(&folder).join("NotoSansHebrew-Regular.ttf"))
-            .expect("the Hebrew font");
+        let data = font_file("NotoSansHebrew-Regular.ttf");
         let font = FontRef::from_index(&data, 0).expect("a font");
         let id = font.charmap().map('\u{5d0}').expect("a glyph").to_u32();
         let glyph = PageGlyph {
@@ -1118,7 +1112,7 @@ mod tests {
     #[test]
     fn a_bold_letter_taken_into_another_font_gets_no_outline() {
         let lines = [(Style::Heading, "\u{712}\u{72c}\u{710} Excel".to_string())];
-        let drawn = drawn("syr", Direction::RightToLeft, false, &lines);
+        let drawn = drawn("syr", Direction::RightToLeft, &lines);
         // The Syriac letters are thickened; the Latin ones are bold already.
         for piece in &drawn[0] {
             if piece.text.contains('\u{712}') {
@@ -1173,7 +1167,6 @@ mod tests {
             title: "Breaks".into(),
             language: "de".into(),
             regional_form: None,
-            nastaliq: false,
             letter: false,
             lines: vec![line.clone()],
         };
@@ -1205,8 +1198,7 @@ mod tests {
     /// Each width rounds down to a whole unit. What that loses is taken back.
     #[test]
     fn rounding_of_widths_does_not_add_up_over_a_line() {
-        let folder = std::env::var_os("KAREERO_PDF_FONTS").expect("the folder of the fonts");
-        let data = std::fs::read(Path::new(&folder).join("NotoSans-Regular.ttf")).expect("a font");
+        let data = font_file("NotoSans-Regular.ttf");
         let used = [FontUse {
             data: Blob::new(Arc::new(data)),
             index: 0,
@@ -1252,6 +1244,7 @@ mod tests {
         };
         assert!(!moves('\u{2015}', "\u{2015}\u{2015}", false));
         assert!(moves('\u{2015}', "\u{2015}\u{2014}", false));
+        assert!(moves('\u{2015}', "\u{2015}\u{2015} \u{2e3a}", false));
         assert!(!moves('\u{2027}', "a\u{2027}b", true));
         assert!(!moves('\u{2022}', "\u{2022} \u{30fb}", false));
         assert!(moves('\u{2022}', "\u{2022} \u{b7}", true));
@@ -1269,9 +1262,10 @@ mod tests {
 
     #[test]
     fn lines_of_tall_scripts_have_their_own_height() {
-        assert_eq!(line_height_of("Maria", false), LINE_HEIGHT);
-        assert_eq!(line_height_of("2019 བོད", false), TIBETAN_LINE_HEIGHT);
-        assert_eq!(line_height_of("မြန်မာ", false), BURMESE_LINE_HEIGHT);
-        assert_eq!(line_height_of("Maria", true), NASTALIQ_LINE_HEIGHT);
+        assert_eq!(line_height_of("Maria"), LINE_HEIGHT);
+        assert_eq!(line_height_of("2019 བོད"), TIBETAN_LINE_HEIGHT);
+        assert_eq!(line_height_of("မြန်မာ"), BURMESE_LINE_HEIGHT);
+        assert_eq!(line_height_of("ខ្មែរ"), KHMER_LINE_HEIGHT);
+        assert_eq!(line_height_of("ລາວ"), LAO_LINE_HEIGHT);
     }
 }

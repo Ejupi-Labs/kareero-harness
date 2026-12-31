@@ -176,20 +176,15 @@ def main():
     entries, sources = [], []
     for path in sorted(arguments.samples.glob("*.json")):
         sample = json.loads(path.read_text(encoding="utf-8"))
-        choices = [(sample["sample"], sample["fonts"][0])]
-        if "also_in_font" in sample:
-            other = sample["also_in_font"].split()[1].lower()
-            choices.append((f"{sample['sample']}-{other}", sample["also_in_font"]))
-        for variant, font in choices:
-            for document in ("cv", "letter"):
-                name = f"{variant}-{document}"
-                source = out / "documents" / f"{name}.fodg"
-                source.write_text(flat_document(sample, document, font), encoding="utf-8")
-                sources.append(str(source))
-                entries.append(
-                    {"name": name, "sample": str(path.resolve()), "document": document,
-                     "pdf": str(out / "pdf" / f"{name}.pdf")}
-                )
+        for document in ("cv", "letter"):
+            name = f"{sample['sample']}-{document}"
+            source = out / "documents" / f"{name}.fodg"
+            source.write_text(flat_document(sample, document, sample["fonts"][0]), encoding="utf-8")
+            sources.append(str(source))
+            entries.append(
+                {"name": name, "sample": str(path.resolve()), "document": document,
+                 "pdf": str(out / "pdf" / f"{name}.pdf")}
+            )
 
     configuration = out / "fonts.conf"
     configuration.write_text(

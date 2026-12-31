@@ -3,16 +3,15 @@
 mod common;
 
 use pdf_document::{
-    Answer, Direction, Document, FontError, FontSet, Limit, Line, RegionalForm, Style, Unwritable,
-    WriteError, write,
+    Answer, Direction, Document, Limit, Line, RegionalForm, Style, Unwritable, WriteError, write,
 };
+use sha2::{Digest, Sha256};
 
 fn document(language: &str, texts: &[&str]) -> Document {
     Document {
         title: "Maria Rossi CV".into(),
         language: language.into(),
         regional_form: RegionalForm::from_language(language),
-        nastaliq: false,
         letter: false,
         lines: texts
             .iter()
@@ -175,21 +174,73 @@ fn a_blank_line_and_a_document_without_headings_are_written() {
     assert_eq!(write(common::fonts(), &untitled), Err(WriteError::Title));
 }
 
+/// The files are compiled in as they are, so this is what holds them to the
+/// list: each is the file it names, and no other file of a font stands there.
 #[test]
-fn a_missing_or_changed_font_file_is_refused() {
-    let folder = std::env::temp_dir().join(format!("pdf-document-fonts-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).expect("a folder");
-    let first = folder.join("NotoSans-Regular.ttf");
-    assert!(matches!(
-        FontSet::load(&folder),
-        Err(FontError::Unreadable(path)) if path == first
-    ));
-    std::fs::write(&first, b"not the font").expect("a file");
-    assert!(matches!(
-        FontSet::load(&folder),
-        Err(FontError::Changed(path)) if path == first
-    ));
-    std::fs::remove_dir_all(folder).expect("removed");
+fn every_font_file_is_the_one_the_list_names() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
+    let list = std::fs::read(folder.join("sources.json")).expect("the list");
+    let list: serde_json::Value = serde_json::from_slice(&list).expect("JSON");
+    let mut named = Vec::new();
+    for source in list.as_array().expect("a list") {
+        let file = source["file"].as_str().expect("a name");
+        let data = std::fs::read(folder.join(file)).expect("a font file");
+        let digest: String = Sha256::digest(&data)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(source["sha256"].as_str(), Some(digest.as_str()), "{file}");
+        assert_eq!(source["bytes"].as_u64(), Some(data.len() as u64), "{file}");
+        named.push(file.to_string());
+    }
+    let mut held: Vec<String> = std::fs::read_dir(&folder)
+        .expect("the folder")
+        .map(|entry| {
+            entry
+                .expect("a file")
+                .file_name()
+                .into_string()
+                .expect("a name")
+        })
+        .filter(|name| name.ends_with(".ttf") || name.ends_with(".ttc") || name.ends_with(".otf"))
+        .collect();
+    held.sort();
+    named.sort();
+    assert_eq!(held, named);
+    assert_eq!(named.len(), 111);
+}
+
+/// Lines of a tall script stand further apart on the written page: as many
+/// which take one page in Latin letters take more.
+#[test]
+fn tall_scripts_take_more_pages() {
+    let pages_of = |language: &str, text: &str| pages(&document(language, &[text; 40]));
+    assert_eq!(pages_of("en", "Una riga"), 1);
+    for (language, text) in [
+        ("bo", "བོད་ཡིག"),
+        ("my", "မြန်မာ"),
+        ("km", "ខ្មែរ"),
+        ("lo", "ລາວ"),
+    ] {
+        assert_eq!(pages_of(language, text), 2, "{language}");
+    }
+}
+
+/// More than 100 pages and more than 1 MiB are answers.
+#[test]
+fn too_many_pages_or_bytes_are_answers() {
+    // Titles which each take two lines.
+    let title = "W".repeat(50);
+    let mut titles = document("en", &[title.as_str(); 2_000]);
+    for line in &mut titles.lines {
+        line.style = Style::Title;
+    }
+    assert_eq!(answer(&titles), Answer::TooLarge(Limit::Pages));
+    let many = |from: u32| -> String { (from..from + 9_000).filter_map(char::from_u32).collect() };
+    assert_eq!(
+        answer(&document("ja", &[&many(0x4e00), &many(0x4e00 + 9_000)])),
+        Answer::TooLarge(Limit::Bytes)
+    );
 }
 
 #[test]

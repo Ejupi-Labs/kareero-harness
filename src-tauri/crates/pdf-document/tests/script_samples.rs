@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use pdf_document::{Answer, Direction, Document, Line, RegionalForm, Style, write};
 use serde_json::{Value, json};
 
-fn document(sample: &Value, kind: &str, nastaliq: bool) -> Document {
+fn document(sample: &Value, kind: &str) -> Document {
     let direction = match sample["direction"].as_str() {
         Some("rtl") => Direction::RightToLeft,
         _ => Direction::LeftToRight,
@@ -38,7 +38,6 @@ fn document(sample: &Value, kind: &str, nastaliq: bool) -> Document {
             "HK" => RegionalForm::HongKong,
             other => panic!("unknown regional form {other}"),
         }),
-        nastaliq,
         letter: kind == "letter",
         lines,
     }
@@ -68,33 +67,27 @@ fn every_sample_gives_the_same_pages_twice() {
         let sample: Value =
             serde_json::from_slice(&std::fs::read(&path).expect("a sample")).expect("JSON");
         let name = sample["sample"].as_str().expect("a name").to_string();
-        let mut variants = vec![(name.clone(), false)];
-        if sample.get("also_in_font").is_some() {
-            variants.push((format!("{name}-nastaliq"), true));
-        }
-        for (variant, nastaliq) in variants {
-            for kind in ["cv", "letter"] {
-                let input = document(&sample, kind, nastaliq);
-                let (bytes, count) = pages(&input);
-                assert_eq!(
-                    bytes,
-                    pages(&input).0,
-                    "{variant} {kind} differs on a second run"
-                );
-                if name == "latin" && kind == "cv" {
-                    assert_eq!(count, 3, "the Latin CV is three pages long");
-                    assert!(bytes.len() < 100_000, "{} bytes", bytes.len());
-                }
-                let Some(out) = &out else { continue };
-                let entry = |file: PathBuf| {
-                    json!({"name": format!("{variant}-{kind}"), "sample": path, "document": kind,
-                           "pdf": file})
-                };
-                std::fs::create_dir_all(out).expect("the output folder");
-                let file = out.join(format!("{variant}-{kind}.pdf"));
-                std::fs::write(&file, &bytes).expect("a file");
-                manifest.push(entry(file));
+        for kind in ["cv", "letter"] {
+            let input = document(&sample, kind);
+            let (bytes, count) = pages(&input);
+            assert_eq!(
+                bytes,
+                pages(&input).0,
+                "{name} {kind} differs on a second run"
+            );
+            if name == "latin" && kind == "cv" {
+                assert_eq!(count, 3, "the Latin CV is three pages long");
+                assert!(bytes.len() < 100_000, "{} bytes", bytes.len());
             }
+            let Some(out) = &out else { continue };
+            let entry = |file: PathBuf| {
+                json!({"name": format!("{name}-{kind}"), "sample": path, "document": kind,
+                           "pdf": file})
+            };
+            std::fs::create_dir_all(out).expect("the output folder");
+            let file = out.join(format!("{name}-{kind}.pdf"));
+            std::fs::write(&file, &bytes).expect("a file");
+            manifest.push(entry(file));
         }
     }
     if let Some(out) = out {

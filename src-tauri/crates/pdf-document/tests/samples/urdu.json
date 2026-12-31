@@ -6,7 +6,6 @@
  "direction": "rtl",
  "fonts": ["Noto Sans Arabic"],
  "breaks_without_space": false,
- "also_in_font": "Noto Nastaliq Urdu",
  "cv": [
   {"style": "title", "text": "ماہ نور ساحلی"},
   {"style": "body", "text": "دفتر کی منتظمہ، ولمورا"},

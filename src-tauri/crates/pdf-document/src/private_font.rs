@@ -412,3 +412,28 @@ fn write_u16(data: &mut [u8], at: usize, value: u16) -> Option<()> {
         .copy_from_slice(&value.to_be_bytes());
     Some(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{PrivateFont, TooManyGlyphs};
+
+    #[test]
+    fn a_full_font_takes_no_further_glyph() {
+        let data = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fonts/NotoSans-Regular.ttf"
+        ))
+        .expect("a font of the set");
+        let mut font = PrivateFont::new(&data, 0).expect("a copy");
+        let full = (0..u32::from(u16::MAX)).find_map(|number| {
+            let text = number.to_string();
+            font.glyph(Vec::new(), 1, text, false)
+                .err()
+                .map(|error| (number, error))
+        });
+        let Some((added, TooManyGlyphs)) = full else {
+            panic!("every glyph was taken");
+        };
+        assert_eq!(font.original + added, u32::from(u16::MAX));
+    }
+}

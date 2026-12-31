@@ -596,8 +596,10 @@ version = "0.1.0"
 dependencies = [
  "hayro-cmap",
  "hayro-syntax",
+ "icu_normalizer",
  "icu_properties",
  "krilla",
+ "miniz_oxide 0.8.9",
  "parley",
  "serde_json",
  "sha2",

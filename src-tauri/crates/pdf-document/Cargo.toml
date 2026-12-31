@@ -11,10 +11,15 @@ parley = { version = "=0.14.0", default-features = false, features = ["std", "co
 skrifa = "=0.42.1"
 icu_properties = "=2.4.0"
 write-fonts = "=0.48.1"
-sha2 = "0.10"
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+miniz_oxide = "0.8"
+serde_json = "1"
+
+[build-dependencies]
 serde_json = "1"
 
 [dev-dependencies]
+sha2 = "0.10"
 hayro-cmap = { version = "=0.1.2", default-features = false }
 hayro-syntax = { version = "=0.10.0", default-features = false, features = ["std"] }
 

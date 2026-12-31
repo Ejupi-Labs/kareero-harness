@@ -1,9 +1,10 @@
-//! Ordered lines in, the bytes of a tagged PDF out.
+//! Ordered lines in, the bytes of a tagged PDF out, and what such a file says.
 //!
 //! The PDF library writes the file; the crate says which characters each glyph
 //! carries. See the contract
-//! `specs/share-documents-as-pdf/contracts/write-pdf-pages.md`. The application
-//! does not use the crate.
+//! `specs/share-documents-as-pdf/contracts/write-pdf-pages.md`, and
+//! `read-a-prepared-pdf.md` for reading a file back. The application does not
+//! use the crate.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -12,10 +13,13 @@ mod fonts;
 mod glyph_text;
 mod layout;
 mod pages;
+mod pdf_syntax;
 mod private_font;
+mod read;
 mod write;
 
-pub use fonts::{FontError, FontSet};
+pub use fonts::FontSet;
+pub use read::{ReadLine, Reading, Refusal, read};
 
 /// More than these is answered with [`Answer::TooLarge`].
 pub const MOST_LINES: usize = 2_000;
@@ -93,8 +97,6 @@ pub struct Document {
     /// A language tag such as `it` or `zh-Hant-HK`.
     pub language: String,
     pub regional_form: Option<RegionalForm>,
-    /// Write Urdu in the Nastaliq style instead of the Naskh style.
-    pub nastaliq: bool,
     /// A letter keeps its paragraphs further apart than a CV does.
     pub letter: bool,
     pub lines: Vec<Line>,

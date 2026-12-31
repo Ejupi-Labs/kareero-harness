@@ -45,7 +45,6 @@ fn sample(name: &str) -> (Document, Vec<String>) {
         title: name.into(),
         language: sample["language"].as_str().expect("a language").into(),
         regional_form: None,
-        nastaliq: false,
         letter: false,
         lines: body(&texts, direction),
     };
@@ -412,4 +411,25 @@ fn a_heading_without_a_title_before_it_is_of_the_first_level() {
     document.lines.splice(0..0, title);
     document.lines[0].style = Style::Title;
     assert_eq!(read(&document).headings, ["H1", "H2"]);
+}
+
+/// The double dash of a Japanese document alone stays the East Asian one: one
+/// font, one glyph for both characters. So a sign moves only for a partner
+/// which the document holds.
+#[test]
+fn a_sign_without_its_partner_keeps_the_east_asian_shape() {
+    let fonts_used = |text: &str| {
+        let (mut document, _) = sample("japanese");
+        document.regional_form = Some(RegionalForm::Japanese);
+        document.lines = body(&[text.to_string()], Direction::LeftToRight);
+        let Ok(Answer::Written { bytes, .. }) = write(common::fonts(), &document) else {
+            panic!("not written");
+        };
+        let pdf = Pdf::new(bytes).expect("a PDF");
+        let page = pdf.pages().iter().next().expect("a page");
+        page.resources().fonts.keys().count()
+    };
+    assert_eq!(fonts_used("東京\u{2015}\u{2015}大阪"), 1);
+    assert_eq!(fonts_used("東京\u{2015}\u{2014}大阪"), 2);
+    assert_eq!(fonts_used("東京\u{2015}\u{2015}大阪\u{2e3a}"), 2);
 }

@@ -22,7 +22,9 @@ use crate::pages::Placed;
 use crate::{Document, Style, WriteError};
 
 /// The thin outline which stands in for a bold file, as a part of the size.
-const OUTLINE: f32 = 0.03;
+pub(crate) const OUTLINE: f32 = 0.03;
+/// The last line of every file. The reader asks for it before it looks further.
+pub(crate) const LAST_LINE: &[u8] = b"%pdf-document writer 1\n";
 
 fn library(message: impl Into<String>) -> WriteError {
     WriteError::Library(message.into())
@@ -155,7 +157,15 @@ pub(crate) fn pdf(
     // title before it is of the first level.
     let mut titled = false;
     for (paragraph, pieces) in paragraphs.iter().zip(drawn) {
+        // A line without text is an element of its own, so that the file holds
+        // every line.
         if pieces.is_empty() {
+            let tag: krilla::tagging::TagKind = match paragraph.style {
+                Style::Title => Tag::Div.into(),
+                Style::Heading => Tag::Section.into(),
+                Style::Body => Tag::P.into(),
+            };
+            tags.push(TagGroup::new(tag));
             continue;
         }
         let tag = match paragraph.style {
@@ -192,5 +202,10 @@ pub(crate) fn pdf(
             .title(document.title.clone())
             .language(document.language.clone()),
     );
-    pdf.finish().map_err(|error| library(format!("{error:?}")))
+    let mut bytes = pdf
+        .finish()
+        .map_err(|error| library(format!("{error:?}")))?;
+    bytes.push(b'\n');
+    bytes.extend_from_slice(LAST_LINE);
+    Ok(bytes)
 }
