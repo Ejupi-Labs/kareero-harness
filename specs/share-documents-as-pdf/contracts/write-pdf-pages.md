@@ -13,7 +13,8 @@ page view are not part of it.
 ## Input and answer
 
 The input is a title, a language tag, a regional form of Chinese characters or
-none, the style of writing for Urdu, and ordered lines. Each line has a style
+none, the style of writing for Urdu, whether the document is a letter, and ordered
+lines. Each line has a style
 (`title`, `heading` or `body`), a direction and its text.
 
 The answer is one of:
@@ -50,17 +51,22 @@ Chinese document starts with the East Asian family of its regional form. Some
 text takes the order of other documents there, because the East Asian file stays
 as the library writes it:
 
-- words in Latin letters which stand side by side, as the parts of a name do,
-  when one of them holds a letter beyond ASCII or a mark: the East Asian file
-  builds some such letters from two glyphs which readers then give back doubled;
-- invisible signs, such as a soft hyphen, a zero width space or a mark of writing
-  direction, the no-break space and the non-breaking hyphen: the East Asian file
-  draws them with the glyphs of spaces and hyphens, which then lose their own
-  text, and it shows a soft hyphen.
+- words in Latin, Greek or Cyrillic letters which stand side by side, as the parts
+  of a name do, when one of them holds a mark, a Latin letter beyond ASCII, or a
+  Greek or Cyrillic letter the East Asian file has no glyph for, such as ά, Ќ or Ѓ:
+  the East Asian file builds some such letters from two glyphs which readers then
+  give back doubled, and lacks others;
+- signs which the East Asian file draws with the glyph of another character, so
+  that readers give one of the two for both: invisible signs, such as a soft
+  hyphen, a zero width space or a mark of writing direction (it also shows a soft
+  hyphen), the no-break space and the non-breaking hyphen, and U+02BB, U+2003,
+  U+2012, U+2015, U+2022 (the bullet), U+2027, U+2035, U+2215, U+22EF, U+2329,
+  U+232A, U+2780 to U+2793, U+2B95, U+1F10B and U+1F10C. The bullet therefore has
+  the shape of Noto Sans.
 
-Urdu uses
-the Nastaliq family in place of the usual Arabic one only when the input asks for
-it.
+Urdu uses the Naskh family until a reader of Urdu has compared both styles. The
+Nastaliq style stays an input of the crate, without a button in the application,
+and its two files are not shipped with the program.
 
 Titles and headings use the bold file. Where a family has none, the regular glyphs
 are filled and also drawn with a thin outline of the same colour.
@@ -87,18 +93,35 @@ reader repeats it, and a font may draw two letters with one glyph.
   so it gets a glyph of its own of that width. Led back over the width of a space,
   poppler and Firefox lose a space which follows. An invisible sign then takes no
   space with it, before or after it, in Latin, Cyrillic, Devanagari, Thai,
-  Korean, Japanese and Chinese text. In a right-to-left line a soft hyphen still
-  makes pypdf return the words out of order, and an embedding or isolate mark can
-  do so in any reader. A mark of right-to-left writing inside a left-to-right line
+  Korean, Japanese and Chinese text. In a right-to-left line an embedding or
+  isolate mark can still make any reader return the words out of order. A mark of right-to-left writing inside a left-to-right line
   changes the order on the page, so such a line can come back wrong, as with right-to-left
   letters.
+- A right-to-left line draws no glyph for a soft hyphen. No line breaks there, so
+  it shows nothing. Drawn, it stands at the right end of a line which starts with
+  it, where poppler and Chrome's engine take it for a word divided at the line's
+  end and join the next line, and pypdf returns the words around it out of order.
+  The tags hold it, in the text of the line; a reader of the glyphs does not get
+  it.
 - The copy lives only inside the file. It keeps the tables `head hhea hmtx maxp
   loca glyf name post OS/2 cvt fpgm prep`, without glyph names.
 - A font with outlines of another kind, which the East Asian file has, or one which
   varies, which the emoji file is, stays as the library writes it. Their samples
   come back whole that way. Such a font can draw an emoji selector or a joiner as
   a further, empty glyph of a space, which would carry the whole letter as its
-  text and give it to every space. That glyph is left out.
+  text and give it to every space. That glyph is left out. When a letter read from
+  left to right is then as many glyphs as characters, and each is the font's own
+  glyph for its character, as half-width kana with a voiced mark are, each glyph
+  carries its own character.
+- The East Asian file draws some pairs of characters with one glyph which no other
+  font of the set can draw instead. A reader of the map from glyphs to text,
+  Firefox and pypdf among them, then gives the first one used in the document for
+  both: the wave dash U+301C and the full-width tilde U+FF5E; the middle dot
+  U+00B7 and the katakana middle dot U+30FB in Chinese; the em space and the
+  ideographic space; the ellipsis signs and dashes of the list above where no
+  other font holds them; and many Chinese characters and their radical or
+  compatibility forms, such as U+2ED1 and 長, which text copied from another PDF
+  can hold. poppler, Chrome's engine and the tags are right.
 
 The same rule holds for every script. The shapes on the page do not change. A font
 counts widths in whole units; what rounding adds up over a line is taken back, so
@@ -124,17 +147,30 @@ say: the letter which follows is moved back inside its own glyph.
 
 - A4, margins of 25.4 mm, colour 222222, no header, footer or page number.
 - Title 20 pt, heading 13 pt, body 10.5 pt, line height 1.3 (2.0 in Nastaliq,
-  whose lines otherwise run into each other), 6 pt after a
-  paragraph. Each line of the input is aligned to the start side of its direction.
+  whose lines otherwise run into each other). A script with tall letters keeps
+  this height of its own; the spaces below come in addition to it. Each line of
+  the input is a paragraph, aligned to the start side of its direction.
   No justification and no hyphenation. A line does not break at a soft hyphen,
   where no hyphen would be drawn. A word wider than the page is broken.
-- A title or heading stays with what follows. At least two lines of a paragraph
-  stay together on each side of a page edge.
-- **The space between lines is not settled.** Every line stands about equally far
-  from the next, so sections do not stand apart. Planned before the layout is
-  fixed, and not built: 12 pt before a heading, none at the top of a page, and 3 pt
-  after it; 4 pt after the title; 3 pt between body lines and 6 pt after a wrapped
-  paragraph; 8 pt between the paragraphs of a letter.
+- Space between two paragraphs, by the first rule which fits:
+
+  | Between | Space |
+  | --- | --- |
+  | a heading and the heading which follows it | 3 pt |
+  | anything else and a heading | 12 pt before the heading |
+  | the title and what follows | 4 pt |
+  | a heading and what follows | 3 pt |
+  | any two other paragraphs of a letter | 8 pt |
+  | a paragraph of more than one line and what follows | 6 pt |
+  | any other two paragraphs | 3 pt |
+
+  No page starts with such a space, so a heading at the top of a page stands at
+  the margin.
+- No heading or title stands at the end of a page: it moves to the next page with
+  the headings and blank lines around it and the first lines of the paragraph
+  after them. A paragraph of up to three lines is not split, and a longer one
+  leaves at least two lines on each side of a page edge. Only headings and blank
+  lines which together are higher than a page can be split.
 - Tags: title H1, heading H2, or H1 when no title stands before it, body P. One outline
   entry for each title and heading, or one with the document title when there is
   none. PDF/UA-1 as the library checks it.
@@ -158,7 +194,11 @@ sandbox shows, put the fonts in an ignored folder below it, such as
 | Every sample gives pages, the Latin CV three of them, and the same bytes twice. | `script_samples` |
 | A missing character, a missing exact form, a needed regional form and too large an input are answers with their line. | `answers` |
 | The regional forms follow the language tags. | unit tests |
-| Page breaks keep headings and two lines of a paragraph together. | unit tests |
+| The spaces between paragraphs are those of the table, and no page starts with one. | unit tests |
+| Page breaks keep headings and two lines of a paragraph together, also with a blank line after a heading. | unit tests |
+| Half-width kana with a voiced mark carry one character on each glyph. | `character_maps` |
+| Accented Greek, Ќ and Ѓ in East Asian documents come back once, and signs the East Asian file draws alike keep their own text. | `character_maps`, unit tests |
+| A right-to-left line draws no soft hyphen and its tags hold it. | `character_maps` |
 | A missing or changed font file is refused. | `answers` |
 | Thai and Hindi letters come back once and in order from the map of the glyphs; Arabic words come back from the glyphs and Arabic lines from the tags. These fail when a letter carries its whole text on each glyph. | `character_maps` |
 | A right-to-left line with glyphs of several kinds of font is written. | `answers` |
