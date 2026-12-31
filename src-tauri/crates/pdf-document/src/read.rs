@@ -153,12 +153,14 @@ impl<'a> File<'a> {
         }
     }
 
-    fn array(&mut self, reference: &Value) -> Result<Vec<Value>, Wrong> {
+    /// The list `reference` leads to, as it stands: a list can be long, and many
+    /// places can name it.
+    fn array(&mut self, reference: &Value) -> Result<&[Value], Wrong> {
         match self.object(reference)? {
             Object {
                 value: Value::Array(array),
                 stream: None,
-            } => Ok(array.clone()),
+            } => Ok(array),
             _ => Err("an array is expected"),
         }
     }
@@ -1845,18 +1847,14 @@ fn parent_tree(
     if numbers.len() != 2 * pages.len() {
         return Err(WRONG);
     }
-    let mut lists = Vec::new();
     for (index, pair) in numbers.chunks(2).enumerate() {
-        let [key, list] = pair else {
-            return Err(WRONG);
-        };
-        if whole(key)? != index {
+        if pair.first().map(whole).transpose()? != Some(index) {
             return Err(WRONG);
         }
-        lists.push(file.array(list)?);
     }
     for (index, page) in pages.iter().enumerate() {
-        let list = lists.get(page.key).ok_or(WRONG)?;
+        let list = numbers.get(2 * page.key + 1).ok_or(WRONG)?;
+        let list = file.array(list)?;
         let same = list.len() == page.marked.len()
             && list.iter().enumerate().all(|(marked, owner)| {
                 matches!(owner, Value::Reference(number) if held.get(&(index, marked)) == Some(number))
@@ -1950,7 +1948,7 @@ impl Row {
             HANGING
         } else if glyph
             .text
-            .starts_with(|c| ('\u{1200}'..='\u{139f}').contains(&c))
+            .starts_with(|c| CodePointMapData::<Script>::new().get(c) == Script::Ethiopic)
         {
             KERNED_UNDER
         } else {
@@ -2037,102 +2035,6 @@ fn stand(row: &mut Option<Row>, page: usize, glyph: &Glyph, starts: bool) -> Res
         row.ends()?;
     }
     row.as_mut().map_or(Ok(()), |row| row.take(glyph))
-}
-
-/// What a first glyph of a letter which is shared out among several glyphs is
-/// followed by, for each such glyph of the file.
-type Letters = HashMap<(usize, u16), Vec<Rc<str>>>;
-
-/// The writer draws a letter of several characters as a whole with its first
-/// glyph and gives each further character an empty glyph. So a first glyph has
-/// the same ones beside it wherever it stands. Exchanged for the first glyph of
-/// another letter with the same first character, it has not.
-fn same_letters(glyphs: &[&Glyph], mixed: bool, letters: &mut Letters) -> Result<(), Wrong> {
-    let classes = CodePointMapData::<BidiClass>::new();
-    let scripts = CodePointMapData::<Script>::new();
-    let never_drawn = CodePointSetData::new::<DefaultIgnorableCodePoint>();
-    // A mark of an override turns a line so that the further glyphs stand on the
-    // other side.
-    if glyphs
-        .iter()
-        .any(|glyph| glyph.text.contains(['\u{202d}', '\u{202e}']))
-    {
-        return Ok(());
-    }
-    let turned = |glyph: &Glyph| {
-        glyph
-            .text
-            .chars()
-            .next()
-            .and_then(|first| match classes.get(first) {
-                BidiClass::LeftToRight => Some(false),
-                BidiClass::RightToLeft | BidiClass::ArabicLetter => Some(true),
-                _ => None,
-            })
-    };
-    let categories = CodePointMapData::<GeneralCategory>::new();
-    for (at, glyph) in glyphs.iter().enumerate() {
-        let Some(first) = glyph.text.chars().next() else {
-            continue;
-        };
-        if glyph.empty || glyph.kept {
-            continue;
-        }
-        // In a line without right-to-left text the further glyphs follow their
-        // letter. In a line with it, only a letter says on which side they are.
-        let right_to_left = if mixed {
-            match turned(glyph) {
-                Some(side) if GeneralCategoryGroup::Letter.contains(categories.get(first)) => side,
-                _ => continue,
-            }
-        } else {
-            false
-        };
-        let further = |other: &&&Glyph| {
-            other.empty
-                && other.font == glyph.font
-                && other
-                    .text
-                    .chars()
-                    .any(|c| !c.is_whitespace() && !draws_nothing(c) && !never_drawn.contains(c))
-                && other.text.chars().all(|c| {
-                    let script = scripts.get(c);
-                    script == Script::Inherited || script == scripts.get(first)
-                })
-        };
-        // The further glyphs, from the letter outwards, and what follows them.
-        let mut outwards: Box<dyn Iterator<Item = &&Glyph>> = if right_to_left {
-            Box::new(glyphs.get(..at).unwrap_or_default().iter().rev())
-        } else {
-            Box::new(glyphs.get(at + 1..).unwrap_or_default().iter())
-        };
-        let mut beside: Vec<Rc<str>> = Vec::new();
-        let beyond = loop {
-            match outwards.next() {
-                Some(other) if further(&other) => beside.push(other.text.clone()),
-                beyond => break beyond,
-            }
-        };
-        // Where a letter of the other direction stands next to them, they can
-        // be its own.
-        if mixed
-            && !beside.is_empty()
-            && beyond.is_some_and(|other| {
-                !other.text.chars().all(char::is_whitespace) && turned(other) != Some(right_to_left)
-            })
-        {
-            continue;
-        }
-        // A joiner or a second spelling of a mark can change their order.
-        beside.sort_unstable();
-        let known = letters
-            .entry((glyph.font, glyph.code))
-            .or_insert_with(|| beside.clone());
-        if *known != beside {
-            return Err("a letter is not drawn as elsewhere");
-        }
-    }
-    Ok(())
 }
 
 /// Whether a character shows something.
@@ -2252,7 +2154,6 @@ struct Shown<'a> {
 fn lines(pages: &[Page], elements: &[Element]) -> Result<Vec<ReadLine>, Wrong> {
     let mut lines = Vec::new();
     let mut row: Option<Row> = None;
-    let mut letters = Letters::new();
     // One glyph of the East Asian file shows a sign from left to right and its
     // mirrored form from right to left, and carries whichever came first.
     let mut turned = Vec::new();
@@ -2321,8 +2222,6 @@ fn lines(pages: &[Page], elements: &[Element]) -> Result<Vec<ReadLine>, Wrong> {
             }
             shown.push(piece);
         }
-        let mixed = element.parts.iter().any(|part| part.reading.is_some());
-        same_letters(&all, mixed, &mut letters)?;
         every_empty_glyph_follows_its_letter(&all)?;
         for (piece, odd) in shown.iter().zip(reads_as_it_stands(&shown)?) {
             for sign in &piece.mirrored {
@@ -2581,7 +2480,7 @@ fn outlines(
         // The top of a line on a page of the file, at the left margin, and no
         // zoom.
         let place = file.array(entry(&item, "Dest")?)?;
-        let [Value::Reference(page), kind, left, top, zoom] = &place[..] else {
+        let [Value::Reference(page), kind, left, top, zoom] = place else {
             return Err(WRONG);
         };
         if !pages.iter().any(|known| known.number == *page)

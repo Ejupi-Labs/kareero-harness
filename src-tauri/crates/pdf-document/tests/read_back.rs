@@ -319,6 +319,30 @@ fn what_the_map_to_text_cannot_say_comes_back_too() {
     }
 }
 
+/// Two spellings of a letter which a font draws with the same first glyph, and
+/// with other glyphs after it, in one document.
+#[test]
+fn spellings_which_share_a_first_glyph_come_back() {
+    for (language, lines) in [
+        (
+            "or",
+            &[
+                "ଶିକ୍ଷା",
+                "ଦ୍ୱାଦଶ ଶ୍ରେଣୀ, 2014",
+                "ମୁଁ ଉଦ୍ବାସ୍ତୁ ପରିବାରମାନଙ୍କୁ ସାହାଯ୍ୟ କଲି।",
+                "ଦ୍ୱିତୀୟ ଉଦ୍ବିଗ୍ନ",
+            ][..],
+        ),
+        // With and without a joiner.
+        ("ml", &["ന്റ", "ന്\u{200d}റ"][..]),
+        // With a tippi and with a bindi.
+        ("pa", &["ਸੀ\u{a70} ਹੂ\u{a70}", "ਸੀ\u{a02} ਹੂ\u{a02}"][..]),
+    ] {
+        let lines: Vec<(Style, &str)> = lines.iter().map(|&text| (Style::Body, text)).collect();
+        comes_back(&document(language, Direction::LeftToRight, &lines));
+    }
+}
+
 /// Words of many scripts, mixed in every style, over several pages.
 #[test]
 fn mixed_lines_over_several_pages_come_back() {
@@ -730,8 +754,10 @@ fn a_lifted_sign_at_the_start_of_a_wrapped_line_comes_back() {
 #[test]
 fn pairs_of_letters_which_their_font_moves_far_come_back() {
     // The bold Armenian face leaves the widest gap of the set between two of
-    // these letters, and the Ethiopic face moves one furthest under another.
-    for (language, line) in [("hy", "Բաղչինյան"), ("am", "ሔግ ሗጒ ዄጌ")] {
+    // these letters, and the Ethiopic face moves one furthest under another, also
+    // for the letters of its later blocks.
+    for (language, line) in [("hy", "Բաղչինյան"), ("am", "ሔግ ሗጒ ዄጌ ሗግ ሗ\u{1e7f8}")]
+    {
         for style in [Style::Body, Style::Heading] {
             comes_back(&document(
                 language,

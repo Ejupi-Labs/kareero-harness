@@ -70,8 +70,65 @@ fn repeated(characters: usize, often: usize) -> Vec<u8> {
         .bytes()
 }
 
+/// A file of many pages, whose parent tree names one long list for each.
+fn one_list_for_every_page() -> Vec<u8> {
+    let lines = vec!["a"; 2_000];
+    let mut parts = Parts::of(&written("en", Direction::LeftToRight, &lines));
+    let at = parts.holding("/Nums");
+    let head = parts.objects[at].0.clone();
+    let from = find(head.as_bytes(), b"/Nums").expect("the lists");
+    let from = from + head[from..].find('[').expect("their start") + 1;
+    let to = from + head[from..].find(']').expect("their end");
+    let numbers: Vec<&str> = head[from..to].split_whitespace().collect();
+    // A key, and a reference of three words, for each page.
+    let pages = numbers.len() / 4;
+    assert!(pages > 30, "{pages}");
+    let list = format!("{} {} {}", numbers[1], numbers[2], numbers[3]);
+    let same: Vec<String> = (0..pages).map(|key| format!("{key} {list}")).collect();
+    parts.objects[at].0 = [&head[..from], &same.join(" "), &head[to..]].concat();
+    let number: usize = numbers[1].parse().expect("an object");
+    parts.objects[number - 1].0 = format!("[{}]", "0 ".repeat(200_000));
+    parts.bytes()
+}
+
+/// The file with something more in its first page.
+fn with_on_the_page(more: &str) -> Parts {
+    let parts = Parts::of(&written("en", Direction::LeftToRight, &["a b"]));
+    let at = parts.holding("BDC");
+    let mut content = parts.objects[at].1.clone().expect("a stream");
+    content.extend(more.bytes());
+    parts.compressed(at, compress_to_vec_zlib(&content, 9))
+}
+
+/// The most found: a long list of dictionaries in the catalogue, which is held
+/// while the pages are read, and a long list on a page.
+fn long_lists_in_the_file_and_on_a_page() -> Vec<u8> {
+    let page = format!("[{}] TJ\n", "(a)".repeat(1_398_000));
+    let mut parts = with_on_the_page(&page);
+    let at = parts.holding("/Type/Catalog");
+    let head = parts.objects[at].0.clone();
+    let from = head.find("/Outlines ").expect("the outline") + "/Outlines ".len();
+    let to = from + head[from..].find(" R").expect("a reference") + " R".len();
+    let many = format!("[{}]", "<</a 1>>".repeat(110_000));
+    parts.objects[at].0 = [&head[..from], &many, &head[to..]].concat();
+    parts.bytes()
+}
+
 #[test]
 fn a_small_file_asks_for_little_memory() {
+    let most = asked_for(
+        &long_lists_in_the_file_and_on_a_page(),
+        "something is drawn outside marked content",
+    );
+    // The bound of the contract.
+    assert!(most < 512 << 20, "{most}");
+    let shared = one_list_for_every_page();
+    let most = asked_for(&shared, "the parent tree differs from the tags");
+    assert!(most < 96 << 20, "{most}");
+    let dictionaries = with_on_the_page(&format!("[{}] TJ\n", "<</a 1>>".repeat(500_000))).bytes();
+    assert!(dictionaries.len() < 50_000, "{}", dictionaries.len());
+    let most = asked_for(&dictionaries, "a page holds a list inside another");
+    assert!(most < 32 << 20, "{most}");
     let long = repeated(100_000, 1_500);
     assert!(long.len() < 50_000, "{}", long.len());
     let most = asked_for(&long, "a glyph stands for too long a text");

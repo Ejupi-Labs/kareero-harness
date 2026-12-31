@@ -827,23 +827,6 @@ fn first_of(parts: &Parts, line: usize, character: char) -> (Item, usize) {
 }
 
 #[test]
-fn a_first_glyph_of_another_letter_is_refused() {
-    let differs = "a letter is not drawn as elsewhere";
-    for (language, one, other, letter) in [("hi", "करता", "करती", 'त'), ("th", "ข้าว", "ข่าว", 'ข')]
-    {
-        let parts = Parts::of(&written(language, Direction::LeftToRight, &[one, other]));
-        let (_, at) = first_of(&parts, 0, letter);
-        let (from_the_other, _) = first_of(&parts, 1, letter);
-        let changed = rewritten(&parts, 0, |mut items| {
-            assert_ne!(code(&items[at]), code(&from_the_other));
-            items[at] = from_the_other.clone();
-            show(&items)
-        });
-        refused(&changed, differs);
-    }
-}
-
-#[test]
 fn many_replacement_texts_are_answered_quickly() {
     // One ideograph, given 64 radicals as its text, and replaced by the 64
     // ideographs drawn alike.
@@ -1230,8 +1213,8 @@ fn a_font_keeps_its_name() {
         // The kind of its program is not the one of the face.
         refused(&renamed(&everywhere, name), described);
     }
-    // Also with the description of the emoji face, whose letters are not asked
-    // to be drawn as elsewhere.
+    // Also with the description of the emoji face, whose file holds no letters
+    // of this text.
     let emoji = Parts::of(&written("en", Direction::LeftToRight, &["🦀"]));
     let described_as_emoji = emoji.objects[emoji.holding("/FontName")].0.clone();
     let name = described_as_emoji
@@ -1513,6 +1496,22 @@ fn many_empty_glyphs_of_one_letter_are_answered_quickly() {
     assert!(read(&bytes).is_ok());
     // Walked again for each of them it takes minutes.
     assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_list_inside_a_list_on_a_page_is_refused() {
+    let parts = english();
+    let (at, content) = page(&parts);
+    for nested in ["[[]]", "[<<>>]", "<</MCID <<>>>>"] {
+        let mut changed = content.clone();
+        changed.extend(nested.bytes());
+        changed.extend(b" TJ\n");
+        let bytes = parts
+            .clone()
+            .compressed(at, compress_to_vec_zlib(&changed, 9))
+            .bytes();
+        refused(&bytes, "a page holds a list inside another");
+    }
 }
 
 #[test]

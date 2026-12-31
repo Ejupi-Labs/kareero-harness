@@ -122,12 +122,19 @@ impl<'a> Parser<'a> {
         Ok(Some(Ok(self.value(0, false)?)))
     }
 
-    /// One value. `references` says whether `1 0 R` can stand here.
+    /// One value. `references` says whether `1 0 R` can stand here, which it
+    /// can in the objects of the file and not in a content stream.
     fn value(&mut self, depth: usize, references: bool) -> Result<Value, Wrong> {
         if depth > DEEPEST {
             return Err("values nest too deep");
         }
         self.skip_space();
+        // A content stream decompresses to much more than the file holds, and
+        // the writer puts no list or dictionary inside another one there.
+        let nested = !references && depth > 0;
+        if nested && (self.rest().starts_with(b"<<") || self.rest().starts_with(b"[")) {
+            return Err("a page holds a list inside another");
+        }
         if self.take(b"<<") {
             let mut dict = Dict::new();
             loop {
