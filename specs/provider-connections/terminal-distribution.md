@@ -84,6 +84,7 @@ as Settings.
 | `not_stored`, OpenAI | Kareero could not confirm that your computer's password store saved the key, so OpenAI was not connected. Check that the store is unlocked, then run the command again. |
 | Connected, but the JSON could not be written | Connected. The result could not be written to standard output. In Kareero, open Settings, then Connections, and choose Refresh status. |
 | Disconnected, but the JSON could not be written | Disconnected. The result could not be written to standard output. In Kareero, open Settings, then Connections, and choose Refresh status. |
+| The change was made, but the saved list does not confirm it | The change was made, but Kareero could not confirm it against the saved list. |
 | `store_locked`, disconnect | Your computer's password store is locked or refused Kareero, so nothing was removed and the connection is still saved. Unlock the store, then run the command again. |
 | `store_timeout`, disconnect | Your computer's password store did not answer in time, so nothing was removed and the connection is still saved. Run the command again. |
 | `store_missing`, disconnect | Kareero found no password store it can use, so nothing was removed and the connection is still saved. Start your password store, then run the command again. |
