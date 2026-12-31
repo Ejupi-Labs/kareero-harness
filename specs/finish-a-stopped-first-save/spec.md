@@ -58,10 +58,12 @@ Stores which already publish a complete file (`application-packets`, `applicatio
 - **FR-02.** Each store describes itself once: its folder, file name, application id, accepted format versions, and whether only its owner may read it.
 - **FR-03.** Looking at a store gives one of three answers:
   - **Nothing:** neither the file nor a side file exists.
-  - **Unfinished first save:** a regular file of this user with one link, no `-wal` and no `-shm`, which meets the store's ownership rule, and is one of: an empty file without a journal; an empty file with a journal which was never synced or which records an original size of zero pages; or a file whose header carries this store's own id and version and a change counter of one, beside a synced journal which records an original size of zero pages. Every later save raises the counter, so a store with a finished later save is never taken for a first one.
+  - **Unfinished first save:** a regular file of this user with one link, no `-wal` and no `-shm`, which meets the store's ownership rule, and is one of: an empty file without a journal; an empty file with a journal which records no pages, whether SQLite synced it or not; or a file whose header carries this store's own id and version and a change counter of one, beside a synced journal which records an original size of zero pages. Every later save raises the counter, so a store with a finished later save is never taken for a first one.
   - **A store:** anything else. The store's own checks accept or refuse it as before.
 
-  Ending a save follows the same proof and leaves the files unchanged when it fails: a file with a change counter above one is not rolled back against a journal which records an original size of zero pages, and an empty file beside a journal which records pages is refused, because that journal may hold all that is left of the store.
+  Ending a save follows the same proof and leaves the files unchanged when it fails: a file with a change counter above one is not rolled back against a journal which records an original size of zero pages, and an empty file beside a journal which records pages is refused, also when that journal was never synced, because it may hold all that is left of the store.
+
+  Another process may end a leftover while Kareero looks. When the files change during a look which would answer "a store", Kareero looks again, so that a roll back in progress is not taken for a store.
 - **FR-04.** A reader answers an unfinished first save as it answers "nothing", writes nothing and waits for nothing.
 - **FR-05.** A creator works as follows:
   1. Nothing there: build the tables, id and version in a private temporary file named `.<store>-init-*`, close it, check it, rename it without replacing and sync the folder.
@@ -178,7 +180,7 @@ Ordinary stores need no new words. On Linux and Windows, after a stopped first s
 
 | Criterion | Verification |
 | --- | --- |
-| Each stop and each hand-made shape gives the answer of FR-03. A refused shape stays byte for byte unchanged. | Tests of the crate (`ordinary-store/tests/first_save.rs`): empty, empty with each journal, an empty file beside a journal which records pages, a store with a later save beside a journal which records none, a stop inside a first save larger than SQLite's page cache, two links, writable by others, another id, id 0 with an unknown version, a WAL file. |
+| Each stop and each hand-made shape gives the answer of FR-03. A refused shape stays byte for byte unchanged. | Tests of the crate (`ordinary-store/tests/first_save.rs`): empty, empty with each journal, an empty file beside a synced and an unsynced journal which records pages, a leftover which is rolled back during a look, a store with a later save beside a journal which records none, a stop inside a first save larger than SQLite's page cache, two links, writable by others, another id, id 0 with an unknown version, a WAL file. |
 | Two creators leave one winner, and an unsupported rename still gives a working first save which a stop does not close. | The same tests, with two processes and with a rename which reports "unsupported". |
 | For every store of the table, after a stop at each point the public list is empty or "nothing", the first save works and reads back. | One table test through the public functions. A second process is killed at: file created, journal not synced, journal synced with no page written, pages written, before and after publication. |
 | Marker and catalog with mode 0644 work, also with a journal which an earlier version left from a later save. An empty marker with such a journal allows a change, also after it was already replaced. | Files made through the earlier opening, not by hand. |
