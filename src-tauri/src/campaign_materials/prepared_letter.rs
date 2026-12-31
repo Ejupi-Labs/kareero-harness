@@ -7,6 +7,7 @@ use super::local_letter_preparation::{
 use super::*;
 #[cfg(target_os = "linux")]
 use crate::applicant_enrollment_bootstrap::linux::anchor::PendingWritingOwner;
+use crate::{contact_details::DocumentDetails, packet_export::with_contact_details};
 use rusqlite::Connection;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -117,9 +118,29 @@ pub(super) fn document_paragraphs(
     Ok(paragraphs)
 }
 
-fn original_bytes(letter: &LocalLetter) -> Result<Vec<u8>, Error> {
+/// The Word file of a letter, original or edited. A letter without contact
+/// details keeps the first way of writing, byte for byte; one with them ends
+/// with the name and the details.
+pub(super) fn letter_bytes(
+    paragraphs: &[Paragraph],
+    contact_details: Option<&DocumentDetails>,
+) -> Result<Vec<u8>, Error> {
+    match contact_details {
+        None => packet_export::doc_bytes(paragraphs),
+        Some(block) => with_contact_details::doc_bytes(&with_contact_details::letter_lines(
+            block.details(),
+            paragraphs,
+        )),
+    }
+    .map_err(|_| Error::StoreUnavailable)
+}
+
+fn original_bytes(
+    letter: &LocalLetter,
+    contact_details: Option<&DocumentDetails>,
+) -> Result<Vec<u8>, Error> {
     let paragraphs = document_paragraphs(letter, "", "", "")?;
-    let bytes = packet_export::doc_bytes(&paragraphs).map_err(|_| Error::StoreUnavailable)?;
+    let bytes = letter_bytes(&paragraphs, contact_details)?;
     if bytes.len() > DOCX_LIMIT {
         return Err(Error::ReviewUnavailable);
     }
@@ -140,8 +161,6 @@ impl Frozen {
         if draft.request.operation_id != Some(operation.operation_id)
             || draft.authored_wording.is_some()
             || draft.section_membership.is_some()
-            // Never written without its details.
-            || draft.contact_details.is_some()
             || draft.paragraphs
                 != deterministic_paragraphs(&draft.request, &draft.source, &draft.facts)?
             || digest(&(self, content_digest))? != operation.review_digest
@@ -252,7 +271,8 @@ fn read_in(db: &Connection, operation: &Operation) -> Result<Option<(Stored, Pro
         return Err(Error::StoreUnavailable);
     }
     frozen.verify(operation, &content_digest)?;
-    if bytes != original_bytes(frozen.proof.letter())? {
+    let details = frozen.source_draft.contact_details.as_ref();
+    if bytes != original_bytes(frozen.proof.letter(), details)? {
         return Err(Error::StoreUnavailable);
     }
     let inspected = career_documents::inspect(filename(&Kind::Letter), bytes.clone())
@@ -432,6 +452,7 @@ fn existing(root: &Path, request: &Request) -> Result<Option<Operation>, Error> 
 fn with_sources<T>(
     root: &Path,
     request: &Request,
+    contact_details: Option<&DocumentDetails>,
     action: impl FnOnce(Draft, i64) -> Result<T, Error>,
 ) -> Result<T, Error> {
     with_verified_draft_source(
@@ -448,8 +469,7 @@ fn with_sources<T>(
                 facts,
                 Error::StaleRevision,
                 || Ok(source),
-                // A personal letter cannot carry contact details yet.
-                None,
+                contact_details,
             )?;
             require_current_authorization(Some(expires_at))?;
             action(draft, expires_at)
@@ -462,7 +482,7 @@ pub(crate) fn expected(config: &Path, root: &Path, request: &Request) -> Result<
         return Err(Error::ReviewUnavailable);
     }
     preparation::with_current(config, root, |guard| {
-        with_sources(root, request, |draft, expires_at| {
+        with_sources(root, request, None, |draft, expires_at| {
             let expected = guard.expect(inputs(&draft))?;
             require_current_authorization(Some(expires_at))?;
             Ok(expected)
@@ -535,7 +555,8 @@ fn claim(
 ) -> Result<(Operation, bool), Error> {
     let request = &frozen.source_draft.request;
     let id = request.operation_id.ok_or(Error::ReviewUnavailable)?;
-    let bytes = original_bytes(frozen.proof.letter())?;
+    let details = frozen.source_draft.contact_details.as_ref();
+    let bytes = original_bytes(frozen.proof.letter(), details)?;
     let inspected = career_documents::inspect(filename(&Kind::Letter), bytes.clone())
         .map_err(|_| Error::StoreUnavailable)?;
     let metadata = inspected.metadata();
@@ -590,7 +611,7 @@ pub(crate) fn recover(
         return replay(config, root, &operation, request, intent).map(Some);
     }
     let eligible = preparation::with_current(config, root, |guard| {
-        with_sources(root, request, |draft, expires_at| {
+        with_sources(root, request, None, |draft, expires_at| {
             guard.verify_intent(intent, inputs(&draft))?;
             require_current_authorization(Some(expires_at))?;
             guard.recheck()
@@ -612,10 +633,24 @@ pub(crate) fn prepare(
     request: &Request,
     intent: &Intent,
 ) -> Result<Review, Error> {
+    // No preparation puts contact details on a document yet.
+    prepare_with_details(reviews, config, root, request, intent, None)
+}
+
+/// The details stand on the frozen source draft. They are not among the inputs
+/// which the intent expects and from which the letter is written.
+pub(super) fn prepare_with_details(
+    reviews: &Reviews,
+    config: &Path,
+    root: &Path,
+    request: &Request,
+    intent: &Intent,
+    contact_details: Option<&DocumentDetails>,
+) -> Result<Review, Error> {
     if let Some(operation) = existing(root, request)? {
         return replay(config, root, &operation, request, intent);
     }
-    prepare_after_miss(reviews, config, root, request, intent)
+    prepare_after_miss(reviews, config, root, request, intent, contact_details)
 }
 
 fn prepare_after_miss(
@@ -624,9 +659,10 @@ fn prepare_after_miss(
     root: &Path,
     request: &Request,
     intent: &Intent,
+    contact_details: Option<&DocumentDetails>,
 ) -> Result<Review, Error> {
     let claim_result = preparation::with_current(config, root, |guard| {
-        with_sources(root, request, |draft, expires_at| {
+        with_sources(root, request, contact_details, |draft, expires_at| {
             let proof = guard.admit(intent, inputs(&draft))?;
             let frozen = Frozen {
                 local_letter_record: RecordVersion::V1,

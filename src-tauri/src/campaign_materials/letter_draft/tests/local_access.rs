@@ -447,3 +447,145 @@ fn layout(root: &std::path::Path) -> i64 {
 fn goal_of(fixture: &standalone_letter::tests::LetterFixture) -> Uuid {
     Uuid::parse_str(&fixture.request.selection.goal_id).unwrap()
 }
+
+#[test]
+fn a_personal_letter_and_its_edit_end_with_the_details_which_are_no_input_of_its_preparation() {
+    use super::reviewed_file::{DETAIL_LINES, details, signed_lines};
+
+    let Some(applicant) = owner::initialized() else {
+        return;
+    };
+    let (config, root) = (&applicant.config, &applicant.root);
+    let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
+    owner::save_short(&applicant);
+    let mut application = fixture.request.clone();
+    application.operation_id = Some(Uuid::new_v4());
+    application.language = "it".into();
+    // Expected from the inputs alone, and accepted with the details.
+    let intent = prepared_letter::expected(config, root, &application)
+        .unwrap()
+        .intent;
+    let reviews = Reviews::default();
+    let review = prepared_letter::prepare_with_details(
+        &reviews,
+        config,
+        root,
+        &application,
+        &intent,
+        Some(&details()),
+    )
+    .unwrap();
+    let operation = review.operation.clone();
+    let snapshot = json!(review);
+    assert_eq!(snapshot["draft"]["contactDetails"], json!(details()));
+    let record: String = rusqlite::Connection::open(root.join(crate::campaign_materials::FILE))
+        .unwrap()
+        .query_row(
+            "SELECT record FROM material_reviews WHERE operation=?",
+            [operation.operation_id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let record: serde_json::Value = serde_json::from_str(&record).unwrap();
+    for detail in DETAIL_LINES {
+        assert!(!record["proof"].to_string().contains(detail));
+    }
+
+    // The same words are written without any details.
+    let mut plain = application.clone();
+    plain.operation_id = Some(Uuid::new_v4());
+    let other = prepared_letter::expected(config, root, &plain)
+        .unwrap()
+        .intent;
+    let plain =
+        prepared_letter::prepare(&Reviews::default(), config, root, &plain, &other).unwrap();
+    assert_eq!(
+        json!(plain.local_letter.unwrap())["letter"],
+        snapshot["localLetter"]["letter"]
+    );
+
+    // A repeated or recovered preparation keeps the details it was made with.
+    let replayed =
+        prepared_letter::prepare(&Reviews::default(), config, root, &application, &intent).unwrap();
+    assert_eq!(json!(replayed), snapshot);
+    let recovered = prepared_letter::recover(config, root, &application, &intent).unwrap();
+    assert_eq!(json!(recovered.unwrap()), snapshot);
+
+    let document = prepared_letter::save(&reviews, config, root, &operation).unwrap();
+    signed_lines(root, &json!(document));
+    assert_eq!(
+        prepared_letter::check(config, root, &operation).unwrap(),
+        Some(document.clone())
+    );
+    let reopened = prepared_letter::present(&Reviews::default(), config, root, &operation).unwrap();
+    assert_eq!(json!(reopened.draft), snapshot["draft"]);
+    assert_eq!(reopened.document, Some(document));
+
+    let edit = request(
+        anchor(&fixture, operation.clone()),
+        None,
+        wording(
+            "Dear selection committee",
+            "My personal revision",
+            "Kind regards",
+        ),
+    );
+    prepared_letter::with_original(Some(config), root, &operation, |access| {
+        let Outcome::Saved { revision } = save_with_access(root, edit.clone(), access)?.outcome
+        else {
+            panic!("expected a saved revision");
+        };
+        let selected = json!({"anchor": edit.anchor, "revisionId": revision.id});
+        let present = || {
+            json!(
+                file::review_with_access(
+                    root,
+                    serde_json::from_value(selected.clone()).unwrap(),
+                    access
+                )
+                .unwrap()
+            )
+        };
+        let ready = present();
+        assert_eq!(
+            ready["file"]["contents"]["contactDetails"],
+            json!(details())
+        );
+        let request_id = Uuid::new_v4();
+        let input = || -> file::FileSaveInput {
+            serde_json::from_value(json!({
+                "review": selected, "requestId": request_id,
+                "reviewDigest": ready["file"]["reviewDigest"],
+            }))
+            .unwrap()
+        };
+        let finished = std::cell::Cell::new(false);
+        let result = json!(file::save_with_hooks_with_access(
+            root,
+            input(),
+            || {},
+            || {
+                let pending = json!(file::check_with_access(root, input(), access).unwrap());
+                assert_eq!(pending["status"], "pending");
+                let done = json!(file::finish_with_access(root, input(), access).unwrap());
+                assert_eq!(done["status"], "saved");
+                finished.set(true);
+            },
+            access,
+        )?);
+        assert!(finished.get());
+        assert_eq!(result["status"], "saved");
+        let lines = signed_lines(root, &result["document"]);
+        assert_eq!(lines[lines.len() - DETAIL_LINES.len() - 1], "Kind regards");
+        assert_eq!(
+            json!(file::check_with_access(root, input(), access)?),
+            result
+        );
+        assert_eq!(present()["file"], ready["file"]);
+        Ok(())
+    })
+    .unwrap();
+    eprintln!(
+        "KAREERO_ACCOUNT_CHECK a_personal_letter_and_its_edit_end_with_the_details_which_are_no_input_of_its_preparation"
+    );
+}

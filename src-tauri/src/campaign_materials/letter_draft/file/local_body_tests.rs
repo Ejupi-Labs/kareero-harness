@@ -1,5 +1,6 @@
 //! A local body is immutable across later person-authored slots and Word rendering.
 use super::*;
+use crate::packet_export;
 use crate::{
     campaign_materials::{
         local_letter::{self, Direction},
@@ -78,6 +79,7 @@ fn content() -> Contents {
             letter,
             direction: PublicDirection::VerifiedEmpty,
         })),
+        contact_details: None,
     }
 }
 
@@ -498,4 +500,28 @@ fn v2_personal_slots_replace_defaults_and_blank_restores_them_in_both_languages(
             assert_eq!(bytes, packet_export::doc_bytes(&paragraphs).unwrap());
         }
     }
+}
+
+#[test]
+fn an_edited_local_word_file_with_details_is_the_same_letter_followed_by_them() {
+    let mut value = content();
+    let without = word_lines(&value.document().unwrap());
+    let block = crate::contact_details::DocumentDetails::of(&crate::contact_details::Details {
+        name: Some("Zoë Placeholder-Åkesson".into()),
+        phone: Some("+00 000 000 000".into()),
+        lines: vec!["example.invalid/zoe".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    value.contact_details = Some(block);
+    let mut expected = without;
+    expected.extend(
+        [
+            "Zoë Placeholder-Åkesson",
+            "+00 000 000 000",
+            "example.invalid/zoe",
+        ]
+        .map(String::from),
+    );
+    assert_eq!(word_lines(&value.document().unwrap()), expected);
 }

@@ -217,7 +217,7 @@ fn a_cv_and_a_letter_with_details_reach_a_packet_and_its_claim() {
             OriginalLetter::Editable { .. }
         ));
 
-        // The file of an edited letter cannot carry the details yet.
+        // The file of an edited letter carries the details of its original.
         letter_draft::save(
             root,
             letter_draft::tests::request(
@@ -234,10 +234,12 @@ fn a_cv_and_a_letter_with_details_reach_a_packet_and_its_claim() {
             {"anchor":anchor,"revisionId":serde_json::json!(revision)["id"]}
         ))
         .unwrap();
-        assert!(matches!(
-            letter_draft::file::review(root, input),
-            Err(Error::ReviewUnavailable)
-        ));
+        let edited = serde_json::json!(letter_draft::file::review(root, input).unwrap());
+        assert_eq!(edited["status"], "current");
+        assert_eq!(
+            edited["file"]["contents"]["contactDetails"],
+            serde_json::json!(block())
+        );
     });
 }
 

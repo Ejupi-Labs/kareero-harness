@@ -9,9 +9,9 @@ use crate::{
     application_packet::{Paragraph, ParagraphStyle},
     campaign_materials::{
         FactChoice, NarrativeChoice, Stored, draft_order,
-        prepared_letter::{OriginalAccess, Projection, document_paragraphs},
+        prepared_letter::{OriginalAccess, Projection, document_paragraphs, letter_bytes},
     },
-    packet_export,
+    contact_details::DocumentDetails,
 };
 use sha2::{Digest, Sha256};
 
@@ -37,6 +37,10 @@ pub(crate) struct Contents {
     facts: Vec<FactChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     local_letter: Option<Box<Projection>>,
+    /// Those of the original letter. Absent without them, so the review digest
+    /// of an earlier claim is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contact_details: Option<DocumentDetails>,
 }
 
 impl Contents {
@@ -47,6 +51,7 @@ impl Contents {
             narrative: original.request.narrative.clone(),
             facts: original.request.facts.clone(),
             local_letter: local.cloned().map(Box::new),
+            contact_details: original.contact_details.clone(),
         }
     }
 
@@ -86,7 +91,7 @@ impl Contents {
             append(&wording.closing);
             paragraphs
         };
-        let bytes = packet_export::doc_bytes(&paragraphs).map_err(|_| Error::StoreUnavailable)?;
+        let bytes = letter_bytes(&paragraphs, self.contact_details.as_ref())?;
         if bytes.len() > crate::campaign_materials::DOCX_LIMIT {
             return Err(Error::StoreUnavailable);
         }
@@ -105,22 +110,12 @@ pub(crate) struct ReviewedFile {
     review_digest: String,
 }
 
-/// An edited letter cannot carry contact details yet, and is never written
-/// without the details which its original holds.
-fn refuse_contact_details(original: &Draft) -> Result<(), Error> {
-    if original.contact_details.is_some() {
-        return Err(Error::ReviewUnavailable);
-    }
-    Ok(())
-}
-
 fn prepare(
     input: &ReviewInput,
     original: &Draft,
     revision: Revision,
     local: Option<&Projection>,
 ) -> Result<(ReviewedFile, Vec<u8>), Error> {
-    refuse_contact_details(original)?;
     let contents = Contents::new(original, revision, local);
     let bytes = contents.document()?;
     let content_digest = format!("{:x}", Sha256::digest(&bytes));
@@ -185,7 +180,6 @@ pub(super) fn retained_projection(
         anchor: request.anchor.clone(),
         revision_id: request.revision_id,
     };
-    refuse_contact_details(original)?;
     let contents = Contents::new(original, revision, local);
     let filename = crate::campaign_materials::filename(&Kind::Letter).to_owned();
     let review_digest =
@@ -758,7 +752,7 @@ pub(super) fn save_with_hooks(
 }
 
 #[cfg(test)]
-fn save_with_hooks_with_access(
+pub(super) fn save_with_hooks_with_access(
     root: &Path,
     request: FileSaveInput,
     before_claim: impl FnOnce(),

@@ -94,11 +94,12 @@ RENUMBERED = {
         "a_renumbered_disk_does_not_admit_copied_storage",
         "a_renumbered_disk_does_not_admit_another_applicants_storage",),
 }
-PERSONAL_REFUSAL = {
+PERSONAL_LETTERS = {
     "campaign_materials::letter_draft::tests::local_access::": (
-        "a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending",),
+        "a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending",
+        "a_personal_letter_and_its_edit_end_with_the_details_which_are_no_input_of_its_preparation",),
 }
-for prefix, names in (*RENUMBERED.items(), *PERSONAL_REFUSAL.items()):
+for prefix, names in (*RENUMBERED.items(), *PERSONAL_LETTERS.items()):
     CASES.update({name: prefix + name for name in names})
     CHECKS.update({name: "KAREERO_ACCOUNT_CHECK " + name for name in names})
 LETTER_OWNER_ENTRY = (
@@ -1152,7 +1153,7 @@ def prove_history_cases(home, binary):
 PART_CASES = {
     "records": ("two-goals", "fresh-reader", "late-names", *COMMANDS, *SETUP, *COEXISTENCE,
                 "writing-return", *LOCAL_LETTER_CASES,
-                *(name for names in (*RENUMBERED.values(), *PERSONAL_REFUSAL.values()) for name in names),
+                *(name for names in (*RENUMBERED.values(), *PERSONAL_LETTERS.values()) for name in names),
                 *REPORT_STORAGE),
     "company": (*(case for case in COMPANY_CASES if case != SELECTED_EMPLOYER), *PRIVATE_EXPERIENCE_CASES),
     "employer": (SELECTED_EMPLOYER, *EMPLOYER_STORAGE),
