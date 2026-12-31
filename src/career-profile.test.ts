@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createCareerProfile } from './career-profile';
 import { createProfileAdapter } from './local-profile-facts';
-import { createApplicantReturn, createApplicantReview, type ApplicantReviewPresentation } from './native-applicant-review';
+import { createApplicantReturn, createApplicantReview, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import type { ConfirmationIntent, ConfirmationResult, Fact, ProfileAdapter } from './local-profile-facts';
 const { invoke, isTauri } = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }));
 vi.mock('@tauri-apps/api/core', async original => ({
@@ -12,6 +12,8 @@ vi.mock('@tauri-apps/api/core', async original => ({
 const presented = () => root.querySelector('[data-applicant-return-announcement]')?.textContent || '';
 const returnResult = () => root.querySelector<HTMLElement>('[data-focus="applicant-return-status"]');
 const currentResult = 'Enrollment confirmed. This applicant is still selected.';
+const reviewHeld = 'This workspace’s applicant could not be verified.'
+  + ' You can review the name again, or continue without applicant setup.';
 const ids=['123e4567-e89b-42d3-a456-426614174000','123e4567-e89b-42d3-a456-426614174001','123e4567-e89b-42d3-a456-426614174002'];
 const stamp='2026-11-29T13:40:00.123Z';
 const proposedApplicant = { reviewId: ids[2], displayName: 'نور <East>', workspaceCode: 'aabbcc-ddeeff' };
@@ -379,7 +381,7 @@ describe('career profile',()=>{
     expect(document.activeElement?.id).toBe('profile-contribution');
     action('discard-edit').click(); action('applicant-setup').click(); await flush();
     expect(root.querySelector('#applicant-display-name')).toBeNull();
-    expect(root.textContent).toContain('Check the result of your previous enrollment.');
+    expect(root.textContent).toContain('Check the result of your previous applicant setup.');
     expect(root.textContent).not.toContain('could not yet be confirmed');
     expect(root.textContent).not.toContain(proposedApplicant.displayName);
     action('check-applicant').focus();
@@ -459,6 +461,44 @@ describe('career profile',()=>{
     expect(confirm).toHaveBeenCalledExactlyOnceWith(ids[1]);
   });
 
+  it('offers to repeat a held workspace check', async () => {
+    const firstUse = vi.fn(async (): Promise<NamedEnrollmentResult> => ({ status: 'held' }));
+    setup(vi.fn(), { firstUse, confirm: vi.fn(), check: vi.fn() });
+    await flush(); action('applicant-setup').click(); await flush();
+    firstUse.mockResolvedValueOnce({ status: 'ready' });
+    action('retry-applicant-setup').focus();
+    action('retry-applicant-setup').click(); await flush();
+    expect(firstUse).toHaveBeenCalledTimes(2);
+    expect(document.activeElement?.id).toBe('applicant-setup-heading');
+    expect(root.querySelector('#applicant-display-name')).toBeTruthy();
+  });
+
+  it('keeps Try again in its place while the repeated check runs', async () => {
+    const reply = deferred<NamedEnrollmentResult>();
+    const firstUse = vi.fn(async (): Promise<NamedEnrollmentResult> => ({ status: 'held' }));
+    setup(vi.fn(), { firstUse, confirm: vi.fn(), check: vi.fn() });
+    await flush(); action('applicant-setup').click(); await flush();
+    firstUse.mockReturnValueOnce(reply.promise);
+    action('retry-applicant-setup').click();
+    const pressedAgain = root.querySelector<HTMLButtonElement>('.form-actions button')!;
+    expect(pressedAgain.textContent).toBe('Try again');
+    expect(pressedAgain.getAttribute('aria-disabled')).toBe('true');
+    pressedAgain.click();
+    expect(firstUse).toHaveBeenCalledTimes(2);
+    reply.resolve({ status: 'held' }); await flush();
+    expect(action('retry-applicant-setup').hasAttribute('aria-disabled')).toBe(false);
+  });
+
+  it.each([true, false])('says how a held workspace can be checked (earlier setup can be checked: %s)', async earlier => {
+    const returning = earlier ? { eligible: async () => null, enter: vi.fn(), check: vi.fn(), retire: vi.fn(async () => {}) } : null;
+    setup(vi.fn(), { preparesWriting: true, firstUse: async () => ({ status: 'held' }), confirm: vi.fn(), check: vi.fn() }, returning);
+    await flush(); action('applicant-setup').click(); await flush();
+    expect(root.querySelector('[role="status"]')?.textContent).toBe(
+      'Applicant setup is unavailable in this workspace. You can try again, or continue without applicant setup.'
+      + (earlier ? ' If you set it up before, Career profile may offer Check a previous applicant setup.' : ''));
+    expect(action('leave-applicant-setup').textContent).toBe('Continue without applicant setup');
+  });
+
   it('holds a new desktop without returning owner proof and retains the profile route', async () => {
     const check = vi.fn();
     const confirm = vi.fn();
@@ -466,7 +506,7 @@ describe('career profile',()=>{
     await flush(); action('applicant-setup').click(); await flush();
     expect(root.textContent).toContain('This workspace’s applicant could not be verified.');
     expect(root.textContent).not.toContain('Confirm this applicant');
-    expect(root.textContent).not.toContain('Check enrollment');
+    expect(root.textContent).not.toContain('Check applicant setup');
     action('leave-applicant-setup').click();
     expect(document.activeElement).toBe(action('applicant-setup'));
     expect(confirm).not.toHaveBeenCalled();
@@ -478,7 +518,7 @@ describe('career profile',()=>{
     const review = vi.fn((_name: string, _signal: AbortSignal) => result.promise);
     const facts = setup(review); await flush();
     action('applicant-setup').click();
-    expect(document.activeElement?.textContent).toBe('Set up writing for this workspace');
+    expect(document.activeElement?.textContent).toBe('Applicant setup');
     expect(review).not.toHaveBeenCalled();
     expect(action('review-separate-applicant').getAttribute('aria-describedby')).toBe('new-applicant-cue');
     nameApplicant();
@@ -491,7 +531,7 @@ describe('career profile',()=>{
     expect(root.textContent).not.toContain('Confirm this applicant');
     action('leave-applicant-setup').click();
     expect(review.mock.calls[0][1].aborted).toBe(true);
-    expect(document.activeElement?.textContent).toBe('Set up writing for this workspace');
+    expect(document.activeElement?.textContent).toBe('Open applicant setup');
     expect(facts.confirm).not.toHaveBeenCalled();
   });
   it('presents the native name and creation cue on the mounted route and withdraws without preparing', async () => {
@@ -549,7 +589,7 @@ describe('career profile',()=>{
     expect(document.activeElement).toBe(input);
     expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([0, 7, 'backward']);
     expect(input.readOnly).toBe(false);
-    expect(status.textContent).toBe('This workspace’s applicant could not be verified.');
+    expect(status.textContent).toBe(reviewHeld);
     expect(action('review-separate-applicant').hasAttribute('aria-disabled')).toBe(false);
     expect(review).toHaveBeenCalledTimes(1);
     expect(facts.confirm).not.toHaveBeenCalled();
@@ -566,7 +606,7 @@ describe('career profile',()=>{
     if (owner === 'outside') outside.focus();
     reply.resolve(null); await flush();
     const status = root.querySelector<HTMLElement>('[role="status"]')!;
-    expect(status.textContent).toBe('This workspace’s applicant could not be verified.');
+    expect(status.textContent).toBe(reviewHeld);
     expect(document.activeElement).toBe(owner === 'review' ? status : outside);
   });
   it('retains a new selection on the submitting name field when the review times out', async () => {
@@ -582,7 +622,7 @@ describe('career profile',()=>{
     await vi.advanceTimersByTimeAsync(11);
     expect(document.activeElement).toBe(input);
     expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([1, 4, 'backward']);
-    expect(root.querySelector('[role="status"]')?.textContent).toBe('This workspace’s applicant could not be verified.');
+    expect(root.querySelector('[role="status"]')?.textContent).toBe(reviewHeld);
     expect(review.mock.calls[0][1].aborted).toBe(true);
     reply.resolve(proposedApplicant); await flush();
     expect(root.querySelector('#applicant-proposal-name')).toBeNull();
@@ -858,6 +898,66 @@ describe('return to a previous applicant', () => {
     expect(root.querySelector('#applicant-return-name bdi')?.textContent).toBe(previous.displayName);
   });
 
+  it('offers the chosen page again after a previous setup is checked', async () => {
+    const onChosenPage = vi.fn();
+    setup(); instance.dispose(); root.replaceChildren();
+    instance = createCareerProfile({ adapter: { list: async () => ({ ok: true, value: [] }), get: vi.fn(), confirm: vi.fn(), check: vi.fn() },
+      applicantEnrollment: null, applicantReturn: native(), onBack: vi.fn(),
+      chosenPage: () => 'followed companies', onChosenPage });
+    instance.mount(root); await flush();
+    expect(root.textContent).not.toContain('Back to followed companies');
+    action('return-applicant').click(); await flush();
+    action('check-applicant-return').click(); await flush();
+    action('back-applicant-return').click(); await flush();
+    action('chosen-page').click();
+    expect(onChosenPage).toHaveBeenCalledOnce();
+  });
+
+  it('leads to the chosen page instead of past a confirmed setup, until the applicant is in doubt', async () => {
+    const onChosenPage = vi.fn(), returning = native();
+    returning.check.mockResolvedValueOnce(previous).mockResolvedValueOnce(null);
+    instance = createCareerProfile({ adapter: { list: async () => ({ ok: true, value: [] }), get: vi.fn(), confirm: vi.fn(), check: vi.fn() },
+      applicantEnrollment: null, applicantReturn: returning, onBack: vi.fn(),
+      chosenPage: () => 'followed companies', onChosenPage });
+    instance.mount(root); await flush();
+    action('return-applicant').click(); await flush();
+    expect(action('leave-applicant-return').hidden).toBe(false);
+    action('leave-applicant-return').focus();
+    action('check-applicant-return').click(); await flush();
+    expect(action('leave-applicant-return').hidden).toBe(true);
+    expect(document.activeElement).toBe(action('back-applicant-return'));
+    expect(action('chosen-page').textContent).toBe('Back to followed companies');
+    action('check-applicant-return').click(); await flush();
+    expect(action('leave-applicant-return').hidden).toBe(false);
+    expect(root.querySelector('[data-profile-action="chosen-page"]')).toBeNull();
+  });
+
+  it('opens the chosen page straight from a checked previous setup', async () => {
+    const onChosenPage = vi.fn();
+    instance = createCareerProfile({ adapter: { list: async () => ({ ok: true, value: [] }), get: vi.fn(), confirm: vi.fn(), check: vi.fn() },
+      applicantEnrollment: null, applicantReturn: native(), onBack: vi.fn(),
+      chosenPage: () => 'followed companies', onChosenPage });
+    instance.mount(root); await flush();
+    action('return-applicant').click(); await flush();
+    action('check-applicant-return').click(); await flush();
+    action('chosen-page').click();
+    expect(onChosenPage).toHaveBeenCalledOnce();
+    expect(root.querySelector('h1')?.textContent).toBe('Career profile');
+  });
+
+  it('shows a previous setup result in the words the desktop speaks', async () => {
+    const spoken = readFileSync('src-tauri/src/applicant_check_feedback.rs', 'utf8');
+    for (const current of [true, false]) {
+      instance?.dispose(); root.replaceChildren();
+      setup(undefined, null, native(current)); await flush();
+      action('return-applicant').click(); await flush();
+      action('check-applicant-return').click(); await flush();
+      const shown = returnResult()?.textContent;
+      expect(shown).toBeTruthy();
+      expect(spoken).toContain(`"${current ? 'current' : 'historical'}") => Ok("${shown}")`);
+    }
+  });
+
   it('keeps the newer historical view when an older current result is delivered', async () => {
     const older = native();
     const delayed = deferred<typeof previous>();
@@ -902,7 +1002,7 @@ describe('return to a previous applicant', () => {
     expect(returning.enter).not.toHaveBeenCalled();
     action('return-applicant').click();
     await flush();
-    expect(document.activeElement?.textContent).toBe('Check a previous enrollment');
+    expect(document.activeElement?.textContent).toBe('Check a previous applicant setup');
     expect(root.querySelector('#applicant-return-workspace bdi')?.textContent).toBe(previous.workspaceCode);
     expect(root.textContent).not.toContain(previous.displayName);
     expect(returning.check).not.toHaveBeenCalled();
@@ -923,7 +1023,7 @@ describe('return to a previous applicant', () => {
     expect(invoke.mock.calls).toEqual([payload]);
     expect(presented()).toBe('');
     expect(check.getAttribute('aria-describedby')).toBe('applicant-return-name applicant-return-workspace');
-    expect(check.textContent).toBe('Check enrollment');
+    expect(check.textContent).toBe('Check applicant setup');
     expect(check.hasAttribute('aria-labelledby')).toBe(false);
 
     const heldEnter = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
@@ -1024,7 +1124,7 @@ describe('return to a previous applicant', () => {
     const progress = root.querySelector<HTMLElement>('[data-applicant-return-progress]') ?? returnResult()!;
     const walker = document.createTreeWalker(progress, NodeFilter.SHOW_TEXT);
     let text = walker.nextNode();
-    while (text?.textContent !== 'Checking this enrollment…' && text) text = walker.nextNode();
+    while (text?.textContent !== 'Checking applicant setup…' && text) text = walker.nextNode();
     const [anchor, focus] = direction === 'forward' ? [2, 8] : [8, 2];
     const selection = document.getSelection()!;
     selection.setBaseAndExtent(text!, anchor, text!, focus);
@@ -1155,7 +1255,7 @@ describe('return to a previous applicant', () => {
     expect(root.textContent).not.toContain(previous.workspaceCode);
     expect(root.textContent).not.toContain(previous.displayName);
     expect(root.querySelector('[role="status"]')?.textContent).toBe('This workspace’s applicant could not be verified.');
-    expect(action('leave-applicant-return').textContent).toBe('Continue without writing preferences');
+    expect(action('leave-applicant-return').textContent).toBe('Continue without applicant setup');
     expect(returning.retire).toHaveBeenCalledExactlyOnceWith(ids[1]);
   });
 

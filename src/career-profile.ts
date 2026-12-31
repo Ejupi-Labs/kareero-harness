@@ -3,6 +3,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
+import { applicantSetupName, applicantSetupUnlocks, openApplicantSetupLabel } from './applicant-profile-notice';
 import { focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 
 type Draft = { kind: FactKind; contribution: string; source: string; origin: 'manual' | 'suggestion'; factId: string | null; expectedRevision: string | null };
@@ -20,13 +21,22 @@ type ApplicantReturnAttempt = {
   selectedProgress?: AbortController;
 };
 type ProfileDestination = 'cv-wording' | 'writing-settings' | 'writing-letter' | 'goal';
-type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof createApplicantReview>; applicantEnrollment?: ReturnType<typeof createApplicantEnrollment> | null; applicantReturn?: ReturnType<typeof createApplicantReturn> | null; makeId?: () => string; deadlineMs?: number; onBack: () => void; returnTo?: ProfileDestination | (() => ProfileDestination | undefined); announce?: (message: string) => void };
+type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof createApplicantReview>; applicantEnrollment?: ReturnType<typeof createApplicantEnrollment> | null; applicantReturn?: ReturnType<typeof createApplicantReturn> | null; makeId?: () => string; deadlineMs?: number; onBack: () => void; returnTo?: ProfileDestination | (() => ProfileDestination | undefined);
+  /** False where applicant records can never be read; the step is then not named at all. */
+  applicantSetup?: boolean;
+  /** The page which asked for applicant setup, offered again once it is confirmed. */
+  chosenPage?: () => string | undefined; onChosenPage?: () => void;
+  /** Open the import over this page. Call the argument when the person comes back. */
+  onImportCv?: (returned: () => void) => void; announce?: (message: string) => void };
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const button = (text: string, action: string, secondary = false, focus = action) => `<button type="button" class="button ${secondary ? 'button-secondary' : 'button-primary'}" data-profile-action="${action}" data-focus="${focus}">${text}</button>`;
 const label = (kind: FactKind) => kind === 'project' ? 'Project' : 'Employment';
 const applicantReviewUnavailable = 'This workspace’s applicant could not be verified.';
+const applicantCheckHeld = applicantReviewUnavailable + ' You can try again, or continue without applicant setup.';
+const applicantReviewHeld = applicantReviewUnavailable + ' You can review the name again, or continue without applicant setup.';
 const returnName = 'applicant-return-name';
 const returnWorkspace = 'applicant-return-workspace';
+// The Linux desktop speaks these two itself; change both sides together.
 const returnOutcomeText = {
   current: 'Enrollment confirmed. This applicant is still selected.',
   historical: 'Enrollment confirmed. Your current applicant has not changed.',
@@ -36,11 +46,13 @@ const returnLifetimeMs = 300_000;
 export function createCareerProfile(options: Options) {
   const adapter = options.adapter ?? createProfileAdapter();
   const reviewApplicant = options.reviewApplicant ?? createApplicantReview();
-  const enrollment = options.applicantEnrollment === undefined ? createApplicantEnrollment() : options.applicantEnrollment;
-  const returning = options.applicantReturn === undefined
+  const setupOffered = options.applicantSetup !== false;
+  const enrollment = !setupOffered ? null
+    : options.applicantEnrollment === undefined ? createApplicantEnrollment() : options.applicantEnrollment;
+  const returning = !setupOffered ? null : options.applicantReturn === undefined
     ? options.applicantEnrollment === undefined ? createApplicantReturn() : null
     : options.applicantReturn;
-  const applicantSetupLabel = enrollment?.preparesWriting ? 'Check applicant for writing' : 'Set up writing for this workspace';
+  let setupConfirmed = false;
   let applicantReview: AbortController | null = null;
   let enrollmentResponse: object | null = null;
   let applicantAttempt: { reviewId: string; phase: 'original' | 'saving' | 'pending' | 'checking' | 'confirmed' | 'held'; restartVerified?: boolean; writingPrepared?: boolean } | null = null;
@@ -48,6 +60,7 @@ export function createCareerProfile(options: Options) {
   let returnEntry: string | null = null;
   let returnAttempt: ApplicantReturnAttempt | null = null;
   let checkingWorkspace = false;
+  let repeatingCheck = false;
   let workspaceHeld = false;
   let setupPhase: 'choice' | 'reviewing' | 'held' = 'choice';
   let applicantDisplayName = '';
@@ -59,6 +72,7 @@ export function createCareerProfile(options: Options) {
     enrollmentResponse = null;
     applicantAttempt = null;
     checkingWorkspace = false;
+    repeatingCheck = false;
     workspaceHeld = false;
     setupPhase = 'choice';
     applicantDisplayName = '';
@@ -102,6 +116,10 @@ export function createCareerProfile(options: Options) {
   function renderFacts(focus?: string) {
     if (!applicantView()) render(focus);
   }
+  function chosenPageAction() {
+    const page = setupConfirmed ? options.chosenPage?.() : undefined;
+    return page ? button('Back to ' + page, 'chosen-page') : '';
+  }
   function render(focus?: string, placeFocus?: (target: HTMLElement) => void) {
     if (!container || disposed) return;
     const el = container;
@@ -121,32 +139,37 @@ export function createCareerProfile(options: Options) {
         : destination === 'writing-settings' ? 'Back to Settings'
         : destination === 'writing-letter' ? 'Back to Cover letter preparation'
         : destination === 'goal' ? 'Back to goal' : 'Back to Today';
-      const returnAction = returning && !applicationReturn ? `<span data-applicant-return-entry${returnEntry ? '' : ' hidden'}>${button('Check a previous enrollment', 'return-applicant', true)}</span>` : '';
+      const returnAction = returning && !applicationReturn ? `<span data-applicant-return-entry${returnEntry ? '' : ' hidden'}>${button('Check a previous applicant setup', 'return-applicant', true)}</span>` : '';
       const addFact = !draft ? button('Add a fact', 'add', returnAfterSave) : '';
+      const offersImport = !applicationReturn && !!options.onImportCv;
+      const importCv = offersImport ? button('Bring in a CV', 'import-cv', true) : '';
+      const importNote = offersImport ? '<p class="supporting">A CV file which you bring in is kept in Career documents. Its text is not added to your confirmed facts.</p>' : '';
       const navigation = applicationReturn ? applicationBack :
-        `${button(applicantSetupLabel,'applicant-setup',true)}${returnAction}${button(backLabel,'back',true)}`;
-      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">${applicationReturn ? 'Choose what to include when you return.' : 'Keep what you have done alongside its source. You can start before choosing a goal.'}</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${returnAfterSave ? navigation + addFact : addFact + navigation}</div>${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
+        `${setupOffered ? button(openApplicantSetupLabel,'applicant-setup',true) : ''}${returnAction}${chosenPageAction()}${button(backLabel,'back',true)}`;
+      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">${applicationReturn ? 'Choose what to include when you return.' : 'Keep what you have done alongside its source. You can start before choosing a goal.'}</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${returnAfterSave ? navigation + addFact : addFact + importCv + navigation}</div>${importNote}${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
     } else if (view === 'applicant-return') {
       body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-return-heading">
-        <h1 id="applicant-return-heading" tabindex="-1" data-focus="applicant-return-heading">Check a previous enrollment</h1>
+        <h1 id="applicant-return-heading" tabindex="-1" data-focus="applicant-return-heading">Check a previous applicant setup</h1>
         <div class="detail-body">
           <p class="profile-text" id="${returnName}" hidden><strong>Display name</strong> <bdi dir="auto"></bdi></p>
           <p class="profile-text" id="${returnWorkspace}" hidden><strong>Workspace code</strong> <bdi dir="ltr"></bdi></p>
         </div>
-        <p class="supporting" data-applicant-return-progress><span data-applicant-earlier-progress hidden>Earlier message: </span><span>Checking this enrollment…</span></p>
+        <p class="supporting" data-applicant-return-progress><span data-applicant-earlier-progress hidden>Earlier message: </span><span>Checking applicant setup…</span></p>
         <p tabindex="-1" data-focus="applicant-return-status" hidden></p>
         <span class="visually-hidden" role="status" data-applicant-return-announcement></span>
         <div class="actions form-actions">
-          <span data-applicant-return-check hidden><button type="button" class="button button-primary" data-profile-action="check-applicant-return" data-focus="check-applicant-return" aria-describedby="${returnWorkspace}">Check enrollment</button></span>
+          <span data-applicant-return-check hidden><button type="button" class="button button-primary" data-profile-action="check-applicant-return" data-focus="check-applicant-return" aria-describedby="${returnWorkspace}">Check applicant setup</button></span>
+          <span data-applicant-return-chosen></span>
           ${button('Back to Career profile', 'back-applicant-return', true)}
-          ${button('Continue without writing preferences', 'leave-applicant-return', true)}
+          ${button('Continue without applicant setup', 'leave-applicant-return', true)}
         </div>
       </section>`;
     } else if (view === 'applicant-setup') {
       const reviewing = setupPhase === 'reviewing';
-      const status = reviewing ? 'Checking this workspace…' : setupPhase === 'held' ? applicantReviewUnavailable : '';
+      const status = reviewing ? 'Checking this workspace…' : setupPhase === 'held' ? applicantReviewHeld : '';
       const returnsToGoal = (typeof options.returnTo === 'function' ? options.returnTo() : options.returnTo) === 'goal';
-      const leave = button(enrollment ? 'Continue without writing preferences' : 'Back to Career profile', 'leave-applicant-setup', true)
+      const leave = chosenPageAction()
+        + button(enrollment && applicantAttempt?.phase !== 'confirmed' ? 'Continue without applicant setup' : 'Back to Career profile', 'leave-applicant-setup', true)
         + (returnsToGoal ? button('Back to goal', 'back', true) : '');
       const discloseWriting = enrollment?.preparesWriting && applicantPresentation && !applicantAttempt;
       const proposalCues = 'applicant-proposal-name applicant-proposal-workspace'
@@ -162,20 +185,25 @@ export function createCareerProfile(options: Options) {
           <p class="profile-text" id="applicant-proposal-workspace"><strong>${applicantAttempt?.phase === 'confirmed' ? 'Workspace code' : 'New workspace code'}</strong> <bdi dir="ltr">${escape(applicantPresentation.workspaceCode)}</bdi></p>
         </div>` : '';
       const attemptStatus = applicantAttempt ? {
-        original: 'Check the result of your previous enrollment.',
+        original: 'Check the result of your previous applicant setup.',
         saving: 'Confirming this applicant…',
-        checking: 'Checking this enrollment…',
-        pending: 'This enrollment could not yet be confirmed. Check the original request.',
+        checking: 'Checking applicant setup…',
+        pending: 'Applicant setup could not yet be confirmed. Check the original request.',
         confirmed: applicantAttempt.restartVerified
           ? 'Applicant confirmed for this workspace.' + writingStatus
           : 'Applicant confirmed for this workspace. Restart verification is unavailable.',
-        held: applicantReviewUnavailable,
+        held: applicantCheckHeld,
       }[applicantAttempt.phase] : '';
-      const workspaceUnavailable = enrollment?.preparesWriting
-        ? 'Applicant setup is unavailable in this workspace. You can continue with Career profile.'
-        : applicantReviewUnavailable;
+      // Held can also mean that setup was done in an earlier run, which only the return check can confirm.
+      const workspaceUnavailable = (enrollment?.preparesWriting
+        ? 'Applicant setup is unavailable in this workspace. You can try again, or continue without applicant setup.'
+        : applicantCheckHeld)
+        + (returning ? ' If you set it up before, Career profile may offer Check a previous applicant setup.' : '');
       const enrollmentStatus = checkingWorkspace ? 'Checking this workspace…' : workspaceHeld ? workspaceUnavailable : attemptStatus;
-      const check = applicantAttempt?.phase === 'original' || applicantAttempt?.phase === 'pending' ? button('Check enrollment', 'check-applicant') : '';
+      const check = applicantAttempt?.phase === 'original' || applicantAttempt?.phase === 'pending' ? button('Check applicant setup', 'check-applicant')
+        : workspaceHeld || applicantAttempt?.phase === 'held' ? button('Try again', 'retry-applicant-setup')
+        // It keeps its place while it runs, so a second press cannot land on the way out.
+        : checkingWorkspace && repeatingCheck ? '<button type="button" class="button button-primary" data-profile-action="retry-applicant-setup" data-focus="retry-applicant-setup" aria-disabled="true">Try again</button>' : '';
       const confirmApplicant = `<button type="button" class="button button-primary" data-profile-action="confirm-applicant" data-focus="confirm-applicant" aria-describedby="${proposalCues}">Confirm this applicant</button>`;
       const review = checkingWorkspace || workspaceHeld || applicantAttempt ? `
         ${proposal}
@@ -198,7 +226,7 @@ export function createCareerProfile(options: Options) {
             ${leave}
           </div>
         </form>`;
-      body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-setup-heading"><h1 tabindex="-1" data-focus="applicant-setup-heading" id="applicant-setup-heading">${applicantSetupLabel}</h1>${review}</section>`;
+      body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-setup-heading"><h1 tabindex="-1" data-focus="applicant-setup-heading" id="applicant-setup-heading">${applicantSetupName}</h1><p class="intro">${applicantSetupUnlocks}</p>${review}</section>`;
     } else if (view === 'editor' && draft) {
       const fieldError = (key: string) => error?.field === key ? `<p class="field-error" id="profile-${key}-error">${escape(error.message)}</p>` : '';
       body = `<section class="editor profile"><h1 tabindex="-1" data-focus="editor-heading">${draft.factId ? 'Edit fact' : 'Add a fact'}</h1><p class="intro">Describe your contribution and where it came from. Nothing is saved until you confirm.</p><form id="profile-form" novalidate><div class="field"><label for="profile-kind">Type</label><select id="profile-kind" name="kind" data-focus="kind"><option value="project" ${draft.kind === 'project' ? 'selected' : ''}>Project</option><option value="employment" ${draft.kind === 'employment' ? 'selected' : ''}>Employment</option></select></div><div class="field"><label for="profile-contribution" data-focus-identity>What did you do?</label><p class="hint" id="profile-contribution-hint">Required. Up to 2,000 characters.${applicationReturn ? '' : ' You can use multiple lines.'}</p><textarea id="profile-contribution" name="contribution" data-focus="contribution" rows="4" aria-describedby="profile-contribution-hint${error?.field === 'contribution' ? ' profile-contribution-error' : ''}" ${error?.field === 'contribution' ? 'aria-invalid="true"' : ''}></textarea>${fieldError('contribution')}</div><div class="field"><label for="profile-source">Source reference</label><p class="hint" id="profile-source-hint">Required. A name or reference, on one line, up to 200 characters.</p><input id="profile-source" name="source" data-focus="source" aria-describedby="profile-source-hint${error?.field === 'source' ? ' profile-source-error' : ''}" ${error?.field === 'source' ? 'aria-invalid="true"' : ''}>${fieldError('source')}</div>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<p class="supporting">This draft is kept only while the app is open.</p><div class="actions form-actions"><button class="button button-primary" type="submit" data-focus="review">Review fact</button>${applicationReturn ? applicationBack : button('Back to Career profile','back-list',true)}${button(draft.factId ? 'Discard changes' : 'Discard draft','discard-edit',true)}</div></form></section>`;
@@ -375,7 +403,7 @@ export function createCareerProfile(options: Options) {
       // mounted so the response cannot erase a later text selection.
       name.readOnly = false;
       submit.removeAttribute('aria-disabled');
-      status.textContent = applicantReviewUnavailable;
+      status.textContent = applicantReviewHeld;
       if (ownsFocus) status.focus();
     }
     const timeout = setTimeout(() => { finish(null); controller.abort(); }, deadlineMs);
@@ -421,6 +449,7 @@ export function createCareerProfile(options: Options) {
         && result.presentation.reviewId === reviewId ? result.presentation : null;
       applicantPresentation = presentation;
       const phase = presentation ? 'confirmed' : result.status === 'held' ? 'held' : 'pending';
+      if (presentation) setupConfirmed = true;
       const verified = result.status === 'confirmed' && result.restartVerified === true;
       applicantAttempt = {
         reviewId, phase, restartVerified: verified,
@@ -469,6 +498,17 @@ export function createCareerProfile(options: Options) {
     return null;
   }
 
+  // A confirmed setup has nothing left to skip, so the way out becomes the way to the chosen page.
+  function showReturnExits(confirmed: boolean) {
+    const chosen = container?.querySelector<HTMLElement>('[data-applicant-return-chosen]');
+    const skip = container?.querySelector<HTMLButtonElement>('[data-profile-action="leave-applicant-return"]');
+    if (!chosen || !skip) return;
+    const heldFocus = skip === container?.ownerDocument.activeElement;
+    chosen.innerHTML = confirmed ? chosenPageAction() : '';
+    skip.hidden = confirmed;
+    if (confirmed && heldFocus) container?.querySelector<HTMLElement>('[data-focus="back-applicant-return"]')?.focus();
+  }
+
   function holdReturn() {
     const panel = returnPanel();
     retireReturn();
@@ -486,6 +526,7 @@ export function createCareerProfile(options: Options) {
     panel.status.setAttribute('role', 'status');
     panel.status.textContent = applicantReviewUnavailable;
     panel.status.hidden = false;
+    showReturnExits(false);
     if (ownedFocus) panel.status.focus();
   }
 
@@ -662,6 +703,8 @@ export function createCareerProfile(options: Options) {
       panel.status.setAttribute('aria-describedby', `${returnName} ${returnWorkspace}`);
       const outcome = result.current ? 'current' : 'historical';
       settleReturnProgress(attempt, panel.progress, panel.earlier);
+      setupConfirmed = true;
+      showReturnExits(true);
       panel.status.textContent = returnOutcomeText[outcome];
       panel.status.hidden = false;
       void presentReturnOutcome(attempt, reading, panel.announcement, outcome);
@@ -689,6 +732,19 @@ export function createCareerProfile(options: Options) {
       changeView('list'); render('profile-heading'); return;
     }
     if (action === 'applicant-setup' && view === 'list') { openSetup(); return; }
+    if (action === 'import-cv' && view === 'list') { options.onImportCv?.(() => render('import-cv')); return; }
+    if (action === 'retry-applicant-setup' && view === 'applicant-setup') {
+      if (checkingWorkspace) return;
+      repeatingCheck = true;
+      // Only the passive check is repeated; nothing is confirmed by it.
+      applicantAttempt = null; applicantPresentation = null; workspaceHeld = false; setupPhase = 'choice';
+      void checkApplicantWorkspace(); return;
+    }
+    if (action === 'chosen-page') {
+      // The earlier check is over once its page is left.
+      if (view === 'applicant-return') { changeView('list'); render(); }
+      options.onChosenPage?.(); return;
+    }
     if (action === 'leave-applicant-setup' && view === 'applicant-setup') {
       changeView('list'); render('applicant-setup'); return;
     }
@@ -806,7 +862,11 @@ export function createCareerProfile(options: Options) {
   return {
     readFact: adapter.get,
     /** Show the place where an applicant is confirmed, after the profile is mounted. */
-    openApplicantSetup() { if (container && !disposed && view !== 'applicant-setup') openSetup(); },
+    openApplicantSetup() {
+      if (!setupOffered || !container || disposed || view === 'applicant-setup') return;
+      setupConfirmed = false;
+      openSetup();
+    },
     factVisitState(): 'new' | 'resume' | 'review' {
       if (attempt) return 'review';
       return draft ? 'resume' : 'new';

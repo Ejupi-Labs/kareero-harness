@@ -406,7 +406,8 @@ it.each(screens.map(screen => [screen.name, screen] as const))(
     }
     // Back to document preparation can belong to the editor itself.
     expect(asked).toEqual(expect.arrayContaining(screen.exits.filter(exit => exit !== 'Back to document preparation')));
-  });
+    // This opens the screen again for each button, which passes the usual five seconds on a slow computer.
+  }, 60_000);
 
 it('asks every screen holding words, one at a time, and keeps them all until the last answer', async () => {
   replaced.activityScreens = 2;

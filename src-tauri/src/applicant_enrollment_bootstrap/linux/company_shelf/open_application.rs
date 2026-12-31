@@ -1,6 +1,6 @@
 //! Immutable private drafts on the exact original followed association.
 use super::{
-    ReadyShelf,
+    CompanyReader, ReadyShelf,
     check::{PendingValue, ReleasedValue},
     follow::{self, SavedCompany, SourceEvidence},
     projection::ScopedAssociation,
@@ -160,9 +160,9 @@ impl Read<'_> {
         &self,
         root: &CompanyWritingRoot<'_>,
         goal: Uuid,
-        live: &dyn Fn() -> std::result::Result<(), Unavailable>,
+        reader: &dyn CompanyReader,
     ) -> std::result::Result<PendingRead, Unavailable> {
-        PendingValue::read(root, goal, live, |rows, ready| {
+        PendingValue::read(root, goal, reader, |rows, ready| {
             self.project(rows, ready, goal)
         })
         .map(PendingRead)
@@ -173,11 +173,11 @@ impl Read<'_> {
         prior: PendingRead,
         root: &CompanyWritingRoot<'_>,
         goal: Uuid,
-        live: &dyn Fn() -> std::result::Result<(), Unavailable>,
+        reader: &dyn CompanyReader,
     ) -> std::result::Result<ReleasedRead, Unavailable> {
         prior
             .0
-            .release(root, goal, live, |rows, ready| {
+            .release(root, goal, reader, |rows, ready| {
                 self.project(rows, ready, goal)
             })
             .map(ReleasedRead)

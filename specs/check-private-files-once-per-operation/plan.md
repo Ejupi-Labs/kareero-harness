@@ -1,0 +1,103 @@
+# Plan
+
+[Specification](spec.md) · [Tasks](tasks.md)
+
+## One flat answer
+
+`HeldWritingOwner::verify_around` answers one file operation of a private store in this order:
+
+1. the complete applicant route,
+2. every fact which the store, its visit and its decision own,
+3. the complete applicant route again,
+4. the file watches of the owner and the store, the facts of the visit and the facts of the decision once more.
+
+A watch keeps a change which it has seen. Step 4 therefore refuses an object that was changed and put back while step 3 ran, as the nested checks did. It costs no route check.
+
+When SQLite asks to begin or to close a content write, the store also moves its content watches to the next stage. Step 2 then reads all own facts, moves the watches and reads all own facts again.
+
+The existing complete checks remain and are composed from the same parts: `HeldWritingOwner::current`, `RecordView::record_current` and `current`, `ReportCustody::current`, `Requests::current`, `CompanyPair::current`, `PairCustody::current` and `HeldSavedGoal::check_current`. Work between file operations keeps using them. Each part without the route has its own name: `own_facts_current`, `pair_facts_current`, `recorded_facts_current`, `current_between_routes` and `selection_between_route_checks`.
+
+A visit gives a store both parts through `VisitCheck`. A visit which cannot leave the route out answers both with its complete check, so it can cost time but never a fact.
+
+## Where each fact is checked
+
+The route is the check of `PreparedRegistryRead` together with the log and the writing directory which this read found. "Nested" means that several guards repeated the fact during one file operation.
+
+| Fact | Checked before | Checked after |
+| --- | --- | --- |
+| The enrollment review is still the original one. | Route, nested about 72 times | Route, before and after the own facts |
+| The settlement of a company extension is current. | Route, nested | Route, before and after |
+| During a registry write, the database and control contents are current. | Route, nested | Route, before and after |
+| The preparation log is published under its name, is the same object and has the same bytes. | Route, nested | Route, before and after |
+| The control directories, the workspace and the registry pair are the prepared objects. | Route, nested | Route, before and after |
+| No registry WAL or SHM name exists. | Route, nested | Route, before and after |
+| The log digest is the one found at this read. | Applicant check, nested | Route, before and after |
+| The writing directory is the original, by descriptor and when reopened by name. | Applicant check, nested | Route, before and after |
+| No pending control name exists. | Applicant check, nested | Route, before and after |
+| The watches of the ancestry, settlement, profile, registry and pending names have seen no change. | Route and saved-goal check, nested | Route, before and after, then step 4 |
+| The writing directory, workspace and control directory of the loan are the originals. | Writing owner, nested | Own facts of the owner |
+| The process still runs as the person who holds the loan. | Writing owner, nested | Own facts of the owner |
+| The opened goal belongs to the original profile. | Visit, nested | Own facts of the visit, and step 4 |
+| The selection has no empty identity and equals the selection of this entry. | Visit, nested | Own facts of the visit, and step 4. The route which proves that selection is verified before and after. |
+| The watches of the applicant and the goal have seen no change. | Visit, nested | Own facts of the visit, and step 4 |
+| The held goal file and, in Application history, the held Campaign file are the originals. | Visit, nested | Own facts of the visit, and step 4 |
+| The company root, the review shown and its entry are still in view. | Employer decision, nested | Own facts of the visit, and step 4 |
+| The company files, their directory, sizes, names and watches are the originals. | Company check inside the decision, nested | Own facts of the visit, and step 4 |
+| The company review has not been changed. | Employer decision, nested | Own facts of the visit, and step 4 |
+| The owner record is the original object under its name with its exact bytes, and its watches have seen no change. | Store record, nested | Own facts of the store. Its watches again in step 4. |
+| The first use is still unused, or its marker is the one that was spent. | Store record, nested | Own facts of the store. Its watches again in step 4. |
+| The database, its journal and the writing journal are the originals, under their names, with their permissions and sizes. | Store, nested | Own facts of the store. Their watches again in step 4. |
+| No WAL or SHM name exists for the store. | Store, nested | Own facts of the store. The name watch again in step 4. |
+| The request file has its recorded name and original. | Store, nested | Own facts of the store. The name watch again in step 4. |
+| The content watch of a read has seen no change. | Store, nested | Own facts of the store, and step 4 |
+| The content watch of a write is at the expected stage. | Store, before and after the stage changes | Own facts before and after the stage changes, and step 4 |
+| The loan permits writing. | Store, before content writes | Before content writes, unchanged |
+| The store belongs to the applicant of the report. | Report settlement | Own facts of the settlement, and step 4 |
+| The entry still holds its goal and posting at this file operation. | Report settlement | Own facts of the settlement, and step 4 |
+| The request file is not disputed and has its original object, size and contents. | Employer decision, nested | Own facts of the decision, and step 4 |
+| The exact Review has not expired and carries these exact bytes. | Employer decision, nested | Own facts of the decision, and step 4 |
+| The exact original is retained for this account and selection. | Employer decision, nested | Own facts of the decision, and step 4 |
+| The note editor has not expired and still belongs to this company. | Company note, nested | Own facts of the visit, and step 4 |
+| The writing record, its history, routes and exact names are current, and the pair has its original objects and permitted sizes. | Writing preferences, nested | Own facts of the store. The watches again in step 4. |
+
+A visit whose route is lost is still retired. The guard refuses the file operation, and the complete check which follows every action, also a refused one, retires the applicant of that visit.
+
+## Other guards
+
+Every other guard of a private pair was read for the same nesting. The counts were observed in the account cases. Those for a save of a company page before this change were read from the code.
+
+| Guard | Complete routes for one file operation | Decision |
+| --- | --- | --- |
+| Employer exclusions: reads and first or later writes | The same nesting as reports | Repaired |
+| Company notes | The same nesting as reports | Repaired |
+| Writing preferences | Nested twice | Repaired |
+| Saved letters | No guard of their own; they use the writing store | Repaired with it |
+| Company shelf writes and company follow | 2 | Unchanged |
+| Registry writes for a company extension | 2 | Unchanged |
+| Registry writes of a first enrollment | 0. This write creates the route; it verifies its own original objects. | Unchanged |
+| Company application history and priorities, when they save | 6, and 12 before content writes | Repaired with `ReviewedPageCustody` |
+| Open application drafts, when they save | 10, and 20 before content writes | Repaired with `ReviewedPageCustody` |
+| Company source checks | 2, and 4 before content writes | Unchanged |
+| Reads of company application history, priorities and drafts | 4 to 12 | Repaired with `ReviewedPageReader` |
+| Reading the earlier application of an excluded employer | Up to 14 | Repaired with `ReviewedPageReader` and the own facts of the visit |
+| Company reads of employer discovery | 0. Complete route checks surround the whole visit, and each answer compares the watches of the owner. | Unchanged |
+| Other company reads | 4 | Unchanged. The company files now have named own facts, which the decision store uses. |
+| Registry reads | 1 | Unchanged |
+
+`ReviewedPageReader` keeps the facts of these reads: the company files, the owner of the loan and the visit. `ReviewedPageCustody` keeps the facts of a write of the three company pages. The company pair, the company root, the visit and, until the write is admitted, the displayed review are its own facts and are compared again in step 4.
+
+## Commands
+
+Application history used to run its storage work on the main thread, which also gave it an order. `visit_in_order` replaces it with a queue which serves one command at a time. A command takes its place when its task first runs and not when it is dispatched, so two commands sent within about two milliseconds can change places on a busy computer. A person cannot press Save and then leave that quickly. A command takes its turn, runs its storage work on a worker and gives the turn back after it has verified that its entry is still in view. A command whose reply nobody awaits keeps the turn until its worker ends. Leaving an entry and opening a goal retire the entry in view, so they wait for the same turn.
+
+`enter_prior_application_history` takes no turn. It is unchanged: it holds the entries for the whole visit and only opens the entry.
+
+Admission is unchanged. The saved goal still holds navigation during a visit, a request identity can become only one save, and a second press of the same Save checks the original result.
+
+## Tests
+
+The private SQLite crate has a development feature, `asked-questions`, which reports the start and the end of each question. An ordinary build does not contain it. The application tests join it with a count of route checks. Reports, corrections, withdrawals, responses, recoveries, first uses of the stores, note saves and the company commands in the account cases all require between one and four route checks for every question, and in a flat answer exactly one before and one after the own facts. A first save must also ask every kind of question. The count follows the thread of the test, so it does not see a command which answers on its worker, such as the company note command. The direct save of a note covers its store.
+
+The second test hook changes an original at one of the two points between the checks of one answer. It exists only in tests. The refusal case uses it for the owner record, the marker of the first use, the database, its journal and the enrollment log, and for a visit or a decision which ends meanwhile.
+
+The checks of the shared answer, the report store and the command order were switched off one at a time in a copy. The own facts of the other stores were not. The cases notice when the first or the last route check, the own facts as a whole, the stage change of a write, or the watches, the visit or the decision in step 4 are missing, and when a guard verifies the route once more. They do not notice when only the owner's directories, the record, the marker, the pair, the visit or the decision is missing from step 2, or only the owner's watches from step 4. Another part of the same answer covers the same object: the route, or the watches and facts of step 4. With both missing, the cases fail for the record, the marker, the pair, the visit and the decision.

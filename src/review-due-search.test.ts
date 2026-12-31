@@ -652,7 +652,7 @@ it('offers writing preferences from the Campaign activity packet and returns to 
   await view.press(control);
   await view.press(view.button('Open Career profile'));
   expect(view.host.querySelector('#profile-heading')?.textContent).toBe('Career profile');
-  const stay = view.button('Continue without writing preferences');
+  const stay = view.button('Continue without applicant setup');
   if (stay) await view.press(stay);
   await view.press(view.button('Back to Cover letter preparation'));
   expect(view.host.querySelector('#main-content .material-preparation')).toBe(preparation);

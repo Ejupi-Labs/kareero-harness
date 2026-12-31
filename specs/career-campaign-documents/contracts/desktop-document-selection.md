@@ -19,6 +19,19 @@ Use only synthetic files and an empty isolated profile. At the renderer/service 
 
 Native tests use a deterministic picker seam and actual DocumentStore to exercise the same ownership, bounded reads, original replacement, exact-snapshot custody, concurrency and operation correlation without invoking a real dialog. Separately qualify the actual native chooser and app path on supported desktop platforms, including cancellation and focus return. ACL tests establish main-window-only command registration. A seam or build alone is not evidence that an installed application's native dialog was exercised.
 
+## Find the import and understand a saved file
+
+I want to bring in my CV from the place where I notice that I need it, and to know what each saved file is for.
+
+- **Career profile** and **Prepare documents** offer **Bring in a CV**. On **Prepare documents** it follows the message while no saved PDF or Word document is listed, and is a quieter control after the list otherwise, so that a person whose only file is a letter finds it. An open application which finds no saved CV offers it too; after returning I choose **Prepare an open application** again. Career profile says that the file is kept in Career documents and that its text is not added to the confirmed facts.
+- Both open the one Career documents page, the same as from Settings, over the page which asked for it. Nothing about an import differs. **Back** returns to that page with what I had typed or chosen there. Focus returns to **Bring in a CV**, and Prepare documents reads the saved documents again, so a PDF or Word file which I brought in is listed there.
+- **Today** and **Settings** leave as they would from the page underneath, with its own questions about unsaved words.
+- A text or Markdown file is offered only as a text source, with no choice of another use, because no page reviews a text for facts. Before the import the view says that passages of it can go into a document prepared from confirmed facts and that a packet takes PDF or Word files only.
+- In the list, a text source says the same. A text which was imported earlier for a fact review says that Kareero cannot use it, and that bringing the same file in again makes its passages usable.
+- A personal letter says in the list, as in Prepare documents, that Kareero cannot send it yet. No other file carries that notice.
+
+Verify from a new profile, from an empty packet, from a packet which lists only a letter and from an open application without a CV: reach the import, bring in a synthetic Word file, return and find it in the packet; keep a choice and a fact draft across the visit; and list one personal and one ordinary letter, with the notice on the first only.
+
 ## Choose a retained document for a packet
 
 After import, use the [packet choice and return rules](packet-document-identity.md) for retained PDF and DOCX versions. The existing chooser, inspection token and import recovery stay independent of packet selection.

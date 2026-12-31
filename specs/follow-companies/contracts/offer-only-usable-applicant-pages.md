@@ -14,11 +14,11 @@ Without the marker, a desktop build does not show these four entries, on a saved
 
 With the marker, the entries stay. When one of their pages opens, a passive native read states the profile as `confirmed`, `needed` or `unverified`. The read creates and changes nothing and returns no identity.
 
-- `needed`: the page says that a confirmed Career profile is needed.
-- `unverified`, or a read that fails: the page says that the Career profile is saved but could not be verified.
+- `needed`: the page says that it needs applicant setup, which is not done yet. Career facts confirmed by the person are not this step, so the message does not ask for a confirmed profile.
+- `unverified`, or a read that fails: the page says that applicant setup could not be verified and that nothing saved is removed.
 - `confirmed`: the page is unchanged.
 
-Both messages come with **Open Career profile setup**. It opens the place in Career profile where an applicant is confirmed or checked. Career profile then offers **Back to goal**, which reopens the same saved goal, with focus on the entry that was used, or on the shortlist for Application history.
+Both messages come with the sentence about what applicant setup unlocks and with **Open applicant setup**, as named in [Enroll a local applicant profile](../../enroll-applicant-profile/spec.md). It opens the setup page in Career profile. Career profile offers **Back to goal**, which reopens the same saved goal, with focus on the entry that was used, or on the shortlist for Application history. After a confirmation there, it also offers **Back to** followed companies, previously verified openings, requirements and evidence, or application history, which reopens that page for the same saved goal. A page opened from an agent session is reopened from the saved goal.
 
 ## Profiles confirmed with an earlier version
 
@@ -32,6 +32,6 @@ Kareero keeps a partial first save and does not rebuild it, so a stop during the
 
 1. Without the marker the four entries are absent. Checked by a renderer test.
 2. With the marker and no confirmed profile, each page shows the message and the action. Followed companies announces the message once. Checked by renderer tests.
-3. The action opens applicant setup in Career profile, and Back to goal reopens the same goal and restores focus. Checked by a renderer test with the keyboard activating native buttons.
+3. The action opens applicant setup in Career profile, and Back to goal reopens the same goal and restores focus. After a confirmation, one press reopens the page which was chosen. Checked by renderer tests with the keyboard activating native buttons.
 4. The native read returns `needed` before an enrollment, `confirmed` after it and `unverified` when the original receipt no longer passes its checks. Checked by a native fixture test.
 5. The command is registered with a permission for the local main window only. Checked by `renderer_command_permissions`.

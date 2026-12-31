@@ -2977,6 +2977,39 @@ it('keeps the introduction label and writing area in view when moving from eithe
   expect(visit).toHaveBeenCalledTimes(1);
 });
 
+it('brings a person without a saved CV to the import and back to the open application', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    return nativeCompanyRoute(command);
+  });
+  const visit = vi.fn<Invoke>(async (_, args) => (args?.request as { operation: string }).operation === 'history'
+    ? { status: 'history', drafts: [], more: null } : { status: 'no_documents' });
+  await openCompanyDetail(call, railCompany, false, false, visit);
+  await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
+  const panel = companyButton('Prepare an open application').closest<HTMLElement>('[data-open-application]')!;
+  const offer = panel.querySelector<HTMLButtonElement>('[data-open-action="import"]')!;
+  expect(offer.hidden).toBe(true);
+  clickCompany('Prepare an open application');
+  await vi.waitFor(() => expect(offer.hidden).toBe(false));
+  expect(offer.textContent).toBe('Bring in a CV');
+  offer.focus(); offer.click();
+  const page = () => document.querySelector<HTMLElement>('main:not([hidden])')!;
+  await vi.waitFor(() => expect(page().querySelector('h1')?.textContent).toBe('Career documents'));
+  [...page().querySelectorAll('button')].find(node => node.textContent === 'Back')!.click();
+  await vi.waitFor(() => expect(document.querySelectorAll('main')).toHaveLength(1));
+  expect(panel.isConnected).toBe(true);
+  expect(document.activeElement).toBe(offer);
+  clickCompany('Prepare an open application');
+  await vi.waitFor(() => expect(visit).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(offer.hidden).toBe(false));
+  clickCompany('Saved drafts');
+  await vi.waitFor(() => expect(panel.querySelector('[data-open-stage="history"]:not([hidden])')).not.toBeNull());
+  panel.querySelector<HTMLButtonElement>('[data-open-action="history-back"]')!.click();
+  expect(panel.querySelector('[data-open-stage="home"]:not([hidden])')).not.toBeNull();
+  expect(offer.hidden).toBe(true);
+});
+
 it('reviews the exact private introduction and selected CV in Direct, then checks a lost Save and reads history', async () => {
   const call = vi.fn<Invoke>(async command => {
     if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany, hotelCompany] };

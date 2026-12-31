@@ -48,7 +48,7 @@ impl ApplicationPolicy<'_> {
 pub(crate) fn with_discovery_policy<T>(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     employers: impl IntoIterator<Item = Uuid>,
     visit: impl FnOnce(
         DiscoveryPolicy,

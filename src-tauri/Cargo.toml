@@ -78,6 +78,9 @@ gtk = "=0.18.2"
 hmac = "=0.12.1"
 private-sqlite = { path = "crates/private-sqlite" }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+private-sqlite = { path = "crates/private-sqlite", features = ["asked-questions"] }
+
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 rfd = { version = "=0.17.2", default-features = false }
 

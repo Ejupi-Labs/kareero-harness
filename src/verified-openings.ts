@@ -34,7 +34,7 @@ export type VerifiedOpeningReader = {
 
 export class VerifiedOpeningEntryUnavailable extends Error {}
 
-const entryUnavailable = 'The current applicant could not be confirmed for this goal. Return to your saved work, review Career profile, and reopen the goal after setup.';
+const entryUnavailable = 'The current applicant could not be confirmed for this goal. Return to your saved work, open applicant setup in Career profile, and then reopen the goal.';
 
 const holds: Record<SourceHold, string> = {
   newer_verified: 'A newer revision of this posting has been verified.',

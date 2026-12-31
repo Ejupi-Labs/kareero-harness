@@ -2,8 +2,8 @@
 //! Neither a missing row nor an interrupted setup authorizes another write.
 use super::super::company_consent::ConfirmedFollow;
 use super::{
-    CompanyPair, DomainContinuity, NamespaceContinuity, PendingCompanyRead, ReadyShelf,
-    ShelfAttestation, follow, no_apparent_company_namespace,
+    CompanyPair, CompanyReader, DomainContinuity, NamespaceContinuity, PendingCompanyRead,
+    ReadyShelf, ShelfAttestation, follow, no_apparent_company_namespace,
 };
 use crate::saved_goal_entries::{CompanyWritingRoot, Unavailable};
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable, read_prepared_pair};
@@ -22,17 +22,17 @@ impl<T: Eq> PendingValue<T> {
     pub(super) fn read(
         root: &CompanyWritingRoot<'_>,
         goal: Uuid,
-        owner_current: &dyn Fn() -> Result<(), Unavailable>,
+        reader: &dyn CompanyReader,
         project: impl FnOnce(&PreparedRows<'_>, &ReadyShelf) -> Result<T, PrivateStoreUnavailable>,
     ) -> Result<Self, Unavailable> {
-        owner_current()?;
+        reader.check()?;
         let ShelfAttestation::Ready(ready) = &root.attestation else {
             return Err(Unavailable);
         };
         if goal.is_nil() {
             return Err(Unavailable);
         }
-        let original = CompanyPair::open(root, ready, owner_current).map_err(|_| Unavailable)?;
+        let original = CompanyPair::open(root, ready, reader).map_err(|_| Unavailable)?;
         // Keep the domain refusal distinct from a failed pager close. Never
         // publish either result until the original pair has actually closed.
         let result = read_prepared_pair(
@@ -44,7 +44,7 @@ impl<T: Eq> PendingValue<T> {
         if !original.current() {
             return Err(Unavailable);
         }
-        owner_current()?;
+        reader.check()?;
         let value = result.map_err(|_| Unavailable)?;
         if !original.continuity.current() {
             return Err(Unavailable);
@@ -61,13 +61,13 @@ impl<T: Eq> PendingValue<T> {
         self,
         root: &CompanyWritingRoot<'_>,
         goal: Uuid,
-        owner_current: &dyn Fn() -> Result<(), Unavailable>,
+        reader: &dyn CompanyReader,
         project: impl FnOnce(&PreparedRows<'_>, &ReadyShelf) -> Result<T, PrivateStoreUnavailable>,
     ) -> Result<ReleasedValue<T>, Unavailable> {
         if self.goal != goal || self.attestation != root.attestation || !self.continuity.current() {
             return Err(Unavailable);
         }
-        let fresh = Self::read(root, goal, owner_current, project)?;
+        let fresh = Self::read(root, goal, reader, project)?;
         if self.attestation != fresh.attestation
             || self.value != fresh.value
             || !fresh.continuity.current()
@@ -135,7 +135,7 @@ impl PendingFollowCheck {
         if follow.goal() != goal {
             return Err(Unavailable);
         }
-        PendingValue::read(root, goal, owner_current, |rows, ready| {
+        PendingValue::read(root, goal, &owner_current, |rows, ready| {
             exact_follow(rows, ready, goal, follow)
         })
         .map(Self)
@@ -152,7 +152,7 @@ impl PendingFollowCheck {
             return Err(Unavailable);
         }
         self.0
-            .release(root, goal, owner_current, |rows, ready| {
+            .release(root, goal, &owner_current, |rows, ready| {
                 exact_follow(rows, ready, goal, follow)
             })
             .map(ReleasedFollowCheck)
@@ -200,7 +200,7 @@ impl PendingFollowRetry {
         }
         let eligible = match &root.attestation {
             ShelfAttestation::Ready(_) => {
-                return PendingValue::read(root, goal, owner_current, |rows, ready| {
+                return PendingValue::read(root, goal, &owner_current, |rows, ready| {
                     follow::retry_available(rows, ready, follow)
                 })
                 .map(|ready| Self(RetryRead::Ready(ready)));
@@ -237,7 +237,7 @@ impl PendingFollowRetry {
         }
         let released = match self.0 {
             RetryRead::Ready(prior) => {
-                RetryRelease::Ready(prior.release(root, goal, owner_current, |rows, ready| {
+                RetryRelease::Ready(prior.release(root, goal, &owner_current, |rows, ready| {
                     follow::retry_available(rows, ready, follow)
                 })?)
             }
@@ -348,7 +348,7 @@ impl CompanyRead<'_> {
         goal: Uuid,
         owner_current: &dyn Fn() -> Result<(), Unavailable>,
     ) -> Result<PendingAnswer, Unavailable> {
-        PendingValue::read(root, goal, owner_current, |rows, ready| {
+        PendingValue::read(root, goal, &owner_current, |rows, ready| {
             self.project(rows, ready, goal)
         })
         .map(PendingAnswer)
@@ -363,7 +363,7 @@ impl CompanyRead<'_> {
     ) -> Result<ReleasedAnswer, Unavailable> {
         prior
             .0
-            .release(root, goal, owner_current, |rows, ready| {
+            .release(root, goal, &owner_current, |rows, ready| {
                 self.project(rows, ready, goal)
             })
             .map(ReleasedAnswer)

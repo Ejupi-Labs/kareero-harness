@@ -289,7 +289,7 @@ impl<'a> DiscoveryDestination<'a> {
             },
             parent: held.parent_generation,
             applicant: held.applicant,
-            recheck: held.recheck,
+            recheck: held.checks.full,
         })
     }
 

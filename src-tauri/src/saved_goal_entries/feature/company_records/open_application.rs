@@ -6,10 +6,14 @@ use crate::{
     applicant_enrollment_bootstrap::linux::{
         Unconfirmed,
         anchor::{
-            DraftWrite, HeldWritingOwner, WritingAccess, exclusion_store::transaction as decisions,
+            DraftWrite, HeldWritingOwner, ReviewedPageReader, WritingAccess,
+            exclusion_store::transaction as decisions,
         },
-        company_shelf::open_application::{
-            Answer, Append, Check, Document, Read, Request, valid_introduction,
+        company_shelf::{
+            CompanyReader,
+            open_application::{
+                Answer, Append, Check, Document, Read, Request, valid_introduction,
+            },
         },
     },
     career_documents::{DocumentStore, ListedDocumentOrigin},
@@ -146,7 +150,7 @@ struct Visit<'a> {
     detail: &'a SourceDetail,
     root: &'a CompanyWritingRoot<'a>,
     owner: &'a HeldWritingOwner<'a>,
-    live: &'a dyn Fn() -> bool,
+    live: &'a dyn VisitCheck,
 }
 
 fn status(name: &'static str) -> Value {
@@ -172,12 +176,12 @@ fn saved(revision: u32, at: i64) -> Value {
 
 impl Visit<'_> {
     fn read(&self, query: Read<'_>) -> Result<Answer, Unavailable> {
-        let current = || (self.live)().then_some(()).ok_or(Unavailable);
-        let pending = query.read(self.root, self.entry.goal, &current)?;
+        let reader = ReviewedPageReader::new(self.owner, self.live);
+        let pending = query.read(self.root, self.entry.goal, &reader)?;
         let result = query
-            .release(pending, self.root, self.entry.goal, &current)?
+            .release(pending, self.root, self.entry.goal, &reader)?
             .finish()?;
-        current()?;
+        reader.check()?;
         Ok(result)
     }
 
@@ -299,13 +303,16 @@ impl Entries {
                 let mut answer = None;
                 let mut work = Some((action, review));
                 held.with_open_application_owner(access, &mut |owner| {
-                    let live = || {
+                    let shown = || {
                         owner.discovery_current()
                             && root.review_continuity.current()
-                            && held_check().is_ok()
                             && detail.witness.owners_current()
                     };
-                    if !live()
+                    let live = VisitParts {
+                        full: || (held_check.full)().is_ok() && shown(),
+                        between_routes: || (held_check.between_routes)().is_ok() && shown(),
+                    };
+                    if !live.current()
                         || !owner.current()
                         || owner.original != root.original
                         || owner.receipt.applicant_id != applicant.applicant_id
@@ -328,7 +335,9 @@ impl Entries {
                         live: &live,
                     };
                     answer = Some(visit.perform(action, review)?);
-                    (live() && owner.current()).then_some(()).ok_or(Unavailable)
+                    (live.current() && owner.current())
+                        .then_some(())
+                        .ok_or(Unavailable)
                 })?;
                 check()?;
                 Ok((answer.ok_or(Unavailable)?, None))
