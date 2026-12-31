@@ -2899,7 +2899,10 @@ it('offers the check of a saved vacancy and reads the list again when the postin
   // A person still on the button is taken to the list, where the row moved.
   expect(document.activeElement?.textContent).toBe('Campaign shortlist');
   expect(check).toHaveBeenCalledWith({ campaignId, assessmentId: baker.assessmentId });
-  expect(host.textContent).toContain('The official source no longer lists this posting.');
+  // The check beside the row gives the reason, so the row says it only there.
+  const reasons = [...host.querySelectorAll('li p')].filter(node =>
+    node.textContent!.startsWith('The official source no longer lists this posting'));
+  expect(reasons.map(node => node.closest('details'))).toEqual([null]);
   view.dispose();
 });
 
@@ -2995,4 +2998,236 @@ it('reads the list again when a newer read replaced an eligible row', async () =
   host.querySelector<HTMLButtonElement>('.vacancy-check button')!.click();
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
   view.dispose();
+});
+
+const listCampaign = 'c0bf9964-8aa4-4420-9214-ac84005d8ca5';
+const rowId = (job: number) => 'c0bf9964-8aa4-4420-9214-ac84005d8c0' + job;
+const listCheck = (job: number) => ({ checkedAt: 1_700_000_000, recent: false, found: null,
+  host: 'boards-api.greenhouse.io', sourceUrl: 'https://boards.greenhouse.io/synthetic/jobs/' + job });
+const listRow = (job: number) => ({ ...baker, campaignId: listCampaign, assessmentId: rowId(job), sourceCheck: listCheck(job) });
+const closedRow = (job: number) => ({ ...listRow(job), disposition: 'historical' as const,
+  holds: ['The official source no longer lists this posting.'],
+  sourceCheck: { ...listCheck(job), found: 'closed' as const } });
+const rowOf = (host: HTMLElement, job: number) => host.querySelector<HTMLElement>('[data-assessment-id="' + rowId(job) + '"]')!;
+
+/** Three eligible rows; the check of the first one closes it, and the next read waits. */
+async function redrawnList(options: { mount?: boolean } = {}) {
+  const host = document.body.appendChild(document.createElement('main'));
+  const before = { goalId: bakeryId, eligible: [listRow(1), listRow(2), listRow(3)], otherDecisions: [] as Entry[] };
+  const after = { goalId: bakeryId, eligible: [listRow(2), listRow(3)], otherDecisions: [closedRow(1)] as Entry[] };
+  let release!: () => void;
+  let fail!: () => void;
+  const read = vi.fn(async (): Promise<CampaignShortlist> => after)
+    .mockImplementationOnce(async () => before)
+    .mockImplementationOnce(() => new Promise((resolve, reject) => {
+      release = () => resolve(after);
+      fail = () => reject(new Error('Unavailable'));
+    }));
+  const check = vi.fn(async () => ({ ...listCheck(1), found: 'closed' as const, result: 'closed' as const }));
+  const view = mountCampaignShortlist(host, bakeryId, read,
+    options.mount ? () => ({ dispose() {} }) : undefined, undefined, undefined, { read: vi.fn(), check });
+  await loadView();
+  const answer = async () => {
+    rowOf(host, 1).querySelector<HTMLButtonElement>('.vacancy-check button')!.click();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  };
+  const settle = async (finish: () => void) => { finish(); await loadView(); await loadView(); };
+  return { host, view, read, answer, arrive: () => settle(release), refuse: () => settle(fail) };
+}
+
+/** jsdom has no layout: rows are 400 high in their order, below 300 of page above the list. */
+function layOut(host: HTMLElement) {
+  let scroll = 0;
+  Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scroll });
+  vi.spyOn(window, 'scrollTo').mockImplementation(((to: ScrollToOptions) => { scroll = to.top!; }) as typeof window.scrollTo);
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const rows = [...host.querySelectorAll('li[data-assessment-id]')];
+    const row = this.closest('li[data-assessment-id]');
+    let top = 100, height = 40;
+    if (row) {
+      top = 300 + rows.indexOf(row) * 400 + (this === row ? 0 : 100);
+      height = this === row ? 400 : 40;
+    } else if (this.classList.contains('shortlist-content')) { top = 300; height = rows.length * 400; }
+    return new DOMRect(0, top - scroll, 300, height);
+  });
+  return {
+    to: (top: number) => { scroll = top; },
+    heightOf: (element: Element) => element.getBoundingClientRect().top,
+    restore: () => { delete (window as { scrollY?: number }).scrollY; Object.defineProperty(window, 'scrollY', { configurable: true, writable: true, value: 0 }); },
+  };
+}
+
+it.each(['a focused control', 'no focus'] as const)(
+  'keeps the old rows until the new ones arrive and keeps %s at the same height', async from => {
+    const list = await redrawnList();
+    const page = layOut(list.host);
+    try {
+      await list.answer();
+      page.to(750);
+      const watched = () => from === 'no focus' ? rowOf(list.host, 2)
+        : rowOf(list.host, 2).querySelector<HTMLElement>('.vacancy-check button')!;
+      if (from !== 'no focus') watched().focus();
+      const height = page.heightOf(watched());
+      const oldRow = rowOf(list.host, 2);
+      expect(rankedTitles(list.host)).toHaveLength(3);
+      await list.arrive();
+      expect(rowOf(list.host, 2)).not.toBe(oldRow);
+      expect(rankedTitles(list.host)).toHaveLength(2);
+      expect(page.heightOf(watched())).toBe(height);
+      expect(window.scrollY).toBe(350);
+      if (from !== 'no focus') expect(document.activeElement).toBe(watched());
+    } finally { page.restore(); list.view.dispose(); }
+  });
+
+it('does not move a page whose list starts below the top of the window', async () => {
+  const list = await redrawnList();
+  const page = layOut(list.host);
+  try {
+    await list.answer();
+    await list.arrive();
+    expect(window.scrollY).toBe(0);
+  } finally { page.restore(); list.view.dispose(); }
+});
+
+it('keeps the old rows and says what happened when the list cannot be read again', async () => {
+  const list = await redrawnList();
+  await list.answer();
+  const control = rowOf(list.host, 2).querySelector<HTMLElement>('.vacancy-check button')!;
+  control.focus();
+  await list.refuse();
+  expect(rankedTitles(list.host)).toHaveLength(3);
+  expect(list.host.querySelector('[role="status"]')!.textContent).toBe('Kareero could not open the saved shortlist.');
+  expect(document.activeElement).toBe(control);
+  const retry = [...list.host.querySelectorAll('button')].find(button => button.textContent === 'Check saved shortlist again')!;
+  retry.focus(); retry.click();
+  await loadView(); await loadView();
+  expect(rankedTitles(list.host)).toHaveLength(2);
+  expect(list.host.textContent).not.toContain('could not open');
+  list.view.dispose();
+});
+
+it.each(['arrives', 'fails'] as const)('leaves a text field alone when the list %s after the person moved to it', async outcome => {
+  const list = await redrawnList();
+  const field = document.body.appendChild(document.createElement('textarea'));
+  rowOf(list.host, 2).querySelector<HTMLElement>('summary')!.focus();
+  await list.answer();
+  field.focus();
+  await (outcome === 'arrives' ? list.arrive() : list.refuse());
+  expect(document.activeElement).toBe(field);
+  list.view.dispose();
+});
+
+it('returns to a Panta action, the retry and a nested section after a redraw', async () => {
+  const panta = assessedPantaVacancy(true, true).retainedPanta!;
+  const nested = () => {
+    const row = listRow(2);
+    return { ...row, unresolvedCitations: row.findings[0].citations };
+  };
+  for (const from of ['Prepare application', 'Check saved shortlist again', 'nested'] as const) {
+    const host = document.body.appendChild(document.createElement('main'));
+    const read = vi.fn(async () => ({ goalId: bakeryId, eligible: [listRow(1), nested()], otherDecisions: [], retainedPanta: panta }));
+    const check = vi.fn(async () => ({ ...listCheck(1), found: 'changed' as const, result: 'changed' as const }));
+    const view = mountCampaignShortlist(host, bakeryId, read, () => ({ dispose() {} }), true, undefined, { read: vi.fn(), check });
+    await loadView();
+    const control = () => from === 'nested' ? [...rowOf(host, 2).querySelectorAll('details details > summary')].at(-1) as HTMLElement
+      : [...host.querySelectorAll<HTMLElement>(from === 'Prepare application' ? '.vacancy-shelf button[aria-label*="Panta"]' : 'button')]
+        .find(button => button.textContent === from)!;
+    if (from === 'nested') {
+      for (let node = control().closest('details'); node; node = node.parentElement!.closest('details')) node.open = true;
+    }
+    const open = host.querySelectorAll('details[open]').length;
+    control().focus();
+    const old = control();
+    rowOf(host, 1).querySelector<HTMLButtonElement>('.vacancy-check button')!.click();
+    await vi.waitFor(() => expect(control()).not.toBe(old));
+    expect(document.activeElement, from).toBe(control());
+    expect(host.querySelectorAll('details[open]'), from).toHaveLength(open);
+    view.dispose();
+    host.remove();
+  }
+});
+
+it.each(['changed', 'closed'] as const)('reads a %s row again after an answer which says it was replaced', async found => {
+  const host = document.body.appendChild(document.createElement('main'));
+  const reason = 'A newer search read this posting again and replaced this result, so start a new campaign to assess it.';
+  const read = vi.fn(async () => ({ goalId: bakeryId, eligible: [], otherDecisions: [{ ...closedRow(1), holds: [reason],
+    sourceCheck: undefined }] }))
+    .mockImplementationOnce(async () => ({ goalId: bakeryId, eligible: [], otherDecisions: [closedRow(1)] as never }));
+  const check = vi.fn(async () => ({ ...listCheck(1), found, replaced: true, result: found }));
+  const view = mountCampaignShortlist(host, bakeryId, read, undefined, undefined, undefined, { read: vi.fn(), check });
+  await loadView();
+  const press = host.querySelector<HTMLButtonElement>('.vacancy-check button')!;
+  press.focus(); press.click();
+  await vi.waitFor(() => expect(host.textContent).toContain(reason));
+  await loadView();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(document.activeElement?.textContent).toBe('Campaign shortlist');
+  expect(host.textContent).toContain('A newer read of this posting replaced this saved result.');
+  view.dispose();
+});
+
+it('gives the reason of a historical row in the row, once and outside the closed section', async () => {
+  const host = document.body.appendChild(document.createElement('main'));
+  const reason = 'The search plan was renewed after this result, so start a new campaign to assess the posting again.';
+  const view = mountCampaignShortlist(host, bakeryId, async () => ({ goalId: bakeryId, eligible: [], otherDecisions: [
+    { ...closedRow(1), holds: [reason], sourceCheck: undefined }, closedRow(2),
+  ] }), undefined, undefined, undefined, { read: vi.fn(), check: vi.fn() });
+  await loadView();
+  const shown = (job: number, text: string) => [...rowOf(host, job).querySelectorAll('p')]
+    .filter(node => !node.hidden && node.textContent!.includes(text));
+  expect(shown(1, reason)).toHaveLength(1);
+  expect(shown(1, reason)[0].closest('details')).toBeNull();
+  const listed = shown(2, 'no longer lists this posting');
+  expect(listed).toHaveLength(1);
+  expect(listed[0].closest('details')).toBeNull();
+  view.dispose();
+});
+
+it('returns the focus to the retry which a failed read draws again', async () => {
+  const host = document.body.appendChild(document.createElement('main'));
+  const saved = { goalId: bakeryId, eligible: [listRow(1)], otherDecisions: [],
+    retainedPanta: assessedPantaVacancy(true, true).retainedPanta! };
+  const read = vi.fn(async (): Promise<CampaignShortlist> => { throw new Error('Unavailable'); })
+    .mockImplementationOnce(async () => saved);
+  const check = vi.fn(async () => ({ ...listCheck(1), found: 'changed' as const, result: 'changed' as const }));
+  const view = mountCampaignShortlist(host, bakeryId, read, undefined, true, undefined, { read: vi.fn(), check });
+  await loadView();
+  const retry = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Check saved shortlist again')!;
+  const old = retry();
+  old.focus();
+  rowOf(host, 1).querySelector<HTMLButtonElement>('.vacancy-check button')!.click();
+  await vi.waitFor(() => expect(retry()).not.toBe(old));
+  expect(document.activeElement).toBe(retry());
+  view.dispose();
+});
+
+it('keeps the row being read in place while the focus is on a menu which never moves', async () => {
+  const menu = document.body.appendChild(document.createElement('button'));
+  const list = await redrawnList();
+  const page = layOut(list.host);
+  const measured = vi.mocked(Element.prototype.getBoundingClientRect).getMockImplementation()!;
+  vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+    return this === menu ? new DOMRect(0, 20, 100, 40) : measured.call(this);
+  });
+  try {
+    await list.answer();
+    page.to(750);
+    menu.focus();
+    await list.arrive();
+    expect(window.scrollY).toBe(350);
+    expect(document.activeElement).toBe(menu);
+  } finally { page.restore(); list.view.dispose(); }
+});
+
+it('holds the row which fills the window, not one which is nearly gone', async () => {
+  const list = await redrawnList();
+  const page = layOut(list.host);
+  try {
+    await list.answer();
+    // Only the last 20 of the row which will move to the other decisions are left.
+    page.to(680);
+    const height = page.heightOf(rowOf(list.host, 2));
+    await list.arrive();
+    expect(page.heightOf(rowOf(list.host, 2))).toBe(height);
+  } finally { page.restore(); list.view.dispose(); }
 });

@@ -99,17 +99,17 @@ fn unusable_reason(
         let (revision, plan) = current_plan(tx, newer)?;
         let control = crate::campaign::worker::settings(tx, &newer.to_string(), revision)?;
         return Ok(if plan.goal_id != binding.goal_id {
-            "A search for another goal read this posting again and replaced this result. Start a new campaign for this goal to assess the newer read."
+            "A search for another goal read this posting again and replaced this result, so start a new campaign for this goal to assess the newer read."
         } else if plan.matching.is_none() {
-            "A newer search read this posting again and replaced this result. That search has no matching criteria, so it did not assess the posting. Start a new campaign with matching criteria."
+            "A newer search without matching criteria read this posting again and replaced this result, so start a new campaign with matching criteria."
         } else if control.revoked {
-            "A newer search read this posting again and replaced this result. That search was revoked before it assessed the posting. Start a new campaign to assess it."
+            "A newer search read this posting again and replaced this result but was revoked before it assessed the posting, so start a new campaign to assess it."
         } else if plan.expires_at <= at {
-            "A newer search read this posting again and replaced this result. That search ended before it assessed the posting. Start a new campaign to assess it."
+            "A newer search read this posting again and replaced this result but ended before it assessed the posting, so start a new campaign to assess it."
         } else if control.paused {
-            "A newer search read this posting again and replaced this result. The newer read is not assessed yet, and that search is paused. Choose Resume campaign in its Run settings, then Open retained candidates to assess it."
+            "A newer search read this posting again and replaced this result, and to assess the newer read you choose Resume campaign in the Run settings of that paused search, then Open retained candidates."
         } else {
-            "A newer search read this posting again and replaced this result. The newer read is not assessed yet. Choose Open retained candidates on that search to assess it."
+            "A newer search read this posting again and replaced this result, so choose Open retained candidates on that search to assess the newer read."
         });
     }
     let (revision, plan) = current_plan(tx, binding.campaign_id)?;
@@ -118,10 +118,10 @@ fn unusable_reason(
             if assessment_only {
                 // Its criteria were never the plan's, so none of them changed.
                 return Ok(
-                    "The search plan was renewed after this result. Start a new campaign to assess the posting again.",
+                    "The search plan was renewed after this result, so start a new campaign to assess the posting again.",
                 );
             }
-            "The matching criteria of this search plan changed after this result. Start a new campaign to assess the posting again."
+            "The matching criteria of this search plan changed after this result, so start a new campaign to assess the posting again."
         } else {
             "This saved result no longer passes the current eligibility check."
         },

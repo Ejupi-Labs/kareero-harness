@@ -137,8 +137,15 @@ export function mountVacancyCheck(doc: Document, reference: VacancyReference, op
     void options.adapter.check(reference).then(check => {
       const focused = doc.activeElement === action;
       show(check);
-      say(answered(check));
+      const replaced = check.replaced && check.result !== 'unconfirmed'
+        ? 'A newer read of this posting replaced this saved result.' : '';
+      say([answered(check), replaced].filter(Boolean).join(' '));
       if (check.result !== 'unconfirmed') options.onResult?.(check, focused);
+      // A page which did not move the focus leaves it at the reason for the button which went.
+      if (focused && action.hidden && (doc.activeElement === action || doc.activeElement === doc.body)) {
+        state.tabIndex = -1;
+        state.focus({ preventScroll: true });
+      }
     }, () => {
       say('Kareero could not check this vacancy. Try again.');
     }).finally(() => {
