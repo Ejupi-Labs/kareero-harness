@@ -397,11 +397,31 @@ fn parse(bytes: &[u8], target: Target) -> Outcome {
     }))
 }
 
+/// SmartRecruiters can answer for a posting which it has switched off.
+fn switched_off(bytes: &[u8], expected: &Target) -> bool {
+    #[derive(Deserialize)]
+    struct Activity {
+        id: String,
+        company: Company,
+        active: Option<bool>,
+    }
+    expected.authority == "smartrecruiters"
+        && serde_json::from_slice::<Activity>(bytes).is_ok_and(|p| {
+            p.active == Some(false)
+                && p.id == expected.posting_id
+                && p.company.identifier == expected.tenant
+        })
+}
+
+fn parse_again(bytes: &[u8], target: Target) -> Option<Outcome> {
+    (!switched_off(bytes, &target)).then(|| parse(bytes, target))
+}
+
 pub async fn read(reviewed: Target) -> Outcome {
     read_again(reviewed).await.unwrap_or(Outcome::Unavailable)
 }
 
-/// `None` means that the source answers that it no longer has the posting.
+/// `None` means that the source answers that the posting is gone or switched off.
 pub async fn read_again(reviewed: Target) -> Option<Outcome> {
     if target(&reviewed.source_url).as_ref() != Some(&reviewed) {
         return Some(Outcome::Refused);
@@ -413,7 +433,7 @@ pub async fn read_again(reviewed: Target) -> Option<Outcome> {
         return Some(Outcome::Refused);
     };
     Some(match official_get::get(host, &reviewed.api_url).await {
-        Ok(bytes) => parse(&bytes, reviewed),
+        Ok(bytes) => return parse_again(&bytes, reviewed),
         Err(ReadError::Gone) => return None,
         Err(ReadError::Unavailable) => Outcome::Unavailable,
         Err(ReadError::InvalidResponse) => Outcome::InvalidResponse,

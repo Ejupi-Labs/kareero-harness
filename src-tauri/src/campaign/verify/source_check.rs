@@ -3,6 +3,7 @@
 //! and costs nothing.
 use super::*;
 use crate::campaign::matching;
+use crate::vacancy_assessment::official_observation::OfficialIdentity;
 use provider_connections::{ats_posting, greenhouse};
 
 /// A reviewed send needs an official read younger than this. An official public
@@ -189,21 +190,22 @@ pub(crate) fn send_hold(
     })
 }
 
-/// Compare what the person's assessment read with what the source says now.
+/// Compare what one saved read saw with what the source says now.
 /// The response digest is left out: a source may date or reorder its answer
 /// without changing the posting.
-fn compare(saved: &Receipt, id: Uuid, at: i64, outcome: RouteOutcome) -> Option<Found> {
+fn compare(saved: &Receipt, at: i64, outcome: &RouteOutcome) -> Option<Found> {
     let before = saved.observation.as_ref()?;
-    let (now, same_destination) = match outcome.without_reported_page() {
+    let id = saved.id;
+    let (now, same_destination) = match outcome {
         RouteOutcome::Greenhouse(VerifyOutcome::Verified(source))
-            if saved.official_api.is_none() && source.source_url == saved.source_url =>
+            if saved.official_api.is_none() =>
         {
-            (OfficialObservation::from_greenhouse(id, at, &source), true)
+            (OfficialObservation::from_greenhouse(id, at, source), true)
         }
         RouteOutcome::OfficialApi(ats_posting::Outcome::Verified(source)) => {
             let api = saved.official_api.as_ref()?;
             (
-                OfficialObservation::from_ats(id, at, &source)?,
+                OfficialObservation::from_ats(id, at, source)?,
                 api.apply_url == source.apply_url,
             )
         }
@@ -230,6 +232,59 @@ fn reply(status: Status, result: &str) -> Result<Value> {
     let mut view = serde_json::to_value(status).map_err(|_| Error::StoreUnavailable)?;
     view["result"] = json!(result);
     Ok(view)
+}
+
+/// Save the answer on every saved read of the same posting, whichever goal, plan
+/// or search saved it, so that none stays sendable after the source withdrew it.
+fn save_for_posting(
+    tx: &Transaction<'_>,
+    posting: &OfficialIdentity,
+    at: i64,
+    found: impl Fn(&Receipt) -> Option<Found>,
+) -> Result<()> {
+    let attempts = tx
+        .prepare("SELECT id,campaign,revision FROM attempts WHERE status='completed'")
+        .map_err(database_error)?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(database_error)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(database_error)?;
+    for (operation, campaign, revision) in attempts {
+        let (Ok(id), Ok(campaign)) = (Uuid::parse_str(&operation), Uuid::parse_str(&campaign))
+        else {
+            continue;
+        };
+        // A record which cannot be read cannot be sent from either.
+        let Ok(Some(mut evidence)) = historical_attempt(tx, campaign, id, revision) else {
+            continue;
+        };
+        let mut answered = false;
+        for row in &mut evidence.postings {
+            if row
+                .observation
+                .as_ref()
+                .is_some_and(|saved| saved.identity == *posting)
+                && let Some(found) = found(row)
+            {
+                row.later_check = Some(LaterCheck { at, found });
+                answered = true;
+            }
+        }
+        if answered {
+            tx.execute(
+                "UPDATE attempts SET evidence=?2 WHERE id=?1",
+                params![operation, wire(&evidence)?],
+            )
+            .map_err(database_error)?;
+        }
+    }
+    Ok(())
 }
 
 /// One read of the official posting which the person asked for.
@@ -264,29 +319,26 @@ where
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database_error)?;
-    let binding = &selected.binding;
-    let mut evidence = historical_attempt(
-        &tx,
-        binding.campaign_id,
-        binding.operation_id,
-        binding.revision,
-    )?
-    .ok_or(Error::ReviewUnavailable)?;
-    let row = evidence
-        .postings
-        .iter_mut()
-        .find(|row| row.id == binding.verification_id)
-        .ok_or(Error::ReviewUnavailable)?;
+    let pressed = saved_receipt(&tx, &selected.binding)?.ok_or(Error::ReviewUnavailable)?;
+    let posting = &pressed
+        .observation
+        .as_ref()
+        .ok_or(Error::ReviewUnavailable)?
+        .identity;
     let at = clock();
-    let found = match reread {
-        Reread::Gone => Some(Found::Closed),
-        Reread::Answered(outcome) => compare(row, binding.verification_id, at, *outcome),
+    let answer = match reread {
+        Reread::Gone => None,
+        Reread::Answered(outcome) => Some(outcome.without_reported_page()),
     };
-    let Some(found) = found else {
+    let against = |saved: &Receipt| match &answer {
+        None => Some(Found::Closed),
+        Some(outcome) => compare(saved, at, outcome),
+    };
+    let Some(found) = against(&pressed) else {
         return reply(describe(&tx, &selected, at)?, "unconfirmed");
     };
-    row.later_check = Some(LaterCheck { at, found });
-    update(tx, binding.campaign_id, binding.operation_id, &evidence)?;
+    save_for_posting(&tx, posting, at, against)?;
+    tx.commit().map_err(database_error)?;
     let result = serde_json::to_value(found).map_err(|_| Error::StoreUnavailable)?;
     reply(
         status(root, campaign_id, assessment_id, at)?,

@@ -17,7 +17,7 @@ export const campaignStates = {
 };
 export const attemptStates = {
   completed: 'Search completed', partial: 'Search incomplete', unavailable: 'Provider unavailable',
-  not_sent: 'Not sent: no connection', rejected: 'Provider rejected the request', invalid_response: 'Search could not be verified',
+  not_sent: 'Not sent: no connection. Check the network, any sign-in page it shows and the device clock; a proxy is not used', rejected: 'Provider rejected the request', invalid_response: 'Search could not be verified',
   uncertain: 'Search outcome unconfirmed',
 };
 type Lead = { title: string; sourceUrl: string };

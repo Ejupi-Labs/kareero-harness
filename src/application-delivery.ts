@@ -73,7 +73,7 @@ function statusText(state: DeliveryState) {
   switch (state.kind) {
     case 'can_inspect': return 'Inspect the official form in Chrome before selecting any data.';
     case 'ready': return 'Open the reviewed form and attach the tab from Kareero Companion in Chrome.';
-    case 'not_available': return 'Kareero could not verify a supported browser form for this posting.';
+    case 'not_available': return 'Kareero could not verify a supported browser form for this posting. A browser form also needs the plan that found the vacancy, neither renewed, paused nor revoked. You can apply on the site yourself.';
     case 'needs_pairing': return 'Set up Kareero Companion in Chrome to use the browser form.';
     case 'awaiting_person': return 'This page needs your attention in Chrome. Kareero has paused the browser action.';
     case 'permission_required': return 'Chrome needs permission for this site. Use Open approved page in Kareero Companion to review the request.';

@@ -46,6 +46,9 @@ impl Error {
             Some("store_unavailable") => "store_unavailable",
             Some("write_outcome_unknown") => "write_outcome_unknown",
             Some("validation") => "validation",
+            Some("vacancy_changed") => "vacancy_changed",
+            Some("vacancy_check_needed") => "vacancy_check_needed",
+            Some("vacancy_closed") => "vacancy_closed",
             _ => "companion_unavailable",
         };
         Self {
@@ -808,6 +811,14 @@ pub fn stop(root: &Path, goal_id: Uuid, approval: Approval) -> Result<Status> {
 #[cfg(test)]
 mod host_refusal_tests {
     use super::*;
+
+    #[test]
+    fn a_refused_vacancy_check_keeps_its_reason() {
+        for code in ["vacancy_check_needed", "vacancy_changed", "vacancy_closed"] {
+            let error = Error::from_host(&serde_json::json!({ "code": code }));
+            assert_eq!(error.code, code);
+        }
+    }
 
     #[test]
     fn a_personal_letter_refused_by_the_host_still_names_the_letter() {

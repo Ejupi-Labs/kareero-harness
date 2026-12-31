@@ -6,7 +6,7 @@ const URL: &str = "https://boards.greenhouse.io/synthetic/jobs/42";
 const DAY: i64 = 86_400;
 
 struct Vacancy {
-    dir: tempfile::TempDir,
+    dir: std::rc::Rc<tempfile::TempDir>,
     goal: Uuid,
     campaign: Uuid,
     assessment: Uuid,
@@ -63,7 +63,11 @@ fn review_plan(goal: Uuid, campaign: Uuid, label: &str, at: i64) -> Review {
 
 /// Approve a one-hour plan, find one vacancy and assess it, all `age` ago.
 fn found(age: i64) -> Vacancy {
-    let dir = tempfile::tempdir().unwrap();
+    found_in(std::rc::Rc::new(tempfile::tempdir().unwrap()), age)
+}
+
+/// The same, for another goal and plan in an existing store.
+fn found_in(dir: std::rc::Rc<tempfile::TempDir>, age: i64) -> Vacancy {
     let root = dir.path();
     let goal = Uuid::new_v4();
     GoalStore::new(root)
@@ -349,4 +353,28 @@ fn an_unconfirmed_check_saves_nothing() {
     }
     assert_eq!(stored(), before);
     assert_eq!(hold(&vacancy), Some("vacancy_check_needed"));
+}
+
+#[test]
+fn a_check_answers_for_every_saved_read_of_the_same_posting() {
+    let older = found(DAY - 7200);
+    let newer = found_in(older.dir.clone(), DAY / 2);
+    assert_eq!(hold(&newer), None);
+    usable(&newer).unwrap();
+
+    assert_eq!(
+        check(&older, source_check::Reread::Gone)["result"],
+        "closed"
+    );
+    assert_eq!(hold(&newer), Some("vacancy_closed"));
+    assert_eq!(usable(&newer), Err(Error::ReviewUnavailable));
+
+    assert_eq!(check(&older, read_of(CONTENT))["result"], "unchanged");
+    assert_eq!(hold(&newer), None);
+    usable(&newer).unwrap();
+
+    let changed = "<p>Weekly hours: 30 hours</p><h2>Requirements</h2><p>None</p>";
+    assert_eq!(check(&older, read_of(changed))["result"], "changed");
+    assert_eq!(hold(&newer), Some("vacancy_changed"));
+    assert_eq!(usable(&newer), Err(Error::ReviewUnavailable));
 }

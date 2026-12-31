@@ -297,3 +297,19 @@ async fn a_source_without_the_posting_answers_gone() {
         assert!(matches!(bytes, Err(ReadError::Gone)));
     }
 }
+
+#[test]
+fn a_posting_which_says_it_is_not_active_is_gone_on_a_second_read() {
+    let target = target(SMART).unwrap();
+    let again = |value: &Value| parse_again(&serde_json::to_vec(value).unwrap(), target.clone());
+    let mut off = smart();
+    off["active"] = json!(false);
+    assert!(again(&off).is_none());
+    // A switched-off posting need not keep its advertisement.
+    off.as_object_mut().unwrap().remove("jobAd");
+    assert!(again(&off).is_none());
+    // Another posting's answer says nothing about this one.
+    off["id"] = json!("1");
+    assert!(matches!(again(&off), Some(Outcome::InvalidResponse)));
+    assert!(matches!(again(&smart()), Some(Outcome::Verified(_))));
+}

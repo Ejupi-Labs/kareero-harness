@@ -5,8 +5,8 @@ commands.allow = ["prepare_vacancy_read", "dismiss_vacancy_read", "confirm_vacan
 
 [[permission]]
 identifier = "allow-local-vacancy-assessments"
-description = "Review, explicitly save, and reopen local assessments of vacancies kept with a saved goal."
-commands.allow = ["list_assessment_postings", "preview_vacancy_assessment", "save_vacancy_assessment", "check_vacancy_assessment", "list_vacancy_assessments", "list_goal_campaign_shortlist"]
+description = "Review, explicitly save, and reopen local assessments of vacancies kept with a saved goal, and check a campaign vacancy's official posting again when the person asks."
+commands.allow = ["list_assessment_postings", "preview_vacancy_assessment", "save_vacancy_assessment", "check_vacancy_assessment", "list_vacancy_assessments", "list_goal_campaign_shortlist", "read_vacancy_check", "check_vacancy_again"]
 
 [[permission]]
 identifier = "allow-person-retained-search"
