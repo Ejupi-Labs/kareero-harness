@@ -730,7 +730,8 @@ it('says that a placement refused for an old check stays reserved, until a newer
     .toEqual(['status', 'open', 'review', 'place', 'status', 'status']);
 });
 
-const placedRecord = { ...attempt, revision: 3, kind: 'uncertain', phase: 'placed' } as const;
+// The submission was approved in the record, and the claim which would send it was refused.
+const approvedRecord = { ...attempt, revision: 4, kind: 'uncertain', phase: 'approved' } as const;
 const refusedSubmission = (code: string, after: () => DeliveryState, arrange: () => void = () => {}) =>
   (command: DeliveryCommand): DeliveryState | Promise<DeliveryState> => {
     if (command.action === 'open') return letter;
@@ -752,7 +753,7 @@ async function submit() {
 it('says that Kareero will not submit a form refused for an old check, also after a newer check', async () => {
   let asked = 0;
   const screen = checkedDelivery(refusedSubmission('vacancy_check_needed',
-    () => asked++ ? { ...placedRecord, requestId: id(40) } : { kind: 'ready' }, () => screen.age()));
+    () => asked++ ? { ...approvedRecord, requestId: id(40) } : { kind: 'ready' }, () => screen.age()));
   await submit();
   const stopped = 'Kareero did not submit the form and will not submit it. What it filled in is still in your browser. If you still want to apply, submit it there yourself.';
   expect(feedback()).toBe(tooOld + ' ' + stopped);
