@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 krilla = { version = "=0.8.2", default-features = false }
 parley = { version = "=0.14.0", default-features = false, features = ["std", "complex-scripts"] }
+# The part of parley which says where letters start and which way they run.
+parley_engine = { version = "=0.14.0", default-features = false, features = ["std", "complex-scripts"] }
 skrifa = "=0.42.1"
 icu_properties = "=2.4.0"
 write-fonts = "=0.48.1"

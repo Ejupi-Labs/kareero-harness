@@ -3,6 +3,8 @@
 //! something else.
 
 mod common;
+#[path = "common/parts.rs"]
+mod parts;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -11,6 +13,8 @@ use pdf_document::{
     Answer, Direction, Document, Line, ReadLine, Reading, Refusal, RegionalForm, Style, read, write,
 };
 use serde_json::Value;
+
+use parts::{LAST_LINE, Parts, find, refused};
 
 fn folder(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
@@ -410,121 +414,6 @@ fn files_of_the_first_writer_stay_readable() {
 
 // Changed files.
 
-const LAST_LINE: &[u8] = b"%pdf-document writer 1\n";
-
-fn find(data: &[u8], what: &[u8]) -> Option<usize> {
-    data.windows(what.len()).position(|at| at == what)
-}
-
-/// A file as its objects, each with its stream decompressed, so that a test can
-/// change one and put the file together again.
-#[derive(Clone)]
-struct Parts {
-    objects: Vec<(String, Option<Vec<u8>>)>,
-    trailer: String,
-}
-
-impl Parts {
-    fn of(bytes: &[u8]) -> Self {
-        let mut rest = &bytes[find(bytes, b"1 0 obj").expect("objects")..];
-        let mut objects = Vec::new();
-        while !rest.starts_with(b"xref") {
-            let start = find(rest, b"obj\n").expect("an object") + 4;
-            let end = find(rest, b"endobj").expect("its end");
-            let stream = find(&rest[..end], b"\nstream\n");
-            let (head, stream, end) = match stream {
-                None => (&rest[start..end - 1], None, end),
-                Some(at) => {
-                    let head = String::from_utf8_lossy(&rest[start..at]).into_owned();
-                    let length: usize = head
-                        .split("/Length ")
-                        .nth(1)
-                        .and_then(|after| after.split(['/', '>']).next())
-                        .and_then(|digits| digits.trim().parse().ok())
-                        .expect("a length");
-                    let body = &rest[at + 8..at + 8 + length];
-                    let body = if head.contains("/FlateDecode") {
-                        miniz_oxide::inflate::decompress_to_vec_zlib(body).expect("a stream")
-                    } else {
-                        body.to_vec()
-                    };
-                    let after = at + 8 + length;
-                    let end = after + find(&rest[after..], b"endobj").expect("its end");
-                    (&rest[start..at], Some(body), end)
-                }
-            };
-            objects.push((String::from_utf8(head.to_vec()).expect("text"), stream));
-            rest = &rest[end + 7..];
-        }
-        let from = find(rest, b"trailer\n").expect("a trailer") + 8;
-        let to = find(rest, b"\nstartxref").expect("its end");
-        Self {
-            objects,
-            trailer: String::from_utf8(rest[from..to].to_vec()).expect("text"),
-        }
-    }
-
-    fn bytes(&self) -> Vec<u8> {
-        let mut bytes = b"%PDF-1.7\n%\x80\x80\x80\x80\n\n".to_vec();
-        let mut places = Vec::new();
-        for (number, (head, stream)) in self.objects.iter().enumerate() {
-            places.push(bytes.len());
-            bytes.extend(format!("{} 0 obj\n", number + 1).bytes());
-            match stream {
-                None => bytes.extend(head.bytes()),
-                Some(body) => {
-                    let mut head = head.replace("/Filter/FlateDecode", "");
-                    let from = head.find("/Length ").expect("a length") + 8;
-                    let to = from + head[from..].find(['/', '>']).expect("its end");
-                    head.replace_range(from..to, &body.len().to_string());
-                    bytes.extend(head.bytes());
-                    bytes.extend(b"\nstream\n");
-                    bytes.extend(body);
-                    bytes.extend(b"\nendstream");
-                }
-            }
-            bytes.extend(b"\nendobj\n");
-        }
-        let table = bytes.len();
-        bytes.extend(format!("xref\n0 {}\n0000000000 65535 f\r\n", places.len() + 1).bytes());
-        for place in places {
-            bytes.extend(format!("{place:010} 00000 n\r\n").bytes());
-        }
-        bytes.extend(format!("trailer\n{}\nstartxref\n{table}\n%%EOF\n", self.trailer).bytes());
-        bytes.extend(LAST_LINE);
-        bytes
-    }
-
-    /// The number of the first object which holds `what`, in its head or stream.
-    fn holding(&self, what: &str) -> usize {
-        self.objects
-            .iter()
-            .position(|(head, stream)| {
-                head.contains(what)
-                    || stream
-                        .as_ref()
-                        .is_some_and(|body| find(body, what.as_bytes()).is_some())
-            })
-            .unwrap_or_else(|| panic!("no object holds {what}"))
-    }
-
-    fn head(mut self, holding: &str, from: &str, to: &str) -> Vec<u8> {
-        let at = self.holding(holding);
-        let head = &mut self.objects[at].0;
-        assert!(head.contains(from), "{from} in {head}");
-        *head = head.replacen(from, to, 1);
-        self.bytes()
-    }
-
-    fn stream(mut self, holding: &str, from: &str, to: &str) -> Vec<u8> {
-        let at = self.holding(holding);
-        let body = self.objects[at].1.as_mut().expect("a stream");
-        let found = find(body, from.as_bytes()).unwrap_or_else(|| panic!("no {from}"));
-        body.splice(found..found + from.len(), to.bytes());
-        self.bytes()
-    }
-}
-
 /// The file which the changes start from: two lines written from left to right,
 /// a line of two Hebrew words, and a line with a replacement text on the page.
 fn original() -> (Document, Vec<u8>, Parts) {
@@ -544,12 +433,6 @@ fn original() -> (Document, Vec<u8>, Parts) {
     // Put together again without a change, it reads the same.
     assert_eq!(read(&parts.bytes()), read(&bytes));
     (input, bytes, parts)
-}
-
-fn refused(bytes: &[u8], reason: &str) {
-    assert_eq!(read(bytes).map_err(|refusal| refusal.to_string()), {
-        Err(format!("the PDF is refused: {reason}"))
-    });
 }
 
 #[test]
@@ -617,7 +500,7 @@ fn right_to_left_words_in_the_wrong_places_are_refused() {
         .splice(start..end, moved);
     refused(
         &changed.bytes(),
-        "right-to-left words stand in the wrong places",
+        "right-to-left text stands in the wrong places",
     );
 }
 
@@ -817,17 +700,4 @@ fn a_damaged_file_is_refused() {
     let at = own.objects.len() - 1;
     own.objects[at].0 = format!("<</Length {} 0 R>>\nstream\nx\nendstream", at + 1);
     refused(&own.bytes(), "a stream does not state its length");
-    // A stream which decompresses to far more than any page.
-    let bomb = miniz_oxide::deflate::compress_to_vec_zlib(&vec![b' '; 100 << 20], 9);
-    let mut large = parts.clone();
-    let page = large.holding("BT");
-    large.objects[page] = (
-        format!("<</Length {}/Filter/FlateDecode>>\nstream\n", bomb.len()),
-        None,
-    );
-    let mut file = large.bytes();
-    let at = find(&file, b"/Filter/FlateDecode>>\nstream\n\n").expect("the stream") + 29;
-    file.splice(at..at + 1, bomb.iter().copied());
-    // The table of places moved with the insertion, so it is put right.
-    assert!(matches!(read(&file), Err(Refusal::Refused(_))));
 }

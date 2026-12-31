@@ -49,12 +49,15 @@ pub(crate) fn is_invisible_sign(character: char) -> bool {
 
 /// Controls, line and paragraph separators, the byte order mark, the sign for a
 /// removed object and two code points which are no characters. A library would
-/// drop them or refuse the file.
+/// drop them or refuse the file. And the deprecated format characters U+206A to
+/// U+206F, which draw nothing and which no file of the writer could be read
+/// back with.
 fn cannot_be_written(character: char) -> bool {
     character.is_control()
         || matches!(
             character,
-            '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffc}' | '\u{fffe}' | '\u{ffff}'
+            '\u{2028}' | '\u{2029}' | '\u{206a}'
+                ..='\u{206f}' | '\u{feff}' | '\u{fffc}' | '\u{fffe}' | '\u{ffff}'
         )
 }
 
@@ -97,11 +100,16 @@ pub(crate) fn check(chain: &[Face], document: &Document) -> Option<Answer> {
                 base = None;
                 continue;
             }
+            // A Korean tone mark over an ASCII letter comes out as a letter of
+            // several glyphs, which no reading of the file takes.
+            let tone_over_ascii = matches!(character, '\u{302e}' | '\u{302f}')
+                && base.is_some_and(|base| base.is_ascii_alphanumeric());
             base = Some(character);
             if scripts.get(character) == Script::Han && chinese.last() != Some(&line) {
                 chinese.push(line);
             }
             if cannot_be_written(character)
+                || tone_over_ascii
                 || !needs_no_glyph(character)
                     && !charmaps
                         .iter()

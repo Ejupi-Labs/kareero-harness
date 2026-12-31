@@ -601,6 +601,7 @@ dependencies = [
  "krilla",
  "miniz_oxide 0.8.9",
  "parley",
+ "parley_engine",
  "serde_json",
  "sha2",
  "skrifa",

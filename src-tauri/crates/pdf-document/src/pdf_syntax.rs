@@ -15,7 +15,7 @@ pub(crate) type Wrong = &'static str;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
     Null,
-    Bool,
+    Bool(bool),
     Number(f64),
     Name(Vec<u8>),
     Text(Vec<u8>),
@@ -158,7 +158,8 @@ impl<'a> Parser<'a> {
             return self.hexadecimal().map(Value::Text);
         }
         match self.word() {
-            b"true" | b"false" => Ok(Value::Bool),
+            b"true" => Ok(Value::Bool(true)),
+            b"false" => Ok(Value::Bool(false)),
             b"null" => Ok(Value::Null),
             word => {
                 if word.is_empty() || !word.iter().all(|byte| b"+-.0123456789".contains(byte)) {

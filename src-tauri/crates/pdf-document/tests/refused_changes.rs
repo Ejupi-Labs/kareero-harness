@@ -1,0 +1,507 @@
+//! Files of the writer changed so that the page shows something else than the
+//! file says, or so that reading them costs without end. Each rule of the reader
+//! has a change here which it alone refuses, with its reason.
+
+mod common;
+#[path = "common/parts.rs"]
+mod parts;
+
+use std::time::{Duration, Instant};
+
+use miniz_oxide::deflate::compress_to_vec_zlib;
+use pdf_document::{Direction, read};
+
+use parts::{Parts, find, refused, written};
+
+const OTHER_TEXT: &str = "replacement text differs from its glyphs";
+const MOVED: &str = "text does not stand where it is read";
+const IN_THE_WRONG_PLACES: &str = "right-to-left text stands in the wrong places";
+
+const ENGLISH: [&str; 3] = [
+    "Paid 1000 euro",
+    "John is better than Mary",
+    "I am not a thief.",
+];
+
+fn english() -> Parts {
+    Parts::of(&written("en", Direction::LeftToRight, &ENGLISH))
+}
+
+/// What a `TJ` shows: the two bytes of a code as they stand in the string, or a
+/// step between two codes.
+#[derive(Clone)]
+enum Item {
+    Code(Vec<u8>),
+    Step(String),
+}
+
+fn code(item: &Item) -> u16 {
+    let Item::Code(written) = item else {
+        panic!("a step");
+    };
+    let mut bytes = Vec::new();
+    let mut at = 0;
+    while at < written.len() {
+        let (byte, length) = byte_of(&written[at..]);
+        bytes.push(byte);
+        at += length;
+    }
+    u16::from_be_bytes(bytes.try_into().expect("two bytes"))
+}
+
+/// The first byte of a string as it is written, and how long it is there.
+fn byte_of(written: &[u8]) -> (u8, usize) {
+    match written {
+        [b'\\', digit @ b'0'..=b'7', second, third, ..] => (
+            (digit - b'0') * 64 + (second - b'0') * 8 + (third - b'0'),
+            4,
+        ),
+        [b'\\', b'n', ..] => (b'\n', 2),
+        [b'\\', b'r', ..] => (b'\r', 2),
+        [b'\\', b't', ..] => (b'\t', 2),
+        [b'\\', b'b', ..] => (8, 2),
+        [b'\\', b'f', ..] => (12, 2),
+        [b'\\', escaped, ..] => (*escaped, 2),
+        [byte, ..] => (*byte, 1),
+        [] => panic!("a cut string"),
+    }
+}
+
+fn items(mut shown: &[u8]) -> Vec<Item> {
+    let mut items = Vec::new();
+    while let Some(&first) = shown.first() {
+        if first == b'(' {
+            shown = &shown[1..];
+            while shown[0] != b')' {
+                let one = byte_of(shown).1;
+                let two = byte_of(&shown[one..]).1;
+                items.push(Item::Code(shown[..one + two].to_vec()));
+                shown = &shown[one + two..];
+            }
+            shown = &shown[1..];
+        } else {
+            let end = shown.iter().position(|&b| b == b'(').unwrap_or(shown.len());
+            items.push(Item::Step(
+                String::from_utf8_lossy(&shown[..end]).into_owned(),
+            ));
+            shown = &shown[end..];
+        }
+    }
+    items
+}
+
+fn show(items: &[Item]) -> Vec<u8> {
+    let mut shown = b"[".to_vec();
+    for item in items {
+        match item {
+            Item::Code(code) => {
+                shown.push(b'(');
+                shown.extend(code);
+                shown.push(b')');
+            }
+            Item::Step(step) => shown.extend(format!(" {step} ").bytes()),
+        }
+    }
+    shown.extend(b"]TJ");
+    shown
+}
+
+/// Change what the marked sequence `number` of the first page shows.
+fn rewritten(parts: &Parts, number: usize, change: impl Fn(Vec<Item>) -> Vec<u8>) -> Vec<u8> {
+    let mut parts = parts.clone();
+    let page = parts.holding("BT");
+    let body = parts.objects[page].1.as_mut().expect("a stream");
+    let from = find(body, format!("/MCID {number}>>BDC").as_bytes()).expect("the line");
+    let start = from
+        + find(&body[from..], b"Tm\n").map_or_else(
+            || find(&body[from..], b"Tm[").expect("its place") + 2,
+            |at| at + 3,
+        );
+    let end = start + find(&body[start..], b"]TJ").expect("its end");
+    let shown = change(items(&body[start + 1..end]));
+    body.splice(start..end + 3, shown);
+    parts.bytes()
+}
+
+fn utf16(text: &str) -> String {
+    let units: String = text
+        .encode_utf16()
+        .map(|unit| format!("{unit:04X}"))
+        .collect();
+    format!("FEFF{units}")
+}
+
+/// The codes `from..to` of a line, with a replacement text around them.
+fn replaced(parts: &Parts, line: usize, from: usize, to: usize, text: &str) -> Vec<u8> {
+    rewritten(parts, line, |items| {
+        let at: Vec<usize> = (0..items.len())
+            .filter(|&at| matches!(items[at], Item::Code(_)))
+            .collect();
+        let (from, to) = (at[from], at[to - 1] + 1);
+        [
+            show(&items[..from]),
+            format!("\n/Span<</ActualText<{}>>>BDC\n", utf16(text)).into_bytes(),
+            show(&items[from..to]),
+            b"\nEMC\n".to_vec(),
+            show(&items[to..]),
+        ]
+        .concat()
+    })
+}
+
+#[test]
+fn another_amount_or_sentence_over_several_glyphs_is_refused() {
+    let parts = english();
+    // The digits of "1000", which start at the sixth glyph.
+    for amount in ["1000000", "0001", "100"] {
+        refused(&replaced(&parts, 0, 5, 9, amount), OTHER_TEXT);
+    }
+    refused(&replaced(&parts, 0, 5, 7, "110"), OTHER_TEXT);
+    refused(
+        &replaced(&parts, 1, 0, ENGLISH[1].len(), "Mary is better than John"),
+        OTHER_TEXT,
+    );
+    // Also the same text again: the writer replaces no letters of this font.
+    refused(&replaced(&parts, 0, 5, 9, "1000"), OTHER_TEXT);
+}
+
+#[test]
+fn a_glyph_cannot_be_read_as_nothing() {
+    let parts = english();
+    let not = ENGLISH[2].find("not").expect("the word");
+    for text in ["", "\u{200b}"] {
+        refused(&replaced(&parts, 2, not, not + 1, text), OTHER_TEXT);
+    }
+    // A space read as a sign which draws nothing still takes its room.
+    refused(
+        &replaced(&parts, 2, not + 3, not + 4, "\u{200b}"),
+        OTHER_TEXT,
+    );
+    // One glyph read as more than it shows.
+    refused(&replaced(&parts, 2, not, not + 1, "no"), OTHER_TEXT);
+}
+
+#[test]
+fn widths_which_differ_from_the_font_are_refused() {
+    let parts = english();
+    let font = parts.holding("/CIDFontType2");
+    let head = parts.objects[font].0.clone();
+    let from = head.find("/W[").expect("widths") + 3;
+    let to = from + head[from..].find(']').expect("their end");
+    let numbers: Vec<&str> = head[from..to].split(' ').collect();
+    let with = |widths: String| {
+        let mut changed = parts.clone();
+        changed.objects[font].0 = format!("{}{widths}{}", &head[..from], &head[to..]);
+        changed.bytes()
+    };
+    let differs = "a width differs from its font";
+    refused(&with(String::new()), differs);
+    let mut one = numbers.clone();
+    one[5] = "20";
+    refused(&with(one.join(" ")), differs);
+    let twice = format!("{} 0 0 500", numbers.join(" "));
+    refused(&with(twice), "the widths are wrong");
+    // Ranges over every code, as often as the file has room.
+    let started = Instant::now();
+    refused(&with("0 65534 0 ".repeat(80_000)), "the widths are wrong");
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn text_drawn_back_over_itself_is_refused() {
+    let parts = english();
+    // A step of nearly half the size back, as between "i" and "l".
+    let back = rewritten(&parts, 1, |mut items| {
+        let at = items
+            .iter()
+            .position(|item| matches!(item, Item::Code(_)))
+            .expect("a code");
+        items.insert(at + 5, Item::Step("490".into()));
+        show(&items)
+    });
+    refused(&back, MOVED);
+    // The four digits of the amount, each before the one read earlier.
+    let reversed = rewritten(&parts, 0, |items| {
+        let mut changed = Vec::new();
+        let mut codes = 0;
+        for item in items {
+            if matches!(item, Item::Code(_)) {
+                // A digit of Noto Sans is 572 units wide.
+                if (6..9).contains(&codes) {
+                    changed.push(Item::Step("1144".into()));
+                }
+                codes += 1;
+            }
+            changed.push(item);
+        }
+        show(&changed)
+    });
+    refused(&reversed, MOVED);
+}
+
+/// The code which the only map of a file gives a character.
+fn code_of(parts: &Parts, character: char) -> u16 {
+    let map = parts.holding("beginbfchar");
+    let map = String::from_utf8_lossy(parts.objects[map].1.as_ref().expect("a stream"));
+    let entry = format!("> <{:04X}>", u32::from(character));
+    let at = map.find(&entry).expect("an entry");
+    u16::from_str_radix(&map[at - 4..at], 16).expect("a code")
+}
+
+#[test]
+fn digits_words_and_addresses_of_a_right_to_left_line_stand_in_their_places() {
+    for (language, line, others) in [
+        (
+            "ar",
+            "الهاتف: 055 1234567",
+            &[
+                "الهاتف: 055 7654321",
+                "الهاتف: 1234567 055",
+                "الهاتف: 055 1234576",
+                "الهاتف: 0551 234567",
+            ][..],
+        ),
+        (
+            "he",
+            "ניסיון 2019-2021",
+            &["ניסיון 2012-2019", "ניסיון 2021-2019", "2019-2021 ניסיון"],
+        ),
+        (
+            "he",
+            "דואר maria@example.com",
+            &[
+                "דואר maira@example.com",
+                "דואר example@maria.com",
+                "דואר maria.example@com",
+            ],
+        ),
+        (
+            "ar",
+            "أعمل في Microsoft Excel منذ سنوات",
+            &["أعمل في Excel Microsoft منذ سنوات"],
+        ),
+    ] {
+        let bytes = written(language, Direction::RightToLeft, &[line]);
+        let parts = Parts::of(&bytes);
+        for other in others {
+            let changed = parts
+                .clone()
+                .head("/ActualText", &utf16(line), &utf16(other));
+            refused(&changed, IN_THE_WRONG_PLACES);
+        }
+    }
+    // The same on the page: two digits change places there, not in the tags.
+    let parts = Parts::of(&written(
+        "ar",
+        Direction::RightToLeft,
+        &["الهاتف: 055 1234567"],
+    ));
+    let [one, two] = ['1', '2'].map(|digit| code_of(&parts, digit));
+    let swapped = rewritten(&parts, 0, |mut items| {
+        let [first, second] = [one, two].map(|wanted| {
+            items
+                .iter()
+                .position(|item| matches!(item, Item::Code(_)) && code(item) == wanted)
+                .expect("a digit")
+        });
+        items.swap(first, second);
+        show(&items)
+    });
+    refused(&swapped, IN_THE_WRONG_PLACES);
+}
+
+/// Lines which wrap, with a mark of direction which nothing closes.
+#[test]
+fn an_unclosed_mark_of_direction_over_wrapped_lines_comes_back() {
+    let words = "אבג \u{202d}דהו abc 123 ".repeat(30);
+    written("he", Direction::RightToLeft, &[words.trim_end()]);
+}
+
+#[test]
+fn a_glyph_of_the_east_asian_font_fits_its_width_and_has_an_outline() {
+    let parts = Parts::of(&written("ja", Direction::LeftToRight, &["漢字 〜 ～"]));
+    let font = parts.holding("/CIDFontType0");
+    let head = parts.objects[font].0.clone();
+    let from = head.find("/W[").expect("widths") + 3;
+    let to = from + head[from..].find(']').expect("their end");
+    for widths in ["", "0 60 200"] {
+        let mut changed = parts.clone();
+        changed.objects[font].0 = format!("{}{widths}{}", &head[..from], &head[to..]);
+        refused(&changed.bytes(), "a width does not fit its glyph");
+    }
+    // The glyph of the space, said to be a letter.
+    refused(
+        &parts.clone().stream("> <0020>", "> <0020>", "> <0041>"),
+        "a glyph has no outline",
+    );
+    // Two letters, though each is a glyph of this font, are not one.
+    refused(&replaced(&parts, 0, 0, 2, "字漢"), OTHER_TEXT);
+}
+
+/// The skin tone is a second glyph of the same letter.
+#[test]
+fn the_text_of_one_letter_of_two_glyphs_counts_once() {
+    let parts = Parts::of(&written("zh", Direction::RightToLeft, &["👍🏽 ខ"]));
+    let changed = parts
+        .clone()
+        .stream("/Span<<", &utf16("👍🏽"), &utf16("👍👍🏽"));
+    refused(&changed, OTHER_TEXT);
+}
+
+fn page(parts: &Parts) -> (usize, Vec<u8>) {
+    let at = parts.holding("BT");
+    (at, parts.objects[at].1.clone().expect("a stream"))
+}
+
+#[test]
+fn a_stream_ends_with_its_compressed_data_and_within_its_limits() {
+    let parts = english();
+    let (at, content) = page(&parts);
+    let packed = compress_to_vec_zlib(&content, 6);
+    let kept = parts.clone().compressed(at, packed.clone()).bytes();
+    assert!(read(&kept).is_ok());
+    let more = [packed, b"Maria Rossi, born 1990".to_vec()].concat();
+    refused(
+        &parts.clone().compressed(at, more).bytes(),
+        "a stream cannot be decompressed",
+    );
+    let large = compress_to_vec_zlib(&vec![b' '; (4 << 20) + 1], 9);
+    refused(
+        &parts.clone().compressed(at, large).bytes(),
+        "a stream is too large",
+    );
+    // Five pages, each within the limit of one stream.
+    let lines = vec!["Paid 1000 euro"; 230];
+    let mut parts = Parts::of(&written("en", Direction::LeftToRight, &lines));
+    let pages: Vec<usize> = (0..parts.objects.len())
+        .filter(|&at| {
+            let body = parts.objects[at].1.as_deref();
+            body.is_some_and(|body| find(body, b"BDC").is_some())
+        })
+        .collect();
+    assert!(pages.len() >= 5, "{}", pages.len());
+    for at in pages {
+        let mut content = parts.objects[at].1.clone().expect("a stream");
+        content.resize((4 << 20) - 1, b' ');
+        parts = parts.compressed(at, compress_to_vec_zlib(&content, 9));
+    }
+    refused(&parts.bytes(), "the streams are too large");
+}
+
+#[test]
+fn more_glyphs_fonts_or_characters_than_a_file_holds_are_refused() {
+    let parts = english();
+    let space = code_of(&parts, ' ').to_be_bytes();
+    let many = rewritten(&parts, 0, |_| {
+        let mut shown = b"(".to_vec();
+        shown.extend(space.repeat(200_001));
+        shown.extend(b")Tj");
+        shown
+    });
+    // Uncompressed it would be larger than any file of the writer.
+    let many = Parts::of(&many);
+    let (at, content) = page(&many);
+    let many = many.compressed(at, compress_to_vec_zlib(&content, 9));
+    refused(&many.bytes(), "too many glyphs");
+
+    let mut fonts = parts.clone();
+    let resources = fonts.holding("/ProcSet");
+    let font = fonts.holding("/Type0");
+    let mut names = String::new();
+    for copy in 0..257 {
+        fonts.objects.push(fonts.objects[font].clone());
+        names += &format!("/g{copy} {} 0 R", fonts.objects.len());
+    }
+    fonts.objects[resources].0 = fonts.objects[resources]
+        .0
+        .replace("/Font<<", &format!("/Font<<{names}"));
+    fonts.trailer = fonts.trailer.replacen(
+        &format!("/Size {}", parts.objects.len() + 1),
+        &format!("/Size {}", fonts.objects.len() + 1),
+        1,
+    );
+    refused(&fonts.bytes(), "too many fonts");
+
+    let long = Parts::of(&written("he", Direction::RightToLeft, &["שלום"]));
+    let long = long.head("/ActualText", &utf16("שלום"), &utf16(&"ש".repeat(10_001)));
+    refused(&long, "a line is too long");
+}
+
+#[test]
+fn what_nobody_sees_is_that_of_the_writer_too() {
+    let parts = english();
+    let metadata = "the metadata says something else";
+    for (from, to) in [
+        ("<dc:title>", "<dc:creator>Maria</dc:creator><dc:title>"),
+        (
+            "<pdfuaid:part>",
+            "<xmp:CreateDate>2026-01-01</xmp:CreateDate><pdfuaid:part>",
+        ),
+        ("NPages>1<", "NPages>2<"),
+        (">Maria Rossi CV<", ">Another title<"),
+        ("<rdf:li>en<", "<rdf:li>it<"),
+        ("InstanceID>", "InstanceID>a"),
+    ] {
+        refused(&parts.clone().stream("xmpmeta", from, to), metadata);
+    }
+    let settings = "a setting of the file is not that of the writer";
+    refused(
+        &parts
+            .clone()
+            .head("/MarkInfo", "/Marked true", "/Marked false"),
+        settings,
+    );
+    refused(
+        &parts.clone().head(
+            "/MarkInfo",
+            "/DisplayDocTitle true",
+            "/DisplayDocTitle false",
+        ),
+        settings,
+    );
+    let mut other = parts.clone();
+    other.trailer = other.trailer.replace("/ID[(", "/ID[(Maria Rossi, ");
+    refused(
+        &other.bytes(),
+        "the identifiers are not those of the writer",
+    );
+}
+
+#[test]
+fn outline_parent_tree_and_margins_are_checked() {
+    let parts = english();
+    refused(
+        &parts
+            .clone()
+            .head("/Dest", "/Title(Maria Rossi CV)", "/Title(Another)"),
+        "the outline differs from the headings",
+    );
+    let tree = parts.holding("/StructTreeRoot/");
+    let head = &parts.objects[tree].0;
+    let from = head.find("/Nums[0 ").expect("the tree") + 8;
+    let list: usize = head[from..]
+        .split(' ')
+        .next()
+        .and_then(|number| number.parse().ok())
+        .expect("a number");
+    let mut swapped = parts.clone();
+    let names = swapped.objects[list - 1].0.clone();
+    let mut names: Vec<&str> = names
+        .trim_matches(|c| c == '[' || c == ']')
+        .split(" 0 R")
+        .map(str::trim)
+        .collect();
+    names.swap(0, 1);
+    swapped.objects[list - 1].0 = format!("[{}]", names.join(" 0 R ").trim_end());
+    refused(&swapped.bytes(), "the parent tree differs from the tags");
+    for top in ["20", "830"] {
+        let mut changed = parts.clone();
+        let (at, content) = page(&changed);
+        let from = find(&content, b"1 0 0 -1 72 ").expect("a place") + 12;
+        let to = from + find(&content[from..], b" Tm").expect("its end");
+        let mut content = content;
+        content.splice(from..to, top.bytes());
+        changed.objects[at].1 = Some(content);
+        refused(&changed.bytes(), "text stands outside the margins");
+    }
+}
