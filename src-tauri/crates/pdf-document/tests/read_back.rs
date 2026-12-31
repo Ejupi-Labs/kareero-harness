@@ -186,6 +186,18 @@ const FAMILIES: [(&str, &str, &str); 64] = [
     ("NotoSerifToto", "txo", "𞊐𞊑𞊒𞊓"),
 ];
 
+/// A letter of many characters is drawn by one glyph, which can be so wide that
+/// the box of its font reaches further than ten times its size.
+#[test]
+fn a_very_wide_letter_comes_back() {
+    let letter = format!("\u{b95}{}", "\u{bbe}".repeat(40));
+    comes_back(&document(
+        "ta",
+        Direction::LeftToRight,
+        &[(Style::Body, letter.as_str())],
+    ));
+}
+
 #[test]
 fn every_family_of_the_set_has_a_line_which_comes_back() {
     let list = std::fs::read(folder("fonts/sources.json")).expect("the list");

@@ -675,7 +675,8 @@ fn descriptor_values(descriptor: &Dict, face: &Facts) -> Result<(), Wrong> {
         }
     }
     for value in bounds {
-        if number(value)?.abs() > 10_000.0 {
+        // A font counts in 16 bits, and some letters of the set are very wide.
+        if number(value)?.abs() > 32_768.0 {
             return Err(WRONG);
         }
     }

@@ -234,6 +234,9 @@ Saving as PDF then fails, and Word remains. They are rare:
 - A lone Korean filler sign, or a lone combining mark, in a right-to-left line.
 - A Chinese or Korean tone mark, U+302A to U+302F, on some signs other than an
   ASCII letter or digit, such as a space or a punctuation mark.
+- Some texts of random characters in Javanese, Toto, Malayalam, Thaana,
+  Tifinagh or Osmanya, a row of regional indicators which make no flag, and tag
+  characters on their own.
 
 ## Committed samples
 
@@ -252,6 +255,7 @@ In the folder of the crate, `cargo test --locked`.
 | Every sample CV and letter comes back line by line with style, language and page count. | `read_back` |
 | Every family of the font set has a line which comes back. | `read_back` |
 | The committed files give their recorded answer. | `read_back` |
+| A letter of many characters, drawn by one very wide glyph, comes back. | `read_back` |
 | Lines which the map from glyphs to text alone gives wrongly come back right: shared glyphs, letters of several glyphs, blank lines. | `read_back` |
 | A file of another program is refused as not made by this writer. | `read_back` |
 | Each of these changes to a file is refused or changes the answer: one changed word, two swapped lines, moved right-to-left words, other replacement text, invisible text, text outside the margins, an attachment, a script, encryption, a missing glyph. | `read_back` |
