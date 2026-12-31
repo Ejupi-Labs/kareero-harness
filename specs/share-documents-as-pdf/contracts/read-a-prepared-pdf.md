@@ -350,8 +350,8 @@ must not be announced as the content.
 | Cannot be drawn | a font in the file cannot be loaded, or a TrueType glyph which has data for an outline cannot be drawn or draws nothing. The drawing library alone would leave such a letter out without a word |
 | Too large | one image is more than 8 MiB, or all together more than 32 MiB |
 
-The outlines are tried with the same version of the library which draws them, so
-what passes the trial is what is drawn. That version draws no glyph which is made
+TrueType outlines are tried with the same version of the library which draws them,
+so what passes the trial is what is drawn. That version draws no glyph which is made
 of more than 2,048 parts, nests them more than 64 deep or has more than 65,536
 points, and such a file is answered as not drawable. No file of the writer comes
 near these.

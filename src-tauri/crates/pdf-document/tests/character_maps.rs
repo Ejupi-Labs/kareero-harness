@@ -345,8 +345,6 @@ fn signs_which_the_east_asian_font_draws_alike_keep_their_own_text() {
     }
 }
 
-/// At the start of a line read from right to left a soft hyphen would stand where
-/// a divided word ends. No glyph is drawn for it; the tags hold it.
 /// The points of one outline, from its first one, so that where a glyph stands
 /// does not count.
 #[derive(Default)]
@@ -440,6 +438,8 @@ fn one_sign_of_a_bold_line_is_drawn_with_the_regular_file() {
     }
 }
 
+/// At the start of a line read from right to left a soft hyphen would stand where
+/// a divided word ends. No glyph is drawn for it; the tags hold it.
 #[test]
 fn a_right_to_left_line_draws_no_soft_hyphen() {
     let texts = vec![
