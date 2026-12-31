@@ -12,6 +12,23 @@ Build and run Kareero from source using the Node.js, Rust and Tauri prerequisite
 
 Close the app before upgrading or rolling back. The program and its user data have separate lifecycles. The previous program still needs a compatible data schema to open the retained data. [Linux installation and recovery](../tools/distribution/linux-install.txt) · [Windows installation and recovery](../tools/windows-installation.txt)
 
+## Copying, restoring or moving your data
+
+Some records name the folder where they were saved. They do not carry over when you copy Kareero's data folder, restore it from a backup or move it to another disk. The original folder stays as it is, and Kareero does not accept the copy in its place.
+
+On Linux, these do not carry over:
+
+- your applicant profile and the writing directions saved with it
+- followed companies, with their drafts and application history
+- applications recorded as sent elsewhere, private company notes and employer exclusions
+- assessments of openings that Kareero had verified
+- saved criteria for a Panta search. In the goal's Panta search, choose **Saved criteria** to read them, then remove them or save new ones.
+
+On every system, these do not carry over:
+
+- the record behind a letter saved as a Word file
+- the check of a search that had not finished
+
 ## Work from a saved goal
 
 1. Open **Today → Create a goal**. Save a title and an optional aim. Reopen the goal to work on its saved searches and listings.
