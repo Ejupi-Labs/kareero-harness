@@ -4,6 +4,7 @@ pub(crate) mod protected_application;
 use super::material_claim::MaterialClaim;
 use super::{
     LiveOperations,
+    employer_exclusions::{self, Contact, Mode},
     store::{self, Store, sha_hex},
     tools,
     types::*,
@@ -534,7 +535,7 @@ pub(super) fn review(
     session: &mut Session,
     mail: &impl Mail,
     draft: MailDraft<'_>,
-) -> Result<()> {
+) -> Result<EvidenceSource> {
     let recipient = address(draft.recipient)?;
     let subject = text(draft.subject, 180, false, false)?;
     let body = text(draft.body, 4000, false, true)?;
@@ -611,7 +612,7 @@ pub(super) fn review(
         batch_id: None,
         expiry_before_handoff: None,
     });
-    Ok(())
+    Ok(docs.source)
 }
 
 pub(super) const MAX_SESSION_APPLICATIONS: usize = 128;
@@ -766,15 +767,15 @@ pub(super) fn approve(
     mail: &impl Mail,
     id: &str,
     digest: &str,
-) -> Result<()> {
+) -> Result<EvidenceSource> {
     let app = session.application(id)?;
     if app.status != DeliveryStatus::Review || app.review_digest != digest {
         return Err(AgentError::new("review_changed"));
     }
-    validate_review(root, goal, app, mail)?;
+    let (_, docs) = validate_review(root, goal, app, mail)?;
     app.status = DeliveryStatus::Approved;
     app.mandate_id = Some(new_id());
-    Ok(())
+    Ok(docs.source)
 }
 
 pub(super) fn revoke(session: &mut Session, id: &str, mandate: &str) -> Result<()> {
@@ -850,6 +851,10 @@ fn claim(
         &docs.source,
         &attempt,
         super::history::SubmissionChannel::Mail,
+        Contact {
+            recipient: Some(&app.review.recipient),
+            mode: Mode::Reviewed,
+        },
     )?;
     store::claim(tx, goal, &delivery_key(&app.review)?, &attempt)?;
     app.attempt_id = Some(attempt.clone());
@@ -1226,7 +1231,7 @@ pub(super) async fn batch(
         let mut keys = HashSet::new();
         let mut approved = Vec::new();
         for item in &input.applications {
-            approve(
+            let source = approve(
                 root,
                 &input.goal_id,
                 session,
@@ -1235,6 +1240,18 @@ pub(super) async fn batch(
                 &item.review_digest,
             )?;
             let app = session.application(&item.application_id)?;
+            // Every item is checked before any is approved, and the refusal
+            // says which one it was.
+            employer_exclusions::check(
+                root,
+                tx,
+                &source,
+                Contact {
+                    recipient: Some(&app.review.recipient),
+                    mode: Mode::Reviewed,
+                },
+            )
+            .map_err(|error| error.about(&app.id))?;
             if app.review.campaign_mail.is_some() {
                 return Err(AgentError::new("individual_application_required"));
             }
@@ -1265,6 +1282,7 @@ pub(super) async fn batch(
         return Ok(change.session);
     };
     let mut status = BatchStatus::Completed;
+    let mut held = None;
     for (id, mandate) in approved {
         if expiry <= OffsetDateTime::now_utc() {
             status = BatchStatus::Expired;
@@ -1379,6 +1397,7 @@ pub(super) async fn batch(
                 if error.code != "write_outcome_unknown" && error.code != "store_unavailable" =>
             {
                 status = BatchStatus::Stopped;
+                held = employer_exclusions::stopped_list(error.code).map(|reason| (id, reason));
                 break;
             }
             Err(error) => return Err(error),
@@ -1402,7 +1421,15 @@ pub(super) async fn batch(
     }
     store
         .checkpoint(&input.goal_id, |_, session| {
-            end_batch(session, &batch_id, status)
+            end_batch(session, &batch_id, status)?;
+            let Some((id, reason)) = held else {
+                return Ok(());
+            };
+            let title = session.application(&id)?.review.vacancy_title.clone();
+            session.event(
+                "application_batch_held",
+                &format!("Kareero stopped the list before sending “{title}”: {reason}"),
+            )
         })
         .map(|(session, ())| session)
 }

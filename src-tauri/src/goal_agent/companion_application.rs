@@ -3,6 +3,7 @@
 use super::material_claim::MaterialClaim;
 use super::{
     companion_delivery::{ReviewedDocument, role_name},
+    employer_exclusions::{self, Contact},
     history,
     store::Store,
     types::*,
@@ -268,7 +269,7 @@ pub(crate) fn reserve_placement(
                 {
                     return Err(AgentError::new("application_review_changed"));
                 }
-                history::check_application(root, tx, packet.source())?;
+                history::check_application(root, tx, packet.source(), Contact::FORM)?;
                 let receipt = Receipt {
                     attempt_id: request.attempt_id,
                     review_digest: request.review_digest.clone(),
@@ -331,7 +332,7 @@ pub(crate) fn approve(
             key,
             "approve_companion_application",
             &input,
-            |_, session, materials| {
+            |tx, session, materials| {
                 let item = lookup(session, request.attempt_id)?;
                 if item.state != State::Placed
                     || item.review_digest != request.review_digest
@@ -339,7 +340,10 @@ pub(crate) fn approve(
                 {
                     return Err(AgentError::new("application_review_changed"));
                 }
-                let (_, members) = current.materials(root)?;
+                let (packet, members) = current.materials(root)?;
+                // The form holds the person's data; an exclusion saved since
+                // it was filled still stops the submission here.
+                employer_exclusions::check(root, tx, packet.source(), Contact::FORM)?;
                 *materials = MaterialClaim::from_files(root, &members)?;
                 item.state = State::Approved;
                 Ok(())
@@ -416,6 +420,7 @@ pub(crate) fn claim(
                     packet.source(),
                     &attempt_id,
                     history::SubmissionChannel::Portal,
+                    Contact::FORM,
                 )?;
                 item.state = State::Uncertain;
                 Ok(item.clone())

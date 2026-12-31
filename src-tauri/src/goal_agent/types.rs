@@ -13,6 +13,9 @@ pub(crate) struct AgentError {
     /// The saved letter version a refusal is about.
     #[serde(rename = "letterVersion", skip_serializing_if = "Option::is_none")]
     pub letter_version: Option<uuid::Uuid>,
+    /// The application of a list which a refusal is about.
+    #[serde(rename = "applicationId", skip_serializing_if = "Option::is_none")]
+    pub application_id: Option<uuid::Uuid>,
 }
 impl AgentError {
     pub(super) fn new(code: &'static str) -> Self {
@@ -20,6 +23,7 @@ impl AgentError {
             code,
             revision: None,
             letter_version: None,
+            application_id: None,
         }
     }
     pub(super) fn personal_letter(file_version_id: &str) -> Self {
@@ -28,11 +32,18 @@ impl AgentError {
             ..Self::new("personal_letter_not_delivered")
         }
     }
+    pub(super) fn about(self, application: &str) -> Self {
+        Self {
+            application_id: uuid::Uuid::parse_str(application).ok(),
+            ..self
+        }
+    }
     pub(super) fn stale(revision: u64) -> Self {
         Self {
             code: "stale_revision",
             revision: Some(revision),
             letter_version: None,
+            application_id: None,
         }
     }
 }

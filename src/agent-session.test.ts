@@ -2231,6 +2231,37 @@ describe('goal agent session through the normal desktop shell', () => {
     ]);
   });
 
+  it('offers never applying on a reviewed application and says why an excluded employer was not sent', async () => {
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return withApplication('approved', 2);
+      throw { code: 'employer_excluded' };
+    });
+    const view = setup(native);
+    await view.open();
+    expect(view.button('Never apply to this employer')).toBeTruthy();
+    view.button('Send approved application').click();
+    await flush();
+    expect(view.root.textContent).toContain('You chose never to apply to this employer, so Kareero sent nothing');
+  });
+
+  it('offers the list of excluded employers on a goal', async () => {
+    const view = setup(vi.fn<Call>(async () => empty()));
+    await flush();
+    view.action('toggle-earlier-goals').click();
+    await flush();
+    view.action('open-earlier-goal').click();
+    await flush();
+    expect(view.button('Excluded employers').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('offers never applying on a selected saved vacancy', async () => {
+    const view = setup(vi.fn<Call>(async () => ({
+      ...empty(), revision: 1, vacancies: [vacancy], context: { note: '', selectedVacancyId: vacancy.id, selectedVacancy: vacancy },
+    })));
+    await view.open();
+    expect(view.button('Never apply to this employer').closest('.agent-selected-work')).toBeTruthy();
+  });
+
   it('conserves a possibly dispatched approval even when the last saved state is still approved', async () => {
     const native = vi.fn<Call>(async name => {
       if (name === 'get_goal_agent_session') return withApplication('approved', 2);

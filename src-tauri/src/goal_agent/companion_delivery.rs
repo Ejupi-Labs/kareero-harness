@@ -38,6 +38,10 @@ impl Error {
         let code = match error["code"].as_str() {
             Some("application_review_changed") => "application_review_changed",
             Some("duplicate_application") => "duplicate_application",
+            Some("employer_excluded") => "employer_excluded",
+            Some("employer_match_needs_answer") => "employer_match_needs_answer",
+            Some("employer_unknown") => "employer_unknown",
+            Some("employer_exclusions_unavailable") => "employer_exclusions_unavailable",
             Some("history_review_required") => "history_review_required",
             Some("mandate_unavailable") => "mandate_unavailable",
             Some("personal_letter_not_delivered") => "personal_letter_not_delivered",

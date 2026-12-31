@@ -6,6 +6,7 @@ pub mod companion_delivery;
 mod delivery;
 #[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
 pub(crate) use delivery::protected_application as controlled_campaign;
+pub(crate) mod employer_exclusions;
 mod employer_replies;
 pub(crate) mod gmail_mandate;
 pub(crate) mod history;
@@ -322,7 +323,7 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
                 campaign_packet,
                 panta_packet,
             } => {
-                delivery::review(
+                let source = delivery::review(
                     root,
                     session,
                     mail,
@@ -336,6 +337,22 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
                         panta_packet: panta_packet.as_deref(),
                     },
                 )?;
+                // A review only tells the person early. One which would ask a
+                // question is shown, and approval asks it.
+                if let Err(error) = employer_exclusions::check(
+                    root,
+                    tx,
+                    &source,
+                    employer_exclusions::Contact {
+                        recipient: Some(&delivery::address(recipient)?),
+                        mode: employer_exclusions::Mode::Reviewed,
+                    },
+                ) && !matches!(
+                    error.code,
+                    employer_exclusions::NEEDS_ANSWER | employer_exclusions::UNKNOWN
+                ) {
+                    return Err(error);
+                }
                 (
                     "application_reviewed",
                     "The application is ready for an explicit mandate.",
@@ -345,13 +362,22 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
                 application_id,
                 review_digest,
             } => {
-                delivery::approve(
+                let source = delivery::approve(
                     root,
                     &input.goal_id,
                     session,
                     mail,
                     application_id,
                     review_digest,
+                )?;
+                employer_exclusions::check(
+                    root,
+                    tx,
+                    &source,
+                    employer_exclusions::Contact {
+                        recipient: Some(&session.application(application_id)?.review.recipient),
+                        mode: employer_exclusions::Mode::Reviewed,
+                    },
                 )?;
                 (
                     "application_approved",

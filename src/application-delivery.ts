@@ -1,3 +1,4 @@
+import { createNeverApply, exclusionRefusal } from './never-apply';
 import { personalLetterRefusal } from './personal-letter-delivery';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
 import { revealWorkspaceControl } from './workspace-focus';
@@ -152,7 +153,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const actions = element('div');
   actions.className = 'actions';
   actions.append(back, email);
-  section.append(heading, element('p', binding.source.listingTitle), source, browser, proof, saved, actions);
+  section.append(heading, element('p', binding.source.listingTitle), source, browser, proof, saved, actions,
+    createNeverApply(doc, { goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId }));
   section.addEventListener('focusin', event => {
     const target = event.target;
     if (target instanceof HTMLElement && doc.activeElement === target) {
@@ -332,13 +334,13 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       if (disposed) return;
       failed = true;
       const refused = error as { code?: unknown; letterVersion?: unknown } | null;
-      message = refused?.code === 'personal_letter_not_delivered'
+      message = exclusionRefusal(refused?.code) ?? (refused?.code === 'personal_letter_not_delivered'
         ? personalLetterRefusal(typeof refused.letterVersion === 'string' ? refused.letterVersion : undefined)
         : pending
         ? 'The outcome is still unconfirmed. Check browser status before taking further action.'
         : proof.hidden
           ? 'Kareero could not check this application. Check browser status before choosing a channel.'
-          : 'Kareero could not refresh this application. The last saved status is shown below.';
+          : 'Kareero could not refresh this application. The last saved status is shown below.');
     } finally {
       clearTimeout(timer);
     }

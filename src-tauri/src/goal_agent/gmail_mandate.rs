@@ -1,5 +1,6 @@
 use super::{
     delivery::{self, Account, Mail},
+    employer_exclusions,
     providers::Connections,
     store::{self, Store},
     types::{AgentError, Result, new_id, text, unavailable, uuid},
@@ -7,7 +8,7 @@ use super::{
 use crate::{
     campaign::{
         self,
-        gmail_candidates::{self, CampaignHold, Class, InstructionPolicy, ObservedInstruction},
+        gmail_candidates::{self, Class, InstructionPolicy, ObservedInstruction},
     },
     career_documents::{DocumentMember, DocumentOrigin, DocumentStore, VerifiedMember},
     goal_store::GoalStore,
@@ -454,18 +455,24 @@ fn save(tx: &Transaction<'_>, mandate: &Mandate) -> Result<()> {
 /// How long a recorded worker check shows that something is running.
 const CHECK_HOLDS_SECONDS: i64 = 5 * 60;
 
-fn checked_at(mandate: &Mandate) -> Option<i64> {
+/// The recorded check nearest to now: a time written while the clock was wrong
+/// must not hide a later, correct one.
+fn checked_at(mandate: &Mandate, now: i64) -> Option<i64> {
     let check = mandate.last_check.as_ref()?;
-    check["checkedAt"].as_i64().max(check["at"].as_i64())
+    [&check["checkedAt"], &check["at"]]
+        .iter()
+        .filter_map(|time| time.as_i64())
+        .min_by_key(|time| now.abs_diff(*time))
 }
 
 /// What a person reads about an approval, from the checks the worker applies.
 fn standing(
     root: &Path,
+    open: Option<&Connection>,
     mandate: &Mandate,
     at: i64,
     one_employer_sends: bool,
-) -> (&'static str, Option<CampaignHold>) {
+) -> (&'static str, Option<Value>) {
     let status = match mandate.state {
         State::Revoked => "revoked",
         _ if mandate.review.draft.expires_at <= at => "expired",
@@ -474,12 +481,16 @@ fn standing(
         _ if mandate.used >= mandate.review.draft.max_attempts => "cap_reached",
         _ => {
             // A campaign which cannot be read is never shown as able to send.
-            let hold = gmail_candidates::hold(root, &mandate.review.class, at)
-                .unwrap_or(Some(CampaignHold::CampaignChanged));
-            if hold.is_some() {
-                return ("held", hold);
+            let Ok(hold) = gmail_candidates::hold(root, &mandate.review.class, at) else {
+                return ("held", Some(json!("campaign_unreadable")));
+            };
+            if let Some(hold) = hold {
+                return ("held", Some(json!(hold)));
             }
-            if checked_at(mandate)
+            if let Some(hold) = excluded_hold(root, open, &mandate.review) {
+                return ("held", Some(json!(hold)));
+            }
+            if checked_at(mandate, at)
                 .is_some_and(|checked| at.abs_diff(checked) <= CHECK_HOLDS_SECONDS as u64)
             {
                 "active"
@@ -491,8 +502,42 @@ fn standing(
     (status, None)
 }
 
-fn view(root: &Path, mandate: &Mandate, at: i64, one_employer_sends: bool) -> Value {
-    let (status, hold) = standing(root, mandate, at, one_employer_sends);
+/// Why the excluded employers would stop every vacancy of an approval. A save
+/// reads them in its own transaction.
+fn excluded_hold(
+    root: &Path,
+    open: Option<&Connection>,
+    review: &ClassReview,
+) -> Option<&'static str> {
+    let draft = &review.draft;
+    let held = |db: &Connection| {
+        employer_exclusions::approval_hold(
+            db,
+            &review.class.goal_id.to_string(),
+            Some(draft.tenant.as_str()).filter(|value| !value.is_empty()),
+            Some(draft.mailbox.as_str()).filter(|value| !value.is_empty()),
+            draft
+                .future_employers
+                .as_ref()
+                .is_some_and(|policy| policy.domains.is_empty()),
+        )
+    };
+    match open {
+        Some(db) => held(db),
+        None => Store::new(root)
+            .read_history(|db| Ok(held(db)))
+            .map_or(Some(employer_exclusions::UNREADABLE), Option::flatten),
+    }
+}
+
+fn view(
+    root: &Path,
+    open: Option<&Connection>,
+    mandate: &Mandate,
+    at: i64,
+    one_employer_sends: bool,
+) -> Value {
+    let (status, hold) = standing(root, open, mandate, at, one_employer_sends);
     json!({
         "id": mandate.id, "revision": mandate.revision, "status": status, "review": mandate.review,
         "authorizedAt": mandate.authorized_at, "used": mandate.used, "nextAt": mandate.next_at,
@@ -578,7 +623,7 @@ fn list(root: &Path, goal: Uuid, at: i64, one_employer_sends: bool) -> Result<Va
         .unwrap_or_default()
         .into_iter()
         .map(|(mandate, attempts)| {
-            let mut item = view(root, &mandate, at, one_employer_sends);
+            let mut item = view(root, None, &mandate, at, one_employer_sends);
             item["attempts"] = json!(attempts);
             item
         })
@@ -704,7 +749,7 @@ fn mutate(
                     encode(&mandate)?
                 ],
             )?;
-            let mandate = view(root, &mandate, at, one_employer_sends);
+            let mandate = view(root, Some(tx), &mandate, at, one_employer_sends);
             Ok(json!({"version":1,"status":"authorized","mandate":mandate}))
         }
         Input::Control {
@@ -739,7 +784,7 @@ fn mutate(
                 mandate.revision = mandate.revision.checked_add(1).ok_or_else(unavailable)?;
                 save(tx, &mandate)?;
             }
-            let mandate = view(root, &mandate, at, one_employer_sends);
+            let mandate = view(root, Some(tx), &mandate, at, one_employer_sends);
             Ok(json!({"version":1,"status":"controlled","mandate":mandate}))
         }
         Input::List { .. } | Input::VerifyOriginal { .. } => Err(unavailable()),

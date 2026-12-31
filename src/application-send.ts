@@ -1,3 +1,4 @@
+import { exclusionRefusal } from './never-apply';
 import { invoke } from '@tauri-apps/api/core';
 import { isApplicationPreview, type ApprovedApplicationReview as Preview } from './approved-application-review';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
@@ -106,7 +107,7 @@ export function mountApplicationSend(
       await fn();
     } catch (e) {
       if (!alive) return;
-      note =
+      note = exclusionRefusal(e) ?? (
         e === 'portal_not_paired'
           ? 'Pair a dedicated test portal with this device to review a delivery.'
           : e === 'portal_changed'
@@ -115,7 +116,7 @@ export function mountApplicationSend(
               ? 'The portal requires a credential or human confirmation before delivery.'
               : e === 'application_exists'
                 ? 'An application for this vacancy is already recorded. Check its history.'
-                : 'Kareero could not confirm the outcome. Check the saved attempt before taking another action.';
+                : 'Kareero could not confirm the outcome. Check the saved attempt before taking another action.');
       if (pane === 'loading') pane = 'missing';
     } finally {
       busy = false;

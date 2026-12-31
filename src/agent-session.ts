@@ -1,3 +1,4 @@
+import { createNeverApply, exclusionRefusals } from './never-apply';
 import { createAssessmentAdapter } from './local-assessments';
 import { personalLetterRefusal } from './personal-letter-delivery';
 import { mountVacancyAssessment } from './vacancy-assessment';
@@ -188,6 +189,7 @@ const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   application_email_unverified: 'This address is not evidenced as an application destination on the saved publication.',
   unsupported_mail_attachments: 'This packet exceeds the Gmail attachment limits or contains an unsupported filename.',
   personal_letter_not_delivered: personalLetterRefusal(),
+  ...exclusionRefusals,
   unavailable: 'Kareero could not check the saved session. Check again or return to the goal. If this keeps happening, close Kareero and open it again.',
   unconfirmed: 'Kareero could not confirm this action. Check the saved session before continuing.',
 };
@@ -2883,6 +2885,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       ]));
       research.append(finding);
     }
+    research.append(createNeverApply(doc, { goalId: goal.id, vacancyId: choice.id }));
     return research;
   }
 
@@ -3260,6 +3263,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const stateLabel = el('p', status, 'agent-state');
       stateLabel.id = 'agent-application-status-' + item.id;
       applicationHeading.setAttribute('aria-describedby', stateLabel.id);
+      const neverApply = createNeverApply(doc, {
+        goalId: goal.id, vacancyId: reviewed.vacancyId, recipient: reviewed.recipient,
+      });
       record.append(applicationHeading, stateLabel, facts([
         ['Gmail account', reviewed.accountLabel], ['Recipient', reviewed.recipient], ['Subject', reviewed.subject],
         ...(!item.receipt ? [['Message', reviewed.body] as [string, string]] : []),
@@ -3297,6 +3303,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           () => start({ command: 'reconcile_goal_agent_application', applicationId: item.id }))),
         el('p', 'Checking keeps the original attempt. With Gmail send-only access, the outcome can remain unconfirmed.', 'supporting'));
       }
+      record.append(neverApply);
       return record;
     });
 

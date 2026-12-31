@@ -4,6 +4,7 @@ use crate::goal_agent::{
     delivery::{
         Envelope, ExpiringAccountVerification, MailAttachment, MailResult, OriginalMailAuthority,
     },
+    employer_exclusions::{self, Contact, Mode},
     history::{self, SubmissionChannel},
     types::MailExpiryClosure,
 };
@@ -414,6 +415,24 @@ impl Ready {
         })
     }
 
+    /// Keep the approval at this vacancy until the person changes what stops it.
+    fn wait(
+        &self,
+        tx: &Transaction<'_>,
+        mandate: &mut Mandate,
+        reason: &str,
+        at: i64,
+    ) -> ClaimResult {
+        let outcome =
+            json!({"status":"held","assessmentId":self.assessment_id,"reason":reason,"at":at});
+        mandate.next_at = at + 60;
+        record_turn(tx, mandate, outcome.clone())?;
+        Ok(Admission {
+            outcome,
+            delivery: None,
+        })
+    }
+
     fn claim(
         &self,
         root: &Path,
@@ -492,15 +511,37 @@ impl Ready {
                         &payload.source,
                         &attempt_id,
                         SubmissionChannel::Mail,
+                        Contact {
+                            recipient: Some(&payload.recipient),
+                            mode: Mode::Automatic {
+                                any_domain: draft
+                                    .future_employers
+                                    .as_ref()
+                                    .is_some_and(|policy| policy.domains.is_empty()),
+                            },
+                        },
                     ) {
                         Ok(reserved) => reserved,
                         Err(error)
                             if matches!(
                                 error.code,
-                                "duplicate_application" | "application_history_requires_review"
+                                "duplicate_application"
+                                    | "application_history_requires_review"
+                                    | employer_exclusions::EXCLUDED
+                                    | employer_exclusions::NEEDS_ANSWER
+                                    | employer_exclusions::UNKNOWN
                             ) =>
                         {
                             return self.hold(tx, &mut active, error.code, at);
+                        }
+                        Err(error)
+                            if matches!(
+                                error.code,
+                                employer_exclusions::NEEDS_DOMAINS
+                                    | employer_exclusions::UNREADABLE
+                            ) =>
+                        {
+                            return self.wait(tx, &mut active, error.code, at);
                         }
                         Err(error) => return Err(error),
                     };
@@ -710,8 +751,9 @@ fn record_checks(root: &Path, at: i64, expiring_ready: impl Fn(&str) -> bool) ->
     let due: Vec<_> = due
         .into_iter()
         .filter(|mandate| {
-            checked_at(mandate)
-                .is_none_or(|checked| at.abs_diff(checked) >= CHECK_REFRESH_SECONDS as u64)
+            mandate.used < mandate.review.draft.max_attempts
+                && checked_at(mandate, at)
+                    .is_none_or(|checked| at.abs_diff(checked) >= CHECK_REFRESH_SECONDS as u64)
                 && kind_can_send(&mandate.review.draft, || {
                     expiring_ready(&mandate.review.class.goal_id.to_string())
                 })
@@ -1461,6 +1503,40 @@ pub(crate) mod tests {
         }
     }
 
+    /// A second profile with the same records, to try one decision on its own.
+    fn copy_profile(root: &Path) -> tempfile::TempDir {
+        fn copy(from: &Path, to: &Path) {
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    std::fs::create_dir(&target).unwrap();
+                    copy(&entry.path(), &target);
+                } else {
+                    std::fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+        let profile = tempfile::tempdir().unwrap();
+        copy(root, profile.path());
+        profile
+    }
+
+    fn exclude(root: &Path, goal: Uuid, name: &str, domain: Option<&str>) {
+        employer_exclusions::execute(
+            root,
+            employer_exclusions::Input::Add {
+                goal_id: goal.to_string(),
+                name: name.into(),
+                domain: domain.map(str::to_owned),
+                all_goals: false,
+                vacancy_id: None,
+                include_board: false,
+            },
+        )
+        .unwrap();
+    }
+
     pub(crate) async fn exercise_future_employers<F: Future<Output = Vec<Uuid>>>(
         root: &Path,
         goal: Uuid,
@@ -1592,6 +1668,97 @@ pub(crate) mod tests {
         );
         let first = next_ready(root, now()).unwrap().unwrap();
         assert_eq!(first.assessment_id, ids[8]);
+        {
+            // The employer's name is read with the vacancy. The excluded one is
+            // passed by and the next employer receives exactly one message.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = SyntheticMail {
+                id: mail.id.clone(),
+                generation: mail.generation.clone(),
+                messages: Mutex::default(),
+            };
+            exclude(root, goal, "Synthetic first-new-bakery", None);
+            let ready = next_ready(root, now()).unwrap().unwrap();
+            let before = document_counts(root, &sent);
+            let held = run(root, &ready, &sent, now, |claim| Some(claim()))
+                .await
+                .unwrap();
+            assert_eq!(held["reason"], "employer_match_needs_answer");
+            assert_eq!(document_counts(root, &sent), before);
+            assert_eq!(
+                list(root, goal, now(), true).unwrap()["mandates"][0]["used"],
+                0
+            );
+            let ready = next_ready(root, now()).unwrap().unwrap();
+            assert_eq!(ready.assessment_id, ids[9]);
+            run(root, &ready, &sent, now, |claim| Some(claim()))
+                .await
+                .unwrap();
+            let messages = sent.messages.lock().unwrap();
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].recipient, "hire@second.example.invalid");
+        }
+        {
+            // An approval for any domain waits, and keeps its place.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let invoke =
+                |value: Value| execute(root, serde_json::from_value(value).unwrap(), &mail, at);
+            invoke(
+                json!({"version":1,"action":"control","goalId":goal,"requestId":new_id(),
+                "mandateId":id,"expectedRevision":1,"change":"revoke"}),
+            )
+            .unwrap();
+            let mut any = staged["review"]["draft"].clone();
+            any["futureEmployers"] = json!({"domains":[]});
+            let review = invoke(json!({"version":1,"action":"review","goalId":goal,
+                "requestId":new_id(),"draft":any}))
+            .unwrap();
+            invoke(
+                json!({"version":1,"action":"authorize","goalId":goal,"requestId":new_id(),
+                "reviewId":review["review"]["id"],"reviewDigest":review["reviewDigest"]}),
+            )
+            .unwrap();
+            exclude(root, goal, "Nobody we know", None);
+            let hold = |expected: &str| {
+                let listed = list(root, goal, now(), true).unwrap();
+                let row = listed["mandates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["status"] != "revoked")
+                    .unwrap();
+                assert_eq!(row["status"], "held");
+                assert_eq!(row["holdReason"], expected);
+                assert_eq!(row["used"], 0);
+            };
+            hold("employer_exclusions_need_domains");
+            let mut waiting = None;
+            for _ in 0..ids.len() {
+                let ready = next_ready(root, now()).unwrap().unwrap();
+                let held = run(root, &ready, &mail, now, |claim| Some(claim()))
+                    .await
+                    .unwrap();
+                if held["reason"] == "employer_exclusions_need_domains" {
+                    waiting = Some(ready.assessment_id);
+                    break;
+                }
+            }
+            let waiting = waiting.expect("the worker reached a vacancy it would send for");
+            let again = next_ready(root, at + 100).unwrap().unwrap();
+            assert_eq!(again.assessment_id, waiting);
+            // A list which cannot be read holds in the same place.
+            Connection::open(root.join("goal-agent.sqlite3"))
+                .unwrap()
+                .execute("UPDATE employer_exclusions SET record='{}'", [])
+                .unwrap();
+            let held = run(root, &again, &mail, || at + 100, |claim| Some(claim()))
+                .await
+                .unwrap();
+            assert_eq!(held["reason"], "employer_exclusions_unavailable");
+            assert!(mail.messages.lock().unwrap().is_empty());
+        }
         check_original_at_claim(root, &first, &mail, now()).await;
         let control = |change: &str, revision: u64| {
             invoke(json!({
@@ -1931,6 +2098,85 @@ pub(crate) mod tests {
         reject_overlap();
         control("resume", &first, 2);
         let new_employer = retain_candidates().await;
+        {
+            // One excluded employer holds its own approval. The worker goes on
+            // to the other approval, which sends exactly once.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = SyntheticMail {
+                id: mail.id.clone(),
+                generation: mail.generation.clone(),
+                messages: Mutex::default(),
+            };
+            exclude(root, goal, "First", Some("first.example.invalid"));
+            let profile_before = copy_profile(root);
+            let listed = list(root, goal, now(), true).unwrap();
+            let row = listed["mandates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == first)
+                .unwrap();
+            assert_eq!(row["status"], "held");
+            assert_eq!(row["holdReason"], "employer_excluded");
+            let mut reasons = Vec::new();
+            // Neither publication names its employer, so the worker also waits
+            // for the other one until the person says it is not the excluded one.
+            while let Some(ready) = next_ready(root, now()).unwrap() {
+                if ready.mandate.id == second && reasons.contains(&Some("employer_unknown".into()))
+                {
+                    break;
+                }
+                let turn = run(root, &ready, &sent, now, |claim| Some(claim()))
+                    .await
+                    .unwrap();
+                reasons.push(turn["reason"].as_str().map(str::to_owned));
+                assert!(reasons.len() < 12, "{reasons:?}");
+            }
+            assert!(
+                reasons.contains(&Some("employer_excluded".into())),
+                "{reasons:?}"
+            );
+            assert!(
+                reasons.contains(&Some("employer_unknown".into())),
+                "{reasons:?}"
+            );
+            assert!(sent.messages.lock().unwrap().is_empty());
+            // A second copy of the profile before any turn passed anything by.
+            let answered = copy_profile(profile_before.path());
+            let root = answered.path();
+            for _ in 0..12 {
+                let Some(ready) = next_ready(root, now()).unwrap() else {
+                    break;
+                };
+                if ready.mandate.id == second {
+                    let vacancy = matching::adopt_for_packet(root, campaign, ready.assessment_id)
+                        .unwrap()
+                        .selection
+                        .vacancy_id;
+                    employer_exclusions::execute(
+                        root,
+                        employer_exclusions::Input::AllowJob {
+                            goal_id: goal.to_string(),
+                            vacancy_id: vacancy,
+                        },
+                    )
+                    .unwrap();
+                }
+                run(root, &ready, &sent, now, |claim| Some(claim()))
+                    .await
+                    .unwrap();
+                if !sent.messages.lock().unwrap().is_empty() {
+                    break;
+                }
+            }
+            let messages = sent.messages.lock().unwrap();
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].recipient, "hire@second.example.invalid");
+            // The counts below read the same messages.
+            drop(messages);
+            assert_eq!(document_counts(root, &sent).1, 1);
+        }
         for (mandate, expected) in [
             (&first, "held"),
             (&second, "held"),

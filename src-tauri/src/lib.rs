@@ -623,6 +623,7 @@ pub fn run() {
             campaign::worker::update_goal_campaign_control,
             campaign::worker::manage_installed_campaign_worker,
             goal_agent::gmail_mandate::manage_goal_gmail_mandate,
+            goal_agent::employer_exclusions::manage_employer_exclusions,
             career_document_commands::list_career_documents,
             career_document_commands::check_career_document_import,
             career_document_picker::choose_career_document,

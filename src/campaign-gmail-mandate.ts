@@ -69,10 +69,16 @@ const waiting: Record<string, string> = {
   campaign_revoked: 'This campaign revision has been revoked. Revoke this approval, then approve one for a current campaign.',
   campaign_expired: 'This campaign revision has expired. Revoke this approval, then approve one for a current campaign.',
   campaign_changed: 'The campaign or its criteria changed. Revoke this approval, then review the current campaign.',
+  campaign_unreadable: 'Kareero could not read this campaign just now. Choose Refresh.',
+  employer_excluded: 'This approval writes to an employer you excluded. Revoke it, or allow the employer again under Excluded employers on the goal.',
+  employer_exclusions_need_domains: 'While you exclude an employer, an approval for new employers must be limited to named email domains. Revoke it and approve one with domains, or allow the employer again under Excluded employers on the goal.',
+  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sends nothing. Close Kareero and open it again.',
 };
 const errors: Record<string, string> = {
   one_employer_cannot_send: 'Kareero cannot send for one named employer in this version. Set up New verified employers, which you can limit to named email domains.',
   employer_approval_still_open: 'Another approval for this employer is still open. Revoke it first.',
+  account_unavailable: 'The approved Gmail account could not be used. Check it under Settings, then revoke this approval and approve a new one if you signed in again.',
+  connection_unavailable: 'Gmail is not connected. Connect it under Settings. A new sign-in needs a new approval.',
   candidate_outside_class: 'The vacancy or its application instructions fell outside this approval.',
   employer_has_specific_approval: 'This employer has a separate board approval and is outside this scope.',
   duplicate_application: 'An earlier application already covers this publication.',
@@ -89,6 +95,11 @@ const errors: Record<string, string> = {
   review_unavailable: 'This review expired or was already used. Refresh before continuing.',
   stale_revision: 'Another window changed this approval. Refresh before continuing.',
   write_outcome_unknown: 'The outcome could not be confirmed. Refresh to see the saved state.',
+  employer_excluded: 'The vacancy is from an employer you excluded. Nothing was sent.',
+  employer_match_needs_answer: 'The latest vacancy’s employer has a name like one you excluded. Kareero sent nothing and passed it by. If it is a different employer, review and send it yourself.',
+  employer_unknown: 'The latest vacancy does not name its employer and you excluded at least one. Kareero sent nothing and passed it by. To apply, review and send it yourself.',
+  employer_exclusions_need_domains: 'While you exclude an employer, an approval for any email domain waits. Revoke it and approve one with named domains, or allow the employer again.',
+  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sent nothing.',
 };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const stamp = (seconds: number) => new Date(seconds * 1000).toLocaleString();
@@ -587,7 +598,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       actions.append(button('Include this employer again', () => choose(mandate.id, 'Confirm: include this employer')));
     }
     for (const action of actions.querySelectorAll('button')) action.disabled = !approvalsCurrent;
-    return confirmInclude === mandate.id ? [held, el('p', 'If you include it, an approval for new verified employers may send this employer applications for its new matching vacancies. Including it sends nothing by itself, and this approval stays revoked.'), actions] : [held, actions];
+    return confirmInclude === mandate.id ? [held, el('p', 'If you include it, an approval for new verified employers may send this employer applications for its matching vacancies, also ones found earlier and not yet considered. Including it sends nothing by itself and cannot be undone, and this approval stays revoked. You can still pause or revoke the wider approval, or exclude the employer.'), actions] : [held, actions];
   }
 
   function showApprovals() {
@@ -608,9 +619,10 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       if (mandate.status === 'held') entry.append(el('p', waiting[mandate.holdReason ?? ''] ?? 'The campaign for this approval cannot be used now.'));
       if (mandate.status === 'not_running') {
         const command = listing?.workerCommand;
-        entry.append(el('p', 'Nothing has checked this approval in the last few minutes, so nothing will be sent. '
-          + (command ? 'Start the worker in a terminal with this command, keep the terminal open, then choose Refresh.'
-            : 'Open Run settings, start the worker on this device, then choose Refresh.')));
+        entry.append(el('p', 'No check of this approval is recorded in the last few minutes. A running worker checks within about a minute, then choose Refresh. '
+          + (command ? 'If none is running, start it in a terminal with this command and keep the terminal open.'
+            + (command.includes('.app/') ? ' Change the path if Kareero is installed somewhere else.' : '')
+            : 'If none is running, open Run settings and start the worker on this device.')));
         if (command) entry.append(el('code', command, 'agent-verbatim'));
       }
       if (approvalsCurrent && (running || mandate.status === 'paused')) {

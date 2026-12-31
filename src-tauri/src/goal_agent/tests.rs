@@ -3,6 +3,7 @@ use super::*;
 mod captured_packet_attachments;
 mod employer_replies;
 mod employer_reply_journey;
+mod excluded_employers;
 #[cfg(target_os = "linux")]
 mod expiring_batch_transport;
 #[path = "network_mail_journey.rs"]
@@ -2414,6 +2415,51 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
 
     let attempt = Uuid::new_v4();
     let placement = request(attempt, stopped.revision);
+    let vacancy = reviewed_packet.source().vacancy_id.clone();
+    let excluded = |run: &dyn Fn() -> Option<&'static str>| {
+        use super::employer_exclusions::{Input, execute};
+        let listed = execute(
+            root,
+            Input::Add {
+                goal_id: goal.clone(),
+                name: "Excluded employer".into(),
+                domain: None,
+                all_goals: false,
+                vacancy_id: Some(vacancy.clone()),
+                include_board: false,
+            },
+        )
+        .unwrap();
+        let revision = companion_application::status(root, &goal, attempt)
+            .unwrap()
+            .revision;
+        assert_eq!(run(), Some("employer_excluded"));
+        assert_eq!(
+            companion_application::status(root, &goal, attempt)
+                .unwrap()
+                .revision,
+            revision
+        );
+        execute(
+            root,
+            Input::Remove {
+                goal_id: goal.clone(),
+                id: listed["entries"][0]["id"].as_str().unwrap().into(),
+            },
+        )
+        .unwrap();
+    };
+    excluded(&|| {
+        companion_application::reserve_placement(
+            root,
+            &goal,
+            &placement,
+            binding.clone(),
+            documents.clone(),
+        )
+        .err()
+        .map(|error| error.code)
+    });
     let reserved = companion_application::reserve_placement(
         root,
         &goal,
@@ -2471,6 +2517,16 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
     )
     .unwrap();
     assert_eq!(placed.receipt.unwrap().state, State::Placed);
+    excluded(&|| {
+        companion_application::approve(
+            root,
+            &goal,
+            &request(attempt, placed.revision),
+            binding.clone(),
+        )
+        .err()
+        .map(|error| error.code)
+    });
     let approved = companion_application::approve(
         root,
         &goal,
@@ -2479,6 +2535,11 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
     )
     .unwrap();
     let submission = request(attempt, approved.revision);
+    excluded(&|| {
+        companion_application::claim(root, &goal, &submission, || Ok(binding.clone()))
+            .err()
+            .map(|error| error.code)
+    });
     let mut stale_witness = binding.clone();
     stale_witness.form_witness_digest = "0".repeat(64);
     let mut stale_inspection = binding.clone();
