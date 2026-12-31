@@ -947,3 +947,85 @@ it('reads the vacancy check again once the form is open', async () => {
   await flush();
   expect(root.textContent).toContain(notice);
 });
+
+it.each(['open', 'review'])('names Check browser status after the vacancy check of an old-check refusal at %s, while the status cannot be read', async step => {
+  let refused = false;
+  const screen = checkedDelivery(command => {
+    if (command.action === 'status') {
+      if (refused) throw new Error();
+      return { kind: 'ready' };
+    }
+    if (command.action === step) { screen.age(); refused = true; return Promise.reject({ code: 'vacancy_check_needed' }); }
+    return letter;
+  });
+  await flush();
+  click('open');
+  await flush();
+  if (step === 'review') {
+    fill();
+    click('review');
+    await flush();
+  }
+  click('check');
+  await flush();
+  expect(feedback()).toContain('Check browser status before choosing a channel.');
+  checkAgain().click();
+  await flush();
+  expect(feedback()).toContain('The posting was checked and is unchanged. Nothing was filled in or sent. Choose Check browser status.');
+});
+
+it('names the step again after the vacancy check once the status could be read', async () => {
+  let reads = 0;
+  const screen = checkedDelivery(command => {
+    if (command.action === 'status') {
+      if (!reads++) throw new Error();
+      return { kind: 'ready' };
+    }
+    screen.age();
+    return Promise.reject({ code: 'vacancy_check_needed' });
+  });
+  await flush();
+  click('check');
+  await flush();
+  click('open');
+  await flush();
+  checkAgain().click();
+  await flush();
+  expect(feedback()).toBe('The posting was checked and is unchanged. Nothing was filled in or sent. Choose Review browser form.');
+});
+
+it.each([
+  ['companion_session_active', 'An application form is still open in Chrome. Nothing was filled in or sent. Its session ends within two minutes. Then choose Review browser form.'],
+  ['other_page_attached', 'The tab you attached shows a different page from the application. Nothing was filled in or sent. Choose Review browser form, then attach the tab with the application page.'],
+  ['attached_tab_lost', 'Kareero lost the connection to the tab just after you attached it. Nothing was filled in or sent. The address in that tab must end in “apply”, with nothing after it, and Chrome must be open with Kareero Companion. Then choose Review browser form.'],
+])('says why %s opened no form and offers the step again', async (code, sentence) => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : Promise.reject({ code }));
+  await flush();
+  click('open');
+  await flush();
+  expect(feedback()).toBe(sentence);
+  expect(key('open')).not.toBeNull();
+});
+
+it('offers no form for a saved address which Kareero cannot check, and names the other ways', async () => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : Promise.reject({ code: 'address_not_checkable' }));
+  await flush();
+  click('open');
+  await flush();
+  expect(feedback()).toBe('Kareero cannot check the address of this application page in the browser. Nothing was filled in or sent. Apply on the site yourself, or choose Review with Gmail.');
+  expect(key('open')).toBeNull();
+  expect(key('email')!.disabled).toBe(false);
+});
+
+it('promises no new form after the saved documents changed at placement', async () => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : command.action === 'open' ? letter
+    : command.action === 'review' ? { ...review, kind: 'review' } : Promise.reject({ code: 'stale_packet' }));
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(feedback()).toContain('Choose Back to packet and review your documents again.');
+  expect(feedback()).not.toContain('What you typed');
+  expect(feedback()).not.toContain('review the form again');
+});

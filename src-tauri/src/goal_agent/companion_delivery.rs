@@ -41,6 +41,8 @@ impl Error {
             "application_form_changed"
                 | "chrome_unreached"
                 | "companion_session_unavailable"
+                | "address_not_checkable"
+                | "attached_tab_lost"
                 | "form_needs_person"
                 | "other_page_attached"
                 | "unsupported_form"
@@ -51,10 +53,12 @@ impl Error {
     #[cfg(any(windows, test))]
     pub(crate) fn from_host(error: &serde_json::Value) -> Self {
         let code = match error["code"].as_str() {
+            Some("address_not_checkable") => "address_not_checkable",
             Some("application_form_changed") => "application_form_changed",
             Some("application_history_requires_review") => "application_history_requires_review",
             Some("application_not_found") => "application_not_found",
             Some("application_review_changed") => "application_review_changed",
+            Some("attached_tab_lost") => "attached_tab_lost",
             Some("chrome_unreached") => "chrome_unreached",
             Some("companion_session_unavailable") => "companion_session_unavailable",
             Some("duplicate_application") => "duplicate_application",
@@ -100,6 +104,30 @@ pub enum HostStop {
     FormUnsupported,
     PersonNeeded,
     OtherPage,
+    /// The saved address has a part which the Companion never reports.
+    AddressNotCheckable,
+    TabLost,
+}
+
+impl HostStop {
+    /// What a lost first reading of a page means, just after its tab was
+    /// attached. The Companion reports a tab's address without its query and
+    /// fragment, and ends the session when the tab has one.
+    pub fn at_first_reading(self) -> Self {
+        match self {
+            Self::ChromeUnreached => Self::TabLost,
+            stop => stop,
+        }
+    }
+}
+
+/// Whether the address a tab reports can be compared with this saved one. A
+/// query often names the job, so it is never left out of the comparison.
+pub fn check_saved_address(saved: &str) -> std::result::Result<(), HostStop> {
+    if saved.contains(['?', '#']) {
+        return Err(HostStop::AddressNotCheckable);
+    }
+    Ok(())
 }
 
 impl From<HostStop> for Error {
@@ -111,6 +139,8 @@ impl From<HostStop> for Error {
             HostStop::FormUnsupported => "unsupported_form",
             HostStop::PersonNeeded => "form_needs_person",
             HostStop::OtherPage => "other_page_attached",
+            HostStop::AddressNotCheckable => "address_not_checkable",
+            HostStop::TabLost => "attached_tab_lost",
         })
     }
 }
@@ -986,11 +1016,34 @@ mod host_refusal_tests {
             HostStop::FormUnsupported,
             HostStop::PersonNeeded,
             HostStop::OtherPage,
+            HostStop::AddressNotCheckable,
+            HostStop::TabLost,
         ] {
             let sent = serde_json::to_value(Error::from(stop)).unwrap();
-            assert!(Error::from_host(&sent).ends_session());
+            let read = Error::from_host(&sent);
+            assert!(read.ends_session());
+            assert_eq!(Some(read.code), sent["code"].as_str());
         }
         assert!(!Error::new("vacancy_check_needed").ends_session());
+    }
+
+    #[test]
+    fn an_address_which_a_tab_cannot_report_is_not_compared() {
+        let code = |stop: HostStop| Error::from(stop).code;
+        let saved = "https://jobs.lever.co/synthetic/apply";
+        assert!(check_saved_address(saved).is_ok());
+        for part in ["?source=official", "?", "#form"] {
+            let stop = check_saved_address(&format!("{saved}{part}"));
+            assert_eq!(code(stop.err().unwrap()), "address_not_checkable", "{part}");
+        }
+        assert_eq!(
+            code(HostStop::ChromeUnreached.at_first_reading()),
+            "attached_tab_lost"
+        );
+        assert_eq!(
+            code(HostStop::FormUnsupported.at_first_reading()),
+            "unsupported_form"
+        );
     }
 
     #[test]

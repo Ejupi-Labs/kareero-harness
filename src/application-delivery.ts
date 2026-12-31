@@ -101,6 +101,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   let working = false;
   let disposed = false;
   let failed = false;
+  let unread = false;
   let pending: { requestId: string; review: Review } | null = null;
   // The refusal on screen, put into words again whenever the screen changes.
   let refusal: (FormRefusal & { attemptId?: string; since?: VacancyCheck }) | null = null;
@@ -267,6 +268,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     const current = refusal!;
     const sentence = formRefusal(current, {
       button: stepButton(), reserved: !!pending, since: current.since, typed: typedEntries(), email: emailOpen(),
+      unread,
       checkButton: !!vacancyRead?.host && !vacancyRead.replaced,
     });
     return sentence + (current.step !== 'submit' && !endsBrowserForms(current, current.since) &&
@@ -377,6 +379,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
 
   // Returns what to say about a status answer.
   function takeStatus(reply: DeliveryReply) {
+    unread = false;
     // The adapter has established that this request left nothing to reconcile.
     const released = !!pending && reply.unrecordedRequestId === pending.requestId;
     if (released) {
@@ -425,6 +428,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       if (disposed) return;
       const thrown = error as { code?: unknown; letterVersion?: unknown } | null;
       const step = command.action === 'status' ? null : command.action;
+      if (!step) unread = true;
       if (step && isFormRefusal(thrown?.code, step)) {
         message = await refused(step, thrown!.code as string, thrown!.letterVersion);
         if (disposed) return;
@@ -465,11 +469,12 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
         }
       } catch {
         // A form which is still reserved has no newer record; the refusal stands.
+        unread = true;
       }
     } else {
       failed = false;
       // Nothing was opened or recorded. The host keeps or ends its session with the refusal.
-      if (code === 'unsupported_form') state = { kind: 'not_available' };
+      if (code === 'unsupported_form' || code === 'address_not_checkable') state = { kind: 'not_available' };
       else if (code === 'unsupported_platform') state = { kind: 'unsupported' };
       else if (step === 'review' && ['companion_session_unavailable', 'chrome_unreached', 'application_form_changed',
         'form_needs_person', 'companion_unavailable'].includes(code)) state = { kind: 'ready' };

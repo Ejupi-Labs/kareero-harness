@@ -708,6 +708,8 @@ mod tests {
         GoalsLostFillingIn,
         /// The goals cannot be read after the form was sent.
         GoalsLostSubmitting,
+        /// The provider's confirmation cannot be saved.
+        ConfirmationNotSaved,
     }
 
     fn exercise_bound_claim(root: &Path, inspection: CurrentInspection, delivery: Option<Journey>) {
@@ -815,6 +817,7 @@ mod tests {
     fn a_filled_or_sent_form_never_reads_as_refused_when_the_goals_cannot_be_read() {
         exercise_official_channel(Some(Journey::GoalsLostFillingIn));
         exercise_official_channel(Some(Journey::GoalsLostSubmitting));
+        exercise_official_channel(Some(Journey::ConfirmationNotSaved));
     }
 
     fn exercise_reviewed_delivery(
@@ -1109,6 +1112,26 @@ mod tests {
             assert_eq!(code(error), "write_outcome_unknown");
             std::fs::rename(&hidden, &goals).unwrap();
             assert_eq!(saved_state(), "confirmed");
+            return;
+        }
+        if journey == Journey::ConfirmationNotSaved {
+            // A reference which the record refuses. The form has left by then.
+            let error = session
+                .submit(
+                    root,
+                    &form,
+                    grant(send_id, placed.revision),
+                    |attempt, _| {
+                        Some(ProviderReceipt {
+                            attempt_id: attempt,
+                            provider_reference: String::new(),
+                        })
+                    },
+                )
+                .err()
+                .unwrap();
+            assert_eq!(code(error), "write_outcome_unknown");
+            assert_eq!(saved_state(), "uncertain");
             return;
         }
         let sent = session

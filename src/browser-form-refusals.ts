@@ -15,6 +15,8 @@ export type RefusalScreen = {
   checkButton: boolean;
   /** Whether "Review with Gmail" can be used. */
   email: boolean;
+  /** Whether the last read of the browser status failed. */
+  unread: boolean;
   /** The vacancy as read after this refusal. */
   since?: VacancyCheck;
   typed: boolean;
@@ -97,6 +99,16 @@ const words = {
     cause: 'The tab you attached shows a different page from the application.',
     next: button => button ? `Choose ${button}, then attach the tab with the application page.` : '',
   },
+  address_not_checkable: {
+    cause: 'Kareero cannot check the address of this application page in the browser.',
+    next: onTheSite,
+    noNewForm: true,
+  },
+  attached_tab_lost: {
+    cause: 'Kareero lost the connection to the tab just after you attached it.',
+    next: button => 'The address in that tab must end in “apply”, with nothing after it, and Chrome must be open with Kareero Companion.' +
+      (button ? ` Then choose ${button}.` : ''),
+  },
   stale_packet: {
     cause: 'The saved documents, or the facts they were written from, changed since your review.',
     next: () => 'Choose Back to packet and review your documents again.',
@@ -176,6 +188,9 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
     return join(personalLetterRefusal(refusal.letterVersion), reservation, reopen, again());
   }
   const cause = code === null ? 'The posting was checked and is unchanged.' : entry!.cause;
+  // After the check, a status which could not be read leaves only one way on.
+  const readAgain = code === null && screen.unread && !(step === 'place' && screen.reserved)
+    ? 'Choose Check browser status.' : '';
   if (step === 'submit') {
     const stopped = 'Kareero did not submit the form and will not submit it.';
     // Nobody checked the page, so the person may already have submitted it.
@@ -183,14 +198,14 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
       return join(cause, stopped, 'Look at the page in Chrome first. Submit it there yourself only if it was not submitted already.');
     }
     return join(cause, stopped, 'What it filled in is still in your browser.',
-      entry?.byHand ?? 'If you still want to apply, submit it there yourself.');
+      entry?.byHand ?? 'If you still want to apply, submit it there yourself.', readAgain);
   }
   // A placement can also fail after the first fields were written.
   const outcome = beforeEffect(step) ? 'Nothing was filled in or sent.'
     : code === 'application_review_changed' || code === 'application_not_found'
       ? 'Nothing was submitted.' : 'Nothing was filled in.';
   const next = code === null
-    ? screen.button ? `Choose ${screen.button}.` : ''
+    ? readAgain || (screen.button ? `Choose ${screen.button}.` : '')
     : code === 'vacancy_check_needed'
       ? screen.checkButton
         ? 'Use Check this vacancy again' + (screen.button ? `, then choose ${screen.button}.` : '.')
