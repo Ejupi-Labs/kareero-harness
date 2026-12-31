@@ -1,0 +1,63 @@
+import { readFileSync } from 'node:fs';
+import { expect, it } from 'vitest';
+import { formRefusal, isFormRefusal, unconfirmedFormCodes, type FormStep } from './browser-form-refusals';
+
+const native = (path: string) => readFileSync('src-tauri/src/' + path + '.rs', 'utf8').split('#[cfg(test)]\nmod ')[0];
+const named = (code: string) => [...code.matchAll(/(?:\bnew\(|const UNAVAILABLE: &str = )"([a-z_]+)"/gu)].map(match => match[1]);
+
+/** One function of a file, from its name to its closing bracket at the margin. */
+function body(path: string, name: string) {
+  const code = native(path);
+  const from = code.indexOf('fn ' + name);
+  expect(from, name).toBeGreaterThan(-1);
+  return code.slice(from, code.indexOf('\n}', from));
+}
+
+const delivery = native('goal_agent/companion_delivery');
+/** What the installed host may report. Anything else reaches the page as `companion_unavailable`. */
+const fromHost = [...body('goal_agent/companion_delivery', 'from_host').matchAll(/=> "([a-z_]+)"/gu)].map(match => match[1]);
+/** Saved only after the claim, where every failure becomes `write_outcome_unknown`. */
+const afterClaim = ['application_receipt_changed', 'application_receipt_already_saved'];
+
+const vacancy = [...body('campaign/verify/source_check', 'send_hold').matchAll(/Some\("([a-z_]+)"\)/gu)].map(match => match[1]);
+const exclusions = [...native('goal_agent/employer_exclusions')
+  .matchAll(/const (?:EXCLUDED|UNKNOWN|NEEDS_ANSWER|UNREADABLE): &str = "([a-z_]+)"/gu)].map(match => match[1]);
+
+/** The codes of the form steps, where the native side writes them. */
+const stepCodes = [
+  ...named(delivery), ...named(native('goal_agent/companion_application')), ...vacancy, ...exclusions,
+  ...['check_delivery', 'check_application', 'claim_application']
+    .flatMap(name => named(body('goal_agent/history', name))),
+  ...[...body('goal_agent/companion_delivery', 'from(stop: HostStop)').matchAll(/=> "([a-z_]+)"/gu)].map(match => match[1]),
+].filter(code => !afterClaim.includes(code));
+const desktopCodes = [...named(native('companion_delivery_commands')), ...named(native('companion_delivery_commands/application'))];
+
+it('has words for every code which can reach a browser form', () => {
+  for (const found of ['unsupported_form', 'application_history_requires_review', 'application_form_changed',
+    'chrome_unreached', 'duplicate_application', 'vacancy_check_needed', 'employer_unknown']) expect(stepCodes).toContain(found);
+  const shown = new Set([...stepCodes, ...desktopCodes, ...fromHost]);
+  const missing = [...shown].filter(code => !isFormRefusal(code, 'open') && !unconfirmedFormCodes.includes(code) &&
+    // Only the pairing of the Companion answers with this.
+    code !== 'pairing_conflict');
+  expect(missing).toEqual([]);
+});
+
+it('receives each code of a form step from the host under its own name', () => {
+  expect(stepCodes.filter(code => !fromHost.includes(code))).toEqual([]);
+});
+
+it('says at every step what did not happen, and never calls an unknown outcome refused', () => {
+  const screen = { button: null, reserved: false, checkButton: false, typed: false };
+  const steps: FormStep[] = ['inspect', 'open', 'review', 'place', 'submit'];
+  for (const code of new Set([...stepCodes, ...desktopCodes])) {
+    for (const step of steps) {
+      if (!isFormRefusal(code, step)) continue;
+      expect(formRefusal({ code, step }, screen), code + ' at ' + step)
+        .toMatch(/nothing was (?:filled in|submitted|sent)|sent nothing|did not submit/iu);
+    }
+  }
+  for (const step of steps) {
+    for (const code of [...unconfirmedFormCodes, 'a_code_of_tomorrow', undefined]) expect(isFormRefusal(code, step)).toBe(false);
+  }
+  for (const step of ['place', 'submit'] as const) expect(isFormRefusal('companion_unavailable', step)).toBe(false);
+});

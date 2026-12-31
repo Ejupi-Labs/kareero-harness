@@ -1,10 +1,10 @@
-import { asksAboutEmployer, createEmployerAnswer, createNeverApply, exclusionRefusal, submissionRefusal } from './never-apply';
-import { personalLetterRefusal } from './personal-letter-delivery';
+import { asksAboutEmployer, createEmployerAnswer, createNeverApply } from './never-apply';
+import { endsBrowserForms, formRefusal, isFormRefusal, oldCheckNotice, type FormRefusal } from './browser-form-refusals';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
 import { revealWorkspaceControl } from './workspace-focus';
 import { holdOpenWording, holdTypedForm } from './unsaved-wording-departure';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
-import { mountVacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
+import { mountVacancyCheck, type VacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
 import './application-delivery.css';
 import type { PacketOperation, PacketReceipt, PacketRole } from './campaign-document-packet';
 
@@ -28,7 +28,7 @@ type Review = {
 };
 export type AttemptDocument = { controlId: string; role: PacketRole; fileVersionId: string; filename: string; contentDigest: string };
 export type DeliveryState =
-  | { kind: 'ready' | 'not_available' | 'needs_pairing' | 'awaiting_person' | 'permission_required' | 'wrong_document' }
+  | { kind: 'ready' | 'not_available' | 'unsupported' | 'needs_pairing' | 'awaiting_person' | 'permission_required' | 'wrong_document' }
   | { kind: 'can_inspect'; origin: string }
   | ({ kind: 'form' } & Form)
   | ({ kind: 'review' | 'placed' } & Review)
@@ -62,12 +62,6 @@ type Options = {
   vacancyCheck?: VacancyCheckAdapter;
 };
 
-const vacancyRefusals: Record<string, string> = {
-  vacancy_check_needed: 'This vacancy was last checked more than 24 hours ago. Use Check this vacancy again, then continue.',
-  vacancy_changed: 'The posting changed since Kareero read it. Kareero will not send for it. Search again to have the new text assessed, or apply on the site yourself.',
-  vacancy_closed: 'The official source no longer lists this posting. Kareero will not send for it. It may have moved to another address: search again to find it, or look on the employer’s own site.',
-};
-
 function matches(expected: DeliveryContext, actual: DeliveryContext) {
   return actual.goalId === expected.goalId && actual.campaignId === expected.campaignId
     && actual.assessmentId === expected.assessmentId && actual.packet.packetVersionId === expected.packet.packetVersionId
@@ -79,6 +73,7 @@ function statusText(state: DeliveryState) {
     case 'can_inspect': return 'Inspect the official form in Chrome before selecting any data.';
     case 'ready': return 'Open the reviewed form and attach the tab from Kareero Companion in Chrome.';
     case 'not_available': return 'Kareero could not verify a supported browser form for this posting. A browser form also needs the plan that found the vacancy, neither renewed, paused nor revoked. You can apply on the site yourself.';
+    case 'unsupported': return 'Browser forms work only on Windows in this version of Kareero. Apply on the site yourself, or choose Review with Gmail.';
     case 'needs_pairing': return 'Set up Kareero Companion in Chrome to use the browser form.';
     case 'awaiting_person': return 'This page needs your attention in Chrome. Kareero has paused the browser action.';
     case 'permission_required': return 'Chrome needs permission for this site. Use Open approved page in Kareero Companion to review the request.';
@@ -106,7 +101,10 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   let working = false;
   let disposed = false;
   let failed = false;
-  let pending: { requestId: string; review: Review; refusal?: string } | null = null;
+  let pending: { requestId: string; review: Review } | null = null;
+  // The refusal on screen, put into words again whenever the screen changes.
+  let refusal: (FormRefusal & { attemptId?: string; since?: VacancyCheck }) | null = null;
+  let vacancyRead: VacancyCheck | undefined;
   // Keyed by what a field says it is, so that a new form session is filled in again.
   const draft = new Map<string, string>();
 
@@ -150,7 +148,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const steps = element('div');
   steps.className = 'delivery-steps';
   const employerAnswer = element('div');
-  browser.append(bar, feedback, employerAnswer, steps);
+  const oldCheck = element('p');
+  oldCheck.className = 'supporting';
+  browser.append(bar, feedback, oldCheck, employerAnswer, steps);
   const proof = element('section');
   proof.className = 'delivery-evidence';
   proof.hidden = true;
@@ -159,6 +159,14 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const files = element('ul');
   for (const member of binding.members) files.append(element('li', member.filename + ' · ' + roleLabel[member.role]));
   saved.append(element('h2', 'Saved documents'), files);
+  // Said before anything is typed, while a form can still be opened or reviewed.
+  function warnOfOldCheck() {
+    const fillable = !working && !!state && (state.kind === 'can_inspect' || state.kind === 'ready' || state.kind === 'form');
+    const text = fillable && !failed && !pending && !refusal && vacancyRead ? oldCheckNotice(vacancyRead) : '';
+    oldCheck.textContent = text;
+    oldCheck.hidden = !text;
+    return text;
+  }
   // Choosing a saved document is not typing.
   const typedEntries = () => [...draft].some(([field, value]) => !field.startsWith('["file"') && !!value.trim());
   const back = button('Back to packet', 'back', () => unsaved.requestLeave(options.onBack));
@@ -207,6 +215,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     check.setAttribute('aria-disabled', String(working));
     check.className = 'button ' + (failed || pending ? 'button-primary' : 'button-secondary');
     email.disabled = !canReviewEmail();
+    const notice = warnOfOldCheck();
     steps.replaceChildren();
     if (!working && !failed && !pending && state) {
       if (!('phase' in state) && 'origin' in state) steps.append(element('p', 'Destination: ' + state.origin));
@@ -229,7 +238,32 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
           break;
       }
     }
-    options.announce(message);
+    options.announce(notice ? message + ' ' + notice : message);
+  }
+
+  // The button, when one is shown, which takes a step from here.
+  function stepButton() {
+    if (failed || pending) return null;
+    return state?.kind === 'form' ? 'Review entries' : state?.kind === 'ready' ? 'Review browser form'
+      : state?.kind === 'can_inspect' ? 'Inspect official form' : null;
+  }
+
+  // A new form is offered the typed entries only when one can follow and the fields are gone.
+  function keptNotice() {
+    const fieldsShown = state?.kind === 'form' && !failed;
+    const spent = !!state && (state.kind === 'placed' || 'phase' in state);
+    return !fieldsShown && !spent && !pending && typedEntries()
+      ? ' What you typed is kept and is filled in again when a new form has the same fields.' : '';
+  }
+
+  function refusalText() {
+    const current = refusal!;
+    const sentence = formRefusal(current, {
+      button: stepButton(), reserved: !!pending, since: current.since, typed: typedEntries(),
+      checkButton: !!vacancyRead?.host && !vacancyRead.replaced,
+    });
+    return sentence + (current.step !== 'submit' && !endsBrowserForms(current, current.since) &&
+      !sentence.includes('What you typed') ? keptNotice() : '');
   }
 
   function drawForm(section: HTMLElement, form: Form) {
@@ -315,6 +349,37 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     pending = null;
   }
 
+  async function ask(command: DeliveryCommand) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        const waitForChrome = command.action === 'inspect' || command.action === 'open';
+        timer = setTimeout(() => reject(new Error()), options.deadlineMs ?? (waitForChrome ? 95_000 : 35_000));
+      });
+      const reply = await Promise.race([options.deliver(context, command), deadline]);
+      if (!matches(context, reply.context)) throw new Error();
+      return reply;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // A refused submission stays refused while the record shows that nothing was claimed.
+  const stillUnsent = (next: DeliveryState) => refusal?.step === 'submit' && 'phase' in next &&
+    next.id === refusal.attemptId && (next.phase === 'placed' || next.phase === 'approved');
+
+  // Returns what to say about a status answer.
+  function takeStatus(reply: DeliveryReply) {
+    // The adapter has established that this request left nothing to reconcile.
+    const released = !!pending && reply.unrecordedRequestId === pending.requestId;
+    if (released) {
+      pending = null;
+      state = null;
+    } else if (stillUnsent(reply.state)) return refusalText();
+    accept({ action: 'status' }, reply.state);
+    return null;
+  }
+
   async function act(command: DeliveryCommand) {
     if (working || disposed || ((failed || pending) && command.action !== 'status')) return;
     if (command.action === 'place' || command.action === 'submit') {
@@ -323,7 +388,10 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       pending = { requestId: command.requestId, review: state };
     }
     working = true;
-    if (command.action !== 'status') employerAnswer.replaceChildren();
+    if (command.action !== 'status') {
+      employerAnswer.replaceChildren();
+      refusal = null;
+    }
     const leavingStep = steps.contains(doc.activeElement);
     const progress = command.action === 'status' ? 'Checking saved application status…'
       : command.action === 'review' ? 'Checking the selected information…'
@@ -332,65 +400,98 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       : 'Return to the same application tab in Chrome if Kareero is waiting for it.';
     update(progress);
     if (leavingStep) feedback.focus();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let message: string;
     try {
-      const deadline = new Promise<never>((_, reject) => {
-        const waitForChrome = command.action === 'inspect' || command.action === 'open';
-        timer = setTimeout(() => reject(new Error()), options.deadlineMs ?? (waitForChrome ? 95_000 : 35_000));
-      });
-      const reply = await Promise.race([options.deliver(context, command), deadline]);
+      const reply = await ask(command);
       if (disposed) return;
-      if (!matches(context, reply.context)) throw new Error();
-      // The adapter has established that this request left nothing to reconcile.
-      if (command.action === 'status' && pending && reply.unrecordedRequestId === pending.requestId) {
-        pending = null;
-        state = null;
+      if (command.action === 'status') {
+        const held = takeStatus(reply);
+        if (held === null) refusal = null;
+        message = held ?? statusText(reply.state);
+      } else {
+        accept(command, reply.state);
+        message = statusText(reply.state);
+        // The check may have grown old since this screen was opened.
+        if (command.action === 'open') vacancy?.refresh();
       }
-      accept(command, reply.state);
-      message = statusText(reply.state);
     } catch (error) {
       if (disposed) return;
-      const refused = error as { code?: unknown; letterVersion?: unknown } | null;
-      const vacancyRefusal = typeof refused?.code === 'string' && Object.hasOwn(vacancyRefusals, refused.code)
-        ? vacancyRefusals[refused.code] : undefined;
-      if (vacancyRefusal) vacancy?.refresh();
-      // The person's word cannot make Kareero submit a form it already filled in.
-      if (command.action !== 'submit' && asksAboutEmployer(refused?.code)) {
-        employerAnswer.replaceChildren(createEmployerAnswer(doc,
-          { goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId }));
+      const thrown = error as { code?: unknown; letterVersion?: unknown } | null;
+      const step = command.action === 'status' ? null : command.action;
+      if (step && isFormRefusal(thrown?.code, step)) {
+        message = await refused(step, thrown!.code as string, thrown!.letterVersion);
+        if (disposed) return;
+      } else {
+        failed = true;
+        // Neither inspecting, opening nor reviewing puts anything into the page.
+        message = step === 'inspect' || step === 'open' || step === 'review'
+          ? 'Kareero could not finish this step. Nothing was filled in or sent. Choose Check browser status.' + keptNotice()
+          : pending
+            ? refusal ? refusalText() : 'The outcome is still unconfirmed. Check browser status before taking further action.'
+            : (proof.hidden
+              ? 'Kareero could not check this application. Check browser status before choosing a channel.'
+              : 'Kareero could not refresh this application. The last saved status is shown below.') + keptNotice();
       }
-      let excluded = command.action === 'submit' ? submissionRefusal(refused?.code) : exclusionRefusal(refused?.code);
-      if (excluded && command.action === 'place') {
-        excluded += ' This browser form stays reserved until it expires, within five minutes. Then choose Check browser status and review the form again. What you typed will be filled in again.';
-      }
-      // Nothing was opened or recorded, so the screen stays as it was, with what was typed.
-      failed = !(excluded && (command.action === 'open' || command.action === 'review'));
-      // Checking the status before the form is released keeps saying why it stopped.
-      const refusal = excluded ?? vacancyRefusal;
-      if (refusal && pending) pending.refusal = refusal;
-      message = refusal ?? (refused?.code === 'personal_letter_not_delivered'
-        ? personalLetterRefusal(typeof refused.letterVersion === 'string' ? refused.letterVersion : undefined)
-        : pending
-        ? pending.refusal ?? 'The outcome is still unconfirmed. Check browser status before taking further action.'
-        : proof.hidden
-          ? 'Kareero could not check this application. Check browser status before choosing a channel.'
-          : 'Kareero could not refresh this application. The last saved status is shown below.');
-      // The form session can end while the person deals with a refusal.
-      // A changed or closed posting gets no new form to fill.
-      const gone = refused?.code === 'vacancy_changed' || refused?.code === 'vacancy_closed';
-      if (!excluded && !gone && !pending && typedEntries()) {
-        message += ' What you typed is kept and is filled in again when a new form has the same fields.';
-      }
-    } finally {
-      clearTimeout(timer);
     }
     working = false;
     update(message);
   }
 
-  const vacancy = options.vacancyCheck && mountVacancyCheck(doc,
-    { campaignId: binding.campaignId, assessmentId: binding.assessmentId }, { adapter: options.vacancyCheck });
+  async function refused(step: FormRefusal['step'], code: string, letter: unknown) {
+    refusal = { code, step, attemptId: pending?.review.attemptId,
+      letterVersion: typeof letter === 'string' ? letter : undefined };
+    if (code.startsWith('vacancy_')) vacancy?.refresh();
+    // The person's word cannot make Kareero submit a form it already filled in.
+    if (step !== 'submit' && asksAboutEmployer(code)) {
+      employerAnswer.replaceChildren(createEmployerAnswer(doc,
+        { goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId }));
+    }
+    if (step === 'place' || step === 'submit') {
+      failed = true;
+      // The record says what happened, so it is read once without being asked.
+      try {
+        const reply = await ask({ action: 'status' });
+        // A record which says more than the refusal is shown in its place.
+        if (!disposed && takeStatus(reply) === null && 'phase' in reply.state) {
+          refusal = null;
+          return statusText(reply.state);
+        }
+      } catch {
+        // A form which is still reserved has no newer record; the refusal stands.
+      }
+    } else {
+      failed = false;
+      // Nothing was opened or recorded. The host keeps or ends its session with the refusal.
+      if (code === 'unsupported_form') state = { kind: 'not_available' };
+      else if (code === 'unsupported_platform') state = { kind: 'unsupported' };
+      else if (step === 'review' && ['companion_session_unavailable', 'chrome_unreached', 'application_form_changed',
+        'companion_unavailable'].includes(code)) state = { kind: 'ready' };
+    }
+    return refusalText();
+  }
+
+  // A later check of the vacancy changes what the screen can say about it.
+  function vacancyMoved(check: VacancyCheck) {
+    vacancyRead = check;
+    if (disposed) return;
+    const notice = warnOfOldCheck();
+    if (refusal?.code.startsWith('vacancy_')) {
+      refusal.since = check;
+      const message = refusalText();
+      if (!working && feedback.textContent !== message) {
+        feedback.textContent = message;
+        options.announce(message);
+      }
+    } else if (notice && !working) options.announce(notice);
+  }
+
+  const checks = options.vacancyCheck;
+  const noted = <Check extends VacancyCheck>(check: Check) => { vacancyMoved(check); return check; };
+  const vacancy = checks && mountVacancyCheck(doc,
+    { campaignId: binding.campaignId, assessmentId: binding.assessmentId }, { adapter: {
+      read: async reference => noted(await checks.read(reference)),
+      check: async reference => noted(await checks.check(reference)),
+    } });
   // Beside the other things to do with this application, before the employer's exclusion.
   if (vacancy) section.insertBefore(vacancy.element, neverApply);
   host.replaceChildren(section);

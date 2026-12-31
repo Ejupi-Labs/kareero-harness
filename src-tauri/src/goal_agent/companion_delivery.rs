@@ -33,22 +33,38 @@ impl Error {
         AgentError::new(code).into()
     }
 
+    /// The installed host ended its session when it reported this.
+    #[cfg(any(windows, test))]
+    pub(crate) fn ends_session(&self) -> bool {
+        matches!(
+            self.code,
+            "application_form_changed" | "chrome_unreached" | "companion_session_unavailable"
+        )
+    }
+
     /// A refusal the installed Windows host reported for its own step.
     #[cfg(any(windows, test))]
     pub(crate) fn from_host(error: &serde_json::Value) -> Self {
         let code = match error["code"].as_str() {
+            Some("application_form_changed") => "application_form_changed",
+            Some("application_history_requires_review") => "application_history_requires_review",
+            Some("application_not_found") => "application_not_found",
             Some("application_review_changed") => "application_review_changed",
+            Some("chrome_unreached") => "chrome_unreached",
+            Some("companion_session_unavailable") => "companion_session_unavailable",
             Some("duplicate_application") => "duplicate_application",
             Some("employer_excluded") => "employer_excluded",
             Some("employer_match_needs_answer") => "employer_match_needs_answer",
             Some("employer_unknown") => "employer_unknown",
             Some("employer_exclusions_unavailable") => "employer_exclusions_unavailable",
-            Some("history_review_required") => "history_review_required",
+            Some("goal_unavailable") => "goal_unavailable",
+            Some("history_source_unavailable") => "history_source_unavailable",
             Some("mandate_unavailable") => "mandate_unavailable",
             Some("personal_letter_not_delivered") => "personal_letter_not_delivered",
             Some("request_conflict") => "request_conflict",
             Some("stale_revision") => "stale_revision",
             Some("store_unavailable") => "store_unavailable",
+            Some("unsupported_form") => "unsupported_form",
             Some("write_outcome_unknown") => "write_outcome_unknown",
             Some("validation") => "validation",
             Some("vacancy_changed") => "vacancy_changed",
@@ -63,6 +79,25 @@ impl Error {
                 .as_str()
                 .and_then(|id| Uuid::parse_str(id).ok()),
         }
+    }
+}
+
+/// Why the installed host ends a form session before it acts on the page. Each
+/// is reported before anything is reserved, filled in or submitted.
+#[derive(Clone, Copy)]
+pub enum HostStop {
+    SessionEnded,
+    ChromeUnreached,
+    FormChanged,
+}
+
+impl From<HostStop> for Error {
+    fn from(stop: HostStop) -> Self {
+        Self::new(match stop {
+            HostStop::SessionEnded => "companion_session_unavailable",
+            HostStop::ChromeUnreached => "chrome_unreached",
+            HostStop::FormChanged => "application_form_changed",
+        })
     }
 }
 
@@ -817,25 +852,34 @@ impl ReviewedApplication {
             ..request
         };
         if ledger::claim(root, &self.goal, &claim, || Ok(self.binding.clone()))?.is_none() {
-            return status(root, self.binding.reference.goal_id, self.attempt);
+            return after_claim(status(root, self.binding.reference.goal_id, self.attempt));
         }
         if let Some(receipt) = submit(self.attempt, &self.disclosures)
             && receipt.attempt_id == self.attempt
         {
-            ledger::confirm(
-                root,
-                &self.goal,
-                ConfirmedEvidence {
-                    attempt_id: self.attempt,
-                    review_digest: self.review_digest.clone(),
-                    destination_digest: self.binding.destination_digest.clone(),
-                    provider_reference: receipt.provider_reference,
-                    evidence_kind: Some("lever_application_redirect".into()),
-                },
+            after_claim(
+                ledger::confirm(
+                    root,
+                    &self.goal,
+                    ConfirmedEvidence {
+                        attempt_id: self.attempt,
+                        review_digest: self.review_digest.clone(),
+                        destination_digest: self.binding.destination_digest.clone(),
+                        provider_reference: receipt.provider_reference,
+                        evidence_kind: Some("lever_application_redirect".into()),
+                    },
+                )
+                .map_err(Error::from),
             )?;
         }
-        status(root, self.binding.reference.goal_id, self.attempt)
+        after_claim(status(root, self.binding.reference.goal_id, self.attempt))
     }
+}
+
+/// Once the submission is claimed, the form may have been sent. No failure from
+/// here on may reach the page as a refusal.
+fn after_claim<T>(result: Result<T>) -> Result<T> {
+    result.map_err(|_| Error::new("write_outcome_unknown"))
 }
 
 pub fn status(root: &Path, goal_id: Uuid, attempt_id: Uuid) -> Result<Status> {
@@ -861,6 +905,37 @@ mod host_refusal_tests {
         for code in ["vacancy_check_needed", "vacancy_changed", "vacancy_closed"] {
             let error = Error::from_host(&serde_json::json!({ "code": code }));
             assert_eq!(error.code, code);
+        }
+    }
+
+    #[test]
+    fn the_host_refusals_keep_their_own_codes() {
+        for code in [
+            "application_form_changed",
+            "application_history_requires_review",
+            "chrome_unreached",
+            "companion_session_unavailable",
+            "unsupported_form",
+        ] {
+            let error = Error::from_host(&serde_json::json!({ "code": code }));
+            assert_eq!(error.code, code);
+        }
+        for stop in [
+            HostStop::SessionEnded,
+            HostStop::ChromeUnreached,
+            HostStop::FormChanged,
+        ] {
+            let sent = serde_json::to_value(Error::from(stop)).unwrap();
+            assert!(Error::from_host(&sent).ends_session());
+        }
+        assert!(!Error::new("vacancy_check_needed").ends_session());
+    }
+
+    #[test]
+    fn nothing_after_the_claim_reads_as_a_refusal() {
+        for code in ["application_receipt_changed", "goal_unavailable"] {
+            let error = after_claim::<()>(Err(Error::new(code))).unwrap_err();
+            assert_eq!(error.code, "write_outcome_unknown");
         }
     }
 

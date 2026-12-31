@@ -4,8 +4,8 @@ use super::{
     read_packet, write_packet,
 };
 use kareero_lib::reviewed_application::{
-    self as delivery, Approval, Choice, Control, ControlKind, Disclosure, HostedRoute, Placement,
-    ProviderReceipt, ReviewedApplication, Selection, WitnessedForm,
+    self as delivery, Approval, Choice, Control, ControlKind, Disclosure, HostStop, HostedRoute,
+    Placement, ProviderReceipt, ReviewedApplication, Selection, WitnessedForm,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,10 +31,23 @@ struct Observed {
     controls: Vec<Control>,
 }
 
-fn observed(reply: Value, route: &HostedRoute) -> io::Result<Observed> {
-    let reply: Observed = serde_json::from_value(reply).map_err(|_| invalid())?;
+/// What Chrome shows now. A command which gets no answer, a page which is no
+/// longer the reviewed one and a session past its end are told apart.
+fn observed(
+    reply: io::Result<Value>,
+    route: &HostedRoute,
+    expiry_ms: i64,
+) -> Result<Observed, HostStop> {
+    let reply = reply.map_err(|_| {
+        if portal::utc_ms() >= expiry_ms {
+            HostStop::SessionEnded
+        } else {
+            HostStop::ChromeUnreached
+        }
+    })?;
+    let reply: Observed = serde_json::from_value(reply).map_err(|_| HostStop::FormChanged)?;
     if reply.outcome != "observed" || reply.destination != route.destination {
-        return Err(io::ErrorKind::PermissionDenied.into());
+        return Err(HostStop::FormChanged);
     }
     Ok(reply)
 }
@@ -51,7 +64,10 @@ impl Live<'_> {
         (portal::utc_ms() + 28_000).min(self.expiry_ms)
     }
 
-    fn check(&self, client: &mut Client<'_>) -> io::Result<WitnessedForm> {
+    fn check(&self, client: &mut Client<'_>) -> Result<WitnessedForm, HostStop> {
+        if portal::utc_ms() >= self.expiry_ms {
+            return Err(HostStop::SessionEnded);
+        }
         let current = observed(
             client.command(
                 json!({"kind":"form","route":self.route_wire,"command":{
@@ -60,8 +76,9 @@ impl Live<'_> {
                 }}),
                 Uuid::new_v4(),
                 self.deadline(),
-            )?,
+            ),
             self.route,
+            self.expiry_ms,
         )?;
         Ok(WitnessedForm {
             witness: current.witness,
@@ -188,6 +205,14 @@ fn provider_receipt(attempt_id: Uuid, value: Value) -> Option<ProviderReceipt> {
     })
 }
 
+/// Tell the desktop why before the session ends.
+pub(super) fn refuse(
+    output: &mut impl io::Write,
+    refusal: impl Into<delivery::Error>,
+) -> io::Result<()> {
+    reply::<Value>(output, Err(refusal.into()))
+}
+
 fn reply<T: serde::Serialize>(
     output: &mut impl io::Write,
     result: Result<T, delivery::Error>,
@@ -211,14 +236,15 @@ pub(super) fn drive(
     let (input, output) = desktop;
     let route_wire = serde_json::to_value(route)?;
     let inspection_sequence = client.next();
-    let form = observed(
-        client.command(
-            json!({"kind":"form","route":route_wire,"command":{"kind":"inspect_application"}}),
-            Uuid::new_v4(),
-            (portal::utc_ms() + 28_000).min(expiry_ms),
-        )?,
-        route,
-    )?;
+    let inspected = client.command(
+        json!({"kind":"form","route":route_wire,"command":{"kind":"inspect_application"}}),
+        Uuid::new_v4(),
+        (portal::utc_ms() + 28_000).min(expiry_ms),
+    );
+    let form = match observed(inspected, route, expiry_ms) {
+        Ok(form) => form,
+        Err(stop) => return refuse(output, stop),
+    };
     let live = Live {
         route,
         route_wire,
@@ -246,9 +272,12 @@ pub(super) fn drive(
         let step = read_packet(&mut *input)?;
         match step {
             Step::Review { choices } => {
-                let checked = live.check(client)?;
+                let checked = match live.check(client) {
+                    Ok(checked) => checked,
+                    Err(stop) => return refuse(output, stop),
+                };
                 if checked != live.witness {
-                    return Err(io::ErrorKind::PermissionDenied.into());
+                    return refuse(output, HostStop::FormChanged);
                 }
                 match ReviewedApplication::review(root, selection.clone(), checked, choices) {
                     Ok(reviewed) => {
@@ -263,7 +292,10 @@ pub(super) fn drive(
             }
             Step::Place { approval } => {
                 let reviewed = application.as_ref().ok_or_else(invalid)?;
-                let checked = live.check(client)?;
+                let checked = match live.check(client) {
+                    Ok(checked) => checked,
+                    Err(stop) => return refuse(output, stop),
+                };
                 reply(
                     output,
                     reviewed.place(root, &checked, approval, |item| live.place(client, item)),
@@ -271,7 +303,10 @@ pub(super) fn drive(
             }
             Step::Submit { approval } => {
                 let reviewed = application.as_ref().ok_or_else(invalid)?;
-                let checked = live.check(client)?;
+                let checked = match live.check(client) {
+                    Ok(checked) => checked,
+                    Err(stop) => return refuse(output, stop),
+                };
                 let result = reviewed.submit(root, &checked, approval, |attempt, disclosures| {
                     // Client correlates this reply to the exact session, action and sequence.
                     provider_receipt(attempt, live.activate(client, disclosures).ok()?)
