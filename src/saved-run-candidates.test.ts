@@ -111,14 +111,13 @@ function expanded(result: RunResults = saved) {
   return { ...view, other, dispose, parent, trigger: view.button('Review candidates') };
 }
 
-it.each(['old revision', 'paused', 'revoked', 'expired', 'unconfirmed', 'empty', 'wrong goal', 'missing key'])(
+it.each(['old revision', 'paused', 'revoked', 'expired', 'empty', 'wrong goal', 'missing key'])(
   'keeps the original %s result passive', reason => {
     const result = structuredClone(saved);
     if (reason === 'old revision') result.run.revision--;
     if (reason === 'paused') result.row.paused = true;
     if (reason === 'revoked') result.row.revoked = true;
     if (reason === 'expired') result.row.expiresAt = now;
-    if (reason === 'unconfirmed') result.row.unresolvedEarlier = true;
     if (reason === 'empty') result.candidates = [];
     if (reason === 'wrong goal') result.row.goal.id = id(8);
     if (reason === 'missing key') result.run.recordKey = null;
@@ -127,6 +126,12 @@ it.each(['old revision', 'paused', 'revoked', 'expired', 'unconfirmed', 'empty',
     expect(read).not.toHaveBeenCalled();
     expect(online).not.toHaveBeenCalled();
   });
+
+it('offers a confirmed result while an earlier search stays unconfirmed', () => {
+  const result = structuredClone(saved);
+  result.row.unresolvedEarlier = true;
+  expect(expanded(result).trigger).toBeTruthy();
+});
 
 it.each(['record', 'title', 'plan'])('requires a new list after a changed %s even if the old result returns', async reason => {
   const { read, online, trigger, parent } = expanded();

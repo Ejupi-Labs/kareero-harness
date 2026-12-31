@@ -6,7 +6,7 @@ Two goals called "Support" can each have an authorized online search. From a lat
 
 ## From the saved campaign to its own review
 
-Keep Today, list reads, refresh, settings and history free of provider or connection lookups. Offer **Review due search** for a confirmed row with a due time at or before the reported check time, expiry after that time, remaining runs and no pause, revocation or unconfirmed attempt on any revision. A schedule is independent of whether the background worker is enabled. Show the date and applicable goal, query and revision beside the action. Keep the existing settings and history routes even when a review is unavailable.
+Keep Today, list reads, refresh, settings and history free of provider or connection lookups. Offer **Review due search** for a confirmed row with a due time at or before the reported check time, expiry after that time, remaining runs and no pause or revocation. An unconfirmed attempt stays visible and does not withhold the next due search; the native claim refuses it while another claim is recent. A schedule is independent of whether the background worker is enabled. Show the date and applicable goal, query and revision beside the action. Keep the existing settings and history routes even when a review is unavailable.
 
 On deliberate entry open a separate, named review with a visible way back. Confirm the row again through the existing activity selection. Require the exact goal ID, title and creation time, campaign ID, revision, query, interval, expiry, run ceiling, due timestamp and use count from the original action. Require the refreshed row to be eligible. Reject an unavailable or changed selection with a way back to refresh. Never fall through to a first or similar campaign.
 

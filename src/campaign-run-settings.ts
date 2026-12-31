@@ -1,10 +1,10 @@
 import {
   type CampaignAction, type CampaignSettingsService, type RunSettings,
-  type WorkerState, type WorkerReview, type WorkerAction, workerRecoveryMessage,
+  type WorkerState, type WorkerReview, type WorkerAction, lostRepliesPauseText, workerRecoveryMessage,
 } from './local-campaign-run-settings';
 import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
-type CampaignSummary = { campaignId: string; revision: number; plan: {
+type CampaignSummary = { campaignId: string; revision: number; used?: number; plan: {
   goalId: string; query: string; expiresAt: number; maxRuns?: number;
 } };
 type Options = { campaign: CampaignSummary; service: CampaignSettingsService; makeId: () => string; back: () => void; backLabel?: string;
@@ -290,6 +290,9 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
     if (campaignState) {
       const current = campaignState;
       plan.append(element('p', current.revoked ? 'Authorization revoked.' : current.paused ? 'Paused.' : 'Authorized.'));
+      if (!current.revoked && current.paused && current.pausedAfterLostReplies) {
+        plan.append(element('p', lostRepliesPauseText(options.campaign.plan, options.campaign.used)));
+      }
       if (current.unsettled) {
         plan.append(element('p', 'An existing search is in progress or its outcome is uncertain.'));
         if (reviewUnconfirmed && !busy) {
