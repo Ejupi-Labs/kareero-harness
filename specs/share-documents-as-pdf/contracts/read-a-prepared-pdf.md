@@ -9,8 +9,15 @@ crate.**
 
 For a file which Kareero's own writer made, the answer is what the file says, so
 a caller which finds it equal to the reviewed lines knows that the file says
-exactly those lines. The reader also notices accidental damage. It is there to
-catch faults of the writer, of the fonts and of the libraries.
+exactly those lines. It is there to catch faults of the writer, of the fonts and
+of the libraries.
+
+Most accidental damage is refused. Damage which is accepted can change the
+answer: a changed byte in the text of a right-to-left line, which stands
+uncompressed in the tags, can give a look-alike which the glyphs support, such as
+a superscript two for a 2, a no-break space for a space or one invisible sign for
+another. The page is unchanged, and only a caller which compares every line
+notices it.
 
 It is not a defence against a person who builds a file on purpose so that two
 programs read it differently. Such a file can be made for one particular program
@@ -92,7 +99,12 @@ reference to learn the length of a stream and decompresses without a limit.
   in one dictionary, and no name written with `#`, which other readers take for
   one character. No object which nothing uses.
 - Following references never recurses without a bound.
-- No input stops the program. A failure inside is a refusal.
+- On a page, no list or dictionary stands inside another, so a short stream
+  cannot ask for much memory.
+- A list of the parent tree is compared where it stands and never copied, however
+  many pages name it.
+- No input stops the program. A failure inside is a refusal. Reading asks for less
+  than 512 MiB, whatever the file holds.
 
 ## What is refused
 
@@ -146,8 +158,8 @@ reference to learn the length of a stream and decompresses without a limit.
 - Marked content which the tags do not hold exactly once.
 - Glyphs which do not stand as the writer places them. See
   [below](#where-glyphs-stand).
-- A letter shared out among several glyphs which is not drawn as elsewhere in the
-  file. See [below](#letters-of-several-glyphs).
+- A glyph which draws nothing and carries something visible without its letter
+  beside it. See [below](#letters-of-several-glyphs).
 - A right-to-left line which does not stand as it is read. See
   [below](#lines-of-two-directions).
 - Replacement text on a page which its glyphs do not support.
@@ -197,18 +209,16 @@ A letter of several characters is drawn as a whole by its first glyph, and each
 further character has an empty glyph of its own, which stands beside it: after it
 from left to right, before it from right to left. An empty glyph which carries
 something visible is refused when no glyph with an outline and of the same font
-stands there, with only other such glyphs and joiners between. The visible characters of one letter are equally wide, so an empty glyph
-which takes a width takes that of its first glyph. The side is that of the character
-of the empty glyph, and either side when it has no direction of its own, as a
-mark has none, or the line overrides the direction. A mark which takes the least
-width can also stand beside a space or joiner which draws nothing. Wherever the same first glyph
-stands, the same further characters stand beside it. So one first glyph exchanged
-for that of another letter which starts with the same character, such as one
-vowel sign for another, is refused when the file shows either letter a second
-time, or when the glyph exchanged in had no further characters before. In a line
-with right-to-left text this is asked only of letters whose direction says on
-which side their further glyphs stand, and not of a line with a mark which
-overrides the direction.
+stands there, with only other such glyphs and joiners between. The visible
+characters of one letter are equally wide, so an empty glyph which takes a width
+takes that of its first glyph. The side is that of the character of the empty
+glyph, and either side when it has no direction of its own, as a mark has none,
+or the line overrides the direction. A mark which takes the least width can also
+stand beside a space or joiner which draws nothing.
+
+Which further characters a first glyph is followed by is not compared across the
+file: several fonts draw two spellings of a letter with one first glyph, such as
+some conjuncts of Odia or the joined and unjoined forms of Malayalam.
 
 ## Lines of two directions
 
@@ -264,13 +274,12 @@ outlines of TrueType programs are not looked at beyond whether they are empty,
 and a damaged one can lose a letter from the page. That a left-to-right line says
 what the writer was given: the caller compares. A file whose glyph codes and maps
 were changed together reads as other words, which the comparison then refuses.
-Words which only the glyph codes exchange within the rules above are not noticed
-in three cases: every occurrence of a shared letter changed alike; a shared
-letter which the file shows only once, exchanged for a glyph which carries the
-same further characters; and an empty glyph put in place of a letter which
-follows, in the same font, a letter which the file shows only once and
-which is as wide as the empty glyph, or which the empty glyph follows without
-taking a width, as a mark does. Within one letter of several glyphs, the order of its
+Words which only the glyph codes exchange within the rules above are not noticed:
+the first glyph of a letter of several glyphs exchanged for that of another
+letter which starts with the same character, such as one vowel sign for another;
+and an empty glyph put in place of a letter which follows, in the same font, a
+letter which is as wide as the empty glyph, or which the empty glyph follows
+without taking a width, as a mark does. Within one letter of several glyphs, the order of its
 characters and, where its glyphs carry the same text, how often one of them
 stands. Where a glyph without a width stands is not checked. A gap of up to 0.136
 of the size between two letters can look like a narrow space.
@@ -307,10 +316,11 @@ In the folder of the crate, `cargo test --locked`.
 | The committed files give their recorded answer. | `read_back` |
 | A letter of many characters, drawn by one very wide glyph, comes back. | `read_back` |
 | Lines which the map from glyphs to text alone gives wrongly come back right: shared glyphs, letters of several glyphs, blank lines. | `read_back` |
+| Spellings which a font draws with the same first glyph come back together, in Odia, Malayalam and Punjabi. | `read_back` |
 | A file of another program is refused as not made by this writer. | `read_back` |
 | Each of these changes to a file is refused or changes the answer: one changed word, two swapped lines, moved right-to-left words, other replacement text, invisible text, text outside the margins, an attachment, a script, encryption, a missing glyph. | `read_back` |
 | Words exchanged by steps in either direction, a vanished space, an added gap, a moved decimal point, two lines on one row, a line above the one before, an earlier page. | `refused_changes` |
-| A table after the map to text, a table of ranges, a changed start of a map, a name written with codes, other character numbers of the East Asian program, mirrored signs, one letter exchanged in Hindi and Thai. | `refused_changes` |
+| A table after the map to text, a table of ranges, a changed start of a map, a name written with codes, other character numbers of the East Asian program, mirrored signs, a list inside a list on a page. | `refused_changes` |
 | Many replacement texts, and many empty glyphs of one letter, are answered quickly. | `refused_changes` |
 | A font named otherwise on a page, two steps in a row, an empty string, streams which zlib refuses, a whole number with a decimal point, an unknown character reference, a position far from the page, a program of the other kind under the description of its face. | `refused_changes` |
 | Places add up over many steps without loss. | unit tests |
@@ -320,6 +330,6 @@ In the folder of the crate, `cargo test --locked`.
 | A program which is not keyed by character numbers or has subroutines. | unit tests |
 | Each of these is refused with its own reason: another amount, a reordered sentence or a repeated digit as replacement text; a word read as nothing; removed, changed or overlapping widths; a word drawn back over itself; digits, words and an address of a right-to-left line out of place, in the tags or on the page; an East Asian glyph without its width or outline; data after a compressed stream; too large streams, too many glyphs, fonts or characters; other metadata, settings, identifiers, outline, parent tree and margins. | `refused_changes` |
 | A wrapped right-to-left line with a mark of direction which nothing closes comes back. | `refused_changes` |
-| A small file with a long text for one glyph, or a short one shown very often, asks for little memory. | `memory_of_reading` |
+| A small file with a long text for one glyph, a short one shown very often, one long list of the parent tree named by every page, or long lists and dictionaries in a page stream or in the file, asks for bounded memory. | `memory_of_reading` |
 | Damaged, cut, deeply nested and self-referring files are refusals, without a stopped thread. | `read_back`, unit tests |
 | Too many pages, bytes or glyphs are answers of the writer. | `answers`, unit tests |
