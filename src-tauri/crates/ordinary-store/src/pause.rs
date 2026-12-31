@@ -150,6 +150,21 @@ pub(crate) fn reached(stop: Stop) {
 
 thread_local! {
     static REFUSE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `action` once, on this thread, in the middle of the next look at a store:
+/// after its length is read and before its journal and header are. It stands for
+/// what another process does meanwhile.
+pub fn during_the_next_look(action: impl FnOnce() + 'static) {
+    MEANWHILE.set(Some(Box::new(action)));
+}
+
+pub(crate) fn looking() {
+    if let Some(action) = MEANWHILE.take() {
+        action();
+    }
 }
 
 /// On this thread, answer like a file system which cannot rename without

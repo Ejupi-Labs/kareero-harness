@@ -75,7 +75,8 @@ const PAGE_SIZE: u16 = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Journal {
     /// SQLite never synced it, so no page of the store was written from it.
-    NeverSynced,
+    /// `of_pages` says that the save had already recorded a store with pages.
+    NeverSynced { of_pages: bool },
     /// Synced by a save which started from an empty store.
     FromEmpty,
     /// Synced by a save which started from a store with pages.
@@ -84,19 +85,28 @@ pub(crate) enum Journal {
     Unknown,
 }
 
+impl Journal {
+    /// Whether the journal records a store which had pages. SQLite writes that
+    /// count before it syncs the journal.
+    pub(crate) fn records_pages(self) -> bool {
+        matches!(self, Self::FromPages | Self::NeverSynced { of_pages: true })
+    }
+}
+
 pub(crate) fn read_journal(path: &Path) -> std::io::Result<Journal> {
     let mut start = Vec::new();
     // The header: magic, record count, nonce and the original page count.
     File::open(path)?.take(20).read_to_end(&mut start)?;
     let first = &start[..start.len().min(8)];
+    let of_pages = start.get(16..20).is_some_and(|count| count != [0; 4]);
     Ok(if first.iter().all(|byte| *byte == 0) {
-        Journal::NeverSynced
+        Journal::NeverSynced { of_pages }
     } else if first != SYNCED_JOURNAL || start.len() < 20 {
         Journal::Unknown
-    } else if start[16..20] == [0; 4] {
-        Journal::FromEmpty
-    } else {
+    } else if of_pages {
         Journal::FromPages
+    } else {
+        Journal::FromEmpty
     })
 }
 
@@ -148,7 +158,7 @@ pub(crate) fn end_by_rule(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Re
         Ok(Journal::Unknown) | Err(_) => return gone(Refusal::Unrecognized),
         Ok(recorded) => recorded,
     };
-    let synced = recorded != Journal::NeverSynced;
+    let synced = !matches!(recorded, Journal::NeverSynced { .. });
 
     let db = Connection::open_with_flags(
         &store,
@@ -161,7 +171,7 @@ pub(crate) fn end_by_rule(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Re
     match read_header(&db, c"main", &mut header) {
         // A stop leaves an empty store only during its first save. Beside a
         // journal of pages, that journal may hold all that is left of it.
-        Ok(HeaderRead::Empty) if empty() && recorded != Journal::FromPages => (),
+        Ok(HeaderRead::Empty) if empty() && !recorded.records_pages() => (),
         Ok(HeaderRead::Present)
             if rule.header_is_own(&header)
                 && (!synced || left_by_this_store(&journal, &header)) => {}

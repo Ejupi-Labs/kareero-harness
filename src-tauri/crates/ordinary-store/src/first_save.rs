@@ -11,8 +11,11 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
+
+/// How often a look is repeated while the files under it change.
+const LOOKS: u32 = 8;
 
 /// One ordinary store, as it describes itself.
 #[derive(Debug, Clone, Copy)]
@@ -152,6 +155,30 @@ impl OrdinaryStore<'_> {
 
     /// Whether what is there is provably a first save which holds nothing yet.
     fn unfinished(&self, directory: &Path) -> bool {
+        // Another process can roll a leftover back between two reads, which shows
+        // a state that was never there. Look again while the files change.
+        for _ in 0..LOOKS {
+            let before = self.traces(directory);
+            if self.holds_nothing(directory) {
+                return true;
+            }
+            if self.traces(directory) == before {
+                break;
+            }
+        }
+        false
+    }
+
+    /// The length and the time of the last change of the store and its journal.
+    fn traces(&self, directory: &Path) -> [Option<(u64, Option<SystemTime>)>; 2] {
+        ["", "-journal"].map(|suffix| {
+            fs::symlink_metadata(self.side_file(directory, suffix))
+                .ok()
+                .map(|found| (found.len(), found.modified().ok()))
+        })
+    }
+
+    fn holds_nothing(&self, directory: &Path) -> bool {
         let rule = self.rule();
         if !["-wal", "-shm"]
             .iter()
@@ -166,6 +193,8 @@ impl OrdinaryStore<'_> {
         let Ok(length) = fs::symlink_metadata(&path).map(|found| found.len()) else {
             return false;
         };
+        #[cfg(feature = "test-support")]
+        crate::pause::looking();
         let journal_path = self.side_file(directory, "-journal");
         let journal = if absent(&journal_path) {
             None
@@ -181,10 +210,7 @@ impl OrdinaryStore<'_> {
             return false;
         };
         let holds_nothing = if length == 0 {
-            matches!(
-                journal,
-                None | Some(Journal::NeverSynced | Journal::FromEmpty)
-            )
+            !journal.is_some_and(|journal| journal == Journal::Unknown || journal.records_pages())
         } else {
             journal == Some(Journal::FromEmpty) && self.holds_own_first_save(&path)
         };

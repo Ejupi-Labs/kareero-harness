@@ -688,12 +688,41 @@ fn everything_else_is_left_to_the_store_and_stays_byte_for_byte() {
 }
 
 /// A journal which promises an earlier store is SQLite's to roll back, not a
-/// first save.
+/// first save. SQLite records the pages before it syncs the journal, and until
+/// then the first 12 bytes are zero.
 #[test]
 fn an_empty_file_beside_the_journal_of_a_later_save_is_not_a_first_save() {
+    let synced = synced_journal(3);
+    let mut unsynced = synced.clone();
+    unsynced[..12].fill(0);
     for kind in KINDS {
-        let dir = shape(Some(b""), Some(&synced_journal(3)));
-        refused(store(kind), dir.path(), Err(Refusal::Unrecognized), kind);
+        for journal in [&synced, &unsynced] {
+            let dir = shape(Some(b""), Some(journal));
+            refused(store(kind), dir.path(), Err(Refusal::Unrecognized), kind);
+        }
+    }
+}
+
+/// Another process can end a leftover while a look reads it.
+#[test]
+fn a_leftover_rolled_back_during_a_look_is_not_taken_for_a_store() {
+    for kind in KINDS {
+        let store = store(kind);
+        let partly = store_bytes(store.application_id, *store.versions.last().unwrap());
+        for creates in [false, true] {
+            let dir = shape(Some(&partly), Some(&synced_journal(0)));
+            let root = dir.path().to_owned();
+            pause::during_the_next_look(move || {
+                assert_eq!(store.end_stopped_save(&root), Ok(()));
+                assert_eq!(fs::metadata(root.join(LEAF)).unwrap().len(), 0);
+            });
+            if creates {
+                assert_eq!(store.create(dir.path(), tables), Ok(Created::New), "{kind}");
+                assert_eq!(entries(dir.path()), ["first"], "{kind}");
+            } else {
+                assert_eq!(store.look(dir.path()), Found::UnfinishedFirstSave, "{kind}");
+            }
+        }
     }
 }
 
