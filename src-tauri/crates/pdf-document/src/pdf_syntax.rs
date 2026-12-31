@@ -19,7 +19,11 @@ pub(crate) type Wrong = &'static str;
 pub(crate) enum Value {
     Null,
     Bool(bool),
+    /// A number written with digits only, and a sign. Other programs ask for
+    /// such a one where a whole number stands.
     Number(f64),
+    /// A number written with a decimal point.
+    Decimal(f64),
     Name(Vec<u8>),
     Text(Vec<u8>),
     Array(Vec<Value>),
@@ -191,7 +195,11 @@ impl<'a> Parser<'a> {
                     .ok()
                     .and_then(|word| word.parse::<f64>().ok())
                     .filter(|number| number.is_finite())
-                    .map(Value::Number)
+                    .map(if word.contains(&b'.') {
+                        Value::Decimal
+                    } else {
+                        Value::Number
+                    })
                     .ok_or("a number cannot be read")
             }
         }

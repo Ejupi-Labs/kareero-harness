@@ -14,7 +14,7 @@ skrifa = "=0.42.1"
 icu_properties = "=2.4.0"
 write-fonts = "=0.48.1"
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
-miniz_oxide = "0.8"
+miniz_oxide = "0.9"
 serde_json = "1"
 
 [build-dependencies]

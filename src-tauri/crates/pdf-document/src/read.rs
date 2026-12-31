@@ -47,12 +47,15 @@ const BEYOND: f32 = 0.25;
 const CLOSER: f32 = 0.25;
 /// The same for the Armenian signs which hang over the letter before them.
 const HANGING: f32 = 0.5;
+/// The same for the Ethiopic letters which their font kerns far under the one
+/// before them.
+const KERNED_UNDER: f32 = 0.345;
 /// How much of the width of a letter stays free before the next one.
 const NARROWEST: f32 = 0.42;
 /// How much room a space keeps at least. The narrowest of the set is 0.2.
 const LEAST_ROOM: f32 = 0.19;
 /// The widest gap a font leaves between two glyphs by kerning.
-const WIDEST_GAP: f32 = 0.12;
+const WIDEST_GAP: f32 = 0.136;
 /// The same after a letter which its mark makes wider than it stands.
 const WIDEST_GAP_AFTER_A_MARK: f32 = 0.2;
 /// How far the next line stands lower at least. Lines of the writer are at
@@ -212,23 +215,30 @@ enum Kind {
 }
 
 /// The bytes of a compressed stream, which ends where its compressed data ends.
+/// They are decompressed into one buffer, so that a copy from before their start
+/// is a fault, as it is to zlib and the programs which use it.
 fn inflated(bytes: &[u8]) -> Result<Vec<u8>, Wrong> {
-    use miniz_oxide::inflate::stream::{InflateState, inflate};
-    use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+    use miniz_oxide::inflate::TINFLStatus;
+    use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
     const WRONG: Wrong = "a stream cannot be decompressed";
-    let mut state = InflateState::new_boxed(DataFormat::Zlib);
-    let mut block = vec![0_u8; 32 << 10];
-    let (mut data, mut rest) = (Vec::new(), bytes);
+    let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
+        | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    let mut state = Box::<DecompressorOxide>::default();
+    let mut data = vec![0_u8; (4 * bytes.len()).clamp(1 << 10, MOST_IN_A_STREAM)];
+    let (mut rest, mut length) = (bytes, 0);
     loop {
-        let step = inflate(&mut state, rest, &mut block, MZFlush::None);
-        rest = rest.get(step.bytes_consumed..).ok_or(WRONG)?;
-        data.extend_from_slice(block.get(..step.bytes_written).ok_or(WRONG)?);
-        if data.len() > MOST_IN_A_STREAM {
-            return Err("a stream is too large");
-        }
-        match step.status {
-            Ok(MZStatus::StreamEnd) if rest.is_empty() => return Ok(data),
-            Ok(MZStatus::Ok) if step.bytes_consumed > 0 || step.bytes_written > 0 => {}
+        let (status, taken, written) = decompress(&mut state, rest, &mut data, length, flags);
+        rest = rest.get(taken..).ok_or(WRONG)?;
+        length += written;
+        match status {
+            TINFLStatus::Done if rest.is_empty() => {
+                data.truncate(length);
+                return Ok(data);
+            }
+            TINFLStatus::HasMoreOutput if data.len() < MOST_IN_A_STREAM => {
+                data.resize((2 * data.len()).min(MOST_IN_A_STREAM), 0);
+            }
+            TINFLStatus::HasMoreOutput => return Err("a stream is too large"),
             _ => return Err(WRONG),
         }
     }
@@ -264,16 +274,14 @@ fn named(dict: &Dict, key: &str, name: &str) -> Result<(), Wrong> {
 
 fn number(value: &Value) -> Result<f32, Wrong> {
     match value {
-        Value::Number(number) => Ok(*number as f32),
+        Value::Number(number) | Value::Decimal(number) => Ok(*number as f32),
         _ => Err("a number is expected"),
     }
 }
 
 fn whole(value: &Value) -> Result<usize, Wrong> {
     match value {
-        Value::Number(number) if *number >= 0.0 && number.fract() == 0.0 && *number < 1e9 => {
-            Ok(*number as usize)
-        }
+        Value::Number(number) if *number >= 0.0 && *number < 1e9 => Ok(*number as usize),
         _ => Err("a whole number is expected"),
     }
 }
@@ -430,7 +438,9 @@ fn metadata(
          <xmpMM:RenditionClass>proof</xmpMM:RenditionClass><pdf:PDFVersion>1.7</pdf:PDFVersion>\
          </rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"r\"?>"
     );
-    if unescaped(found_title) != title || unescaped(found_language) != language || rest != expected
+    if unescaped(found_title).as_deref() != Some(title)
+        || unescaped(found_language).as_deref() != Some(language)
+        || rest != expected
     {
         return Err(WRONG);
     }
@@ -449,35 +459,28 @@ const BEFORE_THE_TITLE: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzre
 /// What follows the title, from its closing tag on.
 const BEFORE_THE_LANGUAGE: &str = "</rdf:li></rdf:Alt></dc:title><dc:language><rdf:Bag><rdf:li>";
 
-/// XML text without its character references.
-fn unescaped(text: &str) -> String {
+/// XML text without its character references, if each of them is one. An
+/// unknown one could hide text from the comparison.
+fn unescaped(text: &str) -> Option<String> {
     let mut parts = text.split('&');
     let mut plain = parts.next().unwrap_or_default().to_string();
     for part in parts {
-        let Some((name, rest)) = part.split_once(';') else {
-            plain.push('&');
-            plain.push_str(part);
-            continue;
-        };
-        let character = match name {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
+        let (name, rest) = part.split_once(';')?;
+        plain.push(match name {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
             _ => name
                 .strip_prefix("#x")
                 .and_then(|digits| u32::from_str_radix(digits, 16).ok())
-                .or_else(|| {
-                    name.strip_prefix('#')
-                        .and_then(|digits| digits.parse().ok())
-                })
-                .and_then(char::from_u32),
-        };
-        plain.extend(character);
+                .or_else(|| name.strip_prefix('#')?.parse().ok())
+                .and_then(char::from_u32)?,
+        });
         plain.push_str(rest);
     }
-    plain
+    Some(plain)
 }
 
 /// A font as a page uses it: the text and the width of each code.
@@ -1016,6 +1019,13 @@ fn pages(file: &mut File<'_>, at: &Value) -> Result<Vec<Page>, Wrong> {
         let mut used = HashMap::new();
         if let Some(Value::Dict(names)) = resources.get(b"Font".as_slice()) {
             for (name, at) in names {
+                // The writing library names fonts so. Other programs cut a long
+                // name at another length, and then draw with another font.
+                if !matches!(name.split_first(), Some((b'f', number))
+                    if (1..=3).contains(&number.len()) && number.iter().all(u8::is_ascii_digit))
+                {
+                    return Err("a font has another name on its page");
+                }
                 let Value::Reference(number) = at else {
                     return Err("a reference is expected");
                 };
@@ -1250,18 +1260,25 @@ fn show(
 ) -> Result<(), Wrong> {
     let (font, size) = state.font.ok_or("text has no font")?;
     let (mut x, y) = state.place.ok_or("text has no place")?;
+    let mut stepped = false;
     for item in shown {
         let codes = match item {
-            Value::Number(step) => {
+            Value::Number(step) | Value::Decimal(step) => {
+                // The writer puts at most one step between two glyphs. Other
+                // programs add many up with less precision.
+                if std::mem::replace(&mut stepped, true) {
+                    return Err("two steps stand in a row");
+                }
                 if step.abs() > LARGEST_PLACE {
                     return Err("a step is larger than any of the writer");
                 }
                 x -= step / 1000.0 * f64::from(size);
                 continue;
             }
-            Value::Text(codes) if codes.len().is_multiple_of(2) => codes,
+            Value::Text(codes) if !codes.is_empty() && codes.len().is_multiple_of(2) => codes,
             _ => return Err("text cannot be read"),
         };
+        stepped = false;
         for pair in codes.chunks_exact(2) {
             let code = u16::from_be_bytes(pair.try_into().map_err(|_| "text cannot be read")?);
             if code == 0 {
@@ -1929,7 +1946,16 @@ impl Row {
         }
         // The Armenian exclamation, emphasis and question marks.
         let hanging = matches!(&*glyph.text, "\u{55b}" | "\u{55c}" | "\u{55e}");
-        let closer = if hanging { HANGING } else { CLOSER } * size;
+        let closer = if hanging {
+            HANGING
+        } else if glyph
+            .text
+            .starts_with(|c| ('\u{1200}'..='\u{139f}').contains(&c))
+        {
+            KERNED_UNDER
+        } else {
+            CLOSER
+        } * size;
         // Steps which lead back to a place can miss it by their rounding.
         if glyph.x < self.before - ROUNDING - if marked || hanging { closer } else { 0.0 } {
             return Err(MOVED);
@@ -2130,6 +2156,10 @@ fn every_empty_glyph_follows_its_letter(glyphs: &[&Glyph]) -> Result<(), Wrong> 
         .iter()
         .any(|glyph| glyph.text.contains(['\u{202d}', '\u{202e}']));
     let further = |glyph: &Glyph| glyph.empty && !glyph.kept && glyph.text.chars().any(shows);
+    // The run found last around an empty glyph, apart for thin marks and for the
+    // others. It holds for each further glyph in it, so that no run is walked
+    // again for each of its glyphs.
+    let mut runs = [0..0, 0..0];
     for (at, glyph) in glyphs.iter().enumerate() {
         if !further(glyph) {
             continue;
@@ -2156,26 +2186,20 @@ fn every_empty_glyph_follows_its_letter(glyphs: &[&Glyph]) -> Result<(), Wrong> 
                 && (further(other) && other.font == glyph.font
                     || !thin_mark && !other.text.chars().any(shows))
         };
-        // The letter on one side, looked for through `near`, with the further
-        // glyphs of it on this side and on the other, `far`, counted.
-        let found = |near: &mut dyn Iterator<Item = &&Glyph>,
-                     far: &mut dyn Iterator<Item = &&Glyph>| {
-            let mut passed = 1;
-            let Some(letter) = Iterator::find(&mut { near }, |other| {
-                let skipped = between(other);
-                passed += usize::from(skipped);
-                !skipped
-            }) else {
-                return false;
-            };
-            passed += Iterator::take_while(&mut { far }, |other| between(other)).count();
-            draws_for(letter, glyph, passed)
+        // The glyphs which belong to the same letter as this one.
+        let run = &mut runs[usize::from(thin_mark)];
+        if !run.contains(&at) {
+            let behind = glyphs.get(..at).unwrap_or_default().iter().rev();
+            let ahead = glyphs.get(at + 1..).unwrap_or_default().iter();
+            *run = at - behind.take_while(|other| between(other)).count()
+                ..at + 1 + ahead.take_while(|other| between(other)).count();
+        }
+        let draws = |beside: usize| {
+            glyphs
+                .get(beside)
+                .is_some_and(|letter| draws_for(letter, glyph, run.len()))
         };
-        let behind = glyphs.get(..at).unwrap_or_default();
-        let ahead = glyphs.get(at + 1..).unwrap_or_default();
-        if !(before && found(&mut behind.iter().rev(), &mut ahead.iter())
-            || after && found(&mut ahead.iter(), &mut behind.iter().rev()))
-        {
+        if !(before && run.start.checked_sub(1).is_some_and(draws) || after && draws(run.end)) {
             return Err(WRONG);
         }
     }
@@ -2585,7 +2609,9 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::rc::Rc;
 
-    use super::{Glyph, MOVED, stand, widths_of_cff};
+    use super::{
+        Count, Drawing, Glyph, MOVED, PageFont, ROUNDING, Value, show, stand, widths_of_cff,
+    };
 
     fn glyph(x: f32, y: f32, text: &str) -> Glyph {
         Glyph {
@@ -2614,6 +2640,36 @@ mod tests {
         };
         assert_eq!(glyphs(113.0), Ok(()));
         assert_eq!(glyphs(108.0), Err(MOVED));
+    }
+
+    #[test]
+    fn places_add_up_without_loss_over_many_steps() {
+        let font = PageFont {
+            number: 0,
+            // A sign which draws nothing, has no width and may stand anywhere.
+            texts: HashMap::from([(1, Rc::from("\u{200b}")), (2, Rc::from("a"))]),
+            widths: HashMap::from([(2, 500.0)]),
+            empty: HashSet::from([1]),
+            every_letter_drawn: false,
+            kept: false,
+        };
+        // Far out in many steps and back: with 32 bits the place is missed.
+        let mut shown = Vec::new();
+        for step in [-9999.0, 9999.0] {
+            for _ in 0..5_000 {
+                shown.extend([Value::Number(step), Value::Text(vec![0, 1])]);
+            }
+        }
+        shown.push(Value::Text(vec![0, 2]));
+        let mut state = Drawing {
+            font: Some((&font, 11.0)),
+            place: Some((100.0, 100.0)),
+            ..Drawing::default()
+        };
+        let mut glyphs = Vec::new();
+        show(&shown, &mut state, &mut glyphs, &mut Count::default()).expect("shown");
+        let last = glyphs.last().expect("a glyph");
+        assert!((last.x - 100.0).abs() < ROUNDING, "{}", last.x);
     }
 
     /// A CFF program of one glyph which draws nothing, keyed by character

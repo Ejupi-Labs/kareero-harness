@@ -443,7 +443,7 @@ fn more_glyphs_fonts_or_characters_than_a_file_holds_are_refused() {
     let mut names = String::new();
     for copy in 0..257 {
         fonts.objects.push(fonts.objects[font].clone());
-        names += &format!("/g{copy} {} 0 R", fonts.objects.len());
+        names += &format!("/f{} {} 0 R", 100 + copy, fonts.objects.len());
     }
     fonts.objects[resources].0 = fonts.objects[resources]
         .0
@@ -474,7 +474,7 @@ fn more_glyphs_fonts_or_characters_than_a_file_holds_are_refused() {
     let mut names = String::new();
     for copy in 0..4 {
         wide.objects.push(wide.objects[font].clone());
-        names += &format!("/g{copy} {} 0 R", wide.objects.len());
+        names += &format!("/f{} {} 0 R", 100 + copy, wide.objects.len());
     }
     wide.objects[resources].0 = wide.objects[resources]
         .0
@@ -1239,7 +1239,23 @@ fn a_font_keeps_its_name() {
         .find(|part| part.starts_with("NotoEmoji"));
     let name = name.expect("the face");
     let mut changed = Parts::of(&renamed(&everywhere, name));
-    let at = changed.holding("/FontName");
+    describe_as(&mut changed, &described_as_emoji);
+    refused(
+        &changed.bytes(),
+        "a font holds another character than its file",
+    );
+    // Also with the description of an East Asian face, whose program is of the
+    // other kind, under its name.
+    let japanese = Parts::of(&written("ja", Direction::LeftToRight, &["漢字"]));
+    let described_as_japanese = japanese.objects[japanese.holding("/FontName")].0.clone();
+    let mut changed = Parts::of(&renamed(&everywhere, "NotoSansCJKjp-Regular"));
+    describe_as(&mut changed, &described_as_japanese);
+    refused(&changed.bytes(), described);
+}
+
+/// Give the font the values of another description.
+fn describe_as(parts: &mut Parts, described: &str) {
+    let at = parts.holding("/FontName");
     let keys = [
         "/Flags ",
         "/ItalicAngle ",
@@ -1254,14 +1270,10 @@ fn a_font_keeps_its_name() {
             let to = from + head[from..].find(['/', '>']).expect("its end");
             from..to
         };
-        let head = &mut changed.objects[at].0;
-        let new = described_as_emoji[value(&described_as_emoji)].to_string();
+        let head = &mut parts.objects[at].0;
+        let new = described[value(described)].to_string();
         head.replace_range(value(head), &new);
     }
-    refused(
-        &changed.bytes(),
-        "a font holds another character than its file",
-    );
 }
 
 /// Set every width in a program with TrueType outlines to nothing.
@@ -1358,4 +1370,189 @@ fn the_glyphs_under_replacement_texts_count_like_the_texts() {
             .compressed(at, compress_to_vec_zlib(&content, 9));
         refused(&many.bytes(), reason);
     }
+}
+
+#[test]
+fn a_font_on_a_page_has_a_name_of_the_writer() {
+    // Another program cuts such a name elsewhere, and can find another font.
+    for name in [format!("/{}", "f".repeat(255)), "/g0".into(), "/f".into()] {
+        let mut parts = english();
+        let resources = parts.holding("/ProcSet");
+        let head = &mut parts.objects[resources].0;
+        *head = head.replace("/f0 ", &format!("{name} "));
+        let (at, content) = page(&parts);
+        let content = String::from_utf8(content).expect("text");
+        parts.objects[at].1 = Some(content.replace("/f0 ", &format!("{name} ")).into_bytes());
+        refused(&parts.bytes(), "a font has another name on its page");
+    }
+}
+
+#[test]
+fn two_steps_do_not_stand_in_a_row() {
+    let parts = english();
+    for (between, reason) in [
+        (vec![], "two steps stand in a row"),
+        // An empty string between them is none of the writer either.
+        (vec![Item::Code(Vec::new())], "text cannot be read"),
+    ] {
+        let changed = rewritten(&parts, 1, |mut items| {
+            let at = at_code(&items, 5);
+            let steps = [
+                vec![Item::Step("1".into())],
+                between.clone(),
+                vec![Item::Step("-1".into())],
+            ];
+            items.splice(at..at, steps.concat());
+            show(&items)
+        });
+        refused(&changed, reason);
+    }
+}
+
+/// A compressed stream of `content`, followed by one more block which the
+/// caller gives, and the checksum of `decompressed`.
+fn with_a_block(content: &[u8], block: &[u8], decompressed: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(content.len()).expect("a short page");
+    // The header, and a block which holds the content as it is.
+    let mut data = vec![0x78, 0x9c, 0];
+    data.extend(length.to_le_bytes());
+    data.extend((!length).to_le_bytes());
+    data.extend(content);
+    data.extend(block);
+    let (mut low, mut high) = (1_u32, 0_u32);
+    for &byte in decompressed {
+        low = (low + u32::from(byte)) % 65_521;
+        high = (high + low) % 65_521;
+    }
+    data.extend((high << 16 | low).to_be_bytes());
+    data
+}
+
+/// Bits in the order of a compressed stream, each value from its lowest bit.
+fn packed(values: &[(u32, u32)]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut at = 0;
+    for &(value, length) in values {
+        for bit in 0..length {
+            if at % 8 == 0 {
+                bytes.push(0);
+            }
+            *bytes.last_mut().expect("a byte") |= u8::from(value >> bit & 1 == 1) << (at % 8);
+            at += 1;
+        }
+    }
+    bytes
+}
+
+#[test]
+fn a_stream_which_zlib_refuses_is_refused() {
+    let parts = english();
+    let (at, content) = page(&parts);
+    // Three bytes copied from 32768 back, before the start of the data. The
+    // codes of this block are written from their highest bit.
+    let too_far = packed(&[
+        (1, 1),
+        (1, 2),
+        (0b100_0000, 7),
+        (0b1_0111, 5),
+        (8191, 13),
+        (0, 7),
+    ]);
+    // A block whose one distance has a code of two bits.
+    let mut block = vec![(1, 1), (2, 2), (0, 5), (0, 5), (14, 4)];
+    // The lengths of the codes of the lengths: of "138 times none", of 1 and of 2.
+    block.extend((0..18).map(|index| {
+        let length = match index {
+            2 => 1,
+            15 | 17 => 2,
+            _ => 0,
+        };
+        (length, 3)
+    }));
+    // 256 symbols without a code, the end with one bit, the distance with two.
+    block.extend([(0, 1), (127, 7), (0, 1), (107, 7)]);
+    block.extend([(0b01, 2), (0b11, 2), (0, 1)]);
+    let zeros = [content.as_slice(), &[0; 3]].concat();
+    for stream in [
+        with_a_block(&content, &too_far, &zeros),
+        with_a_block(&content, &packed(&block), &content),
+    ] {
+        refused(
+            &parts.clone().compressed(at, stream).bytes(),
+            "a stream cannot be decompressed",
+        );
+    }
+    // The same with a last block which holds nothing is read.
+    let sound = with_a_block(&content, &[1, 0, 0, 0xff, 0xff], &content);
+    assert!(read(&parts.clone().compressed(at, sound).bytes()).is_ok());
+}
+
+#[test]
+fn many_empty_glyphs_of_one_letter_are_answered_quickly() {
+    let parts = Parts::of(&written("hi", Direction::LeftToRight, &["अन्न"; 10]));
+    let virama = code_of(&parts, '\u{94d}');
+    let mut changed = parts.clone();
+    for line in 0..10 {
+        changed = Parts::of(&rewritten(&changed, line, |mut items| {
+            let at = items
+                .iter()
+                .position(|item| matches!(item, Item::Code(_)) && code(item) == virama)
+                .expect("the sign");
+            let step = Item::Step(width_of(&parts, virama).to_string());
+            let pair = [items[at].clone(), step];
+            let many = pair.iter().cycle().take(2 * 9_900).cloned();
+            items.splice(at..at, many);
+            show(&items)
+        }));
+    }
+    let (at, content) = page(&changed);
+    let bytes = changed
+        .compressed(at, compress_to_vec_zlib(&content, 9))
+        .bytes();
+    let started = Instant::now();
+    assert!(read(&bytes).is_ok());
+    // Walked again for each of them it takes minutes.
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_whole_number_is_written_without_a_point() {
+    let mut parts = english();
+    let font = parts.holding("/CIDFontType2");
+    let head = &mut parts.objects[font].0;
+    let from = head.find("/W[").expect("widths") + 3;
+    let to = from + head[from..].find(' ').expect("the first code");
+    head.insert_str(to, ".0");
+    refused(&parts.bytes(), "a whole number is expected");
+    let mut bytes = written("en", Direction::LeftToRight, &ENGLISH);
+    let from = find(&bytes, b"/Length ").expect("a length") + 8;
+    let digits = bytes[from..].iter().position(|byte| !byte.is_ascii_digit());
+    bytes.insert(from + digits.expect("its end"), b'.');
+    refused(&bytes, "a stream does not state its length");
+}
+
+#[test]
+fn an_unknown_character_reference_in_the_metadata_is_refused() {
+    for hidden in ["&born 1980;", "&", "&#xD800;"] {
+        let changed = english().stream(
+            "<dc:title>",
+            "Maria Rossi CV</rdf:li>",
+            &format!("Maria Rossi CV{hidden}</rdf:li>"),
+        );
+        refused(&changed, "the metadata says something else");
+    }
+}
+
+#[test]
+fn a_position_of_text_far_from_the_page_is_refused() {
+    let mut parts = english();
+    let (at, mut content) = page(&parts);
+    let end = find(&content, b" Tm").expect("a place");
+    let turned = content[..end]
+        .windows(3)
+        .rposition(|bytes| bytes == b"-1 ")
+        .expect("a text position");
+    content.splice(turned + 3..turned + 3, *b"20000");
+    parts.objects[at].1 = Some(content);
+    refused(&parts.bytes(), "a place is far from the page");
 }

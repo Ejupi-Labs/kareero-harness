@@ -726,3 +726,18 @@ fn a_lifted_sign_at_the_start_of_a_wrapped_line_comes_back() {
     };
     assert_eq!(read(&bytes), Ok(expected(&input, pages)));
 }
+
+#[test]
+fn pairs_of_letters_which_their_font_moves_far_come_back() {
+    // The bold Armenian face leaves the widest gap of the set between two of
+    // these letters, and the Ethiopic face moves one furthest under another.
+    for (language, line) in [("hy", "Բաղչինյան"), ("am", "ሔግ ሗጒ ዄጌ")] {
+        for style in [Style::Body, Style::Heading] {
+            comes_back(&document(
+                language,
+                Direction::LeftToRight,
+                &[(style, line)],
+            ));
+        }
+    }
+}

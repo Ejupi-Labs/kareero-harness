@@ -599,7 +599,7 @@ dependencies = [
  "icu_normalizer",
  "icu_properties",
  "krilla",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
  "parley",
  "parley_engine",
  "serde_json",
