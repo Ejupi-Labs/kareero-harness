@@ -46,16 +46,17 @@ computer. Only the glyphs used are embedded.
 
 The order is Noto Sans, the family of the document's script, the other families,
 symbols, mathematics, emoji and the East Asian family. A Japanese, Korean or
-Chinese document starts with the East Asian family of its regional form. Two
-things take the order of other documents there, because the East Asian file stays
+Chinese document starts with the East Asian family of its regional form. Some
+text takes the order of other documents there, because the East Asian file stays
 as the library writes it:
 
 - words in Latin letters which stand side by side, as the parts of a name do,
   when one of them holds a letter beyond ASCII or a mark: the East Asian file
   builds some such letters from two glyphs which readers then give back doubled;
 - invisible signs, such as a soft hyphen, a zero width space or a mark of writing
-  direction: the East Asian file draws them with the glyphs of spaces and hyphens,
-  which then lose their own text, and it shows a soft hyphen.
+  direction, the no-break space and the non-breaking hyphen: the East Asian file
+  draws them with the glyphs of spaces and hyphens, which then lose their own
+  text, and it shows a soft hyphen.
 
 Urdu uses
 the Nastaliq family in place of the usual Arabic one only when the input asks for
@@ -88,16 +89,16 @@ reader repeats it, and a font may draw two letters with one glyph.
   space with it, before or after it, in Latin, Cyrillic, Devanagari, Thai,
   Korean, Japanese and Chinese text. In a right-to-left line a soft hyphen still
   makes pypdf return the words out of order, and an embedding or isolate mark can
-  do so in any reader. A joiner which stands after a Japanese or Chinese character is
-  drawn by the East Asian font with that character and can still take the spaces
-  with it. A mark of right-to-left writing inside a left-to-right line changes the
-  order on the page, so such a line can come back wrong, as with right-to-left
+  do so in any reader. A mark of right-to-left writing inside a left-to-right line
+  changes the order on the page, so such a line can come back wrong, as with right-to-left
   letters.
 - The copy lives only inside the file. It keeps the tables `head hhea hmtx maxp
   loca glyf name post OS/2 cvt fpgm prep`, without glyph names.
 - A font with outlines of another kind, which the East Asian file has, or one which
   varies, which the emoji file is, stays as the library writes it. Their samples
-  come back whole that way.
+  come back whole that way. Such a font can draw an emoji selector or a joiner as
+  a further, empty glyph of a space, which would carry the whole letter as its
+  text and give it to every space. That glyph is left out.
 
 The same rule holds for every script. The shapes on the page do not change. A font
 counts widths in whole units; what rounding adds up over a line is taken back, so
@@ -125,7 +126,8 @@ say: the letter which follows is moved back inside its own glyph.
 - Title 20 pt, heading 13 pt, body 10.5 pt, line height 1.3 (2.0 in Nastaliq,
   whose lines otherwise run into each other), 6 pt after a
   paragraph. Each line of the input is aligned to the start side of its direction.
-  No justification and no hyphenation. A word wider than the page is broken.
+  No justification and no hyphenation. A line does not break at a soft hyphen,
+  where no hyphen would be drawn. A word wider than the page is broken.
 - A title or heading stays with what follows. At least two lines of a paragraph
   stay together on each side of a page edge.
 - **The space between lines is not settled.** Every line stands about equally far
@@ -163,6 +165,8 @@ sandbox shows, put the fonts in an ignored folder below it, such as
 | In samples of seven scripts, Urdu in both styles, the new glyphs put ink where the glyphs of the fonts put it, a right-to-left line has one font, and marks are one unit wide. | unit tests |
 | Spaces stay spaces before and after invisible characters in Latin, Korean, Japanese and Chinese documents, and no reader is led back over a glyph; a Korean space keeps its glyph beside a joiner. | `character_maps` |
 | The page holds no replacement text, and the tags hold each line of a broken right-to-left paragraph in order. | `character_maps` |
+| An emoji with a selector or joiner, a joiner, a no-break space and a non-breaking hyphen leave the spaces and hyphens of the document their own text, in Latin, Korean, Japanese and Chinese documents. | `character_maps` |
+| A line does not break at a soft hyphen. | unit tests |
 | Latin letters with accents in a Japanese document come back once; a name there stays in one typeface. | `character_maps`, unit tests |
 | Widths rounded to whole units do not add up over a line, and letters of the Nastaliq style stand where they were shaped. | unit tests |
 | A heading with no title before it is tagged H1. | `character_maps` |
@@ -361,8 +365,9 @@ This table was measured before new glyphs were at least one unit wide; the count
 of way 3 did not change with that. Way 2 is worse than way 1 for many scripts of India and South-East Asia. It cannot
 serve a letter with more glyphs than characters, and it keeps one glyph for two
 characters where the font does. No sample needs way 2, so it is not in the crate.
-Way 3 hardly changes a page: at 300 dots an inch no dark pixel of one is further
-than one pixel from ink of way 1, or the reverse.
+Way 3 hardly changes a page. Drawn at 300 dots an inch by poppler, no dark pixel
+of one is further than one pixel from ink of way 1, or the reverse; drawn by
+PDFium, a few pixels at edges are two pixels away, none further.
 
 ### Right-to-left lines
 

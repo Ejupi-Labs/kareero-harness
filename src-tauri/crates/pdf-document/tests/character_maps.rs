@@ -218,6 +218,53 @@ fn an_invisible_character_takes_no_space_with_it() {
     }
 }
 
+/// The East Asian and the emoji fonts stay as the library writes them: every
+/// glyph of a letter would carry the whole letter. They draw an emoji selector or
+/// a joiner as a further, empty glyph of a space, which would then give the
+/// letter's text for every space. The East Asian font also draws a no-break
+/// space as a space and a non-breaking hyphen as a hyphen.
+#[test]
+fn a_letter_with_a_selector_or_joiner_takes_no_space_with_it() {
+    for (name, first, second) in [
+        (
+            "latin",
+            "055 1234567 e posta",
+            "Impiegata a Firenze - ufficio",
+        ),
+        ("korean", "010-1234-5678 전화 번호", "서울 사무소 - 근무"),
+        (
+            "japanese",
+            "090-1234-5678 連絡先",
+            "東京の事務所 - 一般事務",
+        ),
+        (
+            "chinese-simplified",
+            "13800138000 联系",
+            "上海办事处 - 行政工作",
+        ),
+    ] {
+        for sign in [
+            "\u{260e}\u{fe0f}",
+            "\u{25b6}\u{fe0f}",
+            "\u{1f64b}\u{200d}\u{2640}\u{fe0f}",
+            "A\u{200d}",
+            "A\u{a0}B",
+            "A\u{2011}B",
+        ] {
+            // Before the first space and hyphen of the document.
+            let texts = vec![format!("{sign} {first}"), second.to_string()];
+            let (mut document, _) = sample(name);
+            document.regional_form = RegionalForm::from_language(&document.language);
+            document.lines = body(&texts, Direction::LeftToRight);
+            assert_eq!(
+                read(&document).glyphs.concat(),
+                texts.concat(),
+                "{name} {sign:?}"
+            );
+        }
+    }
+}
+
 /// An East Asian document takes Latin words with accents from Noto Sans, whose
 /// letters carry their characters one by one.
 #[test]

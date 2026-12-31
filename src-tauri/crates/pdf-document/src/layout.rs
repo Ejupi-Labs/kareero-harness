@@ -11,7 +11,7 @@ use icu_properties::props::Script;
 use parley::fontique::Blob;
 use parley::{
     Alignment, AlignmentOptions, BaseDirection, FontContext, FontFamily, FontFamilyName,
-    FontWeight, Language, LayoutContext, LineHeight, OverflowWrap, StyleProperty,
+    FontWeight, Language, LayoutContext, LineHeight, OverflowWrap, StyleProperty, TextWrapMode,
 };
 use skrifa::{FontRef, MetadataProvider};
 
@@ -150,7 +150,8 @@ pub(crate) fn lay_out(
         .map(|face| FontFamilyName::Named(Cow::Borrowed(face.name.as_str())))
         .collect();
     // In an East Asian document the East Asian font comes first, and some text
-    // takes the order of other documents. See `outside_the_east_asian_font`.
+    // takes the order of other documents: see `accented_latin_stretches` and
+    // `shares_an_east_asian_glyph`.
     let other_names: Option<Vec<FontFamilyName<'_>>> =
         RegionalForm::from_language(&document.language)
             .filter(|_| names.len() > 1)
@@ -456,6 +457,7 @@ fn assign_text(
     for index in logical {
         let atom = &mut atoms[index];
         let (Some(room), Some(copy)) = (&rooms[index], copies.of(&fonts[atom.font])) else {
+            drop_empty_glyphs(atom, &fonts[atom.font]);
             continue;
         };
         let made = new_glyphs(
@@ -470,6 +472,27 @@ fn assign_text(
         (atom.glyphs, atom.texts) = (glyphs, Some(texts));
     }
     Ok(())
+}
+
+/// A font which stays as the library writes it gives every glyph of a letter
+/// the text of the whole letter. The East Asian font draws an emoji selector or
+/// a joiner as a further glyph, that of a space without any width: the letter
+/// would then be the text of every space. Such a glyph draws nothing and goes.
+fn drop_empty_glyphs(atom: &mut Atom, used: &FontUse) {
+    let Some(space) = used.space() else {
+        return;
+    };
+    let empty = |glyph: &PageGlyph| glyph.id == space && glyph.advance == 0.0;
+    if atom.glyphs.iter().any(|glyph| !empty(glyph)) {
+        atom.glyphs.retain(|glyph| !empty(glyph));
+    }
+}
+
+/// Signs which the East Asian font draws with the glyph of another one: that of
+/// a space or of a hyphen. Readers would give one of the two for both, so an
+/// East Asian document takes these from the fonts of other documents.
+fn shares_an_east_asian_glyph(character: char) -> bool {
+    is_invisible_sign(character) || matches!(character, '\u{a0}' | '\u{2011}')
 }
 
 fn shape(
@@ -499,11 +522,19 @@ fn shape(
     )));
     builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
     builder.push_default(StyleProperty::Locale(Language::parse(language).ok()));
+    // A soft hyphen is no place to break: no hyphen would be drawn there, and
+    // the word would be cut in two without a sign.
+    for (at, soft_hyphen) in line.text.match_indices('\u{ad}') {
+        builder.push(
+            StyleProperty::TextWrapMode(TextWrapMode::NoWrap),
+            at..at + soft_hyphen.len(),
+        );
+    }
     if let Some(other_names) = other_names {
         let signs = line
             .text
             .char_indices()
-            .filter(|&(_, character)| is_invisible_sign(character))
+            .filter(|&(_, character)| shares_an_east_asian_glyph(character))
             .map(|(at, character)| at..at + character.len_utf8());
         for range in accented_latin_stretches(&line.text)
             .into_iter()
@@ -523,11 +554,9 @@ fn shape(
 /// a mark. The words of a stretch stand side by side, as the parts of a name do,
 /// so that a name is not written in two typefaces.
 ///
-/// An East Asian document takes these, and the invisible signs, from the fonts
-/// of other documents. The East Asian font stays as the library writes it: it
-/// builds some Latin letters from two glyphs which readers then give back
-/// doubled, and draws invisible signs with glyphs of spaces and hyphens, which
-/// then lose their own text.
+/// An East Asian document takes these from the fonts of other documents. The
+/// East Asian font stays as the library writes it, and builds some Latin letters
+/// from two glyphs which readers then give back doubled.
 fn accented_latin_stretches(text: &str) -> Vec<Range<usize>> {
     let scripts = CodePointMapData::<Script>::new();
     let mut stretches = Vec::new();
@@ -980,6 +1009,45 @@ mod tests {
                 "Jean-Pierre Müller"
             ]
         );
+    }
+
+    #[test]
+    fn a_line_does_not_break_at_a_soft_hyphen() {
+        let line = Line {
+            style: Style::Body,
+            direction: Direction::LeftToRight,
+            text: "Verwaltungs\u{ad}angestellte und Kun\u{ad}den\u{ad}betreuung ".repeat(20),
+        };
+        let document = Document {
+            title: "Breaks".into(),
+            language: "de".into(),
+            regional_form: None,
+            nastaliq: false,
+            lines: vec![line.clone()],
+        };
+        let chain = fonts().chain(&document);
+        let names: Vec<FontFamilyName<'_>> = chain
+            .iter()
+            .map(|face| FontFamilyName::Named(Cow::Borrowed(face.name.as_str())))
+            .collect();
+        let mut font_context = FontContext {
+            collection: fonts().collection.clone(),
+            source_cache: Default::default(),
+        };
+        let layout = shape(
+            &mut font_context,
+            &mut LayoutContext::new(),
+            &names,
+            None,
+            "de",
+            &line,
+            LINE_HEIGHT,
+        );
+        assert!(layout.lines().count() > 5);
+        for shaped in layout.lines() {
+            let text = &line.text[shaped.text_range()];
+            assert!(text.ends_with(' '), "{text:?}");
+        }
     }
 
     /// Each width rounds down to a whole unit. What that loses is taken back.

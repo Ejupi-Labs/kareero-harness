@@ -26,9 +26,9 @@ and turning an imported file into another format.
 
 ## What this first part delivers
 
-Proof material only, in `src-tauri/crates/pdf-document/`: the tests and the list of
-font files. The folder is not part of the Rust workspace and the application does not
-use it.
+Proof material and a writer of its own, in `src-tauri/crates/pdf-document/`: the
+crate, its tests and the list of font files. The folder is not part of the Rust
+workspace and the application does not use it.
 
 | Item | State |
 | --- | --- |
