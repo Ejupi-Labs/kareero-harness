@@ -585,6 +585,39 @@ impl Record {
     }
 }
 
+/// Reads a saved two-column review with every check of its record and file, and
+/// writes its Word file again when it has no photo, which needs no saved image.
+#[cfg(test)]
+pub(in crate::campaign_materials) fn reread_saved_record(
+    db: &Connection,
+    id: Uuid,
+) -> Result<(String, Option<Vec<u8>>), Error> {
+    let record = read_record(db, id)?.ok_or(Error::StoreUnavailable)?;
+    let frozen = &record.frozen;
+    let start = frozen.composition.start_next().and_then(|source| {
+        frozen
+            .draft
+            .request
+            .facts
+            .iter()
+            .find(|fact| fact.id == source.id && fact.revision == source.revision)
+    });
+    let written = frozen
+        .picture
+        .is_none()
+        .then(|| {
+            crate::packet_export::graphical_cv::compose_retained(
+                &frozen.draft,
+                frozen.composition.widths(),
+                start,
+                None,
+            )
+        })
+        .transpose()
+        .map_err(|_| Error::StoreUnavailable)?;
+    Ok((record.operation.review_digest, written))
+}
+
 fn load<T>(
     root: &Path,
     id: Uuid,

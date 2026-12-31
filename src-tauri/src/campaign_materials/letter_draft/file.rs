@@ -193,6 +193,34 @@ pub(super) fn retained_projection(
     })
 }
 
+/// Reads a saved edited letter from its frozen claim, then writes its Word file
+/// again. A copied store has other file numbers than the claim recorded, so this
+/// does not go through the claim's custody.
+#[cfg(test)]
+pub(in crate::campaign_materials) fn rewrite_saved_claim(
+    db: &Connection,
+    frozen: &str,
+) -> Result<Vec<u8>, Error> {
+    let frozen: serde_json::Value =
+        serde_json::from_str(frozen).map_err(|_| Error::StoreUnavailable)?;
+    let request: FileRequest =
+        serde_json::from_value(frozen["request"].clone()).map_err(|_| Error::StoreUnavailable)?;
+    let original = crate::campaign_materials::lookup_in(db, &request.anchor.original)?
+        .ok_or(Error::StoreUnavailable)?;
+    let revision = read_revision(db, &request.anchor.original, Some(request.revision_id))?
+        .ok_or(Error::StoreUnavailable)?;
+    retained_projection(
+        &request,
+        &original.draft,
+        revision,
+        None,
+        frozen["byteLength"].as_u64().unwrap_or_default() as usize,
+        frozen["contentDigest"].as_str().unwrap_or_default(),
+    )?
+    .contents
+    .document()
+}
+
 #[derive(Serialize)]
 #[serde(
     tag = "status",

@@ -38,6 +38,8 @@ pub(crate) mod prepared_letter;
 pub(crate) mod local_letter_disclosure;
 #[cfg(test)]
 mod plain_cv_comparison_tests;
+#[cfg(test)]
+mod saved_record_tests;
 mod storage_schema;
 // The standalone letter entry will expose this after the scoped lookup is verified.
 #[allow(dead_code)]
