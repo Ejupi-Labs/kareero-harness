@@ -5,6 +5,39 @@ The crate `src-tauri/crates/pdf-document` reads a finished file of its own
 compares that with what it gave the writer. **The application does not use the
 crate.**
 
+## What it is for
+
+For a file which Kareero's own writer made, the answer is what the file says, so
+a caller which finds it equal to the reviewed lines knows that the file says
+exactly those lines. The reader also notices accidental damage. It is there to
+catch faults of the writer, of the fonts and of the libraries.
+
+It is not a defence against a person who builds a file on purpose so that two
+programs read it differently. Such a file can be made for one particular program
+in more ways than a reader can rule out. The rules below refuse many of them, and
+that the reader accepts a file does not show that nobody built it so. A new rule
+is added against a fault which the writer or an accident can cause, or where it
+takes a few lines.
+
+## What stops a replaced file
+
+Not the reader, but the digest of the open review. The application stores no PDF
+yet. The step which stores one has to do all of this:
+
+- The review digest covers the bytes of the file, by their length and SHA-256, as
+  well as the lines, language, page format, writer and name. The page which shows
+  the review holds it and sends it with the save.
+- A save whose digest is not that of the stored row is refused. So a row whose
+  bytes, record and digests were replaced together is not saved.
+- After a restart the person sees the pages of the stored file again before
+  saving.
+- The reader compares every line before the review is stored and again before the
+  file is saved.
+- After the save the stored digests are compared, so a changed byte is refused.
+
+Whoever can write to the store can also change the facts and the draft from which
+a file is made, so a stronger reader would not protect more.
+
 ## Answer
 
 The title, the language tag, the number of pages and every line in reading order,
@@ -41,9 +74,13 @@ reference to learn the length of a stream and decompresses without a limit.
 - A number has no more digits than the writer writes, and no plus sign. A string
   in parentheses holds printable ASCII only, everything else is escaped, as other
   programs read a bare line end there as another byte.
+- A whole number is written with digits and no decimal point, as other programs
+  ask for one.
 - A value nests at most 16 deep. A stream states its length as a plain number.
   A stream is decompressed to at most 4 MiB, all of them together to 16 MiB,
-  and ends where its compressed data ends.
+  and ends where its compressed data ends. It is decompressed as strictly as zlib
+  does it: a copy from before the start of the data and an impossible table of
+  codes are faults, at which other programs would end the page.
 - At most 200,000 glyphs, 256 fonts, 64 characters in the text of one glyph or
   of one replacement on a page, 100,000 characters in all replacements on pages,
   10,000 characters in a line and 100,000 in all lines. The text of a code is
@@ -65,8 +102,12 @@ reference to learn the length of a stream and decompresses without a limit.
 - A page of another size, or with any other box, rotation or unit. The parent of
   a page is the page tree itself, never a dictionary of its own.
 - A position of text or a step between glyphs larger than the writer can need,
-  10,000. A step is in thousandths of the size. Places are added up with 64 bits,
-  so that no two large steps cancel for the reader and not for other programs.
+  10,000. A step is in thousandths of the size. No two steps follow one another
+  within one `TJ`, and no string in it is empty, as other programs add many steps
+  up with less precision. The reader adds places up with 64 bits.
+- A font on a page whose name is not `f` and at most three digits, the names of
+  the writing library. Other programs cut a long name elsewhere and draw with
+  another font.
 - Another value than the writer's in an entry which holds no text of the
   document: the types of the page tree, tag root and streams, the tab order, the
   set of procedures, the next key of the parent tree, the keys of the parent tree
@@ -115,15 +156,22 @@ reference to learn the length of a stream and decompresses without a limit.
   links or a wrong count in the outline, and a title or language which differ
   between the places which hold them.
 - Metadata other than the writer's to the letter, apart from title, language,
-  number of pages and identifier; an identifier in the trailer which is not the
+  number of pages and identifier; a character reference in it which is none; an identifier in the trailer which is not the
   one of the metadata; other settings of marking and of the window title than the
   writer's.
 
 ## Where glyphs stand
 
 A glyph with a width is held to the place the writer gives it. The distances are
-parts of the size of the text, measured over every pair of the signs of the font
-set.
+parts of the size of the text.
+
+Every pair of letters, digits and signs of the measured sets is read back, in
+both weights. The sets hold what the writer can write of the letters, numbers,
+punctuation and symbols of: Latin with Vietnamese, Greek, Cyrillic, Armenian,
+Georgian, Hebrew, Arabic, Thaana, Devanagari, Bengali, Gurmukhi, Gujarati, Odia,
+Tamil, Telugu, Kannada, Malayalam, Sinhala, Thai, Lao, Tibetan, Burmese, Khmer
+and Ethiopic. A pair is two characters of one set, after the digits where the set
+has none of its own. Han characters, kana, Hangul and emoji were not paired.
 
 - The glyphs of a printed line stand on one baseline. Only a glyph with a mark
   may stand up to 0.65 above or below it.
@@ -134,11 +182,13 @@ set.
 - From left to right, a glyph never starts before the one before it; a glyph with
   a mark may, by 0.25.
 - After the last glyph which takes room, the next starts no earlier than 0.25
-  before its end, and leaves at least 0.42 of its width. The Armenian signs which
-  hang over the letter before them may start 0.5 before it.
+  before its end, and leaves at least 0.42 of its width. An Ethiopic letter may
+  start 0.345 before it, as its font kerns some that far, and the Armenian signs
+  which hang over the letter before them 0.5.
 - A space keeps at least 0.19. So it cannot vanish.
-- No gap is wider than 0.12, or 0.2 after a letter with a tilde or a caron, or a
-  Tibetan bracket. Kerning leaves no more.
+- No gap is wider than 0.136, or 0.2 after a letter with a tilde or a caron, or a
+  Tibetan bracket. Kerning leaves no more: the widest is between two Armenian
+  letters of the bold face.
 - A sign which takes no room takes none: the next glyph starts within 0.05.
 
 ## Letters of several glyphs
@@ -222,7 +272,7 @@ follows, in the same font, a letter which the file shows only once and
 which is as wide as the empty glyph, or which the empty glyph follows without
 taking a width, as a mark does. Within one letter of several glyphs, the order of its
 characters and, where its glyphs carry the same text, how often one of them
-stands. Where a glyph without a width stands is not checked. A gap of up to 0.12
+stands. Where a glyph without a width stands is not checked. A gap of up to 0.136
 of the size between two letters can look like a narrow space.
 
 ## Files of the writer which it does not read
@@ -261,7 +311,10 @@ In the folder of the crate, `cargo test --locked`.
 | Each of these changes to a file is refused or changes the answer: one changed word, two swapped lines, moved right-to-left words, other replacement text, invisible text, text outside the margins, an attachment, a script, encryption, a missing glyph. | `read_back` |
 | Words exchanged by steps in either direction, a vanished space, an added gap, a moved decimal point, two lines on one row, a line above the one before, an earlier page. | `refused_changes` |
 | A table after the map to text, a table of ranges, a changed start of a map, a name written with codes, other character numbers of the East Asian program, mirrored signs, one letter exchanged in Hindi and Thai. | `refused_changes` |
-| Many replacement texts are answered quickly. | `refused_changes` |
+| Many replacement texts, and many empty glyphs of one letter, are answered quickly. | `refused_changes` |
+| A font named otherwise on a page, two steps in a row, an empty string, streams which zlib refuses, a whole number with a decimal point, an unknown character reference, a position far from the page, a program of the other kind under the description of its face. | `refused_changes` |
+| Places add up over many steps without loss. | unit tests |
+| Pairs of letters which their font spreads or kerns far come back. | `read_back` |
 | A table of places with a short entry or a displaced record, bytes between objects, another set of glyphs, a parent of its own with a box or a rotation, large steps which cancel, a lowered word, empty glyphs in place of letters in Latin and Hindi, a replacement text without a mark or in another order, a renamed font, a font without widths, other values in entries without text, many characters under replacement texts. | `refused_changes` |
 | Other parents, roles, names, destinations, outline counts, font descriptions and outlines without a thickness, two sizes in a line, too long drawn text and too many characters or parent lists. | `refused_changes` |
 | A program which is not keyed by character numbers or has subroutines. | unit tests |
