@@ -59,7 +59,7 @@ Asking for a secret and storing it are separate native steps. A request runs in 
 1. Is another connection change open or waiting for review? If so the outcome is `busy` and nothing is asked.
 2. Can the password store save? Kareero saves a random test value and removes it, so any unlock window appears before a secret is typed and before Google opens. No store or no default keyring gives `store_missing`. A store which stays locked, whose unlock window is closed or not answered within its limit, or which refuses gives `store_locked`. A store which does not answer in time gives `store_timeout`. The unlock window has a fixed limit of at most two minutes. These three outcomes are returned only by this step.
 3. Ask for the secret, outside the asynchronous runtime. While Kareero asks, the request is held in memory: its read answers `pending`, another change answers `busy`, and no durable marker exists. Closing Kareero here leaves nothing behind.
-4. Record the durable marker, then do the work. For Gmail a typed client secret stays in memory while the person is at Google. It is saved only together with Google's token, after consent has succeeded: first the secret, then the token. Ending or killing Kareero or the helper while it waits for Google therefore leaves no secret. Ending or killing it in the short moment after consent, while the two values are being saved, can leave an entry which no connection uses. A save which fails gives `not_stored`, after Kareero has removed what that sign-in or setup had written. When a removal cannot be done or confirmed, the outcome is `left_in_store` and its sentence says what may remain and where.
+4. Record the durable marker, then do the work. For Gmail a typed client secret stays in memory while the person is at Google. It is saved only together with Google's token, after consent has succeeded: first the secret, then the token. Ending or killing Kareero or the helper while it waits for Google therefore leaves no secret. Ending or killing it in the short moment after consent, while the two values are being saved, can leave an entry which no connection uses. The same holds for the short moment between saving an OpenAI key and recording its connection. A save which fails gives `not_stored`, after Kareero has removed what that sign-in or setup had written. When a removal cannot be done or confirmed, the outcome is `left_in_store` and its sentence says what may remain and where.
 
 The marker file is never changed in place: Kareero writes a complete new file beside it and renames it over the old one. An interruption leaves the old file or the new one. An empty marker file records nothing.
 
@@ -92,7 +92,7 @@ Consent has five minutes. Each connection to the loopback callback gets a few se
 | `store_locked` | The store stayed locked or refused before anything was asked |
 | `store_timeout` | The store did not answer in time before anything was asked |
 | `not_stored` | A later save could not be confirmed, and nothing of it remains |
-| `left_in_store` | A secret was saved, or may have been, for a connection which was not made or is now disabled, and Kareero could not remove it |
+| `left_in_store` | A secret was saved, or may have been, for a connection which was not made, and Kareero could not remove it. After a disconnection the connection stays saved, so it can be tried again |
 | `entry_unavailable` | The window could not be shown |
 | `no_browser` | No web browser could be started. A browser which starts and then fails is not detected |
 | `expired` | Consent was not finished in time |
