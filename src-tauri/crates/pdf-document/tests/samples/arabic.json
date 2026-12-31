@@ -7,7 +7,7 @@
  "fonts": ["Noto Sans Arabic"],
  "breaks_without_space": false,
  "cv": [
-  {"style": "title", "text": "مُحَمَّد الرَّاوِي"},
+  {"style": "title", "text": "مُحَمَّد السَّنَابِلِي"},
   {"style": "body", "text": "مدير المكتب، فلمورا"},
   {"style": "heading", "text": "الخبرة"},
   {"style": "body", "text": "2021 - 2026، مدير المكتب، شركة تمساري"},
@@ -20,13 +20,13 @@
   {"style": "body", "text": "لا أترك الأعمال إلى الغد."}
  ],
  "letter": [
-  {"style": "title", "text": "مُحَمَّد الرَّاوِي"},
+  {"style": "title", "text": "مُحَمَّد السَّنَابِلِي"},
   {"style": "body", "text": "إلى شركة تمساري، فلمورا"},
   {"style": "body", "text": "السيدة الفاضلة هالة،"},
   {"style": "body", "text": "أود العمل في شركتكم. لدي خبرة خمس سنوات في الإدارة. يمكنني البدء في شهر آذار. أنظم العمل اليومي لفريق صغير. أراجع الطلبات وأجيب على العملاء.", "may_wrap": true},
   {"style": "body", "text": "شكرا لكم على وقتكم."},
   {"style": "body", "text": "مع خالص التحية،"},
-  {"style": "body", "text": "مُحَمَّد الرَّاوِي"}
+  {"style": "body", "text": "مُحَمَّد السَّنَابِلِي"}
  ],
  "hard_cases": [
   {"name": "lam followed by alef", "code_points": "U+0644 U+0627", "document": "cv", "line": 5},

@@ -10,6 +10,7 @@ configuration inside the output folder.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -32,6 +33,7 @@ NAMESPACES = " ".join(
 ) + ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
 
 LINES_PER_PAGE = 26
+FONT_SOURCES = Path(__file__).resolve().parent.parent / "fonts" / "sources.json"
 EXPORT = {
     name: {"type": "boolean", "value": "true"}
     for name in ("PDFUACompliance", "UseTaggedPDF")
@@ -145,12 +147,28 @@ def flat_document(sample, document, font):
     )
 
 
+def check_fonts(folder):
+    """Stop unless the folder holds exactly the font files the repository names."""
+    named = {
+        source["file"]: source["sha256"]
+        for source in json.loads(FONT_SOURCES.read_text(encoding="utf-8"))
+    }
+    held = {path.name for path in folder.iterdir() if path.suffix.lower() in (".ttf", ".ttc", ".otf")}
+    wrong = sorted(held ^ set(named)) + sorted(
+        name for name in held & set(named)
+        if hashlib.sha256((folder / name).read_bytes()).hexdigest() != named[name]
+    )
+    if wrong:
+        sys.exit(f"{folder} does not match {FONT_SOURCES.name}: {', '.join(wrong)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=Path, required=True)
     parser.add_argument("--fonts", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     arguments = parser.parse_args()
+    check_fonts(arguments.fonts)
     out = arguments.out.resolve()
     for folder in ("documents", "pdf", "home", "font-cache"):
         (out / folder).mkdir(parents=True, exist_ok=True)

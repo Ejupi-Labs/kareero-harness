@@ -7,7 +7,7 @@
  "fonts": ["Noto Sans Arabic"],
  "breaks_without_space": false,
  "cv": [
-  {"style": "title", "text": "ثمينه ڪنڀاري"},
+  {"style": "title", "text": "ثمينه جهرڻاڻي"},
   {"style": "body", "text": "آفيس مئنيجر، ولمورا"},
   {"style": "heading", "text": "تجربو"},
   {"style": "body", "text": "2021 - 2026، آفيس مئنيجر، تمساري ڪمپني"},
@@ -19,13 +19,15 @@
   {"style": "body", "text": "مان سنڌي ۽ انگريزي ڳالهايان ٿي."}
  ],
  "letter": [
-  {"style": "title", "text": "ثمينه ڪنڀاري"},
+  {"style": "title", "text": "ثمينه جهرڻاڻي"},
   {"style": "body", "text": "ڏانهن تمساري ڪمپني، ولمورا"},
   {"style": "body", "text": "محترمه شبنم،"},
   {"style": "body", "text": "مان توهان جي ڪمپني ۾ ڪم ڪرڻ چاهيان ٿي. مون کي پنجن سالن جو تجربو آهي. مان مارچ کان ڪم شروع ڪري سگهان ٿي. مان هڪ ننڍي ٽيم جو روزانو ڪم سنڀاليان ٿي. مان آرڊر چڪاسيان ٿي ۽ گراهڪن کي جواب ڏيان ٿي.", "may_wrap": true},
   {"style": "body", "text": "توهان جي وقت لاءِ مهرباني."},
   {"style": "body", "text": "نيڪ خواهشن سان،"},
-  {"style": "body", "text": "ثمينه ڪنڀاري"}
+  {"style": "body", "text": "ثمينه جهرڻاڻي"}
  ],
- "hard_cases": []
+ "hard_cases": [
+    {"name": "letters of Sindhi", "code_points": "U+062C U+0647 U+0631 U+06BB", "document": "cv", "line": 0}
+  ]
 }

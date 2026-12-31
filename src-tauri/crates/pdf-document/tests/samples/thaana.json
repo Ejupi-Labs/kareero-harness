@@ -27,5 +27,7 @@
   {"style": "body", "text": "އިޚްތިރާމާއެކު،"},
   {"style": "body", "text": "އައިޝަތު ނާޒިމާ"}
  ],
- "hard_cases": []
+ "hard_cases": [
+    {"name": "a vowel sign on its consonant", "code_points": "U+0787 U+07A6", "document": "cv", "line": 0}
+  ]
 }
