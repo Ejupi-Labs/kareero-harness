@@ -1351,7 +1351,7 @@ fn stop_here_when_asked() {
 fn saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start() {
     use crate::applicant_enrollment_bootstrap::linux::anchor::{
         report_store::{self, experience_store},
-        restore_stopped_saves,
+        restore_stopped_saves, route_checks,
     };
     use crate::applicant_enrollment_commands::{ApplicantProfileState, applicant_profile_state};
     let Some((location, config)) = isolated_application_paths() else {
@@ -1398,7 +1398,9 @@ fn saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start() {
     let company = Uuid::new_v4();
     let note = experience_store::Change::save(None, "Synthetic private note".into()).unwrap();
     with_protected_writing(&config, &location, WritingAccess::Write, |owner| {
-        experience_store::commit(owner, company, &|| true, &note)?;
+        route_checks::few_in_each_answer(|| {
+            experience_store::commit(owner, company, &|| true, &note)
+        })?;
         report_store::prepare_first(owner)
     })
     .unwrap();

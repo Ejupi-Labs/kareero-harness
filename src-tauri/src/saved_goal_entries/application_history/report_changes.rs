@@ -124,11 +124,9 @@ pub(super) fn with_reviewed_pair(
     ) -> Result<String, Unconfirmed>,
 ) -> Result<String, Unavailable> {
     with_report_owner(selected, access, |owner| {
-        report_store::with_existing_scoped(
-            owner,
-            &|| held.check_current().is_ok(),
-            |pair, custody| inspect(pair.ok_or(Unconfirmed)?, custody),
-        )
+        report_store::with_existing_scoped(owner, held, |pair, custody| {
+            inspect(pair.ok_or(Unconfirmed)?, custody)
+        })
     })
 }
 
@@ -253,9 +251,9 @@ pub(super) fn save_change(
                 request,
             ));
         }
-        let current = |_| held.check_current().is_ok();
+        let at_cut = |_| held.current_between_routes();
         let settlement =
-            ReportSettlementLease::hold(held, posting, &current).map_err(|_| Unconfirmed)?;
+            ReportSettlementLease::hold(held, posting, &at_cut).map_err(|_| Unconfirmed)?;
         serialized(
             original
                 .changes
@@ -264,32 +262,8 @@ pub(super) fn save_change(
     })
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn from_current_history(
-    window: &WebviewWindow,
-    entries: &Entries,
-    child: Uuid,
-    visit: impl FnOnce(
-        &HeldSavedGoal<'_>,
-        &OwnedPosting,
-        &OriginalPosting,
-        &dyn HeldApplicantSelection,
-    ) -> Result<String, Unavailable>,
-) -> Result<tauri::ipc::Response, Unavailable> {
-    let issuer =
-        applicant_issuer(window, ApplicantPurpose::PriorApplicationHistory).ok_or(Unavailable)?;
-    entries
-        .with_original_history_authority(
-            &Caller::from_window(window)?,
-            child,
-            issuer.as_ref(),
-            visit,
-        )
-        .map(tauri::ipc::Response::new)
-}
-
 #[tauri::command]
-pub(crate) fn read_prior_application_report_changes(
+pub(crate) async fn read_prior_application_report_changes(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: ReadChangesInput,
@@ -300,10 +274,11 @@ pub(crate) fn read_prior_application_report_changes(
             &window,
             &state,
             input.entry,
-            |held, posting, original, selected| {
+            move |held, posting, original, selected| {
                 review_changes(held, posting, original, selected, &input)
             },
         )
+        .await
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -313,7 +288,7 @@ pub(crate) fn read_prior_application_report_changes(
 }
 
 #[tauri::command]
-pub(crate) fn offer_prior_application_report_change(
+pub(crate) async fn offer_prior_application_report_change(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: ChangeOfferInput,
@@ -324,10 +299,11 @@ pub(crate) fn offer_prior_application_report_change(
             &window,
             &state,
             input.entry,
-            |held, posting, original, selected| {
+            move |held, posting, original, selected| {
                 offer_change(held, posting, original, selected, &input)
             },
         )
+        .await
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -337,7 +313,7 @@ pub(crate) fn offer_prior_application_report_change(
 }
 
 #[tauri::command]
-pub(crate) fn save_prior_application_report_change(
+pub(crate) async fn save_prior_application_report_change(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: ChangeRequestInput,
@@ -348,10 +324,11 @@ pub(crate) fn save_prior_application_report_change(
             &window,
             &state,
             input.entry,
-            |held, posting, original, selected| {
+            move |held, posting, original, selected| {
                 save_change(held, posting, original, selected, &input.request)
             },
         )
+        .await
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -361,7 +338,7 @@ pub(crate) fn save_prior_application_report_change(
 }
 
 #[tauri::command]
-pub(crate) fn check_prior_application_report_change(
+pub(crate) async fn check_prior_application_report_change(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: ChangeRequestInput,
@@ -372,8 +349,9 @@ pub(crate) fn check_prior_application_report_change(
             &window,
             &state,
             input.entry,
-            |held, posting, _, selected| check_change(held, posting, selected, &input.request),
+            move |held, posting, _, selected| check_change(held, posting, selected, &input.request),
         )
+        .await
     }
     #[cfg(not(target_os = "linux"))]
     {

@@ -15,6 +15,8 @@ mod continuity;
 pub(crate) mod report_store;
 pub(crate) use report_store::exclusion_store;
 mod returning;
+#[cfg(test)]
+pub(crate) mod route_checks;
 mod stopped_save;
 pub(crate) use stopped_save::restore_stopped_saves;
 pub(super) mod settlement;
@@ -26,7 +28,7 @@ pub(crate) use allocation::AssessmentWritingOwner;
 pub(crate) use allocation::write_company_follow;
 pub(crate) use allocation::{
     ApplicationHistoryWrite, DraftWrite, HeldCompanyPrioritiesOwner, HeldWritingOwner,
-    PendingWritingOwner, PriorityWrite, WritingAccess,
+    PendingWritingOwner, PriorityWrite, ReviewedPageReader, WritingAccess,
 };
 pub(crate) use allocation::{with_original_company_writer, with_original_source_writer};
 use continuity::AbsentReadNames;

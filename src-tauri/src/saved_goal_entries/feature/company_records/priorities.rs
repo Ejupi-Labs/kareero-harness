@@ -3,7 +3,7 @@
 use super::{commands::opaque, *};
 use crate::{
     applicant_enrollment_bootstrap::linux::{
-        anchor::{HeldCompanyPrioritiesOwner, PriorityWrite, WritingAccess},
+        anchor::{HeldCompanyPrioritiesOwner, PriorityWrite, ReviewedPageReader, WritingAccess},
         company_shelf::priorities::{Append, Basis, Check, Request, Snapshot},
     },
     company_priorities::Change,
@@ -134,7 +134,7 @@ struct Visit<'a> {
     detail: &'a SourceDetail,
     root: &'a CompanyWritingRoot<'a>,
     owner: &'a HeldCompanyPrioritiesOwner<'a>,
-    held: &'a dyn Fn() -> bool,
+    held: &'a dyn VisitCheck,
 }
 
 fn now() -> i64 {
@@ -143,17 +143,12 @@ fn now() -> i64 {
 
 impl Visit<'_> {
     fn snapshot(&self, progress: &Progress) -> Result<Snapshot, Unavailable> {
-        let current = || {
-            ((self.held)() && self.owner.current())
-                .then_some(())
-                .ok_or(Unavailable)
-        };
         Snapshot::read(
             self.root,
             self.goal,
             &self.detail.expected,
             progress.shown.as_ref(),
-            &current,
+            &ReviewedPageReader::of_priorities(self.owner, self.held),
         )
     }
 
@@ -293,13 +288,16 @@ impl Entries {
                 let mut answer = None;
                 let mut once = Some(input);
                 held.with_company_priorities_owner(access, &mut |owner| {
-                    let live = || {
+                    let shown = || {
                         owner.discovery_current()
                             && root.review_continuity.current()
-                            && held_check().is_ok()
                             && detail.witness.owners_current()
                     };
-                    if !live()
+                    let live = VisitParts {
+                        full: || (held_check.full)().is_ok() && shown(),
+                        between_routes: || (held_check.between_routes)().is_ok() && shown(),
+                    };
+                    if !live.current()
                         || !owner.matches(
                             root,
                             applicant.applicant_id,
@@ -317,7 +315,9 @@ impl Entries {
                         held: &live,
                     };
                     answer = Some(visit.perform(once.take().ok_or(Unavailable)?)?);
-                    (live() && owner.current()).then_some(()).ok_or(Unavailable)
+                    (live.current() && owner.current())
+                        .then_some(())
+                        .ok_or(Unavailable)
                 })?;
                 check()?;
                 Ok((answer.ok_or(Unavailable)?, None))

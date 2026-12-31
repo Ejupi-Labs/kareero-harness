@@ -73,12 +73,22 @@ impl Choices {
 }
 
 impl Visit<'_> {
+    /// The visit together with the review which the person sees.
+    fn reviewing<'b>(&'b self, review: &'b SavedEmployerReview) -> impl VisitCheck + 'b {
+        let shown = move || {
+            self.detail.witness.current()
+                && review
+                    .require_live(self.company, self.caller, self.entry.entry, self.entry.goal)
+                    .is_ok()
+        };
+        VisitParts {
+            full: move || self.live.current() && shown(),
+            between_routes: move || self.live.current_between_routes() && shown(),
+        }
+    }
+
     fn current_review(&self, review: &SavedEmployerReview) -> bool {
-        (self.live)()
-            && self.detail.witness.current()
-            && review
-                .require_live(self.company, self.caller, self.entry.entry, self.entry.goal)
-                .is_ok()
+        self.reviewing(review).current()
     }
 
     pub(super) fn prepare(
@@ -106,14 +116,13 @@ impl Visit<'_> {
         let Some(review) = review else {
             return Ok(status("unverified"));
         };
-        let verified = || self.current_review(&review);
-        if !verified() {
+        if !self.current_review(&review) {
             return Ok(status("stale"));
         }
         let coverage = decisions::with_draft_coverage(
             self.owner,
             self.entry,
-            &verified,
+            &self.reviewing(&review),
             review.evidence(),
             |coverage, _| Ok(coverage),
         );
@@ -135,7 +144,7 @@ impl Visit<'_> {
             Ok(choices) => choices,
             Err(reason) => return Ok(status(reason)),
         };
-        if !verified() || self.owner.profile_identity() != Some(identity) {
+        if !self.current_review(&review) || self.owner.profile_identity() != Some(identity) {
             return Ok(status("stale"));
         }
         let request = Uuid::new_v4();
@@ -208,9 +217,20 @@ impl Visit<'_> {
                     &cv.format,
                     &cv.content_digest,
                     |document_current| {
-                        let held = || (self.live)() && policy_current() && document_current();
-                        let reviewed = || self.current_review(&offer.review);
-                        if !held() || !reviewed() {
+                        let held = VisitParts {
+                            full: || {
+                                self.live.current()
+                                    && policy_current.current()
+                                    && document_current()
+                            },
+                            between_routes: || {
+                                self.live.current_between_routes()
+                                    && policy_current.current_between_routes()
+                                    && document_current()
+                            },
+                        };
+                        let reviewed = self.reviewing(&offer.review);
+                        if !held.current() || !reviewed.current() {
                             return Err(Unconfirmed);
                         }
                         attempted.set(true);

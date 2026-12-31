@@ -508,7 +508,7 @@ impl Entries {
                     return Err(Unavailable);
                 }
                 root.check()?;
-                let value = visit(entry, root, owner, held_check, continuity)?;
+                let value = visit(entry, root, owner, held_check.full, continuity)?;
                 root.check()?;
                 check()?;
                 Ok((value, None))

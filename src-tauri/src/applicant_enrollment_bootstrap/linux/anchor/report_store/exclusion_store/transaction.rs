@@ -8,6 +8,7 @@ use crate::employer_exclusion::native_decisions::{
     VerifiedEmployerEvidence,
     prepared::{self, HeldAccount, LedgerHead, PassiveLedger, RequestFacts},
 };
+use crate::saved_goal_entries::VisitParts;
 use private_sqlite::{
     PreparedPairResult, PreparedRows, PrivateStoreUnavailable, read_prepared_pair,
 };
@@ -75,7 +76,8 @@ pub(crate) struct DeliberateDecision<'a> {
     pub policy: ReviewedAction<'a>,
     pub request: &'a FrozenRequest,
     pub employer: EmployerLabel,
-    /// Compare the exact still-held Review. This callback grants no file custody.
+    /// Compare the exact still-held Review. This callback grants no file
+    /// custody and does not check the visit, which `live` proves separately.
     pub review: ReviewCheck<'a>,
     /// Bind Check to these exact bytes before any effect. The independent
     /// request file provides durability even if this caller loses its reply.
@@ -211,7 +213,7 @@ fn read_verified<T>(
 fn passive<T>(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     visit: impl FnOnce(
         Option<(&Pair<'_>, &Requests<'_>)>,
         &Custody<'_>,
@@ -235,7 +237,7 @@ fn passive<T>(
 pub(crate) fn selected_account(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
 ) -> Result<Account, Unconfirmed> {
     passive(owner, entry, live, |_, _, account| Ok(account))
 }
@@ -246,7 +248,7 @@ pub(crate) fn selected_account(
 pub(crate) fn with_account<T>(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     visit: impl FnOnce(&dyn HeldAccount) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     with_policy(owner, entry, live, |_, held| visit(held))
@@ -257,7 +259,7 @@ pub(crate) fn with_account<T>(
 pub(crate) fn opening_coverage(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     resolve: impl FnOnce(&Account) -> Option<VerifiedEmployerEvidence>,
 ) -> Result<prepared::ReviewCoverage, Unconfirmed> {
     with_policy(owner, entry, live, |rows, held| {
@@ -272,11 +274,11 @@ pub(crate) fn opening_coverage(
 pub(crate) fn with_draft_coverage<T>(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     company: &crate::applicant_enrollment_bootstrap::linux::company_shelf::follow::VerifiedEmployerEvidence,
-    visit: impl FnOnce(prepared::ReviewCoverage, &dyn Fn() -> bool) -> Result<T, Unconfirmed>,
+    visit: impl FnOnce(prepared::ReviewCoverage, &dyn VisitCheck) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
-    if company.goal != entry.goal || !live() {
+    if company.goal != entry.goal || !live.current() {
         return Err(Unconfirmed);
     }
     let reader = owner.discovery_reader();
@@ -292,17 +294,21 @@ pub(crate) fn with_draft_coverage<T>(
             cue: company.cue.clone(),
         };
         let coverage = prepared::review_coverage(rows, held, &facts).map_err(|_| Unconfirmed)?;
-        let current = || {
-            held.custody.inner.discovery_current()
-                && held
-                    .requests
-                    .is_none_or(|requests| requests.discovery_current())
+        let requests_current = || {
+            held.requests
+                .is_none_or(|requests| requests.discovery_current())
         };
-        if !current() {
+        let current = VisitParts {
+            full: || held.custody.inner.discovery_current() && requests_current(),
+            between_routes: || {
+                held.custody.inner.discovery_current_between_routes() && requests_current()
+            },
+        };
+        if !current.current() {
             return Err(Unconfirmed);
         }
         let result = visit(coverage, &current)?;
-        if !current() || held.current() != Some(account) {
+        if !current.current() || held.current() != Some(account) {
             return Err(Unconfirmed);
         }
         Ok(result)
@@ -312,7 +318,7 @@ pub(crate) fn with_draft_coverage<T>(
 fn with_policy<T>(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     visit: impl FnOnce(Option<&PreparedRows<'_>>, &Authority<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     with_policy_history(owner, entry, live, |snapshot, held| {
@@ -323,7 +329,7 @@ fn with_policy<T>(
 fn with_policy_history<T>(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     visit: impl FnOnce(
         Option<(&PreparedRows<'_>, PassiveLedger<'_, '_>, Recovery)>,
         &Authority<'_>,
@@ -382,7 +388,7 @@ pub(crate) mod discovery;
 pub(crate) fn check(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     bytes: &[u8],
 ) -> Result<CheckOutcome, Unconfirmed> {
     passive(owner, entry, live, |source, custody, account| {
@@ -442,7 +448,7 @@ fn project_check(
 pub(crate) fn submit(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     decision: DeliberateDecision<'_>,
     clock: impl FnOnce() -> OffsetDateTime,
 ) -> Result<CheckOutcome, Unconfirmed> {

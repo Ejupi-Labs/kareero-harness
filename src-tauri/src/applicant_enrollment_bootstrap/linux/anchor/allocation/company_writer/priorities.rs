@@ -17,7 +17,7 @@ impl PriorityWrite<'_> {
     pub(crate) fn append(
         self,
         owner: &HeldCompanyPrioritiesOwner<'_>,
-        held: &dyn Fn() -> bool,
+        held: &dyn VisitCheck,
     ) -> Result<Append, Unconfirmed> {
         let ShelfAttestation::Ready(ready) = &self.root.attestation else {
             return Err(Unconfirmed);
@@ -28,21 +28,24 @@ impl PriorityWrite<'_> {
             || original.receipt.enrollment_generation != ready.enrollment
             || !owner.current()
             || !owner.same_root(self.root)
-            || !held()
+            || !held.current()
         {
             return Err(Unconfirmed);
         }
 
-        let current = || owner.discovery_current() && owner.same_root(self.root) && held();
-        let pre_effect = |_: SourceCheckCut| current();
+        let company = || owner.discovery_current() && owner.same_root(self.root);
+        let visit = VisitParts {
+            full: || company() && held.current(),
+            between_routes: || company() && held.current_between_routes(),
+        };
         let mut pair = CompanyWritePair::at(original.directory, &self.root.location, ready, None)?;
         {
-            let custody = SourceCheckCustody::new(&pair, &current, &pre_effect);
+            let custody = ReviewedPageCustody::new(original, &pair, &visit, &visit);
             let accepted = read_prepared_pair(pair.prepared(false)?, &custody, |rows| {
                 priorities::can_commit(rows, ready, self.expected, self.request)
             })
             .map_err(|_| Unconfirmed)?;
-            if !owner.current() || !current() || !pair.current() {
+            if !owner.current() || !visit.current() || !pair.current() {
                 return Err(Unconfirmed);
             }
             if !accepted {
@@ -51,7 +54,7 @@ impl PriorityWrite<'_> {
         }
 
         pair.open_write_journal()?;
-        let custody = SourceCheckCustody::new(&pair, &current, &pre_effect);
+        let custody = ReviewedPageCustody::new(original, &pair, &visit, &visit);
         let mut stale = false;
         let result = write_prepared_pair(pair.prepared(true)?, &custody, |rows| {
             match priorities::append(rows, ready, self.expected, self.request)? {
@@ -64,7 +67,7 @@ impl PriorityWrite<'_> {
                 }
             }
         });
-        if !current() || !owner.current() || !pair.current() {
+        if !visit.current() || !owner.current() || !pair.current() {
             return Err(Unconfirmed);
         }
         match result {
@@ -79,7 +82,11 @@ impl PriorityWrite<'_> {
             priorities::check(rows, ready, self.expected, self.request)
         })
         .map_err(|_| Unconfirmed)?;
-        if !matches!(receipt, Check::Saved) || !current() || !owner.current() || !pair.current() {
+        if !matches!(receipt, Check::Saved)
+            || !visit.current()
+            || !owner.current()
+            || !pair.current()
+        {
             return Err(Unconfirmed);
         }
         Ok(Append::Saved)

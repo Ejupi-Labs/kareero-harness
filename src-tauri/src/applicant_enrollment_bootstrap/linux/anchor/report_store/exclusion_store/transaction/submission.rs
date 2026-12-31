@@ -20,12 +20,13 @@ fn check_review(
 pub(super) fn run(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     decision: DeliberateDecision<'_>,
     clock: impl FnOnce() -> OffsetDateTime,
 ) -> Result<CheckOutcome, Unconfirmed> {
     let bytes = decision.request.as_bytes();
-    if !matches!(owner.access, WritingAccess::Write) || !live() || !(decision.review)(bytes) {
+    let reviewing = |bytes: &[u8]| live.current() && (decision.review)(bytes);
+    if !matches!(owner.access, WritingAccess::Write) || !reviewing(bytes) {
         return Err(Unconfirmed);
     }
     let mut clock = Some(clock);
@@ -93,14 +94,23 @@ pub(super) fn run(
             &decision.employer.company_name,
             &decision.employer.domain,
         )?;
-        if !(decision.review)(bytes) || !live() {
+        if !reviewing(bytes) || !live.current() {
             return Err(Unconfirmed);
         }
         if let Some(history) = settlement {
             requests.settle(&history)?;
         }
         let clock = clock.take().ok_or(Unconfirmed)?;
-        perform(&pair, custody, &mut requests, admitted, &decision, clock).map(Some)
+        perform(
+            &pair,
+            custody,
+            &mut requests,
+            admitted,
+            &decision,
+            &reviewing,
+            clock,
+        )
+        .map(Some)
     })?;
     if let Some(result) = existing {
         return Ok(result);
@@ -108,37 +118,59 @@ pub(super) fn run(
 
     // Only the positively unused owner takes this path. The earlier exact
     // opening proof and current review are checked again across provisioning.
-    let still_reviewing = || live() && (decision.review)(bytes);
+    let still_reviewing = VisitParts {
+        full: || reviewing(bytes),
+        between_routes: || live.current_between_routes() && (decision.review)(bytes),
+    };
     prepare_first_then(owner, &still_reviewing, |pair, custody| {
         let account = account(owner, custody, entry, StoreAvailability::Fresh)?;
         let mut requests = custody.open_requests()?;
         let clock = clock.take().ok_or(Unconfirmed)?;
-        perform(&pair, custody, &mut requests, account, &decision, clock)
+        perform(
+            &pair,
+            custody,
+            &mut requests,
+            account,
+            &decision,
+            &reviewing,
+            clock,
+        )
     })
 }
 
 struct WriterGuard<'a> {
     authority: Authority<'a>,
+    requests: &'a Requests<'a>,
+    review: ReviewCheck<'a>,
     bytes: &'a [u8],
 }
 
 impl WriterGuard<'_> {
-    fn current(&self) -> bool {
-        self.authority.current().is_some()
-            && self.authority.holds_intent(Intent::LiveReview, self.bytes)
+    /// The staged request and the exact Review which this write carries. The
+    /// store verifies the visit and the applicant route around them.
+    fn decision_current(&self) -> bool {
+        self.requests.own_facts_current()
+            && (self.review)(self.bytes)
             && self
-                .authority
-                .holds_intent(Intent::RetainedOriginal, self.bytes)
+                .requests
+                .retains_original(self.authority.account, self.bytes)
+            && self.requests.own_facts_current()
     }
 }
 
 impl PreparedPairCustody for WriterGuard<'_> {
     fn originals_current(&self, at: PreparedPairUse) -> bool {
-        self.current() && self.authority.custody.originals_current(at) && self.current()
+        self.authority
+            .custody
+            .inner
+            .originals_current_with(at, &|| self.decision_current())
     }
 
     fn admit_content_writes(&self) -> bool {
-        self.current() && self.authority.custody.admit_content_writes() && self.current()
+        self.authority
+            .custody
+            .inner
+            .admit_content_writes_with(&|| self.decision_current())
     }
 }
 
@@ -148,16 +180,17 @@ fn perform(
     requests: &mut Requests<'_>,
     account: Account,
     decision: &DeliberateDecision<'_>,
+    reviewing: ReviewCheck<'_>,
     clock: impl FnOnce() -> OffsetDateTime,
 ) -> Result<CheckOutcome, Unconfirmed> {
     let bytes = decision.request.as_bytes();
     // Require the writer descriptor before staging. A route refusal at this
     // point leaves the independent slot available for the next confirmation.
     let writer = pair.write()?;
-    if !custody.current() || !requests.current() || !(decision.review)(bytes) {
+    if !custody.current() || !requests.current() || !reviewing(bytes) {
         return Err(Unconfirmed);
     }
-    if !(decision.retain)(bytes) || !custody.current() || !(decision.review)(bytes) {
+    if !(decision.retain)(bytes) || !custody.current() || !reviewing(bytes) {
         return Err(Unconfirmed);
     }
     requests.stage(
@@ -173,8 +206,10 @@ fn perform(
                 account,
                 custody,
                 requests: Some(requests),
-                review: Some(decision.review),
+                review: Some(reviewing),
             },
+            requests,
+            review: decision.review,
             bytes,
         };
         let change = |rows: &PreparedRows<'_>| {
@@ -198,7 +233,7 @@ fn perform(
     {
         if original.rolled_back()
             || requests.find(account, bytes)? != Some(original)
-            || !(decision.review)(bytes)
+            || !reviewing(bytes)
         {
             return Err(Unconfirmed);
         }
@@ -206,7 +241,7 @@ fn perform(
         let disposed = untouched_first(pair, custody, requests)?.ok_or(Unconfirmed)?;
         if !disposed.rolled_back()
             || requests.find(account, bytes)? != Some(disposed)
-            || !(decision.review)(bytes)
+            || !reviewing(bytes)
         {
             return Err(Unconfirmed);
         }
@@ -267,7 +302,13 @@ pub(in super::super) fn exercise_first_writer_with_rejected_review(
 ) -> Result<CheckOutcome, Unconfirmed> {
     let account = account(owner, custody, entry, StoreAvailability::Fresh)?;
     let mut requests = custody.open_requests()?;
-    perform(pair, custody, &mut requests, account, decision, || {
-        panic!("a mismatched review reached the decision clock")
-    })
+    perform(
+        pair,
+        custody,
+        &mut requests,
+        account,
+        decision,
+        decision.review,
+        || panic!("a mismatched review reached the decision clock"),
+    )
 }
