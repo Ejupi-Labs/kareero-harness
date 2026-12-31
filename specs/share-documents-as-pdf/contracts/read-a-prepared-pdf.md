@@ -372,8 +372,9 @@ holds already.
 | 46 pages of a narrow Latin letter | 256 KB | 141 ms | 13 MiB | 9.5 MB | 211 KB |
 | Five pages of emoji | 358 KB | 222 ms | 30 MiB | 17.1 MB | 3.4 MB |
 
-The most memory of any measured call, also of one answered as too large, was
-44 MiB.
+The most memory of any measured call was 55 MiB, of one answered as too large:
+59 pages of Chinese titles, after 394 ms. Titles in a script without a bold font
+are outlined, and each such glyph is a shape of its own.
 
 ### Compared with another program
 
