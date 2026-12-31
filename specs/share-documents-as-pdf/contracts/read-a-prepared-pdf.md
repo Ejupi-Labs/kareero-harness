@@ -32,8 +32,15 @@ The reader parses the file itself, in the one form the writer produces. It does
 not use a general PDF library: such a library repairs broken files, follows a
 reference to learn the length of a stream and decompresses without a limit.
 
-- Objects are numbered from 1 without a gap and follow one another; the table of
-  their places and the pointer to that table must be exact.
+- Objects are numbered from 1 without a gap and follow one another, with the line
+  ends of the writer and nothing else between them. The table of their places is,
+  byte for byte, the one the writing library writes: 20 bytes for each entry, with
+  ten digits, the generation, `n` and the same line end. The pointer to the table
+  is exact too. Other programs cut the table into records of 20 bytes, so a table
+  which only says the same would lead them elsewhere.
+- A number has no more digits than the writer writes, and no plus sign. A string
+  in parentheses holds printable ASCII only, everything else is escaped, as other
+  programs read a bare line end there as another byte.
 - A value nests at most 16 deep. A stream states its length as a plain number.
   A stream is decompressed to at most 4 MiB, all of them together to 16 MiB,
   and ends where its compressed data ends.
@@ -55,11 +62,27 @@ reference to learn the length of a stream and decompresses without a limit.
 - Any entry of the file, catalogue, page, resources, font, outline or tag which
   the writer does not write, so also every annotation, action, script,
   attachment and form.
-- A page of another size, or with any other box, rotation or unit.
+- A page of another size, or with any other box, rotation or unit. The parent of
+  a page is the page tree itself, never a dictionary of its own.
+- A position of text or a step between glyphs larger than the writer can need,
+  10,000. A step is in thousandths of the size. Places are added up with 64 bits,
+  so that no two large steps cancel for the reader and not for other programs.
+- Another value than the writer's in an entry which holds no text of the
+  document: the types of the page tree, tag root and streams, the tab order, the
+  set of procedures, the next key of the parent tree, the keys of the parent tree
+  and of the pages, the set of glyphs of a font, and in a font description the
+  flags, italic angle, ascent, descent, capital height and stem width, which are
+  those of the font of the set. Only the box of a font description is checked for
+  size alone. A stream is compressed exactly where the writer compresses it.
 - On a page, any operator but the ones the writer uses; another colour; a text
   rendering mode other than fill, or fill with the thin outline; another size
   than that of the style; a turned or scaled text position; text outside marked
   content with a number.
+- A font whose name is not the same in the font, its descendant and its
+  description, is not that of a face of the set, or has a program of the other
+  kind. A character in the map of the emoji font which its file does not hold.
+- A visible glyph which has an outline and no width, unless its text is only
+  marks, which stack over their letter.
 - A glyph with code 0 or without an entry in the map to text, and a map which
   names more glyphs than a font of TrueType outlines holds.
 - A map to text with anything before its first table or after its last one other
@@ -73,9 +96,9 @@ reference to learn the length of a stream and decompresses without a limit.
   writing library takes apart, or gives a glyph another character number than its
   own place; and a visible character without an outline. The signs which show an
   empty place need none.
-- A font description whose numbers no font has, or whose name is not that of a
-  subset of a family of the set; another character set; other roles of tags; a
-  tag which names another parent; marked content of another name than the writer
+- A font description whose box has numbers no font has, or whose name is not
+  that of a subset; another character set; other roles of tags; a tag which names
+  another parent; marked content of another name than the writer
   gives it; an outline of thickness which was not set.
 - Marked content which the tags do not hold exactly once.
 - Glyphs which do not stand as the writer places them. See
@@ -119,7 +142,14 @@ set.
 ## Letters of several glyphs
 
 A letter of several characters is drawn as a whole by its first glyph, and each
-further character has an empty glyph of its own. Wherever the same first glyph
+further character has an empty glyph of its own, which stands beside it: after it
+from left to right, before it from right to left. An empty glyph which carries
+something visible is refused when no glyph with an outline and of the same font
+stands there, with only other such glyphs and joiners between, and with the same
+script. The visible characters of one letter are equally wide, so an empty glyph
+which takes a width takes that of its first glyph. In a line with both directions
+the side is that of the character of the empty glyph, and either side when it has
+none of its own. Wherever the same first glyph
 stands, the same further characters stand beside it. So one first glyph exchanged
 for that of another letter which starts with the same character, such as one
 vowel sign for another, is refused when the file shows either letter a second
@@ -153,9 +183,10 @@ dashes. Two characters also count as one when the East Asian or emoji file draws
 them with the same glyph. An empty replacement text is never believed.
 
 - On a page, the replacement text of one glyph holds the same characters as that
-  glyph, in any order, or the glyph holds the text among further marks or spaces,
-  as one does which first drew part of a longer letter. A mark which first drew
-  such a part holds the whole of that letter.
+  glyph, in the same order. A glyph whose text in the map has several characters,
+  as one does which first drew part of a longer letter, can also hold the text
+  among further marks or spaces, and a mark which first drew such a part holds the
+  whole of that letter. A glyph which carries one character loses no mark of it.
 - A sign which draws nothing can stand for the glyph of a space, if the next
   glyph of the line starts within a twentieth of the size: the sign takes no
   room. A space can stand for the glyph of such a sign.
@@ -171,6 +202,8 @@ them with the same glyph. An empty replacement text is never believed.
   several glyphs carry counts once; and every glyph holds a character of the
   text. The writing library writes such text where the map from glyphs to text
   cannot.
+- The characters of all glyphs under replacement texts count against a limit of
+  100,000, as the replacement texts themselves do.
 
 ## What it cannot prove
 
@@ -180,9 +213,12 @@ and a damaged one can lose a letter from the page. That a left-to-right line say
 what the writer was given: the caller compares. A file whose glyph codes and maps
 were changed together reads as other words, which the comparison then refuses.
 Words which only the glyph codes exchange within the rules above are not noticed
-in two cases: every occurrence of a shared letter changed alike, and a shared
+in three cases: every occurrence of a shared letter changed alike; a shared
 letter which the file shows only once, exchanged for a glyph which carries the
-same further characters. Within one letter of several glyphs, the order of its
+same further characters; and an empty glyph put in place of a letter which
+follows, in the same font and script, a letter which the file shows only once and
+which is as wide as the empty glyph, or which the empty glyph follows without
+taking a width, as a mark does. Within one letter of several glyphs, the order of its
 characters and, where its glyphs carry the same text, how often one of them
 stands. Where a glyph without a width stands is not checked. A gap of up to 0.12
 of the size between two letters can look like a narrow space.
@@ -220,6 +256,7 @@ In the folder of the crate, `cargo test --locked`.
 | Words exchanged by steps in either direction, a vanished space, an added gap, a moved decimal point, two lines on one row, a line above the one before, an earlier page. | `refused_changes` |
 | A table after the map to text, a table of ranges, a changed start of a map, a name written with codes, other character numbers of the East Asian program, mirrored signs, one letter exchanged in Hindi and Thai. | `refused_changes` |
 | Many replacement texts are answered quickly. | `refused_changes` |
+| A table of places with a short entry or a displaced record, bytes between objects, another set of glyphs, a parent of its own with a box or a rotation, large steps which cancel, a lowered word, empty glyphs in place of letters in Latin and Hindi, a replacement text without a mark or in another order, a renamed font, a font without widths, other values in entries without text, many characters under replacement texts. | `refused_changes` |
 | Other parents, roles, names, destinations, outline counts, font descriptions and outlines without a thickness, two sizes in a line, too long drawn text and too many characters or parent lists. | `refused_changes` |
 | A program which is not keyed by character numbers or has subroutines. | unit tests |
 | Each of these is refused with its own reason: another amount, a reordered sentence or a repeated digit as replacement text; a word read as nothing; removed, changed or overlapping widths; a word drawn back over itself; digits, words and an address of a right-to-left line out of place, in the tags or on the page; an East Asian glyph without its width or outline; data after a compressed stream; too large streams, too many glyphs, fonts or characters; other metadata, settings, identifiers, outline, parent tree and margins. | `refused_changes` |
