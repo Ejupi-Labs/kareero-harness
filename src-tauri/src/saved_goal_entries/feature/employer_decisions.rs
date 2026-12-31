@@ -55,7 +55,7 @@ struct Session<'a> {
     entry: store::Entry,
     account: Account,
     goal: &'a str,
-    live: &'a dyn Fn() -> bool,
+    live: &'a dyn VisitCheck,
     state: &'a DecisionViews,
 }
 
@@ -64,25 +64,29 @@ struct Selection<'a> {
     entry: store::Entry,
     root: &'a CompanyWritingRoot<'a>,
     visit: &'a CompanyVisit,
-    check: &'a dyn Fn() -> Result<(), Unavailable>,
+    check: HeldChecks<'a>,
 }
 
 impl Selection<'_> {
     fn verify<T>(
         &self,
         review: &SavedEmployerReview,
-        visit: impl FnOnce(&dyn Fn() -> bool) -> Result<T, Unavailable>,
+        visit: impl FnOnce(&dyn VisitCheck) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
-        let detail =
-            || review.require_live(self.visit, self.caller, self.entry.entry, self.entry.goal);
-        let current = || {
-            (self.check)()?;
-            self.root.check()?;
-            detail()
+        let shown = || {
+            self.root.check().is_ok()
+                && review
+                    .require_live(self.visit, self.caller, self.entry.entry, self.entry.goal)
+                    .is_ok()
+        };
+        let current = VisitParts {
+            full: || (self.check.full)().is_ok() && shown(),
+            between_routes: || (self.check.between_routes)().is_ok() && shown(),
         };
         with_verified_employer(
             self.root,
             &current,
+            &|| current.current().then_some(()).ok_or(Unavailable),
             |rows, ready| {
                 self.visit.require_saved_employer_at_admission(
                     review,
@@ -104,15 +108,17 @@ fn display(value: impl Serialize) -> Result<Value, Unavailable> {
 
 fn submission_reply(
     outcome: Result<CheckOutcome, Unconfirmed>,
-    live: &dyn Fn() -> bool,
+    live: &dyn VisitCheck,
     refuse: Option<impl FnOnce() -> bool>,
 ) -> Result<Value, Unavailable> {
     let reply = match outcome {
         Ok(outcome) => selectors::project_outcome(outcome),
-        Err(_) if refuse.is_some_and(|retire| live() && retire()) => selectors::Outcome::Refused,
+        Err(_) if refuse.is_some_and(|retire| live.current() && retire()) => {
+            selectors::Outcome::Refused
+        }
         Err(_) => selectors::project_outcome(CheckOutcome::Unconfirmed),
     };
-    if !live() {
+    if !live.current() {
         return Err(Unavailable);
     }
     display(reply)
@@ -151,8 +157,8 @@ impl Session<'_> {
     ) -> Result<Value, Unavailable> {
         let label = employer(&review);
         let coverage = selection.verify(&review, |current| {
-            let live = || (self.live)() && current();
-            if !live() {
+            let live = BothVisits(self.live, current);
+            if !live.current() {
                 return Err(Unavailable);
             }
             if identify {
@@ -162,7 +168,7 @@ impl Session<'_> {
                 self.evidence(&review, account)
             })
             .map_err(|_| Unavailable)?;
-            live().then_some(Some(coverage)).ok_or(Unavailable)
+            live.current().then_some(Some(coverage)).ok_or(Unavailable)
         })?;
         let Some(coverage) = coverage else {
             let verified = selectors::Employer::from_label(&label, &review.evidence().cue);
@@ -223,7 +229,7 @@ impl Session<'_> {
         let (request, claim) = self.with_views(|views| {
             let review = views.exclusion(self.account, key, scope, Instant::now())?;
             let request = selection.verify(review, |current| {
-                if !current() {
+                if !current.current() {
                     return Err(Unavailable);
                 }
                 self.freeze_opening(review, scope)
@@ -250,9 +256,9 @@ impl Session<'_> {
         request: &FrozenRequest,
         confirmation: &selectors::Confirmation,
         policy: store::ReviewedAction<'_>,
-        source: &dyn Fn() -> bool,
+        source: &dyn VisitCheck,
     ) -> Result<Value, Unavailable> {
-        let live = || (self.live)() && source();
+        let live = BothVisits(self.live, source);
         let outcome = store::submit(
             self.owner,
             self.entry,
@@ -261,9 +267,9 @@ impl Session<'_> {
                 request,
                 policy,
                 employer: confirmation.employer.clone(),
-                review: &|bytes| live() && confirmation.current(bytes, Instant::now()),
+                review: &|bytes| confirmation.current(bytes, Instant::now()),
                 retain: &|bytes| {
-                    live()
+                    live.current()
                         && self
                             .with_views(|views| {
                                 Ok(views.retain_original(
@@ -399,7 +405,7 @@ impl Entries {
                         parent_generation: handle,
                         profile: &caller.profile,
                         original_profile: held.original_profile(),
-                        recheck: held_check,
+                        checks: held_check,
                         goal,
                         applicant,
                         assessment_history_allowed: false,
@@ -438,8 +444,13 @@ impl Entries {
                 let mut work = Some((action, selected, prepared));
                 let mut result = None;
                 held.with_exclusion_owner(access, &mut |owner| {
-                    let live = || owner.current() && held_check().is_ok();
-                    if !live()
+                    let live = VisitParts {
+                        full: || owner.current() && (held_check.full)().is_ok(),
+                        between_routes: || {
+                            owner.own_facts_current() && (held_check.between_routes)().is_ok()
+                        },
+                    };
+                    if !live.current()
                         || owner.receipt.applicant_id != applicant.applicant_id
                         || owner.receipt.enrollment_generation != applicant.enrollment_generation
                         || owner.receipt.selection_generation != applicant.selection_generation
@@ -470,7 +481,7 @@ impl Entries {
                         }
                         .perform(action, note_review)?,
                     });
-                    live().then_some(()).ok_or(Unavailable)
+                    live.current().then_some(()).ok_or(Unavailable)
                 })?;
                 check()?;
                 Ok((result.ok_or(Unavailable)?, None))

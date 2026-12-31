@@ -36,8 +36,8 @@ impl DraftWrite<'_> {
     pub(crate) fn append(
         self,
         owner: &HeldWritingOwner<'_>,
-        held: &dyn Fn() -> bool,
-        reviewed: &dyn Fn() -> bool,
+        held: &dyn VisitCheck,
+        reviewed: &dyn VisitCheck,
     ) -> Result<Append, Unconfirmed> {
         let ShelfAttestation::Ready(ready) = &self.root.attestation else {
             return Err(Unconfirmed);
@@ -50,18 +50,20 @@ impl DraftWrite<'_> {
             || goal.is_nil()
             || !owner.current()
             || !self.root.review_continuity.current()
-            || !held()
-            || !reviewed()
+            || !held.current()
+            || !reviewed.current()
         {
             return Err(Unconfirmed);
         }
-        let current =
-            || owner.discovery_current() && self.root.review_continuity.current() && held();
+        let company = || owner.discovery_current() && self.root.review_continuity.current();
+        let visit = VisitParts {
+            full: || company() && held.current(),
+            between_routes: || company() && held.current_between_routes(),
+        };
         let saved = self.expected.saved();
-        let pre_effect = |_: SourceCheckCut| reviewed();
         let mut pair = CompanyWritePair::at(owner.directory, &self.root.location, ready, None)?;
         {
-            let custody = SourceCheckCustody::new(&pair, &current, &pre_effect);
+            let custody = ReviewedPageCustody::new(owner, &pair, &visit, reviewed);
             let head = read_prepared_pair(pair.prepared(false)?, &custody, |rows| {
                 self.verify(rows, ready)?;
                 drafts::head(rows, ready, goal, saved, self.expected)
@@ -71,11 +73,11 @@ impl DraftWrite<'_> {
                 return Ok(Append::Stale);
             }
         }
-        if !current() || !pair.current() || !reviewed() {
+        if !visit.current() || !pair.current() || !reviewed.current() {
             return Err(Unconfirmed);
         }
         pair.open_write_journal()?;
-        let custody = SourceCheckCustody::new(&pair, &current, &pre_effect);
+        let custody = ReviewedPageCustody::new(owner, &pair, &visit, reviewed);
         let PreparedPairResult::CommittedCandidate(outcome) =
             write_prepared_pair(pair.prepared(true)?, &custody, |rows| {
                 self.verify(rows, ready)?;
@@ -92,7 +94,7 @@ impl DraftWrite<'_> {
         else {
             return Err(Unconfirmed);
         };
-        if !current() || !pair.current() {
+        if !visit.current() || !pair.current() {
             return Err(Unconfirmed);
         }
         let Append::Saved(committed) = &outcome else {
@@ -106,7 +108,7 @@ impl DraftWrite<'_> {
         })
         .map_err(|_| Unconfirmed)?;
         if !matches!(receipt, Check::Saved(ref original) if original == committed)
-            || !current()
+            || !visit.current()
             || !owner.current()
             || !pair.current()
         {

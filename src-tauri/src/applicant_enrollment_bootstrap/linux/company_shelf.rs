@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     recorded_object::RecordedObject,
-    saved_goal_entries::{CompanyWritingRoot, Unavailable},
+    saved_goal_entries::{CompanyWritingRoot, Unavailable, VisitCheck, VisitParts},
 };
 use private_sqlite::{
     PreparedPair, PreparedPairCustody, PreparedPairUse, PrivateStore, read_prepared_pair,
@@ -302,7 +302,7 @@ impl PendingCompanyRead {
                 ))
             }
             ShelfAttestation::Ready(ready) => {
-                let original = CompanyPair::open(root, ready, owner_current)?;
+                let original = CompanyPair::open(root, ready, &owner_current)?;
                 #[cfg(test)]
                 reader_counts::increment(&reader_counts::ADMITTED);
                 let companies = read_prepared_pair(original.prepared()?, &original, |rows| {
@@ -411,33 +411,59 @@ impl ReleasedCompanyRead {
 
 /// Check the displayed employer in the held original files, close its read
 /// snapshot and keep observing both files through the consumer's transaction.
-/// No second SQLite snapshot runs inside this read.
+/// No second SQLite snapshot runs inside this read. `reader` answers for this
+/// read and verifies everything which `owner` does.
 pub(crate) fn with_verified_employer<T>(
     root: &CompanyWritingRoot<'_>,
-    owner_current: &dyn Fn() -> Result<(), Unavailable>,
+    owner: &dyn VisitCheck,
+    reader: &dyn CompanyReader,
     verify: impl FnOnce(&private_sqlite::PreparedRows<'_>, &ReadyShelf) -> Result<(), Unavailable>,
-    visit: impl FnOnce(&dyn Fn() -> bool) -> Result<T, Unavailable>,
+    visit: impl FnOnce(&dyn VisitCheck) -> Result<T, Unavailable>,
 ) -> Result<T, Unavailable> {
     let ShelfAttestation::Ready(ready) = &root.attestation else {
         return Err(Unavailable);
     };
-    owner_current()?;
-    let original = CompanyPair::open(root, ready, owner_current).map_err(|_| Unavailable)?;
+    reader.check()?;
+    let original = CompanyPair::open(root, ready, reader).map_err(|_| Unavailable)?;
     let pair = original.prepared().map_err(|_| Unavailable)?;
     read_prepared_pair(pair, &original, |rows| Ok(verify(rows, ready)))
         .map_err(|_| Unavailable)??;
-    let current = || original.current() && root.review_continuity.current();
-    if !current() {
+    let current = VisitParts {
+        full: || original.current() && root.review_continuity.current(),
+        between_routes: || {
+            owner.current_between_routes()
+                && original.own_facts_current()
+                && root.review_continuity.current()
+        },
+    };
+    if !current.current() {
         return Err(Unavailable);
     }
     let outcome = visit(&current)?;
-    current().then_some(outcome).ok_or(Unavailable)
+    current.current().then_some(outcome).ok_or(Unavailable)
+}
+
+/// Who holds the company files open for one read.
+pub(crate) trait CompanyReader {
+    /// Every fact of the owner and the visit, including the applicant route.
+    fn check(&self) -> Result<(), Unavailable>;
+    /// Answer one file operation. `own` proves the company files between two
+    /// checks of the owner, and `still` compares their watches last.
+    fn verify_around(&self, own: &dyn Fn() -> bool, still: &dyn Fn() -> bool) -> bool {
+        self.check().is_ok() && own() && self.check().is_ok() && still()
+    }
+}
+
+impl<F: Fn() -> Result<(), Unavailable>> CompanyReader for F {
+    fn check(&self) -> Result<(), Unavailable> {
+        self()
+    }
 }
 
 struct CompanyPair<'a> {
     root: &'a CompanyWritingRoot<'a>,
     ready: &'a ReadyShelf,
-    owner_current: &'a dyn Fn() -> Result<(), Unavailable>,
+    reader: &'a dyn CompanyReader,
     name: CString,
     directory: File,
     main: File,
@@ -449,7 +475,7 @@ impl<'a> CompanyPair<'a> {
     fn open(
         root: &'a CompanyWritingRoot<'a>,
         ready: &'a ReadyShelf,
-        owner_current: &'a dyn Fn() -> Result<(), Unavailable>,
+        reader: &'a dyn CompanyReader,
     ) -> Result<Self, Unconfirmed> {
         let name = namespace_name(ready.namespace)?;
         let namespace = NamespaceContinuity::observe(root.directory, &[&name])?;
@@ -481,7 +507,7 @@ impl<'a> CompanyPair<'a> {
         let pair = Self {
             root,
             ready,
-            owner_current,
+            reader,
             name,
             directory,
             main,
@@ -510,6 +536,11 @@ impl<'a> CompanyPair<'a> {
     }
 
     fn current(&self) -> bool {
+        self.reader.check().is_ok() && self.own_facts_current() && self.reader.check().is_ok()
+    }
+
+    /// Everything these company files prove, without the owner who lent them.
+    fn own_facts_current(&self) -> bool {
         let matches = |file: &File, directory: bool, expected: &ObjectWitness| {
             expected.rejoin(file, directory).is_ok()
         };
@@ -517,8 +548,7 @@ impl<'a> CompanyPair<'a> {
             observed_leaf(&self.directory, name)
                 .is_ok_and(|leaf| leaf.is_some_and(|leaf| expected.is_same_object(&leaf)))
         };
-        (self.owner_current)().is_ok()
-            && matches(self.root.directory, true, self.root.original)
+        matches(self.root.directory, true, self.root.original)
             && matches(&self.directory, true, &self.ready.directory)
             && matches(&self.main, false, &self.ready.main)
             && matches(&self.journal, false, &self.ready.journal)
@@ -542,7 +572,6 @@ impl<'a> CompanyPair<'a> {
             && absent(&self.directory, WAL)
             && absent(&self.directory, SHM)
             && self.continuity.current()
-            && (self.owner_current)().is_ok()
     }
 }
 impl PreparedPairCustody for CompanyPair<'_> {
@@ -569,7 +598,9 @@ impl PreparedPairCustody for CompanyPair<'_> {
             PreparedPairUse::AfterClose => reader_counts::observe(CompanyReaderCut::AfterClose),
             _ => (),
         }
-        let current = self.current();
+        let current = self
+            .reader
+            .verify_around(&|| self.own_facts_current(), &|| self.continuity.current());
         #[cfg(test)]
         if current && let Some((_, passed)) = counters {
             reader_counts::increment(passed);

@@ -5,6 +5,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+# Only tests of the application use this. It adds no behavior to a store.
+asked-questions = []
+
 [dependencies]
 rusqlite = { version = "=0.43.0", features = ["bundled", "hooks"] }
 

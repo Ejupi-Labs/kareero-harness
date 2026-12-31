@@ -1,5 +1,8 @@
 use super::*;
-use crate::saved_goal_entries::{ApplicantSelection, HeldApplicantSelection, Move};
+use crate::{
+    applicant_enrollment_bootstrap::linux::anchor::route_checks,
+    saved_goal_entries::{ApplicantSelection, HeldApplicantSelection, Move},
+};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -11,6 +14,7 @@ use std::{
 mod accepted_campaign_mail;
 mod report_response_input;
 mod report_revisions_visit;
+mod visits_in_order;
 pub(crate) use accepted_campaign_mail::{
     AcceptedCampaignMailEvidence, read_accepted_campaign_mail, write_accepted_campaign_mail,
 };
@@ -786,6 +790,7 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
     assert_ne!(namesake_row.assessment_id, row.assessment_id);
     println!("\nKAREERO_REPORT_PROGRESS writer campaign");
     let (entries, caller, authority, child) = report_entry(profile, config, goal, row, "writer");
+    let entries = Arc::new(entries);
     let before = unrelated_report_state(profile, config);
     let read = |child| -> Value {
         serde_json::from_str(
@@ -843,7 +848,9 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
     assert_eq!(read(child)["reports"], serde_json::json!([]));
     println!("\nKAREERO_REPORT_PROGRESS writer invalid_date");
     // Discard the first Save response and recover only by the passive original Check.
-    let _ = effect(child, &first_request, true).unwrap();
+    let _ = route_checks::few_in_each_answer_of_a_first_save(|| {
+        effect(child, &first_request, true).unwrap()
+    });
     println!("\nKAREERO_REPORT_PROGRESS writer first_save");
     let first_receipt = effect(child, &first_request, false).unwrap();
     assert_eq!(first_receipt["kind"], "committed_original");
@@ -870,7 +877,9 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
     assert!(second["posting"] == first["posting"] && second["requestId"] != first["requestId"]);
     println!("\nKAREERO_REPORT_PROGRESS writer second_offer");
     let second_request = serde_json::json!({"requestId":second["requestId"],"reportedChannel":"email","applicationDate":"2024-02-29"});
-    let second_receipt = effect(child, &second_request, true).unwrap();
+    let [second_receipt, repeated] =
+        visits_in_order::save_twice_at_once(&entries, &caller, child, &second_request);
+    assert!(repeated == second_receipt);
     assert_eq!(second_receipt["kind"], "committed_original");
     assert!(second_receipt["report"]["reportId"] != first_receipt["report"]["reportId"]);
     assert_eq!(second_receipt["report"]["applicationDate"], "2024-02-29");

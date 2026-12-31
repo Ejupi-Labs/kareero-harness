@@ -3,7 +3,7 @@
 use super::*;
 
 #[cfg(target_os = "linux")]
-use super::report_changes::{from_current_history, with_reviewed_pair};
+use super::report_changes::with_reviewed_pair;
 #[cfg(target_os = "linux")]
 use crate::prior_application_history::{
     ReportRetryPreparation, prepare_report_retry, retry_report,
@@ -112,9 +112,8 @@ pub(super) fn recover_original(
         {
             return Err(Unconfirmed);
         }
-        let current = |_| held.check_current().is_ok();
-        let lease =
-            ReportSettlementLease::hold(held, posting, &current).map_err(|_| Unconfirmed)?;
+        let at_cut = |_| held.current_between_routes();
+        let lease = ReportSettlementLease::hold(held, posting, &at_cut).map_err(|_| Unconfirmed)?;
         match action {
             ReportRecovery::Prepare(_) => {
                 let outcome: ReportRetryPreparation = prepare_report_retry(
@@ -143,7 +142,7 @@ pub(super) fn recover_original(
 }
 
 #[tauri::command]
-pub(crate) fn prepare_prior_application_report_retry(
+pub(crate) async fn prepare_prior_application_report_retry(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: PrepareReportRetryInput,
@@ -154,7 +153,7 @@ pub(crate) fn prepare_prior_application_report_retry(
             &window,
             &state,
             input.entry,
-            |held, posting, original, selected| {
+            move |held, posting, original, selected| {
                 recover_original(
                     held,
                     posting,
@@ -164,6 +163,7 @@ pub(crate) fn prepare_prior_application_report_retry(
                 )
             },
         )
+        .await
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -173,7 +173,7 @@ pub(crate) fn prepare_prior_application_report_retry(
 }
 
 #[tauri::command]
-pub(crate) fn retry_prior_application_report(
+pub(crate) async fn retry_prior_application_report(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: RetryReportInput,
@@ -184,7 +184,7 @@ pub(crate) fn retry_prior_application_report(
             &window,
             &state,
             input.entry,
-            |held, posting, original, selected| {
+            move |held, posting, original, selected| {
                 recover_original(
                     held,
                     posting,
@@ -194,6 +194,7 @@ pub(crate) fn retry_prior_application_report(
                 )
             },
         )
+        .await
     }
     #[cfg(not(target_os = "linux"))]
     {

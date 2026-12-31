@@ -126,7 +126,7 @@ impl<'a, 'hold, C: ReportWritingNamespace> RetryOwner<'a, 'hold, C> {
     }
 
     fn current(&self) -> Result<(), PrivateStoreUnavailable> {
-        if !(self.settlement.current)(PreparedPairUse::OriginalObjects) {
+        if !self.settlement.current() {
             return Err(PrivateStoreUnavailable);
         }
         check_owner(self.settlement.original, self.custody)

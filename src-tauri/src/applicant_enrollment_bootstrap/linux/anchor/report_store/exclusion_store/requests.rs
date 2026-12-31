@@ -529,26 +529,48 @@ impl<'a> Requests<'a> {
     }
 
     fn original_current(&self) -> bool {
-        self.objects.current()
-            && matches(&self.file, false, self.original)
-            && self.custody.current()
+        self.object_current() && self.custody.current()
     }
 
-    pub(crate) fn current(&self) -> bool {
+    fn object_current(&self) -> bool {
+        self.objects.current() && matches(&self.file, false, self.original)
+    }
+
+    fn contents_current(&self) -> bool {
         !self.disputed
             && self.contents.current()
             && self
                 .file
                 .metadata()
                 .is_ok_and(|info| info.len() == self.size as u64)
-            && self.original_current()
-            && self.contents.current()
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.contents_current() && self.original_current() && self.contents.current()
+    }
+
+    /// Everything the request file proves, for a guard whose store verifies
+    /// its own objects and the applicant route around this call.
+    pub(super) fn own_facts_current(&self) -> bool {
+        self.contents_current() && self.object_current() && self.contents.current()
     }
 
     fn accepts(&self, account: Account) -> bool {
+        self.belongs_to(account) && self.current()
+    }
+
+    fn belongs_to(&self, account: Account) -> bool {
         self.binding.accepts(account)
             && account.selection == self.custody.record.owner.receipt.selection_generation
-            && self.current()
+    }
+
+    /// Whether this account's exact original is still retained. Use it only
+    /// between two calls of `own_facts_current`.
+    pub(super) fn retains_original(&self, account: Account, bytes: &[u8]) -> bool {
+        self.belongs_to(account)
+            && self
+                .exact(account, bytes)
+                .is_ok_and(|found| found.is_some())
     }
 
     pub(super) fn position(&self) -> Position {
@@ -612,11 +634,23 @@ impl<'a> Requests<'a> {
         account: Account,
         bytes: &[u8],
     ) -> Result<Option<&OriginalRequest>, Unconfirmed> {
-        if !self.accepts(account) || bytes.is_empty() || bytes.len() > MAX_REQUEST_BYTES {
+        if !self.accepts(account) {
+            return Err(Unconfirmed);
+        }
+        let found = self.exact(account, bytes)?;
+        self.current().then_some(found).ok_or(Unconfirmed)
+    }
+
+    fn exact(
+        &self,
+        account: Account,
+        bytes: &[u8],
+    ) -> Result<Option<&OriginalRequest>, Unconfirmed> {
+        if bytes.is_empty() || bytes.len() > MAX_REQUEST_BYTES {
             return Err(Unconfirmed);
         }
         let identity: RequestBinding = serde_json::from_slice(bytes).map_err(|_| Unconfirmed)?;
-        let found = self
+        Ok(self
             .state
             .indices
             .get(&identity.id)
@@ -628,8 +662,7 @@ impl<'a> Requests<'a> {
                     .or(self.state.disposed.as_ref())
                     .filter(|found| found.id == identity.id)
             })
-            .filter(|found| found.bytes() == bytes && found.applies(account));
-        self.current().then_some(found).ok_or(Unconfirmed)
+            .filter(|found| found.bytes() == bytes && found.applies(account)))
     }
 
     pub(crate) fn applicable(

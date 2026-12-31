@@ -78,6 +78,12 @@ impl ReportWritingNamespace for EmptyReports {
     fn committed_writing_directory(&self) -> &File {
         &self.directory
     }
+    fn originals_current_with(&self, at: PreparedPairUse, own: &dyn Fn() -> bool) -> bool {
+        self.originals_current(at) && own()
+    }
+    fn admit_content_writes_with(&self, own: &dyn Fn() -> bool) -> bool {
+        own() && self.admit_content_writes() && own()
+    }
 }
 impl ReportHistorySource for EmptyReports {
     fn with_existing_report_store(

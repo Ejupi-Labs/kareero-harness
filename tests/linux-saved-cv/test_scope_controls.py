@@ -78,6 +78,8 @@ class FixedToolTests(unittest.TestCase):
         self.system = self.root / "usr/sbin"
         for directory in (self.binary, self.system):
             directory.mkdir(parents=True, mode=0o755)
+        # A parent folder gets the default mode, which a shared group could write to.
+        (self.root / "usr").chmod(0o755)
 
     def program(self, name="chroot", expected=None):
         result = shell_helper('runtime_program "$1" "$2"', str(self.root), name)
@@ -102,7 +104,7 @@ class FixedToolTests(unittest.TestCase):
 
     def test_multicall_aliases_keep_the_applet_spelling(self):
         target = self.root / "usr/lib/coreutils"
-        target.parent.mkdir()
+        target.parent.mkdir(mode=0o755)
         self.stub(target)
         applet = self.binary / "chroot"
         applet.symlink_to("../lib/coreutils")

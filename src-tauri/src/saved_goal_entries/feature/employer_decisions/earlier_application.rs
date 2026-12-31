@@ -2,7 +2,9 @@
 //! registers no child route and has no ordinary report or application grant.
 use super::*;
 use crate::{
-    applicant_enrollment_bootstrap::linux::company_shelf::follow::read_retained_publisher,
+    applicant_enrollment_bootstrap::linux::{
+        anchor::ReviewedPageReader, company_shelf::follow::read_retained_publisher,
+    },
     campaign_document_packet::original_history::find_earlier_campaign_mail,
 };
 use selectors::ApplicationHistoryKey;
@@ -18,9 +20,12 @@ pub(super) fn read(
 ) -> Result<Value, Unavailable> {
     let mut reply = None;
     selection.with_employer_application_history(&mut |owner, company, _| {
-        let live = || owner.current() && original.check_current().is_ok();
+        let live = VisitParts {
+            full: || owner.current() && original.current(),
+            between_routes: || owner.own_facts_current() && original.current_between_routes(),
+        };
         if reply.is_some()
-            || !live()
+            || !live.current()
             || owner.receipt.applicant_id != original.applicant.applicant_id
             || owner.receipt.enrollment_generation != original.applicant.enrollment_generation
             || owner.receipt.selection_generation != original.applicant.selection_generation
@@ -36,7 +41,7 @@ pub(super) fn read(
             state: views,
         };
         reply = Some(session.earlier_application(key, original, company)?);
-        live().then_some(()).ok_or(Unavailable)
+        live.current().then_some(()).ok_or(Unavailable)
     })?;
     original.check_current()?;
     reply.ok_or(Unavailable)
@@ -83,12 +88,13 @@ impl Session<'_> {
             self.with_views(|views| views.earlier_application(self.account, key, Instant::now()))
         };
         let shown = resolve()?;
-        let current = || {
-            if !(self.live)() || !Arc::ptr_eq(&shown, &resolve()?) {
-                return Err(Unavailable);
-            }
-            root.check()
+        let same_original =
+            || resolve().is_ok_and(|found| Arc::ptr_eq(&shown, &found)) && root.check().is_ok();
+        let visit = VisitParts {
+            full: || self.live.current() && same_original(),
+            between_routes: || self.live.current_between_routes() && same_original(),
         };
+        let current = || visit.current().then_some(()).ok_or(Unavailable);
         current()?;
         self.require_same_decision(&shown)?;
         let row = &shown.decision;
@@ -100,7 +106,8 @@ impl Session<'_> {
         // a second database read inside the Follow transaction.
         let result = with_verified_employer(
             root,
-            &current,
+            &visit,
+            &ReviewedPageReader::new(self.owner, &visit),
             |rows, ready| {
                 let found = read_retained_publisher(
                     rows,
@@ -129,7 +136,7 @@ impl Session<'_> {
             |company_current| {
                 let live = || {
                     current()?;
-                    company_current().then_some(()).ok_or(Unavailable)
+                    company_current.current().then_some(()).ok_or(Unavailable)
                 };
                 let employer = publisher.get().ok_or(Unavailable)?;
                 let (page, board, title) = employer.opening().ok_or(Unavailable)?;

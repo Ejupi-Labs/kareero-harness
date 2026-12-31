@@ -1,7 +1,7 @@
 //! Comparison authority is borrowed from the current Direct company child.
 //! Review and Check never provision a database or enter the writer.
 use super::{
-    ReadyShelf,
+    CompanyReader, ReadyShelf,
     check::PendingValue,
     follow::SourceEvidence,
     priority_log::{self, Head, History, Receipt, Record},
@@ -139,14 +139,14 @@ impl Snapshot {
         goal: Uuid,
         expected: &SourceEvidence,
         known: Option<&Basis>,
-        current: &dyn Fn() -> std::result::Result<(), Unavailable>,
+        reader: &dyn CompanyReader,
     ) -> std::result::Result<Self, Unavailable> {
         let project = |rows: &PreparedRows<'_>, ready: &ReadyShelf| {
             Self::load(rows, ready, goal, expected, known)
         };
-        let pending = PendingValue::read(root, goal, current, project)?;
-        let value = pending.release(root, goal, current, project)?.finish()?;
-        current()?;
+        let pending = PendingValue::read(root, goal, reader, project)?;
+        let value = pending.release(root, goal, reader, project)?.finish()?;
+        reader.check()?;
         Ok(value)
     }
 
