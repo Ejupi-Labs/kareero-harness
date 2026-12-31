@@ -1,5 +1,8 @@
-Copyright lines of the families in this folder, each as its font carries it.
-The licence which follows covers every one of them.
+This licence covers every font file in this folder, each `.ttf` and the `.ttc`.
+It does not cover the code of the crate, which is under the licence named in its
+`Cargo.toml`. `sources.json` says where each file comes from.
+
+Copyright lines of the families, each as its font carries it.
 
 Noto Sans: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
 Noto Sans Arabic: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)

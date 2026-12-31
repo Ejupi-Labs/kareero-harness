@@ -1,5 +1,7 @@
 """The text of a PDF as its tag tree holds it, read with pypdf.
 
+It is not run by itself: `measure_extraction.py` and its tests import it.
+
 The tree gives the order of the pieces. A piece is one marked sequence of a
 page; inside it the text stands in content order, turned round inside a
 ReversedChars sequence, and replacement text takes the place of the glyphs it

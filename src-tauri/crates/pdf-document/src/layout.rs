@@ -646,6 +646,14 @@ fn shape(
     )));
     builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
     builder.push_default(StyleProperty::Locale(Language::parse(language).ok()));
+    // Programs which draw with poppler leave the bold Arabic glyph of this sign
+    // blank, so it comes from the regular file in titles and headings too.
+    for (at, sign) in line.text.match_indices('\u{fdfd}') {
+        builder.push(
+            StyleProperty::FontWeight(FontWeight::NORMAL),
+            at..at + sign.len(),
+        );
+    }
     // A soft hyphen is no place to break: no hyphen would be drawn there, and
     // the word would be cut in two without a sign.
     for (at, soft_hyphen) in line.text.match_indices('\u{ad}') {

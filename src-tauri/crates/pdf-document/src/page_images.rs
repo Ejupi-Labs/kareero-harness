@@ -6,15 +6,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+use drawing_skrifa::raw::{FontRef, TableProvider};
+use drawing_skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont};
 use hayro_svg::hayro_interpret::InterpreterSettings;
 use hayro_svg::hayro_syntax::Pdf;
 use hayro_svg::hayro_syntax::object::dict::keys::FONT_FILE2;
 use hayro_svg::hayro_syntax::object::{Object, Stream};
 use hayro_svg::{RenderCache, SvgRenderSettings, convert};
-use skrifa::instance::{LocationRef, Size};
-use skrifa::outline::{DrawSettings, OutlinePen};
-use skrifa::raw::TableProvider;
-use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 use crate::{Refusal, read};
 
@@ -99,7 +97,7 @@ fn drawn(bytes: &[u8], pages: usize) -> Result<Vec<String>, NoPageImages> {
 #[derive(Default)]
 struct Started(bool);
 
-impl OutlinePen for Started {
+impl PathSink for Started {
     fn move_to(&mut self, _: f32, _: f32) {
         self.0 = true;
     }
@@ -127,20 +125,22 @@ fn every_outline_can_be_drawn(pdf: &Pdf) -> bool {
     })
 }
 
+/// Each glyph is drawn as the drawing library draws it: with the same version of
+/// the font library, at its size of 1,000 units. That library ends a glyph made of
+/// too many parts or points with an error, so no glyph asks for unbounded memory.
 fn outlines_can_be_drawn(program: &[u8]) -> Option<()> {
-    let font = FontRef::new(program).ok()?;
-    let glyphs = font.maxp().ok()?.num_glyphs();
-    let places = font.loca(None).ok()?;
-    let outlines = font.outline_glyphs();
+    let tables = FontRef::new(program).ok()?;
+    let glyphs = tables.maxp().ok()?.num_glyphs();
+    let places = tables.loca(None).ok()?;
+    let scaler = ScalerFont::unhinted(Font::new(program.to_vec(), 0)?, Some(1000.0));
     for glyph in 0..glyphs {
         if places.get_raw(usize::from(glyph))? == places.get_raw(usize::from(glyph) + 1)? {
             continue;
         }
         let mut started = Started::default();
-        let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
-        outlines
-            .get(GlyphId::new(glyph.into()))?
-            .draw(settings, &mut started)
+        scaler
+            .outline(GlyphId::new(glyph.into()))?
+            .draw(DrawMemory::Scratch, &mut started)
             .ok()?;
         if !started.0 {
             return None;

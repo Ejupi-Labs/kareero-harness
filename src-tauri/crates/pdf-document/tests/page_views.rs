@@ -74,6 +74,48 @@ fn needs_nothing_from_outside(image: &str) {
     );
 }
 
+/// How many letters an image shows: the shapes which are filled and have a line
+/// to fill, so without the spaces. Every shape, filled or for the thin outline of
+/// a letter drawn around, is in the colour of the text.
+fn shapes(image: &str) -> usize {
+    let mut drawing = HashSet::new();
+    let mut filled = Vec::new();
+    for tag in image.split('<').skip(1) {
+        let value = |name: &str| {
+            tag.split_once(&format!(" {name}=\""))
+                .and_then(|(_, rest)| rest.split_once('"'))
+                .map(|(value, _)| value)
+        };
+        match tag.split([' ', '>']).next() {
+            // The paper.
+            Some("rect") => assert_eq!(value("fill"), Some("#ffffff")),
+            Some("use") => match (value("fill"), value("stroke")) {
+                (Some("#222222"), None) => {
+                    filled.push(value("xlink:href").expect("a shape to fill"));
+                }
+                (Some("none"), Some("#222222")) => {}
+                colours => panic!("a shape in {colours:?}"),
+            },
+            // A path draws only where one of the shapes above takes it.
+            _ => {
+                assert_eq!((value("fill"), value("stroke")), (None, None));
+                if let (Some(name), Some(line)) = (value("id"), value("d"))
+                    && !line.is_empty()
+                {
+                    drawing.insert(name);
+                }
+            }
+        }
+    }
+    filled
+        .iter()
+        .filter(|name| {
+            name.strip_prefix('#')
+                .is_some_and(|name| drawing.contains(name))
+        })
+        .count()
+}
+
 fn file(document: &Document) -> (Vec<u8>, usize) {
     match write(common::fonts(), document) {
         Ok(Answer::Written { bytes, pages }) => (bytes, pages),
@@ -114,9 +156,10 @@ fn every_sample_page_is_an_image_which_needs_nothing_else() {
             let (bytes, pages) = file(&document(&sample, kind));
             let images = page_images(&bytes).expect("images");
             assert_eq!(images.len(), pages, "{name} {kind}");
-            images
-                .iter()
-                .for_each(|image| needs_nothing_from_outside(image));
+            for image in &images {
+                needs_nothing_from_outside(image);
+                assert!(shapes(image) > 0, "{name} {kind}");
+            }
             assert_eq!(page_images(&bytes), Ok(images.clone()), "{name} {kind}");
             if let Some(out) = &out {
                 std::fs::create_dir_all(out).expect("the output folder");
@@ -131,20 +174,58 @@ fn every_sample_page_is_an_image_which_needs_nothing_else() {
 }
 
 #[test]
+fn a_line_of_letters_has_one_shape_for_each() {
+    // No two of these letters are drawn as one.
+    let line = "Answers the phone and plans the week for a team, 2021 - 2026.";
+    let texts = vec![line.to_string(); 60];
+    let mut document = lines("en", Style::Body, &texts);
+    document.lines[0].style = Style::Title;
+    document.lines[1].style = Style::Heading;
+    let (bytes, pages) = file(&document);
+    assert!(pages > 1);
+    let letters = |text: &str| text.chars().filter(|letter| *letter != ' ').count();
+    let drawn: usize = page_images(&bytes)
+        .expect("images")
+        .iter()
+        .map(|image| shapes(image))
+        .sum();
+    assert_eq!(drawn, texts.iter().map(|text| letters(text)).sum::<usize>());
+}
+
+/// The letters of every page of the committed files: as many as the glyphs with
+/// an outline which the page of the file draws. A later version of the drawing
+/// library which leaves one out changes a number here.
+const SHAPES: [(&str, &[usize]); 7] = [
+    ("arabic-cv", &[213]),
+    ("chinese-pages", &[2896, 2880]),
+    ("english-cv", &[1134, 1224, 71]),
+    ("hebrew-mixed", &[80]),
+    ("hindi-letter", &[145]),
+    ("japanese-letter", &[142]),
+    ("thai-cv", &[221]),
+];
+
+#[test]
 fn the_committed_files_of_version_1_have_images() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/written_by_version_1");
-    let mut files = 0;
-    for entry in std::fs::read_dir(folder).expect("the folder") {
-        let path = entry.expect("a file").path();
-        if path.extension().is_some_and(|ending| ending == "pdf") {
-            let images = page_images(&std::fs::read(&path).expect("a file")).expect("images");
-            images
-                .iter()
-                .for_each(|image| needs_nothing_from_outside(image));
-            files += 1;
-        }
+    let files = std::fs::read_dir(&folder)
+        .expect("the folder")
+        .map(|entry| entry.expect("a file").path())
+        .filter(|path| path.extension().is_some_and(|ending| ending == "pdf"))
+        .count();
+    assert_eq!(files, SHAPES.len());
+    for (name, expected) in SHAPES {
+        let bytes = std::fs::read(folder.join(format!("{name}.pdf"))).expect("a file");
+        let drawn: Vec<usize> = page_images(&bytes)
+            .expect("images")
+            .iter()
+            .map(|image| {
+                needs_nothing_from_outside(image);
+                shapes(image)
+            })
+            .collect();
+        assert_eq!(drawn, expected, "{name}");
     }
-    assert!(files > 0);
 }
 
 #[test]
@@ -268,4 +349,93 @@ fn very_many_shapes_are_an_ordinary_error() {
     let (bytes, pages) = file(&lines("en", Style::Body, &texts));
     assert!(pages > MOST_BYTES_IN_ALL_PAGE_IMAGES / MOST_BYTES_IN_A_PAGE_IMAGE);
     assert_eq!(page_images(&bytes), Err(NoPageImages::TooLarge));
+}
+
+/// The TrueType program `program` with `levels` of its glyphs made of eight of
+/// the next one each, so that the first one has eight to the power of `levels`
+/// parts.
+fn made_of_each_other(program: &[u8], levels: usize) -> Vec<u8> {
+    let number = |at: usize, size: usize| {
+        program[at..at + size]
+            .iter()
+            .fold(0, |number, &byte| number << 8 | usize::from(byte))
+    };
+    let entry = |tag: &[u8]| {
+        (0..number(4, 2))
+            .map(|entry| 12 + 16 * entry)
+            .find(|&entry| &program[entry..entry + 4] == tag)
+            .expect("a table")
+    };
+    let table = |tag: &[u8]| number(entry(tag) + 8, 4);
+    let long = number(table(b"head") + 50, 2) != 0;
+    let size = if long { 4 } else { 2 };
+    let place =
+        |glyph: usize| number(table(b"loca") + glyph * size, size) * if long { 1 } else { 2 };
+    let mut glyphs: Vec<Vec<u8>> = (0..number(table(b"maxp") + 4, 2))
+        .map(|glyph| program[table(b"glyf")..][place(glyph)..place(glyph + 1)].to_vec())
+        .collect();
+    // Glyphs with an outline of their own, the sign for a missing one aside.
+    let chain: Vec<usize> = (1..glyphs.len())
+        .filter(|&glyph| glyphs[glyph].first().is_some_and(|&first| first < 0x80))
+        .take(levels + 1)
+        .collect();
+    assert_eq!(chain.len(), levels + 1, "too few glyphs");
+    for pair in chain.windows(2) {
+        let mut composite = vec![0xff, 0xff];
+        composite.extend_from_slice(&glyphs[chain[levels]][2..10]);
+        for part in 0..8 {
+            // The places are numbers of one byte, and more parts follow.
+            let flags: u16 = if part < 7 { 0x0022 } else { 0x0002 };
+            composite.extend(flags.to_be_bytes());
+            composite.extend((pair[1] as u16).to_be_bytes());
+            composite.extend([0, 0]);
+        }
+        glyphs[pair[0]] = composite;
+    }
+
+    // Both tables again, at the end, with places of four bytes.
+    let mut made = program.to_vec();
+    made[table(b"head") + 50..table(b"head") + 52].copy_from_slice(&[0, 1]);
+    let (mut glyf, mut loca) = (Vec::new(), 0_u32.to_be_bytes().to_vec());
+    for glyph in glyphs {
+        glyf.extend(glyph);
+        loca.extend((glyf.len() as u32).to_be_bytes());
+    }
+    for (tag, data) in [(b"glyf", glyf), (b"loca", loca)] {
+        made.resize(made.len().next_multiple_of(4), 0);
+        let at = entry(tag);
+        let start = made.len() as u32;
+        made[at + 8..at + 12].copy_from_slice(&start.to_be_bytes());
+        made[at + 12..at + 16].copy_from_slice(&(data.len() as u32).to_be_bytes());
+        made.extend(data);
+    }
+    made
+}
+
+#[test]
+fn glyphs_made_of_each_other_many_times_over_are_an_ordinary_error() {
+    let parts = Parts::of(&written("en", Direction::LeftToRight, &["abcdefghjklmnop"]));
+    let program = parts
+        .objects
+        .iter()
+        .position(|(_, stream)| {
+            stream
+                .as_ref()
+                .is_some_and(|body| body.starts_with(&[0, 1, 0, 0]))
+        })
+        .expect("a TrueType program");
+    let with_levels = |levels| {
+        let mut changed = parts.clone();
+        let body = changed.objects[program].1.as_mut().expect("a stream");
+        *body = made_of_each_other(body, levels);
+        changed.bytes()
+    };
+    // 512 parts are drawn.
+    assert!(page_images(&with_levels(3)).is_ok());
+    // 134 million parts: without a limit the process would ask for tens of
+    // gigabytes and be stopped.
+    assert_eq!(
+        page_images(&with_levels(9)),
+        Err(NoPageImages::CannotBeDrawn)
+    );
 }

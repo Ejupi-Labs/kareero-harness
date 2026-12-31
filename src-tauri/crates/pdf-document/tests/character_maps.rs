@@ -3,6 +3,8 @@
 //! fails when a letter of several glyphs carries its whole text on each of them.
 
 mod common;
+#[path = "common/parts.rs"]
+mod parts;
 
 use std::path::Path;
 
@@ -10,8 +12,13 @@ use hayro_cmap::{BfString, CMap};
 use hayro_syntax::Pdf;
 use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream, String as PdfString};
+use parts::Parts;
 use pdf_document::{Answer, Direction, Document, Line, RegionalForm, Style, write};
 use serde_json::Value;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::raw::TableProvider;
+use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 struct Read {
     /// The text of every glyph, in the order in which the pages draw them.
@@ -340,6 +347,99 @@ fn signs_which_the_east_asian_font_draws_alike_keep_their_own_text() {
 
 /// At the start of a line read from right to left a soft hyphen would stand where
 /// a divided word ends. No glyph is drawn for it; the tags hold it.
+/// The points of one outline, from its first one, so that where a glyph stands
+/// does not count.
+#[derive(Default)]
+struct Shape(Vec<(f32, f32)>);
+
+impl Shape {
+    fn add(&mut self, points: &[(f32, f32)]) {
+        self.0.extend_from_slice(points);
+    }
+
+    fn of(font: &FontRef<'_>, glyph: GlyphId) -> Vec<(i32, i32)> {
+        let mut shape = Self::default();
+        if let Some(outline) = font.outline_glyphs().get(glyph) {
+            let size = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
+            outline.draw(size, &mut shape).expect("an outline");
+        }
+        let (left, low) = shape.0.first().copied().unwrap_or_default();
+        shape
+            .0
+            .iter()
+            .map(|(x, y)| ((x - left).round() as i32, (y - low).round() as i32))
+            .collect()
+    }
+}
+
+impl OutlinePen for Shape {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.add(&[(x, y)]);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.add(&[(x, y)]);
+    }
+    fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+        self.add(&[(a, b), (x, y)]);
+    }
+    fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+        self.add(&[(a, b), (c, d), (x, y)]);
+    }
+    fn close(&mut self) {}
+}
+
+#[test]
+fn one_sign_of_a_bold_line_is_drawn_with_the_regular_file() {
+    let shape_in = |file: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fonts")
+            .join(file);
+        let data = std::fs::read(path).expect("a font file");
+        let font = FontRef::new(&data).expect("a font");
+        Shape::of(&font, font.charmap().map('\u{fdfd}').expect("the sign"))
+    };
+    let regular = shape_in("NotoSansArabic-Regular.ttf");
+    let bold = shape_in("NotoSansArabic-Bold.ttf");
+    assert!(regular != bold);
+    // Alone, and after a word whose bold font then holds the whole line.
+    for style in [Style::Title, Style::Heading] {
+        for text in ["\u{fdfd}", "محمد \u{fdfd}"] {
+            let document = Document {
+                title: "Maria Rossi CV".into(),
+                language: "ar".into(),
+                regional_form: None,
+                letter: false,
+                lines: vec![Line {
+                    style,
+                    direction: Direction::RightToLeft,
+                    text: text.into(),
+                }],
+            };
+            let bytes = match write(common::fonts(), &document) {
+                Ok(Answer::Written { bytes, .. }) => bytes,
+                other => panic!("{other:?}"),
+            };
+            let drawn: Vec<Vec<(i32, i32)>> = Parts::of(&bytes)
+                .objects
+                .iter()
+                .filter_map(|(_, stream)| stream.as_deref())
+                .filter(|program| program.starts_with(&[0, 1, 0, 0]))
+                .flat_map(|program| {
+                    let font = FontRef::new(program).expect("a font");
+                    let glyphs = font.maxp().expect("a table").num_glyphs();
+                    (0..glyphs)
+                        .map(|glyph| Shape::of(&font, GlyphId::new(glyph.into())))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            assert!(drawn.contains(&regular), "{style:?}");
+            assert!(!drawn.contains(&bold), "{style:?}");
+            let found = pdf_document::read(&bytes).expect("read");
+            assert_eq!(found.lines[0].text, text, "{style:?}");
+        }
+    }
+}
+
 #[test]
 fn a_right_to_left_line_draws_no_soft_hyphen() {
     let texts = vec![
