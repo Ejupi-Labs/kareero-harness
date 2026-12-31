@@ -104,7 +104,8 @@ set.
   may stand up to 0.65 above or below it.
 - A line starts at the left margin or ends at the right one. The next one stands
   at least the size lower, or on a later page, and every line of the input starts
-  a new printed line.
+  a new printed line. A first glyph with a mark may be lifted to 0.65, when the
+  glyphs after it keep the size from the line above.
 - From left to right, a glyph never starts before the one before it; a glyph with
   a mark may, by 0.25.
 - After the last glyph which takes room, the next starts no earlier than 0.25
@@ -193,6 +194,8 @@ Saving as PDF then fails, and Word remains. They are rare:
 - A Thai sara am after a space or a letter of another script, beside
   right-to-left text.
 - A lone Korean filler sign, or a lone combining mark, in a right-to-left line.
+- A Chinese or Korean tone mark, U+302A to U+302F, on some signs other than an
+  ASCII letter or digit, such as a space or a punctuation mark.
 
 ## Committed samples
 
