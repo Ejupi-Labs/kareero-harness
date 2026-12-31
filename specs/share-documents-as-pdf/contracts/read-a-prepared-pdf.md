@@ -99,8 +99,7 @@ reference to learn the length of a stream and decompresses without a limit.
   in one dictionary, and no name written with `#`, which other readers take for
   one character. No object which nothing uses.
 - Following references never recurses without a bound.
-- On a page, no list or dictionary stands inside another, so a short stream
-  cannot ask for much memory.
+- On a page, no list or dictionary stands inside another.
 - A list of the parent tree is compared where it stands and never copied, however
   many pages name it.
 - No input stops the program. A failure inside is a refusal. Reading asks for less
@@ -244,6 +243,12 @@ selectors, skin tones). The two-em and three-em dash count as two and three
 dashes. Two characters also count as one when the East Asian or emoji file draws
 them with the same glyph. An empty replacement text is never believed.
 
+The emoji file draws the man, the woman and the person of many sequences with
+one glyph, which carries whichever form the writer met first. So for one glyph
+and its replacement text, where one of them is joined by a zero width joiner, a
+man, a woman and a person count as one, and a female or male sign which follows
+another character counts for nothing.
+
 - On a page, the replacement text of one glyph holds the same characters as that
   glyph, in the same order. A glyph whose text in the map has several characters,
   as one does which first drew part of a longer letter, can also hold the text
@@ -296,6 +301,10 @@ Saving as PDF then fails, and Word remains. They are rare:
 - Some texts of random characters in Javanese, Toto, Malayalam, Thaana,
   Tifinagh or Osmanya, a row of regional indicators which make no flag, and tag
   characters on their own.
+- Two emoji in one document which the emoji file draws with one glyph and which
+  differ otherwise than as above: some couples with skin tones, such as 👫 and
+  👭, Santa Claus 🎅 with Mx Claus 🧑‍🎄, and the flags of Norway and of Svalbard
+  and Jan Mayen.
 
 ## Committed samples
 
@@ -317,6 +326,7 @@ In the folder of the crate, `cargo test --locked`.
 | A letter of many characters, drawn by one very wide glyph, comes back. | `read_back` |
 | Lines which the map from glyphs to text alone gives wrongly come back right: shared glyphs, letters of several glyphs, blank lines. | `read_back` |
 | Spellings which a font draws with the same first glyph come back together, in Odia, Malayalam and Punjabi. | `read_back` |
+| Forms of a person which the emoji file draws with one glyph come back together, in either order. | `read_back` |
 | A file of another program is refused as not made by this writer. | `read_back` |
 | Each of these changes to a file is refused or changes the answer: one changed word, two swapped lines, moved right-to-left words, other replacement text, invisible text, text outside the margins, an attachment, a script, encryption, a missing glyph. | `read_back` |
 | Words exchanged by steps in either direction, a vanished space, an added gap, a moved decimal point, two lines on one row, a line above the one before, an earlier page. | `refused_changes` |
@@ -328,8 +338,9 @@ In the folder of the crate, `cargo test --locked`.
 | A table of places with a short entry or a displaced record, bytes between objects, another set of glyphs, a parent of its own with a box or a rotation, large steps which cancel, a lowered word, empty glyphs in place of letters in Latin and Hindi, a replacement text without a mark or in another order, a renamed font, a font without widths, other values in entries without text, many characters under replacement texts. | `refused_changes` |
 | Other parents, roles, names, destinations, outline counts, font descriptions and outlines without a thickness, two sizes in a line, too long drawn text and too many characters or parent lists. | `refused_changes` |
 | A program which is not keyed by character numbers or has subroutines. | unit tests |
+| A man is not taken for a woman where neither is joined to anything. | unit tests |
 | Each of these is refused with its own reason: another amount, a reordered sentence or a repeated digit as replacement text; a word read as nothing; removed, changed or overlapping widths; a word drawn back over itself; digits, words and an address of a right-to-left line out of place, in the tags or on the page; an East Asian glyph without its width or outline; data after a compressed stream; too large streams, too many glyphs, fonts or characters; other metadata, settings, identifiers, outline, parent tree and margins. | `refused_changes` |
 | A wrapped right-to-left line with a mark of direction which nothing closes comes back. | `refused_changes` |
-| A small file with a long text for one glyph, a short one shown very often, one long list of the parent tree named by every page, or long lists and dictionaries in a page stream or in the file, asks for bounded memory. | `memory_of_reading` |
+| A small file with a long text for one glyph, a short one shown very often, one long list of the parent tree named by every page, or long lists and dictionaries in a page stream or in the file, also of names without letters and of dictionaries inside one another, asks for bounded memory. | `memory_of_reading` |
 | Damaged, cut, deeply nested and self-referring files are refusals, without a stopped thread. | `read_back`, unit tests |
 | Too many pages, bytes or glyphs are answers of the writer. | `answers`, unit tests |

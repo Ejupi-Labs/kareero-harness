@@ -100,16 +100,18 @@ fn with_on_the_page(more: &str) -> Parts {
     parts.compressed(at, compress_to_vec_zlib(&content, 9))
 }
 
-/// The most found: a long list of dictionaries in the catalogue, which is held
-/// while the pages are read, and a long list on a page.
+/// The most found: dictionaries inside one another in the catalogue, which are
+/// held while the pages are read, and a long list of names without letters on a
+/// page.
 fn long_lists_in_the_file_and_on_a_page() -> Vec<u8> {
-    let page = format!("[{}] TJ\n", "(a)".repeat(1_398_000));
+    let page = format!("[{}] TJ\n", "/".repeat(4_190_000));
     let mut parts = with_on_the_page(&page);
     let at = parts.holding("/Type/Catalog");
     let head = parts.objects[at].0.clone();
     let from = head.find("/Outlines ").expect("the outline") + "/Outlines ".len();
     let to = from + head[from..].find(" R").expect("a reference") + " R".len();
-    let many = format!("[{}]", "<</a 1>>".repeat(110_000));
+    let nested = ["<</".repeat(14), " 1".into(), ">>".repeat(14)].concat();
+    let many = format!("[{}]", nested.repeat(12_300));
     parts.objects[at].0 = [&head[..from], &many, &head[to..]].concat();
     parts.bytes()
 }

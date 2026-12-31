@@ -319,6 +319,30 @@ fn what_the_map_to_text_cannot_say_comes_back_too() {
     }
 }
 
+/// Forms of a person which the emoji font draws with one glyph, in one
+/// document, each met first once.
+#[test]
+fn forms_of_a_person_which_share_a_glyph_come_back() {
+    for (one, other) in [
+        ("👩\u{200d}💻", "👨\u{200d}💻"),
+        ("👨\u{200d}🍳", "🧑\u{200d}🍳"),
+        ("🏃", "🏃\u{200d}♀\u{fe0f}"),
+        ("👮\u{200d}♂\u{fe0f}", "👮"),
+        ("🙋🏽\u{200d}♀\u{fe0f}", "🙋🏽"),
+    ] {
+        for (first, second) in [(one, other), (other, one)] {
+            comes_back(&document(
+                "en",
+                Direction::LeftToRight,
+                &[
+                    (Style::Body, &format!("{first} Developer")),
+                    (Style::Body, &format!("{second} Team lead {first}")),
+                ],
+            ));
+        }
+    }
+}
+
 /// Two spellings of a letter which a font draws with the same first glyph, and
 /// with other glyphs after it, in one document.
 #[test]

@@ -1492,6 +1492,7 @@ fn replace(glyphs: &mut Vec<Glyph>, from: usize, replacement: String) -> Result<
                     .any(|decomposed| with_marks_more(&glyph.text, &replacement, decomposed))
                 // The other way round: a space with the glyph of such a sign.
                 || held.is_empty() && wanted == [' ']
+                || glyph.kept && another_form_of_a_person(&glyph.text, &replacement)
                 // One glyph of the East Asian file shows a sign from left to
                 // right and its mirrored form from right to left.
                 || glyph.kept && {
@@ -1522,6 +1523,28 @@ fn replace(glyphs: &mut Vec<Glyph>, from: usize, replacement: String) -> Result<
     whole.turned = turned;
     glyphs.push(whole);
     Ok(())
+}
+
+/// The emoji file draws the man, the woman and the person of many sequences
+/// with one glyph, which carries whichever form the writer met first. So in a
+/// sequence, a man and a woman count as a person, and a female or male sign
+/// which follows another character counts for nothing.
+fn another_form_of_a_person(glyph: &str, replacement: &str) -> bool {
+    let person = |text: &str| {
+        compared(text, false)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(at, character)| match character {
+                '\u{2640}' | '\u{2642}' if at > 0 => None,
+                '\u{1f468}' | '\u{1f469}' => Some('\u{1f9d1}'),
+                other => Some(other),
+            })
+            .collect::<Vec<_>>()
+    };
+    [glyph, replacement]
+        .iter()
+        .any(|text| text.contains('\u{200d}'))
+        && person(glyph) == person(replacement)
 }
 
 /// The East Asian font draws every letter it shows.
@@ -2509,8 +2532,19 @@ mod tests {
     use std::rc::Rc;
 
     use super::{
-        Count, Drawing, Glyph, MOVED, PageFont, ROUNDING, Value, show, stand, widths_of_cff,
+        Count, Drawing, Glyph, MOVED, PageFont, ROUNDING, Value, another_form_of_a_person, show,
+        stand, widths_of_cff,
     };
+
+    #[test]
+    fn a_man_is_not_a_woman_outside_a_sequence() {
+        assert!(!another_form_of_a_person("\u{1f468}", "\u{1f469}"));
+        assert!(!another_form_of_a_person("\u{2640}", "\u{2642}"));
+        assert!(another_form_of_a_person(
+            "\u{1f468}\u{200d}\u{1f4bb}",
+            "\u{1f469}\u{200d}\u{1f4bb}"
+        ));
+    }
 
     fn glyph(x: f32, y: f32, text: &str) -> Glyph {
         Glyph {
