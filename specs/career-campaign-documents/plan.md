@@ -125,7 +125,7 @@ Reuse the [recovery boundary](contracts/finish-a-captured-application.md) withou
 
 A process that is killed, crashes or loses power while saving leaves a rollback journal beside the store. The stores for saved documents, history drafts, document packets and reviewed materials must open again afterwards, with every finished save intact and only the unfinished save missing.
 
-`src-tauri/src/stopped_save.rs` ends such a save for one store, named by its folder, file name and application id. Every ordinary opening of the four stores calls it before it looks for sidecar files, for reading as well as for writing. Another ordinary rollback-mode store can call the same function with its own name and application id.
+`src-tauri/crates/ordinary-store/src/stopped_save.rs` ends such a save for one store, named by its folder, file name and application id. Every ordinary opening of the four stores calls it before it looks for sidecar files, for reading as well as for writing. Another ordinary rollback-mode store can call the same function with its own name and application id.
 
 The function acts only when all of the following hold. Otherwise it changes no byte and the store stays refused.
 
