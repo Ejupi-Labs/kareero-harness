@@ -206,6 +206,17 @@ it('keeps Gmail available when the browser form is unsupported without starting 
   expect(key('open')).toBeNull();
 });
 
+it('names where a closed posting may have gone when the browser form is refused', async () => {
+  delivery(command => {
+    if (command.action === 'status') return { kind: 'ready' };
+    return Promise.reject({ code: 'vacancy_closed' });
+  });
+  await flush();
+  click('open');
+  await flush();
+  expect(root.textContent).toContain('It may have moved to another address: search again to find it');
+});
+
 it.each([uncertain, confirmed])('retains the $kind proof, selection and focus on a failed check', async receipt => {
   let checks = 0;
   let reject!: () => void;

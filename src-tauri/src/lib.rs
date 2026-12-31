@@ -862,6 +862,8 @@ pub fn run() {
             vacancy_commands::check_vacancy_assessment,
             vacancy_commands::list_vacancy_assessments,
             campaign::matching::shortlist::list_goal_campaign_shortlist,
+            campaign::source_check::read_vacancy_check,
+            campaign::source_check::check_vacancy_again,
             application_commands::prepare_application_review,
             application_commands::dismiss_application_review,
             application_commands::approve_application_review,

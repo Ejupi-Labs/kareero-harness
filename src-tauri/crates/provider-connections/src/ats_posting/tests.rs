@@ -265,3 +265,51 @@ async fn bounded_transport_does_a_single_get_and_refuses_a_redirect_response() {
     server.join().unwrap();
     assert!(matches!(bytes, Err(ReadError::Unavailable)));
 }
+
+#[tokio::test]
+async fn a_source_without_the_posting_answers_gone() {
+    for status in ["404 Not Found", "410 Gone"] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut input = [0; 4096];
+            assert!(socket.read(&mut input).unwrap() > 0);
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let bytes = official_get::get_with(
+            client,
+            "https://api.lever.co/v0/postings/synthetic/123",
+            move |client, mut request| async move {
+                let test_url = format!("http://{address}{}", request.url().path());
+                *request.url_mut() = Url::parse(&test_url).unwrap();
+                client.execute(request).await
+            },
+        )
+        .await;
+        server.join().unwrap();
+        assert!(matches!(bytes, Err(ReadError::Gone)));
+    }
+}
+
+#[test]
+fn a_posting_which_says_it_is_not_active_is_gone_on_a_second_read() {
+    let target = target(SMART).unwrap();
+    let again = |value: &Value| parse_again(&serde_json::to_vec(value).unwrap(), target.clone());
+    let mut off = smart();
+    off["active"] = json!(false);
+    assert!(again(&off).is_none());
+    // A switched-off posting need not keep its advertisement.
+    off.as_object_mut().unwrap().remove("jobAd");
+    assert!(again(&off).is_none());
+    // Another posting's answer says nothing about this one.
+    off["id"] = json!("1");
+    assert!(matches!(again(&off), Some(Outcome::InvalidResponse)));
+    assert!(matches!(again(&smart()), Some(Outcome::Verified(_))));
+}

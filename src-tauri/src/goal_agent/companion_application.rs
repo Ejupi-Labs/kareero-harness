@@ -85,6 +85,18 @@ impl Binding {
         &self,
         root: &Path,
     ) -> Result<(campaign_document_packet::Receipt, Vec<VerifiedMember>)> {
+        // Asked first: the inspection check also refuses a changed or closed
+        // posting, without saying which.
+        match campaign::source_check::send_hold(
+            root,
+            self.reference.campaign_id,
+            self.assessment_id,
+            campaign::now(),
+        ) {
+            Ok(None) => {}
+            Ok(Some(code)) => return Err(AgentError::new(code)),
+            Err(_) => return Err(AgentError::new("application_review_changed")),
+        }
         let inspection = campaign::application_channel::current_inspection(
             root,
             self.reference,
