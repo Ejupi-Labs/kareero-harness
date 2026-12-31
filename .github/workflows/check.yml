@@ -31,7 +31,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev
-          rustup toolchain install 1.96.0 --profile minimal --component clippy
+          rustup toolchain install 1.96.0 --profile minimal --component clippy --component rustfmt
       - run: npm ci
       - run: npm run build
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
@@ -57,6 +57,10 @@ jobs:
           KAREERO_TEST_PACKET_BINARY="$binary" python3 -B -m unittest discover -s tests/application-delivery -p 'test_*.py' -v
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
+      # The PDF writer and reader build alone, with their own lockfile.
+      - run: cargo fmt --manifest-path src-tauri/crates/pdf-document/Cargo.toml --check
+      - run: cargo clippy --manifest-path src-tauri/crates/pdf-document/Cargo.toml --locked --all-targets --target-dir src-tauri/target/pdf-document -- -D warnings
+      - run: cargo test --manifest-path src-tauri/crates/pdf-document/Cargo.toml --locked --target-dir src-tauri/target/pdf-document
       - run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_*.py' -v
       - name: Check installed Linux browser registrations with the built receiver
         env:
@@ -320,6 +324,7 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/crates/panta-source/Cargo.toml --check
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked
+      - run: cargo test --manifest-path src-tauri/crates/pdf-document/Cargo.toml --locked
 
   every-test-is-run:
     name: Every test file is run or listed
@@ -362,6 +367,7 @@ jobs:
       - run: python3 -B -m unittest discover -s tests/release-qualification -p 'test_*.py' -v
       - run: python3 -B -m unittest discover -s tests/windows-launcher-timing -p 'test_*.py' -v
       - run: python3 -B -m unittest discover -s tools -p 'test_*.py' -v
+      - run: python3 -B -m unittest discover -s src-tauri/crates/pdf-document/tests -p 'test_*.py' -v
       - run: python3 -B tests/linux-desktop/ordinary-receipt.seam.py
       - run: node --test tests/linux-desktop/capability-close.seam.mjs tests/linux-desktop/display-checks/index.seam.mjs
 
