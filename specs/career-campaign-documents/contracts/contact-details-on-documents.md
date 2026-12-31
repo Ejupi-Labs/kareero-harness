@@ -102,6 +102,7 @@ A CV without a name starts with the other details, and its job title is still th
 
 - A paragraph whose first strong letter is right to left is marked as a right-to-left paragraph with a right-to-left run. Every paragraph is judged by itself: the details, the job title and the text. A line with no strong letter, such as a phone number, is not marked.
 - The first strong letter is the first character whose Unicode bidirectional class is L, R or AL. The class comes from Unicode data, not from a list of scripts.
+- Each line therefore sits on the side of its own first letter. In a right-to-left document an email address, a phone number or a line of Latin text stays on the left.
 - Every run states the size of complex scripts, equal to the size of its paragraph style, and titles and headings state their weight. The style sheet is the same as before.
 
 The markup of one paragraph is exactly:
