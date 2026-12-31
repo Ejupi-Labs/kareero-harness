@@ -36,7 +36,7 @@ Each part builds only the test program it installs, and the driver checks its ex
 
 Parts do not depend on each other and a failed part does not cancel the others. Within a part the earlier rules hold: a refused company case still lets the remaining cases of that part run after the empty home is positively admitted again, and then fails the part. The company refusal no longer repeats the history restarts inside another part, because the `history` part runs them regardless. Likewise a failure in `protected` no longer prevents the `reinstatement` part from producing its own evidence.
 
-One final job, `applicant-account`, named `Reopen saved assessments as a fresh Linux applicant`, needs every part, always runs and fails unless the combined result of the parts is success. A failed, cancelled or skipped part therefore fails it.
+One final job, `applicant-account`, named `Reopen saved assessments as a fresh Linux applicant`, needs every part, always runs with them and fails unless the combined result of the parts is success. A failed, cancelled or skipped part therefore fails it. Only a manual start which chose [another part of the checks](../../start-one-part-of-checks/spec.md) skips the parts and this job together.
 
 Give each part a 50 minute job and a 40 minute step for preparation, builds, the service and cleanup. Each is at least double the expected time. The other native Linux steps stay outside these parts, in the `linux-native`, `linux-lint` and `linux-saved-criteria-count` jobs, each with a 60 minute limit, at least double their expected ordinary time together without this check.
 

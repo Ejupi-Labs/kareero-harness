@@ -67,6 +67,8 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
         rule = self.workflow.split("\nconcurrency:\n", 1)[1].split("\npermissions:\n", 1)[0]
         self.assertIn("github.event_name == 'workflow_dispatch' && github.ref || github.run_id", rule)
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}", rule)
+        for part in PARTS:
+            self.assertIn(f"inputs.part == '{part}' && '{part}'", rule)
 
     def test_the_choice_is_only_compared(self):
         for line in self.workflow.splitlines():

@@ -33,3 +33,5 @@ A work branch usually changes one area, while a manual start of the Checks workf
 ## Limits
 
 A required status check that names only `linux-native` does not include the two new jobs.
+
+A manual start of one part adds skipped entries under the usual job names to the same commit. Before a merge, read the run of the pull request, never a manual one.
