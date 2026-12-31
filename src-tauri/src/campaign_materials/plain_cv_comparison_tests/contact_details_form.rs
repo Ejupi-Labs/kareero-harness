@@ -415,7 +415,10 @@ fn any_other_markup_is_refused() {
         (r#"<w:szCs w:val="44"/>"#, r#"<w:szCs w:val="24"/>"#),
         ("<w:bCs/>", ""),
         ("<w:bCs/>", "<w:b/><w:bCs/>"),
-        (r#"<w:szCs w:val="24"/>"#, r#"<w:szCs w:val="24"/><w:vanish/>"#),
+        (
+            r#"<w:szCs w:val="24"/>"#,
+            r#"<w:szCs w:val="24"/><w:vanish/>"#,
+        ),
         ("<w:rtl/></w:rPr>", "</w:rPr><w:rtl/>"),
         (
             r#"<w:pStyle w:val="Normal"/>"#,

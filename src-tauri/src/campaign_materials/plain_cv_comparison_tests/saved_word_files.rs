@@ -26,7 +26,10 @@ fn word_files() -> [(&'static str, Vec<Paragraph>, &'static [u8]); 3] {
                 (Title, "Bakery role"),
                 (Body, "Léa D’Avila"),
                 (Body, "Genève · lea.davila@example.invalid"),
-                (Body, "I organized l’atelier — café & stock, <two> \"shelves\"."),
+                (
+                    Body,
+                    "I organized l’atelier — café & stock, <two> \"shelves\".",
+                ),
                 (Body, "שמרתי על המלאי במחסן."),
                 (Body, "رتبت المخزون قبل الوردية."),
                 (Body, "我每天早上核对库存。"),
