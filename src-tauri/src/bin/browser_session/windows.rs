@@ -601,7 +601,10 @@ fn drive_reviewed_application(installed: &Installed) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let selection: Selection = read_packet(&mut input)?;
-    let route = delivery::hosted_route(&installed.data, &selection).map_err(|_| invalid())?;
+    let route = match delivery::hosted_route(&installed.data, &selection) {
+        Ok(route) => route,
+        Err(refusal) => return super::application_delivery::refuse(&mut output, refusal),
+    };
     let page = delivery::lever_page(&route.page_url).map_err(|_| invalid())?;
     let origin = page.origin().ascii_serialization();
     let registration = installed.registration()?.ok_or_else(invalid)?;
@@ -615,11 +618,12 @@ fn drive_reviewed_application(installed: &Installed) -> io::Result<()> {
     else {
         return Err(invalid());
     };
-    if attached != origin
-        || url != route.page_url
-        || installed.registration()?.as_ref() != Some(&registration)
-    {
+    if attached != origin || installed.registration()?.as_ref() != Some(&registration) {
         return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    // Another page of the same site: say so before the session ends.
+    if url != route.page_url {
+        return super::application_delivery::refuse(&mut output, delivery::HostStop::OtherPage);
     }
     let session_id = Uuid::new_v4();
     let expiry = super::portal::utc_ms() + 85_000;

@@ -13,8 +13,48 @@ From an adopted eligible publication, a saved campaign packet opens the applicat
 - Chrome setup reports the verified Companion extension identity, whether the local host is paired, missing, conflicting or unavailable, and whether a Chrome site permission or the extension still needs attention where natively known. Local pairing and removal require explicit actions. Existing conflicting registration is preserved. Show the normal manual Chrome step only when required. Never imply that host registration proves the extension is loaded.
 - Controls have accessible labels, visible focus, predictable keyboard order, fixed error copy and explicit Back navigation. Render external labels and values as inert text.
 
+## Refused browser forms
+
+A browser form step can be refused. A refusal says what happened and what the person can do, and it names only buttons which are on the screen at that moment.
+
+**What is known.** A code which came back from Kareero's native side is a refusal. Inspecting, opening and reviewing send nothing and put nothing into the page, so no failure of those steps ever reads as unconfirmed. Placing and submitting read as unconfirmed only when there was no reply, the reply could not be used, the code is unknown, a save or a store failed (`write_outcome_unknown`, `store_unavailable`), or the connection to the browser host was lost (`companion_unavailable`). Once a submission is claimed, every later failure is reported as `write_outcome_unknown`. So is every failure after a placement has reserved the form, because part of the form may already be filled in.
+
+**The browser host.** It sends its refusal before it ends. An unsupported form, a page which asks for something only the person can answer, another page in the attached tab, a changed page, an ended session, a Chrome which does not answer before anything was filled in and an imported earlier application therefore reach the page under their own codes. What the Companion answers about a form is read the same way at every step: a form it cannot fill in is never reported as a page which changed.
+
+**After a refused placement or submission** the page reads the saved record once by itself. A record of a claimed or settled submission is shown. Otherwise the refusal stays on the screen. While the form stays reserved, the refusal of a placement says so: it is released when its session ends, within five minutes, and the person then chooses **Check browser status**.
+
+| Reason | What the page says | What the person can use |
+|---|---|---|
+| A form is still open | An application form is still open in Chrome | Wait until it ends, then the same button again |
+| An application is already recorded | An application for this job is already recorded. Nothing was sent now | Back to packet; the applications of the goal and of the other goals |
+| Imported history lists the job | Your imported application history lists this job. Nothing was sent | Look it up there; apply on the site only after that |
+| The session ended | The connection to Chrome ended | Review browser form again |
+| Page, posting or files changed | Something changed. Nothing was submitted | Review browser form again; Back to packet |
+| The form is not supported | Kareero cannot fill in this form | Apply on the site; Review with Gmail |
+| The page asks the person | The page asks for something only you can answer, such as a captcha, a sign-in, a list or a tick box | Apply on the site; Review with Gmail; Review browser form once the page no longer asks |
+| Another page is attached | The attached tab shows a different page from the application | Review browser form, then attach the application tab |
+| Documents or their facts changed | The saved documents, or the facts they were written from, changed since your review | Back to packet |
+| The system is not supported | Browser forms work only on Windows in this version. No setup is offered | Apply on the site; Review with Gmail |
+| Chrome does not answer before anything was filled in | Kareero could not reach Chrome. Nothing was filled in | The same step again |
+
+**Review with Gmail** is named only while that button can be used. It cannot while a refused placement keeps its form reserved.
+
+**The page in Chrome after a refused submission.** When the refusal says that the page could not be checked as the reviewed one (the session ended, Chrome did not answer, the page changed, can no longer be filled in or asks for the person), Kareero cannot know whether the person has already submitted the form by hand or closed the tab. The page says that Kareero did not submit the form and will not submit it, and tells the person to look at the page in Chrome first and to submit there only if it was not submitted already.
+
+**The vacancy check.** The refusals for a last check older than 24 hours, a changed posting and a closed posting follow the [recent official check](shortlist-application.md).
+
+- At the review of the entries nothing has left Kareero. The fields and what was typed stay, and the review can be tried again at once.
+- At placement the page also says that the form stays reserved until its session ends.
+- At submission the page says that Kareero did not submit the form and will not submit it, and that what it filled in is still in the browser.
+- After a later check of the vacancy the page no longer says that the check is too old. It says that the posting is unchanged and names the next button, or names the changed or closed posting.
+- A form of a vacancy whose last check is already older than 24 hours says so before anything is typed.
+- **Check this vacancy again** is named only while that button is shown. Otherwise the page tells the person to apply on the site.
+
+Typed entries are said to be kept for a new form only when a new form can follow: not after a submission, a changed or closed posting, an unsupported form or system, or an application already recorded.
+
 ## Implementation and verification
 
 1. Reuse the shortlist picker, review and saved-packet entry points. Keep the current Gmail account and mandate APIs. Mount delivery from an exact saved packet and add the Chrome setup entry.
 2. Connect passive reads, placement and final authorization to the native reviewed application session contract. Use its durable status for lost responses and process-cold recovery. Use the same native pairing ownership as the installed host.
 3. Exercise the normal app with a controlled browser and mail receiver, including changed identity/form, missing answers, explicit placement and approval, one permitted effect, loss of response and restart. Compare attachment digests to the reviewed originals. Exercise pairing, conflict and removal with a synthetic installation. Unit tests cover the renderer and never imply installed or provider acceptance.
+4. For refused forms, a test collects the native codes which can reach the form and fails when one has no words. The mounted view is driven through each refusal at review, placement and submission, the single read after it, a later vacancy check and the unsupported system. The host's refusals on Windows are checked with the Windows lint and need a run on Windows before they count as tried.

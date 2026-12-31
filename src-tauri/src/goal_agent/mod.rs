@@ -90,12 +90,32 @@ impl LiveOperations {
         self.0.lock().map_or(true, |live| live.contains_key(key))
     }
 
+    fn keys(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .map(|live| live.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
     fn sending(&self, key: &str) -> bool {
         self.0.lock().is_ok_and(|live| live.get(key) == Some(&true))
     }
 }
 
+/// The applications whose send, check or running batch this process holds.
+fn running_sends(session: &Session, live: &LiveOperations) -> Vec<String> {
+    session
+        .applications
+        .iter()
+        .filter(|app| {
+            live.contains(&app.id) || app.batch_id.as_deref().is_some_and(|id| live.contains(id))
+        })
+        .map(|app| app.id.clone())
+        .collect()
+}
+
 fn snapshot(mut session: Session, root: &Path, live: &LiveOperations) -> Session {
+    session.running_sends = Some(running_sends(&session, live));
     let other_turn = session
         .turns
         .iter()
@@ -262,6 +282,16 @@ fn snapshot(mut session: Session, root: &Path, live: &LiveOperations) -> Session
             },
         },
     ];
+    session
+}
+
+fn with_earlier_sends(mut session: Session, held: &[String]) -> Session {
+    let running = session.running_sends.get_or_insert_default();
+    for app in &session.applications {
+        if held.contains(&app.id) && !running.contains(&app.id) {
+            running.push(app.id.clone());
+        }
+    }
     session
 }
 
@@ -652,12 +682,15 @@ pub(crate) async fn get_goal_agent_session(
 ) -> Result<Session> {
     let root = directory(&app)?;
     let work_root = root.clone();
+    // A send which ends while the session is read must still count as running:
+    // the copy read may be older than its claim.
+    let held = live.keys();
     let session = local(move || {
         tools::goal(&work_root, &input.goal_id)?;
         original_person_session(&work_root, &input.goal_id)
     })
     .await?;
-    Ok(snapshot(session, &root, &live))
+    Ok(with_earlier_sends(snapshot(session, &root, &live), &held))
 }
 
 #[tauri::command]

@@ -595,9 +595,13 @@ pub(super) fn check_application(
     if store::prior_delivery_from_sessions(tx, &posting)? {
         return Err(AgentError::new("duplicate_application"));
     }
-    for legacy in
-        crate::application_actions::prior_submission_sources(root).map_err(AgentError::new)?
-    {
+    for legacy in crate::application_actions::prior_submission_sources(root).map_err(|code| {
+        AgentError::new(if code == "store_unavailable" {
+            "store_unavailable"
+        } else {
+            "history_source_unavailable"
+        })
+    })? {
         let legacy_url = owned_publication(&legacy).as_deref().and_then(url_key);
         if super::tools::posting_identity(&legacy)? == posting
             || legacy_url
