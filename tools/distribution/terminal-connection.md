@@ -39,7 +39,7 @@ Get a client ID first. In a Google Cloud project, [enable the Gmail API](https:/
 "$helper" connect-gmail --client-id CLIENT_ID
 ```
 
-At the hidden prompt, paste the client secret alone, or press Enter if you have none. If you paste two lines, the second one goes to your shell. The helper then opens Google in your browser and waits for 5 minutes. Press Ctrl+C to stop the sign-in. If your terminal no longer shows what you type after you press Ctrl+C at a hidden prompt, run `reset`.
+At the hidden prompt, paste the client secret alone, or press Enter if you have none. If you paste two lines, the second one goes to your shell. The helper then opens Google in your browser and waits for 5 minutes. Press Ctrl+C to stop the sign-in; closing the terminal stops it too. If your terminal no longer shows what you type after you press Ctrl+C at a hidden prompt, run `reset`.
 
 If your Google project is External and in Testing, Google ends the permission after 7 days, and you then connect Gmail again.
 
@@ -52,6 +52,8 @@ To remove a local connection and its stored secrets, use its ID and current gene
 ```sh
 "$helper" disconnect --id CONNECTION_ID --generation GENERATION
 ```
+
+On Linux, Kareero first asks the password store to unlock. If it stays locked, nothing is removed and the connection stays saved.
 
 After an interrupted operation, use `"$helper" status`. Inspect the current connections before acknowledging an unresolved request with `"$helper" acknowledge --request-id REQUEST_ID`. Start another change only after reviewing the outcome.
 

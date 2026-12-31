@@ -37,17 +37,24 @@ as Settings.
 - One order: is another change open, can the password store save, prompt, start.
   A busy helper and a missing store never prompt.
 - The secret is read before the operation is recorded, so ending the program at
-  the prompt leaves no marker. Once a Gmail connection has what it asked for,
-  Ctrl+C is held until Kareero waits for Google, then stops the sign-in, removes
-  the new client secret and clears the marker. Before that, Ctrl+C ends the
-  program as it always did.
+  the prompt leaves no marker. Once `add-openai` or `connect-gmail` has what it
+  asked for, Ctrl+C, and on Linux and macOS the hang-up and terminate signals, no
+  longer end the program. `add-openai` finishes its save. A Gmail sign-in is
+  stopped as soon as it waits for Google, and the marker is cleared. Nothing is
+  saved before consent. Before the prompt is answered, these signals end the
+  program as before.
+- On Linux and macOS the browser is started outside the helper's process group, so
+  Ctrl+C or closing the terminal does not reach it.
+- A result which cannot be written to standard output is still checked against the
+  saved list and its marker cleared, and the sentence says so.
 - The machine-readable JSON stays on standard output as it is. Sentences go to
   standard error.
 - After a clear failure the helper prints its sentence and clears its own marker.
   After `unavailable` or `connection_changed` it prints the `acknowledge` command
   with its own ID while that ID is still marked, and after `busy` with the ID
-  that `status` reports. The command names the program as it was run, and the
-  store when one was given.
+  that `status` reports. While another change is still in progress it prints no
+  command. The command names the program as it was run, and the store when one was
+  given or when the data folder came from `XDG_DATA_HOME`.
 - `disconnect` with an ID which is not in the saved list changes nothing.
 - A model name or a client ID which cannot be used is refused before any prompt.
 
@@ -75,6 +82,14 @@ as Settings.
 | `store_locked` | Your computer's password store stayed locked or refused Kareero, so it asked for nothing. Unlock the store, then run the command again. |
 | `store_timeout` | Your computer's password store did not answer in time, so Kareero asked for nothing. Run the command again. |
 | `not_stored`, OpenAI | Kareero could not confirm that your computer's password store saved the key, so OpenAI was not connected. Check that the store is unlocked, then run the command again. |
+| Connected, but the JSON could not be written | Connected. The result could not be written to standard output. In Kareero, open Settings, then Connections, and choose Refresh status. |
+| Disconnected, but the JSON could not be written | Disconnected. The result could not be written to standard output. In Kareero, open Settings, then Connections, and choose Refresh status. |
+| `store_locked`, disconnect | Your computer's password store is locked or refused Kareero, so nothing was removed and the connection is still saved. Unlock the store, then run the command again. |
+| `store_timeout`, disconnect | Your computer's password store did not answer in time, so nothing was removed and the connection is still saved. Run the command again. |
+| `store_missing`, disconnect | Kareero found no password store it can use, so nothing was removed and the connection is still saved. Start your password store, then run the command again. |
+| `left_in_store`, OpenAI | Kareero could not remove what it had just saved, so OpenAI was not connected. An unused entry with your key may remain in your computer's password store, under a name containing com.ejupilabs.kareero.connections. Unlock the store and delete it there, then run the command again. |
+| `left_in_store`, Gmail | Kareero could not remove what it had just saved, so Gmail was not connected. An unused entry with your client secret or Google's permission may remain in your computer's password store, under a name containing com.ejupilabs.kareero.connections. Unlock the store and delete it there. A permission you already gave may also remain in your Google Account. |
+| `left_in_store`, disconnect | The connection was disconnected in Kareero, but its secret could not be removed. An entry may remain in your computer's password store, under a name containing com.ejupilabs.kareero.connections. Delete it there. |
 | `not_stored`, Gmail | Kareero could not confirm that your computer's password store saved what Gmail needs, so Gmail was not connected. A permission you already gave may remain in your Google Account. Check that the store is unlocked, then run the command again. |
 | `no_browser` | Kareero could not open your web browser, so Gmail was not connected. Choose a default browser, then run the command again. |
 | `expired` | The sign-in was not finished within 5 minutes. Gmail was not connected. If Google showed an error, follow what its page says. Then run the command again. |
@@ -83,6 +98,7 @@ as Settings.
 | `client_refused` | Google refused to finish the sign-in, so Gmail was not connected. Check that the client is a Desktop app, that the client ID is complete, and that you entered its client secret. If you no longer have the secret, add a new one on the client's page at Google. Then run the command again. |
 | `google_unreachable` | Google could not be reached or could not finish the sign-in just now. Gmail was not connected. Check your internet connection, then run the command again. |
 | `unsupported` | Kareero cannot make this connection on this computer. |
+| `busy`, while another change is in progress | Another connection change is still in progress, for example a sign-in to Google which is still waiting. Finish or stop that one first, then run this command again. |
 | `busy`, with a marked ID | Another connection change is open or waits for your review. Finish it in Kareero under Settings, Connections. If none is open, review the connections, then run: COMMAND |
 | `busy`, with no marked ID | Another connection change is open. Finish it, then run this command again. |
 | `connection_changed` | The connection changed since you read its ID and generation. Review the connections in Settings, Connections, then run: COMMAND |
@@ -94,7 +110,7 @@ addresses: without `--store` the helper uses the folder of the app identifier; a
 missing folder or another file name is refused before the prompt; a clear failure
 is followed by a second attempt which is not busy; after `unavailable` or `busy`
 the printed command carries the ID that `status` reports; ending the program at
-the prompt leaves no marker; an interrupt during the browser wait removes the
-secret and the marker; `disconnect` removes a synthetic Gmail connection. The
+the prompt leaves no marker; an interrupt during the browser wait leaves no
+secret and no marker; `disconnect` removes a synthetic Gmail connection. The
 installed check runs the refused store path, an unusable key, a retry after it
 and the normal round trip.

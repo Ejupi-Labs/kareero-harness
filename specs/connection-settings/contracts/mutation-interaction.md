@@ -38,7 +38,9 @@ independently confirmed data and state their actual limits.
 ## Entering a secret
 
 The page reads `get_secret_entry` once with the connection list, and again on
-refresh until it has a valid answer. The native window wins over the terminal.
+refresh until it has a valid answer. The native window wins over the terminal. The
+read has its own, shorter limit: an answer which never arrives leaves the
+connection list and **Disconnect** usable.
 
 | Answer | API key card | Gmail card |
 | --- | --- | --- |
@@ -107,10 +109,35 @@ minutes.
 | `no_browser` | Not used | Kareero could not open your web browser, so Gmail was not connected. Choose a default browser in your system settings, then choose Set up to try again. |
 | `expired` | Not used | The sign-in was not finished within N minutes. Gmail was not connected. If Google showed an error, follow what its page says. Then choose Set up to try again. |
 | `refused` | Kareero refused this setup, so OpenAI was not connected. Choose Set up to try again. | Google did not give Kareero the permission, so Gmail was not connected. Choose Set up to try again. |
-| `client_refused` | Not used | Google refused to finish the sign-in, so Gmail was not connected. Check that the client is a Desktop app, that the client ID is complete, and that you entered its client secret. If you no longer have the secret, add a new one on the client’s page at Google. Then choose Set up to try again. |
+| `client_refused` | Not used | Depends on how the secret is entered, see below |
+| `left_in_store` | Kareero could not remove what it had just saved, so OpenAI was not connected. An unused entry with your key may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Unlock the store and delete it there, then choose Set up to try again. | Kareero could not remove what it had just saved, so Gmail was not connected. An unused entry with your client secret or Google’s permission may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Unlock the store and delete it there. A permission you already gave may also remain in your Google Account. |
 | `google_unreachable` | Not used | Google could not be reached or could not finish the sign-in just now. Gmail was not connected. Check your internet connection, then choose Set up to try again. |
 | `unsupported` | Kareero cannot make this connection on this computer, so OpenAI was not connected. You can set up a local AI model instead. | Kareero cannot make this connection on this computer, so Gmail was not connected. Check for a newer version of Kareero. |
 | `unavailable` | OpenAI was not connected, and Kareero could not find out why. | Gmail was not connected, and Kareero could not find out why. |
+
+The `client_refused` sentence starts **Google refused to finish the sign-in, so
+Gmail was not connected.** and then leads to the secret on this computer.
+
+- Window, box ticked: **Check that the client is a Desktop app, that the client ID
+  is complete, and that you entered its client secret. If you no longer have the
+  secret, add a new one on the client’s page at Google. Then choose Set up to try
+  again.**
+- Window, box unticked: **You connected without a client secret. Choose Set up,
+  tick the box for the client secret, and try again. Check also that the client is
+  a Desktop app and that the client ID is complete.**
+- Terminal only: **This page connects without a client secret. Check that the
+  client is a Desktop app and that the client ID is complete. To use the secret,
+  run the command below in Terminal with your client ID.** The command of the
+  Gmail editor is shown with this sentence.
+
+## What a disconnection or revocation says when nothing was removed
+
+| Outcome | Disconnect | Revoke |
+| --- | --- | --- |
+| `store_locked` | Your computer’s password store is locked or refused Kareero, so nothing was removed and the connection is still saved. Unlock the store, then disconnect again. | Your computer’s password store is locked or refused Kareero, so nothing was removed, Google was not contacted and the connection is still saved. Unlock the store, then revoke again. |
+| `store_timeout` | Your computer’s password store did not answer in time, so nothing was removed and the connection is still saved. Disconnect again. | Your computer’s password store did not answer in time, so nothing was removed, Google was not contacted and the connection is still saved. Revoke again. |
+| `store_missing` | Kareero found no password store it can use, so nothing was removed and the connection is still saved. Start your password store, then disconnect again. | Kareero found no password store it can use, so nothing was removed, Google was not contacted and the connection is still saved. Start your password store, then revoke again. |
+| `left_in_store` | The connection was disconnected in Kareero, but its secret could not be removed. An entry may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Delete it there. | Not used |
 
 ## Actions that wait for a person
 
@@ -122,18 +149,31 @@ the interface, and a test compares it with the native limits. Every other action
 keeps the short limit. A person typing in a protected window has no time limit,
 so the reply that follows the wait still settles the request.
 
-While the page waits it says what to do. For a key: enter it in the window
-Kareero opened, after unlocking the password store if the computer asks. For
-Gmail: enter the client secret in the window when one was chosen, then in the
-browser sign in and give the permission within the stated minutes. The minutes
-the page states are the native limit, and a test compares them.
+A disconnection or revocation waits the same way, because the password store may
+ask for an unlock first.
 
-While a Gmail sign-in is not settled the page offers **Stop sign-in** beside the
-message. A previous action found still in progress when the page opens offers it
-too, and says it applies to a sign-in. The reply to the original request, or the
-explicit check, then reports the outcome. When the native side answers that it is
-not waiting for Google, or does not answer, the page says so and keeps waiting.
-When no reply arrives within the limit, the page offers the explicit check.
+While the page waits it says what to do, beginning with what happens first.
+
+| Waiting for | Sentence |
+| --- | --- |
+| A key | If your computer asks you to unlock its password store, unlock it. Then enter your key in the window Kareero opens. To stop, cancel there. |
+| A client secret | If your computer asks you to unlock its password store, unlock it. Then enter the client secret in the window Kareero opens. To stop, cancel there. |
+| Google, without a secret window | If your computer asks you to unlock its password store, unlock it. Kareero then opens Google in your browser: sign in and give the permission within N minutes. |
+| Google's answer | Finish in your browser: sign in to Google and give the permission within N minutes. If no browser page opened, choose Stop sign-in and check your default browser. |
+| A disconnection or revocation | Waiting for the connection service… If your computer asks you to unlock its password store, unlock it. |
+
+The minutes the page states are the native limit, and a test compares them.
+
+**Stop sign-in** is offered only while the native side reports `waiting`, so it
+always has something to stop. The page asks for that state about once a second
+while a Gmail sign-in is not settled. A previous action found `waiting` when the
+page opens offers it too; one found `pending` asks the person to finish or cancel
+in the window or terminal which waits. The reply to the original request, or the
+explicit check, then reports the outcome, and the page shows that settled result
+also when it did not start the request itself. When the native side answers that
+it is not waiting for Google, or does not answer, the page says so and keeps
+waiting. When no reply arrives within the limit, the page offers the explicit
+check.
 
 A known result stays known. When the connection list cannot be read after it,
 refreshing the status or checking the previous action shows that result again and
