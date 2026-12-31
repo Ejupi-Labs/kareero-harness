@@ -191,7 +191,7 @@ impl Snapshot {
         let (selected, next_before) = if mixed && graphical {
             mixed::positions(&tx, goal, before)?
         } else {
-            legacy_positions(&tx, goal, before, graphical)?
+            legacy_positions(&tx, goal, before)?
         };
         tx.commit().map_err(|_| Error::StoreUnavailable)?;
         bound.recheck().map_err(|_| Error::StoreUnavailable)?;
@@ -269,10 +269,10 @@ fn legacy_positions(
     db: &rusqlite::Connection,
     goal: Uuid,
     before: Option<Uuid>,
-    graphical: bool,
 ) -> Result<(Vec<Position>, Option<Uuid>), Error> {
     if let Some(cursor) = before {
-        // A held record still keeps its place as a cursor.
+        // A held record still keeps its place as a cursor, also one whose
+        // identity a two-column review holds as well.
         let present: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE goal=?1 AND operation=?2)",
@@ -282,9 +282,6 @@ fn legacy_positions(
             .map_err(|_| Error::StoreUnavailable)?;
         if !present {
             return Err(Error::ReviewUnavailable);
-        }
-        if graphical {
-            storage_schema::require_no_graphical_review(db, cursor)?;
         }
     }
     let rows = db

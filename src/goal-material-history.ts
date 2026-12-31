@@ -34,6 +34,9 @@ import type { AppStatusPublication, OpenCareerProfile } from './campaign-cv-word
 import type { StatusPublication } from './workspace-controls';
 import { personalLetterNotice } from './personal-letter-delivery';
 
+const graphicalRefusalWords = 'Could not verify this graphical CV. Refresh History or check the original review again.';
+const localLetterRefusalWords = 'The local cover letter is unavailable. Check this review again or refresh History.';
+
 let historyNumber = 0;
 
 export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean };
@@ -964,7 +967,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   function graphicalRefusal(id: string) {
-    reviewMessage.textContent = 'Could not verify this graphical CV. Refresh History or check the original review again.';
+    reviewMessage.textContent = graphicalRefusalWords;
     if (openedGraphical?.review.operation.operationId === id) {
       openedGraphical.held = true;
       updateComparison();
@@ -1149,7 +1152,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       const item = page.value.items.find(item => historyPosition(item) === id);
       if (item) {
         if ('unreadable' in item) return unreadableReviewWords(item.unreadable).nextStep;
-        return 'graphicalUnavailable' in item && item.graphicalUnavailable.reason === 'unsupported' ? laterVersionWords : undefined;
+        if ('graphicalUnavailable' in item) {
+          return item.graphicalUnavailable.reason === 'unsupported' ? laterVersionWords : graphicalRefusalWords;
+        }
+        return 'unavailable' in item && 'kind' in item.unavailable ? localLetterRefusalWords : undefined;
       }
       before = page.value.nextBefore;
       if (before === null || before < id) return;
@@ -1276,7 +1282,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         || (!receipts.observe(found) && !(receipts.recorded(found) &&
           (!row || sameMaterialReview(found, row) && sameValue(found.document, row.document))))) {
       if (!heldLocal && !heldWords) holdFile(id);
-      const refusal = heldWords ?? (heldLocal ? 'The local cover letter is unavailable. Check this review again or refresh History.' : letterRefusal(file, recorded));
+      const refusal = heldWords ?? (heldLocal ? localLetterRefusalWords : letterRefusal(file, recorded));
       if (letterRead) {
         letterChoices.set(id, { review: previousLetter?.review, refusal });
         const currentRow = rows.get(id), control = rowControl(id);

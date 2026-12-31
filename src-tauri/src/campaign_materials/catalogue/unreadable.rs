@@ -18,6 +18,20 @@ const DRAFT_FIELDS: &[&str] = &[
     "authoredWording",
     "sectionMembership",
 ];
+// A field added to a draft stops the build here. Name it in DRAFT_FIELDS, and in
+// draft_is_newer if it is versioned, so that a damaged record which holds it is
+// not said to be from a later version.
+const _: fn(&Draft) = |draft| {
+    let Draft {
+        request: _,
+        eligibility: _,
+        source: _,
+        facts: _,
+        paragraphs: _,
+        authored_wording: _,
+        section_membership: _,
+    } = draft;
+};
 const GRAPHICAL_FIELDS: &[&str] = &[
     "version",
     "requestId",

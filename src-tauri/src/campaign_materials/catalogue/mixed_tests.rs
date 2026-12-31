@@ -102,6 +102,33 @@ fn mixed_history_holds_one_collision_at_the_page_boundary_without_exposing_other
 }
 
 #[test]
+fn a_shared_identity_at_the_page_end_still_reaches_the_older_reviews() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let goal = Uuid::new_v4();
+    {
+        let bound = graphical_store(root);
+        for ordinal in 1..=22 {
+            legacy_row(&bound.db, goal, position(ordinal));
+        }
+        graphical_row(&bound.db, goal, position(3), "{");
+    }
+    let baseline = std::fs::read(root.join(FILE)).unwrap();
+    let list = |before| {
+        serde_json::to_value(Reviews::default().catalogue(root, goal, before).unwrap()).unwrap()
+    };
+    assert_eq!(list(None)["nextBefore"], json!(position(3)));
+    assert_eq!(
+        list(Some(position(3))),
+        json!({"reviews":[
+            unreadable(goal, position(2), None, "damaged"),
+            unreadable(goal, position(1), None, "damaged"),
+        ],"nextBefore":null})
+    );
+    assert_eq!(std::fs::read(root.join(FILE)).unwrap(), baseline);
+}
+
+#[test]
 fn mixed_history_does_not_migrate_legacy_or_create_an_absent_store() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

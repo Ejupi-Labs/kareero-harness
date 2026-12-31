@@ -27,6 +27,7 @@ const unreadable = (n: number, kind: 'cv' | 'letter' | null = 'cv', reason: 'dam
 const damaged = 'Kareero cannot read this saved review. Refresh to try again. If it still cannot be read, prepare a new document from the vacancy you need it for.';
 const goalWide = 'These saved documents belong to this goal. Kareero cannot tell for which vacancy they were made.';
 const newer = 'This review was saved by a later version of Kareero. Update Kareero to open it.';
+const graphicalUnread = 'Could not verify this graphical CV. Refresh History or check the original review again.';
 
 it('keeps history open beside a review that cannot be read, with its words and a working next page', async () => {
   // Twenty five reviews, newest first. The third one is damaged.
@@ -159,6 +160,10 @@ it('gives a review of an older page the words of its held row when it is found b
     [unreadable(958, 'cv', 'newer'), newer],
     [unreadable(958), damaged],
     [{ state: 'graphical_unavailable', goalId, operationId: fixtureId(958), reason: 'unsupported' }, newer],
+    [{ state: 'graphical_unavailable', goalId, operationId: fixtureId(958), reason: 'unavailable' }, graphicalUnread],
+    [{ state: 'graphical_unavailable', goalId, operationId: fixtureId(958), reason: 'collision' }, graphicalUnread],
+    [{ state: 'local_letter_unavailable', goalId, operation: review(958).operation, contentDigest: 'a'.repeat(64) },
+      'The local cover letter is unavailable. Check this review again or refresh History.'],
   ] as const) {
     const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
       const input = args?.input as Input;
