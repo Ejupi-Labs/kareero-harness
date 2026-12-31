@@ -138,7 +138,7 @@ pub(crate) fn lay_out(
         .iter()
         .map(|face| FontFamilyName::Named(Cow::Borrowed(face.name.as_str())))
         .collect();
-    let line_height = if chain.first().is_some_and(Face::is_nastaliq) {
+    let line_height = if chain.iter().any(Face::is_nastaliq) {
         NASTALIQ_LINE_HEIGHT
     } else {
         LINE_HEIGHT

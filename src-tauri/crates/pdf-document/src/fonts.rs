@@ -158,12 +158,11 @@ impl FontSet {
         if east_asian_first {
             keys.push(east_asian.clone());
         }
-        // Noto Nastaliq Urdu holds Latin letters and digits of its own, so it
-        // comes before Noto Sans only for its own Arabic script.
+        keys.push("NotoSans".into());
+        // Asked for, Nastaliq stands before the usual Arabic family.
         if document.nastaliq && language == "ur" {
             keys.push("NotoNastaliqUrdu".into());
         }
-        keys.push("NotoSans".into());
         if let Some(script) = own_script(&language, written.as_deref()) {
             keys.push(family_of(script));
         }
