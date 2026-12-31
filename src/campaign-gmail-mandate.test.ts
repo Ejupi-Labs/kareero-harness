@@ -30,7 +30,7 @@ function setup(attempts: object[] = [], cold?: { future: boolean; held?: boolean
   const call = vi.fn<Invoke>(async (name, args) => {
     const input = args?.input as Record<string, unknown>;
     if (name === 'list_career_documents') return { documents: cold ? [sameName] : [cv], nextBefore: null };
-    if (input.action === 'list') return { status: 'listed', campaigns: [approved], instructions: [observed], mandates: saved ? [saved] : [] };
+    if (input.action === 'list') return { status: 'listed', oneEmployer: true, campaigns: [approved], instructions: [observed], mandates: saved ? [saved] : [] };
     if (input.action === 'review') {
       const draft = input.draft as Record<string, unknown>;
       review = { ...template, id: String(input.requestId), draft, ...(draft.instructionAssessmentId ? { instruction: observed } : {}) };
@@ -232,7 +232,7 @@ describe('Gmail application approvals', () => {
       },
     });
     call.mockImplementationOnce(async () => ({
-      status: 'listed', campaigns: [approved], instructions: [],
+      status: 'listed', oneEmployer: true, campaigns: [approved], instructions: [],
       mandates: [
         grant('first', 'first-bakery', 'cv@first.example.invalid', 'active', 2),
         grant('second', 'second-bakery', 'hire@second.example.invalid', 'paused', 5),
@@ -245,6 +245,165 @@ describe('Gmail application approvals', () => {
     expect(first.textContent).toContain('Active · 0 of 2 attempts used');
     expect(second.querySelector('h3')?.textContent).toBe('hire@second.example.invalid');
     expect(second.textContent).toContain('Paused · 0 of 5 attempts used');
+  });
+});
+
+const command = `echo '{"version":1,"pollSeconds":30}' | ~/.local/bin/kareero-cli campaign worker`;
+function mountSaved(mandates: Array<Record<string, unknown>>, options: { oneEmployer?: boolean; workerCommand?: string } = {}) {
+  const host = document.body.appendChild(document.createElement('main'));
+  const rows = mandates.map((fields, index) => ({
+    id: `mandate-${index}`, revision: 1, used: 0, nextAt: 1900000000, attempts: [], status: 'active',
+    review: { id: `review-${index}`, class: approved, confirmedFacts: [], accountLabel: account.label, documentBytes: 123,
+      documentOrigin: 'provided', draft: { campaignId: approved.campaignId, campaignRevision: 1, tenant: 'synthetic',
+        mailbox: `jobs-${index}@example.invalid`, subject: 'Application', body: 'Please find my CV attached.', document: cv,
+        intervalMinutes: 15, maxAttempts: 2, expiresAt: 2000000000 } },
+    ...fields,
+  }));
+  const call = vi.fn<Invoke>(async (name, args) => {
+    const input = args?.input as Record<string, unknown>;
+    if (name === 'list_career_documents') return { documents: [cv], nextBefore: null };
+    if (name === 'list_goal_campaign_controls') return { version: 1, nextAfterCampaignId: null,
+      ...(options.workerCommand ? { workerCommand: options.workerCommand } : {}),
+      campaigns: [{ campaignId: approved.campaignId, revision: 1, controlRevision: 1, backgroundEnabled: true,
+        paused: false, revoked: false, unsettled: false }] };
+    if (name === 'manage_installed_campaign_worker') throw 'platform_unsupported';
+    if (input.action === 'control') return { status: 'controlled' };
+    return { status: 'listed', campaigns: [approved], instructions: [observed], mandates: rows,
+      oneEmployer: options.oneEmployer ?? false, workerCommand: options.workerCommand };
+  });
+  mountCampaignGmailMandate(host, { goal, back: vi.fn(), call, makeId: () => 'request',
+    readChoices: async () => ({ accounts: [account], models: [] }) });
+  const button = (label: string) => Array.from(host.querySelectorAll('button')).find(item => item.textContent === label);
+  const entries = () => [...host.querySelectorAll<HTMLElement>('article.agent-record')];
+  return { host, call, button, entries };
+}
+
+describe('A Gmail approval reads active only when it can send', () => {
+  beforeEach(() => document.body.replaceChildren());
+
+  it('offers no approval for one employer while none can send', async () => {
+    const { host, button } = mountSaved([]);
+    await vi.waitFor(() => expect(button('Review approval')).toBeDefined());
+    const scope = host.querySelectorAll('select')[2];
+    expect([...scope.options].map(option => option.value)).toEqual(['future-verified-employers']);
+    expect(host.textContent).toContain('Approvals for one employer are not offered in this version');
+    expect([...host.querySelectorAll('label')].some(label => label.textContent?.includes('Published application email'))).toBe(false);
+  });
+
+  it('shows a kept one-employer approval as unable to send and lets it be revoked only', async () => {
+    const { call, button, entries } = mountSaved([{ status: 'cannot_send' }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    const entry = entries()[0];
+    expect(entry.textContent).toContain('Gmail approval · Cannot send in this version');
+    expect(entry.textContent).toContain('New verified employers');
+    expect(entry.textContent).not.toContain('Earliest time allowed');
+    expect(button('Pause approval')).toBeUndefined();
+    expect(button('Resume approval')).toBeUndefined();
+    button('Revoke approval')!.click();
+    await vi.waitFor(() => expect(call.mock.calls.some(([, args]) =>
+      (args?.input as Record<string, unknown>).change === 'revoke')).toBe(true));
+  });
+
+  it.each([
+    ['background_off', 'Background search is off for this campaign.'],
+    ['campaign_paused', 'This campaign is paused.'],
+    ['campaign_changed', 'The campaign or its criteria changed.'],
+    ['account_disconnected', 'Kareero cannot use the Gmail account approved here'],
+  ])('says why an approval is waiting (%s)', async (holdReason, text) => {
+    const { entries, button } = mountSaved([{ status: 'held', holdReason }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(entries()[0].textContent).toContain('Gmail approval · Approved, cannot send now');
+    expect(entries()[0].textContent).toContain(text);
+    expect(button('Pause approval')).toBeDefined();
+  });
+
+  it('lists the vacancies which an exclusion made it pass by', async () => {
+    const { entries } = mountSaved([{ passedBy: [
+      { title: 'Night baker', employer: 'Harbour Ovens', reason: 'employer_match_needs_answer', at: 1_700_000_000 },
+    ] }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(entries()[0].textContent).toContain('Passed by because of your excluded employers');
+    expect(entries()[0].textContent).toContain('Night baker · Harbour Ovens · a name like one you excluded');
+  });
+
+  it('says which exclusion a passed-by vacancy resembled and what can be done with it', async () => {
+    const at = 1_700_000_000;
+    const { entries } = mountSaved([{ passedBy: [
+      { title: 'Night baker', employer: 'Harbour Ovens', reason: 'employer_match_needs_answer', exclusion: 'Harbour', at },
+      { title: 'Day baker', employer: 'North Mill', reason: 'employer_excluded', exclusion: 'North Mill', at },
+    ] }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    const text = entries()[0].textContent;
+    expect(text).toContain('Night baker · Harbour Ovens · a name like your exclusion “Harbour”');
+    expect(text).toContain('Day baker · North Mill · covered by your exclusion “North Mill”');
+    expect(text).toContain('This approval does not send these later, also not after you allow the employer again.');
+    expect(text).toContain('review and send it yourself');
+  });
+
+  it.each(['connection_unavailable', 'account_unavailable'])('has a sentence for %s', async reason => {
+    const { entries } = mountSaved([{ status: 'held', holdReason: 'account_disconnected', lastCheck: { reason } }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    const text = entries()[0].textContent;
+    expect(text).not.toContain('Active');
+    expect(text).toContain('under Settings');
+    expect(text).not.toContain('The latest vacancy needs review.');
+  });
+
+  it('asks for a refresh, never a revocation, when the campaign cannot be read', async () => {
+    const { entries } = mountSaved([{ status: 'held', holdReason: 'campaign_unreadable' }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(entries()[0].textContent).toContain('Kareero could not read this campaign just now. Choose Refresh.');
+    expect(entries()[0].textContent).not.toContain('Revoke this approval, then');
+  });
+
+  it('says right after saving that no check is recorded yet, not that nothing runs', async () => {
+    const { entries } = mountSaved([{ status: 'not_running' }], {
+      workerCommand: '/Applications/Kareero.app/Contents/MacOS/kareero-cli campaign worker' });
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    const text = entries()[0].textContent;
+    expect(text).toContain('Approved, no recent check');
+    expect(text).toContain('No check of this approval is recorded yet. A running worker checks within about a minute, then choose Refresh.');
+    expect(text).not.toContain('nothing is running');
+    expect(text).not.toContain('nothing will be sent');
+    expect(text).toContain('Change the path if Kareero is installed somewhere else.');
+  });
+
+  it('says before an inclusion what it covers and what stays possible', async () => {
+    const { entries, button } = mountSaved([{ status: 'revoked' }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    button('Include this employer again')!.click();
+    expect(entries()[0].textContent).toContain('also ones found earlier and not yet considered');
+    expect(entries()[0].textContent).toContain('cannot be narrowed again: you can only pause or revoke it, or exclude the employer.');
+  });
+
+  it('says that nothing is running and shows the command which starts it', async () => {
+    const { entries, button } = mountSaved([{ status: 'not_running' }], { workerCommand: command });
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(entries()[0].textContent).toContain('Gmail approval · Approved, no recent check');
+    expect(entries()[0].querySelector('code')?.textContent).toBe(command);
+    expect(button('Pause approval')).toBeDefined();
+  });
+
+  it('includes an employer held by a revoked approval only after confirmation', async () => {
+    const { call, button, entries } = mountSaved([{ status: 'revoked' }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(entries()[0].textContent).toContain('still keeps this employer out of New verified employers');
+    const changes = () => call.mock.calls.filter(([, args]) => (args?.input as Record<string, unknown>).action === 'control');
+    button('Include this employer again')!.click();
+    expect(changes()).toHaveLength(0);
+    button('Keep it held')!.click();
+    expect(changes()).toHaveLength(0);
+    button('Include this employer again')!.click();
+    button('Confirm: include this employer')!.click();
+    await vi.waitFor(() => expect(changes()).toHaveLength(1));
+    expect(changes()[0][1]?.input).toMatchObject({ change: 'include_employer', mandateId: 'mandate-0', expectedRevision: 1 });
+  });
+
+  it('offers no inclusion for an employer already included or for a scope without one', async () => {
+    const { button, entries } = mountSaved([{ status: 'revoked', employerReleased: true }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(button('Include this employer again')).toBeUndefined();
+    expect(entries()[0].textContent).toContain('This employer is no longer held by this approval.');
   });
 });
 
@@ -324,7 +483,7 @@ function mountOriginalPicker(initial = [sameName], later = [laterOriginal], init
     if (input.action === 'list') {
       await listReply;
       if (failList) throw Error('Unavailable approval list');
-      return { status: 'listed', campaigns, mandates: configuration.emptyApprovals ? [] : [saved] };
+      return { status: 'listed', oneEmployer: true, campaigns, mandates: configuration.emptyApprovals ? [] : [saved] };
     }
     if (input.action === 'verify_original') {
       expect(input.document).toEqual(tuple(laterOriginal));

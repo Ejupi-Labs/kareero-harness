@@ -54,6 +54,10 @@ The question names where the chosen exit goes. **Back to agent session** says th
 
 Verify with a Panta listing on an Agent page: each Back exit with and without typed answers, keep and discard, with no save made.
 
+## Entries typed into a browser application form
+
+Text typed into the fields of **Apply to this opportunity** is held until it has been placed in the form. **Back to packet**, **Review with Gmail**, **Set up Companion**, Today, Settings, the goal's other exits and the actions of a surrounding candidate list ask first, also after a refusal which took the fields off the screen. Choosing a document is not typed wording. With nothing typed, or after the information was placed, the exit leaves at once.
+
 ## Excerpts and interpretations typed into an assessment
 
 **Assess for this goal** holds what was typed until a save: excerpts, amounts and day counts. Its **Back to vacancy**, the **Back to saved results** above a listing in an Agent session, **Back to agent session**, Settings, Today and the goal's other exits follow the same rule, wherever the form was opened. The question names the destination and the listing. With nothing typed, or after a save, the exit leaves at once. A save request retained on this device for checking covers only the entries it was made from: with those unchanged the exit leaves at once, and anything typed since is asked about. **Back to assessments** from a saved assessment returns to the typed entries.

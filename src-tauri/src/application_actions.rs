@@ -295,7 +295,9 @@ pub(crate) fn require_retry_packet(
         return Err("stale_review");
     }
     let packet = summary_packet_record(dir, &item)?.ok_or("packet_not_found")?;
-    application_packet::validate_delivery_source(dir, &packet).map_err(|error| error.code)
+    application_packet::validate_delivery_source(dir, &packet).map_err(|error| error.code)?;
+    crate::goal_agent::employer_exclusions::check_saved(dir, &packet.reviewed.source)
+        .map_err(|error| error.code)
 }
 
 pub(crate) fn approve(dir: &Path, review: &ReviewedAction) -> Result<ApplicationSummary> {

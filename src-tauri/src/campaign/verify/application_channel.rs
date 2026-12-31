@@ -894,6 +894,65 @@ mod tests {
             assert_eq!(code(refused), reason);
         }
         check(Found::Unchanged);
+        // An excluded employer is refused when the form is opened, before
+        // anything is typed, and again when the entries are reviewed.
+        delivery::check_employer(root, &selection).unwrap();
+        // The command which opens a form asks before it reaches the browser.
+        #[cfg(target_os = "linux")]
+        let open_form = || crate::companion_delivery_commands::open_code(root, &selection);
+        #[cfg(target_os = "linux")]
+        assert_ne!(open_form(), "employer_excluded");
+        let vacancy =
+            crate::campaign_document_packet::check(root, &selection.packet.clone().into())
+                .unwrap()
+                .unwrap()
+                .source()
+                .vacancy_id
+                .clone();
+        let excluded =
+            crate::goal_agent::tests::exclude_employer_of(root, reference.goal_id, &vacancy);
+        for refused in [
+            delivery::check_employer(root, &selection).unwrap_err(),
+            ReviewedApplication::review(root, selection.clone(), form.clone(), choices())
+                .err()
+                .unwrap(),
+        ] {
+            assert_eq!(
+                serde_json::to_value(refused).unwrap()["code"],
+                "employer_excluded"
+            );
+        }
+        // With the posting closed as well, the excluded employer is named first.
+        let named = || {
+            [
+                delivery::check_employer(root, &selection).unwrap_err(),
+                ReviewedApplication::review(root, selection.clone(), form.clone(), choices())
+                    .err()
+                    .unwrap(),
+                delivery::hosted_route(root, &selection).err().unwrap(),
+                delivery::page_to_attach(root, &selection).err().unwrap(),
+            ]
+            .map(code)
+        };
+        check(Found::Closed);
+        assert_eq!(named(), ["employer_excluded"; 4]);
+        #[cfg(target_os = "linux")]
+        assert_eq!(open_form(), "employer_excluded");
+        // A vacancy check which finds the posting unchanged lifts no exclusion.
+        check(Found::Unchanged);
+        assert_eq!(
+            code(
+                ReviewedApplication::review(root, selection.clone(), form.clone(), choices())
+                    .err()
+                    .unwrap()
+            ),
+            "employer_excluded"
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(open_form(), "employer_excluded");
+        crate::goal_agent::tests::allow_employer_again(root, reference.goal_id, excluded);
+        #[cfg(target_os = "linux")]
+        assert_ne!(open_form(), "employer_excluded");
         assert!(
             ReviewedApplication::review(root, selection.clone(), form.clone(), Vec::new()).is_err()
         );

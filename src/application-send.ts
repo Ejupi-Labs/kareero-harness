@@ -1,3 +1,4 @@
+import { asksAboutEmployer, createEmployerAnswer, createNeverApply, exclusionRefusal } from './never-apply';
 import { invoke } from '@tauri-apps/api/core';
 import { isApplicationPreview, type ApprovedApplicationReview as Preview } from './approved-application-review';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
@@ -74,7 +75,8 @@ export function mountApplicationSend(
   let alive = true,
     busy = false,
     pane: 'loading' | 'form' | 'review' | 'attempt' | 'history' | 'missing' = 'loading',
-    note = '';
+    note = '',
+    asked = false;
   let review: Preview | null = null,
     attempt: Summary | null = null,
     alternatives: Summary[] = [],
@@ -101,12 +103,14 @@ export function mountApplicationSend(
     if (busy || !alive) return;
     busy = true;
     note = '';
+    asked = false;
     paint();
     try {
       await fn();
     } catch (e) {
       if (!alive) return;
-      note =
+      asked = asksAboutEmployer(e);
+      note = exclusionRefusal(e) ?? (
         e === 'portal_not_paired'
           ? 'Pair a dedicated test portal with this device to review a delivery.'
           : e === 'portal_changed'
@@ -115,7 +119,7 @@ export function mountApplicationSend(
               ? 'The portal requires a credential or human confirmation before delivery.'
               : e === 'application_exists'
                 ? 'An application for this vacancy is already recorded. Check its history.'
-                : 'Kareero could not confirm the outcome. Check the saved attempt before taking another action.';
+                : 'Kareero could not confirm the outcome. Check the saved attempt before taking another action.');
       if (pane === 'loading') pane = 'missing';
     } finally {
       busy = false;
@@ -377,7 +381,10 @@ export function mountApplicationSend(
     }
     const status = node('p', busy ? 'Checking this operation…' : note);
     status.setAttribute('role', 'status');
-    p.append(status, button('Back to saved packet', back));
+    p.append(status);
+    const employer = { goalId: version.goalId, vacancyId: version.vacancyId, call };
+    if (asked) p.append(createEmployerAnswer(doc, employer));
+    p.append(button('Back to saved packet', back), createNeverApply(doc, employer));
     panel = p;
     host.replaceChildren(p);
     onChange?.();
