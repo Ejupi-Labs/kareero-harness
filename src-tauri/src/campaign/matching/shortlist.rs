@@ -101,15 +101,15 @@ fn unusable_reason(
         return Ok(if plan.goal_id != binding.goal_id {
             "A search for another goal read this posting again and replaced this result, so start a new campaign for this goal to assess the newer read."
         } else if plan.matching.is_none() {
-            "A newer search without matching criteria read this posting again and replaced this result, so start a new campaign with matching criteria."
+            "A newer search read this posting again and replaced this result, but that search has no matching criteria and did not assess the posting, so start a new campaign with matching criteria."
         } else if control.revoked {
-            "A newer search read this posting again and replaced this result but was revoked before it assessed the posting, so start a new campaign to assess it."
+            "A newer search read this posting again and replaced this result, but that search was revoked before it assessed the posting, so start a new campaign to assess it."
         } else if plan.expires_at <= at {
-            "A newer search read this posting again and replaced this result but ended before it assessed the posting, so start a new campaign to assess it."
+            "A newer search read this posting again and replaced this result, but that search ended before it assessed the posting, so start a new campaign to assess it."
         } else if control.paused {
-            "A newer search read this posting again and replaced this result, and to assess the newer read you choose Resume campaign in the Run settings of that paused search, then Open retained candidates."
+            "A newer search read this posting again and replaced this result, but the newer read is not assessed yet and that search is paused: choose Resume campaign in its Run settings, then Open retained candidates to assess it."
         } else {
-            "A newer search read this posting again and replaced this result, so choose Open retained candidates on that search to assess the newer read."
+            "A newer search read this posting again and replaced this result, but the newer read is not assessed yet: choose Open retained candidates on that search to assess it."
         });
     }
     let (revision, plan) = current_plan(tx, binding.campaign_id)?;
