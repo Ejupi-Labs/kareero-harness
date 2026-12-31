@@ -54,13 +54,15 @@ The first follow writes seven entries in the company log and three changes of th
 | 4 or 5, `directory_created` or `main_created` | The recorded folder, empty files | **Set up again** |
 | 6, `journal_created`: nothing committed | The registry says `provisioning`. Both files empty or rolled back, or an active journal whose header records an original size of zero pages | **Set up again** |
 | 6: the first company committed | Exactly one saved outcome with the recorded intent. The registry says `provisioning` or already `ready` | **Finish the interrupted save** |
-| 6: anything else | A missing, moved or different folder or file, another active journal, or a registry which says `ready` while no company can be read | Cannot be used |
 | 7, `ready` | Complete, no active journal | Nothing is offered |
-| 7, `ready` | The recorded journal is active: a later save stopped and start-up did not end it | Never set up. **Finish the interrupted save** |
+| 7, `ready` | The database is not empty and the recorded journal is active: a later save stopped and start-up did not end it | Never set up. **Finish the interrupted save** |
+| Anything else, after any entry | For example a missing, moved or different folder or file, another active journal, a main file which is not empty before entry 6, a journal beside an emptied database of a `ready` list, or a registry which says `ready` while no company can be read | Cannot be used |
 
-Set up again is offered only while the registry row says `never_used` or `provisioning`. The row turns `ready` only after the first company was committed and read back, so a `ready` list with nothing readable has lost a company and is never set up.
+Set up again is offered only while the registry row says `never_used` or `provisioning`, or, after entry 1, while the company table is still missing. The row turns `ready` only after the first company was committed and read back, so a `ready` list with nothing readable has lost a company and is never set up.
 
 An active journal at entry 6 is the likeliest stop. The start-up recovery of a company store does not reach it, because the shelf is not ready. Kareero reads only the header of the recorded journal. An original size of zero proves that the first follow did not commit, because a commit clears that header. Nothing in the folder is changed.
+
+On a `ready` list, a journal beside an empty database is left alone, at start and by Finish, as for [application reports](../../record-prior-application/contracts/prior-application-history.md#recovery-at-the-next-start). SQLite would delete it, so neither may open the pair, and the page says "cannot be used". Today the start-up step checks only that the journal is active. This follows from reading the code; a test must show it failing before the change.
 
 **Set up again** after entries 3 to 6:
 
@@ -75,7 +77,7 @@ It is offered only while the extension has at least 24,792 bytes left below its 
 
 **Finish** requires exactly one saved outcome whose digest equals the recorded intent. It writes `ready` in the registry if that is missing and then adds entry 7. If the registry already says `ready`, it adds entry 7 alone. The Follow does not run again, and no request leaves the computer.
 
-**Finish** after a later save, on a `ready` list, is the start-up step run by the person. It takes the same exclusive custody a save holds, over the held owner, the recorded writing directory and the original pair, and only rolls back: SQLite's own rollback, or clearing the header of a journal which was never synced. It adds no log entry, writes no registry row and creates nothing. The change which was being saved is not kept, and the page says to enter it again. If custody cannot be verified, nothing changes.
+**Finish** after a later save, on a `ready` list, is the start-up step run by the person. It takes the same exclusive custody a save holds, over the held owner, the recorded writing directory and the original pair, and only rolls back: SQLite's own rollback, or clearing the header of a journal which was never synced. It adds no log entry, writes no registry row and creates nothing. The change which was being saved is not kept, and the page says to enter it again. If custody cannot be verified, or the database is empty, nothing changes.
 
 After a `set_up_again` entry an earlier Kareero refuses the whole Career profile, because every admission reads the log. Nothing is lost and the newer version opens everything. The page says so beside the button. Finishing and completing entry 1 do not have this effect.
 
@@ -91,6 +93,7 @@ A ready shelf is never offered set up, and is offered Finish only while its own 
 | Two abandoned attempts followed by a saved company work. The first eight log entries keep their digest and the abandoned folder keeps every byte. | The same cases compare bytes and digests. |
 | A ready list without an active journal, a copied, foreign or moved folder never offers an action. A full log shows "cannot be used". | Refusal cases which compare every byte. |
 | A registry which says `ready` beside two empty files is "cannot be used". | Refusal case which compares every byte. |
+| A `ready` list whose database was emptied in place beside an active journal is "cannot be used" after a start, and the journal keeps every byte. | Refusal case which compares every byte before and after the start and the page. |
 | A later save on a ready list stops and start-up recovery is refused. Finish gives back the earlier companies exactly, without the last change, and the log and registry are unchanged. | Company writer case in the isolated Linux account. |
 | The previous release reports the profile as unverified after `set_up_again` and changes nothing; the new one then opens everything. The page warned before the press. | The previous release on the same account, and a renderer test. |
 

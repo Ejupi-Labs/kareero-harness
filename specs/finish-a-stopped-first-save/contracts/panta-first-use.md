@@ -24,6 +24,8 @@ Each is treated as never used. Everything else keeps the present refusal: unknow
 
 The retained search contract says "Never initialize an empty directory discovered on a second lookup" and "Only the creator of the fresh provider directory may initialize its database". The change which builds this page replaces both sentences with these rules first.
 
+The [kept source contract](../../panta-current-contract/pending-source-readback.md) says that a read must not take an uninitialized database for a verified empty store, and asks to verify that a stalled empty file fails closed. The same change replaces both for an empty kept-source file: it reads as "nothing kept" and the first kept source saves beside it. A nonempty invalid or unsupported store still fails closed and is not rewritten.
+
 After a confirmation the search continues as on a first use. No new words are needed.
 
 ## Acceptance
