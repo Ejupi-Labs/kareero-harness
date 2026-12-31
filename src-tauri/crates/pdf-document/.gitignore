@@ -1,4 +1,1 @@
-# Font files are not committed yet. fonts/sources.json names them.
-fonts/*.ttf
-fonts/*.ttc
 /target/
