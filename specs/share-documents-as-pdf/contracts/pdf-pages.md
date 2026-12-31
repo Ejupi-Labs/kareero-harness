@@ -38,7 +38,7 @@ are written as `\u` escapes.
 - Latin (composed and combining accents, the word "office"), Vietnamese, Greek,
   Russian, Serbian, Bulgarian.
 - Arabic (lam-alef, a vocalised name), Persian (zero width non-joiner), Sindhi,
-  Urdu (in Naskh and in Nastaliq), Hebrew (a number and a Latin word inside),
+  Urdu (in Naskh), Hebrew (a number and a Latin word inside),
   Thaana.
 - Hindi, Marathi, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada,
   Malayalam, Sinhala, with a joiner where the language uses one.
@@ -65,8 +65,10 @@ address, size and SHA-256. The address holds the project, the commit and the fil
 | notofonts/noto-cjk | release Sans2.004, `523d033d6cb47f4a80c58a35753646f5c3608a78` | the East Asian file |
 | google/fonts | `8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5` | the emoji file |
 
-The font files are not committed. The LibreOffice writer refuses a folder which
-does not hold exactly these font files.
+The files stand in `src-tauri/crates/pdf-document/fonts/`. The LibreOffice writer
+refuses a folder which does not hold exactly these font files. The mark for Urdu
+in Nastaliq below was taken while the two files of that style were named too; they
+are no longer in the set, and the measurement is not repeated for it.
 
 ## What is measured
 
@@ -292,8 +294,8 @@ The same lines, each cell as *exact / direction controls removed / letters only*
 
 The test folder is the working folder. The tests of the tag tree need `pypdf` and
 are skipped without it. The measurement needs LibreOffice with Draw, poppler,
-Node 22 or newer, Firefox, Java with veraPDF, `pypdf` and `pypdfium2`, and a folder
-with the font files named above. Nothing is downloaded by these commands. Give LibreOffice and
+Node 22 or newer, Firefox, Java with veraPDF, `pypdf` and `pypdfium2`. `FONTS` is
+`../fonts`. Nothing is downloaded by these commands. Give LibreOffice and
 Java a home folder of their own, so that no personal profile is opened.
 
 ```sh

@@ -34,11 +34,11 @@ workspace and the application does not use it.
 | --- | --- |
 | Sample CVs and letters in the scripts of [PDF pages](contracts/pdf-pages.md#samples), as data | Built |
 | A measurement of what four PDF readers give back, with the order in the tags, extra text, PDF/UA-1, size and equal bytes | Built |
-| The exact font files named by project, commit, file and SHA-256, without the files | Built |
+| The exact font files named by project, commit, file and SHA-256 | Built |
 | The same samples saved as PDF by LibreOffice, and their measured result, the mark to beat | Built |
 | Kareero's own PDF writer and the way it says which character a glyph stands for, outside the application: the [second part](contracts/write-pdf-pages.md) | Built |
-| The fonts inside the program | Not built |
-| A reader which checks a finished PDF, the page view, the saved record, sending and every screen | Not built |
+| The fonts inside the crate, and a [reader of the finished file](contracts/read-a-prepared-pdf.md) with committed samples of writer 1 | Built |
+| The page view, the saved record, sending and every screen | Not built |
 
 ## Acceptance for this part
 
@@ -59,5 +59,6 @@ workspace and the application does not use it.
    [pass conditions](contracts/pdf-pages.md#pass-conditions):
    [the writer and what it reaches](contracts/write-pdf-pages.md#measured).
    Right-to-left scripts do not pass.
-3. A reader of the finished file, and frozen sample files of the writer. Not built.
+3. A reader of the finished file, and frozen sample files of the writer:
+   [read a prepared PDF](contracts/read-a-prepared-pdf.md).
 4. The page view, the saved record, sending and the screens. Not built.

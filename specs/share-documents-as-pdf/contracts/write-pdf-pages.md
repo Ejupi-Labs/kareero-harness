@@ -7,14 +7,13 @@ holds the samples, the measurement and the pass conditions.
 
 The PDF library writes the file as it is published. The crate adds what the
 library does not do: it says which character each glyph stands for, so that
-[readers give the text back](#measured). The reader of the finished file and the
-page view are not part of it.
+[readers give the text back](#measured). It also [reads a finished file
+back](read-a-prepared-pdf.md). The page view is not part of it.
 
 ## Input and answer
 
 The input is a title, a language tag, a regional form of Chinese characters or
-none, the style of writing for Urdu, whether the document is a letter, and ordered
-lines. Each line has a style
+none, whether the document is a letter, and ordered lines. Each line has a style
 (`title`, `heading` or `body`), a direction and its text.
 
 The answer is one of:
@@ -40,10 +39,13 @@ without a script, `yue` and `zh` with HK or MO Hong Kong, `zh-TW` Taiwan, any ot
 
 ## Fonts
 
-`fonts/sources.json` names every file of the fixed set with its address, size and
-SHA-256. The files are not committed yet. The set is loaded from a folder which the
-caller names, and a missing or changed file is an error. No font is taken from the
-computer. Only the glyphs used are embedded.
+`fonts/` holds the 111 files of the fixed set, and `fonts/sources.json` names each
+with its address, size and SHA-256. They are compiled into the crate, so a missing
+file stops the build and no file can be changed on a person's computer; a test
+compares every file with its digest. `fonts/OFL.txt` holds the licence once, with
+the copyright line each family's font carries. No font is taken from the computer.
+Only the glyphs used are embedded. A file of the set is replaced only for a stated
+reason, because each one stays in the history of the repository.
 
 The order is Noto Sans, the family of the document's script, the other families,
 symbols, mathematics, emoji and the East Asian family. A Japanese, Korean or
@@ -70,7 +72,7 @@ as the library writes it:
 | U+02BB | U+2018 |
 | U+2003 | U+3000 |
 | U+2012 | U+2013 |
-| U+2015 | U+2014 |
+| U+2015 | U+2014 or U+2E3A, the two-em dash, whose glyph draws two of them |
 | U+2022, the bullet, in Chinese | U+00B7, U+2027 or U+30FB |
 | U+2027 | U+30FB; in Chinese also U+00B7 or U+2022 |
 | U+2035 | U+FF40 |
@@ -83,8 +85,7 @@ as the library writes it:
 | U+1F10B, U+1F10C | U+24EA, U+24FF |
 
 Urdu uses the Naskh family until a reader of Urdu has compared both styles. The
-Nastaliq style stays an input of the crate, without a button in the application,
-and its two files are not shipped with the program.
+files of the Nastaliq style are not in the set, and the crate has no input for it.
 
 Titles and headings use the bold file. Where a family has none, the regular glyphs
 are filled and also drawn with a thin outline of the same colour.
@@ -137,6 +138,7 @@ reader repeats it, and a font may draw two letters with one glyph.
   the tags are right. These pairs are:
   - the wave dash U+301C and the full-width tilde U+FF5E, which no other font of
     the set holds;
+  - two dashes side by side, U+2014 U+2014, and the two-em dash U+2E3A;
   - the middle dot U+00B7 and the katakana middle dot U+30FB in Chinese: Noto Sans
     holds U+00B7, but as a narrow dot, unlike the wide one of Chinese text;
   - many Chinese characters and their radical or compatibility forms, such as
@@ -147,9 +149,7 @@ reader repeats it, and a font may draw two letters with one glyph.
 The same rule holds for every script. The new glyphs do not change the shapes on
 the page. A font
 counts widths in whole units; what rounding adds up over a line is taken back, so
-that no letter stands further than two units from where it was shaped. The
-Nastaliq style asks some letters to take less than no width, which no font can
-say: the letter which follows is moved back inside its own glyph.
+that no letter stands further than two units from where it was shaped.
 
 ## Lines with right-to-left text
 
@@ -170,8 +170,8 @@ say: the letter which follows is moved back inside its own glyph.
 - A4, margins of 25.4 mm, colour 222222, no header, footer or page number.
 - Title 20 pt, heading 13 pt, body 10.5 pt, line height 1.3. Lines of tall
   scripts have a height of their own, so that they do not run into each other: 1.6
-  for a paragraph with Burmese letters, 1.7 for one with Tibetan letters, and 2.0
-  for the whole of a document in Nastaliq. The spaces below come in addition to
+  for a paragraph with Burmese letters, 1.7 for one with Tibetan letters, 1.5 with
+  Khmer and 1.45 with Lao letters. The spaces below come in addition to
   these heights. Each line of
   the input is a paragraph, aligned to the start side of its direction.
   No justification and no hyphenation. A line does not break at a soft hyphen,
@@ -198,21 +198,24 @@ say: the letter which follows is moved back inside its own glyph.
   lines which together are higher than a page can be split.
 - Tags: title H1, heading H2, or H1 when no title stands before it, body P. One outline
   entry for each title and heading, or one with the document title when there is
-  none. PDF/UA-1 as the library checks it.
+  none. PDF/UA-1 as the library checks it. A line without text is an empty element
+  of its own, so that the file holds every line: P for a body line, Div for a
+  title, Sect for a heading.
+- The file ends with the line `%pdf-document writer 1`, which
+  [the reader](read-a-prepared-pdf.md) asks for.
 - The title and language are written. No date, author or program name. The same
   input gives the same bytes from the same build.
 
 ## Acceptance and verification
 
-Run with the fonts in a folder, inside the folder of the crate:
+Inside the folder of the crate:
 
 ```sh
-KAREERO_PDF_FONTS=FONTS cargo test --locked
+cargo test --locked
 ```
 
-The unit tests read the fonts too. Where the folder of the crate is all that a
-sandbox shows, put the fonts in an ignored folder below it, such as
-`src-tauri/target/pdf-fonts`.
+The repository's checks run format, lint and tests on Linux, the tests on
+Windows, and the tests of the measuring script.
 
 | Result | Test |
 | --- | --- |
@@ -223,27 +226,26 @@ sandbox shows, put the fonts in an ignored folder below it, such as
 | No page after the first starts with a line without text. | unit tests |
 | A letter is written with its wider spaces: lines which fill one page of a CV take two of a letter. | `answers` |
 | Page breaks keep headings and two lines of a paragraph together, also with a blank line after a heading and where only the spaces make the difference. | unit tests |
-| Lines with Tibetan or Burmese letters have their own height. | unit tests |
+| Lines with Tibetan, Burmese, Khmer or Lao letters have their own height, and written pages use it. | `answers`, unit tests |
 | Half-width kana with a voiced mark carry one character on each glyph. | `character_maps` |
 | Accented Greek, Ќ and Ѓ in East Asian documents come back once, and signs the East Asian file draws alike keep their own text. | `character_maps`, unit tests |
-| A sign moves to another font only when its partner is in the document. | unit tests |
+| A sign moves to another font only when its partner is in the document, also in a written file. | `character_maps`, unit tests |
 | A right-to-left line draws no soft hyphen and its tags hold it. | `character_maps` |
-| A missing or changed font file is refused. | `answers` |
+| Every font file is the one `fonts/sources.json` names, and no other file stands in the folder. | `answers` |
 | Thai and Hindi letters come back once and in order from the map of the glyphs; Arabic words come back from the glyphs and Arabic lines from the tags. These fail when a letter carries its whole text on each glyph. | `character_maps` |
 | A right-to-left line with glyphs of several kinds of font is written. | `answers` |
-| In samples of seven scripts, Urdu in both styles, the new glyphs put ink where the glyphs of the fonts put it, a right-to-left line has one font, and marks are one unit wide. | unit tests |
+| In samples of seven scripts the new glyphs put ink where the glyphs of the fonts put it, a right-to-left line has one font, and marks are one unit wide. | unit tests |
 | Spaces stay spaces before and after invisible characters in Latin, Korean, Japanese and Chinese documents, and no reader is led back over a glyph; a Korean space keeps its glyph beside a joiner. | `character_maps` |
 | The page holds no replacement text, and the tags hold each line of a broken right-to-left paragraph in order. | `character_maps` |
 | An emoji with a selector or joiner, a joiner, a no-break space and a non-breaking hyphen leave the spaces and hyphens of the document their own text, in Latin, Korean, Japanese and Chinese documents. | `character_maps` |
 | A line does not break at a soft hyphen. | unit tests |
 | Latin letters with accents in a Japanese document come back once; a name there stays in one typeface. | `character_maps`, unit tests |
-| Widths rounded to whole units do not add up over a line, and letters of the Nastaliq style stand where they were shaped. | unit tests |
+| Widths rounded to whole units do not add up over a line. | unit tests |
 | A heading with no title before it is tagged H1. | `character_maps` |
 | All samples are measured with `tests/measure_extraction.py`. | [Measured](#measured) |
 
 `KAREERO_PDF_OUT=FOLDER` makes `script_samples` also write every sample and a
-`manifest.json` for the measurement. These tests are not part of the automated
-checks of the repository yet, because the fonts are not committed.
+`manifest.json` for the measurement.
 
 ## Tasks
 
@@ -254,6 +256,10 @@ checks of the repository yet, because the fonts are not committed.
    samples, and the results of the chosen one.
 
 ## Measured
+
+The table holds the files before the line height of Khmer and Lao, the empty
+elements for lines without text and the last line of the file; `urdu-nastaliq` is
+a style the crate no longer has.
 
 Measured with `tests/measure_extraction.py`, each sample as a CV and a letter
 together. Readers: poppler 26.08.0; pypdfium2 5.16.1 with PDFium 161.0.8216.0;
