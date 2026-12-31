@@ -11,7 +11,7 @@ use crate::{
         standalone_letter::{self, OriginalLetter},
     },
     career_documents::{DocumentMember, DocumentStore, StoredDocument},
-    contact_details::{Details, DocumentDetails},
+    contact_details::{self, Details, DocumentDetails, SaveInput, Stored, TypedDetails},
     goal_agent::material_claim_refusal,
 };
 
@@ -457,5 +457,538 @@ fn a_two_column_record_with_details_is_refused_when_everything_else_agrees() {
                 Some(_) => assert_eq!(read.map(drop), Err(Error::StoreUnavailable)),
             }
         }
+    });
+}
+
+/// Saves these details in place of whatever is saved, as Career profile does.
+fn keep_details(root: &Path, details: &Details) {
+    let replaces = match contact_details::read(root) {
+        Stored::Saved { record } => Some(record.revision),
+        _ => None,
+    };
+    contact_details::save(
+        root,
+        &SaveInput {
+            request_id: Uuid::new_v4().to_string(),
+            replaces,
+            details: TypedDetails {
+                name: details.name.clone().unwrap_or_default(),
+                email: details.email.clone().unwrap_or_default(),
+                phone: details.phone.clone().unwrap_or_default(),
+                place: details.place.clone().unwrap_or_default(),
+                lines: details.lines.clone(),
+            },
+        },
+    )
+    .unwrap();
+}
+
+fn named(name: &str) -> Details {
+    Details {
+        name: Some(name.into()),
+        ..invented()
+    }
+}
+
+fn block_of(details: &Details) -> Option<DocumentDetails> {
+    DocumentDetails::of(details)
+}
+
+fn use_details(view: &DraftView, contact_details: Option<DocumentDetails>) -> StageInput {
+    let mut input = request(view, view.head.order.clone());
+    input.intent = OrderIntent::UseDetails { contact_details };
+    input
+}
+
+/// Everything a revision holds except its own ID and its contact details.
+fn work(draft: &Draft) -> Draft {
+    let mut draft = draft.clone();
+    draft.request.operation_id = None;
+    draft.contact_details = None;
+    draft
+}
+
+/// Saves the details and gives them to the CV, checking that nothing else
+/// changes and that the revision before stays as it was, its file included.
+fn give(root: &Path, view: &DraftView, details: &Details) -> DraftView {
+    let earlier_file = saved_document(root, view);
+    let earlier = lookup(root, &view.head.operation).unwrap().unwrap();
+    keep_details(root, details);
+    let input = use_details(view, block_of(details));
+    let admitted = stage(root, input.clone()).unwrap();
+    let settled = settle(root, &admitted).unwrap();
+    let current = reopen(root, view);
+    assert!(
+        matches!(&settled.outcome, SaveOutcome::Committed { revision } if *revision == current.head)
+    );
+    assert_eq!(current.head.operation.operation_id, input.request_id);
+    assert_eq!(current.head.ordinal, view.head.ordinal + 1);
+    assert_eq!(current.head.order, view.head.order);
+    assert_eq!(current.review.draft.contact_details, block_of(details));
+    assert_eq!(work(&current.review.draft), work(&view.review.draft));
+    assert_eq!(
+        serde_json::json!(current.head)["contactDetailsFrom"],
+        serde_json::json!(input.request_id)
+    );
+    // A repeated request after a lost reply answers with the same revision.
+    let counts = material_counts(root);
+    assert_eq!(stage(root, input).unwrap(), settled);
+    assert_eq!(settle(root, &admitted).unwrap(), settled);
+    assert_eq!(material_counts(root), counts);
+    // Asking for what the CV already holds adds no revision.
+    let again = stage(root, use_details(&current, block_of(details))).unwrap();
+    let again = settle(root, &again).unwrap();
+    assert!(
+        matches!(&again.outcome, SaveOutcome::Unchanged { revision } if *revision == current.head)
+    );
+    assert_eq!(material_counts(root), counts);
+    let kept = lookup(root, &view.head.operation).unwrap().unwrap();
+    assert_eq!(kept.draft, earlier.draft);
+    assert_eq!(kept.bytes, earlier.bytes);
+    assert_eq!(
+        saved_binding_document(root, &view.review.draft, &earlier_file),
+        "matches"
+    );
+    current
+}
+
+/// Saves the head as a Word file, once.
+fn saved_document(root: &Path, view: &DraftView) -> ExportReceipt {
+    let reviews = Reviews::default();
+    present_file(&reviews, root, export(view)).unwrap();
+    save_file(&reviews, root, export(view)).unwrap()
+}
+
+fn saved_binding_document(root: &Path, draft: &Draft, receipt: &ExportReceipt) -> String {
+    let compared = saved_binding::Lookup::parse(
+        "main",
+        &serde_json::json!({"kind":"draft_receipt",
+            "goalId":draft.request.selection.goal_id,"receipt":receipt}),
+    )
+    .unwrap()
+    .compare(root);
+    serde_json::json!(compared)["state"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The head keeps these details, reopens, and its saved Word file holds them.
+fn holds(root: &Path, view: &DraftView, details: &Details) -> StoredDocument {
+    let view = reopen(root, view);
+    assert_eq!(view.review.draft.contact_details, block_of(details));
+    lookup(root, &view.head.operation).unwrap().unwrap();
+    let receipt = saved_document(root, &view);
+    let lines = word_lines(root, &receipt.document);
+    assert_eq!(
+        lines.first(),
+        details.name.as_ref().or(view
+            .review
+            .draft
+            .paragraphs
+            .first()
+            .map(|paragraph| &paragraph.text))
+    );
+    assert_eq!(
+        saved_binding_document(root, &view.review.draft, &receipt),
+        "matches"
+    );
+    receipt.document
+}
+
+#[test]
+fn an_edited_cv_takes_new_details_or_none_and_keeps_the_rest() {
+    tauri::async_runtime::block_on(async {
+        for panta in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = if panta {
+                draft_order_fixture::retained_panta(root, goal_id).await
+            } else {
+                draft_order_fixture::current_campaign(root, goal_id, "42").await
+            };
+            let request_of = material(
+                &adoption,
+                Kind::Cv,
+                vec![
+                    fact(root, "Counted test cartons.\nRecorded the total."),
+                    fact(root, "Printed destination labels."),
+                    fact(root, "Checked package weights."),
+                ],
+            );
+            // The original holds other details than any later revision.
+            let review = prepared(&Reviews::default(), root, request_of).unwrap();
+            let original = selected(root, &review);
+            let reversed = original.head.order.iter().rev().cloned().collect();
+            let admitted = stage(root, super::super::request(&original, reversed)).unwrap();
+            settle(root, &admitted).unwrap();
+            let reordered = reopen(root, &original);
+            let target = reordered.head.order[2].clone();
+            let worded = author_occurrence(root, &reordered, &target, 1, "Counted 𐀀 cartons.");
+
+            // A wording edit and a reorder rebuild from the original review and
+            // must keep the block of the revision.
+            let second = named("Second Placeholder");
+            let renamed = give(root, &worded, &second);
+            holds(root, &renamed, &second);
+            let target = renamed.head.order[1].clone();
+            let reworded = author_occurrence(root, &renamed, &target, 1, "Printed labels twice.");
+            holds(root, &reworded, &second);
+            let swapped = reworded.head.order.iter().rev().cloned().collect();
+            let admitted = stage(root, super::super::request(&reworded, swapped)).unwrap();
+            settle(root, &admitted).unwrap();
+            let moved = reopen(root, &original);
+            let document = holds(root, &moved, &second);
+            if !panta {
+                saved_packet(root, &adoption, &[(packet::Role::Cv, &document)]);
+            }
+
+            // The same with a section left out: omission, wording, order and
+            // restoring project the original with the block of the revision.
+            let labels = moved.head.order[1].clone();
+            let hidden = membership_save(root, &moved, omit(&moved, &labels));
+            holds(root, &hidden, &second);
+            let third = named("Third Placeholder");
+            let renamed = give(root, &hidden, &third);
+            holds(root, &renamed, &third);
+            let target = renamed.head.order[0].clone();
+            let reworded = author_occurrence(root, &renamed, &target, 1, "Weighed packages.");
+            holds(root, &reworded, &third);
+            let swapped = reworded.head.order.iter().rev().cloned().collect();
+            let moved = membership_save(root, &reworded, super::super::request(&reworded, swapped));
+            let document = holds(root, &moved, &third);
+            if !panta {
+                saved_packet(root, &adoption, &[(packet::Role::Cv, &document)]);
+            }
+            let mut order = moved.head.order.clone();
+            order.push(labels.clone());
+            let restored = membership_save(root, &moved, restore(&moved, &labels, order));
+            holds(root, &restored, &third);
+
+            // Cleared details: none, which the next edit keeps.
+            let none = Details::default();
+            let cleared = give(root, &restored, &none);
+            assert_eq!(cleared.review.draft.contact_details, None);
+            holds(root, &cleared, &none);
+            let target = cleared.head.order[0].clone();
+            let reworded = author_occurrence(root, &cleared, &target, 1, "Weighed every package.");
+            let document = holds(root, &reworded, &none);
+            if !panta {
+                saved_packet(root, &adoption, &[(packet::Role::Cv, &document)]);
+            }
+        }
+    });
+}
+
+/// A campaign draft whose original holds no details, as every one does today.
+async fn prepared_without_details(root: &Path) -> (draft_order_fixture::Adoption, DraftView) {
+    let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+    let request = material(
+        &adoption,
+        Kind::Cv,
+        vec![
+            fact(root, "Counted cartons."),
+            fact(root, "Printed labels."),
+            fact(root, "Checked weights."),
+        ],
+    );
+    let review = Reviews::default().review(root, request).unwrap();
+    let view = selected(root, &review);
+    (adoption, view)
+}
+
+/// The order requests which were recorded.
+fn saves(root: &Path) -> i64 {
+    read(root, |db| {
+        db.query_row("SELECT count(*) FROM cv_order_saves", [], |row| row.get(0))
+            .map_err(|_| Error::StoreUnavailable)
+    })
+    .unwrap()
+    .unwrap_or_default()
+}
+
+#[test]
+fn details_which_change_after_staging_leave_nothing_pending() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (_, view) = prepared_without_details(root).await;
+        keep_details(root, &invented());
+
+        // Nothing is recorded for details which are not the saved ones.
+        for wrong in [None, block_of(&named("Other Placeholder"))] {
+            assert_eq!(
+                stage(root, use_details(&view, wrong)),
+                Err(Error::ContactDetailsChanged)
+            );
+        }
+        assert_eq!(saves(root), 0);
+        let mut reordered = use_details(&view, Some(block()));
+        reordered.order.reverse();
+        assert!(matches!(
+            stage(root, reordered).unwrap().outcome,
+            SaveOutcome::Refused {
+                reason: Refusal::InvalidOrder
+            }
+        ));
+
+        // A reorder which is still pending when the details change.
+        let pending = stage(
+            root,
+            super::super::request(&view, view.head.order.iter().rev().cloned().collect()),
+        )
+        .unwrap();
+        let admitted = stage(root, use_details(&view, Some(block()))).unwrap();
+        // No other review may take the ID which the revision will have.
+        let mut taken = view.review.draft.request.clone();
+        taken.operation_id = Some(admitted.request.request_id);
+        assert_eq!(
+            Reviews::default().review(root, taken).map(drop),
+            Err(Error::RequestConflict)
+        );
+        std::fs::write(root.join("contact-details.json"), b"damaged").unwrap();
+        assert_eq!(
+            stage(root, use_details(&view, None)),
+            Err(Error::ContactDetailsUnreadable)
+        );
+        std::fs::remove_file(root.join("contact-details.json")).unwrap();
+        let settled = settle(root, &admitted).unwrap();
+        let current = reopen(root, &view);
+        assert!(
+            matches!(&settled.outcome, SaveOutcome::Committed { revision } if *revision == current.head)
+        );
+        assert_eq!(current.review.draft.contact_details, Some(block()));
+
+        // The earlier request's parent and the saved head differ only in their
+        // details, which is not damage.
+        let observed = serde_json::json!(observe(root, &pending, None));
+        assert_eq!(observed["observation"], "observed");
+        assert_eq!(
+            observed["advisory"]["head"],
+            serde_json::json!(current.head),
+            "{observed}"
+        );
+        assert_eq!(settle(root, &pending), Err(Error::StaleParent));
+    });
+}
+
+#[test]
+fn an_order_request_names_its_details_or_an_explicit_null() {
+    let intent = |value: serde_json::Value| serde_json::from_value::<OrderIntent>(value);
+    let block = serde_json::json!(block());
+    assert!(matches!(
+        intent(serde_json::json!({"kind":"use_details","contactDetails":block})),
+        Ok(OrderIntent::UseDetails {
+            contact_details: Some(_)
+        })
+    ));
+    assert!(matches!(
+        intent(serde_json::json!({"kind":"use_details","contactDetails":null})),
+        Ok(OrderIntent::UseDetails {
+            contact_details: None
+        })
+    ));
+    for wrong in [
+        serde_json::json!({"kind":"use_details"}),
+        serde_json::json!({"kind":"use_details","contactDetails":{"version":"1","lines":[]}}),
+        serde_json::json!({"kind":"use_details","contactDetails":null,"target":null}),
+    ] {
+        assert!(intent(wrong.clone()).is_err(), "{wrong}");
+    }
+}
+
+/// Appends `candidate` as the next revision, naming the given request where one
+/// is given, and reports whether reading it back accepts it. Nothing is kept.
+fn accepts(
+    root: &Path,
+    parent: &DraftView,
+    candidate: &Draft,
+    contact_details_from: Option<Option<Uuid>>,
+) -> bool {
+    let mut candidate = candidate.clone();
+    candidate.request.operation_id = Some(Uuid::new_v4());
+    if let Some(membership) = &candidate.section_membership {
+        let order = order_for(&candidate);
+        let mut record = serde_json::json!(membership);
+        record["included"] = serde_json::json!(order);
+        candidate.section_membership = Some(serde_json::from_value(record).unwrap());
+    }
+    let mut accepted = false;
+    let kept = write::<()>(root, |db| {
+        let draft = RetainedDraft::exact(db, &parent.binding.scope, parent.binding.draft_id)?;
+        let mut prepared = PreparedRevision::new(candidate, &parent.head).unwrap();
+        if let Some(from) = contact_details_from {
+            prepared.revision.contact_details_from = from;
+        }
+        let revision = prepared.append(db, &draft).unwrap();
+        accepted = super::super::super::lookup_in(db, &revision.operation).is_ok();
+        Err(Error::ReviewUnavailable)
+    });
+    assert_eq!(kept, Err(Error::ReviewUnavailable));
+    accepted
+}
+
+#[test]
+fn a_block_without_its_recorded_request_is_refused() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (_, original) = prepared_without_details(root).await;
+        let reversed = original.head.order.iter().rev().cloned().collect();
+        let admitted = stage(root, super::super::request(&original, reversed)).unwrap();
+        settle(root, &admitted).unwrap();
+        let plain = reopen(root, &original);
+
+        let changed = |view: &DraftView, contact_details: Option<DocumentDetails>| {
+            let mut draft = view.review.draft.clone();
+            draft.contact_details = contact_details;
+            draft
+        };
+        let other = block_of(&named("Unrecorded Placeholder"));
+        let refused = |view: &DraftView| {
+            // What the next revision would be without any change of details.
+            assert!(accepts(root, view, &view.review.draft, None));
+            assert!(!accepts(root, view, &changed(view, other.clone()), None));
+            // Naming a request which set nothing, or none at all, does not help.
+            for from in [admitted.request.request_id, Uuid::new_v4()] {
+                assert!(!accepts(
+                    root,
+                    view,
+                    &changed(view, other.clone()),
+                    Some(Some(from))
+                ));
+            }
+        };
+        refused(&plain);
+        let target = plain.head.order[0].clone();
+        let worded = author_occurrence(root, &plain, &target, 1, "Sorted cartons.");
+        refused(&worded);
+        let labels = worded.head.order[1].clone();
+        let hidden = membership_save(root, &worded, omit(&worded, &labels));
+        refused(&hidden);
+
+        // After a request has set details, the revisions which follow hold
+        // exactly those, and keep saying which request it was.
+        let second = named("Second Placeholder");
+        let renamed = give(root, &hidden, &second);
+        let from = renamed.head.contact_details_from;
+        assert!(from.is_some());
+        refused(&renamed);
+        assert!(!accepts(root, &renamed, &changed(&renamed, None), None));
+        assert!(!accepts(
+            root,
+            &renamed,
+            &changed(&renamed, None),
+            Some(None)
+        ));
+        assert!(!accepts(
+            root,
+            &renamed,
+            &changed(&renamed, other.clone()),
+            Some(from)
+        ));
+        let cleared = give(root, &renamed, &Details::default());
+        refused(&cleared);
+        // The request which was replaced no longer counts.
+        assert!(!accepts(
+            root,
+            &cleared,
+            &changed(&cleared, block_of(&second)),
+            Some(from)
+        ));
+    });
+}
+
+#[test]
+fn history_without_the_original_still_checks_a_recorded_block() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (_, original) = prepared_without_details(root).await;
+        let goal_id = Uuid::parse_str(&original.binding.scope.context.selection.goal_id).unwrap();
+        let labels = original.head.order[1].clone();
+        let hidden = membership_save(root, &original, omit(&original, &labels));
+        let renamed = give(root, &hidden, &invented());
+        let page = || {
+            Reviews::default()
+                .catalogue(root, goal_id, None)
+                .map(|page| serde_json::json!(page))
+        };
+        write(root, |db| {
+            db.execute(
+                "DELETE FROM material_reviews WHERE operation=?",
+                [original.root.operation_id.to_string()],
+            )
+            .map_err(|_| Error::StoreUnavailable)
+        })
+        .unwrap();
+        let listed = page().unwrap().to_string();
+        assert!(listed.contains("section_unavailable"), "{listed}");
+        assert!(listed.contains(&renamed.head.operation.operation_id.to_string()));
+        // The request's own record is still required.
+        write(root, |db| {
+            db.execute(
+                "DELETE FROM cv_order_saves WHERE request=?",
+                [renamed.head.operation.operation_id.to_string()],
+            )
+            .map_err(|_| Error::StoreUnavailable)
+        })
+        .unwrap();
+        assert_eq!(page().map(drop), Err(Error::StoreUnavailable));
+    });
+}
+
+#[test]
+fn details_which_do_not_fit_the_record_are_refused_before_anything_is_recorded() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+        let limit = crate::campaign_materials::RECORD_LIMIT;
+        let review = |facts: &[FactChoice]| {
+            Reviews::default()
+                .review(root, material(&adoption, Kind::Cv, facts.to_vec()))
+                .unwrap()
+        };
+        let length =
+            |facts: &[FactChoice]| serde_json::to_string(&review(facts).draft).unwrap().len();
+        // Facts of the longest length until another one would not fit.
+        let mut facts = vec![fact(root, &"a".repeat(2000))];
+        let one = length(&facts);
+        facts.push(fact(root, &"b".repeat(2000)));
+        let mut size = length(&facts);
+        let each = size - one;
+        while size + each < limit {
+            facts.push(fact(root, &"c".repeat(2000)));
+            size += each;
+        }
+        // The last one then leaves room for less than a full set of details.
+        facts.push(fact(root, "d"));
+        let short = length(&facts);
+        let room = 100;
+        facts.pop();
+        facts.push(fact(root, &"e".repeat(1 + (limit - room - short) / 3)));
+        let review = review(&facts);
+        let size = serde_json::to_string(&review.draft).unwrap().len();
+        assert!(size <= limit && limit - size < 2 * room, "{size}");
+        let view = selected(root, &review);
+        let long = Details {
+            name: Some("Long Placeholder".into()),
+            lines: vec!["x".repeat(200), "y".repeat(200), "z".repeat(190)],
+            ..Details::default()
+        };
+        keep_details(root, &long);
+        assert_eq!(
+            stage(root, use_details(&view, block_of(&long))),
+            Err(Error::TooLongWithContactDetails)
+        );
+        assert_eq!(saves(root), 0);
+        // A short name still fits.
+        let short = Details {
+            name: Some("Z".into()),
+            ..Details::default()
+        };
+        give(root, &view, &short);
     });
 }

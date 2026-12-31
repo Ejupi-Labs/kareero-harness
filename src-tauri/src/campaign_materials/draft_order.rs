@@ -3,6 +3,7 @@ use super::{
     Draft, Error, Kind, Operation, Review, Selection, Stored, career_document_db, evidence_digest,
     history_view, lookup_in, storage_schema, store, valid_id, validate_operation,
 };
+use crate::contact_details::{self, DocumentDetails};
 use crate::vacancy_assessment::matching::ObservationVersion;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -273,6 +274,14 @@ pub(crate) struct Revision {
         deserialize_with = "super::present_field"
     )]
     section_membership_digest: Option<String>,
+    /// The request which last gave this draft its contact details. Without it
+    /// the revision holds those of the original review.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_field"
+    )]
+    contact_details_from: Option<Uuid>,
 }
 
 impl Revision {
@@ -298,6 +307,7 @@ impl Revision {
             order,
             authored_wording_digest: None,
             section_membership_digest: None,
+            contact_details_from: parent.and_then(|revision| revision.contact_details_from),
         })
     }
 }
@@ -342,6 +352,9 @@ fn revision_in(db: &Connection, id: Uuid) -> Result<Option<(Uuid, Revision)>, Er
             || OffsetDateTime::parse(&revision.saved_at, &Rfc3339).is_err()
             || (revision.parent.is_none() != (ordinal == 1))
             || revision
+                .contact_details_from
+                .is_some_and(|request| ordinal <= 1 || !valid_id(request))
+            || revision
                 .section_membership_digest
                 .as_ref()
                 .is_some_and(|digest| ordinal <= 1 || !digest_text(digest))
@@ -375,20 +388,77 @@ fn verified_material(
     Ok(material)
 }
 
+/// `original` is the material of the draft's first revision, where the caller
+/// already holds it.
 pub(super) fn check_unauthored_material(
     db: &Connection,
     operation: &Operation,
+    material: &Draft,
+    original: Option<&Draft>,
 ) -> Result<(), Error> {
-    if storage_schema::recognize(db)?.has_cv_drafts()
-        && let Some((_, revision)) = revision_in(db, operation.operation_id)?
-        && (revision.operation != *operation
-            || revision.authored_wording_digest.is_some()
-            || revision.section_membership_digest.is_some()
-            || section_membership::parent_has_membership(db, &revision)?)
+    if !storage_schema::recognize(db)?.has_cv_drafts() {
+        return Ok(());
+    }
+    let Some((draft_id, revision)) = revision_in(db, operation.operation_id)? else {
+        return Ok(());
+    };
+    if revision.operation != *operation
+        || revision.authored_wording_digest.is_some()
+        || revision.section_membership_digest.is_some()
+        || section_membership::parent_has_membership(db, &revision)?
     {
         return Err(Error::StoreUnavailable);
     }
-    Ok(())
+    if revision.ordinal <= 1 {
+        return Ok(());
+    }
+    let draft = RetainedDraft::by_id(db, draft_id)?.ok_or(Error::StoreUnavailable)?;
+    let revision = draft.exact_revision(db, operation)?;
+    let read = match (original, revision.contact_details_from) {
+        (None, None) => {
+            let root = draft
+                .revision(db, draft.root)?
+                .ok_or(Error::StoreUnavailable)?;
+            super::lookup_review_row(db, &root.operation)?
+        }
+        _ => None,
+    };
+    check_contact_details(
+        db,
+        &draft,
+        &revision,
+        material,
+        original.or(read.as_ref().map(|stored| &stored.draft)),
+    )
+}
+
+/// A revision holds the contact details of its original review, or exactly those
+/// of the recorded request which last set them. A missing original leaves the
+/// first of these unproved, as it does the rest of that revision.
+fn check_contact_details(
+    db: &Connection,
+    draft: &RetainedDraft,
+    revision: &Revision,
+    material: &Draft,
+    original: Option<&Draft>,
+) -> Result<(), Error> {
+    let held = &material.contact_details;
+    let agrees = match revision.contact_details_from {
+        None => original.is_none_or(|original| original.contact_details == *held),
+        // The request's row is read by itself: `order_save_in` verifies the
+        // material again and would come back here without end.
+        Some(request) => {
+            let (_, save) = order_row(db, draft, request)?.ok_or(Error::StoreUnavailable)?;
+            let SaveOutcome::Committed { revision: set } = &save.outcome else {
+                return Err(Error::StoreUnavailable);
+            };
+            save.request.intent.contact_details() == Some(held)
+                && set.operation.operation_id == request
+                && (revision.operation.operation_id != request
+                    || (set == revision && revision.parent.as_ref() == Some(&save.request.parent)))
+        }
+    };
+    agrees.then_some(()).ok_or(Error::StoreUnavailable)
 }
 
 pub(super) fn verify_authored_material(
@@ -443,6 +513,7 @@ fn verify_authored_contents(
     wording: &super::cv_wording::AuthoredWording,
     (root_revision, root): (&Revision, &Stored),
 ) -> Result<(), Error> {
+    check_contact_details(db, draft, revision, &stored.draft, Some(&root.draft))?;
     if &root_revision.operation != wording.binding().1
         || root_revision.authored_wording_digest.is_some()
         || DraftScope::from_material(&root.draft)? != draft.scope
@@ -581,6 +652,10 @@ impl RetainedDraft {
             if parent_draft != self.id
                 || previous.operation != *parent
                 || previous.ordinal.checked_add(1) != Some(revision.ordinal)
+                // Contact details are inherited unless this revision's own
+                // request set them.
+                || (revision.contact_details_from != previous.contact_details_from
+                    && revision.contact_details_from != Some(id))
             {
                 return Err(Error::StoreUnavailable);
             }
@@ -639,9 +714,21 @@ pub(crate) struct DraftBinding {
 )]
 pub(crate) enum OrderIntent {
     Reorder,
-    Restore { revision: Operation },
-    OmitSection { target: FactReference },
-    RestoreSection { target: FactReference },
+    Restore {
+        revision: Operation,
+    },
+    OmitSection {
+        target: FactReference,
+    },
+    RestoreSection {
+        target: FactReference,
+    },
+    /// Give the CV the saved contact details, or none, and keep the rest.
+    UseDetails {
+        // Required: an absent member is a mistake, `null` asks for no details.
+        #[serde(deserialize_with = "Option::deserialize")]
+        contact_details: Option<DocumentDetails>,
+    },
 }
 
 impl OrderIntent {
@@ -649,7 +736,25 @@ impl OrderIntent {
         match self {
             Self::OmitSection { target } => Some(MembershipChange::Omit(target)),
             Self::RestoreSection { target } => Some(MembershipChange::Restore(target)),
-            Self::Reorder | Self::Restore { .. } => None,
+            Self::Reorder | Self::Restore { .. } | Self::UseDetails { .. } => None,
+        }
+    }
+
+    /// The details which this request sets, `None` inside for no details.
+    fn contact_details(&self) -> Option<&Option<DocumentDetails>> {
+        match self {
+            Self::UseDetails { contact_details } => Some(contact_details),
+            _ => None,
+        }
+    }
+
+    /// Whether the parent already is what a request without a membership change
+    /// asks for, so that saving it adds no revision.
+    fn changes_nothing(&self, order: &[FactReference], parent: &Revision, held: &Draft) -> bool {
+        match self {
+            Self::Reorder => parent.order == order,
+            Self::UseDetails { contact_details } => held.contact_details == *contact_details,
+            _ => false,
         }
     }
 }
@@ -731,11 +836,12 @@ pub(crate) struct OrderSave {
     outcome: SaveOutcome,
 }
 
-fn order_save_in(
+/// One recorded request of this draft, before anything it names is verified.
+fn order_row(
     db: &Connection,
     draft: &RetainedDraft,
     id: Uuid,
-) -> Result<Option<OrderSave>, Error> {
+) -> Result<Option<(Revision, OrderSave)>, Error> {
     let row = db
         .query_row(
             "SELECT CASE WHEN length(payload_digest)=64 THEN payload_digest END,
@@ -757,7 +863,13 @@ fn order_save_in(
     ) = (payload_digest, record, outcome) else {
         return Err(Error::StoreUnavailable);
     };
-    let request: StageInput = decode_record(&record)?;
+    let request: StageInput = serde_json::from_str(&record).map_err(|_| {
+        if contact_details::from_later_version(&record, "/intent") {
+            Error::LaterVersion
+        } else {
+            Error::StoreUnavailable
+        }
+    })?;
     request.validate().map_err(|_| Error::StoreUnavailable)?;
     if key(&request)? != payload_digest
         || request.request_id != id
@@ -770,25 +882,50 @@ fn order_save_in(
         .exact_revision(db, &request.parent)
         .map_err(|_| Error::StoreUnavailable)?;
     let outcome: SaveOutcome = decode_record(&outcome)?;
-    match (order_refusal(db, draft, &request, &parent)?, &outcome) {
+    Ok(Some((
+        parent,
+        OrderSave {
+            payload_digest,
+            request,
+            outcome,
+        },
+    )))
+}
+
+fn order_save_in(
+    db: &Connection,
+    draft: &RetainedDraft,
+    id: Uuid,
+) -> Result<Option<OrderSave>, Error> {
+    let Some((parent, save)) = order_row(db, draft, id)? else {
+        return Ok(None);
+    };
+    let (request, outcome) = (&save.request, &save.outcome);
+    match (order_refusal(db, draft, request, &parent)?, outcome) {
         (None, SaveOutcome::Pending) => {}
         (Some(expected), SaveOutcome::Refused { reason }) if expected == *reason => {}
         (None, SaveOutcome::Unchanged { revision })
-            if matches!(request.intent, OrderIntent::Reorder)
-                && *revision == parent
-                && revision.order == request.order =>
+            if *revision == parent && revision.order == request.order =>
         {
-            verified_material(db, &draft.scope, revision)?;
+            let material = verified_material(db, &draft.scope, revision)?;
+            if !request
+                .intent
+                .changes_nothing(&request.order, &parent, &material.draft)
+            {
+                return Err(Error::StoreUnavailable);
+            }
         }
         (None, SaveOutcome::Committed { revision })
             if revision.parent.as_ref() == Some(&request.parent)
                 && revision.order == request.order
+                && (request.intent.contact_details().is_none()
+                    || revision.contact_details_from == Some(id))
                 && draft.exact_revision(db, &revision.operation)? == *revision =>
         {
             let material = verified_material(db, &draft.scope, revision)?;
             if request.uses_membership(&parent) {
                 let source = MembershipSource::read(db, draft, &parent)?;
-                let expected = source.project_request(&request, revision.operation.operation_id)?;
+                let expected = source.project_request(request, revision.operation.operation_id)?;
                 if material.draft != expected {
                     return Err(Error::StoreUnavailable);
                 }
@@ -796,11 +933,7 @@ fn order_save_in(
         }
         _ => return Err(Error::StoreUnavailable),
     }
-    Ok(Some(OrderSave {
-        payload_digest,
-        request,
-        outcome,
-    }))
+    Ok(Some(save))
 }
 
 fn order_refusal(
@@ -813,7 +946,9 @@ fn order_refusal(
         let material = verified_material(db, &draft.scope, parent)?;
         return Ok(change.refusal(&material.draft, &input.order));
     }
-    if !permutation(&input.order, &parent.order) {
+    if !permutation(&input.order, &parent.order)
+        || (input.intent.contact_details().is_some() && input.order != parent.order)
+    {
         return Ok(Some(Refusal::InvalidOrder));
     }
     if let OrderIntent::Restore { revision } = &input.intent {
@@ -844,7 +979,15 @@ fn prepare_order_in(
     wording::reject_admitted_key(db, input.request_id)?;
     super::letter_draft::file_claims::require_unused_request(db, input.request_id)?;
     let parent = draft.exact_revision(db, &input.parent)?;
-    verified_material(db, &draft.scope, &parent)?;
+    let held = verified_material(db, &draft.scope, &parent)?.draft;
+    if let Some(contact_details) = input.intent.contact_details() {
+        // The revision takes the request's ID as its own.
+        wording::unused_request(db, input.request_id)?;
+        let mut updated = held;
+        updated.request.operation_id = Some(input.request_id);
+        updated.contact_details.clone_from(contact_details);
+        super::stored_review_record(&updated).map_err(|_| Error::TooLongWithContactDetails)?;
+    }
     if input.uses_membership(&parent) && draft.head(db)? != parent {
         return Err(Error::StaleParent);
     }
@@ -1231,6 +1374,13 @@ pub(crate) fn stage(root: &Path, input: StageInput) -> Result<OrderSave, Error> 
     if let Some(existing) = existing {
         return Ok(existing);
     }
+    // The only moment the saved details are read: saving an admitted request
+    // needs no other file, so a later change cannot leave it pending.
+    if let Some(contact_details) = input.intent.contact_details()
+        && saved_contact_details(root)? != *contact_details
+    {
+        return Err(Error::ContactDetailsChanged);
+    }
     if uses_membership {
         let result =
             section_membership::with_current_membership(root, &input, |source, expires_at| {
@@ -1260,6 +1410,15 @@ pub(crate) fn stage(root: &Path, input: StageInput) -> Result<OrderSave, Error> 
         let draft = RetainedDraft::exact(db, &input.binding.scope, input.binding.draft_id)?;
         prepare_order_in(db, &draft, input)
     })
+}
+
+/// The block which a document prepared now would hold.
+fn saved_contact_details(root: &Path) -> Result<Option<DocumentDetails>, Error> {
+    match contact_details::read(root) {
+        contact_details::Stored::None => Ok(None),
+        contact_details::Stored::Saved { record } => Ok(DocumentDetails::of(&record.details)),
+        contact_details::Stored::Unreadable { .. } => Err(Error::ContactDetailsUnreadable),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1608,13 +1767,25 @@ fn save_at_commit(
             root,
             &admitted.request,
             |source, expires_at| {
-                if matches!(admitted.request.intent, OrderIntent::Reorder)
-                    && parent.order == admitted.request.order
+                let request = &admitted.request;
+                if request.intent.membership_change().is_none()
+                    && request
+                        .intent
+                        .changes_nothing(&request.order, &parent, &source.parent)
                 {
                     return settle_revision(None, expires_at);
                 }
-                let projected = source.project_request(&admitted.request, Uuid::new_v4())?;
-                settle_revision(Some(PreparedRevision::new(projected, &parent)?), expires_at)
+                // A revision which sets contact details is found by its request.
+                let id = match request.intent.contact_details() {
+                    Some(_) => request.request_id,
+                    None => Uuid::new_v4(),
+                };
+                let projected = source.project_request(request, id)?;
+                let mut prepared = PreparedRevision::new(projected, &parent)?;
+                if request.intent.contact_details().is_some() {
+                    prepared.revision.contact_details_from = Some(request.request_id);
+                }
+                settle_revision(Some(prepared), expires_at)
             },
         )
     } else {
@@ -1623,44 +1794,52 @@ fn save_at_commit(
             &input.binding.scope,
             &retained,
             |current, eligibility, facts, expires_at| {
-                let prepared = if matches!(admitted.request.intent, OrderIntent::Reorder)
-                    && parent.order == admitted.request.order
-                {
-                    None
-                } else {
-                    let mut request = current.request;
-                    let original = std::mem::take(&mut request.facts);
-                    request.facts = admitted
-                        .request
-                        .order
-                        .iter()
-                        .map(|reference| {
-                            original
-                                .iter()
-                                .find(|fact| {
-                                    fact.id == reference.id && fact.revision == reference.revision
-                                })
-                                .cloned()
-                                .ok_or(Error::StoreUnavailable)
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    request.operation_id = Some(Uuid::new_v4());
-                    let updated = super::materialize_from_source(
-                        root,
-                        &request,
-                        eligibility,
-                        facts,
-                        Error::StaleRevision,
-                        || Ok(current.source),
-                        current.contact_details.as_ref(),
-                    )?;
-                    let updated = if let Some(wording) = current.authored_wording {
-                        wording.apply(updated).map_err(|_| Error::StaleEvidence)?
+                let intent = &admitted.request.intent;
+                let prepared =
+                    if intent.changes_nothing(&admitted.request.order, &parent, &retained) {
+                        None
+                    } else if let Some(contact_details) = intent.contact_details() {
+                        let mut updated = current;
+                        updated.request.operation_id = Some(admitted.request.request_id);
+                        updated.contact_details.clone_from(contact_details);
+                        let mut prepared = PreparedRevision::new(updated, &parent)?;
+                        prepared.revision.contact_details_from = Some(admitted.request.request_id);
+                        Some(prepared)
                     } else {
-                        updated
+                        let mut request = current.request;
+                        let original = std::mem::take(&mut request.facts);
+                        request.facts = admitted
+                            .request
+                            .order
+                            .iter()
+                            .map(|reference| {
+                                original
+                                    .iter()
+                                    .find(|fact| {
+                                        fact.id == reference.id
+                                            && fact.revision == reference.revision
+                                    })
+                                    .cloned()
+                                    .ok_or(Error::StoreUnavailable)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        request.operation_id = Some(Uuid::new_v4());
+                        let updated = super::materialize_from_source(
+                            root,
+                            &request,
+                            eligibility,
+                            facts,
+                            Error::StaleRevision,
+                            || Ok(current.source),
+                            current.contact_details.as_ref(),
+                        )?;
+                        let updated = if let Some(wording) = current.authored_wording {
+                            wording.apply(updated).map_err(|_| Error::StaleEvidence)?
+                        } else {
+                            updated
+                        };
+                        Some(PreparedRevision::new(updated, &parent)?)
                     };
-                    Some(PreparedRevision::new(updated, &parent)?)
-                };
                 settle_revision(prepared, expires_at)
             },
         )

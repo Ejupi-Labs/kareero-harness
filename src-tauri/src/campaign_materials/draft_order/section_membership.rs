@@ -152,7 +152,12 @@ impl MembershipSource {
         if allowed {
             // Generated operation IDs and request IDs have the same encoded length.
             let projected = self.project_request(input, input.request_id)?;
-            crate::campaign_materials::stored_review_record(&projected)?;
+            crate::campaign_materials::stored_review_record(&projected).map_err(
+                |error| match input.intent.contact_details() {
+                    Some(_) => Error::TooLongWithContactDetails,
+                    None => error,
+                },
+            )?;
         }
         Ok(())
     }
@@ -181,7 +186,11 @@ impl MembershipSource {
             &self.original,
             operation_id,
             self.parent.authored_wording.as_ref(),
-            self.parent.contact_details.as_ref(),
+            request
+                .intent
+                .contact_details()
+                .unwrap_or(&self.parent.contact_details)
+                .as_ref(),
         )
     }
 
@@ -490,7 +499,7 @@ impl SectionMembership {
         revision: &Revision,
         material: &Stored,
     ) -> Result<(), Error> {
-        super::check_unauthored_material(db, &revision.operation)?;
+        super::check_unauthored_material(db, &revision.operation, &material.draft, Some(original))?;
         Self::for_parent(draft.id, root, original, revision, &material.draft)?;
         if docx(&material.draft)? != material.bytes {
             return Err(Error::StoreUnavailable);
@@ -532,7 +541,7 @@ impl SectionMembership {
         {
             return Err(Error::StoreUnavailable);
         }
-        Ok(())
+        super::check_contact_details(db, draft, revision, &material.draft, Some(original))
     }
 
     pub(super) fn verify_predecessor(

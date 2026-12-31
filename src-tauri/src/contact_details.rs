@@ -87,10 +87,6 @@ impl From<DocumentDetails> for VersionedDetails {
 
 impl DocumentDetails {
     /// The block for saved details, and none when nothing is saved.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no document is prepared with contact details yet")
-    )]
     pub(crate) fn of(details: &Details) -> Option<Self> {
         Self::try_from(VersionedDetails::One(details.clone())).ok()
     }

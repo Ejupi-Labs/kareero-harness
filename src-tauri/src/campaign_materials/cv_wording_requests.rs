@@ -94,7 +94,20 @@ pub(in crate::campaign_materials) fn reject_admitted_key(
     db: &Connection,
     request: Uuid,
 ) -> Result<(), Error> {
-    if storage_schema::recognize(db)?.has_cv_wording()
+    let catalogue = storage_schema::recognize(db)?;
+    // A request which sets contact details gives its ID to the revision it saves.
+    if catalogue.has_cv_drafts()
+        && db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM cv_order_saves WHERE request=?1)",
+                [request.to_string()],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|_| Error::StoreUnavailable)?
+    {
+        return Err(Error::RequestConflict);
+    }
+    if catalogue.has_cv_wording()
         && db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM cv_wording_saves WHERE request=?1)",
@@ -108,7 +121,7 @@ pub(in crate::campaign_materials) fn reject_admitted_key(
     Ok(())
 }
 
-fn unused_request(db: &Connection, request: Uuid) -> Result<(), Error> {
+pub(super) fn unused_request(db: &Connection, request: Uuid) -> Result<(), Error> {
     if db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM cv_order_saves WHERE request=?1)

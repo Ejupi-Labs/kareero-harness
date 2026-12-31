@@ -1128,7 +1128,7 @@ fn verify_ordinary(
     if let Some(wording) = &stored.draft.authored_wording {
         draft_order::verify_authored_material(db, operation, stored, wording)
     } else {
-        draft_order::check_unauthored_material(db, operation)
+        draft_order::check_unauthored_material(db, operation, &stored.draft, None)
     }
 }
 
