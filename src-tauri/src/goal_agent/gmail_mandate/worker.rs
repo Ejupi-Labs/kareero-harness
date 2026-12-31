@@ -2177,6 +2177,8 @@ pub(crate) mod tests {
             drop(messages);
             assert_eq!(document_counts(root, &sent).1, 1);
         }
+        // A qualifying publication of the first employer, to ask about it later.
+        let mut probe = None;
         for (mandate, expected) in [
             (&first, "held"),
             (&second, "held"),
@@ -2186,13 +2188,18 @@ pub(crate) mod tests {
         ] {
             let ready = next_ready(root, now()).unwrap().unwrap();
             assert_eq!(&ready.mandate.id, mandate);
+            let source = ready.source(root, now()).ok().map(|(_, source)| source);
             assert_eq!(
                 run(root, &ready, &mail, now, |claim| Some(claim()))
                     .await
                     .unwrap()["status"],
                 expected
             );
+            if let Some(source) = source.filter(|s| s.identity.tenant == "first-bakery") {
+                probe = Some((ready, source));
+            }
         }
+        let probe = probe.expect("a qualifying publication of the first employer");
         let grants = list(root, goal, now(), true).unwrap();
         for (id, delta, status) in [(&first, 1800, "active"), (&second, 2700, "cap_reached")] {
             let row = grants["mandates"]
@@ -2207,22 +2214,14 @@ pub(crate) mod tests {
         }
         assert!(next_ready(root, now()).unwrap().is_none());
         control("revoke", &first, 3);
-        let held = |mandate: &str| {
+        // The question the worker asks before it sends for a new employer.
+        let held = || {
             Store::new(root)
-                .read_history(|db| {
-                    Ok(db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM gmail_mandates
-                            WHERE json_extract(record,'$.review.draft.tenant')='first-bakery'
-                              AND json_extract(record,'$.employerReleased') IS NOT 1)
-                         AND EXISTS(SELECT 1 FROM gmail_mandates WHERE id=?1)",
-                        [mandate],
-                        |row| row.get::<_, bool>(0),
-                    )?)
-                })
+                .read_history(|db| probe.0.has_specific_approval(db, &probe.1))
                 .unwrap()
                 .unwrap()
         };
-        assert!(held(&first));
+        assert!(held());
         let include = |mandate: &str, revision: u64, request: &str| {
             invoke(
                 json!({"version":1,"action":"control","goalId":goal,"requestId":request,
@@ -2240,7 +2239,7 @@ pub(crate) mod tests {
             "mandate_unavailable"
         );
         control("revoke", &replacement, 1);
-        assert!(held(&first));
+        assert!(held());
         let before = document_counts(root, &mail);
         let request = new_id();
         let included = include(&first, 4, &request).unwrap();
@@ -2251,7 +2250,7 @@ pub(crate) mod tests {
             include(&first, 5, &new_id()).unwrap_err().code,
             "mandate_unavailable"
         );
-        assert!(!held(&first));
+        assert!(!held());
         assert_eq!(document_counts(root, &mail), before);
         let fresh = review(
             "first-bakery",

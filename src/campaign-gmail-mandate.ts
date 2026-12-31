@@ -70,8 +70,8 @@ const waiting: Record<string, string> = {
   campaign_expired: 'This campaign revision has expired. Revoke this approval, then approve one for a current campaign.',
   campaign_changed: 'The campaign or its criteria changed. Revoke this approval, then review the current campaign.',
   campaign_unreadable: 'Kareero could not read this campaign just now. Choose Refresh.',
-  employer_excluded: 'This approval writes to an employer you excluded. Revoke it, or allow the employer again under Excluded employers on the goal.',
-  employer_exclusions_need_domains: 'While you exclude an employer, an approval for new employers must be limited to named email domains. Revoke it and approve one with domains, or allow the employer again under Excluded employers on the goal.',
+  employer_excluded: 'This approval writes to an employer you excluded. Revoke it, or allow the employer again under Excluded employers on the goal page.',
+  employer_exclusions_need_domains: 'While you exclude an employer, an approval for new employers must be limited to named email domains. Revoke it and approve one with domains, or allow the employer again under Excluded employers on the goal page.',
   employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sends nothing. Close Kareero and open it again.',
 };
 const errors: Record<string, string> = {

@@ -1,4 +1,4 @@
-import { createNeverApply, exclusionRefusal } from './never-apply';
+import { asksAboutEmployer, createEmployerAnswer, createNeverApply, exclusionRefusal } from './never-apply';
 import { personalLetterRefusal } from './personal-letter-delivery';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
 import { revealWorkspaceControl } from './workspace-focus';
@@ -137,7 +137,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   feedback.dataset.deliveryFocus = 'status';
   const steps = element('div');
   steps.className = 'delivery-steps';
-  browser.append(bar, feedback, steps);
+  const employerAnswer = element('div');
+  browser.append(bar, feedback, employerAnswer, steps);
   const proof = element('section');
   proof.className = 'delivery-evidence';
   proof.hidden = true;
@@ -305,6 +306,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       pending = { requestId: command.requestId, review: state };
     }
     working = true;
+    if (command.action !== 'status') employerAnswer.replaceChildren();
     const leavingStep = steps.contains(doc.activeElement);
     const progress = command.action === 'status' ? 'Checking saved application status…'
       : command.action === 'review' ? 'Checking the selected information…'
@@ -334,6 +336,10 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       if (disposed) return;
       failed = true;
       const refused = error as { code?: unknown; letterVersion?: unknown } | null;
+      if (asksAboutEmployer(refused?.code)) {
+        employerAnswer.replaceChildren(createEmployerAnswer(doc,
+          { goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId }));
+      }
       message = exclusionRefusal(refused?.code) ?? (refused?.code === 'personal_letter_not_delivered'
         ? personalLetterRefusal(typeof refused.letterVersion === 'string' ? refused.letterVersion : undefined)
         : pending

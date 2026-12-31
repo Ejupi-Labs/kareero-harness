@@ -59,7 +59,27 @@ fn a_name_alone_asks_in_a_reviewed_send_and_waits_in_an_automatic_one() {
         ),
         Some(NEEDS_ANSWER)
     );
-    for alike in ["Acme Bakery Holdings", "The Acme Bakery", "AcmeBakeryGroup"] {
+    // A legal form, or anything else, written after the whole name.
+    for longer in [
+        "Acme Bakery Holdings",
+        "Acme Bakery, Inc.",
+        "Acme Bakery GmbH",
+    ] {
+        assert_eq!(
+            verdict(&list, &employer(longer), REVIEWED),
+            Some(NEEDS_ANSWER),
+            "{longer}"
+        );
+    }
+    assert_eq!(
+        verdict(
+            &[exclusion("Acme Bakery Ltd")],
+            &employer("Acme Bakery"),
+            REVIEWED
+        ),
+        Some(NEEDS_ANSWER)
+    );
+    for alike in ["The Acme Bakery", "AcmeBakeryGroup"] {
         assert_eq!(verdict(&list, &employer(alike), REVIEWED), None, "{alike}");
         assert_eq!(
             verdict(&list, &employer(alike), AUTOMATIC),
@@ -76,8 +96,145 @@ fn a_name_alone_asks_in_a_reviewed_send_and_waits_in_an_automatic_one() {
         ),
         Some(NEEDS_ANSWER)
     );
-    for other in ["Coastal Laboratory", "Acme", "Am"] {
+    for other in ["Coastal Laboratory", "Bakery", "Am"] {
         assert_eq!(verdict(&list, &employer(other), REVIEWED), None, "{other}");
+    }
+}
+
+#[test]
+fn accents_and_letters_often_typed_without_them_still_match() {
+    for (typed, named) in [
+        ("Nestle", "Nestl\u{e9}"),
+        ("Societe Generale", "Soci\u{e9}t\u{e9} G\u{e9}n\u{e9}rale"),
+        ("Muller", "M\u{fc}ller"),
+        ("GROSSMANN", "Gro\u{df}mann"),
+        ("Orsted", "\u{d8}rsted"),
+        ("Lodz Bakery", "\u{141}\u{f3}d\u{17a} Bakery"),
+        ("Isik", "I\u{15f}\u{131}k"),
+        // Arabic and Hebrew written with and without their points.
+        (
+            "\u{645}\u{62d}\u{645}\u{62f}",
+            "\u{645}\u{64f}\u{62d}\u{64e}\u{645}\u{651}\u{62f}",
+        ),
+        (
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            "\u{5e9}\u{5b8}\u{5c1}\u{5dc}\u{5d5}\u{5b9}\u{5dd}",
+        ),
+    ] {
+        for (excluded, employer_name) in [(typed, named), (named, typed)] {
+            for contact in [REVIEWED, AUTOMATIC] {
+                assert_eq!(
+                    verdict(&[exclusion(excluded)], &employer(employer_name), contact),
+                    Some(NEEDS_ANSWER),
+                    "{excluded} {employer_name}"
+                );
+            }
+        }
+    }
+    // A mark which makes another letter of the script is kept.
+    for (a, b) in [
+        ("\u{30ab}\u{30ad}", "\u{30ac}\u{30ad}"),
+        ("\u{915}\u{92e}", "\u{915}\u{93e}\u{92e}"),
+    ] {
+        assert!(!same_name(a, b), "{a} {b}");
+    }
+}
+
+#[test]
+fn a_host_which_many_organisations_share_never_names_an_employer() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    for domain in [
+        "hotmail.it",
+        "hotmail.co.uk",
+        "yahoo.co.uk",
+        "yahoo.it",
+        "yahoo.fr",
+        "outlook.fr",
+        "live.it",
+        "gmx.at",
+        "t-online.de",
+        "virgilio.it",
+        "co.uk",
+        "com.au",
+        "co.jp",
+        "com.br",
+        "uk.linkedin.com",
+        "it.indeed.com",
+        "indeed.co.uk",
+    ] {
+        assert_eq!(
+            execute(root, add_input(GOAL, "Acme", Some(domain), false))
+                .unwrap_err()
+                .code,
+            "employer_domain_shared",
+            "{domain}"
+        );
+    }
+    for own in [
+        "acme.co.uk",
+        "acme.com.au",
+        "acme.it",
+        "careers.acme.example",
+    ] {
+        assert!(!shared(own), "{own}");
+    }
+}
+
+#[test]
+fn an_approval_whose_every_domain_is_excluded_is_held() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    for domain in ["first.example", "second.example"] {
+        execute(root, add_input(GOAL, domain, Some(domain), false)).unwrap();
+    }
+    let hold = |domains: &[&str]| {
+        let domains: Vec<String> = domains.iter().map(|d| (*d).to_owned()).collect();
+        Store::new(root)
+            .read_history(|db| Ok(approval_hold(db, GOAL, None, None, Some(&domains))))
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        hold(&["first.example", "jobs.second.example"]),
+        Some(EXCLUDED)
+    );
+    assert_eq!(hold(&["first.example", "third.example"]), None);
+    assert_eq!(hold(&[]), Some(NEEDS_DOMAINS));
+}
+
+#[test]
+fn the_list_says_what_of_a_job_an_entry_matches() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    execute(root, add_input(GOAL, "Acme", Some("acme.example"), false)).unwrap();
+    execute(root, add_input(GOAL, "Coastal Laboratory", None, false)).unwrap();
+    let listed = execute(
+        root,
+        Input::List {
+            goal_id: GOAL.into(),
+            vacancy_id: Some("first".into()),
+            recipient: Some("jobs@acme.example".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(listed["entries"][0]["matches"], "domain");
+    assert!(listed["entries"][1].get("matches").is_none());
+}
+
+/// Senders read the history in the local data folder. On Windows the other data
+/// folder is a different place, so nothing may save or read there.
+#[test]
+fn no_command_opens_another_data_folder_than_the_senders() {
+    let mut files = Vec::new();
+    read(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    for (name, code) in files {
+        for other in [".app_data_dir(", ".data_dir("] {
+            assert!(!code.contains(other), "{name} opens {other}");
+        }
     }
 }
 
@@ -375,19 +532,36 @@ fn a_list_which_cannot_be_read_refuses_to_send() {
             .code,
         UNREADABLE
     );
+    // The entry stays visible, another can be saved, and removing it lifts the refusal.
+    let listed = execute(
+        root,
+        Input::List {
+            goal_id: GOAL.into(),
+            vacancy_id: Some("first".into()),
+            recipient: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(listed["entries"][0]["damaged"], true);
+    let saved = execute(root, add_input(GOAL, "Coastal Laboratory", None, false)).unwrap();
+    assert_eq!(saved["entries"].as_array().unwrap().len(), 2);
     assert_eq!(
-        execute(
-            root,
-            Input::List {
-                goal_id: GOAL.into(),
-                vacancy_id: None,
-                recipient: None
-            }
-        )
-        .unwrap_err()
-        .code,
+        history::claim_portal(root, &source(GOAL, "first"), &new_id())
+            .unwrap_err()
+            .code,
         UNREADABLE
     );
+    for entry in saved["entries"].as_array().unwrap() {
+        execute(
+            root,
+            Input::Remove {
+                goal_id: GOAL.into(),
+                id: entry["id"].as_str().unwrap().into(),
+            },
+        )
+        .unwrap();
+    }
+    history::claim_portal(root, &source(GOAL, "first"), &new_id()).unwrap();
 }
 
 #[test]
@@ -407,61 +581,123 @@ fn a_history_from_a_later_version_is_refused() {
     );
 }
 
-/// Every application leaves through a claim, and only the claim writes the
-/// sending record. A new sender which skips either fails here.
-#[test]
-fn nothing_hands_an_application_over_without_claiming_it() {
-    fn read(dir: &Path, files: &mut Vec<(String, String)>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            let name = path.to_string_lossy().replace('\\', "/");
-            if path.is_dir() {
-                read(&path, files);
-            } else if name.ends_with(".rs") && !name.contains("test") {
-                let text = std::fs::read_to_string(&path).unwrap();
-                // Unit tests at the end of a file are not senders.
-                let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
-                let code = code.split("#[cfg(test)]\npub(crate) mod tests").next();
-                files.push((name, code.unwrap().to_owned()));
-            }
+/// Each source file outside the tests, with its code.
+fn read(dir: &Path, files: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.to_string_lossy().replace('\\', "/");
+        if path.is_dir() {
+            read(&path, files);
+        } else if name.ends_with(".rs") && !name.contains("test") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Unit tests at the end of a file are not senders.
+            let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
+            let code = code.split("#[cfg(test)]\npub(crate) mod tests").next();
+            let name = name.rsplit_once("/src/").unwrap().1.to_owned();
+            files.push((name, code.unwrap().to_owned()));
         }
     }
+}
+
+/// Every application leaves through a claim, and only the claim writes the
+/// sending record. A new call which can hand something to a provider fails
+/// here until the person adding it has looked at the claim before it and
+/// counted it.
+#[test]
+fn nothing_hands_an_application_over_without_claiming_it() {
     let mut files = Vec::new();
     read(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
         &mut files,
     );
-    let holding = |needle: &str| {
-        let mut found: Vec<&str> = files
+    let calls = |needle: &str, only: &str| {
+        let mut found: Vec<(&str, usize)> = files
             .iter()
-            .filter(|(_, code)| code.contains(needle))
-            .map(|(name, _)| name.rsplit_once("/src/").unwrap().1)
+            .filter(|(_, code)| code.contains(only))
+            .map(|(name, code)| (name.as_str(), code.matches(needle).count()))
+            .filter(|(_, count)| *count > 0)
             .collect();
         found.sort_unstable();
         found
     };
-    assert_eq!(
-        holding("INSERT INTO submission_sources"),
-        ["goal_agent/history.rs"]
+    let check = |needle: &str, only: &str, expected: &[(&str, usize)]| {
+        assert_eq!(calls(needle, only), expected, "{needle}");
+    };
+    check(
+        "INSERT INTO submission_sources",
+        "",
+        &[("goal_agent/history.rs", 1)],
     );
-    // A message is handed to the mail provider beside the claim which admits it.
-    assert_eq!(
-        holding("dispatch(mail,"),
-        [
-            "goal_agent/delivery.rs",
-            "goal_agent/gmail_mandate/worker.rs"
-        ]
+    check(
+        "claim_application(",
+        "",
+        &[
+            ("goal_agent/companion_application.rs", 1),
+            ("goal_agent/delivery.rs", 1),
+            ("goal_agent/gmail_mandate/worker.rs", 1),
+            ("goal_agent/history.rs", 2),
+        ],
     );
-    // A portal submission follows its claim.
-    assert_eq!(holding("portal.submit("), ["application_actions.rs"]);
-    assert_eq!(
-        holding("claim_application("),
-        [
-            "goal_agent/companion_application.rs",
-            "goal_agent/delivery.rs",
-            "goal_agent/gmail_mandate/worker.rs",
-            "goal_agent/history.rs",
-        ]
+    check(
+        "claim_portal(",
+        "",
+        &[("application_actions.rs", 1), ("goal_agent/history.rs", 1)],
     );
-    assert_eq!(holding("claim_portal(")[0], "application_actions.rs");
+    // A message reaches a mail provider through these calls.
+    check(
+        "send_expiring(",
+        "",
+        &[
+            ("goal_agent/delivery.rs", 2),
+            ("goal_agent/providers.rs", 2),
+        ],
+    );
+    check(
+        "send_with_existing_timeout(",
+        "",
+        &[("goal_agent/delivery.rs", 3)],
+    );
+    check(
+        "dispatch(mail,",
+        "",
+        &[
+            ("goal_agent/delivery.rs", 2),
+            ("goal_agent/gmail_mandate/worker.rs", 1),
+        ],
+    );
+    check(
+        ".send(",
+        "Envelope",
+        &[
+            ("campaign/draft_order_fixture.rs", 2),
+            ("goal_agent/delivery.rs", 1),
+            ("goal_agent/mail_calibration.rs", 1),
+            ("goal_agent/network_mail_journey.rs", 1),
+            ("goal_agent/providers.rs", 1),
+        ],
+    );
+    // A portal submission, a filled form and the records of the larger,
+    // unavailable exclusion feature.
+    check(
+        ".submit(",
+        "",
+        &[
+            ("application_actions.rs", 1),
+            ("bin/browser_session/application_delivery.rs", 1),
+            ("saved_goal_entries/feature/employer_decisions.rs", 1),
+            (
+                "saved_goal_entries/feature/employer_decisions/history.rs",
+                1,
+            ),
+        ],
+    );
+    // Personal data is placed in an employer's form.
+    check(
+        "reserve_placement(",
+        "",
+        &[
+            ("goal_agent/companion_application.rs", 1),
+            ("goal_agent/companion_delivery.rs", 1),
+        ],
+    );
 }

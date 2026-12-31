@@ -84,6 +84,25 @@ it('names a personal letter that cannot be placed and says what to do instead', 
   expect(deliver.mock.calls.map(([, command]) => command.action)).toEqual(['status', 'open', 'review', 'place']);
 });
 
+it('offers the answer beside a placement refused until the employer is named', async () => {
+  delivery(command => {
+    switch (command.action) {
+      case 'status': return { kind: 'ready' };
+      case 'open': return form;
+      case 'review': return { ...review, kind: 'review' };
+      default: return Promise.reject({ code: 'employer_unknown' });
+    }
+  });
+  await reachReview();
+  const answer = () => Array.from(root.querySelectorAll('button'))
+    .filter(node => node.textContent === 'This job is not from an excluded employer' && !node.closest('[hidden]'));
+  expect(answer()).toHaveLength(0);
+  click('place');
+  await flush();
+  expect(root.textContent).toContain('This job does not name its employer');
+  expect(answer()).toHaveLength(1);
+});
+
 it('opens an exact packet by a passive read and makes placement and submission separate choices', async () => {
   const { deliver } = delivery(command => {
     switch (command.action) {

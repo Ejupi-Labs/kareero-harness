@@ -8,7 +8,7 @@ use super::{
 use crate::{
     manual_listings::ListingStore, vacancy_assessment::EvidenceSource, vacancy_store::VacancyStore,
 };
-use icu_normalizer::ComposingNormalizerBorrowed;
+use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,7 +35,7 @@ pub(super) const UNREADABLE: &str = "employer_exclusions_unavailable";
 
 /// The version of the history which can hold exclusions.
 const VERSION: i64 = 5;
-const MAX_EXCLUSIONS: i64 = 500;
+const MAX_EXCLUSIONS: usize = 500;
 
 /// Sites which host many employers, and public mail providers. Neither can say
 /// who an employer is. A tenant's own subdomain, such as a hosted careers site,
@@ -111,8 +111,27 @@ const SHARED_HOSTS: &[&str] = &[
     "orange.fr",
     "free.fr",
     "libero.it",
+    "virgilio.it",
+    "t-online.de",
+    "laposte.net",
+    "wanadoo.fr",
+    "wp.pl",
+    "seznam.cz",
+    "sapo.pt",
+    "btinternet.com",
+    "comcast.net",
     "uol.com.br",
     "bluewin.ch",
+];
+
+/// Providers which use one name under the endings of many countries.
+const MAIL_FAMILIES: &[&str] = &["gmx", "hotmail", "live", "outlook", "yahoo"];
+const JOB_SITE_FAMILIES: &[&str] = &["glassdoor", "indeed", "linkedin", "monster"];
+
+/// Second levels under which a country's many organisations register, as in
+/// `co.uk` or `com.au`.
+const SECOND_LEVELS: &[&str] = &[
+    "ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "ne", "net", "or", "org",
 ];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -168,11 +187,47 @@ struct Job {
     hosts: Vec<String>,
 }
 
-/// The words of a name, without case, spacing or punctuation.
+/// Marks which are often left out in typing: the accents of Latin, Greek and
+/// Cyrillic letters, and the Hebrew and Arabic points. Marks which another
+/// script needs to tell words apart are kept.
+fn optional_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{300}'..='\u{36f}'
+            | '\u{591}'..='\u{5bd}'
+            | '\u{5bf}'..='\u{5c7}'
+            | '\u{640}'
+            | '\u{64b}'..='\u{65f}'
+            | '\u{670}'
+            | '\u{1ab0}'..='\u{1aff}'
+            | '\u{1dc0}'..='\u{1dff}'
+    )
+}
+
+/// The words of a name, without case, spacing, punctuation or accents.
 fn words(name: &str) -> Vec<String> {
-    ComposingNormalizerBorrowed::new_nfkc()
+    let mut plain = String::new();
+    for c in DecomposingNormalizerBorrowed::new_nfkd()
         .normalize(name)
         .to_lowercase()
+        .chars()
+    {
+        match c {
+            c if optional_mark(c) => {}
+            'ß' => plain.push_str("ss"),
+            'æ' => plain.push_str("ae"),
+            'œ' => plain.push_str("oe"),
+            'þ' => plain.push_str("th"),
+            'ø' => plain.push('o'),
+            'ł' => plain.push('l'),
+            'đ' | 'ð' => plain.push('d'),
+            'ħ' => plain.push('h'),
+            'ı' => plain.push('i'),
+            c => plain.push(c),
+        }
+    }
+    ComposingNormalizerBorrowed::new_nfkc()
+        .normalize(&plain)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
@@ -182,6 +237,20 @@ fn words(name: &str) -> Vec<String> {
 fn same_name(a: &str, b: &str) -> bool {
     let a = words(a).concat();
     !a.is_empty() && a == words(b).concat()
+}
+
+/// The fewest letters of a shortened name which mean something.
+fn enough(joined: &str) -> usize {
+    if joined.is_ascii() { 4 } else { 2 }
+}
+
+/// One name begins with the other as whole words and goes on, as with a legal
+/// form written after it.
+fn leading_name(a: &str, b: &str) -> bool {
+    let (a, b) = (words(a), words(b));
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let joined = short.concat();
+    !joined.is_empty() && joined.chars().count() >= enough(&joined) && long.starts_with(&short)
 }
 
 /// One name holds the other: as whole words, or as a run long enough to mean
@@ -197,9 +266,8 @@ fn similar_name(a: &str, b: &str) -> bool {
     if joined.is_empty() {
         return false;
     }
-    let enough = if joined.is_ascii() { 4 } else { 2 };
     long.windows(short.len()).any(|run| run == short)
-        || (joined.chars().count() >= enough && long.concat().contains(&joined))
+        || (joined.chars().count() >= enough(&joined) && long.concat().contains(&joined))
 }
 
 /// The host of a web address, mail address or bare domain, in one spelling.
@@ -216,8 +284,29 @@ fn host(value: &str) -> Option<String> {
     host.contains('.').then(|| host.to_owned())
 }
 
+/// Whether many unrelated organisations register under this ending.
+fn shared_ending(host: &str) -> bool {
+    host.split_once('.')
+        .is_some_and(|(second, country)| country.len() == 2 && SECOND_LEVELS.contains(&second))
+}
+
+/// Whether a host is a provider's name under a country's or a general ending.
+fn of_family(host: &str, families: &[&str]) -> bool {
+    host.split_once('.').is_some_and(|(name, ending)| {
+        families.contains(&name) && (!ending.contains('.') || shared_ending(ending))
+    })
+}
+
+/// A host which cannot say who an employer is.
 fn shared(host: &str) -> bool {
     SHARED_HOSTS.contains(&host)
+        || shared_ending(host)
+        || of_family(host, MAIL_FAMILIES)
+        || of_family(host, JOB_SITE_FAMILIES)
+        // A job site's address for one country, such as `uk.linkedin.com`.
+        || host.split_once('.').is_some_and(|(country, site)| {
+            country.len() == 2 && of_family(site, JOB_SITE_FAMILIES)
+        })
 }
 
 /// The job board account a publication address belongs to.
@@ -326,6 +415,45 @@ fn job(root: &Path, goal: &str, vacancy: &str, source: Option<&EvidenceSource>) 
     Ok(found)
 }
 
+/// What of a job one exclusion refuses outright, whatever the name or answer.
+fn refusing_match(
+    excluded: &Exclusion,
+    job: &Job,
+    goal: &str,
+    vacancy: &str,
+    recipient: Option<&str>,
+) -> Option<&'static str> {
+    if excluded
+        .job
+        .as_ref()
+        .is_some_and(|(g, v)| g == goal && v == vacancy)
+    {
+        Some("job")
+    } else if excluded
+        .board
+        .as_ref()
+        .is_some_and(|board| job.boards.iter().any(|other| same_board(board, other)))
+    {
+        Some("board")
+    } else {
+        excluded
+            .domain
+            .as_ref()
+            .is_some_and(|domain| {
+                job.hosts
+                    .iter()
+                    .map(String::as_str)
+                    .chain(recipient)
+                    .any(|host| within(host, domain))
+            })
+            .then_some("domain")
+    }
+}
+
+fn asks_name(a: &str, b: &str) -> bool {
+    same_name(a, b) || leading_name(a, b)
+}
+
 /// The refusal for one job, or nothing when it may be applied to.
 fn decide(
     list: &[Exclusion],
@@ -339,23 +467,10 @@ fn decide(
         return None;
     }
     let recipient = contact.recipient.and_then(host);
-    let excluded = list.iter().any(|excluded| {
-        excluded
-            .job
-            .as_ref()
-            .is_some_and(|(g, v)| g == goal && v == vacancy)
-            || excluded
-                .board
-                .as_ref()
-                .is_some_and(|board| job.boards.iter().any(|other| same_board(board, other)))
-            || excluded.domain.as_ref().is_some_and(|domain| {
-                job.hosts
-                    .iter()
-                    .chain(&recipient)
-                    .any(|host| within(host, domain))
-            })
-    });
-    if excluded {
+    if list
+        .iter()
+        .any(|item| refusing_match(item, job, goal, vacancy, recipient.as_deref()).is_some())
+    {
         return Some(EXCLUDED);
     }
     if contact.mode == (Mode::Automatic { any_domain: true }) {
@@ -365,7 +480,7 @@ fn decide(
     let named = |alike: fn(&str, &str) -> bool| {
         open().any(|item| job.names.iter().any(|name| alike(&item.name, name)))
     };
-    if named(same_name) || (contact.mode != Mode::Reviewed && named(similar_name)) {
+    if named(asks_name) || (contact.mode != Mode::Reviewed && named(similar_name)) {
         return Some(NEEDS_ANSWER);
     }
     (job.names.is_empty() && open().next().is_some()).then_some(UNKNOWN)
@@ -375,8 +490,11 @@ fn holds_exclusions(db: &Connection) -> Result<bool> {
     Ok(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? >= VERSION)
 }
 
-/// The exclusions which apply to a goal.
-fn applicable(db: &Connection, goal: &str) -> Result<Vec<Exclusion>> {
+/// One saved exclusion: its identity, its scope and its record, which is
+/// absent when it cannot be read.
+type Row = (String, Option<String>, Option<Exclusion>);
+
+fn rows(db: &Connection, goal: &str) -> Result<Vec<Row>> {
     if !holds_exclusions(db)? {
         return Ok(Vec::new());
     }
@@ -393,13 +511,32 @@ fn applicable(db: &Connection, goal: &str) -> Result<Vec<Exclusion>> {
     })?;
     rows.map(|row| {
         let (id, scope, record) = row?;
-        let item: Exclusion = serde_json::from_str(&record).map_err(|_| unavailable())?;
-        if item.id != id || item.goal_id != scope {
-            return Err(unavailable());
-        }
-        Ok(item)
+        let item = serde_json::from_str::<Exclusion>(&record)
+            .ok()
+            .filter(|item| item.id == id && item.goal_id == scope);
+        Ok((id, scope, item))
     })
     .collect()
+}
+
+/// The exclusions which apply to a goal. One which cannot be read refuses all.
+fn applicable(db: &Connection, goal: &str) -> Result<Vec<Exclusion>> {
+    rows(db, goal)?
+        .into_iter()
+        .map(|(_, _, item)| item.ok_or_else(unavailable))
+        .collect()
+}
+
+/// The list as a person reads it. An entry which cannot be read stays visible,
+/// so that it can be removed.
+fn entries(db: &Connection, goal: &str) -> Result<Vec<Value>> {
+    rows(db, goal)?
+        .into_iter()
+        .map(|(id, scope, item)| match item {
+            Some(item) => serde_json::to_value(item).map_err(|_| unavailable()),
+            None => Ok(json!({"id": id, "goalId": scope, "damaged": true})),
+        })
+        .collect()
 }
 
 fn answered(db: &Connection, goal: &str, vacancy: &str) -> Result<HashSet<String>> {
@@ -456,7 +593,8 @@ pub(super) fn approval_hold(
     goal: &str,
     board: Option<&str>,
     mailbox: Option<&str>,
-    any_domain: bool,
+    // The email domains an approval for new employers allows; none means any.
+    domains: Option<&[String]>,
 ) -> Option<&'static str> {
     let Ok(list) = applicable(db, goal) else {
         return Some(UNREADABLE);
@@ -466,21 +604,33 @@ pub(super) fn approval_hold(
         tenant: tenant.into(),
     });
     let mail = mailbox.and_then(host);
-    let excluded = list.iter().any(|item| {
-        item.board
-            .as_ref()
-            .zip(board.as_ref())
-            .is_some_and(|(a, b)| same_board(a, b))
-            || item
-                .domain
-                .as_ref()
-                .zip(mail.as_ref())
-                .is_some_and(|(domain, host)| within(host, domain))
+    let excluded_domain = |name: &str| {
+        list.iter()
+            .filter_map(|item| item.domain.as_deref())
+            .any(|domain| within(name, domain))
+    };
+    let every_domain = domains.is_some_and(|allowed| {
+        !allowed.is_empty()
+            && allowed
+                .iter()
+                .all(|name| host(name).is_some_and(|name| excluded_domain(&name)))
     });
+    let excluded = every_domain
+        || list.iter().any(|item| {
+            item.board
+                .as_ref()
+                .zip(board.as_ref())
+                .is_some_and(|(a, b)| same_board(a, b))
+                || item
+                    .domain
+                    .as_ref()
+                    .zip(mail.as_ref())
+                    .is_some_and(|(domain, host)| within(host, domain))
+        });
     if excluded {
         Some(EXCLUDED)
     } else {
-        (any_domain && !list.is_empty()).then_some(NEEDS_DOMAINS)
+        (domains.is_some_and(<[String]>::is_empty) && !list.is_empty()).then_some(NEEDS_DOMAINS)
     }
 }
 
@@ -536,18 +686,35 @@ fn vacancy_key(value: &str) -> Result<()> {
 }
 
 fn view(root: &Path, goal: &str, vacancy: Option<&str>, recipient: Option<&str>) -> Result<Value> {
-    let entries = Store::new(root)
-        .read_history(|db| applicable(db, goal))
+    let mut entries = Store::new(root)
+        .read_history(|db| entries(db, goal))
         .map_err(|_| AgentError::new(UNREADABLE))?
         .unwrap_or_default();
     let described = vacancy
         .map(|vacancy| {
             let found = job(root, goal, vacancy, None)?;
+            let recipient = recipient.and_then(host);
+            for entry in &mut entries {
+                let Ok(item) = Exclusion::deserialize(&*entry) else {
+                    continue;
+                };
+                let matched = refusing_match(&item, &found, goal, vacancy, recipient.as_deref())
+                    .or_else(|| {
+                        found
+                            .names
+                            .iter()
+                            .any(|name| asks_name(&item.name, name))
+                            .then_some("name")
+                    });
+                if let Some(matched) = matched {
+                    entry["matches"] = json!(matched);
+                }
+            }
             Ok::<_, AgentError>(json!({
                 "name": found.names.first(),
                 // A posting address may be a site which lists many employers,
                 // so only the mail recipient is offered as the domain.
-                "domain": recipient.and_then(host).filter(|host| !shared(host)),
+                "domain": recipient.filter(|host| !shared(host)),
                 "board": found.boards.first(),
             }))
         })
@@ -555,30 +722,41 @@ fn view(root: &Path, goal: &str, vacancy: Option<&str>, recipient: Option<&str>)
     Ok(json!({"entries": entries, "job": described}))
 }
 
-fn add(root: &Path, mut item: Exclusion) -> Result<()> {
-    Store::new(root).write_history(|tx| {
-        store::ensure_exclusions(tx)?;
-        let mut existing: Vec<Exclusion> = Vec::new();
-        {
-            let mut query = tx.prepare("SELECT record FROM employer_exclusions")?;
-            for record in query.query_map([], |row| row.get::<_, String>(0))? {
-                existing.push(serde_json::from_str(&record?).map_err(|_| unavailable())?);
-            }
-        }
-        if existing.iter().any(|saved| {
-            item.id = saved.id.clone();
-            item.created_at = saved.created_at;
-            *saved == item
-        }) {
+/// Save a change and answer with the list as that same save left it.
+fn save(
+    root: &Path,
+    goal: &str,
+    change: impl FnOnce(&Transaction<'_>) -> Result<()>,
+) -> Result<Value> {
+    let entries = Store::new(root).write_history(|tx| {
+        change(tx)?;
+        entries(tx, goal)
+    })?;
+    Ok(json!({"entries": entries, "job": Value::Null}))
+}
+
+fn add(tx: &Transaction<'_>, mut item: Exclusion) -> Result<()> {
+    store::ensure_exclusions(tx)?;
+    let mut saved_count = 0;
+    let mut query = tx.prepare("SELECT record FROM employer_exclusions")?;
+    for record in query.query_map([], |row| row.get::<_, String>(0))? {
+        saved_count += 1;
+        // An entry which cannot be read does not stop another from being saved.
+        let Ok(saved) = serde_json::from_str::<Exclusion>(&record?) else {
+            continue;
+        };
+        item.id = saved.id.clone();
+        item.created_at = saved.created_at;
+        if saved == item {
             return Ok(());
         }
-        item.id = new_id();
-        item.created_at = OffsetDateTime::now_utc().unix_timestamp();
-        if i64::try_from(existing.len()).map_err(|_| unavailable())? >= MAX_EXCLUSIONS {
-            return Err(AgentError::new("employer_exclusion_limit"));
-        }
-        insert(tx, &item)
-    })
+    }
+    item.id = new_id();
+    item.created_at = OffsetDateTime::now_utc().unix_timestamp();
+    if saved_count >= MAX_EXCLUSIONS {
+        return Err(AgentError::new("employer_exclusion_limit"));
+    }
+    insert(tx, &item)
 }
 
 fn insert(tx: &Transaction<'_>, item: &Exclusion) -> Result<()> {
@@ -636,24 +814,21 @@ pub(super) fn execute(root: &Path, input: Input) -> Result<Value> {
                         .next();
                 }
             }
-            add(
-                root,
-                Exclusion {
-                    id: String::new(),
-                    goal_id: (!all_goals).then(|| goal_id.clone()),
-                    name,
-                    domain,
-                    board,
-                    job: vacancy_id.map(|vacancy| (goal_id.clone(), vacancy)),
-                    created_at: 0,
-                },
-            )?;
-            view(root, &goal_id, None, None)
+            let item = Exclusion {
+                id: String::new(),
+                goal_id: (!all_goals).then(|| goal_id.clone()),
+                name,
+                domain,
+                board,
+                job: vacancy_id.map(|vacancy| (goal_id.clone(), vacancy)),
+                created_at: 0,
+            };
+            save(root, &goal_id, |tx| add(tx, item))
         }
         Input::Remove { goal_id, id } => {
             uuid(&goal_id)?;
             uuid(&id)?;
-            Store::new(root).write_history(|tx| {
+            save(root, &goal_id, |tx| {
                 if !holds_exclusions(tx)? {
                     return Ok(());
                 }
@@ -663,8 +838,7 @@ pub(super) fn execute(root: &Path, input: Input) -> Result<Value> {
                     [&id],
                 )?;
                 Ok(())
-            })?;
-            view(root, &goal_id, None, None)
+            })
         }
         Input::AllowJob {
             goal_id,
@@ -672,7 +846,7 @@ pub(super) fn execute(root: &Path, input: Input) -> Result<Value> {
         } => {
             uuid(&goal_id)?;
             vacancy_key(&vacancy_id)?;
-            Store::new(root).write_history(|tx| {
+            save(root, &goal_id, |tx| {
                 for item in applicable(tx, &goal_id)? {
                     tx.execute(
                         "INSERT INTO employer_exclusion_answers VALUES (?1,?2,?3)
@@ -681,16 +855,21 @@ pub(super) fn execute(root: &Path, input: Input) -> Result<Value> {
                     )?;
                 }
                 Ok(())
-            })?;
-            view(root, &goal_id, None, None)
+            })
         }
     }
 }
 
 #[tauri::command]
-pub(crate) fn manage_employer_exclusions(app: tauri::AppHandle, input: Input) -> Result<Value> {
-    let root = app.path().app_data_dir().map_err(|_| unavailable())?;
-    execute(&root, input)
+pub(crate) async fn manage_employer_exclusions(
+    app: tauri::AppHandle,
+    input: Input,
+) -> Result<Value> {
+    // The folder which every sender reads.
+    let root = app.path().app_local_data_dir().map_err(|_| unavailable())?;
+    tauri::async_runtime::spawn_blocking(move || execute(&root, input))
+        .await
+        .map_err(|_| unavailable())?
 }
 
 #[cfg(test)]

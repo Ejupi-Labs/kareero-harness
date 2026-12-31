@@ -519,7 +519,7 @@ fn excluded_hold(
             draft
                 .future_employers
                 .as_ref()
-                .is_some_and(|policy| policy.domains.is_empty()),
+                .map(|policy| policy.domains.as_slice()),
         )
     };
     match open {

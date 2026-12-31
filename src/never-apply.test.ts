@@ -83,6 +83,22 @@ describe('never apply to an employer', () => {
     expect(input(again, ' This goal').checked).toBe(true);
   });
 
+  it('names what of this job an entry matches and keeps an unreadable entry removable', async () => {
+    const call = vi.fn<Invoke>(async () => ({
+      entries: [{ ...entry, matches: 'domain' }, { id: 'broken', goalId: null, damaged: true }], job: null,
+    }));
+    const host = createNeverApply(document, { goalId: '12345678-0000-4000-8000-000000000012', vacancyId: 'vacancy-a', call });
+    document.body.append(host);
+    button(host, 'Never apply to this employer').click();
+    await settle();
+    expect(host.textContent).toContain('matches this job by web domain');
+    expect(host.textContent).toContain('An exclusion which cannot be read · All my goals');
+    host.querySelector<HTMLButtonElement>('[aria-label="Remove the unreadable exclusion"]')!.click();
+    await settle();
+    expect(call).toHaveBeenLastCalledWith('manage_employer_exclusions', { input: {
+      action: 'remove', id: 'broken', goalId: '12345678-0000-4000-8000-000000000012' } });
+  });
+
   it('says what happened and what to do for every refusal', () => {
     for (const code of ['employer_excluded', 'employer_match_needs_answer', 'employer_unknown', 'employer_exclusions_unavailable']) {
       expect(exclusionRefusal(code)).toMatch(/nothing/);

@@ -6,6 +6,10 @@ import type { Invoke } from './local-goals';
 type Entry = {
   id: string; goalId: string | null; name: string; domain: string | null;
   board: { authority: string; tenant: string } | null; createdAt: number;
+  /** An entry which cannot be read has only its identity and scope. */
+  damaged?: boolean;
+  /** What of the job on this screen the entry matches. */
+  matches?: 'job' | 'board' | 'domain' | 'name';
 };
 type Listed = {
   entries: Entry[];
@@ -15,10 +19,15 @@ export type NeverApplyOptions = { goalId: string; vacancyId?: string; recipient?
 type Draft = { open: boolean; name: string | null; domain: string | null; scope: '' | 'goal' | 'all'; board: boolean };
 
 const command = 'manage_employer_exclusions';
+const matched = {
+  job: 'matches this job', board: 'matches this job’s job board account',
+  domain: 'matches this job by web domain', name: 'matches this job by name',
+};
+const answer = 'This job is not from an excluded employer';
 const refusals = {
-  employer_excluded: 'You chose never to apply to this employer, so Kareero sent nothing and filled in nothing. You can allow it again under Excluded employers.',
-  employer_match_needs_answer: 'This employer has a name like one you excluded, so Kareero sent nothing. If it is a different employer, open Excluded employers, say that this job is not from one, then try again.',
-  employer_unknown: 'This job does not name its employer and you excluded at least one, so Kareero sent nothing. If it is none of them, open Excluded employers, say that this job is not from one, then try again.',
+  employer_excluded: 'An exclusion of yours covers this application, so Kareero sent nothing and filled in nothing. Open “Never apply to this employer” for this job to see which one matches and allow that employer again.',
+  employer_match_needs_answer: `This employer has a name like one you excluded, so Kareero sent nothing. If it is a different employer, choose “${answer}” for this job, then try again.`,
+  employer_unknown: `This job does not name its employer and you excluded at least one, so Kareero sent nothing. If it is none of them, choose “${answer}” for this job, then try again.`,
   employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sent nothing. Close Kareero, open it again and retry.',
 };
 export type ExclusionRefusal = keyof typeof refusals;
@@ -37,6 +46,42 @@ const problems: Record<string, string> = {
 /** What was typed stays for as long as the app runs, also when the page is drawn again. */
 const drafts = new Map<string, Draft>();
 let nextId = 0;
+
+/** Whether the person's word about this one job would let it through. */
+export const asksAboutEmployer = (code: unknown) =>
+  code === 'employer_match_needs_answer' || code === 'employer_unknown';
+
+const answered = 'Saved for this job only. Try again. A match on the job itself, its job board account or its web domain is still refused.';
+
+/** The answer, placed beside the refusal which asks for it. */
+export function createEmployerAnswer(doc: Document, options: Omit<NeverApplyOptions, 'recipient'> & { vacancyId: string }): HTMLElement {
+  const call = options.call ?? invoke;
+  const root = doc.createElement('div');
+  root.className = 'never-apply-answer';
+  const status = doc.createElement('p');
+  status.className = 'supporting';
+  status.setAttribute('aria-live', 'polite');
+  const button = doc.createElement('button');
+  button.type = 'button';
+  button.className = 'button button-secondary';
+  button.textContent = answer;
+  let busy = false;
+  button.onclick = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const result = await call(command, { input: { action: 'allow_job', goalId: options.goalId, vacancyId: options.vacancyId } });
+      if (!listed(result)) throw new Error();
+      status.textContent = answered;
+    } catch {
+      status.textContent = 'Kareero could not save this answer. Try again.';
+    } finally {
+      busy = false;
+    }
+  };
+  root.append(button, status);
+  return root;
+}
 
 const listed = (value: unknown): value is Listed =>
   !!value && typeof value === 'object' && Array.isArray((value as Listed).entries);
@@ -131,20 +176,22 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
     const { entries, job } = state;
     const list = element('ul');
     for (const entry of entries) {
-      const row = element('li', [entry.name, entry.goalId ? 'This goal' : 'All my goals', entry.domain,
-        entry.board && `${entry.board.authority} board ${entry.board.tenant}`,
-        'saved ' + new Date(entry.createdAt * 1000).toLocaleDateString()].filter(Boolean).join(' · ') + ' ');
+      const scoped = entry.goalId ? 'This goal' : 'All my goals';
+      const name = entry.damaged ? 'An exclusion which cannot be read' : entry.name;
+      const row = element('li', (entry.damaged
+        ? [name, scoped, 'nothing is sent while it is here, and removing it ends what it excluded']
+        : [name, scoped, entry.domain, entry.board && `${entry.board.authority} board ${entry.board.tenant}`,
+          'saved ' + new Date(entry.createdAt * 1000).toLocaleDateString(), entry.matches && matched[entry.matches]]
+      ).filter(Boolean).join(' · ') + ' ');
       const remove = button('Allow this employer again', () => void run({ action: 'remove', id: entry.id },
         'Removed. Vacancies which automatic sending already passed by are not sent later.'));
-      remove.setAttribute('aria-label', `Allow ${entry.name} again`);
+      remove.setAttribute('aria-label', entry.damaged ? 'Remove the unreadable exclusion' : `Allow ${name} again`);
       row.append(remove);
       list.append(row);
     }
     body.append(entries.length ? list : element('p', 'No employer is excluded for this goal.'));
     if (options.vacancyId && entries.length) {
-      body.append(button('This job is not from an excluded employer', () => void run(
-        { action: 'allow_job', vacancyId: options.vacancyId },
-        'Saved for this job only. Try again. A match on the job itself, its job board account or its web domain is still refused.')));
+      body.append(button(answer, () => void run({ action: 'allow_job', vacancyId: options.vacancyId }, answered)));
     }
     const form = element('form');
     const scope = element('fieldset');

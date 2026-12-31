@@ -2241,7 +2241,35 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(view.button('Never apply to this employer')).toBeTruthy();
     view.button('Send approved application').click();
     await flush();
-    expect(view.root.textContent).toContain('You chose never to apply to this employer, so Kareero sent nothing');
+    expect(view.root.textContent).toContain('An exclusion of yours covers this application, so Kareero sent nothing');
+    // The person's word cannot lift this refusal, so no answer is offered.
+    expect(view.root.textContent).not.toContain('This job is not from an excluded employer');
+  });
+
+  it('offers the answer beside a send refused for the employer, then sends it', async () => {
+    let answered = false;
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return withApplication('approved', 2);
+      if (name === 'manage_employer_exclusions') { answered = true; return { entries: [], job: null }; }
+      if (!answered) throw { code: 'employer_unknown' };
+      return withApplication('uncertain', 3);
+    });
+    // The answer is a native command of its own, outside the session adapter.
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: native });
+    const view = setup(native);
+    await view.open();
+    view.button('Send approved application').click();
+    await flush();
+    expect(view.root.textContent).toContain('choose “This job is not from an excluded employer”');
+    view.button('This job is not from an excluded employer').click();
+    await flush();
+    expect(native.mock.calls.at(-1)?.slice(0, 2)).toEqual(['manage_employer_exclusions', { input: {
+      action: 'allow_job', goalId, vacancyId: withApplication('approved', 2).applications[0].review.vacancyId,
+    } }]);
+    view.button('Send approved application').click();
+    await flush();
+    expect(native.mock.calls.filter(([name]) => name === 'send_goal_agent_application')).toHaveLength(2);
+    vi.unstubAllGlobals();
   });
 
   it('offers the list of excluded employers on a goal', async () => {
