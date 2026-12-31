@@ -39,7 +39,9 @@ base64 = "=0.22.1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+# Exact, with the data: the letter classes decide bytes of saved documents.
+icu_properties = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_properties_data = { version = "=2.4.0", default-features = false }
 tokio = { version = "1", features = ["macros", "net", "signal", "sync", "time"] }
 controlled-portal = { path = "crates/controlled-portal" }
 cv-photo = { path = "crates/cv-photo" }

@@ -124,6 +124,20 @@ struct Sample {
     body: &'static [&'static str],
 }
 
+const ARABIC_TECHNICAL: &[&str] = &[
+    "تطوير واجهات باستخدام React وTypeScript.",
+    "تصميم صفحات عبر Figma وTailwind CSS.",
+    "كتابة اختبارات باستخدام Playwright وVitest.",
+    "نشر التطبيقات على AWS عبر GitHub Actions.",
+];
+
+const HEBREW_TECHNICAL: &[&str] = &[
+    "פיתוח שירותים ב-Python וב-FastAPI.",
+    "ניהול מסדי נתונים: PostgreSQL, Redis, MongoDB.",
+    "הקמת תהליכי CI/CD עם GitHub Actions ו-Docker.",
+    "ניטור מערכות באמצעות Prometheus ו-Grafana.",
+];
+
 fn samples() -> Vec<Sample> {
     let long_name = of_length("Maximiliane Example-Testperson ", 150);
     let unbroken_name = of_length("Examplename", 150);
@@ -169,6 +183,19 @@ fn samples() -> Vec<Sample> {
             ),
             title: "תפקיד במאפייה",
             body: &["שמרתי על המלאי במחסן, ואז רשמתי 12 ארגזים."],
+        },
+        // Latin names inside right-to-left lines outnumber the other letters.
+        Sample {
+            case: "arabic-technical",
+            details: saved("ليلى المثال", "layla@example.invalid", "+00 123", "", &[]),
+            title: "Frontend Developer",
+            body: ARABIC_TECHNICAL,
+        },
+        Sample {
+            case: "hebrew-technical",
+            details: saved("נועה לדוגמה", "noa@example.invalid", "+00 123", "", &[]),
+            title: "Backend Developer",
+            body: HEBREW_TECHNICAL,
         },
         Sample {
             case: "persian",
@@ -470,6 +497,21 @@ fn the_job_title_and_text_decide_the_side_and_the_contact_details_do_not() {
         // A tie and a text without a letter stay on the left.
         (&latin, "ab", "אב", false),
         (&hebrew, "2024", "+00 123", false),
+        // Latin names count for the right-to-left sentence which holds them.
+        (
+            &latin,
+            "Developer",
+            "ניהול PostgreSQL, Redis, MongoDB.",
+            true,
+        ),
+        (
+            &latin,
+            "Developer",
+            "تطوير باستخدام React وTypeScript.",
+            true,
+        ),
+        // And right-to-left words for the left-to-right sentence which holds them.
+        (&hebrew, "Baker", "Sold: חלות, לחמניות ועוגיות.", false),
     ] {
         let text = cv(title, &[body]);
         let cv = cv_lines(details, &text);
@@ -505,7 +547,7 @@ fn the_job_title_and_text_decide_the_side_and_the_contact_details_do_not() {
 }
 
 /// Version 1 of the details in a document is written this way forever. These files
-/// were made by its first writer, one for each side.
+/// were made by its first writer, one for each side, in Hebrew and in Arabic.
 #[test]
 fn files_with_contact_details_keep_their_bytes() {
     let cv_file = cv_lines(
@@ -542,7 +584,23 @@ fn files_with_contact_details_keep_their_bytes() {
             ],
         ),
     );
+    let arabic_cv_file = cv_lines(
+        &saved(
+            "ليلى المثال",
+            "layla@example.invalid",
+            "+٠٠ ١٢٣ ٤٥٦ ٧٨٩",
+            "عمّان، الأردن",
+            &["واتساب: +00 123 456 789"],
+        ),
+        &cv("Frontend Developer", ARABIC_TECHNICAL),
+    );
+    assert!(arabic_cv_file.right_to_left);
     for (name, contents, saved) in [
+        (
+            "contact-cv-arabic.docx",
+            arabic_cv_file,
+            &include_bytes!("saved_word_files/contact-cv-arabic.docx")[..],
+        ),
         (
             "contact-cv.docx",
             cv_file,

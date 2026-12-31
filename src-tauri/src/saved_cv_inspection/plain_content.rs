@@ -411,13 +411,21 @@ pub(crate) fn right_to_left(text: &str) -> bool {
     strong_letters(text).next() == Some(true)
 }
 
-/// Whether more strong letters of all these lines read from right to left than
-/// from left to right. A tie, and lines without any, do not.
+/// Whether the paragraphs which read from right to left hold more strong letters
+/// than those which read from left to right. All letters of a paragraph count for
+/// its own direction, so Latin names inside a right-to-left sentence count for the
+/// sentence. A tie, and lines without any strong letter, do not.
 pub(crate) fn text_reads_right_to_left<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
     let balance: i64 = lines
         .into_iter()
-        .flat_map(strong_letters)
-        .map(|right_to_left| if right_to_left { 1 } else { -1 })
+        .map(|line| {
+            let letters = strong_letters(line).count() as i64;
+            if right_to_left(line) {
+                letters
+            } else {
+                -letters
+            }
+        })
         .sum();
     balance > 0
 }
