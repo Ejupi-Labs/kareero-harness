@@ -201,3 +201,80 @@ fn saved_personal_letters_keep_their_record_bytes_and_digests() {
     );
     assert_eq!(lines.len(), 2);
 }
+
+/// A copy of a kept store with `block` added as the contact details of the draft
+/// at the end of one record.
+fn with_block(
+    name: &str,
+    contents: &[u8],
+    table: &str,
+    draft: &str,
+    block: serde_json::Value,
+) -> (tempfile::TempDir, rusqlite::Connection, String) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(name);
+    std::fs::write(&path, contents).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let id = text_column(&db, &format!("SELECT operation FROM {table}")).remove(0);
+    let record: String = db
+        .query_row(
+            &format!("SELECT record FROM {table} WHERE operation=?"),
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut changed: serde_json::Value = serde_json::from_str(&record).unwrap();
+    changed
+        .pointer_mut(draft)
+        .and_then(serde_json::Value::as_object_mut)
+        .unwrap()
+        .insert("contactDetails".into(), block);
+    db.execute(
+        &format!("UPDATE {table} SET record=? WHERE operation=?"),
+        [&changed.to_string(), &id],
+    )
+    .unwrap();
+    (directory, db, id)
+}
+
+#[test]
+fn a_saved_two_column_record_refuses_a_block_and_names_a_later_one() {
+    let (name, contents) = stores()
+        .into_iter()
+        .find(|(_, contents)| {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("store");
+            std::fs::write(&path, contents).unwrap();
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.prepare("SELECT operation FROM graphical_cv_reviews")
+                .is_ok_and(|mut rows| rows.exists([]).unwrap())
+        })
+        .unwrap();
+    for (version, refusal) in [("1", Error::StoreUnavailable), ("2", Error::LaterVersion)] {
+        let block = serde_json::json!({"version": version, "name": "Noa Example", "lines": []});
+        let (_kept, db, id) = with_block(name, contents, "graphical_cv_reviews", "/draft", block);
+        let read =
+            draft_order::graphical_file::reread_saved_record(&db, Uuid::parse_str(&id).unwrap());
+        assert_eq!(read.map(drop), Err(refusal), "version {version}");
+    }
+}
+
+#[test]
+fn a_saved_personal_letter_with_a_later_block_is_told_apart_from_a_damaged_one() {
+    for (version, refusal) in [("1", Error::StoreUnavailable), ("2", Error::LaterVersion)] {
+        let block = serde_json::json!({"version": version, "name": "Noa Example", "lines": []});
+        let (_kept, db, id) = with_block(
+            "personal_letters.sqlite3",
+            include_bytes!("saved_records/personal_letters.sqlite3"),
+            "material_reviews",
+            "/sourceDraft",
+            block,
+        );
+        let operation = Operation {
+            operation_id: Uuid::parse_str(&id).unwrap(),
+            review_digest: text_column(&db, "SELECT review_digest FROM material_reviews").remove(0),
+        };
+        let read = prepared_letter::reread_saved_record(&db, &operation);
+        assert_eq!(read.map(drop), Err(refusal), "version {version}");
+    }
+}
