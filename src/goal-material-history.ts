@@ -1,5 +1,5 @@
 import { localDirectionSource } from './campaign-local-letter';
-import { documentLines, laterVersionWords } from './document-lines';
+import { documentLines, isLaterVersion, laterVersionWords } from './document-lines';
 import type { WritingPreferenceAdapter } from './writing-preference-view-contract';
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
@@ -1036,11 +1036,13 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       onBack: () => returnToHistory(),
       onGraphicalHistory: returnToHistory,
     }).catch(() => null);
-    if (!opened || !current()) {
-      opened?.dispose(); target.remove();
+    if (!opened || opened === 'later' || !current()) {
+      if (opened && opened !== 'later') opened.dispose();
+      target.remove();
       if (currentHost() && detail.contains(view.panel) && openedGraphical?.review === file) {
         if (!openedGraphical.held) view.edit.removeAttribute('aria-disabled');
-        if (ticket === reviewRead) view.notice.textContent = !position.unchanged() || doc.activeElement !== owner
+        if (ticket === reviewRead) view.notice.textContent = opened === 'later' ? laterVersionWords
+          : !position.unchanged() || doc.activeElement !== owner
           ? 'You can return to the editor when ready.' : 'The current CV is unavailable. This earlier review is still here.';
       }
       return;
@@ -1080,6 +1082,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         (known && !sameGraphicalVersion(known, next)) || (prior && !sameGraphicalVersion(prior, next)) ||
         !agreesWithHistory(next)) {
       graphicalRefusal(id);
+      if (answer && !answer.ok && isLaterVersion(answer.reason)) reviewMessage.textContent = laterVersionWords;
       return;
     }
     const release = textInteraction.waitForRelease(reviewMessage);
@@ -1249,7 +1252,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         return openGraphical({ goalId, requestId: id, reviewDigest: graphical.value.operation.reviewDigest },
           trigger, lookup, undefined, graphical.value);
       }
-      if (graphical && !graphical.ok) unchecked = true;
+      if (graphical && !graphical.ok) {
+        unchecked = true;
+        later ||= isLaterVersion(graphical.reason);
+      }
     }
     const heldWords = lookup !== undefined && unchecked && !listed && !held && !found && !receipts.last(id)
       ? await olderHeldWords(id, stillCurrent) : undefined;

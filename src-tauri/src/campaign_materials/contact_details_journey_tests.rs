@@ -1018,7 +1018,8 @@ fn history_without_the_original_still_checks_a_recorded_block() {
         let listed = page().unwrap().to_string();
         assert!(listed.contains("section_unavailable"), "{listed}");
         assert!(listed.contains(&renamed.head.operation.operation_id.to_string()));
-        // The request's own record is still required.
+        // The request's own record is still required. Without it the revision is
+        // held, and nothing of it is shown.
         write(root, |db| {
             db.execute(
                 "DELETE FROM cv_order_saves WHERE request=?",
@@ -1027,7 +1028,13 @@ fn history_without_the_original_still_checks_a_recorded_block() {
             .map_err(|_| Error::StoreUnavailable)
         })
         .unwrap();
-        assert_eq!(page().map(drop), Err(Error::StoreUnavailable));
+        let held = serde_json::json!({"state":"unreadable_review","goalId":goal_id,
+            "operationId":renamed.head.operation.operation_id,"kind":"cv","reason":"damaged"});
+        let listed = page().unwrap();
+        assert!(
+            listed["reviews"].as_array().unwrap().contains(&held),
+            "{listed}"
+        );
     });
 }
 

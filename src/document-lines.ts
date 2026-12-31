@@ -67,6 +67,37 @@ export function documentLines(draft: Draft): DocumentLine[] {
   ];
 }
 
+/** Whether two records hold the same block, or neither holds one. */
+export function sameContactDetails(value: { contactDetails?: unknown }, expected: { contactDetails?: DocumentContactDetails }): boolean {
+  const block = value.contactDetails, wanted = expected.contactDetails;
+  if (Object.hasOwn(value, 'contactDetails') !== (wanted !== undefined)) return false;
+  if (!wanted) return true;
+  return validContactDetails(block) && block.lines.length === wanted.lines.length &&
+    contactFields.every(field => block[field] === wanted[field]) && block.lines.every((line, index) => line === wanted.lines[index]);
+}
+
+/** The lines of a two-column CV. Its full-width header starts with the name and details. */
+export function twoColumnLines({ paragraphs, contactDetails }: { paragraphs: Paragraph[]; contactDetails?: DocumentContactDetails }): DocumentLine[] {
+  return documentLines({ request: { kind: 'cv' }, paragraphs, contactDetails });
+}
+
+/** Says above a list of lines that its first ones are the person's contact details. */
+export function contactCaption(doc: Document): HTMLElement {
+  const caption = doc.createElement('p');
+  caption.className = 'hint';
+  caption.dataset.contactCaption = '';
+  caption.textContent = 'Your contact details come first.';
+  return caption;
+}
+
+/** Contact lines read in their own direction. */
+export function markContactLine(node: HTMLElement, line: DocumentLine): void {
+  if (line.provenance.kind !== 'contact_details') return;
+  node.dir = 'auto';
+  node.style.overflowWrap = 'anywhere';
+  node.dataset.contactDetails = '';
+}
+
 /** The name and details where a letter is put together from its parts, after its closing. */
 export function appendSignature(parent: HTMLElement, block: DocumentContactDetails | undefined): void {
   if (!block) return;

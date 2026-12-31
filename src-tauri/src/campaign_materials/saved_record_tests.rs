@@ -278,3 +278,84 @@ fn a_saved_personal_letter_with_a_later_block_is_told_apart_from_a_damaged_one()
         assert_eq!(read.map(drop), Err(refusal), "version {version}");
     }
 }
+
+/// The history of a store with these contents, as the page receives it.
+fn history(contents: &[u8], goal: Uuid) -> Vec<serde_json::Value> {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    // A store opened by Kareero has the permissions which a later read requires.
+    drop(store(root, true).unwrap().unwrap());
+    std::fs::write(root.join(FILE), contents).unwrap();
+    let listed = Reviews::default()
+        .mixed_catalogue(None, root, goal, None)
+        .unwrap();
+    serde_json::to_value(listed).unwrap()["reviews"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_record_with_a_later_block_is_one_held_history_row_which_says_so() {
+    let [cv, letters] = stores();
+    let personal: (&str, &[u8]) = (
+        "personal_letters.sqlite3",
+        include_bytes!("saved_records/personal_letters.sqlite3"),
+    );
+    let mut two_column = 0;
+    for ((name, contents), table, draft) in [
+        (cv, "material_reviews", ""),
+        (letters, "material_reviews", ""),
+        (personal, "material_reviews", "/sourceDraft"),
+        (cv, "graphical_cv_reviews", "/draft"),
+        (letters, "graphical_cv_reviews", "/draft"),
+    ] {
+        let probe = tempfile::tempdir().unwrap();
+        std::fs::write(probe.path().join(name), contents).unwrap();
+        let db = rusqlite::Connection::open(probe.path().join(name)).unwrap();
+        if !db
+            .prepare(&format!("SELECT operation FROM {table}"))
+            .is_ok_and(|mut rows| rows.exists([]).unwrap())
+        {
+            continue;
+        }
+        two_column += usize::from(table == "graphical_cv_reviews");
+        let block = serde_json::json!({"version": "2", "name": "Noa Example", "lines": []});
+        let (kept, db, id) = with_block(name, contents, table, draft, block);
+        let goal = Uuid::parse_str(
+            &text_column(
+                &db,
+                &format!("SELECT goal FROM {table} WHERE operation='{id}'"),
+            )
+            .remove(0),
+        )
+        .unwrap();
+        // Empty for a two-column record, whose row names no kind.
+        let kind = text_column(
+            &db,
+            &format!(
+                "SELECT coalesce(json_extract(record,'${}.request.kind'),'') FROM {table}
+                 WHERE operation='{id}'",
+                draft.replace('/', ".")
+            ),
+        )
+        .remove(0);
+        drop(db);
+        let before = history(contents, goal);
+        let after = history(&std::fs::read(kept.path().join(name)).unwrap(), goal);
+        assert_eq!(after.len(), before.len(), "{name} {table}");
+        let held = if table == "graphical_cv_reviews" {
+            serde_json::json!({"state":"graphical_unavailable","goalId":goal,
+                "operationId":id,"reason":"unsupported"})
+        } else {
+            serde_json::json!({"state":"unreadable_review","goalId":goal,
+                "operationId":id,"kind":kind,"reason":"newer"})
+        };
+        assert_eq!(
+            after.iter().filter(|row| **row == held).count(),
+            1,
+            "{name} {table}: {after:?}"
+        );
+    }
+    assert_eq!(two_column, 1);
+}
