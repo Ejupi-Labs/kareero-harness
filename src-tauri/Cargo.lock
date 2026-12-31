@@ -3405,6 +3405,7 @@ dependencies = [
  "hyper-util",
  "keyring",
  "native-tls",
+ "ordinary-store",
  "reqwest",
  "rpassword",
  "rusqlite",

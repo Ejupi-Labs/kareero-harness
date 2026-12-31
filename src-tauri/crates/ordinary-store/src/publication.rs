@@ -146,6 +146,18 @@ impl Stage {
     }
 }
 
+/// Give `from` the name `to`, replacing what has that name, so that a power cut
+/// does not undo it: the folder is synced on Unix, and Windows writes the rename
+/// through. After an error the rename may have happened; `from` then is gone.
+pub fn rename_durably(from: &Path, to: &Path) -> io::Result<()> {
+    move_file(from, to, true)?;
+    #[cfg(unix)]
+    if let Some(folder) = to.parent() {
+        fs::File::open(folder)?.sync_all()?;
+    }
+    Ok(())
+}
+
 pub(crate) enum Placed {
     Published(Witness),
     /// Another file has the name. It was not replaced.

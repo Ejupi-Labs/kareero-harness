@@ -570,6 +570,10 @@ async fn run(program: String, args: Vec<OsString>, folders: Folders, setups: &im
         })?),
     };
     usable_catalog(&path)?;
+    // Before anything reads the list or the marker.
+    if let Some(folder) = path.parent() {
+        provider_connections::end_stopped_saves(folder);
+    }
     let invocation = Invocation {
         program,
         given_store: printed_store(given.as_deref(), folders.data_home, &path),
