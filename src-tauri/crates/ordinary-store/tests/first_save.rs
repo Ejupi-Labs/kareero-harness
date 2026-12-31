@@ -112,17 +112,41 @@ fn synced_journal(pages: u32) -> Vec<u8> {
     bytes
 }
 
-/// The bytes of a complete store with these two numbers in its header.
+/// The bytes of a complete store with these two numbers in its header, made by
+/// one save as a first save makes it.
 fn store_bytes(application_id: i64, version: i64) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("made");
     let db = Connection::open(&path).unwrap();
+    db.execute_batch("BEGIN").unwrap();
     tables(&db).unwrap();
     db.pragma_update(None, "application_id", application_id)
         .unwrap();
     db.pragma_update(None, "user_version", version).unwrap();
+    db.execute_batch("COMMIT").unwrap();
     drop(db);
     fs::read(path).unwrap()
+}
+
+/// The same store after one more save.
+fn saved_again(bytes: &[u8]) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("made");
+    fs::write(&path, bytes).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO entries VALUES('later')")
+        .unwrap();
+    drop(db);
+    fs::read(path).unwrap()
+}
+
+/// A first save far larger than the page cache of SQLite.
+fn many_tables(db: &Connection) -> rusqlite::Result<()> {
+    tables(db)?;
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 700) \
+         INSERT INTO entries SELECT hex(zeroblob(2500)) FROM n;",
+    )
 }
 
 const ROOT: &str = "ORDINARY_STORE_ROOT";
@@ -172,6 +196,21 @@ fn second_process() {
                 }
             };
             fs::write(signal.with_extension("result"), format!("{created:?}")).unwrap();
+        }
+        // A large first save, held before it commits under the store's own name.
+        "create-large" => {
+            let held = |db: &Connection| {
+                many_tables(db)?;
+                // Without the rename, the store is first built under another name.
+                if !db.path().is_some_and(|path| path.ends_with(LEAF)) {
+                    return Ok(());
+                }
+                fs::write(&signal, b"paused").unwrap();
+                loop {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            };
+            panic!("not held: {:?}", store.create(&root, held));
         }
         // A later save of a store which is already there.
         "save" => {
@@ -354,6 +393,29 @@ fn without_an_exclusive_rename_a_first_save_works_and_a_stop_is_repaired() {
             for start_up in [false, true] {
                 stopped_first_save(kind, stop, true, false, start_up);
             }
+        }
+    }
+}
+
+#[test]
+fn a_stop_inside_a_large_first_save_in_place_is_repaired() {
+    for kind in KINDS {
+        for (refuse, start_up) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{kind}, refused {refuse}, {start_up}");
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let store = store(kind);
+            if !refuse {
+                private_file(&root.join(LEAF), b"");
+            }
+            Second::start(root, kind, "create-large", None, refuse).kill();
+            assert_eq!(store.look(root), Found::UnfinishedFirstSave, "{case}");
+            if start_up {
+                assert_eq!(store.end_stopped_save(root), Ok(()), "{case}");
+                assert!(!root.join(JOURNAL).exists(), "{case}");
+            }
+            assert_eq!(store.create(root, many_tables), Ok(Created::New), "{case}");
+            assert_eq!(entries(root).len(), 701, "{case}");
         }
     }
 }
@@ -561,6 +623,12 @@ fn everything_else_is_left_to_the_store_and_stays_byte_for_byte() {
                 no,
             ),
             (
+                "a store with a later save",
+                saved_again(&own),
+                Some(synced_journal(0)),
+                no,
+            ),
+            (
                 "an unknown version",
                 store_bytes(id, 7),
                 Some(synced_journal(0)),
@@ -623,12 +691,10 @@ fn everything_else_is_left_to_the_store_and_stays_byte_for_byte() {
 /// first save.
 #[test]
 fn an_empty_file_beside_the_journal_of_a_later_save_is_not_a_first_save() {
-    let dir = shape(Some(b""), Some(&synced_journal(3)));
-    let store = store("with-id");
-    let before = files(dir.path());
-    assert_eq!(store.look(dir.path()), Found::Store);
-    assert_eq!(store.create(dir.path(), tables), Ok(Created::AlreadyThere));
-    assert!(files(dir.path()) == before);
+    for kind in KINDS {
+        let dir = shape(Some(b""), Some(&synced_journal(3)));
+        refused(store(kind), dir.path(), Err(Refusal::Unrecognized), kind);
+    }
 }
 
 #[cfg(unix)]

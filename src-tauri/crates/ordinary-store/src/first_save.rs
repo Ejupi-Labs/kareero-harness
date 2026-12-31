@@ -4,7 +4,7 @@
 use crate::{
     publication::{Placed, PublicationError, Stage},
     sqlite_header::{HeaderRead, read_header},
-    stopped_save::{Journal, Refusal, Rule, absent, end_by_rule, read_journal},
+    stopped_save::{Journal, Refusal, Rule, absent, change_counter, end_by_rule, read_journal},
 };
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 use std::{
@@ -36,6 +36,11 @@ pub enum Found {
     Nothing,
     /// A first save which did not finish. It holds nothing, so a reader answers
     /// as for [`Found::Nothing`], writes nothing and waits for nothing.
+    ///
+    /// One case is saved all the same: a first save which was half of a save
+    /// over two files, stopped after their shared journal was removed and
+    /// before this store's own was. Only ending the save shows its content, so
+    /// a store which takes part in such a save is ended before it is read.
     UnfinishedFirstSave,
     /// Anything else. The store's own checks accept or refuse it.
     Store,
@@ -127,7 +132,8 @@ impl OrdinaryStore<'_> {
     }
 
     /// End a save which a stopped process left behind, by this store's own rule.
-    /// Nothing changes without a journal, and nothing changes on a refusal.
+    /// Nothing changes without a journal. What a refusal leaves unchanged is
+    /// stated at [`crate::stopped_save::end_stopped_save`].
     pub fn end_stopped_save(&self, root: &Path) -> Result<(), Refusal> {
         end_by_rule(&self.directory(root), self.file_name, &self.rule())
     }
@@ -180,14 +186,15 @@ impl OrdinaryStore<'_> {
                 None | Some(Journal::NeverSynced | Journal::FromEmpty)
             )
         } else {
-            journal == Some(Journal::FromEmpty) && self.has_own_header(&path)
+            journal == Some(Journal::FromEmpty) && self.holds_own_first_save(&path)
         };
         holds_nothing && witness.recheck().is_ok()
     }
 
     /// Read through SQLite's own file, before any SQL, so that nothing is rolled
-    /// back and no lock of another connection of this process is dropped.
-    fn has_own_header(&self, path: &Path) -> bool {
+    /// back and no lock of another connection of this process is dropped. Says
+    /// whether the file is this store's, with no save after its first.
+    fn holds_own_first_save(&self, path: &Path) -> bool {
         let Ok(db) = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -199,6 +206,7 @@ impl OrdinaryStore<'_> {
             read_header(&db, c"main", &mut header),
             Ok(HeaderRead::Present)
         ) && self.rule().header_is_own(&header)
+            && change_counter(&header) == 1
     }
 
     fn open_to_write(&self, path: &Path) -> Result<Connection, CreateError> {
@@ -207,7 +215,9 @@ impl OrdinaryStore<'_> {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::from_millis(500))?;
-        db.execute_batch("PRAGMA trusted_schema=OFF")?;
+        // A first save keeps every page until it commits. One written earlier
+        // would lie behind an empty first page, which no store can be told by.
+        db.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA cache_spill=OFF")?;
         crate::save_durably(&db, "main")?;
         Ok(db)
     }
@@ -249,7 +259,7 @@ impl OrdinaryStore<'_> {
         )?;
         let check: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
         db.close().map_err(|_| CreateError::Failed)?;
-        if check != "ok" || !self.has_own_header(&staged) {
+        if check != "ok" || !self.holds_own_first_save(&staged) {
             return Err(CreateError::Failed);
         }
         #[cfg(feature = "test-support")]

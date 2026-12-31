@@ -100,8 +100,11 @@ pub(crate) fn read_journal(path: &Path) -> std::io::Result<Journal> {
     })
 }
 
-/// Leave `leaf` without a journal. Nothing changes when it has none, and
-/// nothing changes on a refusal. `application_id` is the store's own, and only
+/// Leave `leaf` without a journal. Nothing changes when it has none. A file
+/// which is refused for its names, owner, mode or first bytes, or for what its
+/// journal records, stays unchanged; only a journal which SQLite began to roll
+/// back and could not finish can leave changed files behind a refusal.
+/// `application_id` is the store's own, and only
 /// its owner may read it. A store which describes itself asks
 /// [`crate::first_save::OrdinaryStore::end_stopped_save`] instead.
 pub fn end_stopped_save(root: &Path, leaf: &str, application_id: i64) -> Result<(), Refusal> {
@@ -141,11 +144,11 @@ pub(crate) fn end_by_rule(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Re
     if rule.bind(root, &journal_leaf).is_none() {
         return gone(Refusal::Unrecognized);
     }
-    let synced = match read_journal(&journal) {
-        Ok(Journal::NeverSynced) => false,
-        Ok(Journal::FromEmpty | Journal::FromPages) => true,
+    let recorded = match read_journal(&journal) {
         Ok(Journal::Unknown) | Err(_) => return gone(Refusal::Unrecognized),
+        Ok(recorded) => recorded,
     };
+    let synced = recorded != Journal::NeverSynced;
 
     let db = Connection::open_with_flags(
         &store,
@@ -156,8 +159,9 @@ pub(crate) fn end_by_rule(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Re
     let mut header = [0; 72];
     let empty = || fs::symlink_metadata(&store).is_ok_and(|file| file.len() == 0);
     match read_header(&db, c"main", &mut header) {
-        // Only a stop during the first save leaves an empty store.
-        Ok(HeaderRead::Empty) if empty() => (),
+        // A stop leaves an empty store only during its first save. Beside a
+        // journal of pages, that journal may hold all that is left of it.
+        Ok(HeaderRead::Empty) if empty() && recorded != Journal::FromPages => (),
         Ok(HeaderRead::Present)
             if rule.header_is_own(&header)
                 && (!synced || left_by_this_store(&journal, &header)) => {}
@@ -190,9 +194,15 @@ pub(crate) fn end_by_rule(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Re
     witness.recheck().map_err(|_| Refusal::Unrecognized)
 }
 
+/// The count of saves which SQLite keeps in the header. A first save leaves one.
+pub(crate) fn change_counter(header: &[u8; 72]) -> u32 {
+    u32::from_be_bytes([header[24], header[25], header[26], header[27]])
+}
+
 /// Whether a synced journal can be what a stopped save of this store left. A save raises
 /// the change counter by one, so the store holds the counter which the journal kept, or
-/// the next one. A journal of another or a later copy of the store differs.
+/// the next one. A journal of another or a later copy of the store differs. A journal
+/// from an empty store keeps no page, so only a first save can have left it.
 fn left_by_this_store(journal: &Path, header: &[u8; 72]) -> bool {
     let number = |bytes: &[u8]| bytes.try_into().map_or(0, u32::from_be_bytes);
     let read = |file: &mut File, at: u64, bytes: &mut [u8]| {
@@ -217,7 +227,10 @@ fn left_by_this_store(journal: &Path, header: &[u8; 72]) -> bool {
     if page != stored {
         return false;
     }
-    let counter = number(&header[24..28]);
+    let counter = change_counter(header);
+    if number(&fields[8..12]) == 0 {
+        return counter == 1;
+    }
     // Each record is a page number, the page as it was and a checksum.
     for record in 0..u64::from(records) {
         let at = sector + record * (u64::from(page) + 8);
