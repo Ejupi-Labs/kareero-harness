@@ -80,8 +80,9 @@ fn place(blocks: &[Block], height: f32, letter: bool) -> Placed {
     let (mut page, mut y) = (0, 0.0_f32);
     let mut places = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
-        // No page starts with a space.
-        if index > 0 && y > 0.0 {
+        // A page break below starts again at the margin, so no page starts with
+        // this space.
+        if index > 0 {
             y += space(&blocks[index - 1], block, letter);
         }
         if block.stays_with_next() && y > 0.0 {
