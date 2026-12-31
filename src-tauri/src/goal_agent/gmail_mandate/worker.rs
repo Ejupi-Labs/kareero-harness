@@ -457,8 +457,8 @@ impl Ready {
         &self,
         root: &Path,
         mail: &impl Mail,
-        verified: Option<Account>,
-        verified_expiring: Option<&ExpiringAccountVerification>,
+        // What was checked before the claim: the account, and its timed proof.
+        (verified, verified_expiring): (Option<Account>, Option<&ExpiringAccountVerification>),
         clock: &impl Fn() -> i64,
         observed_clock: HandoffClock,
         saving: &mut Option<Attempt>,
@@ -803,8 +803,7 @@ async fn run(
         ready.claim(
             root,
             mail,
-            verified.take(),
-            verified_expiring.as_ref(),
+            (verified.take(), verified_expiring.as_ref()),
             &clock,
             observed_clock,
             &mut saving,
