@@ -1,9 +1,9 @@
-# Read a prepared PDF back
+# Read a prepared PDF back and show its pages
 
 The crate `src-tauri/crates/pdf-document` reads a finished file of its own
 [writer](write-pdf-pages.md) and answers with what the file says. A caller
-compares that with what it gave the writer. **The application does not use the
-crate.**
+compares that with what it gave the writer. It also draws the
+[pages as images](#pages-as-images). **The application does not use the crate.**
 
 ## What it is for
 
@@ -318,6 +318,84 @@ Saving as PDF then fails, and Word remains. They are rare:
 - The Greek accent sign ΅ (U+0385) on its own in a Chinese, Japanese or Korean
   document.
 
+## Pages as images
+
+The same crate draws the pages of a file of the writer, so that a person can see
+them before saving. It takes the bytes of the file, reads them as above and draws
+only a file which the reader accepts. It is for Kareero's own files, never for an
+imported one. It answers one SVG document for each page, in order, or the reason
+why there is none. The file is not changed.
+
+An image
+
+- holds shapes only, filled or outlined, on white paper of the size of the page:
+  no text, script, link, handler, foreign object, picture, style or address, and
+  nothing which it takes from outside itself. The only names it refers to are its
+  own.
+- is to be shown as a picture (`<img>`) of its own. The names inside are the same
+  from image to image, so two images put into the markup of one page would show
+  the shapes of one another.
+- is drawn with the fonts in the file alone. The drawing library is built without
+  its substitute fonts and character tables.
+
+**A person using a screen reader gets nothing from the picture.** The page which
+shows it, which does not exist yet, has to show the lines of the file as text
+beside the pictures, in their order and with their headings, and the pictures
+must not be announced as the content.
+
+| Answer instead of images | When |
+| --- | --- |
+| Refused | the reader does not accept the file, also for a page of another size |
+| Cannot be drawn | a font in the file cannot be loaded, or a TrueType glyph which has data for an outline cannot be drawn or draws nothing. The drawing library alone would leave such a letter out without a word |
+| Too large | one image is more than 8 MiB, or all together more than 32 MiB |
+
+Every page holds its own copy of each shape it shows, so the images are several
+times as large as the file. The limits are counted after each page is drawn, so
+one page of a file built by hand can ask for more before it is refused. There is
+no limit of time. The page which shows a review has to offer a way on for each of
+these answers, such as Word, as for a file which the reader refuses.
+
+A damaged outline which still draws some shape is not noticed, and neither is a
+damaged one in the East Asian font beyond what the reader checks.
+
+### Measured
+
+A release build on a Linux ARM64 computer. The time is that of the whole call,
+with the reading; the memory is what the call asks for beyond what the program
+holds already.
+
+| File | PDF | Time | Memory | All images | Largest image |
+| --- | --- | --- | --- | --- | --- |
+| Three-page Chinese CV | 41 KB | 10 ms | 1.3 MiB | 518 KB | 174 KB |
+| Three pages of Chinese, every character another one | 904 KB | 57 ms | 13 MiB | 3.5 MB | 1.5 MB |
+| 96 pages of Chinese | 369 KB | 272 ms | 26 MiB | 12.8 MB | 134 KB |
+| 46 pages of a narrow Latin letter | 256 KB | 141 ms | 13 MiB | 9.5 MB | 211 KB |
+| Five pages of emoji | 358 KB | 222 ms | 30 MiB | 17.1 MB | 3.4 MB |
+
+The most memory of any measured call, also of one answered as too large, was
+44 MiB.
+
+### Compared with another program
+
+All 78 pages of the sample CVs and letters were drawn at 144 dots to the inch by
+poppler 26.08.0 (`pdftoppm`) from the PDF, and by two web views from the images,
+each shown as an `<img>` at the same size:
+
+- WebKitGTK 2.54.5 (the 4.1 interface, which Kareero uses on Linux), on a
+  compositor without a screen;
+- Firefox 162.0.2 without a window.
+
+In both views every dark pixel of the poppler picture (grey under 100) has ink
+(under 200) at most one pixel away, and the other way round. What differs are the
+edges of strokes, which poppler rounds to whole pixels otherwise. So the pages are
+drawn as SVG and not as pictures of pixels.
+
+**Not compared:** WebView2 on Windows and the web view of macOS.
+
+To draw the sample pages again, set `KAREERO_PDF_OUT` to a folder and run
+`cargo test --locked --test page_views`: it writes each file and its images
+there.
+
 ## Committed samples
 
 `tests/written_by_version_1/` holds files of writer 1 and what they say. Every
@@ -356,3 +434,6 @@ In the folder of the crate, `cargo test --locked`.
 | A small file with a long text for one glyph, a short one shown very often, one long list of the parent tree named by every page, or long lists and dictionaries in a page stream or in the file, also of names without letters and of dictionaries inside one another, asks for bounded memory. | `memory_of_reading` |
 | Damaged, cut, deeply nested and self-referring files are refusals, without a stopped thread. | `read_back`, unit tests |
 | Too many pages, bytes or glyphs are answers of the writer. | `answers`, unit tests |
+| Every sample page and every page of the committed files is an image of shapes only, which names only its own parts. | `page_views` |
+| A file of another program or with a page of another size has no images, a damaged font is answered as not drawable and very many shapes as too large. | `page_views` |
+| A three-page Chinese CV has images of less than 1 MiB. | `page_views` |

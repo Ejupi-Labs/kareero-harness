@@ -38,7 +38,8 @@ workspace and the application does not use it.
 | The same samples saved as PDF by LibreOffice, and their measured result, the mark to beat | Built |
 | Kareero's own PDF writer and the way it says which character a glyph stands for, outside the application: the [second part](contracts/write-pdf-pages.md) | Built |
 | The fonts inside the crate, and a [reader of the finished file](contracts/read-a-prepared-pdf.md), which proves what a file of the writer says and is no defence against a file made by hand, with committed samples of writer 1 | Built |
-| The page view, the saved record, sending and every screen | Not built |
+| [Images of the pages](contracts/read-a-prepared-pdf.md#pages-as-images) of a file which the reader accepts, outside the application, compared with poppler in two web views of Linux | Built |
+| The page which shows them, the saved record, sending and every screen | Not built |
 
 ## Acceptance for this part
 
@@ -61,6 +62,8 @@ workspace and the application does not use it.
    Right-to-left scripts do not pass.
 3. A reader of the finished file, and frozen sample files of the writer:
    [read a prepared PDF](contracts/read-a-prepared-pdf.md).
-4. The page view, the saved record, sending and the screens. Not built. A saved
+4. Images of the pages of a prepared file: [pages as
+   images](contracts/read-a-prepared-pdf.md#pages-as-images).
+5. The saved record, sending and the screens. Not built. A saved
    record is protected by [the digest of its
    review](contracts/read-a-prepared-pdf.md#what-stops-a-replaced-file).
