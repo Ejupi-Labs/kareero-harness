@@ -2347,6 +2347,8 @@ describe('goal agent session through the normal desktop shell', () => {
     })));
     await view.open();
     expect(view.button('Never apply to this employer').closest('.agent-selected-work')).toBeTruthy();
+    expect(view.button('Never apply to this employer').getAttribute('aria-label'))
+      .toBe('Never apply to this employer · ' + vacancy.title);
   });
 
   it('conserves a possibly dispatched approval even when the last saved state is still approved', async () => {

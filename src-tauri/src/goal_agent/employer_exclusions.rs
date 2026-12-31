@@ -275,7 +275,10 @@ fn reads(
     start: usize,
     stop: impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    let run = |letters: &[Letter]| letters.iter().take_while(|(c, _)| *c == 'e').count();
+    let run = |letters: &[Letter], most: usize| {
+        let es = letters.iter().take_while(|(c, _)| *c == 'e');
+        es.take(most).count()
+    };
     // The longest count of `e`s which both sides can be read with.
     let common = |a: usize, a_dotted: bool, b: usize, b_dotted: bool| {
         let most = (a + usize::from(a_dotted)).min(b + usize::from(b_dotted));
@@ -287,12 +290,9 @@ fn reads(
         let text_dotted;
         if letter == 'e' {
             // A name which begins with `e` may begin inside a dotted letter.
+            // Further into the `e`s after it, an earlier start reads the same.
             dotted = false;
-            text_dotted = text[..j]
-                .iter()
-                .rev()
-                .find(|(c, _)| *c != 'e')
-                .is_some_and(|(_, dotted)| *dotted);
+            text_dotted = j > 0 && text[j - 1].1;
         } else {
             let &(other, other_dotted) = text.get(j)?;
             if other != letter {
@@ -301,13 +301,16 @@ fn reads(
             text_dotted = other_dotted;
             (i, j, length) = (i + 1, j + 1, length + 1);
         }
-        let (mine, theirs) = (run(&pattern[i..]), run(&text[j..]));
+        let mine = run(&pattern[i..], usize::MAX);
+        // No more `e`s of the text than this can matter, however long its run.
+        let theirs = run(&text[j..], mine + 2);
         i += mine;
         if i == pattern.len() {
             // The reading may end among the `e`s of the text.
             return (0..=theirs)
                 .filter(|&taken| stop(j + taken))
-                .filter_map(|taken| common(mine, dotted, taken, taken == theirs && text_dotted))
+                // The `e` of a dotted letter comes before the ones written out.
+                .filter_map(|taken| common(mine, dotted, taken, text_dotted))
                 .max()
                 .map(|es| length + es);
         }
