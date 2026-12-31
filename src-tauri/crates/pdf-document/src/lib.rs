@@ -1,15 +1,18 @@
 //! Ordered lines in, the bytes of a tagged PDF out.
 //!
-//! The crate writes with the PDF library as it is. See the contract
+//! The PDF library writes the file; the crate says which characters each glyph
+//! carries. See the contract
 //! `specs/share-documents-as-pdf/contracts/write-pdf-pages.md`. The application
-//! does not use it.
+//! does not use the crate.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 mod characters;
 mod fonts;
+mod glyph_text;
 mod layout;
 mod pages;
+mod private_font;
 mod write;
 
 pub use fonts::{FontError, FontSet};
@@ -77,15 +80,6 @@ impl RegionalForm {
     }
 }
 
-/// The order in which the words of a line with right-to-left text are drawn.
-/// Only [`DrawingOrder::AsOnThePage`] is meant for use; the other is measured.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DrawingOrder {
-    #[default]
-    AsOnThePage,
-    Reading,
-}
-
 #[derive(Clone, Debug)]
 pub struct Line {
     pub style: Style,
@@ -101,7 +95,6 @@ pub struct Document {
     pub regional_form: Option<RegionalForm>,
     /// Write Urdu in the Nastaliq style instead of the Naskh style.
     pub nastaliq: bool,
-    pub drawing_order: DrawingOrder,
     pub lines: Vec<Line>,
 }
 
@@ -122,6 +115,8 @@ pub enum Limit {
     CharactersInACluster,
     Pages,
     Bytes,
+    /// Glyphs of one font.
+    Glyphs,
 }
 
 /// What became of a document which could be read.
@@ -201,7 +196,7 @@ fn answer(fonts: &FontSet, document: &Document) -> Result<Answer, WriteError> {
     if let Some(answer) = characters::check(&chain, document) {
         return Ok(answer);
     }
-    let paragraphs = match layout::lay_out(fonts, &chain, document) {
+    let paragraphs = match layout::lay_out(fonts, &chain, document)? {
         Ok(paragraphs) => paragraphs,
         Err(answer) => return Ok(answer),
     };

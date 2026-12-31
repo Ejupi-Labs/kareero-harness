@@ -57,7 +57,8 @@ pub(crate) fn pdf(
     let paint: krilla::paint::Paint = rgb::Color::new(0x22, 0x22, 0x22).into();
 
     let mut fonts: HashMap<_, Font> = HashMap::new();
-    let mut pieces: Vec<Vec<(usize, usize, Identifier)>> =
+    // For each paragraph what was drawn, line by line.
+    let mut drawn: Vec<Vec<(Identifier, Option<&str>)>> =
         paragraphs.iter().map(|_| Vec::new()).collect();
     let mut outline = Outline::new();
     let mut entries = 0;
@@ -81,6 +82,12 @@ pub(crate) fn pdf(
                 ));
                 entries += 1;
             }
+            // A line with right-to-left text is one tagged piece: its text in
+            // the order of reading stands beside it in the tags.
+            let whole = line
+                .reading
+                .as_deref()
+                .map(|reading| (surface.start_tagged(ContentTag::Other), reading));
             for piece in &line.pieces {
                 let used = &paragraph.fonts[piece.font];
                 let font = match fonts.entry(used.key()) {
@@ -110,17 +117,25 @@ pub(crate) fn pdf(
                     opacity: NormalizedF32::ONE,
                     ..Default::default()
                 }));
-                let identifier = surface.start_tagged(ContentTag::Other);
+                let identifier = whole
+                    .is_none()
+                    .then(|| surface.start_tagged(ContentTag::Other));
                 surface.draw_glyphs(
                     Point::from_xy(MARGIN + piece.x, top + line.baseline),
                     &glyphs,
                     font,
-                    &paragraph.text,
+                    &piece.text,
                     size,
                     false,
                 );
+                if let Some(identifier) = identifier {
+                    surface.end_tagged();
+                    drawn[place.paragraph].push((identifier, None));
+                }
+            }
+            if let Some((identifier, reading)) = whole {
                 surface.end_tagged();
-                pieces[place.paragraph].push((place.line, piece.start, identifier));
+                drawn[place.paragraph].push((identifier, Some(reading)));
             }
         }
         surface.finish();
@@ -136,12 +151,10 @@ pub(crate) fn pdf(
     }
 
     let mut tags = TagTree::new().with_lang(Some(document.language.clone()));
-    for (paragraph, mut pieces) in paragraphs.iter().zip(pieces) {
+    for (paragraph, pieces) in paragraphs.iter().zip(drawn) {
         if pieces.is_empty() {
             continue;
         }
-        // Reading order, whatever order the pieces were drawn in.
-        pieces.sort_by_key(|(line, start, _)| (*line, *start));
         let tag = match paragraph.style {
             Style::Title => Tag::Hn(NonZeroU16::MIN, Some(paragraph.text.clone())).into(),
             Style::Heading => Tag::Hn(
@@ -152,8 +165,16 @@ pub(crate) fn pdf(
             Style::Body => krilla::tagging::TagKind::from(Tag::P),
         };
         let mut group = TagGroup::new(tag);
-        for (_, _, identifier) in pieces {
-            group.push(identifier);
+        for (identifier, reading) in pieces {
+            match reading {
+                Some(reading) => {
+                    let span = Tag::Span.with_actual_text(Some(reading.to_string()));
+                    let mut span = TagGroup::new(span);
+                    span.push(identifier);
+                    group.push(span);
+                }
+                None => group.push(identifier),
+            }
         }
         tags.push(group);
     }

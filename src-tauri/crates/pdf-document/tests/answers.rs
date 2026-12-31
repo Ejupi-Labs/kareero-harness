@@ -3,8 +3,8 @@
 mod common;
 
 use pdf_document::{
-    Answer, Direction, Document, DrawingOrder, FontError, FontSet, Limit, Line, RegionalForm,
-    Style, Unwritable, WriteError, write,
+    Answer, Direction, Document, FontError, FontSet, Limit, Line, RegionalForm, Style, Unwritable,
+    WriteError, write,
 };
 
 fn document(language: &str, texts: &[&str]) -> Document {
@@ -13,7 +13,6 @@ fn document(language: &str, texts: &[&str]) -> Document {
         language: language.into(),
         regional_form: RegionalForm::from_language(language),
         nastaliq: false,
-        drawing_order: DrawingOrder::AsOnThePage,
         lines: texts
             .iter()
             .map(|text| Line {
@@ -190,4 +189,21 @@ fn letters_which_no_one_font_holds_together_are_named() {
         answer(&document("en", &["\u{1780}\u{301}"])),
         Answer::MissingCharacters(vec![unwritable(0, "\u{1780}\u{301}")])
     );
+}
+
+#[test]
+fn a_right_to_left_line_takes_every_kind_of_glyph() {
+    // Latin, digits, a Chinese character, an emoji and marks on no letter, with
+    // fonts whose glyphs can be taken into another and fonts whose cannot.
+    let mut input = document(
+        "he",
+        &[
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}, Excel 2019 (ffi) \u{e9} 漢 \u{2764} \u{301}\u{5d0}\u{5b8}",
+        ],
+    );
+    input.regional_form = Some(RegionalForm::Simplified);
+    input.lines[0].direction = Direction::RightToLeft;
+    assert_eq!(pages(&input), 1);
+    input.lines[0].style = Style::Title;
+    assert_eq!(pages(&input), 1);
 }

@@ -1,8 +1,10 @@
 //! Each line of the input as a paragraph: its lines on the page, and in each the
-//! pieces which are drawn and tagged one at a time.
+//! pieces which are drawn one at a time.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use parley::fontique::Blob;
 use parley::{
@@ -13,8 +15,10 @@ use skrifa::{FontRef, MetadataProvider};
 
 use crate::characters::note;
 use crate::fonts::{Face, FontSet};
+use crate::glyph_text::{PageGlyph, belongs_to_the_letter_before, new_glyphs, script_of};
+use crate::private_font::{PrivateFont, TooManyGlyphs};
 use crate::{
-    Answer, Direction, Document, DrawingOrder, Limit, Line, MOST_CHARACTERS_IN_A_CLUSTER, Style,
+    Answer, Direction, Document, Limit, Line, MOST_CHARACTERS_IN_A_CLUSTER, Style, WriteError,
 };
 
 /// A4 in points, with margins of 25.4 mm.
@@ -62,16 +66,6 @@ impl FontUse {
     }
 }
 
-/// A glyph, measured in points.
-#[derive(Clone, Copy)]
-pub(crate) struct PageGlyph {
-    pub id: u32,
-    pub advance: f32,
-    pub x_offset: f32,
-    /// Downwards.
-    pub y_offset: f32,
-}
-
 /// The glyphs which stand for one stretch of the text.
 #[derive(Clone)]
 struct Atom {
@@ -79,6 +73,9 @@ struct Atom {
     right_to_left: bool,
     font: usize,
     glyphs: Vec<PageGlyph>,
+    /// The text of each glyph, in the order of `glyphs`. Without it every glyph
+    /// stands for the whole stretch.
+    texts: Option<Vec<String>>,
 }
 
 impl Atom {
@@ -92,13 +89,16 @@ pub(crate) struct Piece {
     /// From the left edge of the text.
     pub x: f32,
     pub font: usize,
-    /// Where the piece stands in reading order, as a byte of the text.
-    pub start: usize,
-    /// Each glyph with the stretch of the text it stands for.
+    /// What the glyphs stand for, in the order in which they are drawn.
+    pub text: String,
+    /// Each glyph with the stretch of `text` it stands for.
     pub glyphs: Vec<(PageGlyph, Range<usize>)>,
 }
 
 pub(crate) struct VisualLine {
+    /// The text of a line with right-to-left text, which its glyphs on the page
+    /// do not give in the order of reading.
+    pub reading: Option<String>,
     /// From the top of the line.
     pub baseline: f32,
     pub pieces: Vec<Piece>,
@@ -128,7 +128,9 @@ pub(crate) fn lay_out(
     fonts: &FontSet,
     chain: &[Face],
     document: &Document,
-) -> Result<Vec<Paragraph>, Answer> {
+) -> Result<Result<Vec<Paragraph>, Answer>, WriteError> {
+    let mut copies = Copies::default();
+    let mut full = false;
     let mut font_context = FontContext {
         collection: fonts.collection.clone(),
         source_cache: Default::default(),
@@ -146,7 +148,7 @@ pub(crate) fn lay_out(
 
     let mut missing = Vec::new();
     let mut too_long = false;
-    let paragraphs = document
+    let mut paragraphs: Vec<Paragraph> = document
         .lines
         .iter()
         .enumerate()
@@ -160,6 +162,7 @@ pub(crate) fn lay_out(
             };
             if paragraph.is_blank() {
                 paragraph.lines.push(VisualLine {
+                    reading: None,
                     baseline: 0.0,
                     pieces: Vec::new(),
                 });
@@ -175,23 +178,28 @@ pub(crate) fn lay_out(
             );
             for shaped in layout.lines() {
                 let metrics = *shaped.metrics();
-                let (atoms, left) = atoms(&shaped, &mut paragraph.fonts);
+                let (mut atoms, left) = atoms(&shaped, &mut paragraph.fonts);
                 for atom in &atoms {
-                    // The libraries count the glyphs of a cluster in one byte.
-                    too_long |= line.text[atom.range.clone()].chars().count()
-                        > MOST_CHARACTERS_IN_A_CLUSTER;
                     if atom.glyphs.iter().any(|glyph| glyph.id == 0) {
                         note(&mut missing, number, line.text[atom.range.clone()].into());
                     }
                 }
-                let pieces = pieces(
-                    atoms,
+                full |= assign_text(
+                    &mut atoms,
                     &line.text,
                     &paragraph.fonts,
-                    left,
-                    document.drawing_order,
-                );
+                    size(line.style),
+                    &mut copies,
+                )
+                .is_err();
+                // The libraries count the glyphs of a cluster in one byte.
+                too_long |= atoms.iter().any(|atom| {
+                    line.text[atom.range.clone()].chars().count() > MOST_CHARACTERS_IN_A_CLUSTER
+                });
+                let right_to_left = atoms.iter().any(|atom| atom.right_to_left);
+                let pieces = pieces(atoms, &line.text, &paragraph.fonts, left);
                 paragraph.lines.push(VisualLine {
+                    reading: right_to_left.then(|| line.text[shaped.text_range()].to_string()),
                     baseline: metrics.baseline - metrics.block_min_coord,
                     pieces,
                 });
@@ -200,12 +208,162 @@ pub(crate) fn lay_out(
         })
         .collect();
     if too_long {
-        Err(Answer::TooLarge(Limit::CharactersInACluster))
+        return Ok(Err(Answer::TooLarge(Limit::CharactersInACluster)));
     } else if !missing.is_empty() {
-        Err(Answer::MissingCharacters(missing))
-    } else {
-        Ok(paragraphs)
+        return Ok(Err(Answer::MissingCharacters(missing)));
+    } else if full {
+        return Ok(Err(Answer::TooLarge(Limit::Glyphs)));
     }
+
+    let mut made: HashMap<(u64, u32), Blob<u8>> = HashMap::new();
+    for (key, copy) in &copies.fonts {
+        let (Some(copy), Some(source)) = (copy, copies.sources.get(key)) else {
+            continue;
+        };
+        if let Some(built) = copy.build(source.data(), key.1) {
+            let built = built.map_err(|message| WriteError::Library(message.into()))?;
+            made.insert(*key, Blob::new(Arc::new(built)));
+        }
+    }
+    for used in paragraphs
+        .iter_mut()
+        .flat_map(|paragraph| &mut paragraph.fonts)
+    {
+        if let Some(copy) = made.get(&(used.data.id(), used.index)) {
+            (used.data, used.index) = (copy.clone(), 0);
+        }
+    }
+    Ok(Ok(paragraphs))
+}
+
+/// The font files of a document and the copies which get further glyphs, by
+/// file and place in it.
+#[derive(Default)]
+struct Copies {
+    fonts: HashMap<(u64, u32), Option<PrivateFont>>,
+    sources: HashMap<(u64, u32), Blob<u8>>,
+}
+
+impl Copies {
+    fn of(&mut self, used: &FontUse) -> Option<&mut PrivateFont> {
+        let key = (used.data.id(), used.index);
+        self.fonts
+            .entry(key)
+            .or_insert_with(|| {
+                self.sources.insert(key, used.data.clone());
+                PrivateFont::new(used.data.data(), used.index)
+            })
+            .as_mut()
+    }
+}
+
+/// Draw a whole line written from right to left with one font: the glyphs of
+/// other fonts are taken into its copy. Firefox reads each stretch of one font
+/// by itself, and would put the stretches of such a line in the wrong order.
+fn take_into_one_font(
+    atoms: &mut [Atom],
+    text: &str,
+    fonts: &[FontUse],
+    copies: &mut Copies,
+) -> Result<(), TooManyGlyphs> {
+    // The font of the first letter read from right to left.
+    let Some(host) = atoms
+        .iter()
+        .filter(|atom| atom.right_to_left && script_of(&text[atom.range.clone()]).is_some())
+        .min_by_key(|atom| atom.range.start)
+        .map(|atom| atom.font)
+    else {
+        return Ok(());
+    };
+    for atom in atoms.iter_mut() {
+        let (from, into) = (&fonts[atom.font], &fonts[host]);
+        if atom.font == host {
+            continue;
+        }
+        let Some(copy) = copies.of(into) else {
+            return Ok(());
+        };
+        let mut glyphs = atom.glyphs.clone();
+        let mut all = true;
+        for glyph in &mut glyphs {
+            match copy.borrow(from.data.id(), from.data.data(), from.index, glyph.id)? {
+                Some(here) => glyph.id = here,
+                None => all = false,
+            }
+        }
+        if all {
+            (atom.glyphs, atom.font) = (glyphs, host);
+        }
+    }
+    Ok(())
+}
+
+/// Say which characters the glyphs of each letter carry. A font whose glyphs
+/// cannot be parts of others, such as the East Asian one, stays as the library
+/// writes it.
+fn assign_text(
+    atoms: &mut Vec<Atom>,
+    text: &str,
+    fonts: &[FontUse],
+    size: f32,
+    copies: &mut Copies,
+) -> Result<(), TooManyGlyphs> {
+    if atoms.iter().any(|atom| atom.right_to_left) {
+        take_into_one_font(atoms, text, fonts, copies)?;
+    }
+
+    // A letter is one with its marks and joiners.
+    let mut logical: Vec<usize> = (0..atoms.len()).collect();
+    logical.sort_by_key(|&index| atoms[index].range.start);
+    let mut joined: Vec<bool> = vec![false; atoms.len()];
+    let mut before: Option<usize> = None;
+    for index in logical {
+        let goes_on = text[atoms[index].range.clone()]
+            .chars()
+            .next()
+            .is_some_and(belongs_to_the_letter_before);
+        if let Some(letter) = before
+            && goes_on
+            && atoms[letter].font == atoms[index].font
+            && atoms[letter].right_to_left == atoms[index].right_to_left
+            && atoms[letter].range.end == atoms[index].range.start
+        {
+            let mut glyphs = std::mem::take(&mut atoms[index].glyphs);
+            let end = atoms[index].range.end;
+            if atoms[letter].right_to_left {
+                glyphs.append(&mut atoms[letter].glyphs);
+                atoms[letter].glyphs = glyphs;
+            } else {
+                atoms[letter].glyphs.append(&mut glyphs);
+            }
+            atoms[letter].range.end = end;
+            joined[index] = true;
+        } else {
+            before = Some(index);
+        }
+    }
+    let mut joined = joined.into_iter();
+    atoms.retain(|_| !joined.next().unwrap_or(false));
+
+    // Reading order, so that a new glyph gets the same number in every run.
+    let mut logical: Vec<usize> = (0..atoms.len()).collect();
+    logical.sort_by_key(|&index| atoms[index].range.start);
+    for index in logical {
+        let atom = &mut atoms[index];
+        let Some(copy) = copies.of(&fonts[atom.font]) else {
+            continue;
+        };
+        let made = new_glyphs(
+            &text[atom.range.clone()],
+            &atom.glyphs,
+            atom.right_to_left,
+            size,
+            copy,
+        )?;
+        let (glyphs, texts) = made.into_iter().unzip();
+        (atom.glyphs, atom.texts) = (glyphs, Some(texts));
+    }
+    Ok(())
 }
 
 fn shape(
@@ -291,6 +449,7 @@ fn atoms(line: &parley::Line<'_, ()>, fonts: &mut Vec<FontUse>) -> (Vec<Atom>, f
                     right_to_left: run.is_rtl(),
                     font,
                     glyphs,
+                    texts: None,
                 }),
             }
         }
@@ -303,22 +462,35 @@ fn atoms(line: &parley::Line<'_, ()>, fonts: &mut Vec<FontUse>) -> (Vec<Atom>, f
     (atoms, metrics.offset + metrics.inline_min_coord)
 }
 
-/// Cut a line into its pieces. A line with right-to-left text is cut into words,
-/// each with the space before it, so that the tags can list them as read.
-fn pieces(
-    mut atoms: Vec<Atom>,
-    text: &str,
-    fonts: &[FontUse],
-    left: f32,
-    order: DrawingOrder,
-) -> Vec<Piece> {
+/// Give a piece the glyphs of its letters, which stand from left to right, and
+/// the text they stand for in the same order. The library then takes no piece
+/// for reversed: Firefox would cut a line into words at each such mark.
+fn fill(piece: &mut Piece, atoms: &[Atom], members: Vec<usize>, text: &str) {
+    for index in members {
+        let atom = &atoms[index];
+        let mut add = |part: &str| {
+            let start = piece.text.len();
+            piece.text.push_str(part);
+            start..piece.text.len()
+        };
+        let of_glyphs = match &atom.texts {
+            None => vec![add(&text[atom.range.clone()]); atom.glyphs.len()],
+            Some(texts) => texts.iter().map(|part| add(part)).collect(),
+        };
+        piece
+            .glyphs
+            .extend(atom.glyphs.iter().copied().zip(of_glyphs));
+    }
+}
+
+/// Cut a line into its pieces, one for each stretch of one font.
+fn pieces(mut atoms: Vec<Atom>, text: &str, fonts: &[FontUse], left: f32) -> Vec<Piece> {
     let mut logical: Vec<usize> = (0..atoms.len()).collect();
     logical.sort_by_key(|&index| atoms[index].range.start);
     let is_space = |atom: &Atom| &text[atom.range.clone()] == " ";
-    let by_words = atoms.iter().any(|atom| atom.right_to_left);
 
     // A space is drawn with the font of the word which follows it, so that one
-    // call can hold both. It keeps its width.
+    // call holds both. It keeps its width.
     for (place, &index) in logical.iter().enumerate() {
         if !is_space(&atoms[index]) || atoms[index].glyphs.len() != 1 {
             continue;
@@ -336,52 +508,29 @@ fn pieces(
         }
     }
 
-    let mut words = vec![0; atoms.len()];
-    if by_words {
-        let (mut word, mut letters, mut waiting) = (0, false, Vec::new());
-        for &index in &logical {
-            if is_space(&atoms[index]) {
-                waiting.push(index);
-            } else {
-                if letters && !waiting.is_empty() {
-                    word += 1;
-                }
-                letters = true;
-                words[index] = word;
-                for space in waiting.drain(..) {
-                    words[space] = word;
-                }
-            }
-        }
-        for space in waiting {
-            words[space] = word;
-        }
-    }
-
     let mut pieces: Vec<Piece> = Vec::new();
+    let mut members: Vec<Vec<usize>> = Vec::new();
     let mut previous = None;
     let mut x = left;
     for (index, atom) in atoms.iter().enumerate() {
-        let group = (atom.font, words[index]);
+        let group = atom.font;
         if previous != Some(group) {
             pieces.push(Piece {
                 x,
                 font: atom.font,
-                start: atom.range.start,
+                text: String::new(),
                 glyphs: Vec::new(),
             });
+            members.push(Vec::new());
             previous = Some(group);
         }
-        if let Some(piece) = pieces.last_mut() {
-            piece.start = piece.start.min(atom.range.start);
-            piece
-                .glyphs
-                .extend(atom.glyphs.iter().map(|glyph| (*glyph, atom.range.clone())));
+        if let Some(members) = members.last_mut() {
+            members.push(index);
         }
         x += atom.advance();
     }
-    if order == DrawingOrder::Reading {
-        pieces.sort_by_key(|piece| piece.start);
+    for (piece, members) in pieces.iter_mut().zip(members) {
+        fill(piece, &atoms, members, text);
     }
     pieces
 }
