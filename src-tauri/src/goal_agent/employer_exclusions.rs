@@ -213,18 +213,18 @@ fn optional_mark(c: char) -> bool {
     )
 }
 
-/// The words of a name, without case, spacing, punctuation or accents.
-fn words(name: &str) -> Vec<String> {
-    spelled(name, false)
-}
+/// One letter of a name, and whether it was written with the two dots over a,
+/// o or u. Such a letter reads as the plain letter or with an `e` after it,
+/// whatever the other letters read as.
+type Letter = (char, bool);
+type Word = Vec<Letter>;
 
-/// Both ways a name is typed: ä, ö and ü without their dots, or as ae, oe and
-/// ue. A letter written without dots is never read as one which has them.
-fn spellings(name: &str) -> [Vec<String>; 2] {
-    [spelled(name, false), spelled(name, true)]
-}
+/// Marks a dotted letter while the text is put together again.
+const DOTTED: char = '\u{e000}';
 
-fn spelled(name: &str, dots_as_e: bool) -> Vec<String> {
+/// The words of a name, without case, spacing, punctuation or accents. A letter
+/// written without dots is never read as one which has them.
+fn words(name: &str) -> Vec<Word> {
     let mut plain = String::new();
     for c in DecomposingNormalizerBorrowed::new_nfkd()
         .normalize(name)
@@ -233,8 +233,8 @@ fn spelled(name: &str, dots_as_e: bool) -> Vec<String> {
     {
         match c {
             // The two dots over a, o or u.
-            '\u{308}' if dots_as_e && plain.ends_with(['a', 'o', 'u']) => plain.push('e'),
-            c if optional_mark(c) => {}
+            '\u{308}' if plain.ends_with(['a', 'o', 'u']) => plain.push(DOTTED),
+            c if optional_mark(c) || c == DOTTED => {}
             'ß' => plain.push_str("ss"),
             'æ' => plain.push_str("ae"),
             'œ' => plain.push_str("oe"),
@@ -249,58 +249,134 @@ fn spelled(name: &str, dots_as_e: bool) -> Vec<String> {
     }
     ComposingNormalizerBorrowed::new_nfkc()
         .normalize(&plain)
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !c.is_alphanumeric() && c != DOTTED)
         .filter(|word| !word.is_empty())
-        .map(str::to_owned)
+        .map(|word| {
+            let mut letters = Word::new();
+            for c in word.chars() {
+                match (c, letters.last_mut()) {
+                    (DOTTED, Some(letter)) => letter.1 = true,
+                    (DOTTED, None) => {}
+                    (c, _) => letters.push((c, false)),
+                }
+            }
+            letters
+        })
         .collect()
 }
 
-/// Whether two names compare alike, both spelled the same way.
-fn alike(a: &str, b: &str, compare: fn(Vec<String>, Vec<String>) -> bool) -> bool {
-    spellings(a)
-        .into_iter()
-        .zip(spellings(b))
-        .any(|(a, b)| compare(a, b))
+/// Whether `text`, read from `start`, begins with what `pattern` reads as, and
+/// stops at a place `stop` accepts. Gives the length of the longest such
+/// reading. A letter and the `e`s which follow it are compared together, so
+/// each dotted letter is decided on its own and no spelling is tried twice.
+fn reads(
+    pattern: &[Letter],
+    text: &[Letter],
+    start: usize,
+    stop: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let run = |letters: &[Letter]| letters.iter().take_while(|(c, _)| *c == 'e').count();
+    // The longest count of `e`s which both sides can be read with.
+    let common = |a: usize, a_dotted: bool, b: usize, b_dotted: bool| {
+        let most = (a + usize::from(a_dotted)).min(b + usize::from(b_dotted));
+        (a.max(b) <= most).then_some(most)
+    };
+    let (mut i, mut j, mut length) = (0, start, 0);
+    while i < pattern.len() {
+        let (letter, mut dotted) = pattern[i];
+        let text_dotted;
+        if letter == 'e' {
+            // A name which begins with `e` may begin inside a dotted letter.
+            dotted = false;
+            text_dotted = text[..j]
+                .iter()
+                .rev()
+                .find(|(c, _)| *c != 'e')
+                .is_some_and(|(_, dotted)| *dotted);
+        } else {
+            let &(other, other_dotted) = text.get(j)?;
+            if other != letter {
+                return None;
+            }
+            text_dotted = other_dotted;
+            (i, j, length) = (i + 1, j + 1, length + 1);
+        }
+        let (mine, theirs) = (run(&pattern[i..]), run(&text[j..]));
+        i += mine;
+        if i == pattern.len() {
+            // The reading may end among the `e`s of the text.
+            return (0..=theirs)
+                .filter(|&taken| stop(j + taken))
+                .filter_map(|taken| common(mine, dotted, taken, taken == theirs && text_dotted))
+                .max()
+                .map(|es| length + es);
+        }
+        length += common(mine, dotted, theirs, text_dotted)?;
+        j += theirs;
+    }
+    None
+}
+
+fn same_word(a: &[Letter], b: &[Letter]) -> bool {
+    reads(a, b, 0, |end| end == b.len()).is_some()
 }
 
 fn same_name(a: &str, b: &str) -> bool {
-    alike(a, b, |a, b| !a.is_empty() && a.concat() == b.concat())
+    let (a, b) = (words(a).concat(), words(b).concat());
+    !a.is_empty() && !b.is_empty() && same_word(&a, &b)
 }
 
 /// The fewest letters of a shortened name which mean something.
-fn enough(joined: &str) -> usize {
-    if joined.is_ascii() { 4 } else { 2 }
+fn enough(joined: &[Letter]) -> usize {
+    if joined.iter().all(|(c, _)| c.is_ascii()) {
+        4
+    } else {
+        2
+    }
 }
 
 /// One whole name is the first words of the other, as with a legal form written
 /// after it. Either may be typed without its spaces.
 fn leading_name(a: &str, b: &str) -> bool {
-    fn leads(whole: &[String], longer: &[String]) -> bool {
-        let whole = whole.concat();
-        let mut start = String::new();
-        !whole.is_empty()
-            && longer.iter().any(|word| {
-                start.push_str(word);
-                start == whole
+    fn leads(whole: &[Word], longer: &[Word]) -> bool {
+        let ends: Vec<usize> = longer
+            .iter()
+            .scan(0, |end, word| {
+                *end += word.len();
+                Some(*end)
             })
+            .collect();
+        let whole = whole.concat();
+        !whole.is_empty()
+            && reads(&whole, &longer.concat(), 0, |end| {
+                ends.binary_search(&end).is_ok()
+            })
+            .is_some()
     }
-    alike(a, b, |a, b| leads(&a, &b) || leads(&b, &a))
+    let (a, b) = (words(a), words(b));
+    leads(&a, &b) || leads(&b, &a)
 }
 
 /// One name holds the other: as whole words, or as a run long enough to mean
 /// something in a script which writes a company's form against its name.
 fn similar_name(a: &str, b: &str) -> bool {
-    alike(a, b, |a, b| {
-        let (short, long) = if a.concat().len() <= b.concat().len() {
-            (a, b)
-        } else {
-            (b, a)
-        };
+    // An excluded name has at most 200 characters and one of the two sides is
+    // it, so the work grows with the length of the other.
+    fn holds(long: &[Word], short: &[Word]) -> bool {
         let joined = short.concat();
-        !joined.is_empty()
-            && (long.windows(short.len()).any(|run| run == short)
-                || (joined.chars().count() >= enough(&joined) && long.concat().contains(&joined)))
-    })
+        if joined.is_empty() {
+            return false;
+        }
+        let text = long.concat();
+        long.windows(short.len())
+            .any(|run| run.iter().zip(short).all(|(a, b)| same_word(a, b)))
+            || (0..text.len()).any(|start| {
+                reads(&joined, &text, start, |_| true)
+                    .is_some_and(|length| length >= enough(&joined))
+            })
+    }
+    let (a, b) = (words(a), words(b));
+    holds(&a, &b) || holds(&b, &a)
 }
 
 /// The host of a web address, mail address or bare domain, in one spelling.

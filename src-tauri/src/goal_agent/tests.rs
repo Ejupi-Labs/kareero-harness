@@ -2123,7 +2123,7 @@ async fn exercise_scoped_gmail(
             panta_packet,
         })
     };
-    let approval = || {
+    let reviewed_application = || {
         let session = review(binding.clone(), "hiring@example.invalid").unwrap();
         let app = session.applications.last().unwrap();
         let reviewed = app.review.campaign_mail.as_ref().unwrap();
@@ -2133,11 +2133,15 @@ async fn exercise_scoped_gmail(
         for (index, attachment) in app.review.attachments.iter().enumerate() {
             assert_eq!(attachment.sha256, store::sha_hex(documents[index]));
         }
-        let session = apply(UpdateAction::ApproveApplication {
+        app.clone()
+    };
+    let approve = |app: &Application| {
+        apply(UpdateAction::ApproveApplication {
             application_id: app.id.clone(),
             review_digest: app.review_digest.clone(),
         })
-        .unwrap();
+    };
+    let approved_send = |session: Session| {
         let approved = session.applications.last().unwrap();
         SendInput {
             goal_id: goal.into(),
@@ -2146,6 +2150,10 @@ async fn exercise_scoped_gmail(
             application_id: approved.id.clone(),
             mandate_id: approved.mandate_id.clone().unwrap(),
         }
+    };
+    let approval = || {
+        let app = reviewed_application();
+        approved_send(approve(&app).unwrap())
     };
     if returning.is_some() {
         assert_eq!(
@@ -2173,7 +2181,21 @@ async fn exercise_scoped_gmail(
         review(stale, "hiring@example.invalid").err().unwrap().code,
         "stale_packet"
     );
-    let send = approval();
+    let send = {
+        let app = reviewed_application();
+        if returning.is_some() {
+            // The posting closes between the review and the approval. With the
+            // employer excluded as well, that is the reason named.
+            assert_eq!(check(false).await["result"], "closed");
+            let owner = uuid::Uuid::parse_str(goal).unwrap();
+            let excluded = exclude_employer_of(root, owner, &source.vacancy_id);
+            assert_eq!(approve(&app).err().unwrap().code, "employer_excluded");
+            allow_employer_again(root, owner, excluded);
+            assert_eq!(approve(&app).err().unwrap().code, "vacancy_closed");
+            assert_eq!(check(true).await["result"], "unchanged");
+        }
+        approved_send(approve(&app).unwrap())
+    };
     assert!(mail.sent.lock().unwrap().is_empty());
     let send_wire = serde_json::to_string(&send).unwrap();
     if returning.is_some() {
@@ -2398,7 +2420,13 @@ fn reviewed_campaign_gmail_readback_child() {
     }
 }
 
-pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_application::Binding) {
+/// `posting_closed` saves what a later vacancy check found: closed, or listed
+/// unchanged again.
+pub(crate) fn exercise_companion_claim(
+    root: &Path,
+    binding: companion_application::Binding,
+    posting_closed: &dyn Fn(bool),
+) {
     use super::companion_delivery::{ReviewedDocument, role_name};
     use companion_application::{ConfirmedEvidence, RequestBinding, State};
     use uuid::Uuid;
@@ -2510,6 +2538,8 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
     let vacancy = reviewed_packet.source().vacancy_id.clone();
     let excluded = |run: &dyn Fn() -> Option<&'static str>| {
         use super::employer_exclusions::{Input, execute};
+        // The posting has closed too, and the excluded employer is named first.
+        posting_closed(true);
         let listed = execute(
             root,
             Input::Add {
@@ -2540,6 +2570,8 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
             },
         )
         .unwrap();
+        assert_eq!(run(), Some("vacancy_closed"));
+        posting_closed(false);
     };
     excluded(&|| {
         companion_application::reserve_placement(

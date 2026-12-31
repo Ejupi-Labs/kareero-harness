@@ -2005,6 +2005,9 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(boxes.map(box => box.closest('.agent-record') !== null)).toEqual([true, true]);
     expect(boxes[0].querySelector('button')!.getAttribute('aria-label'))
       .toBe('Check this vacancy again · ' + candidate.title);
+    // Each record's exclusion button names its vacancy as well.
+    expect(boxes.map(box => box.closest('.agent-record')!.querySelector('.never-apply button')!
+      .getAttribute('aria-label'))).toEqual(Array(2).fill('Never apply to this employer · ' + candidate.title));
     await flush();
     const readsBeforeCheck = vacancyRead.mock.calls.length;
     boxes[0].querySelector('button')!.click(); await flush();

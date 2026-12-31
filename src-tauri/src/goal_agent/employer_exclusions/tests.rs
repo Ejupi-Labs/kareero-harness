@@ -862,6 +862,13 @@ fn umlauts_written_as_two_letters_still_match_in_both_directions() {
         ("MUELLERBAU", "M\u{fc}ller Bau"),
         // Written with a letter and combining dots.
         ("Mueller", "Mu\u{308}ller"),
+        // Each dotted letter is read on its own.
+        ("Mueller Kohler", "M\u{fc}ller K\u{f6}hler"),
+        ("Muller Koehler", "M\u{fc}ller K\u{f6}hler"),
+        ("Baeckerei Muller", "B\u{e4}ckerei M\u{fc}ller"),
+        ("M\u{fc}ller B\u{e4}ckerei", "Mueller Baeckerei"),
+        ("MuellerKohler", "M\u{fc}ller K\u{f6}hler"),
+        ("Muellerkohlerbau", "M\u{fc}ller K\u{f6}hler Bau"),
     ] {
         for (excluded, employer_name) in [(typed, named), (named, typed)] {
             for contact in [REVIEWED, AUTOMATIC] {
@@ -873,12 +880,28 @@ fn umlauts_written_as_two_letters_still_match_in_both_directions() {
             }
         }
     }
+    // A dotted letter may also lie inside another name, as either spelling.
+    for (excluded, employer_name) in [
+        ("M\u{fc}ller", "Stadtmueller Kontor"),
+        ("Mueller Kohler", "Gebr\u{fc}der M\u{fc}ller K\u{f6}hler"),
+        ("eller Kontor", "M\u{fc}ller Kontor"),
+    ] {
+        assert_eq!(
+            verdict(&[exclusion(excluded)], &employer(employer_name), AUTOMATIC),
+            Some(NEEDS_ANSWER),
+            "{excluded} {employer_name}"
+        );
+    }
     // The two letters are never read as one letter: ordinary words stay apart.
     for (excluded, other) in [
         ("Mueller", "Muller"),
         ("Blue Harbour", "Blu Harbour"),
         ("Shoe House", "Sho House"),
         ("Aero", "Aro"),
+        ("M\u{fc}ller Blue Yard", "Mueller Blu Yard"),
+        ("M\u{fc}ller", "Mueeller"),
+        // Neither side has the dots of the second word.
+        ("M\u{fc}ller Backerei", "Mueller Baeckerei"),
     ] {
         for (excluded, other) in [(excluded, other), (other, excluded)] {
             for contact in [REVIEWED, AUTOMATIC] {

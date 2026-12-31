@@ -2927,7 +2927,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       ]));
       research.append(finding);
     }
-    research.append(createNeverApply(doc, { goalId: goal.id, vacancyId: choice.id }));
+    research.append(createNeverApply(doc, { goalId: goal.id, vacancyId: choice.id, label: choice.title }));
     return research;
   }
 
@@ -3310,7 +3310,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       stateLabel.id = 'agent-application-status-' + item.id;
       applicationHeading.setAttribute('aria-describedby', stateLabel.id);
       const neverApply = createNeverApply(doc, {
-        goalId: goal.id, vacancyId: reviewed.vacancyId, recipient: reviewed.recipient,
+        goalId: goal.id, vacancyId: reviewed.vacancyId, recipient: reviewed.recipient, label: reviewed.vacancyTitle,
       });
       record.append(applicationHeading, stateLabel, facts([
         ['Gmail account', reviewed.accountLabel], ['Recipient', reviewed.recipient], ['Subject', reviewed.subject],

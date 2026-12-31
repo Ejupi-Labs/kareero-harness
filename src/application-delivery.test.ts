@@ -144,6 +144,8 @@ it('opens an exact packet by a passive read and makes placement and submission s
     }
   });
   await reachReview();
+  expect(root.querySelector('.never-apply button')!.getAttribute('aria-label'))
+    .toBe('Never apply to this employer · Synthetic opportunity');
   expect(root.textContent).toContain(disclosures[0].value);
   expect(root.textContent).toContain(disclosures[1].value);
   expect(key('submit')).toBeNull();

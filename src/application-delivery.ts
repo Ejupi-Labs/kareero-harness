@@ -179,7 +179,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const actions = element('div');
   actions.className = 'actions';
   actions.append(back, email);
-  const neverApply = createNeverApply(doc, { goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId });
+  const neverApply = createNeverApply(doc, {
+    goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId, label: binding.source.listingTitle,
+  });
   section.append(heading, element('p', binding.source.listingTitle), source, browser, proof, saved, actions, neverApply);
   section.addEventListener('focusin', event => {
     const target = event.target;

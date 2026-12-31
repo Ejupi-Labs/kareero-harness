@@ -768,6 +768,18 @@ mod tests {
             );
             return;
         }
+        let identity = current_inspection(root, reference, assessment_id, inspection_id)
+            .unwrap()
+            .identity;
+        let posting_closed = |closed| {
+            use crate::campaign::source_check::{Found, save_answer};
+            let found = if closed {
+                Found::Closed
+            } else {
+                Found::Unchanged
+            };
+            save_answer(root, &identity, now(), found);
+        };
         goal_agent::tests::exercise_companion_claim(
             root,
             goal_agent::companion_application::Binding {
@@ -784,6 +796,7 @@ mod tests {
                 placement_digest: "d".repeat(64),
                 expires_at: now() + 120,
             },
+            &posting_closed,
         );
     }
 
