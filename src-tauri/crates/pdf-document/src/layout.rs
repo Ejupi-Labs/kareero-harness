@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use icu_properties::CodePointMapData;
+use icu_properties::props::Script;
 use parley::fontique::Blob;
 use parley::{
     Alignment, AlignmentOptions, BaseDirection, FontContext, FontFamily, FontFamilyName,
@@ -15,10 +17,11 @@ use skrifa::{FontRef, MetadataProvider};
 
 use crate::characters::note;
 use crate::fonts::{Face, FontSet};
-use crate::glyph_text::{PageGlyph, belongs_to_the_letter_before, new_glyphs, script_of};
+use crate::glyph_text::{PageGlyph, belongs_to_the_letter_before, new_glyphs, script_of, share};
 use crate::private_font::{PrivateFont, TooManyGlyphs};
 use crate::{
-    Answer, Direction, Document, Limit, Line, MOST_CHARACTERS_IN_A_CLUSTER, Style, WriteError,
+    Answer, Direction, Document, Limit, Line, MOST_CHARACTERS_IN_A_CLUSTER, RegionalForm, Style,
+    WriteError,
 };
 
 /// A4 in points, with margins of 25.4 mm.
@@ -72,6 +75,9 @@ struct Atom {
     range: Range<usize>,
     right_to_left: bool,
     font: usize,
+    /// Drawn with a thin outline: bold is asked for and the family of these
+    /// glyphs has no bold file. It stays with them in the copy of another font.
+    outline: bool,
     glyphs: Vec<PageGlyph>,
     /// The text of each glyph, in the order of `glyphs`. Without it every glyph
     /// stands for the whole stretch.
@@ -89,6 +95,7 @@ pub(crate) struct Piece {
     /// From the left edge of the text.
     pub x: f32,
     pub font: usize,
+    pub outline: bool,
     /// What the glyphs stand for, in the order in which they are drawn.
     pub text: String,
     /// Each glyph with the stretch of `text` it stands for.
@@ -140,6 +147,17 @@ pub(crate) fn lay_out(
         .iter()
         .map(|face| FontFamilyName::Named(Cow::Borrowed(face.name.as_str())))
         .collect();
+    // In an East Asian document the East Asian font comes first. It builds some
+    // Latin letters from two glyphs which readers then give back doubled, so
+    // words with such letters take the order of other documents.
+    let latin_names: Option<Vec<FontFamilyName<'_>>> =
+        RegionalForm::from_language(&document.language)
+            .filter(|_| names.len() > 1)
+            .map(|_| {
+                let mut names = names.clone();
+                names.rotate_left(1);
+                names
+            });
     let line_height = if chain.iter().any(Face::is_nastaliq) {
         NASTALIQ_LINE_HEIGHT
     } else {
@@ -172,6 +190,7 @@ pub(crate) fn lay_out(
                 &mut font_context,
                 &mut layout_context,
                 &names,
+                latin_names.as_deref(),
                 &document.language,
                 line,
                 line_height,
@@ -197,7 +216,7 @@ pub(crate) fn lay_out(
                     line.text[atom.range.clone()].chars().count() > MOST_CHARACTERS_IN_A_CLUSTER
                 });
                 let right_to_left = atoms.iter().any(|atom| atom.right_to_left);
-                let pieces = pieces(atoms, &line.text, &paragraph.fonts, left);
+                let pieces = pieces(atoms, &line.text, left);
                 paragraph.lines.push(VisualLine {
                     reading: right_to_left.then(|| line.text[shaped.text_range()].to_string()),
                     baseline: metrics.baseline - metrics.block_min_coord,
@@ -298,6 +317,73 @@ fn take_into_one_font(
     Ok(())
 }
 
+/// A space is drawn with the font of the word which follows it, so that one call
+/// holds both. It keeps its width. This comes before any glyph gets its text: a
+/// glyph chosen later could be one which carries another character.
+fn give_spaces_the_font_of_their_word(atoms: &mut [Atom], text: &str, fonts: &[FontUse]) {
+    let mut logical: Vec<usize> = (0..atoms.len()).collect();
+    logical.sort_by_key(|&index| atoms[index].range.start);
+    let is_space = |atom: &Atom| &text[atom.range.clone()] == " ";
+
+    for (place, &index) in logical.iter().enumerate() {
+        // A space with a mark is a letter, which stays in the font of the mark.
+        let marked = logical.get(place + 1).is_some_and(|&next| {
+            text[atoms[next].range.clone()]
+                .chars()
+                .next()
+                .is_some_and(belongs_to_the_letter_before)
+        });
+        if !is_space(&atoms[index]) || atoms[index].glyphs.len() != 1 || marked {
+            continue;
+        }
+        let neighbour = logical[place + 1..]
+            .iter()
+            .chain(logical[..place].iter().rev())
+            .find(|&&other| !is_space(&atoms[other]))
+            .map(|&other| (atoms[other].font, atoms[other].outline));
+        if let Some((font, outline)) = neighbour
+            && let Some(space) = fonts[font].space()
+        {
+            (atoms[index].font, atoms[index].outline) = (font, outline);
+            atoms[index].glyphs[0].id = space;
+        }
+    }
+}
+
+/// The widths of the new glyphs of each letter, from left to right. A font
+/// counts widths in whole units; what rounding adds up over a line is taken
+/// back, so that no letter stands further than two units from its place.
+fn widths(
+    atoms: &[Atom],
+    text: &str,
+    fonts: &[FontUse],
+    size: f32,
+    copies: &mut Copies,
+) -> Vec<Option<Vec<u16>>> {
+    let (mut shaped, mut written) = (0.0_f32, 0.0_f32);
+    atoms
+        .iter()
+        .map(|atom| {
+            let advance = atom.advance();
+            shaped += advance;
+            let Some(copy) = copies.of(&fonts[atom.font]) else {
+                written += advance;
+                return None;
+            };
+            let scale = copy.units_per_em() / size;
+            let own = (advance * scale).round();
+            let due = ((shaped - written) * scale).round();
+            let width = if (due - own).abs() >= 2.0 { due } else { own };
+            let widths = share(
+                &text[atom.range.clone()],
+                width.clamp(0.0, f32::from(u16::MAX)) as u16,
+            );
+            written += widths.iter().map(|&width| f32::from(width)).sum::<f32>() / scale;
+            Some(widths)
+        })
+        .collect()
+}
+
 /// Say which characters the glyphs of each letter carry. A font whose glyphs
 /// cannot be parts of others, such as the East Asian one, stays as the library
 /// writes it.
@@ -308,6 +394,7 @@ fn assign_text(
     size: f32,
     copies: &mut Copies,
 ) -> Result<(), TooManyGlyphs> {
+    give_spaces_the_font_of_their_word(atoms, text, fonts);
     if atoms.iter().any(|atom| atom.right_to_left) {
         take_into_one_font(atoms, text, fonts, copies)?;
     }
@@ -345,17 +432,20 @@ fn assign_text(
     let mut joined = joined.into_iter();
     atoms.retain(|_| !joined.next().unwrap_or(false));
 
+    let widths = widths(atoms, text, fonts, size, copies);
+
     // Reading order, so that a new glyph gets the same number in every run.
     let mut logical: Vec<usize> = (0..atoms.len()).collect();
     logical.sort_by_key(|&index| atoms[index].range.start);
     for index in logical {
         let atom = &mut atoms[index];
-        let Some(copy) = copies.of(&fonts[atom.font]) else {
+        let (Some(widths), Some(copy)) = (&widths[index], copies.of(&fonts[atom.font])) else {
             continue;
         };
         let made = new_glyphs(
             &text[atom.range.clone()],
             &atom.glyphs,
+            widths,
             atom.right_to_left,
             size,
             copy,
@@ -370,6 +460,7 @@ fn shape(
     font_context: &mut FontContext,
     layout_context: &mut LayoutContext<()>,
     names: &[FontFamilyName<'_>],
+    latin_names: Option<&[FontFamilyName<'_>]>,
     language: &str,
     line: &Line,
     line_height: f32,
@@ -392,10 +483,34 @@ fn shape(
     )));
     builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
     builder.push_default(StyleProperty::Locale(Language::parse(language).ok()));
+    if let Some(latin_names) = latin_names {
+        for word in accented_latin_words(&line.text) {
+            let names = Cow::Borrowed(latin_names);
+            builder.push(StyleProperty::FontFamily(FontFamily::List(names)), word);
+        }
+    }
     let mut layout = builder.build(&line.text);
     layout.set_alignment(Alignment::Start, AlignmentOptions::default());
     layout.break_all_lines(Some(PAGE_WIDTH - 2.0 * MARGIN));
     layout
+}
+
+/// The words in Latin letters which hold a letter beyond ASCII or a mark.
+fn accented_latin_words(text: &str) -> Vec<Range<usize>> {
+    let scripts = CodePointMapData::<Script>::new();
+    let mut words = Vec::new();
+    let mut word: Option<(usize, bool)> = None;
+    for (at, character) in text.char_indices().chain([(text.len(), ' ')]) {
+        let script = scripts.get(character);
+        let goes_on = script == Script::Latin || word.is_some() && script == Script::Inherited;
+        if goes_on {
+            let (start, accented) = word.unwrap_or((at, false));
+            word = Some((start, accented || !character.is_ascii()));
+        } else if let Some((start, true)) = word.take() {
+            words.push(start..at);
+        }
+    }
+    words
 }
 
 /// The atoms of a line from left to right, and where the first one starts.
@@ -412,6 +527,7 @@ fn atoms(line: &parley::Line<'_, ()>, fonts: &mut Vec<FontUse>) -> (Vec<Atom>, f
                 .collect(),
             outline: synthesis.embolden(),
         };
+        let outline = used.outline;
         let key = used.key();
         let font = fonts
             .iter()
@@ -448,6 +564,7 @@ fn atoms(line: &parley::Line<'_, ()>, fonts: &mut Vec<FontUse>) -> (Vec<Atom>, f
                     range: before_the_first.take().unwrap_or(range.start)..range.end,
                     right_to_left: run.is_rtl(),
                     font,
+                    outline,
                     glyphs,
                     texts: None,
                 }),
@@ -483,41 +600,20 @@ fn fill(piece: &mut Piece, atoms: &[Atom], members: Vec<usize>, text: &str) {
     }
 }
 
-/// Cut a line into its pieces, one for each stretch of one font.
-fn pieces(mut atoms: Vec<Atom>, text: &str, fonts: &[FontUse], left: f32) -> Vec<Piece> {
-    let mut logical: Vec<usize> = (0..atoms.len()).collect();
-    logical.sort_by_key(|&index| atoms[index].range.start);
-    let is_space = |atom: &Atom| &text[atom.range.clone()] == " ";
-
-    // A space is drawn with the font of the word which follows it, so that one
-    // call holds both. It keeps its width.
-    for (place, &index) in logical.iter().enumerate() {
-        if !is_space(&atoms[index]) || atoms[index].glyphs.len() != 1 {
-            continue;
-        }
-        let neighbour = logical[place + 1..]
-            .iter()
-            .chain(logical[..place].iter().rev())
-            .find(|&&other| !is_space(&atoms[other]))
-            .map(|&other| atoms[other].font);
-        if let Some(font) = neighbour
-            && let Some(space) = fonts[font].space()
-        {
-            atoms[index].font = font;
-            atoms[index].glyphs[0].id = space;
-        }
-    }
-
+/// Cut a line into its pieces, one for each stretch of one font and one way of
+/// drawing it.
+fn pieces(atoms: Vec<Atom>, text: &str, left: f32) -> Vec<Piece> {
     let mut pieces: Vec<Piece> = Vec::new();
     let mut members: Vec<Vec<usize>> = Vec::new();
     let mut previous = None;
     let mut x = left;
     for (index, atom) in atoms.iter().enumerate() {
-        let group = atom.font;
+        let group = (atom.font, atom.outline);
         if previous != Some(group) {
             pieces.push(Piece {
                 x,
                 font: atom.font,
+                outline: atom.outline,
                 text: String::new(),
                 glyphs: Vec::new(),
             });
@@ -533,4 +629,295 @@ fn pieces(mut atoms: Vec<Atom>, text: &str, fonts: &[FontUse], left: f32) -> Vec
         fill(piece, &atoms, members, text);
     }
     pieces
+}
+
+#[cfg(test)]
+mod tests {
+    //! What the new glyphs draw is what the glyphs of the fonts drew. These read
+    //! the font set of the folder `KAREERO_PDF_FONTS`.
+
+    use std::path::Path;
+
+    use skrifa::GlyphId;
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::outline::{DrawSettings, OutlinePen};
+
+    use super::*;
+
+    /// Further than rounding moves a point, in points.
+    const NEAR: f32 = 0.06;
+
+    #[derive(Default)]
+    struct Points {
+        at: (f32, f32),
+        found: Vec<(f32, f32)>,
+    }
+
+    impl Points {
+        fn add(&mut self, x: f32, y: f32) {
+            self.found.push((self.at.0 + x, self.at.1 + y));
+        }
+    }
+
+    impl OutlinePen for Points {
+        fn move_to(&mut self, x: f32, y: f32) {
+            self.add(x, y);
+        }
+        fn line_to(&mut self, x: f32, y: f32) {
+            self.add(x, y);
+        }
+        fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+            self.add(a, b);
+            self.add(x, y);
+        }
+        fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+            self.add(a, b);
+            self.add(c, d);
+            self.add(x, y);
+        }
+        fn close(&mut self) {}
+    }
+
+    /// The points of the outlines of glyphs drawn one after another.
+    fn ink(points: &mut Points, data: &[u8], index: u32, glyphs: &[PageGlyph], x: f32, size: f32) {
+        let font = FontRef::from_index(data, index).expect("a font");
+        let mut pen = x;
+        for glyph in glyphs {
+            points.at = (pen + glyph.x_offset, -glyph.y_offset);
+            if let Some(outline) = font.outline_glyphs().get(GlyphId::new(glyph.id)) {
+                let settings = DrawSettings::unhinted(Size::new(size), LocationRef::default());
+                outline.draw(settings, points).expect("an outline");
+            }
+            pen += glyph.advance;
+        }
+    }
+
+    /// Every point of one list has a point of the other beside it, and both have
+    /// as many.
+    fn same_places(mut before: Vec<(f32, f32)>, mut after: Vec<(f32, f32)>, what: &str) {
+        assert_eq!(before.len(), after.len(), "points of {what}");
+        before.sort_by(|a, b| a.0.total_cmp(&b.0));
+        after.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (from, into) in [(&before, &after), (&after, &before)] {
+            for &(x, y) in from {
+                let start = into.partition_point(|point| point.0 < x - NEAR);
+                let beside = into[start..]
+                    .iter()
+                    .take_while(|point| point.0 <= x + NEAR)
+                    .any(|point| (point.1 - y).abs() <= NEAR);
+                assert!(beside, "ink moved in {what} at {x} {y}");
+            }
+        }
+    }
+
+    fn fonts() -> &'static FontSet {
+        static FONTS: std::sync::OnceLock<FontSet> = std::sync::OnceLock::new();
+        FONTS.get_or_init(|| {
+            let folder = std::env::var_os("KAREERO_PDF_FONTS")
+                .expect("set KAREERO_PDF_FONTS to the folder with the files of fonts/sources.json");
+            FontSet::load(Path::new(&folder)).expect("the font set loads")
+        })
+    }
+
+    /// Shape every line, give its glyphs their text, and compare each line on the
+    /// page with what was shaped. Answer every piece with its line.
+    fn drawn(language: &str, direction: Direction, lines: &[(Style, String)]) -> Vec<Vec<Piece>> {
+        let document = Document {
+            title: "Ink".into(),
+            language: language.into(),
+            regional_form: RegionalForm::from_language(language),
+            nastaliq: false,
+            lines: lines
+                .iter()
+                .map(|(style, text)| Line {
+                    style: *style,
+                    direction,
+                    text: text.clone(),
+                })
+                .collect(),
+        };
+        let chain = fonts().chain(&document);
+        let names: Vec<FontFamilyName<'_>> = chain
+            .iter()
+            .map(|face| FontFamilyName::Named(Cow::Borrowed(face.name.as_str())))
+            .collect();
+        let mut font_context = FontContext {
+            collection: fonts().collection.clone(),
+            source_cache: Default::default(),
+        };
+        let mut layout_context = LayoutContext::<()>::new();
+        let mut drawn = Vec::new();
+        for line in &document.lines {
+            let size = size(line.style);
+            let layout = shape(
+                &mut font_context,
+                &mut layout_context,
+                &names,
+                None,
+                language,
+                line,
+                LINE_HEIGHT,
+            );
+            for shaped in layout.lines() {
+                let mut used = Vec::new();
+                let (mut atoms, left) = atoms(&shaped, &mut used);
+                let mut before = Points::default();
+                let mut x = left;
+                for atom in &atoms {
+                    let font = &used[atom.font];
+                    let data = font.data.data();
+                    ink(&mut before, data, font.index, &atom.glyphs, x, size);
+                    x += atom.advance();
+                }
+
+                let mut copies = Copies::default();
+                assign_text(&mut atoms, &line.text, &used, size, &mut copies).expect("room");
+                let pieces = pieces(atoms, &line.text, left);
+                let mut after = Points::default();
+                for piece in &pieces {
+                    let font = &used[piece.font];
+                    let key = (font.data.id(), font.index);
+                    let copy = copies
+                        .fonts
+                        .get(&key)
+                        .and_then(Option::as_ref)
+                        .and_then(|copy| copy.build(font.data.data(), font.index))
+                        .map(|built| built.expect("a copy"));
+                    let (data, index) = match &copy {
+                        Some(copy) => (copy.as_slice(), 0),
+                        None => (font.data.data(), font.index),
+                    };
+                    let glyphs: Vec<PageGlyph> =
+                        piece.glyphs.iter().map(|(glyph, _)| *glyph).collect();
+                    ink(&mut after, data, index, &glyphs, piece.x, size);
+                }
+                same_places(before.found, after.found, &line.text);
+                drawn.push(pieces);
+            }
+        }
+        drawn
+    }
+
+    fn sample(name: &str) -> (String, Direction, Vec<(Style, String)>) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/samples/{name}.json"));
+        let sample: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("a sample")).expect("JSON");
+        let direction = match sample["direction"].as_str() {
+            Some("rtl") => Direction::RightToLeft,
+            _ => Direction::LeftToRight,
+        };
+        let lines = ["cv", "letter"]
+            .iter()
+            .flat_map(|kind| sample[kind].as_array().expect("lines"))
+            .map(|line| {
+                let style = match line["style"].as_str() {
+                    Some("title") => Style::Title,
+                    Some("heading") => Style::Heading,
+                    _ => Style::Body,
+                };
+                (style, line["text"].as_str().expect("text").into())
+            })
+            .collect();
+        (
+            sample["language"].as_str().expect("a language").into(),
+            direction,
+            lines,
+        )
+    }
+
+    /// Text of one character which takes no width.
+    fn mark(text: &str) -> bool {
+        matches!(
+            CodePointMapData::<icu_properties::props::GeneralCategory>::new()
+                .get(text.chars().next().unwrap_or(' ')),
+            icu_properties::props::GeneralCategory::NonspacingMark
+        )
+    }
+
+    #[test]
+    fn new_glyphs_draw_the_shaped_letters_where_they_were() {
+        let mut marks = 0;
+        for name in [
+            "arabic", "urdu", "thaana", "hebrew", "hindi", "thai", "tibetan",
+        ] {
+            let (language, direction, lines) = sample(name);
+            for line in drawn(&language, direction, &lines) {
+                if direction == Direction::RightToLeft {
+                    // Firefox reads each stretch of one font by itself.
+                    assert!(
+                        line.windows(2).all(|two| two[0].font == two[1].font),
+                        "{name}"
+                    );
+                }
+                for piece in &line {
+                    for (glyph, range) in &piece.glyphs {
+                        // Without any width Chrome's engine loses the character
+                        // when asked by area; with more, pdf.js reads a space.
+                        assert!(glyph.advance > 0.0, "{name}");
+                        if mark(&piece.text[range.clone()]) {
+                            assert!(glyph.advance < 0.05, "{name}: {}", glyph.advance);
+                            marks += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(marks > 100, "{marks}");
+    }
+
+    /// Read from right to left, the glyph which draws a letter stands after those
+    /// which carry its other characters, and its parts have to move back.
+    #[test]
+    fn a_letter_of_two_characters_read_from_right_to_left_stays_in_place() {
+        let folder = std::env::var_os("KAREERO_PDF_FONTS").expect("the folder of the fonts");
+        let data = std::fs::read(Path::new(&folder).join("NotoSansHebrew-Regular.ttf"))
+            .expect("the Hebrew font");
+        let font = FontRef::from_index(&data, 0).expect("a font");
+        let id = font.charmap().map('\u{5d0}').expect("a glyph").to_u32();
+        let glyph = PageGlyph {
+            id,
+            advance: 6.3,
+            x_offset: 0.0,
+            y_offset: 0.0,
+        };
+        let text = "\u{5d0}\u{5dc}";
+        let mut copy = PrivateFont::new(&data, 0).expect("a copy");
+        let made =
+            new_glyphs(text, &[glyph], &share(text, 600), true, 10.5, &mut copy).expect("room");
+        let built = copy.build(&data, 0).expect("added").expect("a copy");
+        let glyphs: Vec<PageGlyph> = made.iter().map(|(glyph, _)| *glyph).collect();
+        let (mut before, mut after) = (Points::default(), Points::default());
+        ink(&mut before, &data, 0, &[glyph], 0.0, 10.5);
+        ink(&mut after, &built, 0, &glyphs, 0.0, 10.5);
+        same_places(before.found, after.found, text);
+    }
+
+    /// Letters taken into the copy of a font without a bold file keep their own
+    /// bold weight.
+    #[test]
+    fn a_bold_letter_taken_into_another_font_gets_no_outline() {
+        let lines = [(Style::Heading, "\u{712}\u{72c}\u{710} Excel".to_string())];
+        let drawn = drawn("syr", Direction::RightToLeft, &lines);
+        // The Syriac letters are thickened; the Latin ones are bold already.
+        for piece in &drawn[0] {
+            if piece.text.contains('\u{712}') {
+                assert!(piece.outline);
+            }
+            if piece.text.contains('E') {
+                assert!(!piece.outline);
+            }
+        }
+        assert!(drawn[0].iter().any(|piece| piece.outline));
+        assert!(drawn[0].iter().any(|piece| !piece.outline));
+    }
+
+    #[test]
+    fn only_latin_words_beyond_ascii_are_taken_from_noto_sans() {
+        let text = "Dvořák と Čapek の会社, Zoe, Z\u{307}ak";
+        let words: Vec<&str> = accented_latin_words(text)
+            .into_iter()
+            .map(|word| &text[word])
+            .collect();
+        assert_eq!(words, ["Dvořák", "Čapek", "Z\u{307}ak"]);
+    }
 }

@@ -111,7 +111,7 @@ pub(crate) fn pdf(
                         )
                     })
                     .collect();
-                surface.set_stroke(used.outline.then(|| Stroke {
+                surface.set_stroke(piece.outline.then(|| Stroke {
                     paint: paint.clone(),
                     width: size * OUTLINE,
                     opacity: NormalizedF32::ONE,

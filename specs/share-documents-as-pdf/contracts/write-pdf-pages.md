@@ -46,7 +46,10 @@ computer. Only the glyphs used are embedded.
 
 The order is Noto Sans, the family of the document's script, the other families,
 symbols, mathematics, emoji and the East Asian family. A Japanese, Korean or
-Chinese document starts with the East Asian family of its regional form. Urdu uses
+Chinese document starts with the East Asian family of its regional form; a word in
+Latin letters which holds a letter beyond ASCII or a mark takes the order of other
+documents there, because the East Asian file builds some such letters from two
+glyphs which readers then give back doubled. Urdu uses
 the Nastaliq family in place of the usual Arabic one only when the input asks for
 it.
 
@@ -64,18 +67,22 @@ reader repeats it, and a font may draw two letters with one glyph.
 - Any other letter gets new glyphs in a private copy of its font, one for each
   character. The first draws the whole letter from the glyphs of the font, the
   others are empty. The width is shared equally among the characters. Joiners and
-  nonspacing marks get none: Firefox does not move after such a mark, and reads a
-  gap as a space.
+  nonspacing marks get the least a font counts, one unit: Firefox reads a wider gap
+  after such a mark as a space, and Chrome's engine, asked for the text of an area,
+  gives no character whose glyph has no width. Every new glyph is at least as wide.
 - Every glyph of the copy stands for one text only. A glyph wanted for a second
-  text is copied.
+  text is copied. So a space takes the font of its word before any glyph gets its
+  text: an invisible character, which is also drawn with the space glyph, takes no
+  space with it.
 - The copy lives only inside the file. It keeps the tables `head hhea hmtx maxp
   loca glyf name post OS/2 cvt fpgm prep`, without glyph names.
 - A font with outlines of another kind, which the East Asian file has, or one which
   varies, which the emoji file is, stays as the library writes it. Their samples
   come back whole that way.
 
-The same rule holds for every script. The shapes on the page and their places do
-not change.
+The same rule holds for every script. The shapes on the page do not change. A font
+counts widths in whole units; what rounding adds up over a line is taken back, so
+that no letter stands further than two units from where it was shaped.
 
 ## Lines with right-to-left text
 
@@ -83,7 +90,8 @@ not change.
 - The whole line is drawn with the font of its first right-to-left letter: glyphs
   of other fonts, such as digits and punctuation from Noto Sans, are taken into its
   copy. Firefox reads each stretch of one font and each marked sequence by itself,
-  and would put them in the wrong order.
+  and would put them in the wrong order. Letters taken from a bold file into a
+  family without one keep their own weight and get no outline.
 - The line is one marked sequence, without the `ReversedChars` mark, which would
   cut it at every word.
 - The tags carry the reading order: the paragraph holds one `Span` for each such
@@ -113,6 +121,10 @@ Run with the fonts in a folder, inside the folder of the crate:
 KAREERO_PDF_FONTS=FONTS cargo test --locked
 ```
 
+The unit tests read the fonts too. Where the folder of the crate is all that a
+sandbox shows, put the fonts in an ignored folder below it, such as
+`src-tauri/target/pdf-fonts`.
+
 | Result | Test |
 | --- | --- |
 | Every sample gives pages, the Latin CV three of them, and the same bytes twice. | `script_samples` |
@@ -122,6 +134,9 @@ KAREERO_PDF_FONTS=FONTS cargo test --locked
 | A missing or changed font file is refused. | `answers` |
 | Thai and Hindi letters come back once and in order from the map of the glyphs; Arabic words come back from the glyphs and Arabic lines from the tags. These fail when a letter carries its whole text on each glyph. | `character_maps` |
 | A right-to-left line with glyphs of several kinds of font is written. | `answers` |
+| In samples of seven scripts the new glyphs put ink where the glyphs of the fonts put it, a right-to-left line has one font, and marks are one unit wide. | unit tests |
+| Spaces stay spaces beside invisible characters, the page holds no replacement text, and the tags hold each line of a broken right-to-left paragraph in order. | `character_maps` |
+| Latin letters with accents in a Japanese document come back once. | `character_maps` |
 | All samples are measured with `tests/measure_extraction.py`. | [Measured](#measured) |
 
 `KAREERO_PDF_OUT=FOLDER` makes `script_samples` also write every sample and a
@@ -155,11 +170,11 @@ same bytes.
 
 | Script or sample | Way | Lines | poppler | pdfium | pdf.js | pypdf | Tags | Extra lines | Largest bytes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| arabic | 3 | 18 | 13 / 1 | 16 / 2 | 18 / 0 | 15 / 0 | 18 / 0 | 6 / 2 / 0 / 3 | 19861 / 22344 |
+| arabic | 3 | 18 | 13 / 1 | 16 / 2 | 18 / 0 | 15 / 0 | 18 / 0 | 6 / 2 / 0 / 3 | 19930 / 22344 |
 | armenian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 16842 / 18663 |
-| bengali | 3 | 18 | 18 / 12 | 18 / 12 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 20795 / 22127 |
+| bengali | 3 | 18 | 18 / 12 | 18 / 12 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 20886 / 22127 |
 | bulgarian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 13919 / 16309 |
-| burmese | 3 | 17 | 17 / 17 | 17 / 10 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 21409 / 22417 |
+| burmese | 3 | 17 | 17 / 17 | 17 / 10 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 21606 / 22417 |
 | chinese-hong-kong | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 19967 / 33703 |
 | chinese-simplified | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 17639 / 30968 |
 | chinese-taiwan | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 20032 / 34930 |
@@ -167,35 +182,63 @@ same bytes.
 | ethiopic | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 18247 / 19894 |
 | georgian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 16974 / 15596 |
 | greek | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 14988 / 17148 |
-| gujarati | 3 | 17 | 17 / 11 | 17 / 14 | 17 / 1 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 19451 / 20898 |
-| gurmukhi | 3 | 17 | 17 / 17 | 17 / 12 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 18623 / 20307 |
-| hebrew | 3 | 18 | 12 / 12 | 16 / 13 | 18 / 12 | 14 / 12 | 18 / 0 | 7 / 2 / 0 / 4 | 15742 / 17114 |
-| hindi | 3 | 18 | 18 / 15 | 18 / 11 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 19693 / 21245 |
+| gujarati | 3 | 17 | 17 / 11 | 17 / 14 | 17 / 1 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 19490 / 20898 |
+| gurmukhi | 3 | 17 | 17 / 17 | 17 / 12 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 18748 / 20307 |
+| hebrew | 3 | 18 | 12 / 12 | 16 / 13 | 18 / 12 | 14 / 12 | 18 / 0 | 7 / 2 / 0 / 4 | 15702 / 17114 |
+| hindi | 3 | 18 | 18 / 15 | 18 / 11 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 19748 / 21245 |
 | japanese-variant-name | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 18455 / 33201 |
 | japanese | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 19300 / 34805 |
-| kannada | 3 | 18 | 18 / 18 | 18 / 16 | 18 / 1 | 18 / 1 | 18 / 18 | 0 / 0 / 0 / 0 | 24142 / 25129 |
-| khmer | 3 | 17 | 17 / 14 | 17 / 7 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 19377 / 21322 |
+| kannada | 3 | 18 | 18 / 18 | 18 / 16 | 18 / 1 | 18 / 1 | 18 / 18 | 0 / 0 / 0 / 0 | 24394 / 25129 |
+| khmer | 3 | 17 | 17 / 14 | 17 / 7 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 19454 / 21322 |
 | korean | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 12812 / 26634 |
-| lao | 3 | 17 | 17 / 1 | 17 / 9 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 16987 / 19226 |
-| latin | 1 | 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 0 / 0 / 0 / 0 | 28971 / 30037 |
-| malayalam | 3 | 18 | 18 / 18 | 18 / 11 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 24482 / 24921 |
-| marathi | 3 | 18 | 18 / 15 | 18 / 14 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 19015 / 20757 |
-| oriya | 3 | 17 | 17 / 4 | 17 / 14 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 20712 / 22307 |
-| persian | 3 | 17 | 12 / 2 | 15 / 4 | 15 / 0 | 14 / 0 | 17 / 0 | 6 / 2 / 3 / 3 | 18814 / 21504 |
+| lao | 3 | 17 | 17 / 1 | 17 / 9 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 17127 / 19226 |
+| latin | 1 | 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 0 / 0 / 0 / 0 | 28981 / 30037 |
+| malayalam | 3 | 18 | 18 / 18 | 18 / 11 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 24536 / 24921 |
+| marathi | 3 | 18 | 18 / 15 | 18 / 14 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 19046 / 20757 |
+| oriya | 3 | 17 | 17 / 4 | 17 / 14 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 20788 / 22307 |
+| persian | 3 | 17 | 12 / 2 | 15 / 4 | 15 / 0 | 14 / 0 | 17 / 0 | 6 / 2 / 3 / 3 | 18884 / 21504 |
 | russian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 14181 / 16547 |
 | serbian | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 14032 / 16366 |
-| sindhi | 3 | 17 | 12 / 2 | 15 / 2 | 16 / 0 | 14 / 0 | 17 / 0 | 7 / 2 / 1 / 3 | 18709 / 21849 |
-| sinhala | 3 | 17 | 17 / 2 | 17 / 12 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 23416 / 24846 |
-| tamil | 3 | 17 | 17 / 17 | 17 / 17 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 20426 / 21625 |
-| telugu | 3 | 18 | 18 / 14 | 18 / 17 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 23903 / 24951 |
-| thaana | 3 | 17 | 12 / 0 | 6 / 0 | 1 / 0 | 14 / 0 | 17 / 0 | 6 / 12 / 17 / 3 | 23814 / 25723 |
-| thai | 3 | 18 | 18 / 18 | 18 / 15 | 18 / 3 | 18 / 1 | 18 / 18 | 0 / 0 / 0 / 0 | 17855 / 19999 |
-| tibetan | 3 | 17 | 17 / 4 | 17 / 15 | 17 / 4 | 17 / 4 | 17 / 17 | 0 / 0 / 0 / 0 | 19112 / 17753 |
-| urdu | 3 | 17 | 13 / 3 | 15 / 8 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 17806 / 20599 |
-| urdu-nastaliq | 3 | 17 | 13 / 0 | 15 / 0 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 23215 / 25649 |
+| sindhi | 3 | 17 | 12 / 2 | 15 / 2 | 16 / 0 | 14 / 0 | 17 / 0 | 7 / 2 / 1 / 3 | 18731 / 21849 |
+| sinhala | 3 | 17 | 17 / 2 | 17 / 12 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 23683 / 24846 |
+| tamil | 3 | 17 | 17 / 17 | 17 / 17 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 20616 / 21625 |
+| telugu | 3 | 18 | 18 / 14 | 18 / 17 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 24254 / 24951 |
+| thaana | 3 | 17 | 12 / 0 | 6 / 0 | 1 / 0 | 14 / 0 | 17 / 0 | 6 / 12 / 17 / 3 | 23993 / 25723 |
+| thai | 3 | 18 | 18 / 18 | 18 / 15 | 18 / 3 | 18 / 1 | 18 / 18 | 0 / 0 / 0 / 0 | 17964 / 19999 |
+| tibetan | 3 | 17 | 17 / 4 | 17 / 15 | 17 / 4 | 17 / 4 | 17 / 17 | 0 / 0 / 0 / 0 | 19371 / 17753 |
+| urdu | 3 | 17 | 13 / 3 | 15 / 8 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 17824 / 20599 |
+| urdu-nastaliq | 3 | 17 | 13 / 0 | 15 / 0 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 23181 / 25649 |
 | vietnamese | 3 | 17 | 17 / 17 | 17 / 17 | 17 / 13 | 17 / 10 | 17 / 17 | 0 / 0 / 0 / 0 | 14859 / 17568 |
 
 No sample reads worse in any reader than the LibreOffice file of the same lines.
+
+### Chrome's engine, asked by area
+
+The counts above ask Chrome's engine for text by character number. A program can
+also ask for the text of an area (`get_text_bounded` of pypdfium2, without
+arguments the whole page), which `tests/measure_extraction.py` does not do. Asked
+this way for each page, **no character of any sample is lost**. Whole lines, as
+Kareero / LibreOffice, each compared after composing accents and without direction
+controls; a broken paragraph counts as missed here:
+
+| Sample (lines) | Whole | Sample (lines) | Whole | Sample (lines) | Whole |
+| --- | --- | --- | --- | --- | --- |
+| arabic (18) | 15 / 2 | armenian (17) | 16 / 16 | bengali (18) | 17 / 12 |
+| bulgarian (17) | 16 / 16 | burmese (17) | 16 / 10 | chinese-hong-kong (17) | 16 / 16 |
+| chinese-simplified (17) | 16 / 16 | chinese-taiwan (17) | 16 / 16 | emoji-sequence (18) | 17 / 16 |
+| ethiopic (17) | 16 / 16 | georgian (17) | 16 / 16 | greek (17) | 16 / 16 |
+| gujarati (17) | 16 / 14 | gurmukhi (17) | 16 / 12 | hebrew (18) | 15 / 13 |
+| hindi (18) | 17 / 11 | japanese-variant-name (17) | 16 / 16 | japanese (17) | 16 / 16 |
+| kannada (18) | 17 / 16 | khmer (17) | 16 / 8 | korean (17) | 16 / 16 |
+| lao (17) | 16 / 10 | latin (80) | 79 / 79 | malayalam (18) | 17 / 11 |
+| marathi (18) | 17 / 14 | oriya (17) | 16 / 14 | persian (17) | 14 / 4 |
+| russian (17) | 16 / 16 | serbian (17) | 16 / 16 | sindhi (17) | 14 / 2 |
+| sinhala (17) | 16 / 12 | tamil (17) | 16 / 16 | telugu (18) | 17 / 16 |
+| thaana (17) | 6 / 0 | thai (18) | 17 / 15 | tibetan (17) | 16 / 14 |
+| urdu (17) | 14 / 8 | urdu-nastaliq (17) | 14 / 0 | vietnamese (17) | 16 / 16 |
+
+Characters lost by LibreOffice this way: Persian 13 of 470, Kannada 2, and one each
+in Hindi, Malayalam and Telugu.
 
 Right-to-left samples, each cell as *exact / direction controls removed / letters
 only*:
@@ -220,6 +263,19 @@ only*:
 | 4. The tags give every line in reading order; veraPDF has no failure | every sample; right-to-left lines through their replacement text | |
 | 5. A Latin CV under 100 KB, every sample under 1 MiB | every sample | |
 | 6. The same bytes twice | every sample | |
+
+**These results hold for the lines of the samples only.** The right-to-left samples
+hold no e-mail address, telephone number or link, and the Arabic one no Latin word,
+which almost every CV has. With them more fails than the table says. Measured on
+four Arabic lines (a label with a telephone number, an e-mail address, a link and
+"Microsoft Excel" inside), each in a CV and a letter: poppler 0 of 8, PDFium 0,
+Firefox 2, pypdf 0, tags 8. Two Hebrew lines of the same kind: every reader 0 of 4,
+tags 4. Firefox returns a telephone number back to front, and PDFium turns two Latin
+words round. A left-to-right line with Arabic or Hebrew words can fail too: of two
+Italian lines, each twice, poppler gave 2 of 4, PDFium 4, Firefox 2 and pypdf none,
+the tags 4. So condition 3 does not hold for Arabic, Hebrew or Urdu documents with
+such lines, nor for Latin documents which quote these scripts. The samples need such
+lines before anybody relies on the table for these scripts.
 
 **Arabic, Persian, Urdu and Hebrew do not pass any of the three ways.** Under
 [pass condition](pdf-pages.md#when-a-script-fails-all-three-ways) this needs a
@@ -272,11 +328,13 @@ Samples which the library as it is does not pass, in lines which came back from
 | urdu-nastaliq | 17 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 | 13 / 15 / 17 / 15 |
 | vietnamese | 17 | 17 / 17 / 10 / 10 | 17 / 17 / 10 / 10 | 17 / 17 / 17 / 17 |
 
-Way 2 is worse than way 1 for many scripts of India and South-East Asia. It cannot
+This table was measured before new glyphs were at least one unit wide; the counts
+of way 3 did not change with that. Way 2 is worse than way 1 for many scripts of India and South-East Asia. It cannot
 serve a letter with more glyphs than characters, and it keeps one glyph for two
-characters where the font does. No sample needs way 2, so it is not in the crate. Way 3 changes no
-page: at 110 dots an inch no dark pixel of the pages of way 3 is further than one
-pixel from ink of way 1, or the reverse.
+characters where the font does. No sample needs way 2, so it is not in the crate.
+Way 3 hardly changes a page: at 300 dots an inch six dark pixels on one page of the
+Nastaliq letter are further than one pixel from ink of way 1, or the reverse, and
+none on any other page.
 
 ### Right-to-left lines
 

@@ -8,8 +8,8 @@ possible, and Word stays one press away.
 
 ## What a person gets
 
-**None of this is built.** No page, command or saved record of the application
-makes a PDF today.
+**The application does none of this yet.** No page, command or saved record makes
+a PDF today. A [writer of pages](contracts/write-pdf-pages.md) stands outside it.
 
 | Behaviour | State |
 | --- | --- |
@@ -27,7 +27,8 @@ and turning an imported file into another format.
 ## What this first part delivers
 
 Proof material only, in `src-tauri/crates/pdf-document/`: the tests and the list of
-font files. The folder has no package file, is not part of the Rust workspace and the application does not use it.
+font files. The folder is not part of the Rust workspace and the application does not
+use it.
 
 | Item | State |
 | --- | --- |
@@ -35,7 +36,8 @@ font files. The folder has no package file, is not part of the Rust workspace an
 | A measurement of what four PDF readers give back, with the order in the tags, extra text, PDF/UA-1, size and equal bytes | Built |
 | The exact font files named by project, commit, file and SHA-256, without the files | Built |
 | The same samples saved as PDF by LibreOffice, and their measured result, the mark to beat | Built |
-| Kareero's own PDF writer, its fonts inside the program, and the ways of saying which character a glyph stands for | Not built |
+| Kareero's own PDF writer and the way it says which character a glyph stands for, outside the application: the [second part](contracts/write-pdf-pages.md) | Built |
+| The fonts inside the program | Not built |
 | A reader which checks a finished PDF, the page view, the saved record, sending and every screen | Not built |
 
 ## Acceptance for this part
@@ -54,6 +56,8 @@ font files. The folder has no package file, is not part of the Rust workspace an
 
 1. Proof material and the mark to beat (this part).
 2. A writer outside the application, measured against the six
-   [pass conditions](contracts/pdf-pages.md#pass-conditions). Not built.
+   [pass conditions](contracts/pdf-pages.md#pass-conditions):
+   [the writer and what it reaches](contracts/write-pdf-pages.md#measured).
+   Right-to-left scripts do not pass.
 3. A reader of the finished file, and frozen sample files of the writer. Not built.
 4. The page view, the saved record, sending and the screens. Not built.

@@ -43,6 +43,10 @@ pub(crate) fn belongs_to_the_letter_before(character: char) -> bool {
             .contains(CodePointMapData::<GeneralCategory>::new().get(character))
 }
 
+/// The least width of a new glyph, in font units. Chrome's engine, asked for the
+/// text of an area, gives no character whose glyph has no width.
+const LEAST: u16 = 1;
+
 /// Characters which take no width of their own when a letter is shared out.
 /// pdf.js moves no further after a nonspacing mark, whatever its width, and
 /// would see a gap, which it reads as a space.
@@ -52,11 +56,37 @@ fn takes_no_width(character: char) -> bool {
             .contains(CodePointMapData::<GeneralCategory>::new().get(character))
 }
 
+/// The width of each new glyph of a letter `width` font units wide. The visible
+/// characters share it equally; the others get the least width, taken from the
+/// first visible one. Together they are wider than the letter only when the
+/// letter is narrower than one unit for each character.
+pub(crate) fn share(text: &str, width: u16) -> Vec<u16> {
+    let characters: Vec<char> = text.chars().collect();
+    let visible = characters.iter().filter(|&&c| !takes_no_width(c)).count() as u16;
+    let rest = width.saturating_sub((characters.len() as u16 - visible) * LEAST);
+    let each = rest / visible.max(1);
+    let mut widths: Vec<u16> = characters
+        .iter()
+        .map(|&c| if takes_no_width(c) { LEAST } else { each })
+        .collect();
+    // What does not share out evenly, or all of it, goes to one character.
+    let one = characters
+        .iter()
+        .position(|&c| !takes_no_width(c))
+        .unwrap_or(0);
+    if let Some(one) = widths.get_mut(one) {
+        *one += rest - each * visible;
+    }
+    widths.iter().map(|&width| width.max(LEAST)).collect()
+}
+
 /// New glyphs for a letter: as many as it has characters, the first drawing the
-/// whole letter. The answer is in the order on the page, each with its text.
+/// whole letter, each as wide as `widths` says. The answer is in the order on the
+/// page, each with its text.
 pub(crate) fn new_glyphs(
     text: &str,
     glyphs: &[PageGlyph],
+    widths: &[u16],
     right_to_left: bool,
     size: f32,
     font: &mut PrivateFont,
@@ -80,29 +110,12 @@ pub(crate) fn new_glyphs(
             part
         })
         .collect();
-    let width = (pen * scale).round().clamp(0.0, f32::from(u16::MAX)) as u32;
-
-    let characters: Vec<char> = text.chars().collect();
-    let visible = characters.iter().filter(|&&c| !takes_no_width(c)).count() as u32;
-    let share = width / visible.max(1);
-    let mut widths: Vec<u16> = characters
-        .iter()
-        .map(|&c| if takes_no_width(c) { 0 } else { share as u16 })
-        .collect();
-    // What does not share out evenly, or all of it, goes to one character.
-    let one = characters
-        .iter()
-        .position(|&c| !takes_no_width(c))
-        .unwrap_or(0);
-    if let Some(one) = widths.get_mut(one) {
-        *one += (width - share * visible) as u16;
-    }
 
     // The first glyph draws the letter. Right to left it stands last on the
     // page, after the others, so its parts move back by their widths.
-    let own_width = right_to_left || characters.len() > 1;
+    let own_width = right_to_left || widths.len() > 1;
     let before: i32 = if right_to_left {
-        widths[1..].iter().map(|&width| i32::from(width)).sum()
+        widths.iter().skip(1).map(|&width| i32::from(width)).sum()
     } else {
         0
     };
@@ -113,8 +126,8 @@ pub(crate) fn new_glyphs(
             ..*part
         })
         .collect();
-    let mut made = Vec::with_capacity(characters.len());
-    for (place, (&character, &advance)) in characters.iter().zip(&widths).enumerate() {
+    let mut made = Vec::with_capacity(widths.len());
+    for (place, (character, &advance)) in text.chars().zip(widths).enumerate() {
         let parts = if place == 0 {
             moved.clone()
         } else {

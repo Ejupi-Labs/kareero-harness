@@ -1,10 +1,11 @@
 # PDF pages
 
 What a PDF of Kareero has to do with text, how that is measured, and the mark set
-by LibreOffice. **The writer is not built.** Every statement about it below is a
-plan which a measurement can overturn.
+by LibreOffice. A writer outside the application exists: [Write PDF
+pages](write-pdf-pages.md) says what it does and what was measured, and where the
+plan below and that file differ, that file holds.
 
-## The planned writer (not built)
+## The plan for the writer
 
 - One library writes a tagged PDF with embedded subsets of fixed fonts, another
   breaks lines and shapes text. No font is taken from the computer and no date is
@@ -132,7 +133,8 @@ The letters column allows that in every script.
 
 ## Pass conditions
 
-For a writer of Kareero. None is met, as there is no writer yet.
+For a writer of Kareero. [Which of them hold](write-pdf-pages.md#pass-conditions)
+is recorded with the writer.
 
 1. A person has looked at every page. Shapes, joins, marks and direction are right.
 2. Poppler and Chrome's engine give back every line exactly, with its spaces, in
