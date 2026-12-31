@@ -408,7 +408,9 @@ impl Entries {
         config: &std::path::Path,
         database: &std::path::Path,
     ) {
-        use crate::applicant_enrollment_bootstrap::linux::anchor::route_checks::{self, Between};
+        use crate::applicant_enrollment_bootstrap::linux::anchor::route_checks::{
+            self, Between, Waits,
+        };
         import_cv(profile);
         let decisions = config.join("applicant-enrollment/employer-exclusions.owner");
         let documents = profile.join("career-documents.sqlite3");
@@ -447,7 +449,7 @@ impl Entries {
         let commute: Prepare = |company| company.priorities_save("Short commute");
         // Require the refusal from the answer during which the original
         // changes, at both of its points, and put every original back.
-        let refuse = |change: Changes, earlier: usize, save: Prepare| {
+        let refuse = |change: Changes, waits: Waits, save: Prepare| {
             let original = match change {
                 Changes::DecisionStoreMoved => &decisions,
                 Changes::DocumentsCopied => &documents,
@@ -457,8 +459,8 @@ impl Entries {
                 opened(&mut |company| {
                     let request = save(company);
                     let stored = [database, &journal].map(|path| std::fs::read(path).unwrap());
-                    let (reply, allowed) = route_checks::answer_to_a_later_change(
-                        earlier,
+                    let (reply, allowed) = route_checks::answer_to_a_change_of(
+                        waits,
                         between,
                         change.made_to(original.clone()),
                         || send(company, request),
@@ -466,10 +468,7 @@ impl Entries {
                     if matches!(change, Changes::DocumentsCopied) {
                         std::fs::rename(original.with_extension("away"), original).unwrap();
                     }
-                    assert!(
-                        !allowed,
-                        "{change:?} was accepted {between:?} after {earlier} questions"
-                    );
+                    assert!(!allowed, "{change:?} was accepted {between:?} {waits:?}");
                     assert!(
                         reply["status"] != "saved"
                             && reply["status"] != "not_saved"
@@ -482,36 +481,50 @@ impl Entries {
                 });
             }
         };
-        let counted = |save: Prepare| {
-            let mut places = (0, 0);
+        let saved = |save: Prepare| {
+            let mut first = 0;
             opened(&mut |company| {
                 let request = save(company);
-                let (reply, first, total) = route_checks::first_change(|| send(company, request));
+                let (reply, at) = route_checks::first_change(|| send(company, request));
                 assert!(reply["status"] == "saved" || reply["kind"] == "saved");
-                places = (first, total);
+                first = at;
             });
-            places
+            first
+        };
+        // A save asks more once something is stored, so count one which
+        // starts as the refused saves do, and put the store back. The places
+        // are halfway to SQLite's first change, the last question before it
+        // and the question which admits it.
+        let places = |save: Prepare| {
+            let stored = [database, &journal].map(|path| std::fs::read(path).unwrap());
+            let first = saved(save);
+            for (path, bytes) in [database, &journal].into_iter().zip(stored) {
+                std::fs::write(path, bytes).unwrap();
+            }
+            [
+                Waits::After(first / 2),
+                Waits::After(first - 1),
+                Waits::Admission,
+            ]
         };
 
-        // The middle of the reading, the last question before SQLite's first
-        // change, and the question which admits that change.
-        let (first, total) = counted(draft);
-        for earlier in [total / 2, first - 1, first] {
+        saved(draft);
+        for waits in places(draft) {
             for change in [
                 Changes::DecisionStoreMoved,
                 Changes::DocumentsCopied,
                 Changes::PassingGoalJournal,
             ] {
-                refuse(change, earlier, draft);
+                refuse(change, waits, draft);
             }
         }
-        counted(draft);
+        saved(draft);
 
-        let (first, total) = counted(priorities);
-        for earlier in [total / 2, first - 1] {
-            refuse(Changes::PassingGoalJournal, earlier, commute);
+        saved(priorities);
+        for waits in places(commute) {
+            refuse(Changes::PassingGoalJournal, waits, commute);
         }
-        counted(commute);
+        saved(commute);
     }
 
     /// A note, priorities, a draft and an outcome for the followed company.

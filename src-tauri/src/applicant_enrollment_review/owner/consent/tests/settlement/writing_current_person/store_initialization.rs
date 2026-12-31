@@ -467,7 +467,7 @@ pub(super) fn initialized_command_applicant() -> Option<(PathBuf, PathBuf, Enrol
 
 #[test]
 fn each_fact_of_the_writing_pair_refuses_in_its_own_answer() {
-    use route_checks::Between;
+    use route_checks::{Between, Waits};
     type Change = Box<dyn FnOnce()>;
     // The object and its name stay the same.
     fn add_one_byte(original: PathBuf) -> Change {
@@ -524,22 +524,38 @@ fn each_fact_of_the_writing_pair_refuses_in_its_own_answer() {
         }
     }
     // A save watches the contents until SQLite is admitted to change them. Its
-    // last question before that must see a database which grew.
+    // last question before that, and the one which admits the change until it
+    // moves the watch, must see a database which grew.
     let save =
         |base, direction| Candidate::new(&config, &location).save_preference(base, direction);
-    let (saved, first, _) = route_checks::first_change(|| save(0, None));
-    let direction = saved.expect("the first preference was not saved");
-    let files = [&paths.record, &history, &paths.main];
-    for between in [Between::RouteAndOwnFacts, Between::OwnFactsAndRoute] {
-        let originals = files.map(|path| fs::read(path).unwrap());
+    let direction = save(0, None).expect("the first preference was not saved");
+    // Count a save from the state from which the refused ones start.
+    let files = [&paths.record, &history, &paths.main, &journal];
+    let originals = files.map(|path| fs::read(path).unwrap());
+    let restore = || {
+        for (path, bytes) in files.into_iter().zip(&originals) {
+            fs::write(path, bytes).unwrap();
+        }
+    };
+    let (saved, first) = route_checks::first_change(|| save(1, Some(direction)));
+    assert!(saved.is_some(), "the counted preference was not saved");
+    restore();
+    for (waits, between) in [
+        (Waits::After(first - 1), Between::RouteAndOwnFacts),
+        (Waits::After(first - 1), Between::OwnFactsAndRoute),
+        (Waits::Admission, Between::RouteAndOwnFacts),
+    ] {
         let candidate = Candidate::new(&config, &location);
-        let (saved, allowed) = route_checks::answer_to_a_later_change(
-            first - 1,
+        let (saved, allowed) = route_checks::answer_to_a_change_of(
+            waits,
             between,
             add_one_byte(paths.main.clone()),
             || candidate.save_preference(1, Some(direction)),
         );
-        assert!(!allowed, "a save accepted a longer database {between:?}");
+        assert!(
+            !allowed,
+            "a save accepted a longer database {between:?} {waits:?}"
+        );
         assert!(
             saved.is_none(),
             "a preference was saved into a longer database"
@@ -550,9 +566,7 @@ fn each_fact_of_the_writing_pair_refuses_in_its_own_answer() {
             fs::read(&paths.main).unwrap() == longer,
             "SQLite wrote the database"
         );
-        for (path, bytes) in files.into_iter().zip(originals) {
-            fs::write(path, bytes).unwrap();
-        }
+        restore();
     }
     assert!(save(1, Some(direction)).is_some());
     println!("\nKAREERO_WRITING_CHECK each_fact_of_the_writing_pair_refuses_in_its_own_answer");

@@ -702,6 +702,7 @@ class AssessmentChecks(unittest.TestCase):
                     inventory = ["--list", *flags, "--exact", selector]
                     visit = [selector, *flags, "--exact", "--show-output", "--test-threads=1"]
                     expected = {"company-existing": 360, "report-editor": 240,
+                                driver.PAGE_SAVE_FACTS: 240,
                                 "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered": 360,
                                 }.get(case, 120)
                     for arguments, limit in (

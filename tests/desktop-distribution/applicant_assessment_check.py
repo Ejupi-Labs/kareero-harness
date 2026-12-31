@@ -998,6 +998,7 @@ def invoke(binary, directory, environment, arguments):
     # One case records, reads, changes and reads again in its child.
     renumbered = [CASES["recorded_applications_are_read_and_changed_after_the_disk_is_renumbered"],
                   "--exact", "--show-output", "--test-threads=1"]
+    page_saves = [CASES[PAGE_SAVE_FACTS], "--exact", "--show-output", "--test-threads=1"]
     limit = 120
     if arguments == combined:
         limit = 360
@@ -1005,6 +1006,9 @@ def invoke(binary, directory, environment, arguments):
         limit = 240
     elif arguments == renumbered:
         limit = 360
+    elif arguments == page_saves:
+        # Every refused save opens its own visit, so this case runs long.
+        limit = 240
     elif arguments[1:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"] and (
             arguments[0] in (CASES["restored-writer"], CASES["restored-reader"])):
         # The writer follows one employer, excludes it, restores it, and

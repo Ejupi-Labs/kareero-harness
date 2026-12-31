@@ -6,7 +6,7 @@ use crate::{
         anchor::{
             ApplicationHistoryWrite, DraftWrite, HeldCompanyPrioritiesOwner, HeldWritingOwner,
             PriorityWrite, ReviewedPageReader, WritingAccess,
-            route_checks::{self, Between},
+            route_checks::{self, Between, Waits},
         },
         company_shelf::{
             application_history::{
@@ -112,12 +112,12 @@ impl Held<'_> {
     }
 
     /// Make each change at both points of one answer during `run`, which must
-    /// be refused in that answer and leave the store as it was. `earlier`
-    /// questions of SQLite are answered first.
+    /// be refused in that answer and leave the store as it was. `waits` names
+    /// the question.
     fn refuse<T>(
         &self,
         what: &str,
-        earlier: usize,
+        waits: Waits,
         changes: &[Changes],
         run: impl Fn() -> Result<T, ()>,
     ) {
@@ -125,6 +125,18 @@ impl Held<'_> {
         let journal = self.fixture.pair.join(JOURNAL);
         for between in [Between::RouteAndOwnFacts, Between::OwnFactsAndRoute] {
             for change in changes.iter().copied() {
+                // The answer which admits a change has handed the contents to
+                // SQLite before its last route check, so it cannot see them.
+                if matches!(
+                    (waits, between, change),
+                    (
+                        Waits::Admission,
+                        Between::OwnFactsAndRoute,
+                        Changes::LongerDatabase
+                    )
+                ) {
+                    continue;
+                }
                 let before = self.fixture.store();
                 let (ends, moved, away, longer) = (
                     match change {
@@ -135,8 +147,8 @@ impl Held<'_> {
                     self.away.clone(),
                     database.clone(),
                 );
-                let (outcome, allowed) = route_checks::answer_to_a_later_change(
-                    earlier,
+                let (outcome, allowed) = route_checks::answer_to_a_change_of(
+                    waits,
                     between,
                     move || match change {
                         Changes::LongerDatabase => fs::OpenOptions::new()
@@ -153,10 +165,7 @@ impl Held<'_> {
                     },
                     &run,
                 );
-                assert!(
-                    !allowed,
-                    "{what} accepted {change:?} {between:?} after {earlier} questions"
-                );
+                assert!(!allowed, "{what} accepted {change:?} {between:?} {waits:?}");
                 assert!(outcome.is_err(), "{what} went on after {change:?}");
                 if matches!(change, Changes::LongerDatabase) {
                     fs::write(&database, &before[0]).unwrap();
@@ -170,6 +179,19 @@ impl Held<'_> {
                 );
             }
         }
+    }
+
+    /// Where the write which `run` makes is, before its first change and at
+    /// the question which admits it. `run` must succeed and is then undone,
+    /// so that a write from the same state asks in the same order.
+    fn write_places<T>(&self, run: impl FnOnce() -> Result<T, ()>) -> [Waits; 2] {
+        let before = self.fixture.store();
+        let (written, first) = route_checks::first_change(run);
+        assert!(written.is_ok(), "the counted write failed");
+        for (name, bytes) in [DATABASE, JOURNAL].into_iter().zip(before) {
+            fs::write(self.fixture.pair.join(name), bytes).unwrap();
+        }
+        [Waits::After(first - 1), Waits::Admission]
     }
 }
 
@@ -344,22 +366,27 @@ fn each_fact_of_a_company_page_guard_refuses_in_its_own_answer() {
         Changes::VisitEnds,
         Changes::ReviewEnds,
     ];
-    // A save reads before it writes, and the write holds its own guard. The
-    // counted save also shows where the write is, before its first change.
-    holds.refuse("a draft save", 0, &every, || draft(0));
-    let (saved, first, _) = route_checks::first_change(|| draft(0));
-    saved.unwrap();
-    holds.refuse("a draft write", first - 1, &every, || draft(1));
+    // A save reads before it writes, and the write holds its own guard.
+    holds.refuse("a draft save", Waits::After(0), &every, || draft(0));
+    draft(0).unwrap();
+    for waits in holds.write_places(|| draft(1)) {
+        holds.refuse("a draft write", waits, &every, || draft(1));
+    }
 
-    holds.refuse("a priorities read", 0, &HELD_FILES_AND_VISIT, || {
-        basis(None)
-    });
+    holds.refuse(
+        "a priorities read",
+        Waits::After(0),
+        &HELD_FILES_AND_VISIT,
+        || basis(None),
+    );
     let compared = compare().unwrap();
-    holds.refuse("a priorities save", 0, &HELD_FILES_AND_VISIT, || {
-        prioritise(&compared)
-    });
-    let (saved, first, _) = route_checks::first_change(|| prioritise(&compared));
-    saved.unwrap();
+    holds.refuse(
+        "a priorities save",
+        Waits::After(0),
+        &HELD_FILES_AND_VISIT,
+        || prioritise(&compared),
+    );
+    prioritise(&compared).unwrap();
     let next = Change::decode(
         r#"{"kind":"criteria","criteria":[{"text":"Short commute","team":null,"importance":2}]}"#,
     )
@@ -370,15 +397,19 @@ fn each_fact_of_a_company_page_guard_refuses_in_its_own_answer() {
         .review(&shown, next, 1_700_000_150)
         .map_err(|_| ())
         .unwrap();
-    holds.refuse(
-        "a priorities write",
-        first - 1,
-        &HELD_FILES_AND_VISIT,
-        || prioritise(&following),
-    );
+    for waits in holds.write_places(|| prioritise(&following)) {
+        holds.refuse("a priorities write", waits, &HELD_FILES_AND_VISIT, || {
+            prioritise(&following)
+        });
+    }
 
     // The history commands answer on a worker, so their guards are counted here.
-    holds.refuse("a history read", 0, &HELD_FILES_AND_VISIT, history);
+    holds.refuse(
+        "a history read",
+        Waits::After(0),
+        &HELD_FILES_AND_VISIT,
+        history,
+    );
     let shown = route_checks::few_in_each_answer(history).unwrap();
     let applied = EventRequest {
         request: Uuid::new_v4(),
@@ -388,11 +419,13 @@ fn each_fact_of_a_company_page_guard_refuses_in_its_own_answer() {
         kind: EventKind::Applied,
         date: None,
     };
-    holds.refuse("an outcome save", 0, &HELD_FILES_AND_VISIT, || {
-        record(&applied)
-    });
-    let (saved, first, _) = route_checks::first_change(|| record(&applied));
-    saved.unwrap();
+    holds.refuse(
+        "an outcome save",
+        Waits::After(0),
+        &HELD_FILES_AND_VISIT,
+        || record(&applied),
+    );
+    record(&applied).unwrap();
     let shown = history().unwrap();
     assert_eq!(shown.events.len(), 1);
     let offer = EventRequest {
@@ -403,9 +436,11 @@ fn each_fact_of_a_company_page_guard_refuses_in_its_own_answer() {
         kind: EventKind::Offer,
         date: None,
     };
-    holds.refuse("an outcome write", first - 1, &HELD_FILES_AND_VISIT, || {
-        record(&offer)
-    });
+    for waits in holds.write_places(|| record(&offer)) {
+        holds.refuse("an outcome write", waits, &HELD_FILES_AND_VISIT, || {
+            record(&offer)
+        });
+    }
     record(&offer).unwrap();
     assert_eq!(history().unwrap().events.len(), 2);
 

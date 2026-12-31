@@ -19,6 +19,16 @@ pub(crate) enum Between {
     OwnFactsAndRoute,
 }
 
+/// Which of SQLite's questions a waiting change is for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Waits {
+    /// The first one after this many.
+    After(usize),
+    /// The first one which admits a change of content. The store answers it
+    /// with code of its own.
+    Admission,
+}
+
 /// Nested guards once verified the route about 72 times for each answer.
 const MOST_IN_ONE_ANSWER: usize = 4;
 
@@ -29,10 +39,10 @@ thread_local! {
     /// The count at each of the two places which the present answer reached.
     static REACHED: Cell<[Option<usize>; 2]> = const { Cell::new([None; 2]) };
     static CHANGE: RefCell<Option<Change>> = const { RefCell::new(None) };
-    /// SQLite is asking.
-    static ASKING: Cell<bool> = const { Cell::new(false) };
-    /// The waiting change is for one of SQLite's own questions, after this many.
-    static FOR_SQLITE: Cell<Option<usize>> = const { Cell::new(None) };
+    /// What SQLite is asking.
+    static ASKING: Cell<Option<Question>> = const { Cell::new(None) };
+    /// The waiting change is for one of SQLite's own questions.
+    static FOR_SQLITE: Cell<Option<Waits>> = const { Cell::new(None) };
     /// How many questions SQLite has asked since the count began.
     static ASKED: Cell<usize> = const { Cell::new(0) };
     /// The present answer ran the waiting change.
@@ -61,8 +71,11 @@ pub(super) fn reach(point: Between) {
         places[usize::from(point == Between::OwnFactsAndRoute)] = Some(CHECKS.with(Cell::get));
         reached.set(places);
     });
-    if let Some(earlier) = FOR_SQLITE.with(Cell::get)
-        && !(ASKING.with(Cell::get) && ASKED.with(Cell::get) > earlier)
+    if let Some(waits) = FOR_SQLITE.with(Cell::get)
+        && !ASKING.with(Cell::get).is_some_and(|question| match waits {
+            Waits::After(earlier) => ASKED.with(Cell::get) > earlier,
+            Waits::Admission => question == Question::ContentWrites,
+        })
     {
         return;
     }
@@ -120,8 +133,18 @@ pub(crate) fn answer_to_a_later_change<T>(
     change: impl FnOnce() + 'static,
     run: impl FnOnce() -> T,
 ) -> (T, bool) {
+    answer_to_a_change_of(Waits::After(earlier), point, change, run)
+}
+
+/// As `answer_to_a_change`, but for the question which `waits` names.
+pub(crate) fn answer_to_a_change_of<T>(
+    waits: Waits,
+    point: Between,
+    change: impl FnOnce() + 'static,
+    run: impl FnOnce() -> T,
+) -> (T, bool) {
     change_at(point, change);
-    FOR_SQLITE.with(|only| only.set(Some(earlier)));
+    FOR_SQLITE.with(|only| only.set(Some(waits)));
     let (value, answers) = answers(run);
     FOR_SQLITE.with(|only| only.set(None));
     CHANGE.with(|slot| slot.borrow_mut().take());
@@ -140,16 +163,17 @@ pub(crate) fn questions<T>(run: impl FnOnce() -> T) -> (T, usize) {
 }
 
 /// As `few_in_each_answer`, and say which question of `run`, counted from zero,
-/// is the first to admit a change of content, and how many there are. The question before it belongs
-/// to the same write, which has not changed anything yet.
-pub(crate) fn first_change<T>(run: impl FnOnce() -> T) -> (T, usize, usize) {
+/// is the first to admit a change of content. The question before it belongs
+/// to the same write, which has not changed anything yet. A run which starts
+/// from the same stored state asks its questions in the same order.
+pub(crate) fn first_change<T>(run: impl FnOnce() -> T) -> (T, usize) {
     let (value, answers) = answers(run);
     require_few(&answers);
     let first = answers
         .iter()
         .position(|answer| answer.question == Question::ContentWrites)
         .expect("the run admits no change");
-    (value, first, answers.len())
+    (value, first)
 }
 
 /// Which of SQLite's questions during `run`, counted from zero, read a store's
@@ -250,15 +274,15 @@ fn answers<T>(run: impl FnOnce() -> T) -> (T, Vec<Answer>) {
         move |progress| {
             let checks = CHECKS.with(Cell::get);
             match progress {
-                Progress::Asked(_) => {
-                    ASKING.with(|asking| asking.set(true));
+                Progress::Asked(question) => {
+                    ASKING.with(|asking| asking.set(Some(question)));
                     ASKED.with(|asked| asked.set(asked.get() + 1));
                     before.set(checks);
                     REACHED.with(|reached| reached.set([None; 2]));
                     CHANGED.with(|changed| changed.set(false));
                 }
                 Progress::Answered(question, allowed) => {
-                    ASKING.with(|asking| asking.set(false));
+                    ASKING.with(|asking| asking.set(None));
                     kept.borrow_mut().push(Answer {
                         question,
                         allowed,

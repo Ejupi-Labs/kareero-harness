@@ -106,7 +106,9 @@ The checks of the shared answer, the report store and the command order were swi
 
 Each own fact of the other stores was switched off in the same way. The case named here fails without it.
 
-The open application is saved through its command, and each change is made while SQLite reads before the write, at the last question before its first change and at the question which admits it. The writing preference pair and the writes of the three company pages are also changed at the last question before SQLite's first change, where the write holds a guard of its own.
+The open application and the priorities are saved through their commands. Each change is made at three questions: halfway to SQLite's first change, at the last question before it, and at the question which admits it, which the store answers with code of its own. The writes of the three company pages are made through their writers and changed at the last two of these, where the write holds a guard of its own. The writing preference pair is changed at these two while a preference is saved. The places are counted in a save which starts from the same stored state, because a save asks more once something is stored.
+
+The question which admits a change does not see bytes written to a database after its own facts, because the watch over the contents has by then moved to its stage for writing. No case requires it to.
 
 | Own fact | Case which notices |
 | --- | --- |
@@ -126,7 +128,9 @@ No case notices the following. Left out together, the ordinary account cases sti
 | --- | --- | --- |
 | The files of the writing preference pair, and of a company page pair when it is read or written. | The watches of the same answer cover the same files. With both left out, the cases fail. | Those watches, in the same answer. |
 | The continuity of the company root's review, for a company read and for the writes and visits of the three company pages, with the owner behind those writes and visits. | It holds the identity of the originals which the route checks verify, so no case can change it alone. | The route checks of the same answer, and the complete check. |
-| The owners of the detail shown, in the visit of a company page. | They hold the same identities. | The route checks of the same answer, and the complete check after the command. |
+| The owners of the detail shown, in the visit of a company page. They watch the applicant and the goal from the time the detail was read. | What they watch is verified again in the same answer. | The route checks for the applicant, the goal's own read check for the goal, and the complete check after the command. |
+| The visit's own watches over the applicant and the goal, compared inside an answer. | What they watch is verified again in the same answer. | The route checks for the applicant, the goal's own read check for the goal, and the complete check. |
+| The company root's directory, checked by an employer decision or a company note. | The original files of the employer compare the same directory in the same answer. | Those files, and the complete check of the visit. |
 | The visit and the shown detail of the Application history. | Its commands answer on a worker, and a test can change something only during an answer on its own thread. | The complete check of the visit before and after each read or write. |
 | The review shown beside an open application draft. | The command holds the company records while it saves, so no case can end the review during an answer. A changed company file is also refused by the pair's own facts. | The review is required again before the write opens its journal. Once SQLite's own change is admitted it is no longer required. |
 | The review shown beside an employer decision or a company note. | The only change which a case makes to it is a changed company file, which the other facts of the same answer refuse. | Those facts, and the complete check of the visit. |
