@@ -36,6 +36,10 @@ The permission to search and the use of what was found are two things. A plan's 
 
 One route is narrower. Filling the employer's form through the paired browser opens the employer's page under the plan, so it needs the plan revision that found the vacancy, neither paused nor revoked. Otherwise the person sends by email where the posting gives an address, or applies on the site. The page says so when it has no browser form to offer.
 
+An approved automatic paired-browser page read is not one of the reads this ends: it has its own expiry, which the person approved, and it ends earlier when the plan is paused or revoked.
+
+The retained candidates of a stopped plan keep an eligible vacancy eligible, with **Prepare application**, and do not call it expired or revoked.
+
 A renewed plan keeps the earlier results when it has the same goal and the same matching criteria. When the criteria changed, the earlier result stays readable as historical and needs a new assessment before it can be used.
 
 A new assessment still needs a current, unexpired plan revision. So do search, the processing of recorded results and every automatic action. An automatic Gmail approval keeps its own limits: it ends at its own expiry, at the latest when the reviewed plan expires or is replaced, and nothing here extends it.

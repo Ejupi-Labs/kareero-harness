@@ -50,3 +50,5 @@ After I open Run settings from a later page of Campaign activity, I need to see 
 Use only the deliberate transition from Campaign activity. Do not recenter a title that is already visible or take back focus after someone moves it. A settings read, a delayed update, Pause, Resume and leaving the page must not scroll the user back to the heading. Preserve earlier selection and page, control ownership, one Pause and both returns. Other settings entry points retain their behavior. No selection, data, scheduler or account changes.
 
 Exercise an offscreen title with prior scroll, a title already in view, moved focus, a pending read and the original non-activity setting. Verify the held operation and the path back to the same search and Today. Repeat the real compact doubled-text dark and regular checks on the combined desktop. Inspect the heading, full focused outlines and selected goal without relaxing the first clipped-frame check.
+
+Saved results shown under an expired, paused or revoked plan offer no action there. The view says that a vacancy already found eligible can still be prepared from that goal's Campaign shortlist, and how to get to it.

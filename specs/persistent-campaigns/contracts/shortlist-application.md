@@ -16,11 +16,25 @@ Age is measured with the device clock, the only clock Kareero has. A check dated
 
 A refused send names its reason: the last check is older than 24 hours, the posting changed, or the official source no longer lists it. Nothing was sent, the typed words stay, and the reviewed application can be sent after a new check found the posting unchanged. An automatic Gmail approval is bounded by its own expiry instead, and also refuses a changed or closed posting.
 
+A result adopted from a Panta read is outside the 24-hour rule and is not held by a campaign check of the same posting. It is limited by the expiry the person chose when adopting it.
+
+The paired-browser route reads the check before it looks at the form inspection, at opening, review, placement, approval and claim. A changed or closed posting is named with that reason, never as an unconfirmed outcome.
+
+A refusal for a changed or closed posting names the next step: search again, or apply on the site. A closed text also says that the posting may have moved to another address.
+
 ## Check this vacancy again
 
 The person presses **Check this vacancy again** beside the vacancy. Before the press the page names the host Kareero will contact and says that the check does not search and costs nothing. The press makes one read of the official posting through the reader that first verified it. It needs no search permission: an expired, paused, revoked or replaced plan does not stop it. It never runs by itself.
 
-The answer belongs to the posting, not to the row that was pressed. It is compared with every saved read of the same official posting, whichever goal, plan or search saved it. A closed posting cannot be sent from any of them, and a changed one cannot be sent from a read that differs from the answer.
+The answer belongs to the posting, not to the row that was pressed. It is compared with every saved campaign read of the same official posting, whichever goal, plan or search saved it. A closed posting cannot be sent from any of them, and a changed one cannot be sent from a read that differs from the answer. When two checks of one posting overlap, the answer the source gave last is kept, whichever is saved last.
+
+The check is offered wherever a page tells the person to use it: in the shortlist, also for an adopted result, beside a chosen packet, and beside every open application, including after the chosen packet is cleared. A refused send reads it again.
+
+Where a list has several checks, each button names its vacancy, the answer is announced, and two running checks each keep their own answer. After a check the list moves the focus to its heading only when the focus is still on the button that was pressed.
+
+A result whose place a newer read of the same posting took cannot be made usable by a check. The page offers none as a remedy. It says that the result was replaced and what is missing: the newer result in the shortlist, matching criteria on the newer search, an assessment of the newer read, or a new search for this goal. A result which is unusable for another reason than a changed or closed posting says why where Kareero knows it, and offers no check.
+
+Verified openings keep a posting whose later check found it unchanged. A changed or closed one is withheld with that reason until a later read verifies it again.
 
 | Result of the read | What is saved and shown |
 |---|---|
