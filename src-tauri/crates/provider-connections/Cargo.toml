@@ -12,6 +12,8 @@ campaign-network-fixture = []
 base64 = "=0.22.1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 copilot-sdk = { version = "=2.0.7", default-features = false, features = ["local-runtime"] }
+# The terminal helper finds the data folder as the desktop app does.
+dirs = "6"
 html5ever = "=0.38.0"
 http-body-util = "=0.1.5"
 hyper = { version = "=1.13.0", features = ["client", "http1"] }
@@ -28,7 +30,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "=0.10.9"
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "net", "process", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "net", "process", "rt", "signal", "sync", "time"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 webbrowser = "=1.2.8"

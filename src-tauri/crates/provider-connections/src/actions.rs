@@ -2,9 +2,11 @@
 //! settings; secrets, executable paths and OAuth callbacks remain native.
 use std::{
     collections::HashMap,
+    future::Future,
     io::Read,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
+    time::Duration,
 };
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -589,14 +591,10 @@ fn store(path: &Path) -> crate::Result<ProviderStore> {
     ProviderStore::open(path)
 }
 
-/// Ask for a secret and check it. A window may already have refused a value
-/// in place; this is the same check for every way in.
-fn asked(
-    purpose: SecretPurpose,
-    ask: impl FnOnce(SecretPurpose) -> EnteredSecret,
-) -> EnteredSecret {
-    let entered = ask(purpose)?;
-    usable_secret(purpose, &entered).map_err(|_| ConnectFailure::SecretUnusable)
+/// Check what was asked for. A window may already have refused a value in
+/// place; this is the same check for every way in.
+fn checked(purpose: SecretPurpose, entered: &str) -> EnteredSecret {
+    usable_secret(purpose, entered).map_err(|_| ConnectFailure::SecretUnusable)
 }
 
 fn configure_openai<V: Vault>(
@@ -607,7 +605,8 @@ fn configure_openai<V: Vault>(
     ask: impl FnOnce(SecretPurpose) -> EnteredSecret,
 ) -> Result<ConnectionStatus, ConnectFailure> {
     vault.check_store()?;
-    let key = asked(SecretPurpose::OpenAiApiKey, ask)?;
+    let purpose = SecretPurpose::OpenAiApiKey;
+    let key = checked(purpose, &ask(purpose)?)?;
     record(path, id)?;
     store(path)?.configure_openai(model, &key, vault)
 }
@@ -736,11 +735,68 @@ pub async fn connect_gmail(
     connect_gmail_with(path, input, vault, oauth::Google::default(), ask).await
 }
 
+/// The terminal helper's sign-in. Its prompt has no tick box, so Enter alone
+/// means there is no client secret, and its own interrupt stops the wait for
+/// Google. `interrupt` is first polled once Kareero has what it asked for, so an
+/// interrupt before that ends the program and leaves nothing behind.
+pub async fn connect_gmail_from_terminal(
+    path: PathBuf,
+    input: ConnectGmailInput,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+    interrupt: impl Future<Output = ()> + Send + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    let vault = SystemVault::default();
+    let google = oauth::Google::default();
+    connect_gmail_interruptible(path, input, vault, google, ask, interrupt).await
+}
+
+async fn connect_gmail_interruptible<V: Vault + 'static>(
+    path: PathBuf,
+    input: ConnectGmailInput,
+    vault: V,
+    google: oauth::Google,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+    interrupt: impl Future<Output = ()> + Send + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    let (asked, has_asked) = tokio::sync::oneshot::channel();
+    let request_id = input.request_id.clone();
+    let stopper = tokio::spawn(async move {
+        if has_asked.await.is_err() {
+            return;
+        }
+        interrupt.await;
+        // The wait for Google may not have begun yet, so ask until it has.
+        while let Ok(StopReply { stopped: false, .. }) = stop_gmail_sign_in(StopInput {
+            request_id: request_id.clone(),
+        }) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let asked = move || {
+        let _ = asked.send(());
+    };
+    let result = sign_in(path, input, vault, google, true, asked, ask).await;
+    stopper.abort();
+    result
+}
+
 async fn connect_gmail_with<V: Vault + 'static>(
     path: PathBuf,
     input: ConnectGmailInput,
     vault: V,
     google: oauth::Google,
+    ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
+) -> Result<ConnectionAction, &'static str> {
+    sign_in(path, input, vault, google, false, || (), ask).await
+}
+
+async fn sign_in<V: Vault + 'static>(
+    path: PathBuf,
+    input: ConnectGmailInput,
+    vault: V,
+    google: oauth::Google,
+    empty_means_none: bool,
+    asked: impl FnOnce() + Send + 'static,
     ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
 ) -> Result<ConnectionAction, &'static str> {
     uuid(&input.request_id)?;
@@ -758,9 +814,15 @@ async fn connect_gmail_with<V: Vault + 'static>(
         "connect_gmail",
         move |id, stop| {
             vault.check_store()?;
-            let secret = prompt
-                .then(|| asked(SecretPurpose::GoogleClientSecret, ask))
-                .transpose()?;
+            let mut secret = None;
+            if prompt {
+                let purpose = SecretPurpose::GoogleClientSecret;
+                let entered = ask(purpose)?;
+                if !(empty_means_none && entered.trim_matches(' ').is_empty()) {
+                    secret = Some(checked(purpose, &entered)?);
+                }
+            }
+            asked();
             record(&path, id)?;
             let mut store = store(&path)?;
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -779,6 +841,14 @@ pub async fn disconnect(
     path: PathBuf,
     input: DisconnectInput,
 ) -> Result<ConnectionAction, &'static str> {
+    disconnect_with(path, input, SystemVault::default()).await
+}
+
+async fn disconnect_with<V: Vault + 'static>(
+    path: PathBuf,
+    input: DisconnectInput,
+    vault: V,
+) -> Result<ConnectionAction, &'static str> {
     let id = uuid(&input.id)?;
     let generation = uuid(&input.generation)?;
     uuid(&input.request_id)?;
@@ -794,7 +864,6 @@ pub async fn disconnect(
             let Ok(mut store) = store(&path) else {
                 return ("unavailable", None);
             };
-            let vault = SystemVault::default();
             let result = match kind {
                 ConnectionKind::Provider => store.disconnect_provider(id, generation, &vault),
                 ConnectionKind::Gmail => store.disconnect_gmail(id, generation, &vault),

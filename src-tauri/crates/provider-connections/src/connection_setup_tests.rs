@@ -588,3 +588,101 @@ async fn stopping_ends_the_wait_for_google_and_removes_the_secret() {
     };
     assert!(!stop_gmail_sign_in(input).unwrap().stopped);
 }
+
+#[tokio::test]
+async fn a_terminal_interrupt_stops_the_wait_and_removes_the_secret() {
+    let _gate = TEST_GATE.lock().await;
+    let (profile, vault) = (profile(), FakeVault::default());
+    let (waiting, _) = google(Answer::Nothing, Reply::default());
+    // An interrupt which is already there when the wait has not yet begun.
+    let request = connect_gmail_interruptible(
+        profile.path.clone(),
+        gmail_input(true),
+        vault.clone(),
+        waiting,
+        typed("synthetic-secret"),
+        async {},
+    );
+    let result = tokio::time::timeout(Duration::from_secs(10), request)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.outcome, "cancelled");
+    assert!(vault.values().is_empty());
+    assert_eq!(acknowledge(&profile, &result.request_id), "none");
+    assert!(marker_read(&profile.path).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn an_interrupt_is_left_alone_while_the_terminal_asks() {
+    let _gate = TEST_GATE.lock().await;
+    let (profile, vault) = (profile(), FakeVault::default());
+    let (google, _) = google(Answer::Nothing, Reply::default());
+    let listened = Arc::new(AtomicUsize::new(0));
+    let listening = listened.clone();
+    let during = listened.clone();
+    let result = connect_gmail_interruptible(
+        profile.path.clone(),
+        gmail_input(true),
+        vault,
+        google,
+        move |_| {
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(during.load(Ordering::SeqCst), 0);
+            Err(ConnectFailure::Cancelled)
+        },
+        async move {
+            listening.fetch_add(1, Ordering::SeqCst);
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, "cancelled");
+    assert_eq!(listened.load(Ordering::SeqCst), 0);
+    left_nothing(&profile, &result);
+}
+
+#[tokio::test]
+async fn enter_alone_at_the_terminal_means_no_client_secret() {
+    let _gate = TEST_GATE.lock().await;
+    let (profile, vault) = (profile(), FakeVault::default());
+    let (google, _) = google(Answer::Permission, Reply::default());
+    let result = connect_gmail_interruptible(
+        profile.path.clone(),
+        gmail_input(true),
+        vault.clone(),
+        google,
+        typed(""),
+        std::future::pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, "connected");
+    assert_eq!(vault.values(), ["synthetic-refresh"]);
+}
+
+#[tokio::test]
+async fn disconnecting_gmail_removes_its_secret_and_token() {
+    let _gate = TEST_GATE.lock().await;
+    let (profile, vault) = (profile(), FakeVault::default());
+    let (google, _) = google(Answer::Permission, Reply::default());
+    let connected = gmail(&profile, &vault, google, true, typed("synthetic-secret")).await;
+    assert_eq!(acknowledge(&profile, &connected.request_id), "none");
+    let row = connected.connection.unwrap();
+    let input = DisconnectInput {
+        request_id: Uuid::new_v4().to_string(),
+        id: row.id.to_string(),
+        generation: row.generation.to_string(),
+        kind: ConnectionKind::Gmail,
+    };
+    let result = disconnect_with(profile.path.clone(), input, vault.clone())
+        .await
+        .unwrap();
+    assert_eq!(result.outcome, "disconnected");
+    assert!(vault.values().is_empty());
+    assert!(
+        ProviderStore::read_snapshot(&profile.path)
+            .unwrap()
+            .is_empty()
+    );
+}

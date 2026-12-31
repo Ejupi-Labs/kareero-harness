@@ -26,7 +26,8 @@ const USERINFO: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const GMAIL_SEND: &str = "https://www.googleapis.com/auth/gmail.send";
 const GMAIL_METADATA: &str = "https://www.googleapis.com/auth/gmail.metadata";
 const GMAIL_READONLY: &str = "https://www.googleapis.com/auth/gmail.readonly";
-const LIFETIME: Duration = Duration::from_secs(300);
+/// The time a person has for Google's consent.
+pub const LIFETIME: Duration = Duration::from_secs(300);
 /// How long one connection to the callback may take to send its request, so
 /// that a silent one does not hold back the real answer.
 const REQUEST_WAIT: Duration = Duration::from_secs(3);
