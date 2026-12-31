@@ -1,10 +1,10 @@
 import { sameValue, type DraftView } from './campaign-cv-draft';
-import type { Paragraph } from './campaign-reviewed-material';
+import type { DocumentLine } from './document-lines';
 import type { SavedBinding } from './saved-cv-inspection-contract';
 import type { SavedCvReceipts } from './saved-cv-receipt';
 import { compareSavedSections, type SectionComparison } from './saved-cv-section-changes';
 
-type Snapshot = { head: DraftView['head']; approved: Paragraph[]; current: Paragraph[] };
+type Snapshot = { head: DraftView['head']; approved: DocumentLine[]; current: DocumentLine[] };
 export type ReadDraftSnapshot = (binding: SavedBinding, current: () => boolean) => Promise<Snapshot | undefined>;
 type Selection = NonNullable<ReturnType<SavedCvReceipts['select']>>;
 type Result = { state: 'ready'; revision: number; sections: Exclude<SectionComparison, { kind: 'unavailable' }> }

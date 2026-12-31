@@ -28,8 +28,10 @@ import { createLetterInputCheck, type CheckLetterInputs } from './campaign-lette
 import { samePublication, type PacketPublication } from './campaign-packet-row';
 import { mountWritingPreferences } from './writing-preferences';
 import type { WritingPreferenceAccess } from './writing-preference-view-contract';
+import { appendSignature, documentLines, isLaterVersion, laterVersionWords, validDraftContactDetails, type DocumentContactDetails } from './document-lines';
 
-type Available<T> = { outcome: 'available'; value: T } | { outcome: 'unavailable' };
+/** `later` says that only a newer version of Kareero reads what was asked for. */
+type Available<T> = { outcome: 'available'; value: T } | { outcome: 'unavailable'; later?: true };
 export type MaterialOperation = { operationId: string; reviewDigest: string };
 export type MaterialRequest = PacketContext & { operationId?: string; kind: 'letter' | 'cv'; language: string; facts: { id: string; revision: string; wording: string }[]; narrative: { fileVersionId: string; contentDigest: string; excerpt: string } | null };
 export type Paragraph = { text: string; provenance: { kind: 'opportunity' } | { kind: 'fact'; id: string; revision: string } | { kind: 'narrative'; fileVersionId: string; contentDigest: string } };
@@ -49,7 +51,7 @@ export type MaterialReview = {
   letterFileCustody?: LetterFileCustody;
   localLetter?: LocalLetterProjection;
   membershipRoot?: MaterialReview;
-  draft: { request: MaterialRequest; eligibility: PacketReceipt['binding']['eligibility']; source: PacketReceipt['binding']['source']; facts: Fact[]; paragraphs: Paragraph[]; authoredWording?: AuthoredWording; sectionMembership?: SectionMembership };
+  draft: { request: MaterialRequest; eligibility: PacketReceipt['binding']['eligibility']; source: PacketReceipt['binding']['source']; facts: Fact[]; paragraphs: Paragraph[]; authoredWording?: AuthoredWording; sectionMembership?: SectionMembership; contactDetails?: DocumentContactDetails };
 };
 export type UnavailableSectionReview = Pick<MaterialReview, 'operation' | 'contentDigest'> & { root: MaterialOperation };
 export type UnavailableLocalLetterReview = Pick<MaterialReview, 'operation' | 'contentDigest'> & { kind: 'local_letter' };
@@ -69,7 +71,7 @@ export type MaterialService = {
   recoverLocalLetter?(request: MaterialRequest, intent: LocalLetterIntent): Promise<LocalLetterRecovery | { status: 'unavailable' }>;
   present(operation: MaterialOperation): Promise<Available<MaterialReview>>;
   save(operation: MaterialOperation): Promise<Available<{ operation: MaterialOperation; document: SavedDocument }> | { outcome: 'draft_owned' }>;
-  check(operation: MaterialOperation): Promise<{ outcome: 'saved'; operation: MaterialOperation; document: SavedDocument } | { outcome: 'not_observed'; operation: MaterialOperation } | { outcome: 'unavailable' }>;
+  check(operation: MaterialOperation): Promise<{ outcome: 'saved'; operation: MaterialOperation; document: SavedDocument } | { outcome: 'not_observed'; operation: MaterialOperation } | { outcome: 'unavailable'; later?: true }>;
 };
 export type ActiveLetter = { status: 'editable' | 'held'; original: MaterialReview; draftRevision?: LetterRevision };
 export type LetterDraftSave = (context: PacketContext, original: MaterialOperation, input: Parameters<SaveLetterWording>[0]) => ReturnType<SaveLetterWording>;
@@ -248,7 +250,7 @@ function validEvidenceFields({ request, source, eligibility }: MaterialReview['d
 
 function validProjection(value: MaterialReview, context: PacketContext, facts: Fact[] | null, request?: MaterialRequest, exactLetter = false): boolean {
   if (!value || !sameOperation(value.operation, value.operation) || !hash(value.contentDigest) || !value.draft || !value.draft.request
-      || !Array.isArray(value.draft.paragraphs)) return false;
+      || !Array.isArray(value.draft.paragraphs) || !validDraftContactDetails(value.draft)) return false;
   const draft = value.draft, input = draft.request, eligibility = draft.eligibility, source = draft.source;
   if ((input.operationId !== undefined && input.operationId !== value.operation.operationId) || !validPacketScope(input) || input.pantaContextId !== context.pantaContextId || input.campaignId !== context.campaignId || input.assessmentId !== context.assessmentId || !same(input.selection, context.selection) || (request && !same(input, request)) || !['letter', 'cv'].includes(input.kind) || !validLanguage(input.language) || !Array.isArray(input.facts) || input.facts.length > 32 || (!input.facts.length && !input.narrative)) return false;
   if (!onlyFields(input, ['operationId', 'campaignId', 'pantaContextId', 'assessmentId', 'selection', 'kind', 'language', 'facts', 'narrative']) ||
@@ -364,13 +366,17 @@ export function appendMaterialText(area: HTMLElement, review: MaterialReview, na
     add('p', draft.source.listingTitle);
     add('small', 'Verified opportunity');
     appendLocalLetterBody(area, review.localLetter);
+    appendSignature(area, draft.contactDetails);
     add('p', 'Review ID: ' + review.operation.operationId);
     return;
   }
-  for (const paragraph of draft.paragraphs) {
-    add('p', paragraph.text);
-    const origin = paragraph.provenance;
-    if (origin.kind === 'fact') {
+  for (const line of documentLines(draft)) {
+    add('p', line.text);
+    const origin = line.provenance;
+    if (origin.kind === 'contact_details') {
+      (area.lastElementChild as HTMLElement).dir = 'auto';
+      add('small', 'Your contact details');
+    } else if (origin.kind === 'fact') {
       const fact = draft.facts.find(item => item.id === origin.id && item.revision === origin.revision);
       add('small', `Confirmed fact · ${fact?.source ?? 'Source unavailable'} · Revision ${origin.revision}`);
     } else if (origin.kind === 'narrative') {
@@ -1697,7 +1703,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     return bounded((async () => {
       const current = !options.checkDraftEntry || await options.checkDraftEntry().catch(() => false);
       return { current, letter: await read(structuredClone(context), structuredClone(original)) };
-    })(), options.deadlineMs ?? 10_000).catch(() => null);
+    })(), options.deadlineMs ?? 10_000).catch(reason => isLaterVersion(reason) ? { current: false, letter: null, later: true } : null);
   }
 
   async function openLetter(selectedReview: MaterialReview) {
@@ -1736,6 +1742,10 @@ export function createCampaignReviewedMaterial(options: Options) {
     };
     const exactOriginal = original?.draft?.request?.kind === 'letter' && validCurrentReview(original, null, undefined, true) &&
       sameMaterialReview(original, known);
+    if (result && 'later' in result) {
+      if (requestedView === viewIntent) report(laterVersionWords, false);
+      return;
+    }
     if ((known.localLetter || selectedReview.localLetter) && (!original || !exactOriginal ||
         (letter?.status !== 'editable' && letter?.status !== 'held') || !agreesWithLetterFile(original, firstLetterFile(known)))) {
       withholdLocalLetter(root, known, ownsView);
@@ -1819,7 +1829,7 @@ export function createCampaignReviewedMaterial(options: Options) {
           !agreesWithLetterFile(found, firstLetterFile(target)) ||
           letterFileHold(found, target.document, earlierRecordedFile(target))) return false;
       const history = await bounded(recovery.history(null), options.deadlineMs ?? 10_000).catch(() => null);
-      return sameVisit() && history?.saves.length === 0 && history.nextBefore === null;
+      return sameVisit() && !!history && history !== 'later_version' && history.saves.length === 0 && history.nextBefore === null;
     });
     letterEditor = mountCampaignLetterEditor(root, {
       original: review, editable, goalTitle: options.goalTitle,
@@ -1942,7 +1952,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     const laterScroll = ownsView ? undefined : captureDocumentScroll(doc);
     if (!current || !result.ok || !result.value || !validDraftView(result.value, context, draftReviewIsValid, existing?.binding) ||
         (selectedReview && !exactOperation(result.value.root, selectedReview.operation))) {
-      const refusal = current && !result.ok && result.reason === 'original_source_unavailable' ? 'Original source could not be verified. Check the saved draft again.' : current ? 'The CV draft could not be opened. Check the saved draft or review its current sources.'
+      const refusal = current && !result.ok && isLaterVersion(result.reason) ? laterVersionWords
+        : current && !result.ok && result.reason === 'original_source_unavailable' ? 'Original source could not be verified. Check the saved draft again.' : current ? 'The CV draft could not be opened. Check the saved draft or review its current sources.'
         : 'This saved Panta vacancy has changed or cannot be checked. Return to the shortlist or open Document review history.';
       if (ownsView) {
         say(refusal);
@@ -2270,9 +2281,10 @@ export function createCampaignReviewedMaterial(options: Options) {
       const factsReady = f.outcome === 'available' && Array.isArray(f.value) && f.value.every(item => parseFact(item)) &&
         new Set(f.value.map(item => item.id)).size === f.value.length;
       const sources = d.outcome === 'available' ? preparationPage(d.value) : undefined;
+      const later = h.outcome === 'unavailable' && !!h.later;
       if (receipts && (!factsReady || !sources)) {
         const missing = factsReady ? 'Saved narratives' : sources ? 'Confirmed facts' : 'Confirmed facts and saved narratives';
-        const available = h.outcome === 'available' ? 'You can still check available saved CVs.' : 'Saved drafts could not be loaded.';
+        const available = h.outcome === 'available' ? 'You can still check available saved CVs.' : later ? laterVersionWords : 'Saved drafts could not be loaded.';
         preparationNotice = `${missing} are unavailable. ${available} Choose Refresh saved drafts to try again.`;
         if (h.outcome === 'available' && !hasPreparation) applyReviews(h.value, false);
         else if (h.outcome === 'available') {
@@ -2296,7 +2308,7 @@ export function createCampaignReviewedMaterial(options: Options) {
         message = '';
         result = 'A fact in this draft has changed. Choose the current facts and review the draft again.';
       }
-      if (!sources || h.outcome !== 'available') return unavailable;
+      if (!sources || h.outcome !== 'available') return later ? { text: laterVersionWords } : unavailable;
       for (const [id, choice] of selected) {
         const latest = facts.find(fact => fact.id === id);
         if (!latest || latest.revision !== choice.revision || latest.contribution !== choice.wording) selected.delete(id);
@@ -2337,7 +2349,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (read.current() && result.outcome === 'available') checkOriginals(result.value);
     await read.settle(owned => {
       if (result.outcome !== 'available') {
-        file.notice = 'Saved drafts could not be checked. Try again.';
+        file.notice = result.later ? laterVersionWords : 'Saved drafts could not be checked. Try again.';
         return { text: '', destination: owned ? 'find-export' : undefined };
       }
       applyReviews(result.value, false);
@@ -2351,7 +2363,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     const result = await loadSource(() => savedReviews(before));
     if (read.current() && result.outcome === 'available') checkOriginals(result.value);
     await read.settle(owned => {
-      if (result.outcome !== 'available') return { text: 'More saved drafts are unavailable. Choose Load more saved drafts to try again.' };
+      if (result.outcome !== 'available') return { text: result.later ? laterVersionWords : 'More saved drafts are unavailable. Choose Load more saved drafts to try again.' };
       applyReviews(result.value, true);
       if (returnedFile?.next === before) return exportDestination(returnedFile, owned);
       return { text: result.value.reviews.length ? 'More saved drafts loaded.' : 'No additional saved drafts are available on this page.',
@@ -2611,7 +2623,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       render(ownsRecoveryFocus.stillFocused() ? 'review-heading' : undefined, false,
         ownsRecoveryFocus.unchanged() ? undefined : 'preserve');
     } else {
-      say('This exact review has not been confirmed. You can check it again.');
+      say(result.outcome === 'unavailable' && result.later ? laterVersionWords : 'This exact review has not been confirmed. You can check it again.');
       const reveal = ownsRecoveryFocus.unchanged();
       render(reveal ? 'check-review' : undefined, false, reveal ? 'reveal' : 'preserve');
     }
@@ -2651,7 +2663,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
     owner.hold(id);
     heldFiles.add(id);
-    fileRefusal = { id, message: `${heldFile(id)}. Refresh saved drafts to check the original receipt.` };
+    fileRefusal = { id, message: result.outcome === 'unavailable' && result.later ? laterVersionWords
+      : `${heldFile(id)}. Refresh saved drafts to check the original receipt.` };
     say(fileRefusal.message);
     render(undefined, false, preserve ? 'preserve' : undefined);
   }
@@ -2686,7 +2699,7 @@ export function createCampaignReviewedMaterial(options: Options) {
         (!result.value.document || !item.document || same(result.value.document, item.document))) {
       showReview(result.value, membership);
     } else {
-      say('The saved review is unavailable or its sources changed.');
+      say(result.outcome === 'unavailable' && result.later ? laterVersionWords : 'The saved review is unavailable or its sources changed.');
       render();
     }
   }
@@ -2745,6 +2758,10 @@ export function createCampaignReviewedMaterial(options: Options) {
     if ((expected.localLetter || item.localLetter) && (!confirmed ||
         (result?.letter?.status !== 'editable' && result?.letter?.status !== 'held'))) {
       withholdLocalLetter(root, expected, view === viewIntent && origin.unchanged());
+      // The letter stays withheld. Its line says why, where trying again cannot help.
+      const feedback = result && 'later' in result
+        ? root.querySelector(`[data-material-focus="open-${expected.operation.operationId}"] ~ [data-letter-open-feedback]`) : null;
+      if (feedback) feedback.textContent = laterVersionWords;
       return;
     }
     if (view !== viewIntent) return;
@@ -2757,6 +2774,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     const fileHold = letterFileHold(original, expected.document, earlierRecordedFile(expected));
     const ready = !!confirmed && !fileHold && result?.letter?.status === 'editable' && result.current;
     const held = fileHold ? `Editing is held. ${fileHold}`
+      : result && 'later' in result ? laterVersionWords
       : fileUnconfirmed ? 'Editing is held. The original saved file could not be confirmed.'
         : 'Editing is held. The original opportunity or its source could not be confirmed.';
     const doc = root.ownerDocument;
@@ -2835,7 +2853,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       say('Document saved on this device. Nothing was sent.');
       render('review-heading');
     } else {
-      say('The save is not confirmed. Check this same save.');
+      say(result.outcome === 'unavailable' && result.later ? laterVersionWords : 'The save is not confirmed. Check this same save.');
       render('check');
     }
   }
@@ -2946,7 +2964,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       rememberSavedCv(review);
       say('Document saved on this device. Nothing was sent.'); render('review-heading');
     } else {
-      say('The save is not confirmed. Check again before starting another.'); render('check');
+      say(result.outcome === 'unavailable' && result.later ? laterVersionWords : 'The save is not confirmed. Check again before starting another.'); render('check');
     }
   }
   return {

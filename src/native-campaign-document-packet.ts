@@ -1,3 +1,4 @@
+import { isLaterVersion } from './document-lines';
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { invoke } from '@tauri-apps/api/core';
 import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketReceipt } from './campaign-document-packet';
@@ -38,15 +39,15 @@ export function createNativeCampaignPacket(options: Options) {
     },
     async review(context, members) {
       try { const value = await call('review_campaign_document_packet', { input: { ...context, members } }); return receipt(value) ? { outcome: 'available', value } : { outcome: 'unavailable' }; }
-      catch { return { outcome: 'unavailable' }; }
+      catch (reason) { return isLaterVersion(reason) ? { outcome: 'unavailable', later: true } : { outcome: 'unavailable' }; }
     },
     async present(operation) {
       try { const value = await call('present_campaign_document_packet', { input: { operation } }); return receipt(value) ? { outcome: 'available', value } : { outcome: 'unavailable' }; }
-      catch { return { outcome: 'unavailable' }; }
+      catch (reason) { return isLaterVersion(reason) ? { outcome: 'unavailable', later: true } : { outcome: 'unavailable' }; }
     },
     async save(operation) {
       try { const value = await call('save_campaign_document_packet', { input: { operation } }); return receipt(value) ? { outcome: 'available', value } : { outcome: 'unavailable' }; }
-      catch { return { outcome: 'unavailable' }; }
+      catch (reason) { return isLaterVersion(reason) ? { outcome: 'unavailable', later: true } : { outcome: 'unavailable' }; }
     },
     async check(operation) {
       try {

@@ -28,7 +28,8 @@ export function mountSavedCvPassageReview(doc: Document, options: Options) {
   const paragraphCount = options.paragraphs.length;
   const facts = new Map<string, number>();
   const passages = options.paragraphs.flatMap(({ style, text, source, equivalent }, index) => {
-    if (style !== 'body') return [];
+    // The name stands in the title style and is still one of the contact details.
+    if (style !== 'body' && source.kind !== 'contact_details') return [];
     let label = 'Opportunity';
     let reference = '';
     if (source.kind === 'fact') {
@@ -37,6 +38,8 @@ export function mountSavedCvPassageReview(doc: Document, options: Options) {
       facts.set(key, number);
       label = 'Profile fact ' + number;
       reference = 'Fact ' + source.id + ' · Revision ' + source.revision;
+    } else if (source.kind === 'contact_details') {
+      label = 'Your contact details';
     } else if (source.kind === 'narrative') {
       label = 'Selected narrative';
       reference = 'Version ' + source.fileVersionId + ' · SHA-256 ' + source.contentDigest;
