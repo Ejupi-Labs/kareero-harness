@@ -151,20 +151,26 @@ class Report(unittest.TestCase):
 
 
 def write_pdf(path, content, tree):
-    """A one page PDF whose font maps the bytes of ASCII to themselves.
+    """A one page PDF whose font F maps the bytes of ASCII to themselves.
 
-    tree is the children of the Document element, written as PDF syntax."""
+    Font G maps the small letters to capitals. The form X shows "ab" with the
+    font it inherits. tree is the children of the Document element, written as PDF syntax."""
     mapping = b"1 beginbfrange <20> <7e> <0020> endbfrange"
-    stream = lambda data: b"<< /Length %d >>\nstream\n%s\nendstream" % (len(data), data)
+    capitals = b"1 beginbfrange <61> <7a> <0041> endbfrange"
+    stream = lambda data, more=b"": b"<< /Length %d%s >>\nstream\n%s\nendstream" % (len(data), more, data)
+    font = b"<< /Type /Font /Subtype /TrueType /BaseFont /X /ToUnicode %d 0 R >>"
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R"
-        b" /Resources << /Font << /F 5 0 R >> >> >>",
+        b" /Resources << /Font << /F 5 0 R /G 8 0 R >> /XObject << /X 10 0 R >> >> >>",
         stream(content),
-        b"<< /Type /Font /Subtype /TrueType /BaseFont /X /ToUnicode 6 0 R >>",
+        font % 6,
         stream(mapping),
         b"<< /Type /StructTreeRoot /K << /S /Document /Pg 3 0 R /K [" + tree + b"] >> >>",
+        font % 9,
+        stream(capitals),
+        stream(b"BT (ab) Tj ET", b" /Type /XObject /Subtype /Form /BBox [0 0 9 9]"),
     ]
     data, offsets = b"%PDF-1.7\n", []
     for number, body in enumerate(objects, 1):
@@ -202,6 +208,28 @@ class TagTree(unittest.TestCase):
     def test_reversed_characters_are_turned_round_only_where_marked(self):
         content = b"/P <</MCID 0>> BDC /ReversedChars BMC [(c) 5 (ba)] TJ EMC EMC /P <</MCID 1>> BDC (cba) Tj EMC"
         self.assertEqual(self.blocks(content, b"<< /S /P /K 0 >> << /S /P /K 1 >>"), ["abc", "cba"])
+
+    def test_replacement_text_outside_every_piece_reaches_none(self):
+        piece = b" /P <</MCID 0>> BDC (llo) Tj EMC"
+        for before in (
+            b"/Artifact <</ActualText (He)>> BDC (xx) Tj EMC",
+            b"/Span <</ActualText (He)>> BDC (xx) Tj EMC",
+            b"/Span <</ActualText (H)>> BDC (x) Tj EMC /Span <</ActualText (e)>> BDC (x) Tj EMC",
+        ):
+            with self.subTest(before=before):
+                self.assertEqual(self.blocks(before + piece, b"<< /S /P /K 0 >>"), ["llo"])
+
+    def test_replacement_text_around_a_piece_belongs_to_it(self):
+        content = b"/Span <</ActualText (He)>> BDC /P <</MCID 0>> BDC (xx) Tj EMC EMC /P <</MCID 1>> BDC (llo) Tj EMC"
+        self.assertEqual(self.blocks(content, b"<< /S /P /K [0 1] >>"), ["Hello"])
+
+    def test_the_font_is_restored_with_the_graphics_state(self):
+        content = b"/P <</MCID 0>> BDC (a) Tj q /G 10 Tf (b) Tj Q (c) Tj EMC"
+        self.assertEqual(self.blocks(content, b"<< /S /P /K 0 >>"), ["aBc"])
+
+    def test_a_form_shows_text_with_the_font_it_inherits(self):
+        content = b"/G 10 Tf /P <</MCID 0>> BDC /X Do EMC"
+        self.assertEqual(self.blocks(content, b"<< /S /P /K 0 >>"), ["AB"])
 
     def test_text_beside_the_paragraphs_stays_to_be_counted(self):
         content = b"/P <</MCID 0>> BDC (line) Tj EMC /P <</MCID 1>> BDC (stray) Tj EMC /Artifact BMC (7) Tj EMC"

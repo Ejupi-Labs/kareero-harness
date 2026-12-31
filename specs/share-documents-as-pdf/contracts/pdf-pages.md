@@ -89,7 +89,16 @@ part of the script and **has not been done**.
 tree gives the order of the marked pieces, also of pieces nested inside a
 paragraph. Inside a piece the text stands in content order, turned round inside a
 `ReversedChars` sequence, and replacement text takes the place of the glyphs it
-covers. Nothing is reordered by direction: a right-to-left word drawn from left to
+covers. Replacement text of a sequence outside every piece counts only for a
+piece that sequence encloses.
+
+**A writer of right-to-left text has to mind how the column turns text round.** The
+strings of one show operator are turned round together, and separate operators
+and sequences keep their order. So a word split over several operators, for
+example at a raised mark, comes out with its parts in the wrong order even when
+the tree holds the word in its place. Whether PDF asks for each string alone to be
+turned round **has not been checked** against the standard, and it has to be
+settled before a writer is judged by this column. Nothing is reordered by direction: a right-to-left word drawn from left to
 right comes out in that order unless the file says `ReversedChars`. The column
 says what the file holds. It does not say what a screen reader does with it.
 

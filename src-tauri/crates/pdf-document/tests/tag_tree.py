@@ -3,8 +3,11 @@
 The tree gives the order of the pieces. A piece is one marked sequence of a
 page; inside it the text stands in content order, turned round inside a
 ReversedChars sequence, and replacement text takes the place of the glyphs it
-covers, whether the page or an element of the tree carries it. Characters come
-from the character map of each font.
+covers, whether the page or an element of the tree carries it. Replacement text
+of a sequence outside every piece counts only for a piece that sequence
+encloses. The strings of one show operator are turned round together; separate
+operators keep their order. Characters come from the character map of each
+font, and the font is part of the graphics state which q saves and Q restores.
 
 Nothing is reordered by direction: glyphs drawn from left to right for a
 right-to-left word come out in that order unless the file says ReversedChars.
@@ -61,15 +64,18 @@ def marked_texts(reader, page):
     # One frame for each open marked sequence: its number, whether its glyphs
     # are replaced, whether its strings are reversed.
     stack = [(None, False, False)]
-    waiting = []
+    # Replacement text of a sequence outside every piece, with the depth of that
+    # sequence: it is for a piece the sequence encloses, and ends with it.
+    waiting = None
 
     def write(text):
         number = stack[-1][0]
         if number is not None:
             found[number] = found.get(number, "") + text
 
-    def run(content, resources, inside_form):
-        font = None
+    def run(content, resources, inside_form, font):
+        nonlocal waiting
+        saved_fonts = []
         for operands, operator in ContentStream(content, reader).operations:
             if operator in (b"BMC", b"BDC"):
                 number, replaced, reversed_ = stack[-1]
@@ -86,12 +92,21 @@ def marked_texts(reader, page):
                 actual = properties.get("/ActualText")
                 stack.append((number, replaced or actual is not None, reversed_))
                 if actual is not None and not replaced:
-                    waiting.append(str(actual))
-                # Replacement text around a whole piece belongs to the piece.
-                if waiting and number is not None:
-                    write(waiting.pop())
+                    if number is None:
+                        waiting = (len(stack), str(actual))
+                    else:
+                        write(str(actual))
+                elif waiting and number is not None:
+                    write(waiting[1])
+                    waiting = None
             elif operator == b"EMC":
                 stack.pop()
+                if waiting and len(stack) < waiting[0]:
+                    waiting = None
+            elif operator == b"q":
+                saved_fonts.append(font)
+            elif operator == b"Q":
+                font = saved_fonts.pop()
             elif operator == b"Tf":
                 font = character_map(resources["/Font"][operands[0]].get_object())
             elif operator in (b"Tj", b"TJ", b"'", b'"'):
@@ -112,11 +127,11 @@ def marked_texts(reader, page):
                 form = resources["/XObject"][operands[0]].get_object()
                 if form["/Subtype"] == "/Form":
                     inner = form.get("/Resources", resources)
-                    run(form, inner.get_object(), True)
+                    run(form, inner.get_object(), True, font)
 
     contents = page.get_contents()
     if contents is not None:
-        run(contents, page["/Resources"].get_object(), False)
+        run(contents, page["/Resources"].get_object(), False, None)
     return found
 
 
