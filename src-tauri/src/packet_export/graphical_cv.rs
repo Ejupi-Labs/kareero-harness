@@ -186,6 +186,10 @@ pub(crate) fn compose_retained(
     start_next: Option<&FactChoice>,
     photo: Option<&cv_photo::RenderedPhoto>,
 ) -> io::Result<Vec<u8>> {
+    // This layout cannot carry contact details yet, and never leaves them out.
+    if draft.holds_contact_details() {
+        return Err(invalid());
+    }
     let request = &draft.request;
     let paragraphs = &draft.paragraphs;
     let body_start = start_of_body(draft)?;

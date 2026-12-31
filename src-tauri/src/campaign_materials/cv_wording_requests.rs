@@ -169,6 +169,7 @@ fn prepare(
             original,
             request.request_id,
             edited.authored_wording.as_ref(),
+            actual.contact_details.as_ref(),
         )?;
         (source, projected)
     } else {

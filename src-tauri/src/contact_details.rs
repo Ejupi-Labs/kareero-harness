@@ -52,6 +52,65 @@ pub(crate) struct Details {
     pub lines: Vec<String>,
 }
 
+/// The details as one document holds them, in a closed and versioned form: the
+/// member `contactDetails` of a saved draft. A document without details has no
+/// such member, so an empty block is refused, as is a value which a save of the
+/// details would not have written.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "VersionedDetails", into = "VersionedDetails")]
+pub(crate) struct DocumentDetails(Details);
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "version")]
+enum VersionedDetails {
+    #[serde(rename = "1")]
+    One(Details),
+}
+
+impl TryFrom<VersionedDetails> for DocumentDetails {
+    type Error = &'static str;
+
+    fn try_from(VersionedDetails::One(details): VersionedDetails) -> Result<Self, Self::Error> {
+        if !as_saved(&details) || details == Details::default() {
+            return Err("contact details which no save would have written");
+        }
+        Ok(Self(details))
+    }
+}
+
+impl From<DocumentDetails> for VersionedDetails {
+    fn from(block: DocumentDetails) -> Self {
+        Self::One(block.0)
+    }
+}
+
+impl DocumentDetails {
+    /// The block for saved details, and none when nothing is saved.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no document is prepared with contact details yet")
+    )]
+    pub(crate) fn of(details: &Details) -> Option<Self> {
+        Self::try_from(VersionedDetails::One(details.clone())).ok()
+    }
+
+    pub(crate) fn details(&self) -> &Details {
+        &self.0
+    }
+}
+
+/// Whether a saved record holds a block of a version which this Kareero does not
+/// read. `draft` is the pointer to the draft in the record, empty for the record
+/// itself. Such a record is not damaged, and the person is told apart from that.
+pub(crate) fn from_later_version(record: &str, draft: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(record).is_ok_and(|record| {
+        record
+            .pointer(&format!("{draft}/contactDetails/version"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|version| version != "1")
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Record {
@@ -202,11 +261,8 @@ fn normalize(typed: &TypedDetails) -> Result<Details, Refusal> {
     })
 }
 
-/// The record which these bytes hold, only if a save could have written it.
-fn decode(bytes: &[u8]) -> Option<Record> {
-    let raw: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let record: Record = serde_json::from_slice(bytes).ok()?;
-    let details = &record.details;
+/// Whether a save could have written these values.
+fn as_saved(details: &Details) -> bool {
     let typed = TypedDetails {
         name: details.name.clone().unwrap_or_default(),
         email: details.email.clone().unwrap_or_default(),
@@ -214,6 +270,13 @@ fn decode(bytes: &[u8]) -> Option<Record> {
         place: details.place.clone().unwrap_or_default(),
         lines: details.lines.clone(),
     };
+    normalize(&typed).as_ref() == Ok(details)
+}
+
+/// The record which these bytes hold, only if a save could have written it.
+fn decode(bytes: &[u8]) -> Option<Record> {
+    let raw: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let record: Record = serde_json::from_slice(bytes).ok()?;
     (record.version == "1"
         && validate_uuid(&record.revision, ProfileField::RequestId).is_ok()
         && OffsetDateTime::parse(
@@ -221,7 +284,7 @@ fn decode(bytes: &[u8]) -> Option<Record> {
             &time::format_description::well_known::Rfc3339,
         )
         .is_ok()
-        && normalize(&typed).as_ref() == Ok(details)
+        && as_saved(&record.details)
         && serde_json::to_value(&record).ok()? == raw)
         .then_some(record)
 }

@@ -336,3 +336,52 @@ fn a_process_stopped_during_a_save_leaves_the_old_details() {
     assert!(!folder.join(UNFINISHED).exists());
     assert_eq!(saved(read(folder)).details.name.as_deref(), Some("Later"));
 }
+
+#[test]
+fn a_document_holds_saved_details_in_one_closed_form_and_never_an_empty_one() {
+    assert_eq!(DocumentDetails::of(&Details::default()), None);
+    let details = Details {
+        name: Some("Noor Placeholder".into()),
+        lines: Vec::new(),
+        ..Details::default()
+    };
+    let block = DocumentDetails::of(&details).unwrap();
+    assert_eq!(block.details(), &details);
+    let written = serde_json::to_string(&block).unwrap();
+    assert_eq!(
+        written,
+        r#"{"version":"1","name":"Noor Placeholder","lines":[]}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<DocumentDetails>(&written).unwrap(),
+        block
+    );
+    for refused in [
+        r#"{"version":"1","lines":[]}"#,
+        r#"{"version":"1","name":"Noor Placeholder"}"#,
+        r#"{"name":"Noor Placeholder","lines":[]}"#,
+        r#"{"version":"2","name":"Noor Placeholder","lines":[]}"#,
+        r#"{"version":"1","name":" Noor","lines":[]}"#,
+        r#"{"version":"1","name":"","lines":[]}"#,
+        r#"{"version":"1","name":"Noor","lines":[""]}"#,
+        r#"{"version":"1","name":"Noor","lines":[],"colour":"blue"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<DocumentDetails>(refused).is_err(),
+            "{refused}"
+        );
+    }
+    let later = r#"{"contactDetails":{"version":"2"}}"#;
+    assert!(from_later_version(later, ""));
+    assert!(from_later_version(
+        &format!(r#"{{"draft":{later}}}"#),
+        "/draft"
+    ));
+    for this_version in [
+        written.as_str(),
+        r#"{"contactDetails":{"version":"1"}}"#,
+        "{",
+    ] {
+        assert!(!from_later_version(this_version, ""), "{this_version}");
+    }
+}

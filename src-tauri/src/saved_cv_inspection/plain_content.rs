@@ -14,6 +14,8 @@ const DOCUMENT_LIMIT: usize = 512 * 1024;
 const PARAGRAPH_LIMIT: usize = 64;
 /// The name, email, phone, place and three free lines, beside the limit above.
 const CONTACT_LINE_LIMIT: usize = 7;
+/// The longest supported document, with its contact lines.
+pub(super) const DOCUMENT_LINE_LIMIT: usize = PARAGRAPH_LIMIT + CONTACT_LINE_LIMIT;
 const PARAGRAPH_BYTE_LIMIT: usize = 8192;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -33,7 +35,7 @@ pub enum Provenance {
         content_digest: Hash,
     },
     /// The name and the ways to reach the person, which are not part of the text.
-    #[allow(dead_code)] // No review is made with contact details yet.
+    #[allow(dead_code)] // The standalone inspection tests make no review with contact details.
     ContactDetails,
 }
 
@@ -307,7 +309,7 @@ fn parse_document(xml: &str) -> Option<ParsedDocument> {
             return None;
         }
         let limit = if in_contact_form {
-            PARAGRAPH_LIMIT + CONTACT_LINE_LIMIT
+            DOCUMENT_LINE_LIMIT
         } else {
             PARAGRAPH_LIMIT
         };

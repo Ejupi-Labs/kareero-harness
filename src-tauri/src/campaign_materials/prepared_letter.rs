@@ -140,6 +140,8 @@ impl Frozen {
         if draft.request.operation_id != Some(operation.operation_id)
             || draft.authored_wording.is_some()
             || draft.section_membership.is_some()
+            // Never written without its details.
+            || draft.contact_details.is_some()
             || draft.paragraphs
                 != deterministic_paragraphs(&draft.request, &draft.source, &draft.facts)?
             || digest(&(self, content_digest))? != operation.review_digest
@@ -234,7 +236,13 @@ fn read_in(db: &Connection, operation: &Operation) -> Result<Option<(Stored, Pro
     else {
         return Ok(None);
     };
-    let frozen: Frozen = serde_json::from_str(&record).map_err(|_| Error::StoreUnavailable)?;
+    let frozen: Frozen = serde_json::from_str(&record).map_err(|_| {
+        if crate::contact_details::from_later_version(&record, "/sourceDraft") {
+            Error::LaterVersion
+        } else {
+            Error::StoreUnavailable
+        }
+    })?;
     if frozen.encode()? != record
         || frozen.source_draft.request.selection.goal_id != goal
         || digest(&frozen)? != draft_digest
@@ -424,6 +432,8 @@ fn with_sources<T>(
                 facts,
                 Error::StaleRevision,
                 || Ok(source),
+                // A personal letter cannot carry contact details yet.
+                None,
             )?;
             require_current_authorization(Some(expires_at))?;
             action(draft, expires_at)

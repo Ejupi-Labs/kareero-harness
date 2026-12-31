@@ -1,6 +1,9 @@
 //! Version-two confirmation sequence, independent of the inspection-attempt ledger.
 use super::{Checked, CustodyUnavailable, Result, v4, verify_version_schema};
-use crate::saved_cv_inspection::contract::{AdmissionLockWitness, sha256, valid_hash, valid_id};
+use crate::saved_cv_inspection::{
+    contract::{AdmissionLockWitness, sha256, valid_hash, valid_id},
+    plain_content::DOCUMENT_LINE_LIMIT,
+};
 use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -45,7 +48,8 @@ pub(crate) struct PassagePositions {
 
 impl PassagePositions {
     pub(crate) fn valid(&self) -> bool {
-        let eligible_number = |number: &u8| (1..=64).contains(number);
+        let eligible_number =
+            |number: &u8| (1..=DOCUMENT_LINE_LIMIT).contains(&usize::from(*number));
         let ordered = |positions: &[u8]| {
             !positions.is_empty()
                 && positions.iter().all(eligible_number)

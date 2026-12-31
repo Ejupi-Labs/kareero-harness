@@ -1452,12 +1452,12 @@ fn panta_material_review_and_legacy_claim_commit_require_live_authority() {
 
         let reader = read_lock();
         assert!(matches!(
-            reviews.review_at_commit(root, next.clone(), || expires_at - 1),
+            reviews.review_at_commit(root, next.clone(), None, || expires_at - 1),
             Err(Error::StoreUnavailable)
         ));
         reader.execute_batch("ROLLBACK").unwrap();
         assert!(matches!(
-            reviews.review_at_commit(root, next.clone(), || expires_at),
+            reviews.review_at_commit(root, next.clone(), None, || expires_at),
             Err(Error::StaleRevision)
         ));
         assert!(
@@ -1467,7 +1467,7 @@ fn panta_material_review_and_legacy_claim_commit_require_live_authority() {
         );
 
         let next = reviews
-            .review_at_commit(root, next, || expires_at - 1)
+            .review_at_commit(root, next, None, || expires_at - 1)
             .unwrap();
         let reader = read_lock();
         assert!(matches!(

@@ -12,10 +12,6 @@ use std::{
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 pub(crate) mod graphical_cv;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no document is prepared with contact details yet")
-)]
 pub(crate) mod with_contact_details;
 
 #[derive(Serialize, Debug)]

@@ -244,6 +244,7 @@ fn a_rehashed_claim_must_still_match_the_exact_local_original_and_authored_revis
             paragraphs: Vec::new(),
             authored_wording: None,
             section_membership: None,
+            contact_details: None,
         },
         token: Uuid::new_v4().to_string(),
         bytes: Vec::new(),

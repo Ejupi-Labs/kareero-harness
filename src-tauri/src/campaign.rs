@@ -103,6 +103,8 @@ pub enum Error {
     HistoryConflict,
     WriteOutcomeUnknown,
     StoreUnavailable,
+    /// A saved record holds something which only a later version reads.
+    LaterVersion,
 }
 
 type Result<T> = std::result::Result<T, Error>;

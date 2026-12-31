@@ -417,7 +417,17 @@ fn read_record(db: &Connection, id: Uuid) -> Result<Option<Record>, Error> {
     let Some((goal, digest, record, bytes, claim, receipt)) = row else {
         return Ok(None);
     };
-    let frozen: Frozen = decode(&record, RECORD_LIMIT)?;
+    let frozen: Frozen = decode(&record, RECORD_LIMIT).map_err(|error| {
+        if crate::contact_details::from_later_version(&record, "/draft") {
+            Error::LaterVersion
+        } else {
+            error
+        }
+    })?;
+    // The two-column file cannot carry contact details yet.
+    if frozen.draft.contact_details.is_some() {
+        return Err(Error::StoreUnavailable);
+    }
     let operation = frozen.operation()?;
     frozen
         .composition

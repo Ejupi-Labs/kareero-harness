@@ -105,12 +105,22 @@ pub(crate) struct ReviewedFile {
     review_digest: String,
 }
 
+/// An edited letter cannot carry contact details yet, and is never written
+/// without the details which its original holds.
+fn refuse_contact_details(original: &Draft) -> Result<(), Error> {
+    if original.contact_details.is_some() {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(())
+}
+
 fn prepare(
     input: &ReviewInput,
     original: &Draft,
     revision: Revision,
     local: Option<&Projection>,
 ) -> Result<(ReviewedFile, Vec<u8>), Error> {
+    refuse_contact_details(original)?;
     let contents = Contents::new(original, revision, local);
     let bytes = contents.document()?;
     let content_digest = format!("{:x}", Sha256::digest(&bytes));
@@ -175,6 +185,7 @@ pub(super) fn retained_projection(
         anchor: request.anchor.clone(),
         revision_id: request.revision_id,
     };
+    refuse_contact_details(original)?;
     let contents = Contents::new(original, revision, local);
     let filename = crate::campaign_materials::filename(&Kind::Letter).to_owned();
     let review_digest =

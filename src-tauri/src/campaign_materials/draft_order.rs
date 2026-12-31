@@ -447,7 +447,11 @@ fn verify_authored_contents(
         || root_revision.authored_wording_digest.is_some()
         || DraftScope::from_material(&root.draft)? != draft.scope
         || order_for(&root.draft) != root_revision.order
-        || wording.rebuild(&root.draft, &stored.draft)? != stored.draft
+        || wording.rebuild(
+            &root.draft,
+            &stored.draft,
+            stored.draft.contact_details.as_ref(),
+        )? != stored.draft
         || super::docx(&stored.draft)? != stored.bytes
         || has_exact_file_claim(db, draft.id, &revision.operation)? != stored.save_attempted
     {
@@ -1069,6 +1073,7 @@ fn verified_draft<T>(
                 facts,
                 Error::StaleRevision,
                 || Ok(source),
+                retained.contact_details.as_ref(),
             )?;
             let current = if let Some(wording) = &retained.authored_wording {
                 wording.apply(current).map_err(|_| Error::StaleRevision)?
@@ -1332,6 +1337,8 @@ fn fetch_check<T>(
     .map(Option::flatten)
 }
 
+/// Whether two drafts hold the same work. Their contact details are not compared:
+/// new details between staging and saving are not damage.
 fn same_contents(left: &Draft, right: &Draft) -> bool {
     let mut left_request = left.request.clone();
     let mut right_request = right.request.clone();
@@ -1645,6 +1652,7 @@ fn save_at_commit(
                         facts,
                         Error::StaleRevision,
                         || Ok(current.source),
+                        current.contact_details.as_ref(),
                     )?;
                     let updated = if let Some(wording) = current.authored_wording {
                         wording.apply(updated).map_err(|_| Error::StaleEvidence)?

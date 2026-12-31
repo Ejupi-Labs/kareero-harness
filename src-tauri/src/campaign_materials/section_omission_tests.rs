@@ -404,11 +404,14 @@ fn a_valid_large_cv_with_an_unrepresentable_omission_has_no_pending_save() {
         let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
         let choices = (0..32).map(|_| fact(root, "A")).collect();
         let mut input = material(&adoption, Kind::Cv, choices);
-        let empty_size =
-            crate::campaign_materials::with_fresh_material(root, &input, false, |draft, _| {
-                Ok(serde_json::to_vec(&draft).unwrap().len())
-            })
-            .unwrap();
+        let empty_size = crate::campaign_materials::with_fresh_material(
+            root,
+            &input,
+            None,
+            false,
+            |draft, _| Ok(serde_json::to_vec(&draft).unwrap().len()),
+        )
+        .unwrap();
         let limit = crate::campaign_materials::RECORD_LIMIT;
         // A confirmed source's contribution is retained in the request, fact and emitted paragraph.
         let contribution = "A".repeat(1 + (limit - 500 - empty_size) / (3 * 31));

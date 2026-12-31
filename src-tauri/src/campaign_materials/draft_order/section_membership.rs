@@ -8,6 +8,7 @@ use crate::campaign_materials::{
     DraftParagraph, Provenance, cv_wording::AuthoredWording, deterministic_paragraphs, docx,
     lookup_review_row,
 };
+use crate::contact_details::DocumentDetails;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -180,6 +181,7 @@ impl MembershipSource {
             &self.original,
             operation_id,
             self.parent.authored_wording.as_ref(),
+            self.parent.contact_details.as_ref(),
         )
     }
 
@@ -222,6 +224,7 @@ impl MembershipSource {
             &self.original,
             operation_id,
             self.parent.authored_wording.as_ref(),
+            self.parent.contact_details.as_ref(),
         )?;
         if restored.is_some_and(|block| !block.matches_effective_words(&projected)) {
             return Err(Error::StoreUnavailable);
@@ -292,6 +295,7 @@ impl SectionMembership {
             original,
             parent.operation.operation_id,
             retained.authored_wording.as_ref(),
+            retained.contact_details.as_ref(),
         )?;
         reconstructed.request.operation_id = retained.request.operation_id;
         reconstructed
@@ -308,6 +312,8 @@ impl SectionMembership {
         root_draft: &Draft,
         operation_id: Uuid,
         wording: Option<&AuthoredWording>,
+        // Those of the revision being built or checked, not of the original.
+        contact_details: Option<&DocumentDetails>,
     ) -> Result<Draft, Error> {
         let Self::RootedSections {
             draft_id,
@@ -357,6 +363,7 @@ impl SectionMembership {
         }
 
         let mut projected = effective.clone();
+        projected.contact_details = contact_details.cloned();
         projected.request.operation_id = Some(operation_id);
         projected.request.facts.clear();
         projected.facts.clear();
@@ -514,7 +521,12 @@ impl SectionMembership {
             || revision.authored_wording_digest != wording.map(key).transpose()?
             || &revision.order != included
             || DraftScope::from_material(&material.draft)? != draft.scope
-            || self.project(original, revision.operation.operation_id, wording)? != material.draft
+            || self.project(
+                original,
+                revision.operation.operation_id,
+                wording,
+                material.draft.contact_details.as_ref(),
+            )? != material.draft
             || docx(&material.draft)? != material.bytes
             || material.save_attempted != has_exact_file_claim(db, *draft_id, &revision.operation)?
         {
