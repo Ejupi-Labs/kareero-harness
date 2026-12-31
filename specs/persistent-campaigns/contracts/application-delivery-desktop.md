@@ -33,9 +33,13 @@ A browser form step can be refused. A refusal says what happened and what the pe
 | The form is not supported | Kareero cannot fill in this form | Apply on the site; Review with Gmail |
 | The page asks the person | The page asks for something only you can answer, such as a captcha, a sign-in, a list or a tick box | Apply on the site; Review with Gmail; Review browser form once the page no longer asks |
 | Another page is attached | The attached tab shows a different page from the application | Review browser form, then attach the application tab |
+| The saved address has a query or a fragment | Kareero cannot check the address of this application page in the browser. Nothing was filled in or sent | Apply on the site; Review with Gmail |
+| The tab is lost just after it is attached | Kareero lost the connection to the tab just after you attached it. Nothing was filled in or sent | Review browser form, with a tab whose address ends in “apply” |
 | Documents or their facts changed | The saved documents, or the facts they were written from, changed since your review | Back to packet |
 | The system is not supported | Browser forms work only on Windows in this version. No setup is offered | Apply on the site; Review with Gmail |
 | Chrome does not answer before anything was filled in | Kareero could not reach Chrome. Nothing was filled in | The same step again |
+
+**The address of the tab.** The Companion reports the address of the attached tab without its query and its fragment. Two addresses which differ in their query are never treated as the same page, because the query often names the job. A saved application address which has a query or a fragment can therefore not be compared, so Kareero says so before it asks for a tab, and offers no form for it. A tab which has something after the saved address is reported as the saved one, and the Companion then ends the session. So when the session is lost at the first reading of the page, just after the attachment, the page does not blame Chrome alone: it says that the address of the tab must end in “apply”, with nothing after it. This screen has no button which opens that address, so none is named.
 
 **Review with Gmail** is named only while that button can be used. It cannot while a refused placement keeps its form reserved.
 
@@ -46,7 +50,7 @@ A browser form step can be refused. A refusal says what happened and what the pe
 - At the review of the entries nothing has left Kareero. The fields and what was typed stay, and the review can be tried again at once.
 - At placement the page also says that the form stays reserved until its session ends.
 - At submission the page says that Kareero did not submit the form and will not submit it, and that what it filled in is still in the browser.
-- After a later check of the vacancy the page no longer says that the check is too old. It says that the posting is unchanged and names the next button, or names the changed or closed posting.
+- After a later check of the vacancy the page no longer says that the check is too old. It says that the posting is unchanged and names the next button, or names the changed or closed posting. While the last read of the browser status has failed, the next button is **Check browser status**.
 - A form of a vacancy whose last check is already older than 24 hours says so before anything is typed.
 - **Check this vacancy again** is named only while that button is shown. Otherwise the page tells the person to apply on the site.
 
