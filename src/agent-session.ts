@@ -1548,7 +1548,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       }
       // An employer refusal is made before the send is claimed, so it can be tried again.
       const refusedBeforeSending: string[] = ['stale_revision', 'validation', 'application_not_found', ...exclusionRefusalCodes];
-      if (sending && asksAboutEmployer(code)) askedAboutEmployer = sending;
+      const approving = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'approve_application'
+        ? mutation.action.applicationId : null;
+      const asked = sending ?? approving;
+      if (asked && asksAboutEmployer(code)) askedAboutEmployer = asked;
       if (sending && refusedBeforeSending.includes(code)) {
         writeFence(sending, null);
       }

@@ -2272,6 +2272,32 @@ describe('goal agent session through the normal desktop shell', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['employer_match_needs_answer', 'employer_unknown'])(
+    'offers the answer beside an approval refused with %s, then approves it', async code => {
+      let answered = false;
+      const native = vi.fn<Call>(async name => {
+        if (name === 'get_goal_agent_session') return withApplication('review', 2);
+        if (name === 'manage_employer_exclusions') { answered = true; return { entries: [], job: null }; }
+        if (!answered) throw { code };
+        return withApplication('approved', 3);
+      });
+      vi.stubGlobal('__TAURI_INTERNALS__', { invoke: native });
+      const view = setup(native);
+      await view.open();
+      expect(view.root.textContent).not.toContain('This job is not from an excluded employer');
+      view.button('Approve this application').click();
+      await flush();
+      view.button('This job is not from an excluded employer').click();
+      await flush();
+      expect(native.mock.calls.at(-1)?.slice(0, 2)).toEqual(['manage_employer_exclusions', { input: {
+        action: 'allow_job', goalId, vacancyId: withApplication('review', 2).applications[0].review.vacancyId,
+      } }]);
+      view.button('Approve this application').click();
+      await flush();
+      expect(view.button('Send approved application')).toBeTruthy();
+      vi.unstubAllGlobals();
+    });
+
   it('offers the list of excluded employers on a goal', async () => {
     const view = setup(vi.fn<Call>(async () => empty()));
     await flush();

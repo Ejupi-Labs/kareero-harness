@@ -72,7 +72,7 @@ const waiting: Record<string, string> = {
   campaign_unreadable: 'Kareero could not read this campaign just now. Choose Refresh.',
   employer_excluded: 'This approval writes to an employer you excluded. Revoke it, or allow the employer again under Excluded employers on the goal page.',
   employer_exclusions_need_domains: 'While you exclude an employer, an approval for new employers must be limited to named email domains. Revoke it and approve one with domains, or allow the employer again under Excluded employers on the goal page.',
-  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sends nothing. Close Kareero and open it again.',
+  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sends nothing. Open Excluded employers on this goal and remove any entry which cannot be read. If the list does not open, close Kareero and open it again.',
 };
 const errors: Record<string, string> = {
   one_employer_cannot_send: 'Kareero cannot send for one named employer in this version. Set up New verified employers, which you can limit to named email domains.',
@@ -99,7 +99,7 @@ const errors: Record<string, string> = {
   employer_match_needs_answer: 'The latest vacancy’s employer has a name like one you excluded. Kareero sent nothing and passed it by. If it is a different employer, review and send it yourself.',
   employer_unknown: 'The latest vacancy does not name its employer and you excluded at least one. Kareero sent nothing and passed it by. To apply, review and send it yourself.',
   employer_exclusions_need_domains: 'While you exclude an employer, an approval for any email domain waits. Revoke it and approve one with named domains, or allow the employer again.',
-  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sent nothing.',
+  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sent nothing. Open Excluded employers on this goal and remove any entry which cannot be read. If the list does not open, close Kareero and open it again.',
 };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const stamp = (seconds: number) => new Date(seconds * 1000).toLocaleString();

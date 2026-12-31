@@ -79,6 +79,18 @@ fn a_name_alone_asks_in_a_reviewed_send_and_waits_in_an_automatic_one() {
         ),
         Some(NEEDS_ANSWER)
     );
+    // However short the excluded name is.
+    for (short, long) in [
+        ("IBM", "IBM Corporation"),
+        ("3M", "3M Company"),
+        ("H&M", "H & M Hennes"),
+    ] {
+        assert_eq!(
+            verdict(&[exclusion(short)], &employer(long), REVIEWED),
+            Some(NEEDS_ANSWER),
+            "{long}"
+        );
+    }
     for alike in ["The Acme Bakery", "AcmeBakeryGroup"] {
         assert_eq!(verdict(&list, &employer(alike), REVIEWED), None, "{alike}");
         assert_eq!(
@@ -162,6 +174,15 @@ fn a_host_which_many_organisations_share_never_names_an_employer() {
         "uk.linkedin.com",
         "it.indeed.com",
         "indeed.co.uk",
+        "tiscali.it",
+        "alice.it",
+        "sfr.fr",
+        "bigpond.com",
+        "rogers.com",
+        "yandex.kz",
+        "mail.ua",
+        "ltd.uk",
+        "github.io",
     ] {
         assert_eq!(
             execute(root, add_input(GOAL, "Acme", Some(domain), false))
@@ -565,6 +586,40 @@ fn a_list_which_cannot_be_read_refuses_to_send() {
 }
 
 #[test]
+fn a_stored_entry_which_is_not_text_stays_listed_and_can_be_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    execute(root, add_input(GOAL, "Acme", None, false)).unwrap();
+    Connection::open(root.join("goal-agent.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE employer_exclusions SET record=CAST(x'ff00' AS TEXT)",
+            [],
+        )
+        .unwrap();
+    let claim = || history::claim_portal(root, &source(GOAL, "first"), &new_id());
+    assert_eq!(claim().unwrap_err().code, UNREADABLE);
+    let saved = execute(root, add_input(GOAL, "Coastal Laboratory", None, false)).unwrap();
+    assert_eq!(saved["entries"][0]["damaged"], true);
+    let remove = |index: usize| {
+        let id = saved["entries"][index]["id"].as_str().unwrap().into();
+        execute(
+            root,
+            Input::Remove {
+                goal_id: GOAL.into(),
+                id,
+            },
+        )
+        .unwrap();
+    };
+    remove(0);
+    // Only the other exclusion applies now, to a job which names no employer.
+    assert_eq!(claim().unwrap_err().code, UNKNOWN);
+    remove(1);
+    claim().unwrap();
+}
+
+#[test]
 fn a_history_from_a_later_version_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
@@ -643,7 +698,10 @@ fn nothing_hands_an_application_over_without_claiming_it() {
         "",
         &[("application_actions.rs", 1), ("goal_agent/history.rs", 1)],
     );
-    // A message reaches a mail provider through these calls.
+    // A message reaches a mail provider through these calls. Nothing else in the
+    // app posts to a web address.
+    check("send_claimed", "", &[("goal_agent/providers.rs", 4)]);
+    check(".post(", "", &[]);
     check(
         "send_expiring(",
         "",

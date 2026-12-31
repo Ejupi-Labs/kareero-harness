@@ -1,4 +1,4 @@
-import { asksAboutEmployer, createEmployerAnswer, createNeverApply, exclusionRefusal } from './never-apply';
+import { asksAboutEmployer, createEmployerAnswer, createNeverApply, exclusionRefusal, submissionRefusal } from './never-apply';
 import { personalLetterRefusal } from './personal-letter-delivery';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
 import { revealWorkspaceControl } from './workspace-focus';
@@ -94,7 +94,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   let working = false;
   let disposed = false;
   let failed = false;
-  let pending: { requestId: string; review: Review } | null = null;
+  let pending: { requestId: string; review: Review; refusal?: string } | null = null;
   let draftSession: string | null = null;
   const draft = new Map<string, string>();
 
@@ -336,14 +336,21 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       if (disposed) return;
       failed = true;
       const refused = error as { code?: unknown; letterVersion?: unknown } | null;
-      if (asksAboutEmployer(refused?.code)) {
+      // The person's word cannot make Kareero submit a form it already filled in.
+      if (command.action !== 'submit' && asksAboutEmployer(refused?.code)) {
         employerAnswer.replaceChildren(createEmployerAnswer(doc,
           { goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId }));
       }
-      message = exclusionRefusal(refused?.code) ?? (refused?.code === 'personal_letter_not_delivered'
+      let excluded = command.action === 'submit' ? submissionRefusal(refused?.code) : exclusionRefusal(refused?.code);
+      if (excluded && command.action === 'place') {
+        excluded += ' This browser form stays reserved until it expires, within five minutes. Then choose Check browser status and review the form again.';
+      }
+      // Checking the status before the form is released keeps saying why it stopped.
+      if (excluded && pending) pending.refusal = excluded;
+      message = excluded ?? (refused?.code === 'personal_letter_not_delivered'
         ? personalLetterRefusal(typeof refused.letterVersion === 'string' ? refused.letterVersion : undefined)
         : pending
-        ? 'The outcome is still unconfirmed. Check browser status before taking further action.'
+        ? pending.refusal ?? 'The outcome is still unconfirmed. Check browser status before taking further action.'
         : proof.hidden
           ? 'Kareero could not check this application. Check browser status before choosing a channel.'
           : 'Kareero could not refresh this application. The last saved status is shown below.');

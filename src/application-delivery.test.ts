@@ -100,7 +100,35 @@ it('offers the answer beside a placement refused until the employer is named', a
   click('place');
   await flush();
   expect(root.textContent).toContain('This job does not name its employer');
+  expect(root.textContent).toContain('stays reserved until it expires, within five minutes');
   expect(answer()).toHaveLength(1);
+  // The host has recorded no attempt and the form has not expired yet.
+  click('check');
+  await flush();
+  expect(root.textContent).toContain('stays reserved until it expires, within five minutes');
+});
+
+it('says a form refused at submission is left for the person to submit', async () => {
+  delivery(command => {
+    switch (command.action) {
+      case 'status': return { kind: 'ready' };
+      case 'open': return form;
+      case 'review': return { ...review, kind: 'review' };
+      case 'place': return { ...review, kind: 'placed', revision: review.revision + 1 };
+      default: return Promise.reject({ code: 'employer_unknown' });
+    }
+  });
+  await reachReview();
+  click('place');
+  await flush();
+  click('submit');
+  await flush();
+  expect(root.textContent).toContain('Kareero did not submit the form and will not submit it');
+  expect(root.textContent).toContain('submit it there yourself');
+  expect(root.textContent).not.toContain('This job is not from an excluded employer');
+  click('check');
+  await flush();
+  expect(root.textContent).toContain('submit it there yourself');
 });
 
 it('opens an exact packet by a passive read and makes placement and submission separate choices', async () => {

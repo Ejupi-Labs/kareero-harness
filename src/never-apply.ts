@@ -25,16 +25,26 @@ const matched = {
 };
 const answer = 'This job is not from an excluded employer';
 const refusals = {
-  employer_excluded: 'An exclusion of yours covers this application, so Kareero sent nothing and filled in nothing. Open “Never apply to this employer” for this job to see which one matches and allow that employer again.',
+  employer_excluded: 'An exclusion of yours covers this application, so Kareero sent nothing and filled in nothing. Open “Never apply to this employer” for this job to see your exclusions, with those which match the saved job marked, and allow that employer again.',
   employer_match_needs_answer: `This employer has a name like one you excluded, so Kareero sent nothing. If it is a different employer, choose “${answer}” for this job, then try again.`,
   employer_unknown: `This job does not name its employer and you excluded at least one, so Kareero sent nothing. If it is none of them, choose “${answer}” for this job, then try again.`,
-  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sent nothing. Close Kareero, open it again and retry.',
+  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sent nothing. Open “Never apply to this employer” for this job, remove any entry which cannot be read, then try again. If the list does not open, close Kareero and open it again.',
 };
 export type ExclusionRefusal = keyof typeof refusals;
 export const exclusionRefusalCodes = Object.keys(refusals) as ExclusionRefusal[];
 export const exclusionRefusals: Record<ExclusionRefusal, string> = refusals;
 export const exclusionRefusal = (code: unknown): string | undefined =>
   typeof code === 'string' && Object.hasOwn(refusals, code) ? refusals[code as ExclusionRefusal] : undefined;
+
+const stoppedSubmissions: Record<ExclusionRefusal, string> = {
+  employer_excluded: 'An exclusion of yours covers this application',
+  employer_match_needs_answer: 'This employer has a name like one you excluded',
+  employer_unknown: 'This job does not name its employer and you excluded at least one',
+  employer_exclusions_unavailable: 'Kareero could not read your excluded employers',
+};
+/** A filled form cannot be submitted by Kareero a second time, so only the person can finish it. */
+export const submissionRefusal = (code: unknown): string | undefined =>
+  exclusionRefusal(code) && `${stoppedSubmissions[code as ExclusionRefusal]}, so Kareero did not submit the form and will not submit it. What it filled in is still in your browser. If you still want to apply, submit it there yourself.`;
 
 const problems: Record<string, string> = {
   validation: 'Enter the employer’s name.',

@@ -101,6 +101,14 @@ const SHARED_HOSTS: &[&str] = &[
     "mail.ru",
     "yandex.com",
     "yandex.ru",
+    "yandex.kz",
+    "mail.ua",
+    "tiscali.it",
+    "alice.it",
+    "sfr.fr",
+    "bigpond.com",
+    "rogers.com",
+    "github.io",
     "qq.com",
     "163.com",
     "126.com",
@@ -131,7 +139,8 @@ const JOB_SITE_FAMILIES: &[&str] = &["glassdoor", "indeed", "linkedin", "monster
 /// Second levels under which a country's many organisations register, as in
 /// `co.uk` or `com.au`.
 const SECOND_LEVELS: &[&str] = &[
-    "ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "ne", "net", "or", "org",
+    "ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "ltd", "me", "ne", "net", "or", "org",
+    "plc",
 ];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -249,8 +258,7 @@ fn enough(joined: &str) -> usize {
 fn leading_name(a: &str, b: &str) -> bool {
     let (a, b) = (words(a), words(b));
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    let joined = short.concat();
-    !joined.is_empty() && joined.chars().count() >= enough(&joined) && long.starts_with(&short)
+    !short.is_empty() && long.starts_with(&short)
 }
 
 /// One name holds the other: as whole words, or as a run long enough to mean
@@ -494,6 +502,12 @@ fn holds_exclusions(db: &Connection) -> Result<bool> {
 /// absent when it cannot be read.
 type Row = (String, Option<String>, Option<Exclusion>);
 
+/// The record in one column, or nothing when its stored text cannot be read.
+fn record(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<Exclusion>> {
+    let stored = row.get_ref(column)?.as_bytes().ok();
+    Ok(stored.and_then(|bytes| serde_json::from_slice(bytes).ok()))
+}
+
 fn rows(db: &Connection, goal: &str) -> Result<Vec<Row>> {
     if !holds_exclusions(db)? {
         return Ok(Vec::new());
@@ -506,14 +520,12 @@ fn rows(db: &Connection, goal: &str) -> Result<Vec<Row>> {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, Option<String>>(1)?,
-            row.get::<_, String>(2)?,
+            record(row, 2)?,
         ))
     })?;
     rows.map(|row| {
-        let (id, scope, record) = row?;
-        let item = serde_json::from_str::<Exclusion>(&record)
-            .ok()
-            .filter(|item| item.id == id && item.goal_id == scope);
+        let (id, scope, item) = row?;
+        let item = item.filter(|item| item.id == id && item.goal_id == scope);
         Ok((id, scope, item))
     })
     .collect()
@@ -739,10 +751,10 @@ fn add(tx: &Transaction<'_>, mut item: Exclusion) -> Result<()> {
     store::ensure_exclusions(tx)?;
     let mut saved_count = 0;
     let mut query = tx.prepare("SELECT record FROM employer_exclusions")?;
-    for record in query.query_map([], |row| row.get::<_, String>(0))? {
+    for saved in query.query_map([], |row| record(row, 0))? {
         saved_count += 1;
         // An entry which cannot be read does not stop another from being saved.
-        let Ok(saved) = serde_json::from_str::<Exclusion>(&record?) else {
+        let Some(saved) = saved? else {
             continue;
         };
         item.id = saved.id.clone();
