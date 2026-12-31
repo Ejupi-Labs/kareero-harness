@@ -151,14 +151,20 @@ pub(crate) fn pdf(
     }
 
     let mut tags = TagTree::new().with_lang(Some(document.language.clone()));
+    // PDF/UA asks that no heading level be passed over, so a heading with no
+    // title before it is of the first level.
+    let mut titled = false;
     for (paragraph, pieces) in paragraphs.iter().zip(drawn) {
         if pieces.is_empty() {
             continue;
         }
         let tag = match paragraph.style {
-            Style::Title => Tag::Hn(NonZeroU16::MIN, Some(paragraph.text.clone())).into(),
+            Style::Title => {
+                titled = true;
+                Tag::Hn(NonZeroU16::MIN, Some(paragraph.text.clone())).into()
+            }
             Style::Heading => Tag::Hn(
-                NonZeroU16::MIN.saturating_add(1),
+                NonZeroU16::MIN.saturating_add(u16::from(titled)),
                 Some(paragraph.text.clone()),
             )
             .into(),

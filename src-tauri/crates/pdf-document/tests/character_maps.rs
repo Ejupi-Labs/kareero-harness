@@ -9,13 +9,20 @@ use std::path::Path;
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::Pdf;
 use hayro_syntax::content::ops::TypedInstruction;
-use hayro_syntax::object::{Array, Dict, Object, Stream, String as PdfString};
+use hayro_syntax::object::{Array, Dict, Name, Object, Stream, String as PdfString};
 use pdf_document::{Answer, Direction, Document, Line, RegionalForm, Style, write};
 use serde_json::Value;
 
 struct Read {
     /// The text of every glyph, in the order in which the pages draw them.
     glyphs: Vec<String>,
+    /// Replacement texts which the pages hold.
+    on_the_pages: usize,
+    /// The kinds of the heading tags, in the order of the tree.
+    headings: Vec<String>,
+    /// The longest step back inside a string of glyphs, in thousandths of the
+    /// size.
+    step_back: f32,
     /// The replacement texts of the tags, in the order of the tree.
     replacements: Vec<String>,
 }
@@ -62,6 +69,8 @@ fn read(document: &Document) -> Read {
     };
     let pdf = Pdf::new(bytes).expect("a PDF");
     let mut glyphs = Vec::new();
+    let mut step_back = 0.0_f32;
+    let mut on_the_pages = 0;
     for page in pdf.pages().iter() {
         let mut map: Option<CMap> = None;
         let mut instructions = page.typed_operations();
@@ -80,14 +89,17 @@ fn read(document: &Document) -> Read {
                     .iter::<Object<'_>>()
                     .filter_map(|item| match item {
                         Object::String(text) => Some(text.as_bytes().to_vec()),
+                        Object::Number(step) => {
+                            step_back = step_back.max(step.as_f64() as f32);
+                            None
+                        }
                         _ => None,
                     })
                     .collect(),
-                // No page holds replacement text or a reversed sequence.
+                // No page holds a reversed sequence.
                 TypedInstruction::BeginMarkedContentWithProperties(marked) => {
                     assert_ne!(marked.0.as_ref(), b"ReversedChars");
-                    let properties = format!("{:?}", marked.1);
-                    assert!(!properties.contains("ActualText"), "{properties}");
+                    on_the_pages += usize::from(format!("{:?}", marked.1).contains("ActualText"));
                     continue;
                 }
                 _ => continue,
@@ -109,14 +121,24 @@ fn read(document: &Document) -> Read {
         .get(b"StructTreeRoot".as_slice())
         .expect("a tag tree");
     let mut replacements = Vec::new();
-    replaced(&tree, &mut replacements);
+    let mut headings = Vec::new();
+    walk(&tree, &mut replacements, &mut headings);
     Read {
         glyphs,
+        step_back,
+        on_the_pages,
+        headings,
         replacements,
     }
 }
 
-fn replaced(element: &Dict<'_>, found: &mut Vec<String>) {
+fn walk(element: &Dict<'_>, found: &mut Vec<String>, headings: &mut Vec<String>) {
+    if let Some(kind) = element.get::<Name>(b"S") {
+        let kind = std::string::String::from_utf8_lossy(kind.as_ref()).into_owned();
+        if kind.starts_with('H') {
+            headings.push(kind);
+        }
+    }
     if let Some(text) = element.get::<PdfString<'_>>(b"ActualText") {
         let bytes = text.as_bytes();
         let units: Vec<u16> = bytes
@@ -132,10 +154,10 @@ fn replaced(element: &Dict<'_>, found: &mut Vec<String>) {
     }
     if let Some(kids) = element.get::<Array<'_>>(b"K") {
         for kid in kids.iter::<Dict<'_>>() {
-            replaced(&kid, found);
+            walk(&kid, found, headings);
         }
     } else if let Some(kid) = element.get::<Dict<'_>>(b"K") {
-        replaced(&kid, found);
+        walk(&kid, found, headings);
     }
 }
 
@@ -151,23 +173,48 @@ fn left_to_right_letters_come_back_once_and_in_order() {
             "{name}"
         );
         assert_eq!(read.glyphs.concat(), texts.concat(), "{name}");
+        assert_eq!(read.on_the_pages, 0, "{name}");
     }
 }
 
-/// An invisible character is drawn with the space glyph. It must not take the
-/// place of the spaces, whatever stands around it.
+/// An invisible character is drawn with the glyph of a space. It must not take
+/// the place of the spaces, whatever stands around it and in whatever font the
+/// document is. A step back over the width of that glyph would make poppler and
+/// Firefox lose a space which follows.
 #[test]
 fn an_invisible_character_takes_no_space_with_it() {
-    for sign in ['\u{ad}', '\u{200b}', '\u{200e}', '\u{202a}', '\u{2060}'] {
-        let texts = vec![
-            // Before the first space of the document.
-            format!("{sign}+39 055 1234567\u{202c} e posta"),
-            "Impiegata amministrativa a Firenze".to_string(),
-        ];
-        let (mut document, _) = sample("latin");
-        document.lines = body(&texts, Direction::LeftToRight);
-        let read = read(&document);
-        assert_eq!(read.glyphs.concat(), texts.concat(), "{sign:?}");
+    for (name, first, second) in [
+        (
+            "latin",
+            "055 1234567 e posta",
+            "Impiegata amministrativa a Firenze",
+        ),
+        ("korean", "010-1234-5678 전화 번호", "서울 사무소에서 근무"),
+        (
+            "japanese",
+            "電話 090-1234-5678 連絡先",
+            "東京の事務所 一般事務",
+        ),
+        (
+            "chinese-simplified",
+            "电话 13800138000 联系",
+            "上海办事处 行政工作",
+        ),
+    ] {
+        for sign in ['\u{ad}', '\u{200b}', '\u{200e}', '\u{202a}', '\u{2060}'] {
+            // Before the first space of the document, and before a later one.
+            let texts = vec![
+                format!("{sign}{first}\u{202c}"),
+                second.replacen(' ', &format!("{sign} "), 1),
+            ];
+            let (mut document, _) = sample(name);
+            document.regional_form = RegionalForm::from_language(&document.language);
+            document.lines = body(&texts, Direction::LeftToRight);
+            let read = read(&document);
+            assert_eq!(read.glyphs.concat(), texts.concat(), "{name} {sign:?}");
+            assert!(read.step_back < 100.0, "{name} {sign:?} {}", read.step_back);
+            assert_eq!(read.on_the_pages, 0, "{name} {sign:?}");
+        }
     }
 }
 
@@ -203,9 +250,39 @@ fn right_to_left_words_come_back_from_the_glyphs_and_lines_from_the_tags() {
         all
     };
     assert_eq!(letters(&read.glyphs), letters(&texts));
+    assert_eq!(read.on_the_pages, 0);
     assert!(
         read.replacements.len() > texts.len(),
         "a paragraph is broken"
     );
     assert_eq!(read.replacements.concat(), texts.concat());
+}
+
+/// The East Asian font draws the Korean space with a glyph of its own. The
+/// other glyph for a space also draws a joiner after a Korean letter, and would
+/// then stand for that letter and the joiner, not for a space.
+#[test]
+fn a_korean_space_keeps_its_own_glyph() {
+    let texts = vec!["전화\u{200c} 번호 안내".to_string()];
+    let (mut document, _) = sample("korean");
+    document.regional_form = Some(RegionalForm::Korean);
+    document.lines = body(&texts, Direction::LeftToRight);
+    let spaces = read(&document);
+    assert_eq!(spaces.glyphs.iter().filter(|text| *text == " ").count(), 2);
+}
+
+/// PDF/UA asks that no heading level be passed over.
+#[test]
+fn a_heading_without_a_title_before_it_is_of_the_first_level() {
+    let (mut document, _) = sample("latin");
+    document.lines = body(
+        &["Esperienza".into(), "Dal 2019".into()],
+        Direction::LeftToRight,
+    );
+    document.lines[0].style = Style::Heading;
+    assert_eq!(read(&document).headings, ["H1"]);
+    let title = body(&["Maria Rossi".into()], Direction::LeftToRight);
+    document.lines.splice(0..0, title);
+    document.lines[0].style = Style::Title;
+    assert_eq!(read(&document).headings, ["H1", "H2"]);
 }

@@ -15,9 +15,11 @@ use parley::{
 };
 use skrifa::{FontRef, MetadataProvider};
 
-use crate::characters::note;
+use crate::characters::{is_invisible_sign, note};
 use crate::fonts::{Face, FontSet};
-use crate::glyph_text::{PageGlyph, belongs_to_the_letter_before, new_glyphs, script_of, share};
+use crate::glyph_text::{
+    PageGlyph, Room, belongs_to_the_letter_before, new_glyphs, script_of, share,
+};
 use crate::private_font::{PrivateFont, TooManyGlyphs};
 use crate::{
     Answer, Direction, Document, Limit, Line, MOST_CHARACTERS_IN_A_CLUSTER, RegionalForm, Style,
@@ -147,10 +149,9 @@ pub(crate) fn lay_out(
         .iter()
         .map(|face| FontFamilyName::Named(Cow::Borrowed(face.name.as_str())))
         .collect();
-    // In an East Asian document the East Asian font comes first. It builds some
-    // Latin letters from two glyphs which readers then give back doubled, so
-    // words with such letters take the order of other documents.
-    let latin_names: Option<Vec<FontFamilyName<'_>>> =
+    // In an East Asian document the East Asian font comes first, and some text
+    // takes the order of other documents. See `outside_the_east_asian_font`.
+    let other_names: Option<Vec<FontFamilyName<'_>>> =
         RegionalForm::from_language(&document.language)
             .filter(|_| names.len() > 1)
             .map(|_| {
@@ -190,7 +191,7 @@ pub(crate) fn lay_out(
                 &mut font_context,
                 &mut layout_context,
                 &names,
-                latin_names.as_deref(),
+                other_names.as_deref(),
                 &document.language,
                 line,
                 line_height,
@@ -341,30 +342,40 @@ fn give_spaces_the_font_of_their_word(atoms: &mut [Atom], text: &str, fonts: &[F
             .chain(logical[..place].iter().rev())
             .find(|&&other| !is_space(&atoms[other]))
             .map(|&other| (atoms[other].font, atoms[other].outline));
-        if let Some((font, outline)) = neighbour
-            && let Some(space) = fonts[font].space()
-        {
-            (atoms[index].font, atoms[index].outline) = (font, outline);
+        let Some((font, outline)) = neighbour else {
+            continue;
+        };
+        // In its own font the space keeps the glyph it was shaped with: the
+        // Korean space is not the glyph which invisible characters are drawn with.
+        if atoms[index].font != font {
+            let Some(space) = fonts[font].space() else {
+                continue;
+            };
             atoms[index].glyphs[0].id = space;
+            atoms[index].font = font;
         }
+        atoms[index].outline = outline;
     }
 }
 
-/// The widths of the new glyphs of each letter, from left to right. A font
-/// counts widths in whole units; what rounding adds up over a line is taken
-/// back, so that no letter stands further than two units from its place.
-fn widths(
+/// The room of each letter, from left to right. A font counts widths in whole
+/// units; what rounding adds up over a line is taken back, so that no letter
+/// stands further than two units from its place. A width cannot be less than
+/// nothing, as the Nastaliq style asks of some letters: what follows such a
+/// letter is moved back inside its own glyph.
+fn rooms(
     atoms: &[Atom],
     text: &str,
     fonts: &[FontUse],
     size: f32,
     copies: &mut Copies,
-) -> Vec<Option<Vec<u16>>> {
+) -> Vec<Option<Room>> {
     let (mut shaped, mut written) = (0.0_f32, 0.0_f32);
     atoms
         .iter()
         .map(|atom| {
             let advance = atom.advance();
+            let behind = shaped - written;
             shaped += advance;
             let Some(copy) = copies.of(&fonts[atom.font]) else {
                 written += advance;
@@ -379,7 +390,12 @@ fn widths(
                 width.clamp(0.0, f32::from(u16::MAX)) as u16,
             );
             written += widths.iter().map(|&width| f32::from(width)).sum::<f32>() / scale;
-            Some(widths)
+            let moved_by = if (behind * scale).abs() >= 2.0 {
+                behind
+            } else {
+                0.0
+            };
+            Some(Room { widths, moved_by })
         })
         .collect()
 }
@@ -432,20 +448,20 @@ fn assign_text(
     let mut joined = joined.into_iter();
     atoms.retain(|_| !joined.next().unwrap_or(false));
 
-    let widths = widths(atoms, text, fonts, size, copies);
+    let rooms = rooms(atoms, text, fonts, size, copies);
 
     // Reading order, so that a new glyph gets the same number in every run.
     let mut logical: Vec<usize> = (0..atoms.len()).collect();
     logical.sort_by_key(|&index| atoms[index].range.start);
     for index in logical {
         let atom = &mut atoms[index];
-        let (Some(widths), Some(copy)) = (&widths[index], copies.of(&fonts[atom.font])) else {
+        let (Some(room), Some(copy)) = (&rooms[index], copies.of(&fonts[atom.font])) else {
             continue;
         };
         let made = new_glyphs(
             &text[atom.range.clone()],
             &atom.glyphs,
-            widths,
+            room,
             atom.right_to_left,
             size,
             copy,
@@ -460,7 +476,7 @@ fn shape(
     font_context: &mut FontContext,
     layout_context: &mut LayoutContext<()>,
     names: &[FontFamilyName<'_>],
-    latin_names: Option<&[FontFamilyName<'_>]>,
+    other_names: Option<&[FontFamilyName<'_>]>,
     language: &str,
     line: &Line,
     line_height: f32,
@@ -483,10 +499,18 @@ fn shape(
     )));
     builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
     builder.push_default(StyleProperty::Locale(Language::parse(language).ok()));
-    if let Some(latin_names) = latin_names {
-        for word in accented_latin_words(&line.text) {
-            let names = Cow::Borrowed(latin_names);
-            builder.push(StyleProperty::FontFamily(FontFamily::List(names)), word);
+    if let Some(other_names) = other_names {
+        let signs = line
+            .text
+            .char_indices()
+            .filter(|&(_, character)| is_invisible_sign(character))
+            .map(|(at, character)| at..at + character.len_utf8());
+        for range in accented_latin_stretches(&line.text)
+            .into_iter()
+            .chain(signs)
+        {
+            let names = Cow::Borrowed(other_names);
+            builder.push(StyleProperty::FontFamily(FontFamily::List(names)), range);
         }
     }
     let mut layout = builder.build(&line.text);
@@ -495,22 +519,34 @@ fn shape(
     layout
 }
 
-/// The words in Latin letters which hold a letter beyond ASCII or a mark.
-fn accented_latin_words(text: &str) -> Vec<Range<usize>> {
+/// The stretches of words in Latin letters which hold a letter beyond ASCII or
+/// a mark. The words of a stretch stand side by side, as the parts of a name do,
+/// so that a name is not written in two typefaces.
+///
+/// An East Asian document takes these, and the invisible signs, from the fonts
+/// of other documents. The East Asian font stays as the library writes it: it
+/// builds some Latin letters from two glyphs which readers then give back
+/// doubled, and draws invisible signs with glyphs of spaces and hyphens, which
+/// then lose their own text.
+fn accented_latin_stretches(text: &str) -> Vec<Range<usize>> {
     let scripts = CodePointMapData::<Script>::new();
-    let mut words = Vec::new();
-    let mut word: Option<(usize, bool)> = None;
-    for (at, character) in text.char_indices().chain([(text.len(), ' ')]) {
+    let mut stretches = Vec::new();
+    // Where the stretch starts, where its last letter ends, and whether one of
+    // its letters asks for another font.
+    let mut stretch: Option<(usize, usize, bool)> = None;
+    for (at, character) in text.char_indices().chain([(text.len(), '\n')]) {
         let script = scripts.get(character);
-        let goes_on = script == Script::Latin || word.is_some() && script == Script::Inherited;
-        if goes_on {
-            let (start, accented) = word.unwrap_or((at, false));
-            word = Some((start, accented || !character.is_ascii()));
-        } else if let Some((start, true)) = word.take() {
-            words.push(start..at);
+        if script == Script::Latin || stretch.is_some() && script == Script::Inherited {
+            let (start, _, accented) = stretch.unwrap_or((at, at, false));
+            let end = at + character.len_utf8();
+            stretch = Some((start, end, accented || !character.is_ascii()));
+        } else if !matches!(character, ' ' | '\u{a0}' | '-' | '.' | '\'' | '\u{2019}')
+            && let Some((start, end, true)) = stretch.take()
+        {
+            stretches.push(start..end);
         }
     }
-    words
+    stretches
 }
 
 /// The atoms of a line from left to right, and where the first one starts.
@@ -721,12 +757,17 @@ mod tests {
 
     /// Shape every line, give its glyphs their text, and compare each line on the
     /// page with what was shaped. Answer every piece with its line.
-    fn drawn(language: &str, direction: Direction, lines: &[(Style, String)]) -> Vec<Vec<Piece>> {
+    fn drawn(
+        language: &str,
+        direction: Direction,
+        nastaliq: bool,
+        lines: &[(Style, String)],
+    ) -> Vec<Vec<Piece>> {
         let document = Document {
             title: "Ink".into(),
             language: language.into(),
             regional_form: RegionalForm::from_language(language),
-            nastaliq: false,
+            nastaliq,
             lines: lines
                 .iter()
                 .map(|(style, text)| Line {
@@ -837,11 +878,19 @@ mod tests {
     #[test]
     fn new_glyphs_draw_the_shaped_letters_where_they_were() {
         let mut marks = 0;
-        for name in [
-            "arabic", "urdu", "thaana", "hebrew", "hindi", "thai", "tibetan",
+        // In the Nastaliq style letters stand at different heights.
+        for (name, nastaliq) in [
+            ("arabic", false),
+            ("urdu", false),
+            ("urdu", true),
+            ("thaana", false),
+            ("hebrew", false),
+            ("hindi", false),
+            ("thai", false),
+            ("tibetan", false),
         ] {
             let (language, direction, lines) = sample(name);
-            for line in drawn(&language, direction, &lines) {
+            for line in drawn(&language, direction, nastaliq, &lines) {
                 if direction == Direction::RightToLeft {
                     // Firefox reads each stretch of one font by itself.
                     assert!(
@@ -882,8 +931,11 @@ mod tests {
         };
         let text = "\u{5d0}\u{5dc}";
         let mut copy = PrivateFont::new(&data, 0).expect("a copy");
-        let made =
-            new_glyphs(text, &[glyph], &share(text, 600), true, 10.5, &mut copy).expect("room");
+        let room = Room {
+            widths: share(text, 600),
+            moved_by: 0.0,
+        };
+        let made = new_glyphs(text, &[glyph], &room, true, 10.5, &mut copy).expect("room");
         let built = copy.build(&data, 0).expect("added").expect("a copy");
         let glyphs: Vec<PageGlyph> = made.iter().map(|(glyph, _)| *glyph).collect();
         let (mut before, mut after) = (Points::default(), Points::default());
@@ -897,7 +949,7 @@ mod tests {
     #[test]
     fn a_bold_letter_taken_into_another_font_gets_no_outline() {
         let lines = [(Style::Heading, "\u{712}\u{72c}\u{710} Excel".to_string())];
-        let drawn = drawn("syr", Direction::RightToLeft, &lines);
+        let drawn = drawn("syr", Direction::RightToLeft, false, &lines);
         // The Syriac letters are thickened; the Latin ones are bold already.
         for piece in &drawn[0] {
             if piece.text.contains('\u{712}') {
@@ -912,12 +964,64 @@ mod tests {
     }
 
     #[test]
-    fn only_latin_words_beyond_ascii_are_taken_from_noto_sans() {
-        let text = "Dvořák と Čapek の会社, Zoe, Z\u{307}ak";
-        let words: Vec<&str> = accented_latin_words(text)
+    fn latin_words_with_a_letter_beyond_ascii_are_taken_with_their_neighbours() {
+        let text = "Dvořák と Čapek の会社, Zoe, Z\u{307}ak, María Rossi 山田 Jean-Pierre Müller.";
+        let stretches: Vec<&str> = accented_latin_stretches(text)
             .into_iter()
-            .map(|word| &text[word])
+            .map(|stretch| &text[stretch])
             .collect();
-        assert_eq!(words, ["Dvořák", "Čapek", "Z\u{307}ak"]);
+        assert_eq!(
+            stretches,
+            [
+                "Dvořák",
+                "Čapek",
+                "Z\u{307}ak",
+                "María Rossi",
+                "Jean-Pierre Müller"
+            ]
+        );
+    }
+
+    /// Each width rounds down to a whole unit. What that loses is taken back.
+    #[test]
+    fn rounding_of_widths_does_not_add_up_over_a_line() {
+        let folder = std::env::var_os("KAREERO_PDF_FONTS").expect("the folder of the fonts");
+        let data = std::fs::read(Path::new(&folder).join("NotoSans-Regular.ttf")).expect("a font");
+        let used = [FontUse {
+            data: Blob::new(Arc::new(data)),
+            index: 0,
+            variations: Vec::new(),
+            outline: false,
+        }];
+        // 600.4 units of a font of 1,000 units, at 10 points.
+        let atoms: Vec<Atom> = (0..100)
+            .map(|at| Atom {
+                range: at..at + 1,
+                right_to_left: false,
+                font: 0,
+                outline: false,
+                glyphs: vec![PageGlyph {
+                    id: 1,
+                    advance: 6.004,
+                    x_offset: 0.0,
+                    y_offset: 0.0,
+                }],
+                texts: None,
+            })
+            .collect();
+        let rooms = rooms(
+            &atoms,
+            &"a".repeat(100),
+            &used,
+            10.0,
+            &mut Copies::default(),
+        );
+        let written: u32 = rooms
+            .iter()
+            .flatten()
+            .flat_map(|room| &room.widths)
+            .map(|&width| u32::from(width))
+            .sum();
+        assert!(written.abs_diff(60_040) <= 2, "{written}");
     }
 }

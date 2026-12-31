@@ -5,6 +5,7 @@
 //! whole letter, which such a reader then repeats. So a letter which is not one
 //! glyph for one character gets new glyphs, one for each character.
 
+use crate::characters::is_invisible_sign;
 use crate::private_font::{Part, PrivateFont, TooManyGlyphs};
 use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup, Script};
@@ -80,13 +81,20 @@ pub(crate) fn share(text: &str, width: u16) -> Vec<u16> {
     widths.iter().map(|&width| width.max(LEAST)).collect()
 }
 
+/// The room of one letter: the widths of its new glyphs from left to right, and
+/// how far it has to move to stand where it was shaped, in points.
+pub(crate) struct Room {
+    pub widths: Vec<u16>,
+    pub moved_by: f32,
+}
+
 /// New glyphs for a letter: as many as it has characters, the first drawing the
-/// whole letter, each as wide as `widths` says. The answer is in the order on the
+/// whole letter, each as wide as `room` says. The answer is in the order on the
 /// page, each with its text.
 pub(crate) fn new_glyphs(
     text: &str,
     glyphs: &[PageGlyph],
-    widths: &[u16],
+    room: &Room,
     right_to_left: bool,
     size: f32,
     font: &mut PrivateFont,
@@ -97,7 +105,8 @@ pub(crate) fn new_glyphs(
             .round()
             .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
     };
-    let mut pen = 0.0;
+    let widths = &room.widths[..];
+    let mut pen = room.moved_by;
     let parts: Vec<Part> = glyphs
         .iter()
         .map(|glyph| {
@@ -113,7 +122,10 @@ pub(crate) fn new_glyphs(
 
     // The first glyph draws the letter. Right to left it stands last on the
     // page, after the others, so its parts move back by their widths.
-    let own_width = right_to_left || widths.len() > 1;
+    // So does an invisible sign, which is drawn with the glyph of a space and
+    // takes next to no width: a reader would be led back over the space's width,
+    // and poppler and Firefox then lose a space which follows.
+    let own_width = right_to_left || widths.len() > 1 || text.chars().all(is_invisible_sign);
     let before: i32 = if right_to_left {
         widths.iter().skip(1).map(|&width| i32::from(width)).sum()
     } else {

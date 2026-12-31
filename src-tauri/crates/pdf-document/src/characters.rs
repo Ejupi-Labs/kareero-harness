@@ -5,6 +5,7 @@ use icu_properties::{CodePointMapData, CodePointSetData};
 use skrifa::MetadataProvider;
 
 use crate::fonts::Face;
+use crate::glyph_text::belongs_to_the_letter_before;
 use crate::{
     Answer, Document, Limit, MOST_CHARACTERS, MOST_CHARACTERS_IN_A_LINE, MOST_LINES, Unwritable,
 };
@@ -39,6 +40,11 @@ fn needs_no_glyph(character: char) -> bool {
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}'
     )
+}
+
+/// Such a sign which stands for itself. A joiner or mark goes with its letter.
+pub(crate) fn is_invisible_sign(character: char) -> bool {
+    needs_no_glyph(character) && !belongs_to_the_letter_before(character)
 }
 
 /// Controls, line and paragraph separators, the byte order mark, the sign for a

@@ -46,10 +46,18 @@ computer. Only the glyphs used are embedded.
 
 The order is Noto Sans, the family of the document's script, the other families,
 symbols, mathematics, emoji and the East Asian family. A Japanese, Korean or
-Chinese document starts with the East Asian family of its regional form; a word in
-Latin letters which holds a letter beyond ASCII or a mark takes the order of other
-documents there, because the East Asian file builds some such letters from two
-glyphs which readers then give back doubled. Urdu uses
+Chinese document starts with the East Asian family of its regional form. Two
+things take the order of other documents there, because the East Asian file stays
+as the library writes it:
+
+- words in Latin letters which stand side by side, as the parts of a name do,
+  when one of them holds a letter beyond ASCII or a mark: the East Asian file
+  builds some such letters from two glyphs which readers then give back doubled;
+- invisible signs, such as a soft hyphen, a zero width space or a mark of writing
+  direction: the East Asian file draws them with the glyphs of spaces and hyphens,
+  which then lose their own text, and it shows a soft hyphen.
+
+Urdu uses
 the Nastaliq family in place of the usual Arabic one only when the input asks for
 it.
 
@@ -72,8 +80,19 @@ reader repeats it, and a font may draw two letters with one glyph.
   gives no character whose glyph has no width. Every new glyph is at least as wide.
 - Every glyph of the copy stands for one text only. A glyph wanted for a second
   text is copied. So a space takes the font of its word before any glyph gets its
-  text: an invisible character, which is also drawn with the space glyph, takes no
-  space with it.
+  text; in its own font it keeps the glyph it was shaped with, which for Korean is
+  not the plain space glyph.
+- An invisible sign is drawn with the glyph of a space and takes next to no width,
+  so it gets a glyph of its own of that width. Led back over the width of a space,
+  poppler and Firefox lose a space which follows. An invisible sign then takes no
+  space with it, before or after it, in Latin, Cyrillic, Devanagari, Thai,
+  Korean, Japanese and Chinese text. In a right-to-left line a soft hyphen still
+  makes pypdf return the words out of order, and an embedding or isolate mark can
+  do so in any reader. A joiner which stands after a Japanese or Chinese character is
+  drawn by the East Asian font with that character and can still take the spaces
+  with it. A mark of right-to-left writing inside a left-to-right line changes the
+  order on the page, so such a line can come back wrong, as with right-to-left
+  letters.
 - The copy lives only inside the file. It keeps the tables `head hhea hmtx maxp
   loca glyf name post OS/2 cvt fpgm prep`, without glyph names.
 - A font with outlines of another kind, which the East Asian file has, or one which
@@ -82,7 +101,9 @@ reader repeats it, and a font may draw two letters with one glyph.
 
 The same rule holds for every script. The shapes on the page do not change. A font
 counts widths in whole units; what rounding adds up over a line is taken back, so
-that no letter stands further than two units from where it was shaped.
+that no letter stands further than two units from where it was shaped. The
+Nastaliq style asks some letters to take less than no width, which no font can
+say: the letter which follows is moved back inside its own glyph.
 
 ## Lines with right-to-left text
 
@@ -107,7 +128,12 @@ that no letter stands further than two units from where it was shaped.
   No justification and no hyphenation. A word wider than the page is broken.
 - A title or heading stays with what follows. At least two lines of a paragraph
   stay together on each side of a page edge.
-- Tags: title H1, heading H2, body P. One outline
+- **The space between lines is not settled.** Every line stands about equally far
+  from the next, so sections do not stand apart. Planned before the layout is
+  fixed, and not built: 12 pt before a heading, none at the top of a page, and 3 pt
+  after it; 4 pt after the title; 3 pt between body lines and 6 pt after a wrapped
+  paragraph; 8 pt between the paragraphs of a letter.
+- Tags: title H1, heading H2, or H1 when no title stands before it, body P. One outline
   entry for each title and heading, or one with the document title when there is
   none. PDF/UA-1 as the library checks it.
 - The title and language are written. No date, author or program name. The same
@@ -134,9 +160,12 @@ sandbox shows, put the fonts in an ignored folder below it, such as
 | A missing or changed font file is refused. | `answers` |
 | Thai and Hindi letters come back once and in order from the map of the glyphs; Arabic words come back from the glyphs and Arabic lines from the tags. These fail when a letter carries its whole text on each glyph. | `character_maps` |
 | A right-to-left line with glyphs of several kinds of font is written. | `answers` |
-| In samples of seven scripts the new glyphs put ink where the glyphs of the fonts put it, a right-to-left line has one font, and marks are one unit wide. | unit tests |
-| Spaces stay spaces beside invisible characters, the page holds no replacement text, and the tags hold each line of a broken right-to-left paragraph in order. | `character_maps` |
-| Latin letters with accents in a Japanese document come back once. | `character_maps` |
+| In samples of seven scripts, Urdu in both styles, the new glyphs put ink where the glyphs of the fonts put it, a right-to-left line has one font, and marks are one unit wide. | unit tests |
+| Spaces stay spaces before and after invisible characters in Latin, Korean, Japanese and Chinese documents, and no reader is led back over a glyph; a Korean space keeps its glyph beside a joiner. | `character_maps` |
+| The page holds no replacement text, and the tags hold each line of a broken right-to-left paragraph in order. | `character_maps` |
+| Latin letters with accents in a Japanese document come back once; a name there stays in one typeface. | `character_maps`, unit tests |
+| Widths rounded to whole units do not add up over a line, and letters of the Nastaliq style stand where they were shaped. | unit tests |
+| A heading with no title before it is tagged H1. | `character_maps` |
 | All samples are measured with `tests/measure_extraction.py`. | [Measured](#measured) |
 
 `KAREERO_PDF_OUT=FOLDER` makes `script_samples` also write every sample and a
@@ -190,7 +219,7 @@ same bytes.
 | japanese | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 19300 / 34805 |
 | kannada | 3 | 18 | 18 / 18 | 18 / 16 | 18 / 1 | 18 / 1 | 18 / 18 | 0 / 0 / 0 / 0 | 24394 / 25129 |
 | khmer | 3 | 17 | 17 / 14 | 17 / 7 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 19454 / 21322 |
-| korean | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 12812 / 26634 |
+| korean | 1 | 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 17 / 17 | 0 / 0 / 0 / 0 | 12775 / 26634 |
 | lao | 3 | 17 | 17 / 1 | 17 / 9 | 17 / 0 | 17 / 0 | 17 / 17 | 0 / 0 / 0 / 0 | 17127 / 19226 |
 | latin | 1 | 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 80 / 80 | 0 / 0 / 0 / 0 | 28981 / 30037 |
 | malayalam | 3 | 18 | 18 / 18 | 18 / 11 | 18 / 0 | 18 / 0 | 18 / 18 | 0 / 0 / 0 / 0 | 24536 / 24921 |
@@ -207,7 +236,7 @@ same bytes.
 | thai | 3 | 18 | 18 / 18 | 18 / 15 | 18 / 3 | 18 / 1 | 18 / 18 | 0 / 0 / 0 / 0 | 17964 / 19999 |
 | tibetan | 3 | 17 | 17 / 4 | 17 / 15 | 17 / 4 | 17 / 4 | 17 / 17 | 0 / 0 / 0 / 0 | 19371 / 17753 |
 | urdu | 3 | 17 | 13 / 3 | 15 / 8 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 17824 / 20599 |
-| urdu-nastaliq | 3 | 17 | 13 / 0 | 15 / 0 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 23181 / 25649 |
+| urdu-nastaliq | 3 | 17 | 13 / 0 | 15 / 0 | 17 / 0 | 15 / 0 | 17 / 0 | 4 / 2 / 0 / 2 | 23177 / 25649 |
 | vietnamese | 3 | 17 | 17 / 17 | 17 / 17 | 17 / 13 | 17 / 10 | 17 / 17 | 0 / 0 / 0 / 0 | 14859 / 17568 |
 
 No sample reads worse in any reader than the LibreOffice file of the same lines.
@@ -332,9 +361,8 @@ This table was measured before new glyphs were at least one unit wide; the count
 of way 3 did not change with that. Way 2 is worse than way 1 for many scripts of India and South-East Asia. It cannot
 serve a letter with more glyphs than characters, and it keeps one glyph for two
 characters where the font does. No sample needs way 2, so it is not in the crate.
-Way 3 hardly changes a page: at 300 dots an inch six dark pixels on one page of the
-Nastaliq letter are further than one pixel from ink of way 1, or the reverse, and
-none on any other page.
+Way 3 hardly changes a page: at 300 dots an inch no dark pixel of one is further
+than one pixel from ink of way 1, or the reverse.
 
 ### Right-to-left lines
 
