@@ -216,3 +216,18 @@ fn only_the_save_repeats_and_it_ends_a_minute_after_the_claim() {
         assert_eq!(tries.get(), 1);
     });
 }
+
+#[test]
+fn an_unreached_gmail_frees_the_job_and_says_so() {
+    let (fixture, app) = prepared();
+    let input = fixture.approve(FIRST, app);
+    let mail = FakeMail::default();
+    *mail.response.lock().unwrap() = Some(MailResult::NotConnected);
+    let session = send(&fixture, &mail, input).unwrap();
+    assert_eq!(session.applications[0].status, DeliveryStatus::NotSent);
+    assert_eq!(held(&fixture), (0, 0));
+    assert_eq!(
+        session.events.last().unwrap().detail,
+        "Nothing was sent. Kareero could not reach Gmail. Check your network, then review the application again."
+    );
+}
