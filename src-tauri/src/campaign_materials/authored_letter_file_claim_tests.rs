@@ -599,146 +599,6 @@ fn interrupted_file_admission_keeps_its_old_catalogue_rows_and_documents() {
     });
 }
 
-fn original_profile_paths() -> (std::path::PathBuf, std::path::PathBuf) {
-    let output = std::path::PathBuf::from(std::env::var_os("KAREERO_LETTER_FILE_WORK").unwrap());
-    (output.join("profile"), output)
-}
-
-fn original_file_input(root: &Path) -> FileRequest {
-    let native_history = std::env::var_os("KAREERO_LETTER_FILE_HISTORY").unwrap();
-    let history: Value = serde_json::from_slice(&fs::read(native_history).unwrap()).unwrap();
-    let earlier = history["originals"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|review| review["active"]["draftRevision"].is_object())
-        .unwrap();
-    let anchor: standalone_letter::ActiveAnchor =
-        serde_json::from_value(earlier["anchor"].clone()).unwrap();
-    assert_eq!(
-        json!(standalone_letter::read_active(root, anchor.clone()).unwrap()),
-        earlier["active"]
-    );
-    let selected = letter_draft::head(root, &anchor.original).unwrap().unwrap();
-    assert_eq!(json!(selected), earlier["active"]["draftRevision"]);
-    let retained = lookup_in_test(root, &anchor.original);
-    let planned = controlled_review(&retained.draft, &selected).unwrap();
-    FileRequest {
-        anchor,
-        request_id: Uuid::new_v4(),
-        revision_id: serde_json::from_value(json!(selected)["id"].clone()).unwrap(),
-        review_digest: planned.review_digest,
-    }
-}
-
-#[test]
-#[ignore = "requires a closed historical producer and an isolated writable copy"]
-fn first_native_file_claim_keeps_the_genuine_draft_and_original_document_versions() {
-    let (root, work) = original_profile_paths();
-    let before = store_bytes(&root);
-    let request = original_file_input(&root);
-    let predecessor = catalogue(&root);
-    assert!(matches!(
-        predecessor,
-        Catalogue::LetterDraft | Catalogue::Authored
-    ));
-    let mut tables = vec![
-        "material_reviews",
-        "cv_drafts",
-        "cv_draft_revisions",
-        "cv_order_saves",
-        "cv_draft_file_claims",
-        "letter_draft_revisions",
-        "letter_draft_saves",
-    ];
-    if predecessor.has_cv_wording() {
-        tables.push("cv_wording_saves");
-    }
-    let previous = predecessor_rows(&root, &tables);
-    assert!(file_claims::check(&root, &request).unwrap().is_none());
-    assert!(
-        store_bytes(&root) == before,
-        "passive initial lookup changed original state"
-    );
-    assert!(matches!(
-        file_claims::admit(&root, &request, controlled_review).unwrap(),
-        Admission::First
-    ));
-    assert!(matches!(
-        file_claims::check(&root, &request).unwrap(),
-        Some(FileStatus::Pending)
-    ));
-    assert_eq!(catalogue(&root), Catalogue::AuthoredFiles);
-    assert!(
-        predecessor_rows(&root, &tables) == previous,
-        "file admission changed a preceding typed row"
-    );
-    unchanged_adjacent(&before, &root);
-    fs::write(
-        work.join("file-admission.json"),
-        json!({"processId":std::process::id(),"request":request}).to_string(),
-    )
-    .unwrap();
-}
-
-#[test]
-#[ignore = "requires the original freshly admitted claim"]
-fn a_fresh_process_finishes_the_exact_frozen_document_for_the_original_request() {
-    let (root, work) = original_profile_paths();
-    let event: Value =
-        serde_json::from_slice(&fs::read(work.join("file-admission.json")).unwrap()).unwrap();
-    let request: FileRequest = serde_json::from_value(event["request"].clone()).unwrap();
-    assert!(matches!(
-        file_claims::check(&root, &request).unwrap(),
-        Some(FileStatus::Pending)
-    ));
-    let FileStatus::Saved(file) = file_claims::finish(&root, &request).unwrap() else {
-        panic!("missing exact document");
-    };
-    let before = store_bytes(&root);
-    assert_eq!(saved_file(&root, &request), file);
-    assert!(
-        matches!(file_claims::finish(&root,&request).unwrap(),FileStatus::Saved(replay) if replay == file)
-    );
-    assert!(
-        store_bytes(&root) == before,
-        "exact replay changed the closed document"
-    );
-    fs::write(
-        work.join("file-settled.json"),
-        json!({"processId":std::process::id(),"origin":request.origin(),"file":file}).to_string(),
-    )
-    .unwrap();
-}
-
-#[test]
-#[ignore = "requires the closed original settled file"]
-fn a_cold_check_rejoins_the_native_generated_origin_version_and_exact_bytes() {
-    let (root, work) = original_profile_paths();
-    let before = store_bytes(&root);
-    let admission: Value =
-        serde_json::from_slice(&fs::read(work.join("file-admission.json")).unwrap()).unwrap();
-    let settled: Value =
-        serde_json::from_slice(&fs::read(work.join("file-settled.json")).unwrap()).unwrap();
-    let request: FileRequest = serde_json::from_value(admission["request"].clone()).unwrap();
-    assert_eq!(json!(request.origin()), settled["origin"]);
-    assert_eq!(json!(saved_file(&root, &request)), settled["file"]);
-    assert!(matches!(
-        file_claims::admit(&root, &request, |_, _| panic!("replay rendered a file")).unwrap(),
-        Admission::Existing(FileStatus::Saved(_))
-    ));
-    assert!(
-        store_bytes(&root) == before,
-        "cold read changed stored state"
-    );
-    fs::write(
-        work.join("file-cold.json"),
-        json!({"processId":std::process::id(),"file":settled["file"],"origin":settled["origin"]})
-            .to_string(),
-    )
-    .unwrap();
-}
-
 #[cfg(target_os = "linux")]
 mod guarded_admission {
     use super::*;
@@ -987,5 +847,109 @@ mod guarded_admission {
                 "an earlier review changed the profile"
             );
         });
+    }
+}
+
+/// The reviewed save of an edited letter whose original holds contact details.
+const DETAILED_SAVE: &str = "detailed-letter-save.json";
+
+/// Saves that letter, when the folder was prepared for one.
+pub(in crate::campaign_materials::draft_order::tests) fn save_detailed_letter(root: &Path) -> bool {
+    if !root.join(DETAILED_SAVE).is_file() {
+        return false;
+    }
+    crate::campaign_materials::letter_draft::file::save(root, load_fixture(root, DETAILED_SAVE))
+        .unwrap();
+    true
+}
+
+#[test]
+fn an_edited_letter_with_contact_details_survives_a_stop_at_each_point_of_its_save() {
+    use crate::campaign_materials::letter_draft::{
+        file,
+        tests::{
+            reviewed_file::{details, signed_lines},
+            wording,
+        },
+    };
+    for point in [
+        "after-file-insert",
+        "claimed-letter-reserved",
+        "claimed-letter-before-import",
+        "claimed-letter-after-import",
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path();
+        let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
+        let mut application = fixture.request.clone();
+        application.operation_id = Some(Uuid::new_v4());
+        let reviews = Reviews::default();
+        let original = reviews
+            .review_at_commit(root, application, Some(&details()), crate::campaign::now)
+            .unwrap()
+            .operation;
+        reviews.present(root, &original).unwrap();
+        reviews.save(root, &original).unwrap();
+        let anchor = letter_anchor(&fixture, original);
+        let edited = save_reply(
+            root,
+            letter_request(
+                anchor.clone(),
+                None,
+                wording("My own opening", "", "Yours,"),
+            ),
+        );
+        let selected = json!({"anchor": anchor, "revisionId": edited["outcome"]["revision"]["id"]});
+        let ready =
+            json!(file::review(root, serde_json::from_value(selected.clone()).unwrap()).unwrap());
+        let input = json!({"review": selected, "requestId": Uuid::new_v4(),
+            "reviewDigest": ready["file"]["reviewDigest"]});
+        let read = || serde_json::from_value::<file::FileSaveInput>(input.clone()).unwrap();
+        save_fixture(root, DETAILED_SAVE, &input);
+
+        if point == "after-file-insert" {
+            assert_eq!(child(root, point).status.code(), Some(91), "{point}");
+        } else {
+            let mut paused = PausedChild::start(root, "save-detailed-letter", point);
+            paused.process.kill().unwrap();
+            paused.process.wait().unwrap();
+        }
+
+        let found = json!(file::check(root, read()).unwrap());
+        assert_eq!(found["file"], ready["file"], "{point}");
+        let saved = match point {
+            "after-file-insert" => {
+                assert_eq!(found["status"], "not_observed", "{point}");
+                json!(file::save(root, read()).unwrap())
+            }
+            "claimed-letter-reserved" => {
+                assert_eq!(found["status"], "pending", "{point}");
+                json!(file::finish(root, read()).unwrap())
+            }
+            // The import had started, so nothing may start a second one.
+            "claimed-letter-before-import" => {
+                assert_eq!(found["status"], "uncertain", "{point}");
+                let documents = fs::read(root.join(crate::career_documents::FILE)).unwrap();
+                for again in [file::finish(root, read()), file::save(root, read())] {
+                    let again = json!(again.unwrap());
+                    assert_eq!(again["status"], "uncertain", "{point}");
+                    assert_eq!(again["file"], ready["file"], "{point}");
+                }
+                assert!(
+                    fs::read(root.join(crate::career_documents::FILE)).unwrap() == documents,
+                    "a second import changed Documents"
+                );
+                continue;
+            }
+            _ => {
+                assert_eq!(found["status"], "saved", "{point}");
+                json!(file::finish(root, read()).unwrap())
+            }
+        };
+        assert_eq!(saved["status"], "saved", "{point}");
+        assert_eq!(saved["file"], ready["file"], "{point}");
+        let lines = signed_lines(root, &saved["document"]);
+        assert_eq!(lines[1], "My own opening", "{point}");
+        assert_eq!(json!(file::check(root, read()).unwrap()), saved, "{point}");
     }
 }

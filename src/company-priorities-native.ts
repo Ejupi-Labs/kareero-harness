@@ -195,7 +195,8 @@ export function createCompanyPrioritiesNative(
   child: SavedGoalFeatureEntry<'followed_companies'>, invoke: Invoke, retire?: () => void,
 ) {
   return (evidence: string, current: () => boolean): CompanyPrioritiesPort => {
-    async function send<T>(operation: Operation, extra: object, accept: (row: unknown) => row is T): Promise<T> {
+    // `unstarted` answers a command which waited too long for its turn and was not run.
+    async function send<T>(operation: Operation, extra: object, accept: (row: unknown) => row is T, unstarted?: T): Promise<T> {
       if (!canonicalCompanyHandle(evidence) || !current()) throw 'unavailable';
       try {
         const result = await child.useCurrent(async entry => {
@@ -209,13 +210,15 @@ export function createCompanyPrioritiesNative(
         }
       } catch (error) {
         if (error === 'stale_parent' && current()) retire?.();
+        if (error === 'busy' && unstarted !== undefined) return unstarted;
       }
       throw 'unavailable';
     }
 
     async function settle(operation: 'save' | 'check', requestId: string) {
       if (!canonicalCompanyHandle(requestId)) throw 'unavailable';
-      return await send(operation, { requestId }, outcome);
+      // A save which was never started saved nothing. A check says nothing new.
+      return await send(operation, { requestId }, outcome, operation === 'save' ? { kind: 'absent' } : undefined);
     }
 
     return {

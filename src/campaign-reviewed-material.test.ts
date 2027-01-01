@@ -64,6 +64,52 @@ describe('paired writing access in standalone document preparation', () => {
     } finally { app.view.dispose(); }
   });
 });
+describe('a record which only a newer version reads, in document preparation', () => {
+  const words = 'A newer version of Kareero saved this, so update Kareero to open it.';
+  const later = { outcome: 'unavailable' as const, later: true as const };
+  const letter: MaterialReview = { ...value({ ...context, operationId: operation.operationId, kind: 'letter', language: 'en',
+    narrative: null, facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }] }), state: 'saved', document: saved };
+
+  it('is said when the saved drafts are listed', async () => {
+    const app = setup();
+    vi.mocked(app.service.list).mockResolvedValue(later);
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    expect(app.root.textContent).toContain(words);
+    app.view.dispose();
+  });
+
+  it('is said when the CV draft is opened', async () => {
+    const app = setup(context, { cvDrafts: draftService(async () => ({ ok: false, reason: 'later_version' })) });
+    await flush();
+    app.control('read-cv-draft').click(); await flush();
+    expect(app.root.textContent).toContain(words);
+    app.view.dispose();
+  });
+
+  it('is said when a saved review is opened', async () => {
+    const app = setup();
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [letter], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue(later);
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    app.control(`open-${operation.operationId}`).click(); await flush();
+    expect(app.root.textContent).toContain(words);
+    app.view.dispose();
+  });
+
+  it('is said when the cover letter is opened for editing', async () => {
+    const original: MaterialReview = { ...letter, letterFileCustody: { status: 'verified' } };
+    const read = vi.fn<LetterRead>().mockResolvedValueOnce({ status: 'editable', original })
+      .mockRejectedValue('later_version');
+    const app = setup(context, { readLetter: read });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [letter], nextBefore: null } });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    app.control(`open-${operation.operationId}`).click(); await flush();
+    app.control('edit-letter').click(); await flush();
+    expect(app.root.textContent).toContain(words);
+    app.view.dispose();
+  });
+});
+
 describe.each(['Campaign', 'Panta'])('%s document preparation arrival', route => {
   const page = document.documentElement;
   afterEach(() => {
@@ -767,6 +813,29 @@ describe('reviewed campaign material', () => {
     if (entry === 'takeover') expect(takeover).toHaveBeenCalledExactlyOnceWith(draftContext, draft.root);
     expect(app.service.save).not.toHaveBeenCalled();
     active.mockRestore(); focused.mockRestore(); app.view.dispose();
+  });
+
+  it.each(['open', 'takeover'] as const)('says when only a newer version reads the CV draft, when %s is refused', async entry => {
+    const draft = draftFixture();
+    const later = async () => ({ ok: false as const, reason: 'later_version' });
+    const read = vi.fn<CvDraftService['read']>().mockResolvedValue({ ok: true, value: entry === 'open' ? draft : null });
+    if (entry === 'open') read.mockImplementation((_scope, draftId) =>
+      draftId ? later() : Promise.resolve({ ok: true, value: draft }));
+    const takeover = vi.fn<CvDraftService['takeover']>().mockImplementation(later);
+    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover } });
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: draft.review.draft.facts });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [draft.review], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: draft.review });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    if (entry === 'takeover') {
+      app.control<HTMLButtonElement>(`open-${draft.root.operationId}`).click();
+      await flush();
+    }
+    const action = app.control<HTMLButtonElement>(entry === 'open' ? 'open-cv-draft' : 'take-over-cv');
+    action.focus(); action.click(); await flush();
+    expect(app.root.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
+    expect(app.root.textContent).not.toContain('The CV draft could not be opened.');
+    app.view.dispose();
   });
 
   it.each([false, true])('retains the parent letter receipt across CV entry (letter first = %s)', async letterFirst => {
@@ -1697,6 +1766,23 @@ describe('deliberate local Campaign letter preparation', () => {
     } finally { app.view.dispose(); }
   });
 
+  it.each(['check', 'prepare'] as const)('says at %s that a letter is too long with the contact details and keeps the choices', async step => {
+    const app = await localSetup();
+    try {
+      app[step].mockResolvedValueOnce({ outcome: 'too_long' } as never);
+      app.control('check-local-letter').click(); await flush();
+      if (step === 'prepare') { app.control('prepare-local-letter').click(); await flush(); }
+      expect(app.root.textContent).toContain('This letter is too long with your contact details, so nothing was prepared.');
+      expect(app.control('prepare-local-letter')).toBeNull();
+      expect(app.control('retry-local-letter')).toBeNull();
+      expect(app.control('check-review')).toBeNull();
+      expect(app.control<HTMLInputElement>('fact-' + fact.id).checked).toBe(true);
+      expect(app.control<HTMLButtonElement>('check-local-letter').disabled).toBe(false);
+      app.control('check-local-letter').click(); await flush();
+      expect(app.control('prepare-local-letter')).toBeTruthy();
+    } finally { app.view.dispose(); }
+  });
+
   it('uses the exact native V2 choice and shows all of the original letter in Word order', async () => {
     const app = await localSetup(context, 'v2');
     try {
@@ -1877,6 +1963,36 @@ describe('deliberate local Campaign letter preparation', () => {
     expect(app.root.textContent).not.toContain('The original saved file could not be confirmed.');
     expect(app.open().getAttribute('aria-describedby')).toBe(feedback?.id);
   }
+  it('takes a personal letter off screen and says when only a newer version reads it', async () => {
+    const read = vi.fn<LetterRead>().mockRejectedValue('later_version');
+    const app = await localHistory(read);
+    try {
+      app.open().click(); await flush();
+      expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+      expect(app.control('edit-letter')).toBeNull();
+      expect(app.root.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
+    } finally { app.view.dispose(); }
+  });
+
+  it('takes an open personal letter off screen when Edit letter finds that only a newer version reads it', async () => {
+    const read = vi.fn<LetterRead>();
+    const app = await localHistory(read);
+    try {
+      read.mockResolvedValueOnce({ status: 'editable', original: app.original });
+      app.open().click(); await flush();
+      expect(app.root.textContent).toContain('Vi sottopongo la mia candidatura.');
+      read.mockRejectedValueOnce('later_version');
+      const edit = app.control<HTMLButtonElement>('edit-letter')!;
+      edit.focus(); edit.click(); await flush();
+      expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+      expect(app.root.textContent).not.toContain('Vi sottopongo la mia candidatura.');
+      expect(app.control('edit-letter')).toBeNull();
+      expect(app.root.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
+      expect(document.activeElement).toBe(app.open());
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { app.view.dispose(); }
+  });
+
   it.each(['missing', 'refused', 'crossed operation', 'crossed local projection', 'missing file without custody'] as const)(
     'withholds a cached local letter on a %s original read and permits exact authorized retry', async failure => {
       const read = vi.fn<LetterRead>();

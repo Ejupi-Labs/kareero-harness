@@ -228,7 +228,7 @@ const COLD_TEST: &str = "campaign_materials::prepared_letter::tests::active_docu
 fn a_fresh_document_checks_only_the_existing_personal_file() {
     use std::io::Read;
     assert_eq!(std::env::var(COLD).as_deref(), Ok("1"));
-    let (root, config) = owner::isolated_location().expect("isolated applicant");
+    let (root, config) = owner::isolated_location();
     let payload: Value =
         serde_json::from_reader(std::io::stdin().lock().take(2 * 1024 * 1024)).unwrap();
     let before = material_and_document_bytes(&root);

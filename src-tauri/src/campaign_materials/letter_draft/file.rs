@@ -9,9 +9,9 @@ use crate::{
     application_packet::{Paragraph, ParagraphStyle},
     campaign_materials::{
         FactChoice, NarrativeChoice, Stored, draft_order,
-        prepared_letter::{OriginalAccess, Projection, document_paragraphs},
+        prepared_letter::{OriginalAccess, Projection, document_paragraphs, letter_bytes},
     },
-    packet_export,
+    contact_details::DocumentDetails,
 };
 use sha2::{Digest, Sha256};
 
@@ -37,6 +37,10 @@ pub(crate) struct Contents {
     facts: Vec<FactChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     local_letter: Option<Box<Projection>>,
+    /// Those of the original letter. Absent without them, so the review digest
+    /// of an earlier claim is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contact_details: Option<DocumentDetails>,
 }
 
 impl Contents {
@@ -47,6 +51,7 @@ impl Contents {
             narrative: original.request.narrative.clone(),
             facts: original.request.facts.clone(),
             local_letter: local.cloned().map(Box::new),
+            contact_details: original.contact_details.clone(),
         }
     }
 
@@ -86,7 +91,7 @@ impl Contents {
             append(&wording.closing);
             paragraphs
         };
-        let bytes = packet_export::doc_bytes(&paragraphs).map_err(|_| Error::StoreUnavailable)?;
+        let bytes = letter_bytes(&paragraphs, self.contact_details.as_ref())?;
         if bytes.len() > crate::campaign_materials::DOCX_LIMIT {
             return Err(Error::StoreUnavailable);
         }
@@ -191,6 +196,34 @@ pub(super) fn retained_projection(
         content_digest: content_digest.to_owned(),
         review_digest,
     })
+}
+
+/// Reads a saved edited letter from its frozen claim, then writes its Word file
+/// again. A copied store has other file numbers than the claim recorded, so this
+/// does not go through the claim's custody.
+#[cfg(test)]
+pub(in crate::campaign_materials) fn rewrite_saved_claim(
+    db: &Connection,
+    frozen: &str,
+    original: impl FnOnce(&Operation) -> Result<(Draft, Option<Projection>), Error>,
+) -> Result<Vec<u8>, Error> {
+    let frozen: serde_json::Value =
+        serde_json::from_str(frozen).map_err(|_| Error::StoreUnavailable)?;
+    let request: FileRequest =
+        serde_json::from_value(frozen["request"].clone()).map_err(|_| Error::StoreUnavailable)?;
+    let (original, local) = original(&request.anchor.original)?;
+    let revision = read_revision(db, &request.anchor.original, Some(request.revision_id))?
+        .ok_or(Error::StoreUnavailable)?;
+    retained_projection(
+        &request,
+        &original,
+        revision,
+        local.as_ref(),
+        frozen["byteLength"].as_u64().unwrap_or_default() as usize,
+        frozen["contentDigest"].as_str().unwrap_or_default(),
+    )?
+    .contents
+    .document()
 }
 
 #[derive(Serialize)]
@@ -719,7 +752,7 @@ pub(super) fn save_with_hooks(
 }
 
 #[cfg(test)]
-fn save_with_hooks_with_access(
+pub(super) fn save_with_hooks_with_access(
     root: &Path,
     request: FileSaveInput,
     before_claim: impl FnOnce(),

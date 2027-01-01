@@ -884,6 +884,83 @@ it('rejects malformed, cross-goal and uncorrelated snapshots and retires a delay
   await expect(reading).rejects.toBe('unavailable');
 });
 
+const cameWithACopy = () => ({ ...saved(null), copiedCriteria: first });
+function copiedFixture() {
+  const data = fixture();
+  data.records.set(goal.id, cameWithACopy());
+  return data;
+}
+const panelOf = (view: ReturnType<typeof mount>) => view.root.querySelector<HTMLElement>('#saved-panta-criteria')!;
+const panelButtons = (view: ReturnType<typeof mount>) => [...panelOf(view).querySelectorAll('button')].map(item => item.textContent);
+
+it.each(['direct', 'agent'] as const)('shows criteria which came with a copy only for reading on the %s path', async path => {
+  const data = copiedFixture(); const view = mount(data); await view.open(path); view.enter(second);
+  view.click('Saved criteria'); await flush();
+  const panel = panelOf(view);
+  expect(panel.querySelector('[role=status]')!.textContent).toContain('came with a copy of Kareero’s data. They are not used.');
+  expect(panel.textContent).toContain('Saved earlier, not used');
+  expect(panel.textContent).toContain(first.terms);
+  expect(panelButtons(view)).toEqual(['Save current criteria', 'Remove saved criteria', 'Check saved criteria again', 'Cancel']);
+  expect(view.values()).toEqual(second);
+  expect(providerOperations(data)).toEqual([]);
+});
+
+it.each([['remove', null], ['save', second], ['save', first]] as const)('replaces copied criteria only after a confirmed %s', async (operation, form) => {
+  const data = copiedFixture(); const view = mount(data); await view.open(); view.enter(form ?? workingRole);
+  view.click('Saved criteria'); await flush();
+  view.click(operation === 'save' ? 'Save current criteria' : 'Remove saved criteria');
+  expect(panelOf(view).textContent).toContain('Saved earlier, not used');
+  expect(commands(data, 'change_panta_search_criteria')).toEqual([]);
+  view.click(operation === 'save' ? 'Confirm save' : 'Confirm removal'); await flush();
+  expect(commands(data, 'change_panta_search_criteria')).toEqual([['change_panta_search_criteria', { input: expect.objectContaining({
+    expectedRevision: id(6), criteria: form }) }]]);
+  expect(panelOf(view).textContent).not.toContain('not used');
+  expect(panelOf(view).textContent).toContain(operation === 'save' ? 'Criteria saved on this device' : 'No saved criteria');
+  expect(view.values()).toEqual(form ?? workingRole);
+  expect(panelOf(view).contains(document.activeElement)).toBe(true);
+});
+
+it('names no hidden action for copied criteria while an earlier change is still running', async () => {
+  const data = copiedFixture(); const view = mount(data); await view.open(); view.enter(second);
+  view.click('Saved criteria'); await flush(); view.click('Remove saved criteria');
+  const response = deferred();
+  data.retained.mockImplementationOnce(async () => { await response.promise; throw 'unavailable'; });
+  view.click('Confirm removal'); await flush(); view.click('Close'); view.click('Saved criteria'); await flush();
+  expect(panelOf(view).textContent).toContain('Check saved criteria again before replacing or removing them.');
+  expect(panelOf(view).textContent).not.toContain('Save the current form in their place');
+  expect(panelButtons(view)).toEqual(['Check saved criteria again', 'Close']);
+  response.resolve(null); await flush(); view.click('Check saved criteria again'); await flush();
+  expect(panelOf(view).textContent).toContain('Save the current form in their place, or remove them.');
+  expect(panelButtons(view)).toContain('Remove saved criteria');
+});
+
+it.each([
+  ['later', 'A newer version of Kareero wrote the saved criteria for this goal. Update Kareero'],
+  ['unreadable', 'cannot be used. Kareero has left it as it is. You can still fill in this form and search.'],
+  ['unavailable', 'Saved criteria could not be checked.'],
+])('says why saved criteria answering %s cannot be shown', async (refusal, words) => {
+  const data = fixture(); const view = mount(data); await view.open(); view.enter(second);
+  data.retained.mockImplementationOnce(async () => { throw refusal; });
+  view.click('Saved criteria'); await flush();
+  expect(panelOf(view).querySelector('[role=status]')!.textContent).toContain(words);
+  expect(panelButtons(view)).toEqual(['Check saved criteria again', 'Cancel']);
+  expect(view.values()).toEqual(second);
+});
+
+it('accepts copied criteria only as values to read and never as the confirmation of a change', async () => {
+  const call = vi.fn<Invoke>();
+  const owner = new RetainedSearchEntry(call, goal.id, Promise.resolve(direct));
+  for (const value of [{ ...saved(), copiedCriteria: first }, { ...initial(), copiedCriteria: first },
+    { ...saved(null), copiedCriteria: null }, { ...saved(null), copiedCriteria: { ...first, canton: 'XX' } }]) {
+    call.mockResolvedValueOnce(value);
+    await expect(owner.readPantaCriteria()).rejects.toBe('unavailable');
+  }
+  call.mockResolvedValueOnce(cameWithACopy());
+  await expect(owner.readPantaCriteria()).resolves.toEqual(cameWithACopy());
+  call.mockResolvedValueOnce({ ...saved(null, goal.id, id(8), id(10)), copiedCriteria: first });
+  await expect(owner.changePantaCriteria(id(6), id(10), null)).rejects.toBe('unknown');
+});
+
 it('does not use a person Agent parent, and bounds waiting for a missing handle without issuing a command later', async () => {
   vi.useFakeTimers();
   const data = fixture(); const parent = openPersonGoal(goal.id, data.retained).entry;

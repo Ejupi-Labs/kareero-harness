@@ -25,6 +25,8 @@ export type CompanyReview = { review: string; goal: string; firstUse: boolean; s
 export type CompanyFollowResult = { status: 'unconfirmed' }
   | { status: 'saved' | 'already_followed'; company: CompanySummary };
 export type CompanyFollowCheck = CompanyFollowResult | { status: 'not_saved'; retry: string | null };
+/** A submission which waited too long for its turn was not run. */
+export type CompanyFollowAttempt = CompanyFollowCheck | { status: 'busy' };
 export type CompanyHistory = { history: CompanySource[]; more: string | null };
 const sourceCheckStatuses = ['unchanged', 'changed', 'unavailable', 'wrong_publisher', 'unconfirmed'] as const;
 export type CompanySourceCheck = { status: typeof sourceCheckStatuses[number] };
@@ -122,6 +124,11 @@ function outcome(value: unknown): value is CompanyFollowResult {
       && exact(value, ['status', 'company']) && summary(value.company));
 }
 
+/** A submission may say that nothing was saved, but never offers a retry. */
+function submission(value: unknown): value is CompanyFollowCheck {
+  return outcome(value) || (followCheck(value) && value.status === 'not_saved' && value.retry === null);
+}
+
 function followCheck(value: unknown): value is CompanyFollowCheck {
   return outcome(value) || (record(value) && value.status === 'not_saved' && exact(value, ['status', 'retry'])
     && (value.retry === null || canonicalCompanyHandle(value.retry)));
@@ -191,9 +198,16 @@ export function createFollowedCompaniesNative(
     } catch { /* The owning Direct entry can already have retired the evidence. */ }
   }
 
-  async function check(command: string, input: Record<string, unknown>) {
-    try { return await request(command, input, outcome) ?? unconfirmed; }
+  async function check<T extends CompanyFollowCheck>(
+    command: string, input: Record<string, unknown>, accept: (value: unknown) => value is T,
+  ): Promise<T | CompanyFollowResult> {
+    try { return await request(command, input, accept) ?? unconfirmed; }
     catch { return unconfirmed; }
+  }
+
+  async function submitFollow(input: Record<string, unknown>): Promise<CompanyFollowAttempt> {
+    try { return await request('submit_company_follow', input, submission) ?? unconfirmed; }
+    catch (error) { return error === 'busy' ? { status: 'busy' } : unconfirmed; }
   }
 
   return {
@@ -205,15 +219,13 @@ export function createFollowedCompaniesNative(
       try { await request('retire_company_review', { review: reviewId }, (value): value is null => value === null); }
       catch { /* The owning Direct entry can already have retired the review. */ }
     },
-    submit: (reviewId: string, reason: string) => check('submit_company_follow', { review: reviewId, reason }),
-    retry(reviewId: string, reason: string, retry: string) {
-      return canonicalCompanyHandle(retry) ? check('submit_company_follow', { review: reviewId, reason, retry })
+    submit: (reviewId: string, reason: string) => submitFollow({ review: reviewId, reason }),
+    retry(reviewId: string, reason: string, retry: string): Promise<CompanyFollowAttempt> {
+      return canonicalCompanyHandle(retry)
+        ? submitFollow({ review: reviewId, reason, retry })
         : Promise.resolve(unconfirmed);
     },
-    async checkReview(reviewId: string): Promise<CompanyFollowCheck> {
-      try { return await request('check_company_follow', { review: reviewId }, followCheck) ?? unconfirmed; }
-      catch { return unconfirmed; }
-    },
+    checkReview: (reviewId: string) => check('check_company_follow', { review: reviewId }, followCheck),
     async read(company: string) {
       const result = await request('read_followed_company', { company }, details, nativeDeadlineMs, late => {
         if (late.company.company === company) void retireEvidence(company, late.evidence);
@@ -224,7 +236,7 @@ export function createFollowedCompaniesNative(
       const result = await request('read_followed_company_history', { company, after }, history);
       return result?.more !== after ? result : null;
     },
-    checkSaved: (company: string) => check('check_saved_company_follow', { company }),
+    checkSaved: (company: string) => check('check_saved_company_follow', { company }, outcome),
     async checkOfficialSource(company: string, evidence: string, admits: () => boolean): Promise<CompanySourceCheck> {
       if (!officialCompanyChecks) return { status: 'unconfirmed' };
       try {

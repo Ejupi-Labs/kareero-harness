@@ -17,6 +17,7 @@ const DRAFT_FIELDS: &[&str] = &[
     "paragraphs",
     "authoredWording",
     "sectionMembership",
+    "contactDetails",
 ];
 // A field added to a draft stops the build here. Name it in DRAFT_FIELDS, and in
 // draft_is_newer if it is versioned, so that a damaged record which holds it is
@@ -30,6 +31,7 @@ const _: fn(&Draft) = |draft| {
         paragraphs: _,
         authored_wording: _,
         section_membership: _,
+        contact_details: _,
     } = draft;
 };
 const GRAPHICAL_FIELDS: &[&str] = &[
@@ -56,6 +58,7 @@ const REVISION_FIELDS: &[&str] = &[
     "order",
     "authoredWordingDigest",
     "sectionMembershipDigest",
+    "contactDetailsFrom",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -140,7 +143,7 @@ fn above(version: Option<&Value>, known: u64) -> bool {
 
 fn draft_is_newer(draft: &Value) -> bool {
     has_other_field(draft, DRAFT_FIELDS)
-        || ["authoredWording", "sectionMembership"]
+        || ["authoredWording", "sectionMembership", "contactDetails"]
             .iter()
             .any(|part| above(draft.get(part).and_then(|part| part.get("version")), 1))
 }

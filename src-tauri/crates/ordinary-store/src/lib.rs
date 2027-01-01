@@ -1,8 +1,11 @@
 //! The files of Kareero's ordinary stores: the checks before SQLite opens one,
 //! the first save of a store, the end of a save which a stopped process left
-//! behind, and the publication of a new store.
+//! behind, and the publication of a new store. Also the rule about who can
+//! write to a folder which leads to one of Kareero's files or copies.
 
 pub mod first_save;
+#[cfg(target_os = "linux")]
+pub mod only_owner_writes;
 #[cfg(feature = "test-support")]
 pub mod pause;
 pub mod publication;

@@ -1,9 +1,11 @@
+import { laterVersionWords } from './document-lines';
 import type { ListedDocument, SavedDocument } from './career-documents';
 import { personalLetterNotice } from './personal-letter-delivery';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { packetRoles, PacketChoices, samePacketDocument } from './campaign-packet-choices';
 import { focusWorkspaceControl } from './workspace-focus';
 import { watchPacketReading } from './campaign-packet-reading';
+import { gmailNotice, mountApplicationWays, packetPageLinks, type ApplicationWaysPanel, type WaysAdapter } from './application-ways';
 import { exactSavedPacketValue, type SavedPacketCvReference, type SavedPacketCvService } from './native-saved-campaign-packet-cv';
 import { mountSavedPacketCvReader, watchSavedPacketCvPress } from './saved-campaign-packet-cv';
 import { savedPacketLettersPanel, type createNativeSavedPacketLetters } from './saved-campaign-packet-letters';
@@ -29,20 +31,22 @@ export type PacketReceipt = {
     eligibility: { goalId: string; assessmentId: string; vacancySourceIdentity: SourceIdentity; observationRevision: { identity: SourceIdentity; verificationId: string; responseSha256: string; contentSha256: string; textSha256: string }; selectedFacts: { id: string; revision: string }[] };
     source: { goalId: string; vacancyId: string; listingTitle: string; officialSource: SourceVersion } };
 };
-type Available<T> = { outcome: 'available'; value: T } | { outcome: 'unavailable' };
+type Available<T> = { outcome: 'available'; value: T } | { outcome: 'unavailable'; later?: true };
 export type CampaignPacketService = {
   documents(before: string | null): Promise<Available<{ documents: SavedDocument[]; nextBefore: string | null }>>;
   list(goalId: string, before: string | null): Promise<Available<{ packets: PacketReceipt[]; nextBefore: string | null }>>;
   review(context: PacketContext, members: PacketMember[]): Promise<Available<PacketReceipt>>;
   present(operation: PacketOperation): Promise<Available<PacketReceipt>>;
   save(operation: PacketOperation): Promise<Available<PacketReceipt>>;
-  check(operation: PacketOperation): Promise<{ outcome: 'observed'; value: PacketReceipt } | { outcome: 'not_observed' | 'unavailable' }>;
+  check(operation: PacketOperation): Promise<{ outcome: 'observed'; value: PacketReceipt } | { outcome: 'not_observed' | 'unavailable'; later?: true }>;
 };
 type Options = {
   context: PacketContext;
   service: CampaignPacketService;
   savedCv?: SavedPacketCvService;
   savedLetters?: ReturnType<typeof createNativeSavedPacketLetters>;
+  /** The ways to apply, where no other page follows to show them. */
+  ways?: WaysAdapter;
   onBack: () => void;
   onPrepareMaterial?: (refuse: (message: string) => void, currentEntry: () => boolean) => void;
   onReviewEmail?: (packet: PacketReceipt) => void;
@@ -315,6 +319,34 @@ export function createCampaignPacket(options: Options) {
     }
   }
 
+  // Kept across redraws, so that a saved packet is asked about once.
+  const waysToApply = new Map<string, ApplicationWaysPanel>();
+  function applyGmail(button: HTMLButtonElement, shown: ApplicationWaysPanel) {
+    const answer = shown.answer();
+    if (answer && !gmailNotice(answer).usable) button.disabled = true;
+    const reason = shown.element.querySelector('[data-gmail-reason]');
+    if (reason) button.setAttribute('aria-describedby', reason.id);
+  }
+  function ways(doc: Document, saved: PacketReceipt) {
+    const { packetVersionId } = saved.operation;
+    let shown = waysToApply.get(packetVersionId);
+    if (!shown && options.ways && host) {
+      shown = mountApplicationWays(doc, {
+        packet: { kind: 'documents', operation: saved.operation },
+        adapter: options.ways,
+        goalId: saved.binding.selection.goalId,
+        links: packetPageLinks(host),
+        onAnswer: () => {
+          const button = host?.querySelector<HTMLButtonElement>('[data-packet-focus="review-gmail"]');
+          const current = waysToApply.get(packetVersionId);
+          if (button && current) applyGmail(button, current);
+        },
+      });
+      waysToApply.set(packetVersionId, shown);
+    }
+    return shown;
+  }
+
   function personalLetterHint(doc: Document) {
     const hint = doc.createElement('p'); hint.textContent = personalLetterNotice; return hint;
   }
@@ -464,7 +496,13 @@ export function createCampaignPacket(options: Options) {
         if (options.onReviewDelivery) {
           card.append(button(doc, 'Review application channels', 'review-delivery', continueReview, !canUse(saved)));
         } else if (options.onReviewEmail) {
-          card.append(button(doc, 'Use packet for Gmail review', 'review-gmail', continueReview, !canUse(saved)));
+          const email = button(doc, 'Use packet for Gmail review', 'review-gmail', continueReview, !canUse(saved));
+          card.append(email);
+          const shown = ways(doc, saved);
+          if (shown) {
+            applyGmail(email, shown);
+            card.append(shown.element);
+          }
         }
       }
       section.append(card);
@@ -904,7 +942,8 @@ export function createCampaignPacket(options: Options) {
       finishReview(result.value, result.value.state === 'saved' ? 'This packet is already saved.' : 'Review the exact files before saving.', current);
       void load(!current);
     } else {
-      say(failure, current); render(current ? 'refresh' : undefined, false, !current);
+      say(result?.outcome === 'unavailable' && result.later ? `${laterVersionWords} ${failure}` : failure, current);
+      render(current ? 'refresh' : undefined, false, !current);
     }
   }
   async function present(item: PacketReceipt) {
@@ -920,7 +959,8 @@ export function createCampaignPacket(options: Options) {
       finishReview(result.value, recovering ? 'Opened the selected record. The earlier request remains unconfirmed. ' + message : message, current);
     } else {
       conflicting.add(item.operation.packetVersionId);
-      say('This review is unavailable or has changed. Refresh saved reviews.', current);
+      say(result?.outcome === 'unavailable' && result.later ? laterVersionWords
+        : 'This review is unavailable or has changed. Refresh saved reviews.', current);
       render(current ? recovering ? 'refresh' : 'refresh-all' : undefined, false, !current);
     }
   }
@@ -943,7 +983,8 @@ export function createCampaignPacket(options: Options) {
     const result = await options.service.save(structuredClone(request.receipt.operation)).catch(() => null);
     const current = finish();
     if (current === null || pending !== request) return;
-    savedResult(result?.outcome === 'available' ? result.value : null, request.receipt, current, failure);
+    savedResult(result?.outcome === 'available' ? result.value : null, request.receipt, current,
+      result?.outcome === 'unavailable' && result.later ? `${laterVersionWords} ${failure}` : failure);
   }
   async function check() {
     if (pending?.kind !== 'save' || working || checking) return;
@@ -953,8 +994,9 @@ export function createCampaignPacket(options: Options) {
     const result = await options.service.check(structuredClone(request.receipt.operation)).catch(() => null);
     const current = finish();
     if (current === null || pending !== request) return;
+    const unconfirmed = 'The save is not confirmed. A reviewed record does not show whether a save is still running.';
     savedResult(result?.outcome === 'observed' ? result.value : null, request.receipt, current,
-      'The save is not confirmed. A reviewed record does not show whether a save is still running.');
+      result?.outcome === 'unavailable' && result.later ? `${laterVersionWords} ${unconfirmed}` : unconfirmed);
   }
   function unmount() {
     generation++; listGeneration++;
@@ -995,6 +1037,6 @@ export function createCampaignPacket(options: Options) {
       if (contextValid) void load(false, !!locator);
     },
     unmount,
-    dispose() { disposed = true; unmount(); },
+    dispose() { disposed = true; unmount(); for (const shown of waysToApply.values()) shown.dispose(); },
   };
 }

@@ -51,10 +51,10 @@ struct Refusal {
     checked: Vec<DirectionOutcome>,
 }
 
-fn fixture() -> Option<DirectionFixture> {
-    let fixture = DirectionFixture::new()?;
+fn fixture() -> DirectionFixture {
+    let fixture = DirectionFixture::new();
     eprintln!("WRITING_REOPEN_FIXTURE_ENTERED");
-    Some(fixture)
+    fixture
 }
 
 fn child_command(name: &str) -> (String, Command) {
@@ -141,7 +141,7 @@ fn discover_direction_in_child() {
     ] {
         assert!(std::env::var_os(key).is_none());
     }
-    let (location, config) = isolated_application_paths().expect("marked fixture paths");
+    let (location, config) = isolated_application_paths();
     let before = snapshot(&config, &location);
     let candidate = DirectionCandidate::new(&config, &location);
     let (entered, opened) = reopen(&candidate);
@@ -198,7 +198,7 @@ fn read_disputed_direction_in_child() {
     let operations: Vec<Uuid> =
         serde_json::from_str(&std::env::var("KAREERO_WRITING_REOPEN_KNOWN_OPERATIONS").unwrap())
             .unwrap();
-    let (location, config) = isolated_application_paths().expect("marked fixture paths");
+    let (location, config) = isolated_application_paths();
     let before = snapshot(&config, &location);
     let candidate = DirectionCandidate::new(&config, &location);
     let (entered, opened) = reopen(&candidate);
@@ -219,10 +219,9 @@ fn read_disputed_direction_in_child() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn first_pending_is_discovered_without_an_operation_identifier() {
-    let Some(fixture) = fixture() else {
-        return;
-    };
+    let fixture = fixture();
     assert_eq!(
         discover(&fixture),
         Discovery {
@@ -260,10 +259,9 @@ fn first_pending_is_discovered_without_an_operation_identifier() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn settled_lost_reply_is_discovered_and_checked_without_an_operation_identifier() {
-    let Some(fixture) = fixture() else {
-        return;
-    };
+    let fixture = fixture();
     interrupt_writer(&fixture, DirectionPoint::SuccessorClosed);
     let intent = initial_intent(CLOSED_OPERATION);
     exact_ledger(&fixture.paths, 1, &[1], &[intent.operation]);
@@ -295,10 +293,9 @@ fn settled_lost_reply_is_discovered_and_checked_without_an_operation_identifier(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_witnessed_pending_intent_blocks_a_second_mutation() {
-    let Some(fixture) = fixture() else {
-        return;
-    };
+    let fixture = fixture();
     interrupt_writer(&fixture, DirectionPoint::IntentDurable);
     let pending = initial_intent(INTERRUPTED_OPERATION);
     let other = Intent::save(Uuid::new_v4(), 0, Content::new(REVISED_WORDING, &["it"]));
@@ -315,10 +312,9 @@ fn a_witnessed_pending_intent_blocks_a_second_mutation() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn withdrawn_source_and_add_keep_distinct_history_on_cold_discovery() {
-    let Some(fixture) = fixture() else {
-        return;
-    };
+    let fixture = fixture();
     let candidate = fixture.candidate();
     // Operation order deliberately differs from UUID sort order.
     let first = committed(&candidate, &initial_intent(Uuid::from_u128(0xff00)));
@@ -450,10 +446,9 @@ fn history_image(paths: &StorePaths) -> Option<(ObjectWitness, Vec<u8>)> {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn same_original_pair_rollback_cannot_restore_an_earlier_active_direction() {
-    let Some(fixture) = fixture() else {
-        return;
-    };
+    let fixture = fixture();
     let candidate = fixture.candidate();
     let first = committed(&candidate, &initial_intent(Uuid::new_v4()));
     let earlier = closed_pair(&fixture.paths);
@@ -490,10 +485,9 @@ fn same_original_pair_rollback_cannot_restore_an_earlier_active_direction() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn original_pair_rollback_cannot_erase_pending_intent_with_unchanged_head() {
-    let Some(fixture) = fixture() else {
-        return;
-    };
+    let fixture = fixture();
     let genesis = closed_pair(&fixture.paths);
     interrupt_writer(&fixture, DirectionPoint::IntentDurable);
     let candidate = fixture.candidate();
@@ -521,10 +515,9 @@ fn original_pair_rollback_cannot_erase_pending_intent_with_unchanged_head() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn missing_corrupt_or_displaced_history_witness_never_confers_authority() {
-    let Some(fixture) = fixture() else {
-        return;
-    };
+    let fixture = fixture();
     let candidate = fixture.candidate();
     let first = committed(&candidate, &initial_intent(Uuid::new_v4()));
     let current = DirectionOutcome::Current(first.revision.clone());
@@ -605,9 +598,7 @@ fn assert_cut_ledger(paths: &StorePaths, head: u64, reserved: bool, operation: U
 }
 
 fn ambiguous_interruption(label: &str) {
-    let Some(fixture) = fixture() else {
-        return;
-    };
+    let fixture = fixture();
     let (point, exit_code, head, reserved) = cut(label);
     let operation = Uuid::new_v4();
     let (_, mut child) = child_command("interrupt_unwitnessed_effect_in_child");
@@ -638,7 +629,7 @@ fn interrupt_unwitnessed_effect_in_child() {
     let (label, operation): (String, Uuid) =
         serde_json::from_str(&std::env::var("KAREERO_WRITING_REOPEN_CUT").unwrap()).unwrap();
     let (point, exit_code, head, reserved) = cut(&label);
-    let (location, config) = isolated_application_paths().expect("marked fixture paths");
+    let (location, config) = isolated_application_paths();
     let paths = StorePaths::original(&config, &location);
     paths.assert_pair();
     let candidate = DirectionCandidate::new(&config, &location);
@@ -660,21 +651,25 @@ fn interrupt_unwitnessed_effect_in_child() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interruption_before_intent_pair_commit_is_unavailable_without_repair() {
     ambiguous_interruption("intent-started");
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interruption_after_intent_pair_commit_is_unavailable_without_repair() {
     ambiguous_interruption("intent-pair-closed");
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interruption_before_successor_pair_commit_is_unavailable_without_repair() {
     ambiguous_interruption("successor-started");
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interruption_after_successor_pair_commit_is_unavailable_without_repair() {
     ambiguous_interruption("successor-pair-closed");
 }

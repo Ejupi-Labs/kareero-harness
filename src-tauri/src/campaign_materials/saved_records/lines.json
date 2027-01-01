@@ -1,0 +1,103 @@
+{
+ "cv.sqlite3": {
+  "material_reviews/10c2e27b-dcd9-4e71-a40b-df79356f0339": [
+   "Synthetic warehouse role",
+   "Léa D’Avila keeps the stock room.",
+   "שמרתי על המלאי במחסן. 我每天早上核对库存。",
+   "رتبت المخزون قبل الوردية.",
+   "Printed destination labels.",
+   "Counted test cartons.",
+   "Recorded the total."
+  ],
+  "material_reviews/7efa03d4-0e13-4516-b451-42f671cc4611": [
+   "Synthetic warehouse role",
+   "Léa D’Avila keeps the stock room.",
+   "שמרתי על המלאי במחסן. 我每天早上核对库存。",
+   "Counted test cartons.",
+   "Recorded the total.",
+   "Printed destination labels.",
+   "رتبت المخزون قبل الوردية."
+  ],
+  "material_reviews/901c34cd-a76a-4087-9fc1-9b6464bbdd60": [
+   "Synthetic warehouse role",
+   "Léa D’Avila keeps the stock room.",
+   "שמרתי על המלאי במחסן. 我每天早上核对库存。",
+   "رتبت المخزون قبل الوردية.",
+   "Printed destination labels.",
+   "Contrôle & <six> 𐀀é",
+   "Recorded the total."
+  ],
+  "material_reviews/ab480521-bcd0-4987-ade9-de7920793b0f": [
+   "Synthetic warehouse role",
+   "Léa D’Avila keeps the stock room.",
+   "שמרתי על המלאי במחסן. 我每天早上核对库存。",
+   "رتبت المخزون قبل الوردية.",
+   "Contrôle & <six> 𐀀é",
+   "Recorded the total."
+  ],
+  "graphical_cv_reviews/3d0c4753-5905-429a-ba09-d475a1df860c": [
+   "Synthetic warehouse role",
+   "Léa D’Avila keeps the stock room.",
+   "שמרתי על המלאי במחסן. 我每天早上核对库存。",
+   "رتبت المخزون قبل الوردية.",
+   "Contrôle & <six> 𐀀é",
+   "Recorded the total."
+  ],
+  "graphical_cv_reviews/b6655394-fc1c-42a8-b44e-78fe3e5184f6": [
+   "Synthetic warehouse role",
+   "Léa D’Avila keeps the stock room.",
+   "שמרתי על המלאי במחסן. 我每天早上核对库存。",
+   "رتبت المخزون قبل الوردية.",
+   "Contrôle & <six> 𐀀é",
+   "Recorded the total."
+  ]
+ },
+ "letters.sqlite3": {
+  "material_reviews/057837e9-6e71-4421-9dcf-2ae522ad01f3": [
+   "Synthetic warehouse role",
+   "I reconciled the day’s deliveries.",
+   "Inspected incoming goods."
+  ],
+  "material_reviews/680df7c7-dbf9-43e0-9704-3f9d45387eeb": [
+   "Synthetic warehouse role",
+   "I reconciled the day’s deliveries.",
+   "Inspected incoming goods."
+  ],
+  "material_reviews/9b6fb067-550e-45e6-ae66-4c7e223b6eb3": [
+   "Synthetic warehouse role",
+   "I reconciled the day’s deliveries.",
+   "Inspected incoming goods."
+  ],
+  "letter_file_claims/709d0db5-c401-41bf-99a5-86abe30d115c": [
+   "Synthetic warehouse role",
+   "Dear hiring team,",
+   "I counted every crate & <two> \"shelves\".",
+   "I reconciled the day’s deliveries.",
+   "Inspected incoming goods.",
+   "Kind regards"
+  ]
+ },
+ "personal_letters.sqlite3": {
+  "material_reviews/34b3b6b9-be0c-40bb-a52f-3524e7aaf7d4": [
+   "Synthetic warehouse role",
+   "Buongiorno,",
+   "Vi presento la mia candidatura per la posizione «Synthetic warehouse role», accompagnata da un breve quadro del mio percorso.",
+   "Della mia attività professionale riporto anzitutto il seguente contributo:",
+   "Inspected incoming goods.",
+   "A questi contributi si aggiunge il seguente passaggio tratto dalla documentazione:",
+   "I reconciled the day’s deliveries.",
+   "Cordiali saluti."
+  ],
+  "letter_file_claims/ccad1a77-f3e1-410d-b30e-dba7979bc5f1": [
+   "Synthetic warehouse role",
+   "Dear selection committee",
+   "Vi presento la mia candidatura per la posizione «Synthetic warehouse role», accompagnata da un breve quadro del mio percorso.",
+   "My personal revision",
+   "Della mia attività professionale riporto anzitutto il seguente contributo:",
+   "Inspected incoming goods.",
+   "A questi contributi si aggiunge il seguente passaggio tratto dalla documentazione:",
+   "I reconciled the day’s deliveries.",
+   "Cordiali saluti."
+  ]
+ }
+}

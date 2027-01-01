@@ -412,6 +412,19 @@ it('labels a separately saved personal letter and says that Kareero cannot send 
   expectNoEffects(view);
 });
 
+it.each(['ordinary', 'personal'] as const)('ends a %s letter saved separately with the contact details', async kind => {
+  const data = kind === 'personal' ? personalFixture() : fixture('ordinary');
+  for (const { file } of data.letters) file.contents.contactDetails = { version: '1', name: 'נועה Example',
+    email: 'noa@example.invalid', lines: [] };
+  const reader = vi.fn<Invoke>().mockResolvedValueOnce(data.listed).mockResolvedValueOnce(data.opened(0));
+  const view = await enter('Direct', data, reader);
+  await view.click(view.button(label));
+  await view.click(view.host.querySelector<HTMLButtonElement>(
+    `button[aria-label$="${data.letters[0].pin.document.fileVersionId}"]`));
+  expect([...view.host.querySelectorAll('[data-contact-details] p')].map(node => node.textContent))
+    .toEqual(['נועה Example', 'noa@example.invalid']);
+});
+
 it.each(['no retained body', 'crossed fact', 'unmarked body'] as const)(
   'refuses a personal letter reply with %s', async fault => {
     const data = personalFixture();

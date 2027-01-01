@@ -1,3 +1,4 @@
+pub(crate) mod application_ways;
 #[cfg(target_os = "linux")]
 pub(crate) mod campaign_history;
 pub(crate) mod captured_export;
@@ -24,6 +25,7 @@ pub(crate) fn material_claim_refusal(
     material_claim::MaterialClaim::from_files(root, files).err()
 }
 mod providers;
+pub(crate) mod sent_applications;
 mod store;
 pub(crate) use store::end_stopped_save as end_stopped_history_save;
 #[cfg(test)]

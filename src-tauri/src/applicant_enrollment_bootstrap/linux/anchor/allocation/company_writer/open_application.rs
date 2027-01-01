@@ -1,5 +1,8 @@
 //! Only an existing company association can own an application draft.
 use super::*;
+use crate::applicant_enrollment_bootstrap::linux::anchor::{
+    continuity::EventQueue, short_of_watches,
+};
 use crate::applicant_enrollment_bootstrap::linux::company_shelf::{
     follow::{VerifiedEmployerEvidence, read_verified_employer},
     open_application::{self as drafts, Append, Check, Request},
@@ -33,11 +36,28 @@ impl DraftWrite<'_> {
     /// The caller holds the saved-goal entry, exact document and the
     /// passive decision ledger. Their guard remains live across pager close.
     /// No registry change, directory provisioning or company creation here.
+    /// `may_have_changed` is set once the database is allowed to change its
+    /// contents. While it is unset, a failure has written nothing.
     pub(crate) fn append(
         self,
         owner: &HeldWritingOwner<'_>,
         held: &dyn VisitCheck,
         reviewed: &dyn VisitCheck,
+        may_have_changed: &Cell<bool>,
+    ) -> Result<Append, Unconfirmed> {
+        self.append_held(owner, held, reviewed, may_have_changed)
+            // Ask while this save still holds its own file watches.
+            .inspect_err(|_| {
+                short_of_watches();
+            })
+    }
+
+    fn append_held(
+        self,
+        owner: &HeldWritingOwner<'_>,
+        held: &dyn VisitCheck,
+        reviewed: &dyn VisitCheck,
+        may_have_changed: &Cell<bool>,
     ) -> Result<Append, Unconfirmed> {
         let ShelfAttestation::Ready(ready) = &self.root.attestation else {
             return Err(Unconfirmed);
@@ -77,21 +97,24 @@ impl DraftWrite<'_> {
             return Err(Unconfirmed);
         }
         pair.open_write_journal()?;
+        // Reading the receipt back needs a file watch, which must not be
+        // missing because another program took it during the write.
+        let spare = EventQueue::open()?;
         let custody = ReviewedPageCustody::new(owner, &pair, &visit, reviewed);
-        let PreparedPairResult::CommittedCandidate(outcome) =
-            write_prepared_pair(pair.prepared(true)?, &custody, |rows| {
-                self.verify(rows, ready)?;
-                drafts::append(
-                    rows,
-                    ready,
-                    goal,
-                    saved,
-                    self.expected,
-                    self.request,
-                    self.saved_at,
-                )
-            })
-        else {
+        let written = write_prepared_pair(pair.prepared(true)?, &custody, |rows| {
+            self.verify(rows, ready)?;
+            drafts::append(
+                rows,
+                ready,
+                goal,
+                saved,
+                self.expected,
+                self.request,
+                self.saved_at,
+            )
+        });
+        may_have_changed.set(custody.admitted.get());
+        let PreparedPairResult::CommittedCandidate(outcome) = written else {
             return Err(Unconfirmed);
         };
         if !visit.current() || !pair.current() {
@@ -103,6 +126,7 @@ impl DraftWrite<'_> {
         if !custody.admitted.get() {
             return Err(Unconfirmed);
         }
+        drop(spare);
         let receipt = read_prepared_pair(pair.prepared(false)?, &custody, |rows| {
             drafts::check(rows, ready, goal, saved, self.expected, self.request)
         })

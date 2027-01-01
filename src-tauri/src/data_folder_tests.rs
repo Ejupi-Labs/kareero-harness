@@ -15,6 +15,7 @@ const APPLICATION: &str = "com.ejupilabs.kareero";
 const GOAL: &str = "Synthetic start-up goal";
 const HISTORY: &str = "goal-agent.sqlite3";
 const JOURNAL: &str = "goal-agent.sqlite3-journal";
+const CONNECTIONS_JOURNAL: &str = "provider-connections.sqlite3-journal";
 static AT_THE_WINDOW: OnceLock<(u32, bool)> = OnceLock::new();
 
 /// The umask and the directory variables belong to a process, so each visit has its own.
@@ -48,9 +49,10 @@ fn visit_in_own_process() {
             tauri::plugin::Builder::<_, ()>::new("observe-the-window")
                 .on_webview_ready(|window| {
                     let folder = window.app_handle().path().app_local_data_dir().unwrap();
-                    AT_THE_WINDOW
-                        .set((mode(&folder), folder.join(JOURNAL).exists()))
-                        .unwrap();
+                    let unfinished = [JOURNAL, CONNECTIONS_JOURNAL]
+                        .iter()
+                        .any(|journal| folder.join(journal).exists());
+                    AT_THE_WINDOW.set((mode(&folder), unfinished)).unwrap();
                 })
                 .build(),
         )

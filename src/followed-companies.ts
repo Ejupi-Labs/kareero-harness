@@ -1,11 +1,11 @@
-import { escapeHtml } from './workspace-controls';
+import { escapeHtml, stillBusy } from './workspace-controls';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import { focusWorkspaceControl } from './workspace-focus';
 import { mountCompanyPriorities } from './company-priorities';
 import type { createCompanyPrioritiesNative } from './company-priorities-native';
 import { mountOpenApplication } from './open-application';
-import type { OpenApplicationNative } from './open-application-native';
+import type { OpenApplicationIntent, OpenApplicationNative } from './open-application-native';
 import { mountSavedEmployerExclusion, type SavedEmployerExclusionPort } from './excluded-employers';
 import { mountPrivateExperience, type PrivateExperiencePort } from './private-experience';
 import {
@@ -385,6 +385,8 @@ export function mountFollowedCompanies(
     let busy: 'lookup' | FollowAction | null = null;
     let frozenReason: string | null = null;
     let held = false;
+    // The last answer proved that the attempt saved nothing.
+    let notSaved = false;
     let retryChoice: string | null = null;
     const seenRetryChoices = new Set<string>();
     let committed: Exclude<CompanyFollowResult, { status: 'unconfirmed' }> | null = null;
@@ -392,12 +394,25 @@ export function mountFollowedCompanies(
     function announce(text: string) { note.textContent = text; }
 
     const unsaved = find('unsaved');
+    function describeUnsaved() {
+      const typedReason = !!reason.value.trim();
+      const typedAddress = !!url.value.trim();
+      find('unsaved-copy').textContent = frozenReason !== null && !notSaved && !committed
+        ? 'This ends Check for this attempt. If the company was saved, you’ll see it when you open Followed companies again.'
+        : !typedAddress ? 'Your reason for following will be cleared.'
+          : typedReason ? 'Your reason for following and the page address you typed will be cleared.'
+            : 'The page address you typed will be cleared.';
+      control('discard').textContent = typedReason ? 'Discard reason' : 'Discard address';
+    }
+    // A company which was already followed keeps its first reason, so only a
+    // save records what is in the fields.
+    function unrecorded() {
+      return committed?.status !== 'saved' && !!(reason.value.trim() || url.value.trim());
+    }
     const visit = {
       mayLeave() {
-        if (!active() || committed || !reason.value.trim()) return true;
-        find('unsaved-copy').textContent = frozenReason === null
-          ? 'Your reason for following will be cleared.'
-          : 'This ends Check for this attempt. If the company was saved, it stays in your list.';
+        if (!active() || !unrecorded()) return true;
+        describeUnsaved();
         unsaved.hidden = false;
         host.querySelector<HTMLElement>('#company-unsaved-heading')!.focus();
         return false;
@@ -427,7 +442,12 @@ export function mountFollowedCompanies(
       retry.hidden = retryChoice === null && doc.activeElement !== retry;
       disable(retry, busy !== null || retryChoice === null);
       showSaved.hidden = committed === null;
-      disable(back, frozen && committed === null);
+      // An open question about leaving follows the fields and the attempt.
+      if (unsaved.hidden) return;
+      if (unrecorded()) { describeUnsaved(); return; }
+      const asked = unsaved.contains(doc.activeElement);
+      unsaved.hidden = true;
+      if (asked) focusWorkspaceControl(showSaved, confirmation);
     }
 
     function discardReview() {
@@ -498,6 +518,7 @@ export function mountFollowedCompanies(
       // A newer Check invalidates the displayed choice before it is sent.
       // Retry also consumes the local copy before awaiting native custody.
       retryChoice = null;
+      if (action !== 'check') notSaved = false;
       busy = action;
       announce(action === 'check' ? 'Checking the original follow…' : 'Saving this follow…');
       update();
@@ -508,8 +529,34 @@ export function mountFollowedCompanies(
       focus.release();
       if (!active() || reviewed !== token) return;
       busy = null;
-      if (result.status === 'not_saved') {
+      if (result.status === 'busy') {
+        // The attempt was not run, so what it started from still holds: the
+        // typed fields of a first attempt, or the offer to retry.
+        if (action === 'submit') frozenReason = null;
+        else {
+          notSaved = true;
+          retryChoice = choice;
+        }
+        announce(stillBusy);
+        update();
+        if (canMove) focusWorkspaceControl(action === 'submit' ? submit : retry, confirmation);
+        update();
+      } else if (result.status === 'not_saved' && result.retry === null) {
+        // Nothing was written and this review can't be tried again, so the
+        // words go back to the person for a fresh lookup.
+        discardReview();
+        frozenReason = null;
+        held = false;
+        announce(action === 'check'
+          ? 'Not saved. Your reason is still here. You can look up the official page again, then follow. If that does not save it either, return to the goal and open Followed companies again to see what is saved.'
+          : 'Not saved. This review is more than five minutes old. Look up the official page again, then follow. Your reason is still here.');
+        update();
+        if (canMove) focusWorkspaceControl(lookup, note);
+        else if (doc.activeElement === trigger) lookup.focus({ preventScroll: true });
+        update();
+      } else if (result.status === 'not_saved') {
         held = true;
+        notSaved = true;
         if (result.retry !== null && !seenRetryChoices.has(result.retry)) {
           seenRetryChoices.add(result.retry);
           retryChoice = result.retry;
@@ -521,6 +568,7 @@ export function mountFollowedCompanies(
         if (canMove && retryChoice) focusWorkspaceControl(retry, confirmation);
       } else if (result.status === 'unconfirmed' || !sameLabel(result.company, token.source)) {
         held = true;
+        notSaved = false;
         announce('The follow is unconfirmed. Use Check this follow to look for the original result.');
         update();
         if (canMove) {
@@ -549,9 +597,10 @@ export function mountFollowedCompanies(
       returnToList();
       control('open-form').focus();
     }
-    const back = listen('back', signal, () => { if (mayLeave()) leaveForm(); });
+    listen('back', signal, () => { if (mayLeave()) leaveForm(); });
     const keep = listen('keep', signal, (trigger, event) => {
       unsaved.hidden = true;
+      if (!reason.value.trim()) { url.focus(); return; }
       reason.focus();
       captureFollowActivation(trigger, event)?.(reason);
     });
@@ -570,7 +619,10 @@ export function mountFollowedCompanies(
         update();
       }
     }, { signal });
-    reason.addEventListener('input', () => reason.removeAttribute('aria-invalid'), { signal });
+    reason.addEventListener('input', () => {
+      reason.removeAttribute('aria-invalid');
+      update();
+    }, { signal });
     signal.addEventListener('abort', () => {
       retryChoice = null;
       if (reviewed && !committed) void native.retire(reviewed.review);
@@ -640,7 +692,8 @@ export function mountFollowedCompanies(
       return result;
     }
 
-    function showDetail(value: CompanyDetails, historyOpen = false, priorityOpener?: HTMLButtonElement) {
+    function showDetail(value: CompanyDetails, historyOpen = false, priorityOpener?: HTMLButtonElement,
+      keptWords?: OpenApplicationIntent) {
       rendered?.abort();
       rendered = new AbortController();
       const detailSignal = rendered.signal;
@@ -776,8 +829,10 @@ export function mountFollowedCompanies(
       }
 
       async function reread(focus: ReturnType<typeof focusLease>, button: HTMLButtonElement,
-        attempted: CompanySourceCheck | 'website' | 'saved-draft', deliberate = false) {
-        if (!mayLeave()) { focus.release(); return; }
+        attempted: CompanySourceCheck | 'website' | 'saved-draft', deliberate = false,
+        kept?: () => OpenApplicationIntent | undefined): Promise<boolean> {
+        // Words which go to the next page are not left behind.
+        if (!kept && !mayLeave()) { focus.release(); return false; }
         refreshing = true;
         disable(button, true);
         if (attempted === 'saved-draft') note.textContent = 'Reading saved company evidence…';
@@ -788,9 +843,10 @@ export function mountFollowedCompanies(
         focus.release();
         if (!stillReading()) {
           if (latest) void native.retireEvidence(company.company, latest.evidence);
-          return;
+          return false;
         }
         refreshing = false;
+        const keptWords = kept?.();
         const matchingStatus = attempted === 'website' || attempted === 'saved-draft' || attempted.status === 'unconfirmed'
           || latest?.checkStatus === attempted.status;
         if (!latest || latest.evidence === value.evidence || !matchingStatus || !canUpdate) {
@@ -800,6 +856,8 @@ export function mountFollowedCompanies(
               ? 'The dated evidence is still shown. Read it again when you’re ready.'
               : 'Could not read the saved company evidence. You can try reading it again.';
             disable(button, false);
+            // The shown evidence is gone, so reading it again must be offered.
+            retireSource();
           } else if (attempted === 'website') {
             if (websiteNotice) websiteNotice.textContent = latest && latest.evidence !== value.evidence
               ? 'The dated evidence is still shown. Read it again when you’re ready.'
@@ -815,7 +873,7 @@ export function mountFollowedCompanies(
             offerRead(attempted);
           }
           if (canUpdate) button.focus({ preventScroll: true });
-          return;
+          return false;
         }
         if (attempted !== 'website' && attempted !== 'saved-draft') {
           sourceNotice.textContent = attempted.status === 'unconfirmed'
@@ -823,7 +881,9 @@ export function mountFollowedCompanies(
             : `${sourceCheckCopy[attempted.status]} ${identity}.`;
         }
         const wasHistoryOpen = history?.open ?? false;
-        showDetail(latest, wasHistoryOpen);
+        showDetail(latest, wasHistoryOpen, undefined, keptWords);
+        // The new page prepares these words and places the focus itself.
+        if (keptWords) return true;
         if (attempted === 'saved-draft') note.textContent = `Saved company evidence refreshed for ${identity}.`;
         if (attempted === 'website') {
           const destination = detail.querySelector<HTMLButtonElement>('[data-company-action="open-source"]')
@@ -842,6 +902,20 @@ export function mountFollowedCompanies(
         } else {
           control('check-official').focus({ preventScroll: true });
         }
+        return true;
+      }
+
+      /** Nothing on this page may act on the shown evidence any more. */
+      function retireSource() {
+        sourceRetired = true;
+        retireExclusion();
+        privateNote?.dispose();
+        privateNote = undefined;
+        retainHistory();
+        disable(control('check-official'), true);
+        if (website) disable(website, true);
+        if (priorities) disable(control('open-priorities'), true);
+        if (openApplicationPort) control('read-after-draft').hidden = false;
       }
 
       function setSourceReadPending(pending: boolean) {
@@ -935,16 +1009,19 @@ export function mountFollowedCompanies(
               return sameEvidence() && !refreshing && !sourceReadPending && !privateNote;
             }
             if (!admits() || sourceReadPending || privateNote?.mayLeave() === false) return false;
-            sourceRetired = true;
-            retireExclusion();
-            privateNote?.dispose();
-            privateNote = undefined;
-            retainHistory();
-            disable(checkOfficial, true);
-            if (website) disable(website, true);
-            if (priorities) disable(control('open-priorities'), true);
-            refreshAfterSave.hidden = false;
+            retireSource();
             return true;
+          },
+          kept: keptWords,
+          mayReadAgain: () => privateNote?.mayLeave() !== false,
+          async onReadAgain(kept, trigger) {
+            if (refreshing || sourceReadPending) return false;
+            return reread(focusLease(trigger, detailSignal, true), trigger, 'saved-draft', true, kept);
+          },
+          focusRead() {
+            // A read which is still running has not offered this yet.
+            refreshAfterSave.hidden = false;
+            refreshAfterSave.focus();
           },
         });
         openApplication = opened;
@@ -1116,6 +1193,71 @@ export function mountFollowedCompanies(
     });
   }
 
+  /** Removes everything read from a closed visit. True when a view stays
+   * instead, which keeps the words that were not saved, or not confirmed as
+   * saved, until the person leaves. */
+  function close(focus: boolean) {
+    const kept = openApplication?.closing();
+    if (!kept) return false;
+    let words = kept.introduction;
+    const message = words === undefined
+      // Without words, only a preparation was refused.
+      ? 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Close some programs, then open this goal again.'
+      : kept.unsettled
+        ? 'Kareero can no longer show this company and could not confirm whether your draft was saved. Copy your introduction now if you want to keep it. Then open this goal again. If the draft was saved, Saved drafts lists it.'
+        : 'Kareero can no longer show this company. Your introduction was not saved. Copy it now if you want to keep it. ' +
+          (kept.short ? 'Then close some programs and open this goal again.' : 'Then open this goal again.');
+    const label = kept.unsettled ? 'Your introduction' : 'Your introduction (not saved)';
+    const leaving = kept.unsettled
+      ? 'This clears your introduction from this page. Any draft already saved stays in Saved drafts.'
+      : 'Your introduction was not saved and will be cleared.';
+    const { signal } = begin(`
+      <section class="company-pane" aria-label="Open application">
+        <p id="company-closed-note" tabindex="-1" data-company-closed-note role="status" aria-atomic="true">${message}</p>
+        ${words === undefined ? '' : `<div class="field" data-company-closed-words>
+          <label for="company-closed-introduction">${label}</label>
+          <textarea id="company-closed-introduction" rows="8" readonly dir="auto" aria-describedby="company-closed-note"></textarea>
+        </div>`}
+        <section data-company-closed-discard aria-labelledby="company-closed-heading" hidden>
+          <h3 id="company-closed-heading" tabindex="-1">Leave this draft?</h3>
+          <p>${leaving}</p>
+          <div class="actions">
+            ${companyButton('Keep working', 'keep')}
+            ${companyButton('Discard local changes', 'discard')}
+          </div>
+        </section>
+      </section>`);
+    const note = find('closed-note');
+    const field = host.querySelector<HTMLTextAreaElement>('textarea');
+    if (field) field.value = words!;
+    const selectWords = () => {
+      if (!field) { note.focus(); return; }
+      field.focus();
+      field.select();
+    };
+    const discard = find('closed-discard');
+    const visit = {
+      mayLeave() {
+        if (disposed || words === undefined) return true;
+        discard.hidden = false;
+        host.querySelector<HTMLElement>('#company-closed-heading')!.focus();
+        return false;
+      },
+    };
+    followForm = visit;
+    signal.addEventListener('abort', () => { if (followForm === visit) followForm = undefined; }, { once: true });
+    listen('keep', signal, () => { discard.hidden = true; selectWords(); });
+    listen('discard', signal, () => {
+      words = undefined;
+      discard.hidden = true;
+      find('closed-words').remove();
+      note.textContent = 'Your introduction was cleared. Open this goal again to continue.';
+      note.focus();
+    });
+    if (focus) selectWords();
+    return true;
+  }
+
   returnToList();
-  return { mayLeave, dispose() { disposed = true; pane?.abort(); host.replaceChildren(); } };
+  return { mayLeave, close, dispose() { disposed = true; pane?.abort(); host.replaceChildren(); } };
 }

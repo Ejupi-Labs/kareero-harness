@@ -18,6 +18,12 @@ use std::{
 #[cfg(test)]
 pub(super) mod tests;
 
+#[cfg(test)]
+thread_local! {
+    /// Ends the review's five minutes after the claim and before the writer.
+    static LAPSE_AFTER_CLAIM: Cell<bool> = const { Cell::new(false) };
+}
+
 const REVIEW_LIFETIME: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
@@ -225,6 +231,19 @@ impl CompanyVisit {
             attestation,
         }));
         Ok(())
+    }
+
+    /// The review is past its deadline and no attempt for it can have
+    /// written: it was never claimed, or every claim stopped before any effect.
+    fn lapsed_without_writing(&self, token: Uuid, now: Instant) -> bool {
+        let ticket = match &self.state {
+            VisitState::Reviewed(review) => review.ticket,
+            VisitState::Submitted(record) if record.disposition == AttemptDisposition::Stopped => {
+                record.ticket
+            }
+            _ => return false,
+        };
+        ticket.token == token && now >= ticket.expires
     }
 
     fn retire_review(&mut self, token: Uuid) -> Result<(), Unavailable> {
@@ -685,7 +704,9 @@ impl Entries {
             self.company_follow_issuer(window, &caller, child, ApplicantPurpose::CompanyReview)?;
         let entries = Arc::clone(self);
         let worker_caller = caller.clone();
+        let turn = self.company_turn().await?;
         let pending = tauri::async_runtime::spawn_blocking(move || {
+            let _turn = turn;
             entries.begin_company_lookup_for(&worker_caller, child, issuer.as_ref(), url)
         })
         .await
@@ -695,11 +716,17 @@ impl Entries {
             .observe_company_source(&pending, read_selected_page(&pending.url))
             .await;
         let result = match value {
-            Ok(value) => {
+            Ok(value) => 'publish: {
                 let entries = Arc::clone(self);
                 let worker_caller = caller.clone();
                 let window = (*window).clone();
+                // The request to the website held no turn.
+                let turn = match self.company_turn().await {
+                    Ok(turn) => turn,
+                    Err(error) => break 'publish Err(error),
+                };
                 tauri::async_runtime::spawn_blocking(move || {
+                    let _turn = turn;
                     if Caller::from_window(&window)? != worker_caller {
                         return Err(Unavailable);
                     }
@@ -861,6 +888,14 @@ impl Entries {
         let Some((attempt, expected)) = claim else {
             return Ok(None);
         };
+        #[cfg(test)]
+        if LAPSE_AFTER_CLAIM.take() {
+            self.with_locked_entry(caller, child, |entry| {
+                let mut visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+                visit.record_mut(token)?.ticket.expires = Instant::now();
+                Ok(())
+            })?;
+        }
         let claim = WriterClaim {
             attempt,
             expected,
@@ -922,8 +957,16 @@ impl Entries {
                     let record = visit.record(token)?;
                     if record.attempt != claim.attempt
                         || record.disposition != AttemptDisposition::Running
-                        || !record.ticket.accepts(token, Instant::now())
-                        || !remained_current(&record.review_continuity)
+                    {
+                        return Err(Unavailable);
+                    }
+                    // The five minutes can end between the claim and here. The
+                    // company store has not been called for this attempt.
+                    if !record.ticket.accepts(token, Instant::now()) {
+                        claim.refused_before_effect.set(true);
+                        return Err(Unavailable);
+                    }
+                    if !remained_current(&record.review_continuity)
                         || record.follow.owner() != writer.owner()
                         || record.follow.goal() != goal
                     {
@@ -1011,6 +1054,26 @@ impl Entries {
             return Err(Unavailable);
         }
         Ok(receipt)
+    }
+
+    /// Answer a submission. A refusal is "not saved" only when that is
+    /// certain, and otherwise stays an error which the caller cannot settle.
+    pub(super) fn company_follow_submission(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        token: Uuid,
+        submitted: Result<follow::FollowReceipt, Unavailable>,
+    ) -> Result<FollowCheck, Unavailable> {
+        submitted.map(FollowCheck::Receipt).or_else(|error| {
+            self.with_locked_entry(caller, child, |entry| {
+                let visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+                visit
+                    .lapsed_without_writing(token, Instant::now())
+                    .then_some(FollowCheck::NotSaved(None))
+                    .ok_or(error)
+            })
+        })
     }
 
     fn check_company_follow_for(

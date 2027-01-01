@@ -385,6 +385,44 @@ fn stale_mixed_pending_and_revised_sources_cannot_return_a_layout() {
     });
 }
 
+/// Another window saved first: a pending request whose expected revision has
+/// been overtaken can never be saved, so the layout does not wait for it.
+#[test]
+fn a_request_which_can_no_longer_be_saved_does_not_hold_back_the_layout() {
+    tauri::async_runtime::block_on(async {
+        for wording_first in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let view = setup(root, false, &Reviews::default()).await;
+            let reversed =
+                |view: &DraftView| request(view, view.head.order.iter().rev().cloned().collect());
+            if wording_first {
+                let mut words = wording_input(&view, "Counted the deliveries again.");
+                words.target.emitted_ordinal = 1;
+                let review = wording::review(root, words).unwrap();
+                wording::stage(root, approved_wording(&review)).unwrap();
+            } else {
+                // The same order as the parent, so that its saving changes nothing.
+                stage(root, request(&view, view.head.order.clone())).unwrap();
+            }
+            // It can still be saved, so the layout waits for it.
+            let current = input(&view, "equal", None);
+            assert_eq!(read_preview(root, &current), Err(Error::ReviewUnavailable));
+            let other = stage(root, reversed(&view)).unwrap();
+            settle(root, &other).unwrap();
+            let latest = reopen(root, &view);
+            assert_ne!(latest.head, view.head);
+            let before = stored_tree(root);
+            let current = input(&latest, "equal", None);
+            assert!(read_preview(root, &current).is_ok(), "{wording_first}");
+            assert_eq!(stored_tree(root), before);
+            // A request for the revision which is now saved holds it back again.
+            stage(root, reversed(&latest)).unwrap();
+            assert_eq!(read_preview(root, &current), Err(Error::ReviewUnavailable));
+        }
+    });
+}
+
 #[test]
 fn layout_wire_requires_closed_named_objects_and_an_explicit_nullable_start() {
     tauri::async_runtime::block_on(async {

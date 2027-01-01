@@ -12,7 +12,7 @@ type RetainedApplication = { reference: Reference; assessmentId: string; inspect
 type Inspectable = { kind: 'can_inspect'; reference: Reference; assessmentId: string; origin: string; reviewDigest: string };
 type Readiness =
   | { kind: 'ready'; retained: RetainedApplication }
-  | { kind: 'not_available' | 'unsupported' | 'needs_pairing' | 'awaiting_person' }
+  | { kind: 'not_available' | 'unsupported' | 'needs_pairing' | 'awaiting_person' | 'address_not_checkable' }
   | Inspectable
   | { kind: 'attempt'; receipt: Readback };
 export type ResolveApplication = (context: DeliveryContext) => Promise<Readiness>;
@@ -98,6 +98,8 @@ export function createNativeApplicationReadiness(call: Invoke = invoke): Resolve
     }
     const origin = safeOrigin(channel.destination);
     if (channel.reason !== 'form_observation_required' || !origin || !digest(channel.reviewDigest)) throw new Error();
+    // No tab is ever asked for an address which no tab can be compared with.
+    if (result.addressNotCheckable === true) return { kind: 'address_not_checkable' };
     const connection = await pairing('status');
     if (connection.status === 'unavailable') throw new Error();
     // No browser form can be filled on this system, so no setup is offered.

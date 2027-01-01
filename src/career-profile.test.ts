@@ -1314,3 +1314,109 @@ it('withdraws the exact pending applicant Review when the profile leaves its own
   expect(root.querySelector('#applicant-setup-heading')).toBeNull(); expect(review).toHaveBeenCalledTimes(1);
   expect(mounted.confirm).not.toHaveBeenCalled();
 });
+
+describe('name and contact details in Career profile', () => {
+  const contactAdapter = () => ({
+    read: vi.fn(async () => ({ state: 'none' as const })),
+    save: vi.fn(async (input: { requestId: string; details: { name: string; email: string; phone: string; place: string; lines: string[] } }) =>
+      ({ outcome: 'saved' as const, revision: input.requestId, details: input.details })),
+  });
+  function show(contactDetails = contactAdapter(), over: Partial<Parameters<typeof createCareerProfile>[0]> = {}) {
+    instance = createCareerProfile({ adapter: { list: async () => ({ ok: true, value: [] }), get: vi.fn(), confirm: vi.fn(), check: vi.fn() },
+      contactDetails, applicantSetup: false, makeId: () => ids[0], onBack: vi.fn(), ...over });
+    instance.mount(root);
+    return contactDetails;
+  }
+  const open = async () => { action('contact-details').click(); await flush(); };
+  const contactButton = (text: string) => Array.from(root.querySelectorAll('button')).find(b => b.textContent === text)!;
+  const name = () => root.querySelector<HTMLInputElement>('#contact-name')!;
+
+  it('returns to Career profile with nothing unsaved after Discard changes, and says so', async () => {
+    const contactDetails = show();
+    await flush();
+    await open();
+    await flush();
+    name().value = 'Rowan';
+    name().dispatchEvent(new Event('input', { bubbles: true }));
+    contactButton('Discard changes').click();
+    await flush();
+    expect(root.textContent).toContain('Your unsaved changes to the contact details were discarded.');
+    expect(root.textContent).not.toContain('which are not saved yet');
+    expect(action('contact-details').textContent).toBe('Name and contact details');
+    expect(document.activeElement).toBe(action('contact-details'));
+    await open();
+    await flush();
+    expect(name().value).toBe('');
+    expect(contactDetails.save).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing until the person opens the page, and returns to the button', async () => {
+    const adapter = show();
+    await flush();
+    expect(adapter.read).not.toHaveBeenCalled();
+    expect(action('contact-details').textContent).toBe('Name and contact details');
+    await open();
+    expect(adapter.read).toHaveBeenCalledOnce();
+    expect(root.querySelector('h1')!.textContent).toBe('Name and contact details');
+    expect((document.activeElement as HTMLElement).dataset.contactFocus).toBe('heading');
+    contactButton('Back to Career profile').click();
+    await flush();
+    expect(document.activeElement).toBe(action('contact-details'));
+    expect(root.textContent).not.toContain('not saved yet');
+  });
+
+  it('keeps unsaved words when the page or Career profile is left, and says so', async () => {
+    show();
+    await open();
+    name().value = 'Rowan'; name().dispatchEvent(new Event('input', { bubbles: true }));
+    contactButton('Back to Career profile').click();
+    await flush();
+    expect(root.textContent).toContain('Your contact details have changes which are not saved yet.');
+    expect(action('contact-details').textContent).toBe('Resume contact details');
+    instance.unmount();
+    root.replaceChildren();
+    instance.mount(root);
+    await flush();
+    await open();
+    expect(name().value).toBe('Rowan');
+  });
+
+  it('stays on the page when a fact list arrives late, and reports a save which ends elsewhere', async () => {
+    const list = deferred<{ ok: true; value: Fact[] }>();
+    const reply = deferred<{ outcome: 'refused'; code: 'not_written' }>();
+    const contactDetails = { ...contactAdapter(), save: vi.fn(() => reply.promise) };
+    show(contactDetails as never, { adapter: { list: () => list.promise, get: vi.fn(), confirm: vi.fn(), check: vi.fn() } });
+    await open();
+    name().value = 'Rowan'; name().dispatchEvent(new Event('input', { bubbles: true }));
+    name().focus();
+    list.resolve({ ok: true, value: [] });
+    await flush();
+    expect(document.activeElement).toBe(name());
+    expect(name().value).toBe('Rowan');
+    contactButton('Save contact details').click();
+    contactButton('Back to Career profile').click();
+    reply.resolve({ outcome: 'refused', code: 'not_written' });
+    await flush();
+    expect(action('contact-details').textContent).toBe('Resume contact details');
+    await open();
+    expect(root.textContent).toContain('Kareero did not save your contact details.');
+  });
+
+  it('is not offered where nothing typed could be kept', async () => {
+    instance = createCareerProfile({ adapter: { list: async () => ({ ok: true, value: [] }), get: vi.fn(), confirm: vi.fn(), check: vi.fn() }, onBack: vi.fn() });
+    instance.mount(root);
+    await flush();
+    expect(root.querySelector('[data-profile-action="contact-details"]')).toBeNull();
+  });
+
+  it('is not offered inside an application', async () => {
+    show();
+    instance.unmount();
+    root.replaceChildren();
+    instance.openFact(root, vi.fn());
+    action('discard-edit').click();
+    await flush();
+    expect(root.querySelector('[data-profile-action="contact-details"]')).toBeNull();
+    expect(action('back-application')).toBeTruthy();
+  });
+});

@@ -387,6 +387,7 @@ pub(in crate::campaign::matching) fn approved(
     tx: &Transaction<'_>,
     assessment: &Receipt,
     at: i64,
+    unread_job: Error,
 ) -> Result<(AdoptedVacancy, OfficialObservation)> {
     let (saved, reviewed, _) = retained_adoption(tx, assessment)?;
     let (evidence, eligibility, observation) =
@@ -410,7 +411,13 @@ pub(in crate::campaign::matching) fn approved(
             vacancy_id: saved.vacancy_id.clone(),
         },
     )
-    .map_err(|_| Error::ReviewUnavailable)?;
+    .map_err(|error| {
+        if error.code == "store_unavailable" {
+            unread_job
+        } else {
+            Error::ReviewUnavailable
+        }
+    })?;
     let [choice] = choices.as_slice() else {
         return Err(Error::ReviewUnavailable);
     };
@@ -442,7 +449,8 @@ pub(in crate::campaign) fn verify_packet_selection(
             "SELECT CASE WHEN length(CAST(id AS BLOB))=36 THEN id END,
                 CASE WHEN length(CAST(digest AS BLOB))=64 THEN digest END,
                 CASE WHEN length(CAST(receipt AS BLOB))<=262144 THEN receipt END
-         FROM requests
+         FROM (SELECT id,digest,
+             CASE WHEN json_valid(receipt) THEN receipt END AS receipt FROM requests)
          WHERE json_extract(receipt,'$.kind')=?1
            AND json_extract(receipt,'$.adoptAssessmentOnly.goalId')=?2
            AND json_extract(receipt,'$.adoptAssessmentOnly.campaignId')=?3
@@ -489,11 +497,13 @@ fn retained_adoption(
     let decision = &assessment.assessment;
     let raw: Option<(String, String, String)> = tx
         .query_row(
-            "SELECT id,receipt,digest FROM requests WHERE json_extract(receipt,'$.kind')=?1
+            "SELECT id,receipt,digest FROM (SELECT rowid AS position,id,digest,
+                 CASE WHEN json_valid(receipt) THEN receipt END AS receipt FROM requests)
+             WHERE json_extract(receipt,'$.kind')=?1
              AND json_extract(receipt,'$.adoptAssessmentOnly.goalId')=?2
              AND json_extract(receipt,'$.adoptAssessmentOnly.campaignId')=?3
              AND json_extract(receipt,'$.adoptAssessmentOnly.assessmentId')=?4
-             ORDER BY rowid DESC LIMIT 1",
+             ORDER BY position DESC LIMIT 1",
             params![
                 ADOPTION_KIND,
                 decision.binding.goal_id.to_string(),
@@ -517,6 +527,17 @@ fn retained_adoption(
         return Err(Error::ReviewUnavailable);
     }
     Ok((saved, reviewed, hash))
+}
+
+/// Whether a record which only an adopted result has cannot be read: the adoption,
+/// the review of it or the review of the older assessment.
+pub(in crate::campaign) fn records_unreadable(tx: &Transaction<'_>, assessment: &Receipt) -> bool {
+    assessment.assessment_only_review_id.is_some_and(|review| {
+        matches!(
+            retained_adoption(tx, assessment),
+            Err(Error::StoreUnavailable)
+        ) || matches!(read_review(tx, review), Err(Error::StoreUnavailable))
+    })
 }
 
 pub(in crate::campaign::matching) fn draft_evidence(

@@ -5,6 +5,7 @@ use crate::{
     },
     application_packet::{self, VersionId},
     controlled_portal::ControlledPortal,
+    goal_agent::application_ways::{self, ApplicationWays, SavedPacket},
     packet_export,
     portal_checkpoint::{self, Action, Failure, View},
 };
@@ -224,6 +225,30 @@ pub(crate) async fn read_approved_application(
 ) -> Result<ApplicationPreview> {
     actions::stored_review(&directory(&app)?, &input.attempt_id, &input.preview_id)
 }
+#[tauri::command]
+pub(crate) async fn describe_application_ways(
+    app: AppHandle,
+    input: SavedPacket,
+) -> Result<ApplicationWays> {
+    let dir = directory(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        application_ways::describe(&dir, &input, crate::companion_delivery_commands::browser)
+            .map_err(|error| error.code)
+    })
+    .await
+    .map_err(|_| "unavailable")?
+}
+
+#[tauri::command]
+pub(crate) async fn open_application_posting(app: AppHandle, input: SavedPacket) -> Result<()> {
+    let dir = directory(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        application_ways::open_posting(&dir, &input, webbrowser::open).map_err(|error| error.code)
+    })
+    .await
+    .map_err(|_| "unavailable")?
+}
+
 #[tauri::command]
 pub(crate) async fn review_portal_checkpoint(
     app: AppHandle,

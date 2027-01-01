@@ -2,6 +2,7 @@ import { exactOperation } from './campaign-cv-draft';
 import { sameGraphicalVersion } from './goal-graphical-history';
 import { validGraphicalReview, type GraphicalReview, type GraphicalFileService, type SavedFileContents, type SavedGraphicalReview } from './campaign-cv-graphical-file';
 import { denseArray, fields, matches } from './campaign-cv-layout';
+import { isLaterVersion, sameContactDetails, twoColumnLines } from './document-lines';
 import { distinctGeneratedVersion } from './campaign-material-document';
 import { sameMaterialReview, type MaterialReview } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
@@ -12,7 +13,7 @@ import { SavedCvReceipts } from './saved-cv-receipt';
 
 export type SavedCvPair =
   | { state: 'matched'; plain: { document: SavedDocument; paragraphs: string[] }; graphical: SavedFileContents; equivalent: boolean }
-  | { state: 'missing' | 'held' | 'words' | 'graphical' | 'plain' };
+  | { state: 'missing' | 'held' | 'words' | 'graphical' | 'plain' | 'later' };
 
 function sameSource(plain: MaterialReview, graphical: SavedGraphicalReview) {
   const { revision, binding: { scope: { context, publication } } } = graphical.composition;
@@ -21,7 +22,7 @@ function sameSource(plain: MaterialReview, graphical: SavedGraphicalReview) {
     campaignId === context.campaignId && pantaContextId === context.pantaContextId &&
     assessmentId === context.assessmentId && matches(selection, context.selection) &&
     matches(plain.draft.eligibility.observationRevision, publication) &&
-    matches(plain.draft.paragraphs, graphical.paragraphs);
+    matches(plain.draft.paragraphs, graphical.paragraphs) && sameContactDetails(plain.draft, graphical);
 }
 
 export function createSavedCvPairs(call: Invoke, goalId: string, receipts: SavedCvReceipts,
@@ -113,8 +114,9 @@ export function createSavedCvPairs(call: Invoke, goalId: string, receipts: Saved
     try {
       const graphical = await Promise.race([readGraphical(goalId, original), interrupted]);
       if (!current()) return { state: 'held' };
+      if (graphical && !graphical.ok && isLaterVersion(graphical.reason)) return { state: 'later' };
       if (!graphical?.ok || !fields(graphical.value, ['paragraphs', 'previewPng']) ||
-          !matches(graphical.value.paragraphs, original.paragraphs.map(row => row.text)) ||
+          !matches(graphical.value.paragraphs, twoColumnLines(original).map(row => row.text)) ||
           !validSavedPhotoPreview(graphical.value.previewPng, original.photo)) return { state: 'graphical' };
 
       failure = 'held';

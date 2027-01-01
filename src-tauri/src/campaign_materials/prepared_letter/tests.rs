@@ -416,10 +416,9 @@ fn exercise_personal_opening(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_session() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let mut request = application(root);
     let original = owner::save_short(&applicant);
@@ -445,7 +444,7 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     let mut earlier = request.clone();
     earlier.operation_id = Some(Uuid::new_v4());
     let first_intent = preparation::with_current(config, root, |guard| {
-        with_sources(root, &earlier, |draft, _| {
+        with_sources(root, &earlier, None, |draft, _| {
             guard.original_expectation(inputs(&draft))
         })
     })
@@ -484,7 +483,7 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     }
     let frozen = claimed(root, operation);
     assert!(frozen.0.contains("Use short sentences."));
-    assert_eq!(frozen.1, original_bytes(&local.letter).unwrap());
+    assert_eq!(frozen.1, original_bytes(&local.letter, None).unwrap());
     let document = String::from_utf8_lossy(&frozen.1);
     for text in [
         &request.facts[0].wording,
@@ -522,9 +521,10 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
     // Start the retry after its first empty lookup. The other caller has now
     // finished and the direction has been withdrawn before this admission.
     let stable = material_and_document_bytes(root);
-    let winner = prepare_after_miss(&reopened, config, root, &request, &initial.intent).unwrap();
+    let winner =
+        prepare_after_miss(&reopened, config, root, &request, &initial.intent, None).unwrap();
     assert_eq!(json!(winner), snapshot);
-    assert!(prepare_after_miss(&reopened, config, root, &earlier, &next.intent).is_err());
+    assert!(prepare_after_miss(&reopened, config, root, &earlier, &next.intent, None).is_err());
     assert!(save(&reopened, config, root, operation).is_err());
     assert!(material_and_document_bytes(root) == stable);
     active_document::recover_original(root, config, &request, &initial.intent, &snapshot);
@@ -634,10 +634,9 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_changed_direction_precedes_the_material_operation_and_does_not_claim_a_result() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let request = application(root);
     let reviews = Reviews::default();

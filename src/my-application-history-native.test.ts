@@ -70,3 +70,11 @@ it('requires a withdrawal to be undated before invoking any operation', async ()
   expect(await native.check(id(2), dated, () => true)).toEqual({ status: 'unconfirmed' });
   expect(invoke).not.toHaveBeenCalled();
 });
+
+it('says that a save which waited too long was not saved, and nothing new about a check', async () => {
+  const invoke = vi.fn<Invoke>().mockRejectedValue('busy');
+  const native = createOpenApplicationNative(child, invoke).myHistory;
+  expect(await native.save(id(2), intent, () => true)).toEqual({ status: 'not_saved' });
+  expect(await native.check(id(2), intent, () => true)).toEqual({ status: 'unconfirmed' });
+  expect(await native.read(id(2), draft, () => true)).toEqual({ status: 'unavailable' });
+});

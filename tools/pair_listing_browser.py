@@ -3,14 +3,19 @@
 
 import argparse
 import contextlib
+import errno
 import fcntl
+import grp
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import re
+import shlex
 import stat
+import struct
 import sys
 import uuid
 
@@ -42,6 +47,219 @@ def absolute(value):
     return path
 
 
+# The file systems of this computer. A network file system asks another computer
+# who belongs to a group.
+LOCAL_FILE_SYSTEMS = {"ext2", "ext3", "ext4", "btrfs", "xfs", "tmpfs", "f2fs", "zfs", "bcachefs", "ecryptfs"}
+
+
+USER_RECORD_FOLDERS = (
+    "/etc/userdb",
+    "/run/userdb",
+    "/run/host/userdb",
+    "/usr/local/lib/userdb",
+    "/usr/lib/userdb",
+)
+
+
+def list_which_may_be_absent(path):
+    """A list which is not there adds no entry; any other failure tells nothing."""
+    try:
+        return Path(path).read_text()
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError):
+        return None
+
+
+def user_records(folders, administrator):
+    """The names of the files in systemd's user record folders. A folder which
+    only its administrator may open is left unseen, as the contract says. Any
+    other which cannot be read tells nothing."""
+    names = []
+    for folder in folders:
+        try:
+            names.extend(os.listdir(folder))
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            try:
+                found = os.stat(folder)
+            except OSError:
+                return None
+            if found.st_uid != administrator or found.st_mode & 0o022:
+                return None
+        except OSError:
+            return None
+    return names
+
+
+def account_lists(user, group):
+    """What this computer says about one account and one group. A test replaces it."""
+    lists = {}
+    for name, path in (
+        ("name_services", "/etc/nsswitch.conf"),
+        ("accounts", "/etc/passwd"),
+        ("groups", "/etc/group"),
+    ):
+        try:
+            lists[name] = Path(path).read_text()
+        except (OSError, UnicodeError):
+            lists[name] = None
+    lists["alternate_accounts"] = list_which_may_be_absent("/usr/lib/passwd")
+    lists["alternate_groups"] = list_which_may_be_absent("/usr/lib/group")
+    lists["user_records"] = user_records(USER_RECORD_FOLDERS, 0)
+    try:
+        os.lstat("/var/lib/sss/pipes/nss")
+        lists["directory_service_running"] = True
+    except FileNotFoundError:
+        lists["directory_service_running"] = False
+    except OSError:
+        lists["directory_service_running"] = True
+    try:
+        lists["account_name"] = pwd.getpwuid(user).pw_name
+    except (KeyError, OSError):
+        lists["account_name"] = None
+    try:
+        found = grp.getgrgid(group)
+        lists["group"] = (found.gr_name, list(found.gr_mem))
+    except (KeyError, OSError):
+        lists["group"] = None
+    return lists
+
+
+def local_sources(services, directory_service_running):
+    """The sources of accounts and groups, or None unless every one of them is of
+    this computer."""
+    named, found = set(), set()
+    for line in services.splitlines():
+        database, colon, sources = line.split("#", 1)[0].partition(":")
+        database = database.strip()
+        if not colon or database not in ("passwd", "group", "initgroups"):
+            continue
+        # An action such as [NOTFOUND=return] names no source.
+        for source in re.sub(r"\[[^\]]*(\]|$)", " ", sources).split():
+            local = source in ("files", "compat", "systemd", "altfiles", "mymachines")
+            if not local and not (source == "sss" and not directory_service_running):
+                return None
+            named.add(database)
+            found.add(source)
+    return found if {"passwd", "group"} <= named else None
+
+
+def entries(text, fields):
+    """Every entry, or None when a line cannot be understood. A line which
+    starts with + or - asks a directory service."""
+    found = [line.split(":") for line in text.split("\n") if line and not line.startswith("#")]
+    if any(len(entry) != fields or entry[0].startswith(("+", "-")) for entry in found):
+        return None
+    return found
+
+
+def group_is_theirs_alone(user, group, lists):
+    name, resolved = lists["account_name"], lists["group"]
+    if (
+        name is None
+        or resolved is None
+        or resolved[0] != name
+        or any(member != name for member in resolved[1])
+        or any(lists[key] is None for key in ("name_services", "accounts", "groups"))
+    ):
+        return False
+    sources = local_sources(lists["name_services"], lists["directory_service_running"])
+    if sources is None:
+        return False
+    account_list, group_list = lists["accounts"], lists["groups"]
+    if "altfiles" in sources:
+        if lists["alternate_accounts"] is None or lists["alternate_groups"] is None:
+            return False
+        account_list += "\n" + lists["alternate_accounts"]
+        group_list += "\n" + lists["alternate_groups"]
+    if "systemd" in sources:
+        theirs = {name, str(user), str(group)}
+        records = lists["user_records"]
+        if records is None or any(theirs & set(record.rsplit(".", 1)[0].split(":")) for record in records):
+            return False
+    accounts, groups = entries(account_list, 7), entries(group_list, 4)
+    if accounts is None or groups is None:
+        return False
+    number = re.compile("[0-9]+").fullmatch
+    if not all(number(entry[2]) and number(entry[3]) for entry in accounts):
+        return False
+    if not all(number(entry[2]) for entry in groups):
+        return False
+    own = [entry for entry in accounts if entry[0] == name]
+    if not own or any((int(entry[2]), int(entry[3])) != (user, group) for entry in own):
+        return False
+    if any(entry[0] != name and int(entry[3]) == group for entry in accounts):
+        return False
+    listed = [entry for entry in groups if int(entry[2]) == group]
+    return bool(listed) and all(
+        entry[0] == name and set(entry[3].split(",")) <= {"", name} for entry in listed
+    )
+
+
+def on_this_computer(path):
+    kind, longest = None, -1
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as mounts:
+        for line in mounts:
+            head, _, tail = line.partition(" - ")
+            point = re.sub(r"\\([0-7]{3})", lambda code: chr(int(code[1], 8)), head.split()[4])
+            # A later mount at the same point hides the earlier one.
+            if (path == Path(point) or Path(point) in path.parents) and len(point) >= longest:
+                kind, longest = tail.split()[0], len(point)
+    return kind in LOCAL_FILE_SYSTEMS
+
+
+def access_list_adds_nobody(path, user, group):
+    """Read the kernel's form of a POSIX access control list."""
+    try:
+        data = os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
+    except OSError as error:
+        return error.errno in (errno.ENODATA, errno.ENOTSUP)
+    if len(data) < 4 or (len(data) - 4) % 8 or struct.unpack_from("<I", data)[0] != 2:
+        return False
+    found = list(struct.iter_unpack("<HHI", data[4:]))
+    mask = next((permissions for tag, permissions, _ in found if tag == 0x10), 2)
+    for tag, permissions, number in found:
+        if tag in (0x02, 0x08):
+            if permissions & mask & 2 and number != (user if tag == 0x02 else group):
+                return False
+        elif tag not in (0x01, 0x04, 0x10, 0x20):
+            return False
+    return True
+
+
+def only_owner_writes(path, metadata):
+    """Whether the permission bits and access control list let no other account
+    write. A group of the user's own with no other member adds nobody."""
+    if metadata.st_mode & 0o002:
+        return False
+    if not metadata.st_mode & 0o020:
+        return True
+    user, group = os.getuid(), metadata.st_gid
+    return (
+        group_is_theirs_alone(user, group, account_lists(user, group))
+        and on_this_computer(path)
+        and access_list_adds_nobody(path, user, group)
+    )
+
+
+def shared_directory(path, owner):
+    refused = (
+        f"{path} is shared: other accounts can change it, or Kareero could not confirm "
+        "that only yours can. It was not used."
+    )
+    if owner != os.getuid():
+        return RegistrationError(
+            f"{refused} It belongs to the system, so an administrator has to change it. "
+            "You can also use a place which is not below it."
+        )
+    return RegistrationError(
+        f"{refused} Remove write permission for the group and others with: "
+        f"chmod go-w {shlex.quote(str(path))} and run the command again."
+    )
+
+
 def ensure_directory(path):
     # Accept a user's normal home, system ancestors, and sticky temp roots used
     # by isolated profiles. Nothing writable by another user may parent a file.
@@ -52,14 +270,15 @@ def ensure_directory(path):
             pass
         metadata = directory.lstat()
         sticky_root = metadata.st_uid == 0 and bool(metadata.st_mode & stat.S_ISVTX)
-        if (
-            not stat.S_ISDIR(metadata.st_mode)
-            or metadata.st_uid not in (0, os.getuid())
-            or (metadata.st_mode & 0o022 and not sticky_root)
-        ):
+        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid not in (0, os.getuid()):
             raise RegistrationError(f"Untrusted directory: {directory}")
-    if path.lstat().st_uid != os.getuid() or path.lstat().st_mode & 0o022:
+        if not sticky_root and not only_owner_writes(directory, metadata):
+            raise shared_directory(directory, metadata.st_uid)
+    metadata = path.lstat()
+    if metadata.st_uid != os.getuid():
         raise RegistrationError(f"A user-owned directory is required: {path}")
+    if not only_owner_writes(path, metadata):
+        raise shared_directory(path, metadata.st_uid)
 
 
 def read_file(path, limit, mode=None):
@@ -344,6 +563,12 @@ def main():
     if args.action == "uninstall" and not app.is_dir():
         raise RegistrationError("No matching managed installation was found.")
     ensure_directory(app)
+    # The receiver reads only a data folder which no group can write to.
+    if args.action == "install" and app.lstat().st_mode & 0o022:
+        raise RegistrationError(
+            f"Kareero's own folder {app} can be changed by a group. Nothing was paired. "
+            "Open Kareero once, which makes the folder private again, and run the command again."
+        )
     record_path = app / "listing-host-install.json"
     with contextlib.ExitStack() as stack:
         # Firefox discovers the same manifest from every XDG data root sharing

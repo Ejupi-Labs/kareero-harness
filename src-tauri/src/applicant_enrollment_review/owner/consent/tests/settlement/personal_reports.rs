@@ -59,10 +59,9 @@ fn assert_unused_report_storage(location: &Path, config: &Path, writing: &Path) 
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn fresh_confirmation_proves_unused_report_storage_without_initializing_it() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let writing = confirmed(&location, &config);
     assert_unused_report_storage(&location, &config, &writing);
     println!(
@@ -71,10 +70,9 @@ fn fresh_confirmation_proves_unused_report_storage_without_initializing_it() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn report_purpose_lends_only_its_original_writing_owner_and_never_assessment_access() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let _writing = confirmed(&location, &config);
     let authority = FirstApplicantAuthority::new(config.clone());
     let goal = Uuid::new_v4();
@@ -109,10 +107,9 @@ fn report_purpose_lends_only_its_original_writing_owner_and_never_assessment_acc
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_lost_or_replaced_unused_witness_cannot_be_rebuilt_by_open_or_save() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let writing = confirmed(&location, &config);
     let record = config.join("applicant-enrollment").join(RECORD);
     let original = fs::read(&record).unwrap();
@@ -154,10 +151,9 @@ fn a_lost_or_replaced_unused_witness_cannot_be_rebuilt_by_open_or_save() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_missing_file() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let writing = confirmed(&location, &config);
     let record = config.join("applicant-enrollment").join(RECORD);
     let unused = fs::read(&record).unwrap();
@@ -238,10 +234,9 @@ fn deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_mis
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_restored() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let writing = confirmed(&location, &config);
     let record = config.join("applicant-enrollment").join(RECORD);
     let spent = config
@@ -289,10 +284,9 @@ fn a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_rest
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let writing = confirmed(&location, &config);
     let record = config.join("applicant-enrollment").join(RECORD);
     let spent = config
@@ -360,6 +354,7 @@ fn refuses_a_change_within_one_answer(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_change_between_two_checks_of_one_answer_is_refused_in_that_answer() {
     use std::{cell::Cell, io::Write, rc::Rc};
     type ChangedOriginal = (PathBuf, fn(&Path));
@@ -374,9 +369,7 @@ fn a_change_between_two_checks_of_one_answer_is_refused_in_that_answer() {
         let mut file = fs::OpenOptions::new().append(true).open(original).unwrap();
         file.write_all(b" ").unwrap();
     }
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let writing = confirmed(&location, &config);
     with_protected_writing(
         &config,
@@ -477,10 +470,9 @@ fn confirmed_for_writing(location: &Path, config: &Path) -> PathBuf {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn recorded_applications_are_read_and_changed_after_the_disk_is_renumbered() {
-    if isolated_application_paths().is_none() {
-        return;
-    }
+    isolated_application_paths();
     // The new numbers reach every thread, so the journey has its own process.
     let (_, module) = module_path!().split_once("::").unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
@@ -512,6 +504,18 @@ fn recorded_applications_are_read_and_changed_after_the_disk_is_renumbered() {
     );
 }
 
+#[test]
+#[ignore = "needs an isolated account"]
+fn each_fact_of_a_first_report_save_refuses_in_its_own_answer() {
+    let (location, config) = isolated_application_paths();
+    let writing = confirmed_for_writing(&location, &config);
+    assert_unused_report_storage(&location, &config, &writing);
+    crate::saved_goal_entries::refuse_each_fact_of_a_first_report_save(&location, &config);
+    println!(
+        "\nKAREERO_REPORT_STORAGE_CHECK each_fact_of_a_first_report_save_refuses_in_its_own_answer"
+    );
+}
+
 const ORDINARY_RECEIPTS: &str = "ordinary-report-receipts.json";
 
 #[test]
@@ -519,8 +523,7 @@ const ORDINARY_RECEIPTS: &str = "ordinary-report-receipts.json";
 fn save_reports_from_the_actual_selected_goal() {
     use crate::saved_goal_entries::write_ordinary_reports;
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
-    let (location, config) =
-        isolated_application_paths().expect("marked isolated Linux account case");
+    let (location, config) = isolated_application_paths();
     let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
     let writing = confirmed_for_writing(&location, &config);
     println!("\nKAREERO_REPORT_PROGRESS writer enrollment");
@@ -548,8 +551,7 @@ fn save_reports_from_the_actual_selected_goal() {
 fn read_reports_from_the_actual_selected_goal_in_a_new_process() {
     use crate::saved_goal_entries::{OrdinaryReportEvidence, read_ordinary_reports};
     use std::os::unix::fs::OpenOptionsExt;
-    let (location, config) =
-        isolated_application_paths().expect("marked isolated Linux account case");
+    let (location, config) = isolated_application_paths();
     let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
     let receipt_path = case.join(ORDINARY_RECEIPTS);
     let file = fs::OpenOptions::new()
@@ -576,8 +578,7 @@ fn with_original_report_handoff(
     visit: impl FnOnce(&Path, &Path, &crate::saved_goal_entries::OrdinaryReportEvidence),
 ) {
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
-    let (location, config) =
-        isolated_application_paths().expect("marked isolated Linux account case");
+    let (location, config) = isolated_application_paths();
     let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
     let receipt_path = case.join(ORDINARY_RECEIPTS);
     let open = || {

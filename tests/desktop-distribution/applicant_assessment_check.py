@@ -56,6 +56,9 @@ CASES["writing-return"] = (WRITING + "writing_command::restart::"
                            "lost_writing_reply_recovers_the_original_source_after_writer_exit")
 CHECKS.update({name: "KAREERO_WRITING_CHECK " + name for name in (*SETUP, *COEXISTENCE, *COMMANDS)})
 CHECKS["writing-return"] = "KAREERO_WRITING_CHECK fresh-reader confirmed=1 sources=1"
+WRITING_FACTS = "each_fact_of_the_writing_pair_refuses_in_its_own_answer"
+CASES[WRITING_FACTS] = WRITING + "store_initialization::" + WRITING_FACTS
+CHECKS[WRITING_FACTS] = "KAREERO_WRITING_CHECK " + WRITING_FACTS
 LETTER_CUSTODY = (
     "writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effects",
     "writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_historical_body",
@@ -79,8 +82,7 @@ CASES.update({name: "campaign_materials::catalogue::local_letter_access::" + nam
 # sanitized completion only after the external proof accepts the exact test.
 CHECKS.update({name: "KAREERO_LOCAL_LETTER_CHECK " + name for name in LOCAL_LETTER_CASES})
 SETTLEMENT = "applicant_enrollment_review::owner::consent::tests::settlement::"
-# Without a synthetic account these return early and still pass, so each one
-# reports its own completion and is accepted only with it.
+# Each of these reports its own completion and is accepted only with it.
 RENUMBERED = {
     SETTLEMENT: ("a_renumbered_disk_keeps_the_applicant_verified_after_a_restart",),
     PARENT + "personal_opening::": (
@@ -94,11 +96,13 @@ RENUMBERED = {
         "a_renumbered_disk_does_not_admit_copied_storage",
         "a_renumbered_disk_does_not_admit_another_applicants_storage",),
 }
-PERSONAL_REFUSAL = {
+PERSONAL_LETTERS = {
     "campaign_materials::letter_draft::tests::local_access::": (
-        "a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending",),
+        "a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending",
+        "a_personal_letter_and_its_edit_end_with_the_details_which_are_no_input_of_its_preparation",
+        "a_personal_letter_which_fits_only_without_its_details_is_refused_before_anything_is_kept",),
 }
-for prefix, names in (*RENUMBERED.items(), *PERSONAL_REFUSAL.items()):
+for prefix, names in (*RENUMBERED.items(), *PERSONAL_LETTERS.items()):
     CASES.update({name: prefix + name for name in names})
     CHECKS.update({name: "KAREERO_ACCOUNT_CHECK " + name for name in names})
 LETTER_OWNER_ENTRY = (
@@ -154,6 +158,11 @@ SOURCE_PROCESS_CASES = (
     "source_check_rejects_stale_evidence_held_by_another_process",
     "first_source_check_can_commit_before_a_later_check",
 )
+COMPANY_PAGE_FACTS = "each_fact_of_a_company_page_guard_refuses_in_its_own_answer"
+NOTE_EDITOR_FACTS = "each_fact_of_a_note_editor_refuses_in_its_own_answer"
+PAGE_SAVE_FACTS = "each_fact_of_a_company_page_save_refuses_in_its_own_answer"
+WATCH_SHORTAGE = "a_shortage_of_file_watches_says_what_was_written"
+TURNS = "a_company_command_which_arrives_during_another_waits_its_turn"
 SELECTED_EMPLOYER = "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal"
 COLD_EMPLOYER = "KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1"
 SOURCE_CHECKS = {
@@ -164,9 +173,16 @@ SOURCE_CHECKS = {
         "KAREERO_COMPANY_SHELF_CHECK source same=1 roundtrip=1",
     **{name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in SOURCE_PROCESS_CASES},
     NAMED_PAGE: "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
+    COMPANY_PAGE_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + COMPANY_PAGE_FACTS,
+    NOTE_EDITOR_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + NOTE_EDITOR_FACTS,
+    PAGE_SAVE_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + PAGE_SAVE_FACTS,
+    WATCH_SHORTAGE: "KAREERO_COMPANY_WRITE_CHECK " + WATCH_SHORTAGE,
+    TURNS: "KAREERO_COMPANY_WRITE_CHECK " + TURNS,
 }
 CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASES else "") + name
               for name in SOURCE_CHECKS})
+CASES.update({name: SOURCE_OWNER + "held_pair::" + name
+              for name in (COMPANY_PAGE_FACTS, NOTE_EDITOR_FACTS, PAGE_SAVE_FACTS, WATCH_SHORTAGE, TURNS)})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
 DISCOVERY_FEATURE = "protected-employer-discovery"
@@ -217,6 +233,7 @@ EMPLOYER_TRANSACTION_CASES = {
     "original_account_reopens_the_pending_request_and_anchors_its_exact_successor": "tests",
     "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
     REINSTATEMENT_TRANSACTION: "transaction_tests",
+    "each_fact_of_a_decision_write_refuses_in_its_own_answer": "transaction_tests",
 }
 EMPLOYER_STORAGE = (*ENROLLED_EMPLOYER_CASES, *EMPLOYER_TRANSACTION_CASES)
 COMPANY_FAILURE_CASES = (*COMPANY_CASES, *EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES)
@@ -234,6 +251,7 @@ REPORT_STORAGE = (
     "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
     "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered",
     "a_change_between_two_checks_of_one_answer_is_refused_in_that_answer",
+    "each_fact_of_a_first_report_save_refuses_in_its_own_answer",
 )
 CASES.update({name: REPORT_OWNER + name for name in REPORT_STORAGE})
 CHECKS.update({name: "KAREERO_REPORT_STORAGE_CHECK " + name for name in REPORT_STORAGE})
@@ -325,6 +343,8 @@ COMPANY_PANIC_SOURCES = {
     "src/saved_goal_entries/application_history/tests.rs": ("report-fixture", 1200, ("company-existing",)),
     "src/saved_goal_entries/application_history/tests/report_revisions_visit.rs":
         ("report-revisions", 512, ("company-existing",)),
+    "src/saved_goal_entries/feature/company_records/employer_tests/renumbered_visit/overlapping_visit.rs":
+        ("company-turn", 512, (TURNS,)),
 }
 
 EMPLOYER_RETURN_PANIC_SOURCES = {
@@ -337,6 +357,224 @@ EMPLOYER_RETURN_PANIC_SOURCES = {
     ("src/applicant_enrollment_review/owner/consent/tests/settlement/personal_reports/"
      "accepted_campaign_mail.rs"): ("registered-accepted-mail", 256, EMPLOYER_RETURN),
 }
+
+# These tests fail without an account, so a pass is the proof and they report nothing else.
+SETUP_ACCOUNT = {
+    WRITING: (
+        "absent_original_is_held_without_bootstrap",
+        "another_config_route_does_not_inherit_the_original",
+        "committed_but_unpublished_original_is_held_without_recovery",
+        "completed_old_return_remains_a_success_value_after_retirement",
+        "different_workspace_or_busy_original_is_held",
+        "first_settled_original_is_eligible_without_reading_writing_contents",
+        "historical_original_is_held_when_distinct_same_name_applicant_is_selected",
+        "incomplete_publication_is_held_without_repair",
+        "independently_settled_original_is_eligible_after_cold_reopening",
+        "moved_and_restored_original_during_projection_cannot_release_eligible",
+        "retired_visit_does_not_open_and_existing_return_conflates_held",
+        "returning_to_original_with_later_selection_is_held",
+        "same_named_replacement_writing_root_is_held_without_repair",
+        "stale_leave_and_old_completion_preserve_new_visit_and_page_replacement_stops_open",
+        "suspension_while_original_custody_is_held_preserves_new_visit_and_cleans_up",
+        "suspension_winning_before_native_opener_never_opens_the_settlement",
+    ),
+    WRITING + "protected_operation::": (
+        "account_writer_winning_before_candidate_use_never_opens_the_settlement",
+        "different_same_name_selection_after_completed_use_withholds_old_delivery",
+        "different_same_name_selection_wins_before_admission",
+        "directory_reader_winning_before_protected_mutation_does_not_change_advisory_eligibility",
+        "directory_writer_winning_before_protected_read_does_not_change_advisory_eligibility",
+        "original_applicant_with_new_generation_after_completed_use_withholds_old_delivery",
+        "page_replacement_refuses_old_queued_and_completed_uses_without_reopening_them",
+        "protected_mutation_excludes_even_shared_writing_custody_after_registry_close",
+        "protected_read_keeps_account_and_control_after_registry_close_and_shares_only_writing_reads",
+        "retirement_after_completed_use_withholds_delivery_and_preserves_a_newer_visit",
+        "retirement_during_candidate_use_releases_custody_without_reviving_the_old_visit",
+        "retirement_winning_before_candidate_admission_never_enters_protected_data",
+        "returning_to_the_same_applicant_with_a_new_generation_wins_before_admission",
+        "uncontended_candidate_enters_current_original_and_leaves_every_store_unchanged",
+    ),
+    WRITING + "store_initialization::": (
+        "closed_genesis_without_settled_owner_never_qualifies_as_empty",
+        "displaced_complete_owner_and_pair_do_not_authorize_another_initialization",
+        "explicit_initialization_creates_a_closed_original_pair_and_cold_empty",
+        "hard_linked_original_candidates_never_gain_custody",
+        "incoherent_initial_head_is_unavailable_without_repair",
+        "interrupted_prepared_pair_never_qualifies_as_empty_or_reusable_creation",
+        "interrupted_reservation_never_qualifies_as_empty_or_reusable_creation",
+        "lost_reservation_does_not_authorize_another_initialization",
+        "missing_or_replaced_settlement_and_pair_are_never_reported_empty",
+        "movement_and_restoration_during_read_and_before_release_withhold_empty",
+        "passive_open_and_check_never_create_a_store",
+        "same_named_replacement_cannot_initialize_the_original_namespace",
+        "shared_or_contended_custody_cannot_initialize",
+        "symlink_namespace_cannot_open_or_adopt_an_unrelated_target",
+        "temporary_movement_during_an_assessment_visit_retires_first_use",
+        "unconfirmed_named_applicant_cannot_create_a_namespace",
+        "unqualified_existing_pair_and_unsupported_witness_are_never_adopted",
+    ),
+    WRITING + "store_initialization::setup::": (
+        "a_second_setup_during_creation_changes_nothing",
+        "applicant_confirmed_without_storage_sets_it_up_once",
+        "setup_finishes_an_interrupted_first_enrollment_preparation",
+        "setup_finishes_cut_short_and_partly_removed_leftovers",
+        "setup_never_follows_a_linked_storage_name",
+        "setup_refuses_storage_that_is_not_this_applicants_unfinished_creation",
+        "setup_retries_after_each_of_its_own_interruptions",
+    ),
+}
+SAVE_ACCOUNT = {
+    WRITING + "store_initialization::direction_history::": (
+        "actual_direction_changes_preserve_prior_assessments_and_authority_denials",
+        "another_same_named_selection_cannot_read_or_change_a_saved_direction",
+        "cold_check_after_withdrawal_reopens_original_source_and_receipt_without_writes",
+        "competing_revisions_italian_wins_then_swiss_french_is_reapplied",
+        "competing_revisions_swiss_french_wins_then_italian_is_reapplied",
+        "exact_first_save_records_one_operation_one_revision_and_readable_source",
+        "exact_unicode_scalar_limit_and_line_feed_are_preserved",
+        "interrupted_closed_successor_recovers_the_exact_receipt_and_source",
+        "interrupted_durable_intent_is_checkable_but_has_no_effective_direction",
+        "invalid_wording_or_language_never_records_a_reusable_intent",
+        "read_access_and_real_contenders_never_admit_a_direction_mutation",
+        "retired_completion_cannot_publish_but_its_exact_settlement_remains_checkable",
+        "revise_withdraw_and_replay_keep_original_outcomes_separate_from_current_head",
+    ),
+    WRITING + "store_initialization::direction_history::finish_interrupted::": (
+        "finishing_refuses_a_database_that_the_history_does_not_describe",
+        "finishing_that_stops_again_can_be_repeated",
+        "history_entry_cut_short_by_a_failed_write_is_finished",
+        "save_stopped_before_its_request_is_witnessed_is_finished",
+        "save_stopped_before_its_request_reaches_storage_is_discarded",
+        "save_stopped_before_its_result_is_witnessed_is_finished",
+        "save_stopped_before_its_result_reaches_storage_is_finished",
+        "save_stopped_between_its_transactions_is_finished",
+        "save_stopped_inside_a_transaction_is_restored_and_finished",
+        "stopped_revision_restores_earlier_sources_and_applies_the_confirmed_change",
+    ),
+    WRITING + "store_initialization::direction_history::reopen_history::": (
+        "a_witnessed_pending_intent_blocks_a_second_mutation",
+        "first_pending_is_discovered_without_an_operation_identifier",
+        "interruption_after_intent_pair_commit_is_unavailable_without_repair",
+        "interruption_after_successor_pair_commit_is_unavailable_without_repair",
+        "interruption_before_intent_pair_commit_is_unavailable_without_repair",
+        "interruption_before_successor_pair_commit_is_unavailable_without_repair",
+        "missing_corrupt_or_displaced_history_witness_never_confers_authority",
+        "original_pair_rollback_cannot_erase_pending_intent_with_unchanged_head",
+        "same_original_pair_rollback_cannot_restore_an_earlier_active_direction",
+        "settled_lost_reply_is_discovered_and_checked_without_an_operation_identifier",
+        "withdrawn_source_and_add_keep_distinct_history_on_cold_discovery",
+    ),
+    WRITING + "writing_command::": (
+        "a_confirmed_applicant_sets_up_missing_storage_and_keeps_what_is_saved",
+        "an_interrupted_save_is_finished_only_by_its_own_command",
+    ),
+}
+ENROLLMENT_ACCOUNT = {
+    "applicant_enrollment_bootstrap::linux::tests::": (
+        "journal_admission_rejects_an_unrelated_held_empty_registry_in_a_passive_comparison",
+    ),
+    "applicant_enrollment_review::owner::consent::tests::": (
+        "a_busy_original_registry_prevents_even_the_journal_start_until_the_same_person_continues",
+        "a_cooperating_workspace_holder_stops_the_child_until_the_same_person_continues",
+        "a_profile_is_needed_until_confirmed_and_unverified_once_its_receipt_fails",
+        "admitted_named_pair_finishes_before_a_waiting_withdrawal_without_releasing_its_reply",
+        "binding_admitted_before_withdrawal_commits_once_without_releasing_the_retired_reply",
+        "cold_start_preserves_the_original_durable_registry_without_authorizing_its_peer",
+        "cold_start_preserves_the_original_registry_attempt_without_replacing_the_person",
+        "deliberate_named_confirmation_lends_the_original_frozen_presentation_once",
+        "first_same_name_contender_wins_the_original_scope",
+        "losing_the_real_registry_watch_after_journal_creation_withholds_the_pair_record",
+        "losing_the_real_registry_watch_before_journal_admission_preserves_the_original",
+        "moving_and_restoring_the_workspace_before_registry_admission_preserves_the_reservation",
+        "moving_the_workspace_after_registry_admission_attributes_only_the_original_file",
+        "named_confirmation_binds_the_original_registry_to_its_frozen_applicant",
+        "named_confirmation_orders_withdrawal_after_admission_and_withholds_the_retired_reply",
+        "named_confirmation_prepares_only_its_original_empty_registry_pair",
+        "named_confirmation_refuses_a_substituted_and_restored_workspace",
+        "named_enrollment_rejects_a_valid_frame_for_a_different_registry_reservation",
+        "named_enrollment_withholds_initialization_after_journal_content_is_changed_and_restored",
+        "named_enrollment_withholds_initialization_after_main_content_is_changed_and_restored",
+        "named_first_use_replays_the_owned_receipt_after_back_and_holds_a_fresh_owner",
+        "named_first_use_withdrawal_between_leaves_holds_the_original_preparation",
+        "named_pair_interruption_after_workspace_reservation_stays_held_on_the_original",
+        "named_review_is_distinct_and_cannot_prepare_even_with_internal_references",
+        "real_account_review_and_withdrawal_leave_the_isolated_application_untouched",
+        "second_same_name_contender_wins_the_original_scope",
+        "the_confirmed_person_prepares_only_the_original_child_and_two_empty_files",
+        "the_journal_holds_the_original_registry_at_start_creation_and_durable_record",
+        "withdrawal_after_config_sync_stops_control_admission",
+        "withdrawal_after_control_sync_stops_original_reservation",
+        "withdrawal_before_binding_admission_preserves_only_the_original_provisional_effects",
+        "withdrawing_the_person_after_registry_admission_stops_the_journal",
+        "withdrawing_the_person_before_registry_admission_leaves_the_original_child_empty",
+        "withheld_committed_response_recovers_scope_until_owning_page_is_replaced",
+    ),
+    "applicant_enrollment_review::owner::consent::tests::fault_cases::": (
+        "cold_start_after_binding_header_sync_preserves_commit_but_holds_owner",
+        "cold_start_after_named_prebinding_interrupt_leaves_original_held",
+        "cold_start_before_binding_header_invalidation_holds_the_original",
+        "identical_confirmation_during_binding_returns_pending_and_then_exact_receipt",
+        "indistinguishable_legacy_and_lost_enrollment_hold_old_scope_then_allow_only_new_identity",
+        "physically_replacing_and_restoring_control_withholds_warm_original",
+        "physically_replacing_and_restoring_journal_withholds_warm_original",
+        "physically_replacing_and_restoring_registry_main_withholds_warm_original",
+        "restoring_a_substituted_pair_at_the_binding_header_cut_cannot_settle",
+    ),
+    SETTLEMENT: (
+        "a_completed_predecessor_lends_the_first_selection_on_a_new_process_without_check",
+        "a_warm_only_enrollment_cannot_lend_first_selected_public_custody",
+        "admitted_completion_finishes_without_releasing_the_retired_response",
+        "admitted_publication_finishes_without_completion_after_withdrawal",
+        "admitted_staging_finishes_without_publishing_after_withdrawal",
+        "closed_named_enrollment_publishes_exact_independent_settlement_once",
+        "failed_settlement_publication_preserves_the_known_warm_result",
+        "first_selected_public_reader_holds_originals_and_both_parent_routes",
+        "fresh_return_checks_only_the_deliberately_chosen_original",
+        "fresh_return_holds_a_committed_predecessor_without_independent_settlement",
+        "fresh_return_holds_a_visible_publication_without_completion",
+        "incomplete_or_extended_settlement_frames_do_not_verify",
+        "interruption_after_registry_close_preserves_one_commit_without_evidence",
+        "interruption_after_rename_before_parent_sync_leaves_no_completion",
+        "interruption_after_verified_completion_preserves_the_exact_published_evidence",
+        "interruption_during_completion_leaves_an_unproved_publication",
+        "interruption_during_staging_leaves_only_the_staged_body",
+        "lost_returning_writing_root_retires_the_choice_even_after_restoration",
+        "older_queued_eligibility_cannot_replace_the_new_pages_choice_in_either_worker_order",
+        "ordinary_return_rejects_each_contradictory_namespace_binding_under_b",
+        "physical_settlement_copy_cannot_replace_the_original_evidence",
+        "visible_completion_can_attest_parent_sync_with_fresh_custody_after_interruption",
+        "withdrawal_after_parent_sync_preserves_the_uncompleted_publication",
+        "withdrawal_before_publication_preserves_the_staged_body",
+        "withdrawal_before_staging_leaves_the_closed_original_without_evidence",
+    ),
+    SETTLEMENT + "original_preparation::": (
+        "a_late_original_publication_pending_name_withholds_the_warm_reply",
+        "a_late_registry_shm_name_withholds_the_warm_reply",
+        "a_late_registry_wal_name_withholds_the_warm_reply",
+        "a_late_settlement_staging_name_withholds_the_verified_warm_reply",
+        "an_original_digest_change_during_warm_reply_withholds_the_receipt",
+        "an_original_settlement_change_during_warm_reply_withholds_the_receipt",
+        "conflicting_names_withhold_the_active_original_selection",
+        "conflicting_names_withhold_the_cold_original_projection",
+        "exact_preparation_bytes_are_required_for_the_original_warm_and_cold_receipt",
+        "failed_publication_keeps_only_the_intact_verified_warm_original",
+        "unrelated_sibling_changes_preserve_the_verified_warm_reply",
+    ),
+    "campaign_materials::catalogue::local_letter_access::": (
+        "a_personal_letter_keeps_its_position_between_graphical_rows_in_the_mixed_page",
+        "a_personal_letter_without_custody_is_a_redacted_row_and_a_valid_cursor",
+    ),
+    "campaign_materials::letter_draft::tests::local_access::": (
+        "an_exact_personal_save_receipt_cannot_be_read_unqualified",
+        "personal_and_ordinary_letters_stay_readable_in_every_storage_layout",
+    ),
+}
+ACCOUNT_PARTS = {"setup": SETUP_ACCOUNT, "saves": SAVE_ACCOUNT, "enrollment": ENROLLMENT_ACCOUNT}
+PLAIN_CASES = tuple(name for suites in ACCOUNT_PARTS.values() for names in suites.values() for name in names)
+for suites in ACCOUNT_PARTS.values():
+    for prefix, names in suites.items():
+        CASES.update({name: prefix + name for name in names})
+CHECKS.update({name: "KAREERO_ACCOUNT_TEST " + name for name in PLAIN_CASES})
 
 CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
                  "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK",
@@ -372,6 +610,43 @@ def select_binary(lines, manifest, features=()):
     require(len(matches) == 1)
     require(matches[0].get("features") == list(features))
     return Path(matches[0]["executable"])
+
+
+ACCOUNT_REASON = '#[ignore = "needs an isolated account"]'
+
+
+def account_tests(sources):
+    """Name every test which the sources ignore for lack of an isolated account."""
+    found = set()
+    for path in sorted(sources.rglob("*.rs")):
+        text = path.read_text(encoding="utf-8")
+        if ACCOUNT_REASON not in text:
+            continue
+        parts = path.relative_to(sources).with_suffix("").parts
+        module = "::".join(parts[:-1] if parts[-1] == "mod" else parts)
+        for after in text.split(ACCOUNT_REASON)[1:]:
+            name = re.search(r"\bfn\s+(\$?\w+)", after)
+            require(name is not None)
+            if not name[1].startswith("$"):
+                found.add(module + "::" + name[1])
+                continue
+            # A macro writes this test once for each of its uses.
+            macros = re.findall(r"macro_rules!\s+(\w+)", text.rsplit(name[0], 1)[0])
+            require(macros)
+            uses = re.findall(rf"(?m)^\s*{macros[-1]}!\(\s*(\w+)", text)
+            require(uses)
+            found.update(module + "::" + use for use in uses)
+    return found
+
+
+def unlisted_account_tests(sources):
+    def listed(test):
+        # A module written inside a file stands between the file's module and the test.
+        module, name = test.rsplit("::", 1)
+        return any(selector.startswith(module + "::") and selector.endswith("::" + name)
+                   for selector in CASES.values())
+
+    return sorted(test for test in account_tests(sources) if not listed(test))
 
 
 def check_inventory(selector, listing):
@@ -561,6 +836,8 @@ def check_output(case, output):
         require(signals == [WEBSITE_HANDOFF, CHECKS[case]])
     elif case == SELECTED_EMPLOYER:
         require(signals == [CHECKS[case], COLD_EMPLOYER])
+    elif case in PLAIN_CASES:
+        require(not signals)
     elif case in EXACT_OWNER_CASES:
         require([line for line in lines if any(signal in line for signal in CHECK_SIGNALS)]
                 == [CHECKS[case]]
@@ -975,16 +1252,27 @@ def employer_visit(command, directory, environment, limit):
         return output.decode("utf-8")
 
 
+def test_flags(case):
+    # One case needs only the protected build. Every other needs the account,
+    # so its test is ignored until it is asked for.
+    return [] if case == OPENING_REVIEW else ["--ignored"]
+
+
+def visit_arguments(case):
+    return [CASES[case], *test_flags(case), "--exact", "--show-output", "--test-threads=1"]
+
+
 def invoke(binary, directory, environment, arguments):
     # This one visit keeps both writing revisions and all four application
     # roles in the same process, across the company store extension.
-    combined = [CASES["company-existing"], "--exact", "--show-output", "--test-threads=1"]
+    combined = visit_arguments("company-existing")
     # The standalone editor verifies both changes, the original receipts and
     # their same-title neighbour after the writer and reader have exited.
-    editor = [CASES["report-editor"], "--ignored", "--exact", "--show-output", "--test-threads=1"]
+    editor = visit_arguments("report-editor")
     # One case records, reads, changes and reads again in its child.
-    renumbered = [CASES["recorded_applications_are_read_and_changed_after_the_disk_is_renumbered"],
-                  "--exact", "--show-output", "--test-threads=1"]
+    renumbered = visit_arguments("recorded_applications_are_read_and_changed_after_the_disk_is_renumbered")
+    page_saves = visit_arguments(PAGE_SAVE_FACTS)
+    shortage = visit_arguments(WATCH_SHORTAGE)
     limit = 120
     if arguments == combined:
         limit = 360
@@ -992,14 +1280,17 @@ def invoke(binary, directory, environment, arguments):
         limit = 240
     elif arguments == renumbered:
         limit = 360
+    elif arguments in (page_saves, shortage):
+        # Every refused save opens its own visit, so these cases run long.
+        limit = 240
     elif arguments[1:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"] and (
             arguments[0] in (CASES["restored-writer"], CASES["restored-reader"])):
         # The writer follows one employer, excludes it, restores it, and
         # reopens the original application at each decision.
         limit = RESTORED_WRITER_LIMIT if arguments[0] == CASES["restored-writer"] else 120
         return employer_visit([str(binary), *arguments], directory, environment, limit)
-    elif arguments[1:] == ["--exact", "--show-output", "--test-threads=1"]:
-        case = next((name for name in RETIRED_VISITS if CASES[name] == arguments[0]), None)
+    else:
+        case = next((name for name in RETIRED_VISITS if arguments == visit_arguments(name)), None)
         if case in COMPOUND_EMPLOYER_CASES:
             started = time.monotonic()
             try:
@@ -1029,7 +1320,8 @@ def prove_case(home, binary, case):
                 old = root / "data" / APPLICATION / "old-saved-item"
                 selector = CASES[case]
                 stage = "inventory failed"
-                check_inventory(selector, invoke(binary, root, environment, ["--list", "--exact", selector]))
+                check_inventory(selector, invoke(binary, root, environment,
+                                                 ["--list", *test_flags(case), "--exact", selector]))
                 stage = "artifact failed"
                 evidence = root / EVIDENCE
                 writing = root / WRITING_EVIDENCE
@@ -1037,7 +1329,7 @@ def prove_case(home, binary, case):
                 with old.open("rb") as original:
                     stage = "launch failed"
                     try:
-                        output = invoke(binary, root, environment, [selector, "--exact", "--show-output", "--test-threads=1"])
+                        output = invoke(binary, root, environment, visit_arguments(case))
                     except subprocess.CalledProcessError as error:
                         if not company:
                             raise
@@ -1100,7 +1392,7 @@ def prove_case(home, binary, case):
 
 def prove_part_cases(home, binary, part):
     original_home = home.lstat()
-    company_failed = False
+    failed = False
 
     def readmit_home():
         check_directory(home, os.geteuid())
@@ -1113,9 +1405,11 @@ def prove_part_cases(home, binary, part):
         try:
             prove_case(home, binary, case)
         except CASE_FAILURES:
-            if case not in COMPANY_CASES:
+            if case not in COMPANY_CASES and case not in PLAIN_CASES:
                 raise
-            company_failed = True
+            if case in PLAIN_CASES:
+                print("Failed", case, flush=True)
+            failed = True
             # Proceed only after the failed case's disposal and positive fresh
             # admission of the original owned, empty home.
             readmit_home()
@@ -1128,7 +1422,7 @@ def prove_part_cases(home, binary, part):
             print(CHECKS[case], flush=True)
             if case == SELECTED_EMPLOYER:
                 print(COLD_EMPLOYER, flush=True)
-    if company_failed:
+    if failed:
         readmit_home()
         raise CheckFailed()
 
@@ -1152,14 +1446,16 @@ def prove_history_cases(home, binary):
 # they name every case exactly once.
 PART_CASES = {
     "records": ("two-goals", "fresh-reader", "late-names", *COMMANDS, *SETUP, *COEXISTENCE,
-                "writing-return", *LOCAL_LETTER_CASES,
-                *(name for names in (*RENUMBERED.values(), *PERSONAL_REFUSAL.values()) for name in names),
+                "writing-return", WRITING_FACTS, *LOCAL_LETTER_CASES,
+                *(name for names in (*RENUMBERED.values(), *PERSONAL_LETTERS.values()) for name in names),
                 *REPORT_STORAGE),
     "company": (*(case for case in COMPANY_CASES if case != SELECTED_EMPLOYER), *PRIVATE_EXPERIENCE_CASES),
     "employer": (SELECTED_EMPLOYER, *EMPLOYER_STORAGE),
     "history": (*REPORT_RETURN, *ACCEPTED_RETURN),
     "protected": OPTED_IN_CASES,
     "reinstatement": EMPLOYER_RETURN,
+    **{part: tuple(name for names in suites.values() for name in names)
+       for part, suites in ACCOUNT_PARTS.items()},
 }
 # These parts install only the protected discovery program.
 DISCOVERY_PARTS = ("protected", "reinstatement")
@@ -1231,6 +1527,10 @@ def main():
     arguments = sys.argv[1:]
     if arguments in (["select"], ["select", DISCOVERY_FEATURE]):
         manifest = Path("src-tauri/Cargo.toml").resolve(strict=True)
+        unlisted = unlisted_account_tests(manifest.parent / "src")
+        for selector in unlisted:
+            print("No hosted part runs the account test", selector, file=sys.stderr)
+        require(not unlisted)
         binary = select_binary(sys.stdin, manifest, DISCOVERY_FEATURES if len(arguments) == 2 else ())
         require(binary.is_absolute() and binary.resolve(strict=True) == binary
                 and binary.parent == manifest.parent / "target/debug/deps"

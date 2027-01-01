@@ -222,6 +222,36 @@ it.each(entries.flatMap(entry => ['review', 'save', 'check'].flatMap(step =>
     dispose();
   });
 
+it('lists the name and contact details first in the reviewed DOCX of a CV with a left-out section', async () => {
+  const f = files('Direct');
+  f.view.review.draft.contactDetails = { version: '1', name: 'נועה Example', email: 'noa@example.invalid', lines: [] };
+  const { host, dispose } = await f.mount();
+  await click(host, 'present-file');
+  const shown = [...host.querySelectorAll<HTMLElement>('[data-cv-file-preview] p')];
+  expect(shown.map(p => p.textContent))
+    .toEqual(['נועה Example', 'noa@example.invalid', ...f.view.review.draft.paragraphs.map(p => p.text)]);
+  expect(shown.map(p => p.dir === 'auto').slice(0, 3)).toEqual([true, true, false]);
+  dispose();
+});
+
+it.each(['review', 'save', 'check'] as const)('says when only a newer version reads the CV file at %s', async step => {
+  const f = files('Direct'), words = 'A newer version of Kareero saved this, so update Kareero to open it.';
+  const { host, dispose } = await f.mount();
+  if (step === 'review') f.presentFile.mockRejectedValueOnce('later_version');
+  await click(host, 'present-file');
+  if (step !== 'review') {
+    f.saveFile.mockRejectedValueOnce(step === 'save' ? 'later_version' : 'write_outcome_unknown');
+    await click(host, 'save-file');
+    if (step === 'check') {
+      expect(host.textContent).not.toContain(words);
+      f.checkFile.mockRejectedValueOnce('later_version');
+      await click(host, 'file-check');
+    }
+  }
+  expect(host.textContent).toContain(words);
+  dispose();
+});
+
 it.each(entries.flatMap(entry => [false, true].map(restored => ({ entry, restored }))))(
   'reviews only the effective DOCX paragraphs and saves once on $entry with restoration $restored', async ({ entry, restored }) => {
     const f = files(entry, restored), first = await f.mount(), { host } = first;
