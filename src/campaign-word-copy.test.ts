@@ -66,6 +66,25 @@ it.each(['Direct', 'Agent'] as const)('saves the original Word files explicitly 
   expect(f.root.querySelector('[data-packet-word-copy]')).toBeNull();
 });
 
+it('says that a chosen folder is shared and leaves the choice usable', async () => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  const wordCopy = vi.fn<Invoke>(async command => command === review
+    ? { state: 'ready', reference, letterIndex: null } : { state: 'shared' });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open();
+  await f.press(offer);
+  await vi.waitFor(() => expect(f.button(save)?.getAttribute('aria-disabled')).toBe('false'));
+  for (const [action, calls] of [[save, 2], [check, 3]] as const) {
+    await f.press(action);
+    await vi.waitFor(() => expect(f.root.textContent).toContain('That folder is shared'));
+    expect(f.root.textContent).toContain('No files were changed. Choose another folder');
+    expect(wordCopy).toHaveBeenCalledTimes(calls);
+    expect(f.button(action)?.getAttribute('aria-disabled')).toBe('false');
+    expect(document.activeElement).toBe(f.button(action));
+  }
+});
+
 it('withholds the Word-copy control without the independent native capability', async () => {
   const wordCopy = vi.fn<Invoke>();
   const f = mountSavedPacketFixture(disposals, { wordCopy });

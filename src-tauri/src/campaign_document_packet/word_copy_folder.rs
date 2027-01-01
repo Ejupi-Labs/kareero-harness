@@ -1,5 +1,6 @@
 //! The filesystem boundary for a deliberate copy of already verified Word originals.
 use crate::applicant_enrollment_bootstrap::linux::anchor::MaterialsDirectoryCreation;
+use ordinary_store::only_owner_writes::{Lookup, only_owner_writes, system_lists};
 use std::{
     collections::BTreeSet,
     ffi::{CStr, CString},
@@ -25,6 +26,14 @@ pub(super) enum Outcome {
     Matches,
     Missing,
     Different,
+}
+
+/// Why a chosen folder cannot be used.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Refused {
+    /// Another account can write there, or that cannot be ruled out.
+    Shared,
+    Unverified,
 }
 
 fn sys(result: libc::c_int) -> io::Result<libc::c_int> {
@@ -175,20 +184,32 @@ impl Route {
         Ok(fresh)
     }
 
-    fn trusted_parent(&self) -> io::Result<()> {
+    /// Whether another account can write to the chosen folder or to one of the
+    /// folders above it, as far as this computer's lists can tell.
+    fn shared(&self, lookup: Lookup) -> io::Result<bool> {
         let user = unsafe { libc::geteuid() };
-        for (dir, _) in &self.chain {
+        for (index, (dir, _)) in self.chain.iter().enumerate() {
             let m = dir.metadata()?;
             // A sticky system ancestor such as /tmp cannot have this user's
             // entry renamed by another ordinary user. The chosen leaf itself
             // must also exclude other users' writes through its permissions.
-            require(
-                (m.uid() == user || m.uid() == 0)
-                    && (m.mode() & 0o022 == 0 || m.mode() & libc::S_ISVTX != 0),
-            )?;
+            let sticky_ancestor = index + 1 < self.chain.len() && m.mode() & libc::S_ISVTX != 0;
+            let path = descriptor_path(dir);
+            if !sticky_ancestor && !only_owner_writes(Path::new(&path), &m, user, lookup) {
+                return Ok(true);
+            }
         }
-        let m = self.leaf().0.metadata()?;
-        require(m.uid() == user && m.mode() & 0o022 == 0)
+        Ok(false)
+    }
+
+    fn trusted_parent(&self, lookup: Lookup) -> io::Result<()> {
+        let user = unsafe { libc::geteuid() };
+        for (dir, _) in &self.chain {
+            let owner = dir.metadata()?.uid();
+            require(owner == user || owner == 0)?;
+        }
+        require(self.leaf().0.metadata()?.uid() == user)?;
+        require(!self.shared(lookup)?)
     }
 }
 
@@ -227,16 +248,24 @@ pub(super) struct Folder {
     chosen: Route,
     parent: File,
     movement: ChangeWatch,
+    lookup: Lookup,
 }
 
 impl Folder {
-    pub(super) fn open(workspace: &Path, chosen: &Path) -> Result<Self, ()> {
-        Self::open_selected(workspace, chosen).map_err(|_| ())
+    pub(super) fn open(workspace: &Path, chosen: &Path) -> Result<Self, Refused> {
+        Self::open_with(workspace, chosen, system_lists)
     }
 
-    fn open_selected(workspace: &Path, chosen: &Path) -> io::Result<Self> {
-        let workspace = Route::open(workspace)?;
-        let chosen = Route::open(chosen)?;
+    fn open_with(workspace: &Path, chosen: &Path, lookup: Lookup) -> Result<Self, Refused> {
+        let routes = || io::Result::Ok((Route::open(workspace)?, Route::open(chosen)?));
+        let (workspace, chosen) = routes().map_err(|_| Refused::Unverified)?;
+        if chosen.shared(lookup).map_err(|_| Refused::Unverified)? {
+            return Err(Refused::Shared);
+        }
+        Self::open_selected(workspace, chosen, lookup).map_err(|_| Refused::Unverified)
+    }
+
+    fn open_selected(workspace: Route, chosen: Route, lookup: Lookup) -> io::Result<Self> {
         let parent = child(&chosen.leaf().0, c".", DIRECTORIES)?;
         require(Identity::read(&parent)? == chosen.leaf().1)?;
         let movement = ChangeWatch::new()?;
@@ -248,6 +277,7 @@ impl Folder {
             chosen,
             parent,
             movement,
+            lookup,
         };
         folder.current()?;
         Ok(folder)
@@ -258,7 +288,7 @@ impl Folder {
         let workspace = self.workspace.current()?;
         let chosen = self.chosen.current()?;
         let workspace_id = workspace.leaf().1;
-        chosen.trusted_parent()?;
+        chosen.trusted_parent(self.lookup)?;
         require(
             chosen
                 .chain

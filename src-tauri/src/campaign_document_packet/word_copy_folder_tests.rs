@@ -1,4 +1,5 @@
-use super::{Folder, Outcome};
+use super::{Folder, Outcome, Refused};
+use ordinary_store::only_owner_writes::AccountLists;
 use std::{
     collections::BTreeSet,
     fs,
@@ -144,10 +145,64 @@ fn chosen_parent_refuses_links_workspace_and_destinations_writable_by_others() {
     ] {
         assert!(Folder::open(&f.workspace, path).is_err());
     }
-    fs::set_permissions(&f.chosen, fs::Permissions::from_mode(0o775)).unwrap();
-    assert!(Folder::open(&f.workspace, &f.chosen).is_err());
+    for mode in [0o777, 0o757, 0o1777] {
+        fs::set_permissions(&f.chosen, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            Folder::open(&f.workspace, &f.chosen).err(),
+            Some(Refused::Shared)
+        );
+    }
     fs::set_permissions(&f.chosen, fs::Permissions::from_mode(0o750)).unwrap();
     assert!(Folder::open(&f.workspace, &f.chosen).is_ok());
+}
+
+// Invented lists about whoever runs the test, whose folders carry these numbers.
+fn own_group(user: u32, _: u32) -> AccountLists {
+    let group = unsafe { libc::getegid() };
+    AccountLists {
+        name_services: Some("passwd: files\ngroup: files\n".into()),
+        accounts: Some(format!("mira:x:{user}:{group}::/srv/mira:/bin/sh\n")),
+        groups: Some(format!("mira:x:{group}:\n")),
+        directory_service_running: false,
+        account_name: Some("mira".into()),
+        group: Some(("mira".into(), vec![])),
+    }
+}
+
+fn another_member(user: u32, group: u32) -> AccountLists {
+    AccountLists {
+        group: Some(("mira".into(), vec!["noor".into()])),
+        ..own_group(user, group)
+    }
+}
+
+fn unreadable_group_list(user: u32, group: u32) -> AccountLists {
+    AccountLists {
+        groups: None,
+        ..own_group(user, group)
+    }
+}
+
+#[test]
+fn a_private_group_may_write_to_the_chosen_folder_and_its_parent() {
+    let f = Fixture::new();
+    for path in [f.chosen.parent().unwrap(), &f.chosen] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o775)).unwrap();
+    }
+    for lookup in [another_member, unreadable_group_list] {
+        assert_eq!(
+            Folder::open_with(&f.workspace, &f.chosen, lookup).err(),
+            Some(Refused::Shared)
+        );
+        assert!(names(&f.chosen).is_empty());
+    }
+    let folder = Folder::open_with(&f.workspace, &f.chosen, own_group).unwrap();
+    assert_eq!(folder.save(f.packet, CV, None, || true), Outcome::Saved);
+    assert_eq!(folder.check(f.packet, CV, None), Outcome::Matches);
+    assert_eq!(
+        fs::metadata(f.output()).unwrap().permissions().mode() & 0o7777,
+        0o700
+    );
 }
 
 #[test]
