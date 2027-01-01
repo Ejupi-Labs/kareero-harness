@@ -41,10 +41,11 @@ let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); localStorage.clear(); });
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
-function view(sent: () => SentApplications | null, documents: () => unknown = () => ({ outcome: 'observed', receipt: saved })) {
+function view(sent: () => SentApplications | null, documents: () => unknown = () => ({ outcome: 'observed', receipt: saved }),
+  history: { testPortalUnreadable?: boolean } = {}, ways: () => unknown = () => waysToApply({ testPortal: { state: 'not_offered', attempt: 'none' } })) {
   const root = document.createElement('div');
   document.body.append(root);
-  const list = vi.fn(async () => ({ applications: [], reminders: {}, sent: sent() }));
+  const list = vi.fn(async () => ({ applications: [], reminders: {}, sent: sent(), ...history }));
   const native = vi.fn(async (name: string, args?: Record<string, unknown>) => {
     if (name !== 'get_goal_agent_session') throw new Error('Unexpected request');
     return snapshot((args!.goalId ?? (args!.input as { goalId: string }).goalId) as string);
@@ -67,7 +68,7 @@ function view(sent: () => SentApplications | null, documents: () => unknown = ()
     applicationDelivery: deliver,
     careerDocumentsInvoke: (async (name: string) => {
       if (name === 'check_campaign_document_packet') return documents();
-      if (name === 'describe_application_ways') return waysToApply({ testPortal: { state: 'not_offered', attempt: 'none' } });
+      if (name === 'describe_application_ways') return ways();
       throw new Error('Unexpected request');
     }) as never,
   });
@@ -106,15 +107,43 @@ describe('sent applications under Today, Applications', () => {
     const described = page.named('Open that goal’s applications').getAttribute('aria-describedby')!.split(' ')
       .map(target => document.getElementById(target)!.textContent).join(' ');
     expect(described).toBe('Pilot assistant · Synthetic harbour goal Sent through Gmail after your review. Confirmed as sent.');
-    expect(page.main()).not.toContain('No applications recorded');
+    expect(page.main()).not.toContain('recorded no application');
     expect(page.main()).not.toContain('Test portal');
     expect(document.activeElement?.textContent).toBe('Applications');
   });
 
-  it('says that none are recorded only when every record was read', async () => {
+  it('says that none are recorded only of what was read', async () => {
     const page = view(() => ({ applications: [], unreadableGoals: [] }));
     await page.open();
-    expect(page.main()).toContain('No applications recorded yet.');
+    expect(page.main()).toContain('Kareero has recorded no application sent by Gmail or in the browser.');
+    expect(page.main()).not.toContain('imported');
+    expect(page.main()).not.toContain('reported');
+  });
+
+  it('names the reports of the person, which the list leaves out, and where to read them', async () => {
+    const page = view(() => ({ applications: [], unreadableGoals: [], ownReports: true }));
+    await page.open();
+    expect(page.main()).toContain('Applications which you reported yourself are not part of this list.'
+      + ' To read a report, go back to Today, open its goal and choose Application history beside the listing.');
+  });
+
+  it('leads to an imported history, which the list leaves out, and back again', async () => {
+    const page = view(() => ({ applications: [], unreadableGoals: [], importedHistory: true }));
+    await page.open();
+    expect(page.main()).toContain('Your imported application history is not part of this list.');
+    await page.press('Open imported application history');
+    expect(document.activeElement?.textContent).toBe('Imported application history');
+    await page.press('Back');
+    expect(page.main()).toContain('Your imported application history is not part of this list.');
+    expect(document.activeElement?.textContent).toBe('Applications');
+  });
+
+  it('keeps the list beside a test portal history which cannot be read', async () => {
+    const page = view(() => rows, undefined, { testPortalUnreadable: true });
+    await page.open();
+    expect(page.main()).toContain('Kareero could not read your test portal attempts, so they are not shown here.');
+    expect(page.root.querySelectorAll('.application-list li')).toHaveLength(3);
+    expect(page.named('Try reading applications again')).toBeDefined();
   });
 
   it.each([
@@ -128,8 +157,8 @@ describe('sent applications under Today, Applications', () => {
     const page = view(() => answer);
     await page.open();
     expect(page.main()).toContain(sentence);
-    expect(page.main()).toContain('check the sent mail of your Gmail account');
-    expect(page.main()).not.toContain('No applications recorded');
+    expect(page.main()).toContain('look in the sent mail of your Gmail account and, for an application made in the browser, on the site of the employer.');
+    expect(page.main()).not.toContain('recorded no application');
     answer = rows;
     await page.press('Try reading applications again');
     expect(page.main()).not.toContain('could not read');
@@ -176,6 +205,19 @@ describe('sent applications under Today, Applications', () => {
     expect(page.main()).toContain('Night baker');
     expect(page.main()).not.toContain('Back to applications');
     expect(document.activeElement).toBe(page.named('Open that browser form'));
+  });
+
+  it('closes the browser form page for the applications which it opens', async () => {
+    const earlier = { complete: true, applications: [{ listed: 'test_portal_applications' as const,
+      goalId: other.id, goalTitle: other.title, confirmed: false }] };
+    const page = view(() => rows, undefined, {}, () => waysToApply({ earlier }));
+    await page.open();
+    await page.press('Open that browser form');
+    await vi.waitFor(() => expect(page.named('Open Applications')).toBeDefined());
+    await page.press('Open Applications');
+    expect(page.named('Back to applications')).toBeUndefined();
+    expect(page.main()).toContain('Night baker');
+    expect(document.activeElement?.textContent).toBe('Applications');
   });
 
   it('says that a browser form could not be opened and keeps the list', async () => {

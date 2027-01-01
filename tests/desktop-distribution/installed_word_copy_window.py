@@ -40,7 +40,8 @@ DISCLOSURES = {*cv.BUTTON_ROLES, 'toggle button', 'disclosure triangle'}
 SAVE = 'Choose folder and save'
 CHECK = 'Check saved copy'
 CONFIRMED = 'Original saved CV confirmed. Compare saved text checks the Word paragraphs against your original review.'
-PRIVACY = ('This copies personal files outside Kareero to the chosen folder, which may be shared or synced. '
+PRIVACY = ('This copies personal files outside Kareero to the chosen folder. '
+           'Other people may be able to read that folder, or it may be copied to a cloud service. '
            'No application is sent. Check saved copy compares the files without changing them.')
 RESULT = {
     'cancel': 'Folder choice cancelled. No files were changed.',

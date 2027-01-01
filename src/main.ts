@@ -451,6 +451,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     onBack: () => {
       if (cvImport) { returnFromCvImport(); return; }
       if (route.kind !== 'career-documents') return;
+      // Opened from another page, which Back returns to.
+      if (route.direct) { leaveSettings(); return; }
       route = { ...route, kind: 'settings' };
       render('open-career-documents');
     },
@@ -1603,6 +1605,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       } else if (record.listed === 'gmail_approvals') {
         openGoalAgent(record.goalId, {}, opener, session => openAgentTool(session, { kind: 'gmail-approvals' }));
       }
+    },
+    openImportedHistory(opener) {
+      const from = route;
+      if (from.kind !== 'applications') return;
+      leaveCurrentGoal(() => {
+        epoch++;
+        route = { kind: 'career-documents', from, focus: null, direct: true };
+        render();
+        content.querySelector<HTMLElement>('[data-history-draft-focus="heading"]')?.focus();
+      }, opener);
     },
     async readForm(packet) {
       const receipt = await readSavedDocuments(packet);

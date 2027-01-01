@@ -279,7 +279,7 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
     paragraph('Packet version ' + packetVersion),
     paragraph(review.document.filename + ' · Version ' + review.document.fileVersionId),
     label, directory, files,
-    paragraph('This copies personal files outside Kareero to the chosen folder, which may be shared or synced. No application is sent. Check saved copy compares the files without changing them.'),
+    paragraph('This copies personal files outside Kareero to the chosen folder. Other people may be able to read that folder, or it may be copied to a cloud service. No application is sent. Check saved copy compares the files without changing them.'),
     status, controls);
   updateControls();
   slot.append(panel);

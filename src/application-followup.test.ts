@@ -131,7 +131,7 @@ test('an original receipt with a foreign payload or version cannot be shown as s
   });
   mount(call);
   await vi.waitFor(() => expect(output()).toContain('The application history is unavailable.'));
-  expect(output()).not.toContain('No applications recorded');
+  expect(output()).not.toContain('recorded no application');
   expect(output()).not.toContain(id(6));
 });
 

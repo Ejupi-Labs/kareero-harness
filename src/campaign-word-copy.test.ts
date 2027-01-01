@@ -45,7 +45,8 @@ it.each(['Direct', 'Agent'] as const)('saves the original Word files explicitly 
   expect(panel.textContent).toContain(data.review.document.fileVersionId);
   expect(panel.textContent).toContain('Kareero application ' + data.packet.operation.packetVersionId);
   expect(panel.textContent).toContain('Cover letter.docx');
-  expect(panel.textContent).toContain('shared or synced');
+  expect(panel.textContent).toContain('Other people may be able to read that folder, or it may be copied to a cloud service.');
+  expect(panel.textContent).not.toContain('shared');
   const letter = panel.querySelector<HTMLInputElement>('input[type=checkbox]')!;
   expect(letter.checked).toBe(false);
   await f.press(save);

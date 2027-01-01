@@ -44,9 +44,17 @@ export type SentApplication = {
   | { listed: 'gmail_approvals' }
   | { listed: 'form_page'; packet: PacketOperation }
 );
-export type SentApplications = { applications: SentApplication[]; unreadableGoals: (string | null)[] };
+export type SentApplications = {
+  applications: SentApplication[];
+  unreadableGoals: (string | null)[];
+  /** Records which this list leaves out, and only says that there are. */
+  importedHistory?: boolean;
+  ownReports?: boolean;
+};
 type History = {
   applications: ApplicationSummary[];
+  /** Their history cannot be read, so none of them is listed. */
+  testPortalUnreadable?: boolean;
   reminders: Record<string, Reminder> | null;
   /** Null when the Gmail and browser applications cannot be read. */
   sent: SentApplications | null;
@@ -116,7 +124,8 @@ function sentApplications(value: unknown): SentApplications | null {
   if (value === null) return null;
   if (!record(value) || !Array.isArray(value.applications) || !Array.isArray(value.unreadableGoals)
     || !value.unreadableGoals.every(title)) invalid();
-  return { applications: value.applications.map(sentApplication), unreadableGoals: [...value.unreadableGoals] };
+  return { applications: value.applications.map(sentApplication), unreadableGoals: [...value.unreadableGoals],
+    ...(value.importedHistory === true && { importedHistory: true }), ...(value.ownReports === true && { ownReports: true }) };
 }
 
 function reminder(value: unknown): Reminder {
@@ -163,7 +172,8 @@ export function createApplicationFollowupAdapter(call: typeof invoke = invoke): 
       const identities = new Set(applications.map(entry => entry.attemptId));
       if (identities.size !== applications.length || Object.keys(value.reminders ?? {}).some(id => !identities.has(id))) invalid();
       const reminders = value.reminders === null ? null : Object.fromEntries(Object.entries(value.reminders).map(([id, entry]) => [id, reminder(entry)]));
-      return { applications, reminders, sent: sentApplications(value.sent) };
+      return { applications, reminders, sent: sentApplications(value.sent),
+        ...(value.testPortalUnreadable === true && { testPortalUnreadable: true }) };
     },
     async read(attempt) {
       const expected = identity(attempt);

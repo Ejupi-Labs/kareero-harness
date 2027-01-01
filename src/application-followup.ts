@@ -25,6 +25,8 @@ export type SentApplicationRecords = {
   open(record: SentApplication, opener: HTMLButtonElement): void;
   /** The browser form page of these saved documents, or null when they cannot be read. */
   readForm(packet: PacketOperation): Promise<null | ((host: HTMLElement, back: () => void) => { dispose(): void })>;
+  /** Open the imported application history under Career documents. */
+  openImportedHistory(opener: HTMLButtonElement): void;
 };
 const utc = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC'});
 /** The fields of the two forms which differ from what is saved. */
@@ -112,17 +114,32 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
     // Rows of automatic approvals have no identity of their own here, so their place stands for one.
     const sentKey = (item: SentApplication, index: number) => item.goalId + ':' + (item.listed === 'goal_applications'
       ? item.applicationId : item.listed === 'form_page' ? item.packet.packetVersionId : index);
+    const lookFirst = 'look in the sent mail of your Gmail account and, for an application made in the browser, on the site of the employer.';
+    /** That nothing was recorded, said only of what was read, and what the list leaves out. */
+    function emptyList(sent: SentApplications) {
+      const area = make('section');
+      area.append(make('p', 'Kareero has recorded no application sent by Gmail or in the browser.'));
+      if (sent.importedHistory) {
+        area.append(make('p', 'Your imported application history is not part of this list.'));
+        if (records) {
+          const control = button('Open imported application history', () => records.openImportedHistory(control));
+          area.append(actions(control));
+        }
+      }
+      if (sent.ownReports) area.append(make('p', 'Applications which you reported yourself are not part of this list. To read a report, go back to Today, open its goal and choose Application history beside the listing.'));
+      return area;
+    }
     /** The rows of the Gmail and browser applications and what could not be read of them. */
     function sentSection(sent: SentApplications | null, returnTo: string | undefined, controls: Map<string, HTMLButtonElement>,
       redraw: (refocus?: string) => void, headed: boolean) {
       const area = make('section');
       if (headed) area.append(make('h2', 'Gmail and browser applications'));
       if (!sent) {
-        area.append(make('p', 'Kareero could not read your Gmail and browser applications. Try reading them again. Before you apply to a job again, check the sent mail of your Gmail account.'));
+        area.append(make('p', 'Kareero could not read your Gmail and browser applications. Try reading them again. Before you apply to a job again, ' + lookFirst));
       } else {
         for (const goal of sent.unreadableGoals) {
           area.append(make('p', 'Kareero could not read the applications of ' + (goal === null ? 'one of your goals' : 'your goal “' + goal + '”')
-            + ', so they are not shown here. Before you apply to one of its jobs again, check the sent mail of your Gmail account.'));
+            + ', so they are not shown here. Before you apply to one of its jobs again, ' + lookFirst));
         }
       }
       if (!sent || sent.unreadableGoals.length) {
@@ -192,7 +209,7 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
       status.textContent = 'Reading applications on this device…';
       body.replaceChildren(actions(button('Back to Today', backToToday)));
       try {
-        const {applications, reminders, sent} = await api.list();
+        const {applications, reminders, sent, testPortalUnreadable} = await api.list();
         if (!current(owner)) return;
         status.textContent = reminders === null ? 'Reminders are unavailable.' : '';
         function renderPage(start: number, refocus?: string, shownMore = false) {
@@ -205,7 +222,14 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
           if (applications.length) {
             if (withSent) parts.push(make('h2', 'Test portal attempts'));
             parts.push(rows);
-          } else if (!withSent) parts.push(make('p', 'No applications recorded yet.'));
+          } else if (!withSent) parts.push(emptyList(sent));
+          if (testPortalUnreadable) {
+            parts.push(make('p', 'Kareero could not read your test portal attempts, so they are not shown here. Try reading them again.'));
+            // The list above offers the same button when it was not all read.
+            if (sent && !sent.unreadableGoals.length) {
+              parts.push(actions(button('Try reading applications again', () => void list(returnTo))));
+            }
+          }
           applications.slice(0, shown).forEach((attempt, index) => {
             const row = make('li');
             const control = button(attempt.role + ' · ' + (attempt.goalTitle || 'Saved goal') + ' · attempt ' + (index + 1),
