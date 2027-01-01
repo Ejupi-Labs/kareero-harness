@@ -1,0 +1,35 @@
+{
+ "sample": "kannada",
+ "script": "Kannada",
+ "language": "kn",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Kannada"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "ಸುಮಾ ವನಮಾಲಾ"},
+  {"style": "body", "text": "ಕಚೇರಿ ವ್ಯವಸ್ಥಾಪಕಿ, ವೆಲ್ಮೋರಾ"},
+  {"style": "heading", "text": "ಅನುಭವ"},
+  {"style": "body", "text": "2021 - 2026, ಕಚೇರಿ ವ್ಯವಸ್ಥಾಪಕಿ, ತಮ್ಸಾರಿ ಸಂಸ್ಥೆ"},
+  {"style": "body", "text": "ನಾನು ಒಂದು ಸಣ್ಣ ತಂಡದ ದಿನನಿತ್ಯದ ಕೆಲಸವನ್ನು ನೋಡಿಕೊಳ್ಳುತ್ತೇನೆ."},
+  {"style": "body", "text": "ನಾನು ಆರ್ಡರ್\u200cಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ಗ್ರಾಹಕರಿಗೆ ಉತ್ತರಿಸುತ್ತೇನೆ."},
+  {"style": "heading", "text": "ಶಿಕ್ಷಣ"},
+  {"style": "body", "text": "2018, ವ್ಯವಹಾರ ನಿರ್ವಹಣೆಯಲ್ಲಿ ಡಿಪ್ಲೊಮಾ, ಓರ್ವೇನಾ ಕಾಲೇಜು"},
+  {"style": "heading", "text": "ಭಾಷೆಗಳು"},
+  {"style": "body", "text": "ನಾನು ಕನ್ನಡ ಮತ್ತು ಇಂಗ್ಲಿಷ್ ಮಾತನಾಡುತ್ತೇನೆ."},
+  {"style": "body", "text": "ನಮ್ಮ ತಂಡ ಮೊದಲ ರ\u200d್ಯಾಂಕ್ ಪಡೆಯಿತು."}
+ ],
+ "letter": [
+  {"style": "title", "text": "ಸುಮಾ ವನಮಾಲಾ"},
+  {"style": "body", "text": "ಗೆ, ತಮ್ಸಾರಿ ಸಂಸ್ಥೆ, ವೆಲ್ಮೋರಾ"},
+  {"style": "body", "text": "ಮಾನ್ಯ ಶ್ರೀಮತಿ ರಾವ್ ಅವರೇ,"},
+  {"style": "body", "text": "ನಿಮ್ಮ ಸಂಸ್ಥೆಯಲ್ಲಿ ಕೆಲಸ ಮಾಡಲು ಬಯಸುತ್ತೇನೆ. ನನಗೆ ಐದು ವರ್ಷಗಳ ಅನುಭವವಿದೆ. ನಾನು ಮಾರ್ಚ್\u200cನಿಂದ ಕೆಲಸ ಆರಂಭಿಸಬಲ್ಲೆ. ನಾನು ಒಂದು ಸಣ್ಣ ತಂಡದ ದಿನನಿತ್ಯದ ಕೆಲಸವನ್ನು ನೋಡಿಕೊಳ್ಳುತ್ತೇನೆ. ನಾನು ಆರ್ಡರ್\u200cಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ಗ್ರಾಹಕರಿಗೆ ಉತ್ತರಿಸುತ್ತೇನೆ.", "may_wrap": true},
+  {"style": "body", "text": "ನಿಮ್ಮ ಸಮಯಕ್ಕೆ ಧನ್ಯವಾದಗಳು."},
+  {"style": "body", "text": "ಇಂತಿ ನಿಮ್ಮ ವಿಶ್ವಾಸಿ,"},
+  {"style": "body", "text": "ಸುಮಾ ವನಮಾಲಾ"}
+ ],
+ "hard_cases": [
+  {"name": "ra before ya written with a zero width joiner", "code_points": "U+0CB0 U+200D U+0CCD U+0CAF", "document": "cv", "line": 10},
+  {"name": "zero width non-joiner before a suffix", "code_points": "U+0CCD U+200C", "document": "cv", "line": 5}
+ ]
+}

@@ -258,6 +258,8 @@ pub(crate) struct Lookup {
 pub(crate) enum MailResult {
     Sent(String),
     NotSent,
+    /// No connection to Gmail opened, so nothing was sent.
+    NotConnected,
     #[cfg_attr(
         not(target_os = "linux"),
         expect(
@@ -891,12 +893,87 @@ fn claim(
     Ok((message, docs.claim, reserved))
 }
 
+/// Only the save of Gmail's answer is repeated, and only until this long after the claim.
+const ANSWER_SAVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// After this many failures in a row, and after as many again, a repeat ends a save
+/// which a stopped process left behind.
+const FAILURES_BEFORE_REPAIR: u32 = 3;
+
+/// Repeat a save which another save, or a history that did not answer, stopped.
+/// The caller claimed its attempt at `claimed`. Nothing is contacted or claimed again.
+pub(super) async fn save_until_limit<T>(
+    root: &Path,
+    claimed: std::time::Instant,
+    mut save: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let pause = std::time::Duration::from_millis(250);
+    let mut failures = 0_u32;
+    loop {
+        match save() {
+            Err(error)
+                if matches!(error.code, "store_unavailable" | "write_outcome_unknown")
+                    && claimed.elapsed() + pause < ANSWER_SAVE_LIMIT =>
+            {
+                failures += 1;
+                // A process which died in the middle of its save keeps the history
+                // closed. The repair leaves a save alone which is still being made.
+                if failures.is_multiple_of(FAILURES_BEFORE_REPAIR) {
+                    super::store::end_stopped_save(root);
+                }
+                tokio::time::sleep(pause).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// The save of a claim reported a failure, so no message was handed to Gmail.
+/// Read the attempt again and, if the claim was saved after all, close it as not
+/// sent. `None` when there is no claim to close.
+async fn close_unconfirmed_claim(
+    root: &Path,
+    store: &Store<'_>,
+    goal: &str,
+    id: &str,
+    attempt: &str,
+    claimed: std::time::Instant,
+) -> Result<Option<Session>> {
+    save_until_limit(root, claimed, || {
+        // Set when the history holds no claim of this attempt, so nothing is written.
+        let mut unclaimed = false;
+        let closed = store.checkpoint(goal, |tx, session| {
+            let app = session.application(id)?;
+            if app.attempt_id.as_deref() != Some(attempt) {
+                unclaimed = true;
+                return Err(unavailable());
+            }
+            if app.status != DeliveryStatus::Uncertain {
+                return Ok(());
+            }
+            store::release(tx, goal, attempt)?;
+            super::history::settle_mail(tx, attempt, false)?;
+            app.status = DeliveryStatus::NotSent;
+            session.event(
+                "delivery_outcome",
+                "Kareero could not confirm that it had recorded the attempt, so it did not send the application.",
+            )
+        });
+        match closed {
+            Ok((session, ())) => Ok(Some(session)),
+            Err(_) if unclaimed => Ok(None),
+            Err(error) => Err(error),
+        }
+    })
+    .await
+}
+
 fn settle(
     store: &Store<'_>,
     goal: &str,
     id: &str,
     attempt: &str,
-    reply: MailResult,
+    reply: &MailResult,
     dispatch: bool,
 ) -> Result<Session> {
     store
@@ -910,28 +987,32 @@ fn settle(
             }
             let detail = match reply {
                 MailResult::Sent(reference)
-                    if text(&reference, 256, false, false).as_deref() == Ok(reference.as_str()) =>
+                    if text(reference, 256, false, false).as_deref() == Ok(reference.as_str()) =>
                 {
                     super::history::settle_mail(tx, attempt, true)?;
                     app.status = DeliveryStatus::Sent;
                     app.receipt = Some(DeliveryReceipt {
                         attempt_id: attempt.into(),
-                        provider_ref: reference,
+                        provider_ref: reference.clone(),
                         settled_at: now()?,
                     });
                     "The mail connector accepted the application."
                 }
-                MailResult::NotSent if dispatch => {
+                MailResult::NotSent | MailResult::NotConnected if dispatch => {
                     store::release(tx, goal, attempt)?;
                     super::history::settle_mail(tx, attempt, false)?;
                     app.status = DeliveryStatus::NotSent;
-                    "The connector refused the application before submission."
+                    if matches!(reply, MailResult::NotConnected) {
+                        "Nothing was sent. Kareero could not reach Gmail. Check your network, then review the application again."
+                    } else {
+                        "The connector refused the application before submission."
+                    }
                 }
                 MailResult::ExpiredBeforeHandoff {
                     proof,
                     original: original @ OriginalMailAuthority::DirectBatch(_),
                 } if dispatch => {
-                    let closure = original.close_expired(tx, goal, attempt, proof)?;
+                    let closure = original.close_expired(tx, goal, attempt, *proof)?;
                     store::release(tx, goal, attempt)?;
                     app.status = DeliveryStatus::NotSent;
                     app.expiry_before_handoff = Some(closure);
@@ -1035,7 +1116,9 @@ pub(super) async fn send_at_boundary(
     if boundary == SendBoundary::BeforeClaim {
         return Ok(before);
     }
-    let commit = || {
+    let claimed_at = std::time::Instant::now();
+    let mut claiming = None;
+    let mut commit = || {
         store.apply_with_materials(input.request(), "send", &input, |tx, session, materials| {
             let (message, checked, _) = claim(
                 root,
@@ -1051,14 +1134,35 @@ pub(super) async fn send_at_boundary(
                 "delivery_claimed",
                 "Kareero claimed the reviewed application for one submission.",
             )?;
+            claiming = Some(message.attempt_id.clone());
             Ok(message)
         })
     };
     let change = if app.review.campaign_mail.is_some() {
         campaign::with_application_claim(root, commit)
-            .map_err(|_| AgentError::new("stale_evidence"))??
+            .map_err(|_| AgentError::new("stale_evidence"))
+            .and_then(|change| change)
     } else {
-        commit()?
+        commit()
+    };
+    let change = match change {
+        Ok(change) => change,
+        Err(refusal) => {
+            if let Some(attempt) = claiming
+                && let Ok(Some(session)) = close_unconfirmed_claim(
+                    root,
+                    &store,
+                    &input.goal_id,
+                    &input.application_id,
+                    &attempt,
+                    claimed_at,
+                )
+                .await
+            {
+                return Ok(session);
+            }
+            return Err(refusal);
+        }
     };
     let Some(message) = change.effect else {
         return Ok(change.session);
@@ -1071,14 +1175,20 @@ pub(super) async fn send_at_boundary(
     lease.sending()?;
     let attempt = message.attempt_id.clone();
     let reply = dispatch(mail, message, observation).await;
-    settle(
-        &store,
-        &input.goal_id,
-        &input.application_id,
-        &attempt,
-        reply,
-        true,
-    )
+    // The message may have left. No failure to save the answer may read as a
+    // refusal, which would say that nothing was sent.
+    save_until_limit(root, claimed_at, || {
+        settle(
+            &store,
+            &input.goal_id,
+            &input.application_id,
+            &attempt,
+            &reply,
+            true,
+        )
+    })
+    .await
+    .map_err(|_| AgentError::new("write_outcome_unknown"))
 }
 
 async fn bounded(operation: impl Future<Output = MailResult>) -> MailResult {
@@ -1151,7 +1261,7 @@ pub(super) async fn dispatch(
     let result = send_with_existing_timeout(mail, message, observation).await;
     observation.dispatch_finished(match &result {
         MailResult::Sent(_) => DispatchOutcome::Accepted,
-        MailResult::NotSent => DispatchOutcome::NotSent,
+        MailResult::NotSent | MailResult::NotConnected => DispatchOutcome::NotSent,
         MailResult::Uncertain
         | MailResult::HandoffRefused(_)
         | MailResult::ExpiredBeforeHandoff { .. } => DispatchOutcome::Uncertain,
@@ -1195,7 +1305,7 @@ pub(super) async fn reconcile(
         &input.goal_id,
         &input.application_id,
         &attempt,
-        reply,
+        &reply,
         false,
     )
 }
@@ -1326,40 +1436,45 @@ pub(super) async fn batch(
     let Some(approved) = change.effect else {
         return Ok(change.session);
     };
-    let mut status = BatchStatus::Completed;
-    let mut held = None;
-    for (id, mandate) in approved {
-        if expiry <= OffsetDateTime::now_utc() {
-            status = BatchStatus::Expired;
-            break;
-        }
-        let lease = live.claim(&id)?;
-        let mut current = store.read(&input.goal_id)?;
-        let selected = current.application(&id)?;
-        if selected.status != DeliveryStatus::Approved
-            || selected.batch_id.as_deref() != Some(&batch_id)
-        {
-            status = BatchStatus::Stopped;
-            break;
-        }
-        let account = match validate_review_with_account(root, &input.goal_id, selected, |review| {
-            Ok(reviewed_account(review))
-        }) {
-            Ok((account, _)) => account,
-            Err(error) if matches!(error.code, "store_unavailable" | "write_outcome_unknown") => {
-                return Err(error);
+    let mut handed_over = false;
+    let outcome: Result<Session> = async {
+        let mut status = BatchStatus::Completed;
+        let mut held = None;
+        for (id, mandate) in approved {
+            if expiry <= OffsetDateTime::now_utc() {
+                status = BatchStatus::Expired;
+                break;
             }
-            Err(_) => {
+            let lease = live.claim(&id)?;
+            let mut current = store.read(&input.goal_id)?;
+            let selected = current.application(&id)?;
+            if selected.status != DeliveryStatus::Approved
+                || selected.batch_id.as_deref() != Some(&batch_id)
+            {
                 status = BatchStatus::Stopped;
                 break;
             }
-        };
-        let Ok(verified) = verify_expiring(mail, &account).await else {
-            status = BatchStatus::Stopped;
-            break;
-        };
-        let progress =
-            store
+            let account =
+                match validate_review_with_account(root, &input.goal_id, selected, |review| {
+                    Ok(reviewed_account(review))
+                }) {
+                    Ok((account, _)) => account,
+                    Err(error)
+                        if matches!(error.code, "store_unavailable" | "write_outcome_unknown") =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => {
+                        status = BatchStatus::Stopped;
+                        break;
+                    }
+                };
+            let Ok(verified) = verify_expiring(mail, &account).await else {
+                status = BatchStatus::Stopped;
+                break;
+            };
+            let claimed_at = std::time::Instant::now();
+            let progress = store
                 .checkpoint_with_commit(
                     &input.goal_id,
                     Some(&verified),
@@ -1431,50 +1546,66 @@ pub(super) async fn batch(
                     }
                     Ok(progress)
                 });
-        let message = match progress {
-            Ok((_, Some(message))) => message,
-            Ok((session, None)) => return Ok(session),
-            Err(error) if error.code == "mandate_expired" => {
-                status = BatchStatus::Expired;
-                break;
-            }
-            Err(error)
-                if error.code != "write_outcome_unknown" && error.code != "store_unavailable" =>
-            {
-                status = BatchStatus::Stopped;
-                held = employer_exclusions::stopped_list(error.code).map(|reason| (id, reason));
-                break;
-            }
-            Err(error) => return Err(error),
-        };
-        let attempt = message.attempt_id.clone();
-        lease.sending()?;
-        let reply = dispatch(mail, message, Operation::default()).await;
-        let expired = matches!(&reply, MailResult::ExpiredBeforeHandoff { .. });
-        let still_uncertain = settle(&store, &input.goal_id, &id, &attempt, reply, true)?
+            let message = match progress {
+                Ok((_, Some(message))) => message,
+                Ok((session, None)) => return Ok(session),
+                Err(error) if error.code == "mandate_expired" => {
+                    status = BatchStatus::Expired;
+                    break;
+                }
+                Err(error)
+                    if error.code != "write_outcome_unknown"
+                        && error.code != "store_unavailable" =>
+                {
+                    status = BatchStatus::Stopped;
+                    held = employer_exclusions::stopped_list(error.code).map(|reason| (id, reason));
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
+            let attempt = message.attempt_id.clone();
+            lease.sending()?;
+            handed_over = true;
+            let reply = dispatch(mail, message, Operation::default()).await;
+            let expired = matches!(&reply, MailResult::ExpiredBeforeHandoff { .. });
+            let still_uncertain = save_until_limit(root, claimed_at, || {
+                settle(&store, &input.goal_id, &id, &attempt, &reply, true)
+            })
+            .await?
             .applications
             .iter()
             .any(|app| app.id == id && app.status == DeliveryStatus::Uncertain);
-        if still_uncertain {
-            status = BatchStatus::Uncertain;
-            break;
+            if still_uncertain {
+                status = BatchStatus::Uncertain;
+                break;
+            }
+            if expired {
+                status = BatchStatus::Expired;
+                break;
+            }
         }
-        if expired {
-            status = BatchStatus::Expired;
-            break;
-        }
+        store
+            .checkpoint(&input.goal_id, |_, session| {
+                end_batch(session, &batch_id, status)?;
+                let Some((id, reason)) = held else {
+                    return Ok(());
+                };
+                let title = session.application(&id)?.review.vacancy_title.clone();
+                session.event(
+                    "application_batch_held",
+                    &format!("Kareero stopped the list before sending “{title}”: {reason}"),
+                )
+            })
+            .map(|(session, ())| session)
     }
-    store
-        .checkpoint(&input.goal_id, |_, session| {
-            end_batch(session, &batch_id, status)?;
-            let Some((id, reason)) = held else {
-                return Ok(());
-            };
-            let title = session.application(&id)?.review.vacancy_title.clone();
-            session.event(
-                "application_batch_held",
-                &format!("Kareero stopped the list before sending “{title}”: {reason}"),
-            )
-        })
-        .map(|(session, ())| session)
+    .await;
+    // Once a message of the list was handed over, no later failure may read as
+    // a refusal, which would say that nothing was sent.
+    outcome.map_err(|error| {
+        if handed_over {
+            AgentError::new("write_outcome_unknown")
+        } else {
+            error
+        }
+    })
 }

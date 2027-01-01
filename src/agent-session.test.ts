@@ -7,6 +7,7 @@ import * as applicationPacket from './application-packet';
 import * as vacancyAssessment from './vacancy-assessment';
 import { mountAgentSession, type AgentView } from './agent-session';
 import { agentToolOutcome, createAgentAdapter, isAgentSnapshot, type AgentApplication, type AgentChoices, type AgentSnapshot, type AgentTurn } from './local-agent-session';
+import { deliveryRefusals } from './delivery-refusals';
 import type { BrowserListing } from './browser-listings';
 import type { Goal } from './local-goals';
 import type { MatchingPlan } from './campaign-matching';
@@ -2004,6 +2005,9 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(boxes.map(box => box.closest('.agent-record') !== null)).toEqual([true, true]);
     expect(boxes[0].querySelector('button')!.getAttribute('aria-label'))
       .toBe('Check this vacancy again · ' + candidate.title);
+    // Each record's exclusion button names its vacancy as well.
+    expect(boxes.map(box => box.closest('.agent-record')!.querySelector('.never-apply button')!
+      .getAttribute('aria-label'))).toEqual(Array(2).fill('Never apply to this employer · ' + candidate.title));
     await flush();
     const readsBeforeCheck = vacancyRead.mock.calls.length;
     boxes[0].querySelector('button')!.click(); await flush();
@@ -2343,6 +2347,8 @@ describe('goal agent session through the normal desktop shell', () => {
     })));
     await view.open();
     expect(view.button('Never apply to this employer').closest('.agent-selected-work')).toBeTruthy();
+    expect(view.button('Never apply to this employer').getAttribute('aria-label'))
+      .toBe('Never apply to this employer · ' + vacancy.title);
   });
 
   it('conserves a possibly dispatched approval even when the last saved state is still approved', async () => {
@@ -6289,4 +6295,179 @@ it('keeps the active person Agent through documents and discovery with distinct 
     view.dispose(); await flush();
     expect(retained).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: discovered } });
   } finally { Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__'); }
+});
+
+const sendMark = () => localStorage.getItem('goal-agent-send.' + goalId + '.' + applicationId);
+const approvedNow = (running: string[] = []) => ({ ...withApplication('approved', 2), runningSends: running });
+const sends = (native: ReturnType<typeof vi.fn<Call>>) =>
+  native.mock.calls.filter(([name]) => name === 'send_goal_agent_application').length;
+
+async function sendRefused(failure: () => Promise<unknown>, running: () => string[] = () => []) {
+  const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? approvedNow(running()) : failure());
+  const view = setup(native);
+  await view.open();
+  const send = view.button('Send approved application');
+  send.focus();
+  send.click();
+  await flush();
+  return { native, view };
+}
+
+it.each(Object.keys(deliveryRefusals))('gives a send refused with %s its words and leaves it usable', async code => {
+  const { view } = await sendRefused(() => Promise.reject({ code }));
+  const expected = deliveryRefusals[code as keyof typeof deliveryRefusals];
+  expect(view.root.textContent).toContain(expected);
+  expect(view.button('Revoke approval')).toBeTruthy();
+  expect(view.button('Check session')).toBeTruthy();
+  if (code === 'operation_in_progress') {
+    // Another send of this application is running, so the mark stays.
+    expect(sendMark()).not.toBeNull();
+  } else {
+    expect(sendMark()).toBeNull();
+    expect(view.root.textContent).not.toContain('Submission unconfirmed');
+    expect(view.button('Send approved application')).toBeTruthy();
+    expect((document.activeElement as HTMLElement).dataset.agentFocus).toBe('send-' + applicationId);
+  }
+});
+
+it('names the two places of the screen which list sent email when the job is already applied for', async () => {
+  const { view } = await sendRefused(() => Promise.reject({ code: 'duplicate_application' }));
+  expect(view.root.textContent).toContain(
+    'Look for it under Applications and under Manage Gmail approvals, in this goal and in your other goals.');
+  expect(view.button('Manage Gmail approvals')).toBeTruthy();
+});
+
+it('keeps the send mark when a read during a send arrives before native holds that send', async () => {
+  const waiting = deferred();
+  const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? approvedNow() : waiting.promise);
+  const view = setup(native);
+  await view.open();
+  view.button('Send approved application').click();
+  await flush();
+  view.button('Check session').click();
+  await flush();
+  expect(sendMark()).not.toBeNull();
+  waiting.resolve({ ...withApplication('not_sent', 3), runningSends: [] });
+  await flush();
+  expect(sendMark()).toBeNull();
+});
+
+it.each(['vacancy_check_needed', 'vacancy_changed', 'vacancy_closed'])(
+  'keeps the send button of an approved email refused only for %s', async code => {
+    const { native, view } = await sendRefused(() => Promise.reject({ code }));
+    expect(view.root.textContent).toContain('Approved to send');
+    expect(view.root.textContent).not.toContain('Submission unconfirmed');
+    view.button('Send approved application').click();
+    await flush();
+    expect(sends(native)).toBe(2);
+  });
+
+it.each([
+  ['no reply', new Error('Missing native acknowledgement')],
+  ['an unknown reply', { code: 'something_new' }],
+  ['an unknown save', { code: 'write_outcome_unknown' }],
+  ['an unreadable history', { code: 'store_unavailable' }],
+])('keeps the send mark after %s until a read shows that nothing was claimed', async (_case, failure) => {
+  let running = [applicationId];
+  const { view } = await sendRefused(() => Promise.reject(failure), () => running);
+  expect(view.root.textContent).toContain('Kareero could not confirm this action.');
+  expect(view.root.textContent).not.toMatch(/nothing was sent/iu);
+  expect(sendMark()).not.toBeNull();
+  expect((document.activeElement as HTMLElement).dataset.agentFocus).toBe('application-' + applicationId);
+  // Still running: the read cannot know yet.
+  view.button('Check session').click();
+  await flush();
+  expect(sendMark()).not.toBeNull();
+  expect(view.root.textContent).toContain('Submission unconfirmed');
+  running = [];
+  view.button('Check session').click();
+  await flush();
+  expect(sendMark()).toBeNull();
+  expect(view.button('Send approved application')).toBeTruthy();
+});
+
+it('keeps the send mark when a reply does not say which sends are running', async () => {
+  const native = vi.fn<Call>(async name => {
+    if (name === 'get_goal_agent_session') return withApplication('approved', 2);
+    throw new Error('Missing native acknowledgement');
+  });
+  const view = setup(native);
+  await view.open();
+  view.button('Send approved application').click();
+  await flush();
+  view.button('Check session').click();
+  await flush();
+  expect(sendMark()).not.toBeNull();
+  expect(view.button('Check saved application state')).toBeTruthy();
+});
+
+it('waits 75 seconds for a send, and clears the mark of a refusal which came later', async () => {
+  const waiting = deferred();
+  let running = [applicationId];
+  const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? approvedNow(running) : waiting.promise);
+  const view = setup(native);
+  await view.open();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  view.button('Send approved application').click();
+  await vi.advanceTimersByTimeAsync(74_999);
+  expect(view.button('Submitting application…')).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(1);
+  await flush();
+  expect(view.root.textContent).toContain('Kareero could not confirm this action.');
+  expect(sendMark()).not.toBeNull();
+  // The refusal reaches nobody: only the next read shows that no send runs.
+  running = [];
+  view.button('Check session').click();
+  await flush();
+  expect(sendMark()).toBeNull();
+  expect(view.button('Send approved application')).toBeTruthy();
+});
+
+it('shows the real outcome of a send which was answered after 60 seconds', async () => {
+  const waiting = deferred();
+  const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? approvedNow() : waiting.promise);
+  const view = setup(native);
+  await view.open();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  view.button('Send approved application').click();
+  await vi.advanceTimersByTimeAsync(60_000);
+  waiting.resolve({ ...withApplication('not_sent', 3), runningSends: [] });
+  await flush();
+  expect(view.root.textContent).toContain('Not submitted');
+  expect(sendMark()).toBeNull();
+});
+
+it.each([
+  ['review', 'connection_changed'], ['review', 'vault_unavailable'], ['review', 'stale_packet'],
+  ['approve', 'account_changed'], ['approve', 'review_changed'],
+] as const)('keeps the application and says why its %s was refused with %s', async (step, code) => {
+  const native = vi.fn<Call>(async name => {
+    if (name === 'get_goal_agent_session') return withApplication('review', 1);
+    throw { code };
+  });
+  const view = setup(native);
+  await view.open();
+  if (step === 'review') {
+    (view.root.querySelector('#agent-account') as HTMLSelectElement).value = account.generation;
+    edit(view.root, 'agent-recipient', 'hiring@example.org');
+    edit(view.root, 'agent-subject', 'Application');
+    edit(view.root, 'agent-message', 'Synthetic draft');
+    view.button('Review application').click();
+  } else view.button('Approve this application').click();
+  await flush();
+  expect(view.root.textContent).toContain(deliveryRefusals[code]);
+  expect(view.button(step === 'review' ? 'Review application' : 'Approve this application')).toBeTruthy();
+  if (step === 'review') expect((view.root.querySelector('#agent-message') as HTMLTextAreaElement).value).toBe('Synthetic draft');
+});
+
+it('says that an approval sends nothing when its save cannot be confirmed', async () => {
+  const native = vi.fn<Call>(async name => {
+    if (name === 'get_goal_agent_session') return withApplication('review', 1);
+    throw { code: 'write_outcome_unknown' };
+  });
+  const view = setup(native);
+  await view.open();
+  view.button('Approve this application').click();
+  await flush();
+  expect(view.root.textContent).toContain('Reviewing and approving send nothing. Kareero could not confirm that this was saved.');
 });

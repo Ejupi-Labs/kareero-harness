@@ -1,0 +1,31 @@
+{
+ "sample": "chinese-simplified",
+ "script": "Han",
+ "language": "zh-Hans",
+ "regional_form": "SC",
+ "direction": "ltr",
+ "fonts": ["Noto Sans CJK SC"],
+ "breaks_without_space": true,
+ "cv": [
+  {"style": "title", "text": "林晓禾"},
+  {"style": "body", "text": "办公室主管，维尔莫拉市"},
+  {"style": "heading", "text": "工作经历"},
+  {"style": "body", "text": "2021 - 2026，办公室主管，塔姆萨里公司"},
+  {"style": "body", "text": "我负责一个小团队的日常工作。"},
+  {"style": "body", "text": "我核对订单并回复客户。"},
+  {"style": "heading", "text": "教育背景"},
+  {"style": "body", "text": "2018，工商管理文凭，奥文纳学院"},
+  {"style": "heading", "text": "语言能力"},
+  {"style": "body", "text": "我会说中文和英语。"}
+ ],
+ "letter": [
+  {"style": "title", "text": "林晓禾"},
+  {"style": "body", "text": "致：维尔莫拉市塔姆萨里公司"},
+  {"style": "body", "text": "尊敬的王经理："},
+  {"style": "body", "text": "我希望在贵公司工作。我有五年的行政工作经验。我三月可以到岗。我负责一个小团队的日常工作。我核对订单并回复客户。", "may_wrap": true},
+  {"style": "body", "text": "感谢您抽出时间。"},
+  {"style": "body", "text": "此致敬礼"},
+  {"style": "body", "text": "林晓禾"}
+ ],
+ "hard_cases": []
+}

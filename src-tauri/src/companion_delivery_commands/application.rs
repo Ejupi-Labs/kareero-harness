@@ -199,7 +199,8 @@ pub(super) fn request(state: &LiveApplication, change: ApplicationChange) -> Res
         .filter(|active| active.session_id == session)
         .ok_or_else(|| Error::new("companion_session_unavailable"))?;
     let result = send(&mut active.input, &command).and_then(|_| response(&mut active.output));
-    if terminal || result.is_err() {
+    let ended = matches!(&result, Ok(Err(refusal)) if refusal.ends_session());
+    if terminal || ended || result.is_err() {
         *host = None;
     }
     result?
