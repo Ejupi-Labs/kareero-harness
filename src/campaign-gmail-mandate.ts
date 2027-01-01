@@ -701,7 +701,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       const check = mandate.lastCheck;
       // Said only when it is true of every one of them: one which is expired, paused, used up or held does not send.
       const rest = saved.filter(other => other.id !== mandate.id && other.status !== 'revoked');
-      const others = rest.length > 0 && rest.every(other => other.status === 'active');
+      const others = rest.length > 0 && !unreadable.length && rest.every(other => other.status === 'active');
       const failed = (holds: boolean) => failedCheck(check!, holds, mandate.nextAt, others);
       // An attempt which may have been sent stands above every statement that a check sent nothing.
       if ((held !== null || check?.reason) && mandate.attempts.some(attempt => ['uncertain', 'unreadable'].includes(attempt.status))) {
@@ -756,8 +756,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       }
       const passedUnread = mandate.lastCheck?.passedUnreadable ?? 0;
       if (passedUnread) entry.append(el('p', passedUnread === 1
-        ? 'Kareero passed by one vacancy because its saved record could not be read. Nothing was sent for it, and this approval does not come back to it.'
-        : `Kareero passed by ${passedUnread} vacancies because their saved records could not be read. Nothing was sent for them, and this approval does not come back to them.`));
+        ? 'Kareero passed by one vacancy because its saved record could not be read. This approval sent nothing for it and does not come back to it.'
+        : `Kareero passed by ${passedUnread} vacancies because their saved records could not be read. This approval sent nothing for them and does not come back to them.`));
       if (mandate.passedBy?.length) {
         const passed = el('ul');
         for (const job of [...mandate.passedBy].reverse()) passed.append(el('li',

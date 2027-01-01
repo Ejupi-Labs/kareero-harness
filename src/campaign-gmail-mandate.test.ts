@@ -430,6 +430,14 @@ describe('A Gmail approval reads active only when it can send', () => {
       expect(entries()[0].textContent).not.toContain('Your other approvals continue.');
     });
 
+  it('does not say that the others continue beside one which cannot be read', async () => {
+    const { entries } = mountSaved([{ status: 'held', holdReason: failed.reason, lastCheck: failed, nextAt: 1_999_999_999 },
+      { status: 'active' }], { listed: { unreadable: [{ id: 'broken', campaignId: approved.campaignId }] } });
+    await vi.waitFor(() => expect(entries()).toHaveLength(3));
+    expect(entries()[1].textContent).toContain('failed. That check sent nothing.');
+    expect(entries()[1].textContent).not.toContain('Your other approvals continue.');
+  });
+
   it('keeps a failed check below a missing recent one, without a new try', async () => {
     const { entries } = mountSaved([{ status: 'not_running', lastCheck: failed }]);
     await vi.waitFor(() => expect(entries()).toHaveLength(1));
@@ -449,6 +457,9 @@ describe('A Gmail approval reads active only when it can send', () => {
     expect(entries()[0].textContent).toContain('could not read the saved record of the next vacancy');
     expect(entries()[0].textContent).toContain('After five such checks it passes that vacancy by.');
     expect(entries()[1].textContent).toContain('passed by one vacancy because its saved record could not be read');
+    // Which job it was could not be read, so only this approval's own sends are certain.
+    expect(entries()[1].textContent).toContain('This approval sent nothing for it and does not come back to it.');
+    expect(entries()[1].textContent).not.toContain('Nothing was sent for');
     expect(entries()[1].textContent).not.toContain('The latest vacancy needs review.');
   });
 

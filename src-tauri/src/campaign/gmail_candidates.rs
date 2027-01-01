@@ -3,6 +3,7 @@ use crate::vacancy_assessment::{
     matching::{Citation, Eligibility, bounded_number, evaluate},
     official_observation::OfficialObservation,
 };
+use crate::vacancy_store::VacancyStore;
 
 const APPLICATION_HEADING: &str = "How to apply";
 
@@ -76,13 +77,13 @@ pub(crate) fn options(root: &Path, goal: Uuid) -> Result<Vec<Class>> {
         .map_err(database_error)?;
     let rows = statement
         .query_map(params![goal.to_string(), now()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            Ok((saved_id(r, 0)?, r.get::<_, i64>(1)?))
         })
         .map_err(database_error)?;
     let mut out = Vec::new();
     for row in rows {
         let (id, revision) = row.map_err(database_error)?;
-        let Ok(campaign) = Uuid::parse_str(&id) else {
+        let Some(campaign) = id else {
             continue;
         };
         match class(root, goal, campaign, revision) {
@@ -130,15 +131,15 @@ pub(crate) fn next(root: &Path, approved: &Class, after: i64) -> Result<Option<(
     while let Some(row) = rows.next().map_err(database_error)? {
         // A record which names no vacancy qualifies none and does not stand in
         // front of the ones after it.
-        if let Some(id) = vacancy_of(row, 1).map_err(database_error)? {
+        if let Some(id) = saved_id(row, 1).map_err(database_error)? {
             return Ok(Some((row.get(0).map_err(database_error)?, id)));
         }
     }
     Ok(None)
 }
 
-/// The vacancy which a saved record names, if it names one.
-fn vacancy_of(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<Uuid>> {
+/// The identifier which a saved value holds, if it holds one.
+fn saved_id(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<Uuid>> {
     Ok(row
         .get_ref(column)?
         .as_str()
@@ -146,10 +147,16 @@ fn vacancy_of(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option
         .and_then(|id| Uuid::parse_str(id).ok()))
 }
 
-/// Whether the saved assessment of a vacancy, or the saved search result under it,
-/// cannot be read while the campaigns, goals and profile facts all read. A store
-/// which cannot be read is no fault of the vacancy.
-pub(crate) fn unreadable(root: &Path, approved: &Class, assessment_id: Uuid) -> bool {
+/// Whether one of a vacancy's own records cannot be read while the campaigns, goals
+/// and profile facts all read: its saved assessment, the saved search result under
+/// it or, after a store failed, its saved job. A store which cannot be read is no
+/// fault of the vacancy.
+pub(crate) fn unreadable(
+    root: &Path,
+    approved: &Class,
+    assessment_id: Uuid,
+    store_failed: bool,
+) -> bool {
     let read = || -> Result<bool> {
         let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
         let tx = db.transaction().map_err(database_error)?;
@@ -162,14 +169,24 @@ pub(crate) fn unreadable(root: &Path, approved: &Class, assessment_id: Uuid) -> 
             Err(Error::ReviewUnavailable) => return Ok(true),
             Err(error) => return Err(error),
         };
-        // The transaction already holds its reading, so this fails only on the record.
-        Ok(verify::historical_attempt(
+        // The transaction already holds its reading, so what fails here is the record.
+        if verify::historical_attempt(
             &tx,
             binding.campaign_id,
             binding.operation_id,
             binding.revision,
         )
-        .is_err())
+        .is_err()
+        {
+            return Ok(true);
+        }
+        Ok(match verify::load_for_matching(&tx, &binding) {
+            // The posting no longer agrees with what was saved about it.
+            Err(Error::StoreUnavailable) => true,
+            Ok(Some(observation)) if store_failed => VacancyStore::new(root)
+                .official_record_unreadable(&approved.goal_id.to_string(), &observation),
+            _ => false,
+        })
     };
     read().unwrap_or(false)
 }
@@ -200,7 +217,7 @@ pub(crate) fn unreadable_records(root: &Path) -> Result<i64> {
         .map_err(database_error)?;
     let mut rows = query.query([]).map_err(database_error)?;
     while let Some(row) = rows.next().map_err(database_error)? {
-        if vacancy_of(row, 0).map_err(database_error)?.is_none() {
+        if saved_id(row, 0).map_err(database_error)?.is_none() {
             count += 1;
         }
     }
@@ -404,13 +421,13 @@ pub(crate) fn examples(
         .map_err(database_error)?;
     let rows = stmt
         .query_map([goal.to_string()], |r| {
-            Ok((vacancy_of(r, 0)?, r.get::<_, String>(1)?))
+            Ok((saved_id(r, 0)?, saved_id(r, 1)?))
         })
         .map_err(database_error)?;
     let mut out = Vec::new();
     for row in rows {
         let (id, campaign) = row.map_err(database_error)?;
-        let (Ok(campaign), Some(id)) = (Uuid::parse_str(&campaign), id) else {
+        let (Some(id), Some(campaign)) = (id, campaign) else {
             continue;
         };
         let Some(class) = classes.iter().find(|class| class.campaign_id == campaign) else {
@@ -433,7 +450,7 @@ fn qualified(
     policy: EvidencePolicy,
 ) -> Result<(Eligibility, OfficialObservation, ObservedInstruction)> {
     let (eligible, source) =
-        matching::eligible_source(root, tx, approved.campaign_id, assessment_id, at)?;
+        matching::eligible_source_to_send(root, tx, approved.campaign_id, assessment_id, at)?;
     if eligible.goal_id != approved.goal_id
         || eligible.interpretation_id.is_some()
         || eligible.selected_facts != approved.matching.selected_facts

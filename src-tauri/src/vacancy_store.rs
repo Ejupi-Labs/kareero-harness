@@ -322,6 +322,32 @@ impl VacancyStore {
             .optional()?;
         record.map(|r| decode(r, goal, id)).transpose()
     }
+    /// Whether the saved job of this publication is there and cannot be read while
+    /// its store reads. A store which cannot be opened or read answers no.
+    pub(crate) fn official_record_unreadable(
+        &self,
+        goal: &str,
+        observation: &OfficialObservation,
+    ) -> bool {
+        let Ok((saved, _)) = Self::official_projection(goal, observation) else {
+            return false;
+        };
+        let Ok(Some(db)) = self.connection(false) else {
+            return false;
+        };
+        // A value which is not text is a record which cannot be read, not a failed store.
+        db.query_row(
+            "SELECT record FROM vacancies WHERE goal_id=?1 AND provider=?2 AND listing_id=?3",
+            params![goal, OFFICIAL_PROVIDER, saved.lead.listing_id],
+            |row| Ok(row.get_ref(0)?.as_str().ok().map(str::to_owned)),
+        )
+        .optional()
+        .is_ok_and(|record| {
+            record.is_some_and(|record| {
+                record.is_none_or(|record| decode(record, goal, &saved.vacancy_id).is_err())
+            })
+        })
+    }
     pub fn list(&self, goal: &str) -> Result<Vec<SavedVacancy>, VacancyError> {
         let Some(db) = self.connection(false)? else {
             return Ok(Vec::new());

@@ -449,12 +449,13 @@ impl Ready {
             ),
         }
         .map_err(|error| {
-            if gmail_candidates::unreadable(root, &review.class, self.assessment_id) {
-                AgentError::new(VACANCY_UNREADABLE)
-            } else if matches!(
+            let store_failed = matches!(
                 error,
                 campaign::Error::StoreUnavailable | campaign::Error::GoalUnavailable
-            ) {
+            );
+            if gmail_candidates::unreadable(root, &review.class, self.assessment_id, store_failed) {
+                AgentError::new(VACANCY_UNREADABLE)
+            } else if store_failed {
                 unavailable()
             } else {
                 AgentError::new("candidate_outside_class")
@@ -496,11 +497,16 @@ impl Ready {
             .mailbox
             .clone();
         // Only a vacancy which no longer matches is passed by. A store which cannot
-        // be read or is locked holds the approval at it.
+        // be read or is locked holds the approval at it; a saved job which cannot be
+        // read counts like the vacancy's other records.
         let adopted = matching::adopt_for_packet(root, class.campaign_id, self.assessment_id)
             .map_err(|error| match error {
                 campaign::Error::StoreUnavailable | campaign::Error::GoalUnavailable => {
-                    unavailable()
+                    if gmail_candidates::unreadable(root, class, self.assessment_id, true) {
+                        AgentError::new(VACANCY_UNREADABLE)
+                    } else {
+                        unavailable()
+                    }
                 }
                 _ => AgentError::new("stale_evidence"),
             })?;
@@ -2172,6 +2178,37 @@ pub(crate) mod tests {
         panic!("the approval reached no claim");
     }
 
+    /// One due check of one approval, with its claim.
+    async fn check_once(root: &Path, approval: &str, mail: &SyntheticMail, at: i64) -> Value {
+        let selected = select_ready(root, at, |mandate| mandate.id == approval, |_| true).unwrap();
+        poll_selected(
+            root,
+            selected,
+            || at,
+            async |candidate, _| run(root, candidate, mail, || at, |claim| Some(claim())).await,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Overwrite the first page of one table, so that only reading it fails.
+    fn damage_table_page(file: &Path, table: &str) {
+        use std::io::{Seek, SeekFrom, Write};
+        let db = Connection::open(file).unwrap();
+        let (size, page): (i64, i64) = db
+            .query_row(
+                "SELECT page_size,rootpage FROM pragma_page_size,sqlite_schema WHERE name=?1",
+                [table],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let (size, page) = (size.unsigned_abs(), page.unsigned_abs());
+        drop(db);
+        let mut bytes = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+        bytes.seek(SeekFrom::Start((page - 1) * size)).unwrap();
+        bytes.write_all(&vec![0xff; size as usize]).unwrap();
+    }
+
     /// Whatever cannot be checked holds its own approval, says so and leaves the
     /// other one sending.
     async fn a_failed_check_holds_only_its_approval(
@@ -2445,6 +2482,13 @@ pub(crate) mod tests {
                 "UPDATE attempts SET evidence=json_set(evidence,'$.unread',1) WHERE id=?1",
                 true,
             ),
+            // The search result decodes, but no longer agrees with itself.
+            (
+                "campaigns.sqlite3",
+                "UPDATE attempts SET evidence=json_set(evidence,
+                   '$.postings[0].observation.title','Synthetic other title') WHERE id=?1",
+                true,
+            ),
         ] {
             let profile = copy_profile(root);
             let root = profile.path();
@@ -2494,6 +2538,92 @@ pub(crate) mod tests {
                 let later = saved_approval(root, first).last_check.unwrap();
                 assert_eq!(later["passedUnreadable"], 1);
             }
+        }
+
+        for damaged in ["'{}'", "'not a record'", "CAST(x'ff' AS TEXT)"] {
+            // A saved job which cannot be read while its store reads.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            reach_own_vacancy(root, first, &sent, at).await;
+            let Next::Ready(ready) =
+                select_ready(root, at, |mandate| mandate.id == first, |_| true).unwrap()
+            else {
+                panic!("the approval has no vacancy");
+            };
+            let vacancy = matching::adopt_for_packet(
+                root,
+                ready.mandate.review.class.campaign_id,
+                ready.assessment_id,
+            )
+            .unwrap()
+            .selection
+            .vacancy_id;
+            damage(
+                root,
+                "goal-vacancies.sqlite3",
+                &format!("UPDATE vacancies SET record={damaged} WHERE vacancy_id=?1"),
+                &vacancy,
+            );
+            let mut now = at;
+            for turn in 1..=VACANCY_TRIES {
+                let outcome = check_once(root, first, &sent, now).await;
+                assert_eq!(outcome["reason"], VACANCY_UNREADABLE);
+                let held = saved_approval(root, first);
+                assert_eq!(held.cursor == ready.cursor, turn == VACANCY_TRIES);
+                assert_eq!(held.used, 0);
+                now = held.next_at;
+            }
+            assert!(recipients(&sent).is_empty());
+        }
+
+        {
+            // An identifier which cannot be read leaves the page open.
+            for (sql, examples_kept) in [
+                (
+                    "UPDATE requests SET receipt=json_set(receipt,
+                       '$.assessment.binding.campaignId',7) WHERE id=?1",
+                    true,
+                ),
+                (
+                    "UPDATE requests SET receipt=json_set(receipt,
+                       '$.assessment.binding.campaignId',CAST(x'ff' AS TEXT)) WHERE id=?1",
+                    true,
+                ),
+                (
+                    "INSERT INTO campaigns SELECT CAST(x'ff' AS TEXT),revision,plan,next_due,used
+                    FROM campaigns LIMIT 1",
+                    false,
+                ),
+            ] {
+                let profile = copy_profile(root);
+                let root = profile.path();
+                let db = Connection::open(root.join("campaigns.sqlite3")).unwrap();
+                if examples_kept {
+                    let ready = next_ready(root, at).unwrap().unwrap();
+                    assert_eq!(
+                        db.execute(sql, [ready.assessment_id.to_string()]).unwrap(),
+                        1
+                    );
+                } else {
+                    db.execute_batch(sql).unwrap();
+                }
+                drop(db);
+                let listed = list(root, goal, at, true).unwrap();
+                assert_eq!(listed["mandates"].as_array().unwrap().len(), 2);
+                assert_eq!(listed["campaigns"].as_array().unwrap().len(), 1);
+            }
+        }
+
+        {
+            // A damaged page inside a history which opens is not an unreadable history.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            damage_table_page(&root.join("goal-agent.sqlite3"), "gmail_mandates");
+            assert_ne!(
+                list(root, goal, at, true).unwrap_err().code,
+                "history_unreadable"
+            );
         }
 
         for cut in crate::stopped_save::tests::Cut::BOTH {

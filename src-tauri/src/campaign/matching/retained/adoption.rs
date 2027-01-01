@@ -387,6 +387,7 @@ pub(in crate::campaign::matching) fn approved(
     tx: &Transaction<'_>,
     assessment: &Receipt,
     at: i64,
+    unread_job: Error,
 ) -> Result<(AdoptedVacancy, OfficialObservation)> {
     let (saved, reviewed, _) = retained_adoption(tx, assessment)?;
     let (evidence, eligibility, observation) =
@@ -410,7 +411,13 @@ pub(in crate::campaign::matching) fn approved(
             vacancy_id: saved.vacancy_id.clone(),
         },
     )
-    .map_err(|_| Error::ReviewUnavailable)?;
+    .map_err(|error| {
+        if error.code == "store_unavailable" {
+            unread_job
+        } else {
+            Error::ReviewUnavailable
+        }
+    })?;
     let [choice] = choices.as_slice() else {
         return Err(Error::ReviewUnavailable);
     };

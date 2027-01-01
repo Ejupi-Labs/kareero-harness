@@ -1110,6 +1110,23 @@ fn retained_assessment_reaches_packet_only_after_distinct_adoption() {
         )
         .unwrap();
         assert_eq!(from_packet_gate, adopted["eligibility"]);
+        {
+            // A saved job which cannot be read for a moment is a store failure for a
+            // send, which waits, and one review more for the lists, which go on.
+            let lock = Connection::open(root.join("goal-vacancies.sqlite3")).unwrap();
+            lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            let mut db = open(root, false).unwrap().unwrap();
+            let tx = db.transaction().unwrap();
+            assert_eq!(
+                matching::eligible_source_to_send(root, &tx, campaign_id, eligible_id, at + 601)
+                    .map(drop),
+                Err(Error::StoreUnavailable)
+            );
+            assert_eq!(
+                matching::eligible_source(root, &tx, campaign_id, eligible_id, at + 601).map(drop),
+                Err(Error::ReviewUnavailable)
+            );
+        }
         let mutate = |value: &Value| {
             open(root, false)
                 .unwrap()
