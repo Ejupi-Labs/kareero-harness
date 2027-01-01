@@ -155,16 +155,48 @@ Show the first of these that applies, with what the person can do:
 1. revoked, expired, cannot send, paused or attempt cap reached, as before;
 2. **Approved, cannot send now** when the Gmail account this approval names is no longer connected as it was approved, for example after a disconnect or a new sign-in. Say that nothing is sent, that Gmail is connected under **Settings**, and that this approval is then revoked and a new one approved. When the saved connection cannot be read, say so and ask for a refresh; do not report a disconnect;
 3. **Approved, cannot send now** when the worker's campaign check refuses the approved campaign revision. Say which: background search is off, the campaign is paused, the campaign revision is revoked or expired, or the campaign or its criteria changed. When the campaign cannot be read, say so and ask for a refresh; do not report a change;
-4. **Approved, cannot send now** when the excluded employers stop every vacancy of the approval;
+4. **Approved, cannot send now** when the excluded employers stop every vacancy of the approval, or when the approval sends to new verified employers and another approval of the same campaign cannot be read;
 5. **Approved, no recent check** until the worker has recorded a check of this approval within the last five minutes. Say that no check is recorded yet, or none lately, that a running worker checks within about a minute, and when to choose **Refresh**. Do not say that nothing is running or that nothing will be sent. What the last recorded check met stays below. The recorded time nearest to now counts, so that a corrected clock does not hide a current check. An approval which reached its attempt cap gets no further record;
-6. **Approved, cannot send now** when a recent check left the approval waiting at its vacancy: Gmail could not be reached, Google no longer accepts the sign-in, the password store could not be opened, the Gmail connection could not be used, or the approved document could not be used. A vacancy which was only passed by does not hold the approval;
+6. **Approved, cannot send now** when a recent check left the approval waiting at its vacancy: Gmail could not be reached, Google no longer accepts the sign-in, the password store could not be opened, the Gmail connection could not be used, the approved document could not be used, or the check failed for any other reason. A vacancy which was only passed by does not hold the approval;
 7. **Active** otherwise.
 
 The desktop and the worker read the approved account from the saved connections without the network, without the password store and without writing. Only that account's record is read, so another saved connection which cannot be read holds no approval. A save of the connections which a stopped process left unfinished is undone first, by SQLite, which leaves a save in progress alone; this is the only write. The desktop does the same when it starts, so that **Settings** opens the connections again. The worker passes over an approval whose account does not read as approved and serves the others.
 
-A turn which meets one of the troubles of point 6 records it, waits a minute, keeps the vacancy, the count of attempts and every other approval as they were, and the worker goes on. The page tells them apart: Gmail not reached says that Kareero tries again by itself; a refused sign-in says to disconnect that account, set Gmail up again and approve anew; a password store which could not be opened says to unlock it and when Kareero tries again, never with a time which has passed. A document which no later check can send, because it is generated or does not fit the Gmail attachment rules, says to revoke the approval and approve one with another document. Each says that the check sent nothing. Google's answer refuses the sign-in when it names the permission or the client as no longer valid; every other failed request counts as Gmail not reached.
+A turn which meets one of the troubles of point 6 records it, waits as [One failed check holds one approval](#one-failed-check-holds-one-approval) states, keeps the vacancy, the count of attempts and every other approval as they were, and the worker goes on. The page tells them apart: Gmail not reached says that Kareero tries again by itself; a refused sign-in says to disconnect that account, set Gmail up again and approve anew; a password store which could not be opened says to unlock it and when Kareero tries again, never with a time which has passed. A document which no later check can send, because it is generated or does not fit the Gmail attachment rules, says to revoke the approval and approve one with another document. Each says that the check sent nothing. Google's answer refuses the sign-in when it names the permission or the client as no longer valid; every other failed request counts as Gmail not reached.
 
 A check is recorded when a worker turn considers the approval, whether or not a vacancy was waiting. The record adds only a time to the approval's last-check receipt, at most once a minute, and keeps the last outcome and reason. An approval of a kind this sender cannot serve gets no record. One whose account does not read as approved is still recorded, and its account reason comes first. A failure to record a check changes nothing else and does not stop the worker.
+
+## One failed check holds one approval
+
+No error of a mail turn ends the worker or reaches the other approvals. The mail turn returns no error to the worker's loop.
+
+### The hold
+
+A check of one approval which fails before its claim is saved is recorded on that approval only: `nextAt` is when the worker tries again, and the last-check receipt keeps the reason, the time, that the approval waits, and how many checks in a row met the same reason. A restart keeps both. Another reason, a saved claim or a vacancy which is passed by sets the count back to zero.
+
+The hold is written only when the saved approval is exactly the one the check selected and it is still due. A saved claim changes the approval, so a hold is never written after a claim, never lowers the count of attempts and never moves back past a vacancy. An attempt whose claim is saved keeps its own outcome.
+
+| Reason | Wait before the next check |
+|---|---|
+| Gmail not reached, account changed, connection unavailable or unsupported, campaign changed, approval expired, approved document unavailable, generated or unsupported | 1 minute |
+| Every other reason, among them an unopened password store, a refused sign-in and an unexpected error | 1, 2, 4, 8, 16, 32, then 60 minutes |
+
+The page says when the failed check was made, that this check sent nothing and when Kareero tries again, never with a time which has passed. With several saved approvals it says that the others continue. An unconfirmed or unreadable attempt of the approval is named above that text.
+
+### A vacancy whose saved record cannot be read
+
+The worker passes a vacancy by only when that vacancy's own saved assessment, or the saved search result under it, cannot be read in five checks in a row, while the campaigns, goals and profile facts all read. Account, network, password store, document, history and campaign errors never count towards this. The approval then goes on with the next vacancy, uses no attempt, keeps a count of the vacancies passed by for this reason in its last-check receipt and says that it does not come back to them.
+
+### What cannot be read
+
+- **An approval.** A saved approval which cannot be read, including one whose row is not JSON, is listed as **This approval could not be read. Nothing is sent for it.** It is left as saved. The other approvals are served and listed. Approvals for new verified employers of the same goal and campaign send nothing either, because the unread one may be the one which keeps an employer out; they say to revoke and approve one for another campaign. The employer of an approval in that campaign is not included again while one cannot be read. A new approval can be saved beside an unread one.
+- **An attempt.** An attempt which cannot be read is listed in its approval as **One attempt of this approval could not be read. It may have been sent.** It is never left out, and its approval and its vacancy keep their place.
+- **A record of a search.** A saved record of the searches which is not JSON qualifies no vacancy, and the other records do. The page says how many such records there are and that no application is sent from them.
+- **The application history.** While it cannot be read, no approval sends and the turn records nothing. From the second turn in a row the worker asks for the existing repair of a stopped save, which leaves a save in progress alone. The page says that the history could not be read, that no approval can send, and to close Kareero and open it again if this stays.
+
+### Verification
+
+A synthetic profile with several approvals shows, one case at a time, a damaged approval, a damaged attempt, rows which are not JSON, an unopened password store and an unknown error: the other approval sends once, the list opens and each says what happened. Count and delay survive a reopened store. Five failed checks for offline, password store, account or document leave the cursor where it was. Five checks of a damaged assessment and of a damaged search result pass that vacancy by and say so. A history beside the journal of a stopped save lets mail wait for one turn and is repaired on the second.
 
 ### Running the worker on Linux and macOS
 
