@@ -385,8 +385,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         render();
       }, opener);
     } else if (listed.listed === 'goal_applications') {
-      // The button to the Gmail approvals heads the list of applications.
-      openGoalAgent(listed.goalId, { returnFocus: 'open-gmail-approvals' }, opener);
+      openGoalAgent(listed.goalId, { returnFocus: 'applications-heading' }, opener);
     } else if (listed.listed === 'gmail_approvals') {
       openGoalAgent(listed.goalId, {}, opener, session => openAgentTool(session, { kind: 'gmail-approvals' }));
     }
@@ -412,7 +411,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const session = route;
       // The applications of this goal are on this screen, so nothing is left.
       if (then) leaveCurrentGoal(() => then(session), opener);
-      else content.querySelector<HTMLElement>('[data-agent-focus="open-gmail-approvals"]')?.focus();
+      else content.querySelector<HTMLElement>('[data-agent-focus="applications-heading"]')?.focus();
       return;
     }
     const enter = () => {

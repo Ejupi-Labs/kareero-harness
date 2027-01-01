@@ -388,7 +388,15 @@ describe('the ways from a saved packet of a listing inside the Agent session', (
   it('moves to the applications of this goal, which are on the same screen', async () => {
     const view = await savedPacket('goal_applications', goal);
     await view.click('Open that goal’s applications');
-    expect(document.activeElement?.getAttribute('data-agent-focus')).toBe('open-gmail-approvals');
+    expect(document.activeElement).toBe(view.root.querySelector('#agent-applications'));
+    expect(view.root.querySelector('.captured-packet')).not.toBeNull();
+  });
+
+  it('keeps every other way out of this screen closed under the listing', async () => {
+    const view = await savedPacket('goal_applications', goal);
+    await view.click('Manage Gmail approvals');
+    await tick();
+    expect(view.root.textContent).toContain('Return from the current application or assessment before leaving this session.');
     expect(view.root.querySelector('.captured-packet')).not.toBeNull();
   });
 
@@ -404,6 +412,33 @@ describe('the ways from a saved packet of a listing inside the Agent session', (
     expect(view.root.textContent).toContain('Clear or finish your application draft before leaving this session.');
     expect(view.root.querySelector('.captured-packet')).not.toBeNull();
     expect(message.isConnected && message.value).toBe('Synthetic unfinished email');
+  });
+});
+
+describe('a browser form of other saved documents which cannot be read', () => {
+  it('is said on the page which named it', async () => {
+    const digest = 'a'.repeat(64);
+    const other = { packetVersionId: otherGoal.id, reviewDigest: digest };
+    const view = fixture('Agent', 'recovered', 1, true, waysToApply({ earlier: { complete: true, applications: [
+      { listed: 'form_page', goalId: goal.id, goalTitle: goal.title, confirmed: false, packet: other }] } }), false);
+    vi.spyOn(picker, 'mountCampaignPacketPicker').mockImplementationOnce((host, options) => {
+      const receipt = { state: 'saved', operation: { packetVersionId: goal.id, reviewDigest: digest }, binding: {
+        campaignId: goal.id, assessmentId: otherGoal.id, members: [],
+        selection: { goalId: goal.id, vacancyId: 'synthetic-vacancy' }, source: { listingTitle: 'Bread production' },
+        eligibility: { vacancySourceIdentity: { authority: 'lever', tenant: 'synthetic', postingId: goal.id } },
+      } } as unknown as Parameters<NonNullable<typeof options.onReviewEmail>>[0];
+      queueMicrotask(() => options.mountDelivery!(host, receipt, () => {}));
+      return { dispose() {} };
+    });
+    await tick();
+    await view.click('Open goal');
+    await view.click('Open agent session');
+    await view.click('Review campaign documents');
+    await tick();
+    await view.click('Open that browser form');
+    await tick();
+    expect([...view.root.querySelectorAll('[role="status"]')].map(node => node.textContent))
+      .toContain('Kareero could not open that browser form.');
   });
 });
 

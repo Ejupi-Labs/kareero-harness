@@ -174,7 +174,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   // Said before anything is typed, while a form can still be opened or reviewed.
   function warnOfOldCheck() {
     const fillable = !working && !!state && (state.kind === 'can_inspect' || state.kind === 'ready' || state.kind === 'form');
-    const text = fillable && !withheld() && !failed && !pending && !refusal && vacancyRead ? oldCheckNotice(vacancyRead) : '';
+    const text = fillable && !named && !failed && !pending && !refusal && vacancyRead ? oldCheckNotice(vacancyRead) : '';
     oldCheck.textContent = text;
     oldCheck.hidden = !text;
     return text;
@@ -233,11 +233,22 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     return !working && emailOpen();
   }
 
-  // The ways name an earlier application, so native would refuse to place a new form.
-  const recorded = () => !!panel?.answer()?.earlier.applications.length;
+  // Whether the ways named an earlier application. A later read which fails changes nothing.
+  let named = false;
   const newFormStates: DeliveryState['kind'][] = ['can_inspect', 'ready', 'needs_pairing'];
-  const withheld = () => !!state && newFormStates.includes(state.kind) && recorded();
-  const stateText = (next: DeliveryState) => recorded() && newFormStates.includes(next.kind)
+  // Native would refuse to place a new form.
+  const withheld = () => !!state && newFormStates.includes(state.kind) && named;
+  // A submission of these documents which was claimed, confirmed or not.
+  const claimed = (next: DeliveryState | null) => !!next && ('phase' in next
+    ? next.phase === 'uncertain' || next.phase === 'confirmed'
+    // A submission without any answer may have been claimed; a refused one was not.
+    : next.kind === 'placed' && !!pending && !refusal);
+  // While this holds, no words advise applying again.
+  const applied = () => named || claimed(state) || refusal?.code === 'duplicate_application' ||
+    refusal?.code === 'application_history_requires_review';
+  // The states whose own words would say to apply on the site.
+  const siteStates: DeliveryState['kind'][] = [...newFormStates, 'unsupported', 'not_available', 'address_not_checkable'];
+  const stateText = (next: DeliveryState) => named && siteStates.includes(next.kind)
     ? 'Kareero will not open a browser form for this job while an application for it is recorded.'
     : statusText(next, !gmailRefused());
   let stepsWithheld = false;
@@ -267,6 +278,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     check.className = 'button ' + (failed || pending ? 'button-primary' : 'button-secondary');
     email.disabled = !canReviewEmail();
     const notice = warnOfOldCheck();
+    vacancy?.redraw();
     drawSteps();
     options.announce(notice ? message + ' ' + notice : message);
   }
@@ -330,6 +342,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       button: stepButton(), reserved: !!pending, since: current.since, typed: typedEntries(), email: emailOpen(),
       unread,
       checkButton: !!vacancyRead?.host && !vacancyRead.replaced,
+      applied: applied(),
       recorded: current.code === 'duplicate_application' ? whereRecorded() : undefined,
     });
     refusalShown = sentence + (current.step !== 'submit' && !endsBrowserForms(current, current.since) &&
@@ -553,6 +566,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   // The ways decide which buttons the words on screen may name.
   function waysRead() {
     const answer = panel?.answer();
+    if (answer) named = answer.earlier.applications.length > 0;
+    vacancy?.redraw();
     const reason = answer ? gmailNotice(answer).text : '';
     emailReason.textContent = reason;
     emailReason.hidden = !reason;
@@ -565,9 +580,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     if (withheld() !== stepsWithheld) {
       const within = steps.contains(doc.activeElement);
       drawSteps();
-      warnOfOldCheck();
       if (within) feedback.focus();
     }
+    warnOfOldCheck();
     const message = refusal ? refusalText() : stateText(state);
     if (feedback.textContent !== message) {
       feedback.textContent = message;
@@ -596,7 +611,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const checks = options.vacancyCheck;
   const noted = <Check extends VacancyCheck>(check: Check) => { vacancyMoved(check); return check; };
   const vacancy = checks && mountVacancyCheck(doc,
-    { campaignId: binding.campaignId, assessmentId: binding.assessmentId }, { adapter: {
+    { campaignId: binding.campaignId, assessmentId: binding.assessmentId }, { applied, adapter: {
       read: async reference => noted(await checks.read(reference)),
       check: async reference => noted(await checks.check(reference)),
     } });

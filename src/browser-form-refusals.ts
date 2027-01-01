@@ -19,6 +19,8 @@ export type RefusalScreen = {
   unread: boolean;
   /** Where the earlier application of this job is listed, as this screen shows it. */
   recorded?: string;
+  /** An application of this job is recorded, so no words advise applying again. */
+  applied?: boolean;
   /** The vacancy as read after this refusal. */
   since?: VacancyCheck;
   typed: boolean;
@@ -27,7 +29,7 @@ export type RefusalScreen = {
 type Words = {
   cause: string;
   /** What to do, with the button that does it when the screen has one. */
-  next?: (button: string | null, step: FormStep, email: boolean) => string;
+  next?: (button: string | null, step: FormStep, email: boolean, applied: boolean) => string;
   /** What to do with a filled form which Kareero will not submit. */
   byHand?: string;
   /** No new form can follow for this application. */
@@ -37,8 +39,9 @@ type Words = {
 };
 
 const choose = (button: string | null) => button ? `Choose ${button} to try again.` : '';
-const onTheSite = (_button: string | null, _step: FormStep, email: boolean) =>
-  email ? 'Apply on the site yourself, or choose Review with Gmail.' : 'Apply on the site yourself.';
+const onTheSite = (_button: string | null, _step: FormStep, email: boolean, applied: boolean) =>
+  applied ? '' : email ? 'Apply on the site yourself, or choose Review with Gmail.' : 'Apply on the site yourself.';
+const recordedByHand = 'An application for this job is already recorded, so do not submit it there as well.';
 const unreached: Words = {
   cause: 'Kareero could not reach Chrome.',
   next: button => 'Check that Chrome is open with Kareero Companion.' + (button ? ` Then choose ${button}.` : ''),
@@ -51,13 +54,15 @@ const words = {
   },
   vacancy_changed: {
     cause: 'The posting changed since Kareero read it.',
-    next: () => 'Kareero will not send for it. Search again to have the new text assessed, or apply on the site yourself.',
+    next: (_button, _step, _email, applied) => 'Kareero will not send for it.' +
+      (applied ? '' : ' Search again to have the new text assessed, or apply on the site yourself.'),
     byHand: '',
     noNewForm: true,
   },
   vacancy_closed: {
     cause: 'The official source no longer lists this posting.',
-    next: () => 'Kareero will not send for it. It may have moved to another address: search again to find it, or look on the employer’s own site.',
+    next: (_button, _step, _email, applied) => 'Kareero will not send for it.' +
+      (applied ? '' : ' It may have moved to another address: search again to find it, or look on the employer’s own site.'),
     byHand: '',
     noNewForm: true,
   },
@@ -73,7 +78,7 @@ const words = {
   },
   application_history_requires_review: {
     cause: 'Your imported application history lists this job.',
-    next: () => 'Look it up there first. If you still want to apply, do it on the employer’s site yourself.',
+    next: () => 'Look it up there.',
     byHand: 'Look the job up in your history before you do anything with this form.',
     noNewForm: true,
   },
@@ -88,13 +93,14 @@ const words = {
   },
   application_form_changed: {
     cause: 'The page in Chrome changed since Kareero read it.',
-    next: button => (button ? `Choose ${button} to open the form again. ` : '') + 'If it keeps changing, apply on the site yourself.',
+    next: (button, _step, _email, applied) => [button ? `Choose ${button} to open the form again.` : '',
+      applied ? '' : 'If it keeps changing, apply on the site yourself.'].filter(Boolean).join(' '),
     unseen: true,
   },
   form_needs_person: {
     cause: 'The page in Chrome asks for something only you can answer, such as a captcha, a sign-in, a list or a tick box.',
-    next: (button, step, email) => onTheSite(button, step, email) +
-      (button ? ` If you have answered it and the page no longer asks, choose ${button}.` : ''),
+    next: (button, step, email, applied) => [onTheSite(button, step, email, applied),
+      button ? `If you have answered it and the page no longer asks, choose ${button}.` : ''].filter(Boolean).join(' '),
     unseen: true,
   },
   other_page_attached: {
@@ -149,8 +155,8 @@ const words = {
 export const unconfirmedFormCodes = ['store_unavailable', 'write_outcome_unknown'];
 
 const beforeEffect = (step: FormStep) => step === 'inspect' || step === 'open' || step === 'review';
-const excluded = (refusal: FormRefusal) =>
-  refusal.step === 'submit' ? submissionRefusal(refusal.code) : exclusionRefusal(refusal.code);
+const excluded = (refusal: FormRefusal, applied: boolean) =>
+  refusal.step === 'submit' ? submissionRefusal(refusal.code, applied) : exclusionRefusal(refusal.code);
 
 /** Whether this code, at this step, says for certain that nothing was submitted. */
 export function isFormRefusal(code: unknown, step: FormStep): code is string {
@@ -178,6 +184,8 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
     const recorded = screen.recorded;
     entry = { ...entry, next: () => recorded, byHand: 'Look at the earlier application before you do anything with this form. ' + recorded };
   }
+  // These two refusals say themselves that the job is recorded.
+  const applied = !!screen.applied || code === 'duplicate_application' || code === 'application_history_requires_review';
   const reservation = step === 'place' && screen.reserved
     ? 'This browser form stays reserved until it expires, within five minutes.' : '';
   const again = () => {
@@ -189,9 +197,9 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
   const join = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(' ');
 
   const reopen = step === 'place' && !screen.reserved && screen.button ? `Choose ${screen.button}.` : '';
-  if (code && exclusionRefusal(code)) return join(excluded(refusal), reservation, reopen, again());
+  if (code && exclusionRefusal(code)) return join(excluded(refusal, applied), reservation, reopen, again());
   if (code === 'personal_letter_not_delivered') {
-    return join(personalLetterRefusal(refusal.letterVersion), reservation, reopen, again());
+    return join(personalLetterRefusal(refusal.letterVersion, applied), reservation, reopen, again());
   }
   const cause = code === null ? 'The posting was checked and is unchanged.' : entry!.cause;
   // After the check, a status which could not be read leaves only one way on.
@@ -201,10 +209,11 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
     const stopped = 'Kareero did not submit the form and will not submit it.';
     // Nobody checked the page, so the person may already have submitted it.
     if (entry?.unseen) {
-      return join(cause, stopped, 'Look at the page in Chrome first. Submit it there yourself only if it was not submitted already.');
+      return join(cause, stopped, applied ? recordedByHand
+        : 'Look at the page in Chrome first. Submit it there yourself only if it was not submitted already.');
     }
     return join(cause, stopped, 'What it filled in is still in your browser.',
-      entry?.byHand ?? 'If you still want to apply, submit it there yourself.', readAgain);
+      entry?.byHand ?? (applied ? recordedByHand : 'If you still want to apply, submit it there yourself.'), readAgain);
   }
   // A placement can also fail after the first fields were written.
   const outcome = beforeEffect(step) ? 'Nothing was filled in or sent.'
@@ -215,8 +224,8 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
     : code === 'vacancy_check_needed'
       ? screen.checkButton
         ? 'Use Check this vacancy again' + (screen.button ? `, then choose ${screen.button}.` : '.')
-        : 'Apply on the site yourself.'
-      : entry!.next?.(screen.button, step, screen.email);
+        : applied ? '' : 'Apply on the site yourself.'
+      : entry!.next?.(screen.button, step, screen.email, applied);
   return join(cause, outcome, next, reservation, again());
 }
 

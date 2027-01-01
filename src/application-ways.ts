@@ -136,8 +136,8 @@ export function earlierApplication(listed: Listed, goalId: string, packet: Saved
     goal_applications: `It is listed under Applications of ${goal}.`,
     gmail_approvals: `It is listed under Manage Gmail approvals of ${goal}.`,
     test_portal_applications: 'It is a test portal attempt, listed under Applications.',
-    form_page: samePacket(listed, packet) ? 'It went through the browser form of these saved documents.'
-      : `It went through a browser form of ${goal}, from other saved documents. No list shows it.`,
+    form_page: samePacket(listed, packet) ? 'The browser form of these saved documents was used for it.'
+      : `A browser form of ${goal}, from other saved documents, was used for it. No list shows it.`,
     unlisted: `Kareero keeps this job reserved for ${goal}, and no list shows the attempt.`,
   }[listed.listed];
   const button = !samePacket(listed, packet) && links?.canOpen(listed) ? buttonLabels[listed.listed] : null;
