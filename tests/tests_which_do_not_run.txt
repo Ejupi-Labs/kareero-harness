@@ -48,8 +48,11 @@ src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::fixed_child_
 src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::interrupted_first_publication_keeps_evidence_and_never_issues_completion
 src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::interrupted_passage_lock_is_preserved_and_proves_no_result
 src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::primed_passage_ledger_is_read_only_without_an_inspection_start
-src-tauri/src/saved_cv_inspection/native_custody/recorded_result_tests.rs::result_move_is_non_replacing_and_never_uses_an_alternate_name
 src-tauri/src/saved_cv_inspection/native_custody/recorded_snapshot.rs::launch_witness_refuses_a_second_writer_and_an_identical_substitute
+
+# Needs the same kind of account on Linux ARM64: it is not built for another processor. Run it
+# there as the tests of the group above.
+src-tauri/src/saved_cv_inspection/native_custody/recorded_result_tests.rs::result_move_is_non_replacing_and_never_uses_an_alternate_name
 
 # Needs the same kind of account on Fedora ARM64 with the inspection packages, and
 # KAREERO_VERIFY_INSTALLED_INSPECTION_COMPONENTS set. No program starts it.
@@ -59,7 +62,12 @@ src-tauri/src/saved_cv_inspection/installed_toolchain/fedora.rs::recognizes_the_
 # kareero-company-draft, whose home is /var/lib/kareero-draft.<ten characters>/home. No program
 # in this repository sets up that account or starts them. The built library test program is run
 # there with <module>::<name> --exact --ignored --show-output --test-threads=1, and with no
-# other argument, where <module> is the module of the file from the crate root.
+# other argument, where <module> is the module of the file from the crate root. Each needs
+# XDG_CONFIG_HOME set to $HOME/config and XDG_DATA_HOME to $HOME/.local/share. Run the seed test
+# first, with empty standard input: it prints KAREERO_COMPANY_FIXTURE and a text. The other four
+# read that text on standard input, with no line break after it. The history test reads it, one
+# line break and then the text which bind_installed_open_application_drafts prints after
+# KAREERO_COMPANY_ORIGINAL_DRAFTS.
 src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::bind_installed_open_application_drafts
 src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::seed_installed_open_application_companies
 src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::verify_installed_company_priorities

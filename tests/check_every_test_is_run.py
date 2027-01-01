@@ -61,11 +61,14 @@ def is_test(path):
     return any(fnmatch(PurePosixPath(path).name, pattern) for pattern in TEST_NAMES)
 
 
+SWITCHED_OFF = re.compile(r"""(?m)^    if: *(['"]?)(?:false|\$\{\{ *false *\}\})\1 *(?:#.*)?$""")
+
+
 def jobs_which_can_run(workflow):
     """Return the text before the jobs, and each job which is not switched off."""
     head, jobs = workflow.read_text(encoding="utf-8").split("\njobs:\n", 1)
     return head, [job for job in re.split(r"(?m)^(?=  [\w-]+:$)", jobs)
-                  if not re.search(r"(?m)^    if: *(?:false|\$\{\{ *false *\}\}) *$", job)]
+                  if not SWITCHED_OFF.search(job)]
 
 
 def commands(workflows):
@@ -105,22 +108,27 @@ CHOOSERS = ("tests/desktop-distribution/applicant_assessment_check.py",
             "tests/application-delivery/test_controlled_receiver.py")
 # An early return because a setting, a fixture, a system or a permission is missing. A message
 # may be printed before it.
-PRINTED = r"(?:\be?print(?:ln)?!\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*;\s*)*"
+# A bracket inside a quoted text is not one of the code.
+TEXT = r'''"(?:[^"\\]|\\.)*"'''
+PRINTED = (rf'''(?:\be?print(?:ln)?!\s*\((?:{TEXT}|[^()"]|'''
+           rf'''\((?:{TEXT}|[^()"]|\((?:{TEXT}|[^()"])*\))*\))*\)\s*;\s*)*''')
 RUST_SKIP = re.compile(
     rf"\belse\s*\{{\s*{PRINTED}return\s*(?:;|\}}|Ok\(\(\)\))"
     rf"|\bif\b[^{{}};]*(?:env::var|is_none\(\)|_supported\(\)|geteuid\(\))[^{{}};]*\{{\s*{PRINTED}return\b"
-    rf"|\blet\s+(?:mut\s+)?(\w+)\s*=\s*(?:std::)?env::var(?:_os)?\b[^;]*;[\s\S]*?"
+    rf"|\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]*)?=\s*(?:std::)?env::var(?:_os)?\b[^;]*;[\s\S]*?"
     rf"\bif\s+\1\.is_(?:err|none)\(\)\s*\{{\s*{PRINTED}return\b")
 SCRIPT_SKIP = re.compile(
     r"(?:\bskipUnless|\bskipIf|\bskipTest|\bSkipTest|\bunittest\.skip)\s*\("
     r"|\braise\s+(?:\w+\.)*SkipTest\b(?!\s*\()"
     r"|^[ \t]*@skip\b"
+    r"|^[ \t]*@unittest\.skip\b(?!\s*\()"
+    r"|\(\s*\{[^{}]*\bskip\b[^{}]*\}\s*\)\s*=>"
     r"|\b(?:context|ctx|t)\.(?:skip|todo)\s*\("
-    r"|\b(?:it|test|describe)(?:\.\w+)*\.(?:skip|skipIf|runIf|todo|only)\b"
-    r"|\b(?:it|test|describe)(?:\.\w+)*\.each\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\.(?:skip|todo|only)\b",
+    r"|\b(?:it|test|describe|suite)(?:\.\w+)*\.(?:skip|skipIf|runIf|todo|only)\b"
+    r"|\b(?:it|test|describe|suite)(?:\.\w+)*\.each\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\.(?:skip|todo|only)\b",
     re.MULTILINE)
 # The same as an option of a test, in the interface and Node tests.
-SKIP_OPTION = re.compile(r"\{[^{}]*?\b(?:skip|todo|only)\s*:\s*(?!false\b)")
+SKIP_OPTION = re.compile(r"\{[^{}]*?\b(?:skip|todo|only)\s*:(?!\s*false\b)\s*")
 TEST_ATTRIBUTE = re.compile(r"#\[(?:\w+::)*test\b")
 ACCOUNT_REASON = re.compile(r'\bignore = "needs an isolated account"')
 
@@ -268,8 +276,8 @@ class Starters:
     """Say which tests that do not run by themselves are started by something which runs.
 
     A quoted test name, or a literal which ends in it, starts the test if it stands in a running
-    function other than that test. In a constant it starts the test if such a function uses the
-    constant. A name with a module path starts only the test of that module. A function which is
+    function other than that test. In a constant it starts the test if such a function uses that
+    constant, not another of the same name. A name with a module path starts only the test of that module. A function which is
     not a test runs if a running function calls it.
     """
 
@@ -287,6 +295,7 @@ class Starters:
                     before, _, name = literal.rpartition("::")
                     self.literals.setdefault(name, []).append((path, index, qualifier(before)))
         self.known = {}
+        self.declaring = {}
 
     def enclosing(self, path, index):
         inside = [function for function in self.functions[path] if function[1] <= index <= function[2]]
@@ -298,12 +307,64 @@ class Starters:
 
     def names_the_module(self, written, path, name):
         """Say whether these module names can stand before the test of this file and name."""
-        for _, index, _, _ in (function for function in self.functions[path] if function[0] == name):
-            for module in self.modules[path]:
-                full = module + self.around[path][index]
-                if full[-len(written):] == written or full and written[-len(full):] == full:
-                    return True
+        return any(self.stands_for(written, path, index)
+                   for function, index, _, _ in self.functions[path] if function == name)
+
+    def stands_for(self, written, path, index):
+        """Say whether these module names can stand before what this line of the file declares."""
+        for module in self.modules[path]:
+            full = module + self.around[path][index]
+            if full[-len(written):] == written or full and written[-len(full):] == full:
+                return True
         return False
+
+    def declarations(self, path, constant):
+        """Return the lines of the file which declare a constant of this name."""
+        declares = re.compile(rf" *(?:pub(?:\([^)]*\))? +)?(?:const|static) +{constant} *:")
+        return [index for index, line in enumerate(self.sources[path]) if declares.match(line)]
+
+    def modules_declaring(self, constant):
+        """Return every module which declares a constant of this name."""
+        if constant not in self.declaring:
+            self.declaring[constant] = {
+                module + self.around[path][index]
+                for path in self.sources for index in self.declarations(path, constant)
+                for module in self.modules[path]}
+        return self.declaring[constant]
+
+    def imports(self, other, index, path, constant, declared):
+        """Say whether a `use` of the other file brings this constant to its line."""
+        owners = {module + self.around[path][declared] for module in self.modules[path]}
+        users = {module + self.around[other][index] for module in self.modules[other]}
+        for statement in re.findall(r"(?m)^ *(?:pub(?:\([^)]*\))? +)?use +([^;]+);", "\n".join(self.sources[other])):
+            names = [name for name in re.findall(r"\w+|\*", statement) if name not in ("crate", "self", "super")]
+            if constant not in names and "*" not in names:
+                continue
+            through = [name for name in names if name not in (constant, "*")]
+            # Through `super` alone the constant comes from a module around this one.
+            if not through and any(user[:len(owner)] == owner for user in users for owner in owners):
+                return True
+            if any(owner and owner[-1] in through for owner in owners):
+                return True
+        return False
+
+    def means(self, other, index, written, path, constant, declared):
+        """Say whether the constant's name, written on this line, means this declaration of it."""
+        written = tuple(part for part in written if part not in ("crate", "self", "super"))
+        if written:
+            # A module of that name right below the use hides those of the same name elsewhere.
+            below = {module + self.around[other][index] + written for module in self.modules[other]}
+            if below & self.modules_declaring(constant):
+                return any(module + self.around[path][declared] in below for module in self.modules[path])
+            return self.stands_for(written, path, declared)
+        declarations = self.declarations(other, constant)
+        if other != path:
+            return not declarations and self.imports(other, index, path, constant, declared)
+        # In one file the nearest declaration around the use hides the others.
+        around = self.around[path][index]
+        near = [self.around[path][line] for line in declarations
+                if around[:len(self.around[path][line])] == self.around[path][line]]
+        return not near or self.around[path][declared] == max(near, key=len)
 
     def chosen(self, name, path, seen):
         for text in self.texts:
@@ -320,7 +381,7 @@ class Starters:
             function = self.enclosing(other, index)
             if function is None:
                 constant = self.constant_of(other, index)
-                if constant is None or self.used_constant(*constant, (path, name), seen, set()):
+                if constant and self.used_constant(*constant, (path, name), seen, set()):
                     return True
             elif (other, function[0]) != (path, name) and self.runs(other, function[0], function[3], seen):
                 return True
@@ -339,15 +400,19 @@ class Starters:
 
     def used_constant(self, path, constant, declared, shared, test, seen, followed):
         """Say whether a running function other than the test itself uses the constant."""
-        followed.add((path, constant))
+        followed.add((path, declared))
         for other in self.sources if shared else [path]:
+            declarations = self.declarations(other, constant)
             for index, line in enumerate(self.sources[other]):
-                if (other, index) == (path, declared) or not re.search(rf"\b{constant}\b", line.split("//")[0]):
+                code = line.split("//")[0]
+                if index in declarations or not any(
+                        self.means(other, index, qualifier(code[:found.start()]), path, constant, declared)
+                        for found in re.finditer(rf"\b{constant}\b", code)):
                     continue
                 function = self.enclosing(other, index)
                 if function is None:
                     next_one = self.constant_of(other, index)
-                    if next_one and next_one[:2] not in followed and self.used_constant(
+                    if next_one and (next_one[0], next_one[2]) not in followed and self.used_constant(
                             *next_one, test, seen, followed):
                         return True
                 elif (other, function[0]) != test and self.runs(other, function[0], function[3], seen):
