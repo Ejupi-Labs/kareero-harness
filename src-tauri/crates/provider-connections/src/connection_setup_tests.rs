@@ -1257,6 +1257,19 @@ fn fail_the_save(
     move || ordinary_store::pause::fail_the_folder_sync_after_removing(Path::new(&journal), then)
 }
 
+/// As [`fail_the_save`], for the save which lists a new connection with a
+/// secret. The one before it, the trace of the change, succeeds.
+fn fail_the_listing(
+    profile: &Profile,
+    then: impl FnOnce() + Send + 'static,
+) -> impl FnOnce() + Send + 'static {
+    let mut journal = profile.path.clone().into_os_string();
+    journal.push("-journal");
+    move || {
+        ordinary_store::pause::fail_a_later_folder_sync_after_removing(1, Path::new(&journal), then)
+    }
+}
+
 /// A list which cannot be read any more.
 fn spoil(profile: &Profile) -> impl FnOnce() + Send + 'static {
     let path = profile.path.clone();
@@ -1270,7 +1283,7 @@ async fn connect_while_the_save_fails(
     service: &str,
     then: impl FnOnce() + Send + 'static,
 ) -> ConnectionAction {
-    let fail = fail_the_save(profile, then);
+    let fail = fail_the_listing(profile, then);
     if service == "openai" {
         let input = ConfigureInput {
             request_id: Uuid::new_v4().to_string(),

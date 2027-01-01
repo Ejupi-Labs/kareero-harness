@@ -209,17 +209,30 @@ pub(crate) fn folder_sync_after_renaming(path: &Path) -> std::io::Result<()> {
 
 type Then = Box<dyn FnOnce() + Send>;
 /// The journals whose removal is reported as failed once, and what then happens.
-static FAILING_REMOVALS: Mutex<Vec<(PathBuf, Then)>> = Mutex::new(Vec::new());
+/// Nothing to do then lets that removal through.
+static FAILING_REMOVALS: Mutex<Vec<(PathBuf, Option<Then>)>> = Mutex::new(Vec::new());
 static REMOVING_BASE: AtomicUsize = AtomicUsize::new(0);
 
 /// The next removal of the journal at `journal` by a connection opened after
 /// this call removes it, runs `then` and reports that the folder could not be
 /// synced, as a save does whose last sync fails.
 pub fn fail_the_folder_sync_after_removing(journal: &Path, then: impl FnOnce() + Send + 'static) {
-    FAILING_REMOVALS
-        .lock()
-        .unwrap()
-        .push((last_two_names(journal), Box::new(then)));
+    fail_a_later_folder_sync_after_removing(0, journal, then);
+}
+
+/// As [`fail_the_folder_sync_after_removing`], after `skip` removals which
+/// succeed.
+pub fn fail_a_later_folder_sync_after_removing(
+    skip: usize,
+    journal: &Path,
+    then: impl FnOnce() + Send + 'static,
+) {
+    let mut failing = FAILING_REMOVALS.lock().unwrap();
+    for _ in 0..skip {
+        failing.push((last_two_names(journal), None));
+    }
+    failing.push((last_two_names(journal), Some(Box::new(then))));
+    drop(failing);
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         // SAFETY: as in `install` below; the other calls stay those of the default.
@@ -263,7 +276,7 @@ unsafe extern "C" fn failing_delete(
         let then = {
             let mut failing = FAILING_REMOVALS.lock().unwrap();
             let at = failing.iter().position(|(journal, _)| *journal == removed);
-            at.map(|at| failing.remove(at).1)
+            at.and_then(|at| failing.remove(at).1)
         };
         match then {
             Some(then) => {
