@@ -11,6 +11,11 @@ type Preparation = { operation: Operation; snapshot: PantaCriteriaSnapshot; form
 type Unconfirmed = { requestId: string; expectedRevision: string; criteria: VacancyBrief | null };
 type BusyOperation = 'read' | 'fill' | 'change';
 const actionLabels: Record<Operation, string> = { fill: 'Fill form', save: 'Save current criteria', remove: 'Remove saved criteria' };
+// What is saved and cannot be used, with what the person can do about it.
+const refusals: Record<string, string> = {
+  later: 'A newer version of Kareero wrote the saved criteria for this goal. Update Kareero to use them. You can still fill in this form and search.',
+  unreadable: 'The file with the saved criteria for this goal cannot be used. Kareero has left it as it is. You can still fill in this form and search.',
+};
 const confirmationLabels: Record<Operation, string> = { fill: 'Confirm fill', save: 'Confirm save', remove: 'Confirm removal' };
 
 /** The Linux host marks its window. Other desktop systems have no private store for these values. */
@@ -32,6 +37,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     return node;
   }
   const criteriaTitle = 'Saved criteria';
+  const copiedHeading = 'Saved earlier, not used';
   const trigger = button(criteriaTitle, toggle);
   const panel = el('section', undefined, 'saved-panta-criteria');
   panel.id = 'saved-panta-criteria'; panel.hidden = true;
@@ -152,11 +158,17 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
       if (snapshot.criteria) {
         body.append(facts(snapshot.criteria));
         working = el('p', '', 'supporting'); body.append(working); describeWorking();
+      } else if (snapshot.copiedCriteria) {
+        // While an earlier change can still finish, neither saving nor removing is offered.
+        const next = inFlight ? 'Check saved criteria again before replacing or removing them.'
+          : 'Save the current form in their place, or remove them.';
+        body.append(el('p', 'They were saved in another folder, for example before a copy, a restored backup or a change of disk. ' + next),
+          el('h4', copiedHeading), facts(snapshot.copiedCriteria));
       } else body.append(el('p', 'No saved criteria for this goal.'));
       if (!inFlight) {
         if (snapshot.criteria) actions.append(comparisonAction(actionLabels.fill, () => prepare('fill')));
         actions.append(comparisonAction(actionLabels.save, () => prepare('save')));
-        if (snapshot.criteria) actions.append(comparisonAction(actionLabels.remove, () => prepare('remove')));
+        if (snapshot.criteria || snapshot.copiedCriteria) actions.append(comparisonAction(actionLabels.remove, () => prepare('remove')));
       }
     }
     actions.append(comparisonAction('Check saved criteria again', () => void check()));
@@ -257,16 +269,20 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
       snapshot = latest;
       if (unconfirmed) {
         const matched = latest.revision !== unconfirmed.expectedRevision && latest.requestId === unconfirmed.requestId
-          && samePantaCriteria(latest.criteria, unconfirmed.criteria);
+          && !latest.copiedCriteria && samePantaCriteria(latest.criteria, unconfirmed.criteria);
         const message = matched ? 'The earlier change is confirmed on this device.'
           : 'The earlier change is unconfirmed. The latest saved criteria are shown.';
         report(inFlight ? message + (matched ? ' Check saved criteria again before making another change.' : ' ' + waiting) : message);
         if (matched && !inFlight) unconfirmed = null;
-      } else report(inFlight ? waiting : 'Saved criteria checked on this device.');
-    } catch {
+      } else {
+        report(inFlight ? waiting : latest.copiedCriteria
+          ? 'These saved criteria came with a copy of Kareero’s data. They are not used.' : 'Saved criteria checked on this device.');
+      }
+    } catch (error) {
       if (!active(sequence)) return;
       reveal = claim();
-      const message = unconfirmed ? 'The earlier change is unconfirmed. Saved criteria could not be checked.' : 'Saved criteria could not be checked.';
+      const reason = refusals[String(error)] ?? 'Saved criteria could not be checked.';
+      const message = unconfirmed ? 'The earlier change is unconfirmed. ' + reason : reason;
       report(inFlight ? message + ' ' + waiting : message);
     }
     if (!active(sequence)) return;
@@ -286,7 +302,8 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
       if (doc.activeElement instanceof HTMLElement && ownsFocus()) revealAnswer(doc.activeElement);
       return;
     }
-    if (operation !== 'save' && !snapshot.criteria) return;
+    const stored = snapshot.criteria ?? snapshot.copiedCriteria;
+    if (operation === 'fill' && !snapshot.criteria || operation === 'remove' && !stored) return;
     const comparison = { operation, snapshot, form: formValues, version };
     const hasWork = !!formValues.terms || formValues.canton !== null || formValues.location !== null || formValues.internshipOnly;
     if (operation === 'fill' && (!hasWork || samePantaCriteria(formValues, snapshot.criteria))) {
@@ -296,9 +313,9 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     if (shouldFocus) focusWithoutMovingReadingPosition(title);
     prepared = comparison; resetComparison(); showCancel('Cancel'); report('');
     if (operation === 'fill') body.append(el('p', 'Fill the form with the saved criteria? This will replace your current terms and filters.'));
-    if (operation === 'save') body.append(el('p', snapshot.criteria ? 'Replace the saved criteria with the current form?' : 'Save these criteria on this device for this goal?'));
+    if (operation === 'save') body.append(el('p', stored ? 'Replace the saved criteria with the current form?' : 'Save these criteria on this device for this goal?'));
     if (operation === 'remove') body.append(el('p', 'Remove the saved criteria for this goal? The current form stays as it is.'));
-    if (snapshot.criteria) body.append(el('h4', 'Currently saved'), facts(snapshot.criteria));
+    if (stored) body.append(el('h4', snapshot.criteria ? 'Currently saved' : copiedHeading), facts(stored));
     if (operation !== 'remove') body.append(el('h4', 'Current form'), facts(formValues));
     actions.append(comparisonAction(confirmationLabels[operation], () => confirm(comparison)));
     if (shouldFocus && doc.activeElement === title) revealWorkspaceControl(title, body.firstElementChild as HTMLElement | null);

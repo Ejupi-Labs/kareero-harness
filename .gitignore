@@ -6,6 +6,8 @@ src-tauri/target/
 src-tauri/gen/
 *.sqlite3
 *.sqlite3-*
+# Saved files of earlier versions which the tests open.
+!src-tauri/tests/fixtures/earlier-documents/**/*.sqlite3
 *.profraw
 *.profdata
 *.lcov

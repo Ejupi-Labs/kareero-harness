@@ -1,5 +1,6 @@
 //! Interactive native setup. Secrets are read from the terminal without echo.
 //! Machine-readable results go to standard output, sentences to standard error.
+use ordinary_store::others_can_write;
 use provider_connections::actions::{
     self, ConfigureInput, ConfigureRoute, ConnectGmailInput, ConnectionAction, ConnectionKind,
     DisconnectInput, ReadInput,
@@ -192,6 +193,31 @@ fn usable_catalog(path: &Path) -> Result<(), String> {
     ))
 }
 
+/// A new list cannot be made in a folder which others can write to, so this is
+/// said before anything is asked. This program changes no folder; the desktop
+/// makes its own data folder private when it starts.
+fn closed_to_others(path: &Path, data: Option<&Path>) -> Result<(), String> {
+    let list_is_there = std::fs::metadata(path).is_ok_and(|list| list.len() > 0);
+    let Some(folder) = path
+        .parent()
+        .filter(|folder| !list_is_there && others_can_write(folder))
+    else {
+        return Ok(());
+    };
+    let shown = folder.display();
+    Err(
+        if data.is_some_and(|data| folder == data.join(APP_IDENTIFIER)) {
+            format!(
+                "Others on this computer can write to Kareero's data folder at {shown}, so Kareero cannot save connections in it. Nothing was saved. Open Kareero once as this user, which makes the folder private, then run this command again."
+            )
+        } else {
+            format!(
+                "Others on this computer can write to the folder {shown}, so Kareero cannot save connections in it. Nothing was saved. Take away their right to write there, for example with chmod go-w, then run this command again."
+            )
+        },
+    )
+}
+
 /// How this program was run, so a command it prints can be run as it is.
 struct Invocation {
     program: String,
@@ -278,8 +304,8 @@ fn clear_failure(outcome: &str, service: Service, disconnecting: bool) -> Option
         "store_timeout" => "Your computer's password store did not answer in time, so Kareero asked for nothing. Run the command again.".to_owned(),
         "not_stored" if gmail => "Kareero could not confirm that your computer's password store saved what Gmail needs, so Gmail was not connected. A permission you already gave may remain in your Google Account. Check that the store is unlocked, then run the command again.".to_owned(),
         "not_stored" => "Kareero could not confirm that your computer's password store saved the key, so OpenAI was not connected. Check that the store is unlocked, then run the command again.".to_owned(),
-        "left_in_store" if gmail => format!("Kareero could not remove what it had just saved, so Gmail was not connected. An unused entry with your client secret or Google's permission may remain in your computer's password store, {STORE_ENTRY}. Unlock the store and delete it there. A permission you already gave may also remain in your Google Account."),
-        "left_in_store" => format!("Kareero could not remove what it had just saved, so OpenAI was not connected. An unused entry with your key may remain in your computer's password store, {STORE_ENTRY}. Unlock the store and delete it there, then run the command again."),
+        "left_in_store" if gmail => format!("Kareero could not remove what it had just saved, and could not confirm that Gmail was connected. If Kareero shows the connections without a new Gmail connection, an unused entry with your client secret or Google's permission may remain in your computer's password store, {STORE_ENTRY}. Unlock the store and delete it there. A permission you already gave may also remain in your Google Account."),
+        "left_in_store" => format!("Kareero could not remove what it had just saved, and could not confirm that OpenAI was connected. If Kareero shows the connections without a new OpenAI connection, an unused entry with your key may remain in your computer's password store, {STORE_ENTRY}. Unlock the store and delete it there, then run the command again."),
         "no_browser" => "Kareero could not open your web browser, so Gmail was not connected. Choose a default browser, then run the command again.".to_owned(),
         "expired" => format!("The sign-in was not finished within {minutes} minutes. Gmail was not connected. If Google showed an error, follow what its page says. Then run the command again."),
         "refused" if gmail => "Google did not give Kareero the permission, so Gmail was not connected. Run the command again.".to_owned(),
@@ -562,6 +588,7 @@ async fn run(program: String, args: Vec<OsString>, folders: Folders, setups: &im
         return Err(USAGE.to_owned());
     };
     let given = command.get("--store").map(PathBuf::from);
+    let data = folders.data.clone();
     let path = match &given {
         Some(path) => path.clone(),
         None => app_catalog(folders.data.ok_or_else(|| {
@@ -570,11 +597,18 @@ async fn run(program: String, args: Vec<OsString>, folders: Folders, setups: &im
         })?),
     };
     usable_catalog(&path)?;
+    // Before anything reads the list or the marker.
+    if let Some(folder) = path.parent() {
+        provider_connections::end_stopped_saves(folder);
+    }
     let invocation = Invocation {
         program,
         given_store: printed_store(given.as_deref(), folders.data_home, &path),
         path: path.clone(),
     };
+    if matches!(command.name.as_str(), "add-openai" | "connect-gmail") {
+        closed_to_others(&path, data.as_deref())?;
+    }
     let request_id = Uuid::new_v4().to_string();
     match command.name.as_str() {
         "status" => {
@@ -821,6 +855,57 @@ mod tests {
             .into_iter()
             .find(|name| full.contains(name))
             .unwrap_or(full)
+    }
+
+    /// A new list cannot be made in a folder which others can write to, so
+    /// nothing is asked and the folder is named.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_which_others_can_write_to_is_named_before_anything_is_asked() {
+        use std::os::unix::fs::PermissionsExt;
+        let _gate = ONE_AT_A_TIME.lock().await;
+        let data = tempfile::tempdir().unwrap();
+        let usual = data.path().join(APP_IDENTIFIER);
+        let chosen = data.path().join("chosen");
+        for folder in [&usual, &chosen] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o775)).unwrap();
+        }
+        for (command, option, value) in [
+            ("add-openai", "--model", "fixture"),
+            (
+                "connect-gmail",
+                "--client-id",
+                "synthetic.apps.googleusercontent.com",
+            ),
+        ] {
+            for (folder, given, advice) in [
+                (&usual, false, "Open Kareero once"),
+                (&usual, true, "Open Kareero once"),
+                (&chosen, true, "chmod go-w"),
+            ] {
+                let mut args = words(&[command, option, value]);
+                if given {
+                    args.extend(["--store".into(), folder.join(CATALOG).into()]);
+                }
+                let folders = Folders {
+                    data: Some(data.path().to_owned()),
+                    data_home: None,
+                };
+                let setups = Handed::default();
+                let said = run("helper".into(), args, folders, &setups)
+                    .await
+                    .unwrap_err();
+                assert!(setups.0.lock().unwrap().is_empty(), "something was asked");
+                assert!(said.starts_with("Others on this computer can write to "));
+                assert!(said.contains(advice), "{advice}");
+                assert!(said.contains("Nothing was saved."));
+                assert_eq!(advice == "chmod go-w", !said.contains("Open Kareero once"));
+                assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+                let mode = std::fs::metadata(folder).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o775, "the folder was changed");
+            }
+        }
     }
 
     #[tokio::test]

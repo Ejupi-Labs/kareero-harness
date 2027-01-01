@@ -27,8 +27,7 @@ fn restore_the_selected_employer_after_recording_the_interview() {
 }
 
 fn run_writer(restore_employer: bool) {
-    let (profile, config) =
-        isolated_application_paths().expect("marked isolated Linux account case");
+    let (profile, config) = isolated_application_paths();
     let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
     let owner = ApplicantSetupReviews::default();
     let ReviewStatus::Generation { generation } = owner.review(ReviewAction::ReadGeneration, None)
@@ -95,8 +94,7 @@ fn return_to_the_original_interview_after_restoring_the_employer() {
 }
 
 fn run_reader(restore_employer: bool) {
-    let (profile, config) =
-        isolated_application_paths().expect("marked isolated Linux account case");
+    let (profile, config) = isolated_application_paths();
     let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
     let path = case.join(HANDOFF);
     let open = || {

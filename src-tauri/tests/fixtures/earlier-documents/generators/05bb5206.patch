@@ -1,0 +1,64 @@
+diff --git a/src-tauri/src/campaign_materials/authored_letter_file_claim_tests.rs b/src-tauri/src/campaign_materials/authored_letter_file_claim_tests.rs
+index 216bc8c..6934ccf 100644
+--- a/src-tauri/src/campaign_materials/authored_letter_file_claim_tests.rs
++++ b/src-tauri/src/campaign_materials/authored_letter_file_claim_tests.rs
+@@ -32,7 +32,7 @@ fn controlled_review(original: &Draft, revision: &LetterRevision) -> Result<Prep
+     })
+ }
+ 
+-fn reviewed_head(root: &Path, fixture: &standalone_letter::tests::LetterFixture) -> FileRequest {
++pub(super) fn reviewed_head(root: &Path, fixture: &standalone_letter::tests::LetterFixture) -> FileRequest {
+     let original = fixture.originals[0].0.clone();
+     let draft = lookup_in_test(root, &original).draft;
+     let revision = letter_draft::head(root, &original).unwrap().unwrap();
+@@ -818,3 +818,14 @@ mod guarded_admission {
+         });
+     }
+ }
++
++pub(super) fn admit_and_finish(root: &Path, request: &FileRequest) {
++    assert!(matches!(
++        file_claims::admit(root, request, controlled_review).unwrap(),
++        Admission::First
++    ));
++    assert!(matches!(
++        file_claims::finish(root, request).unwrap(),
++        FileStatus::Saved(_)
++    ));
++}
+diff --git a/src-tauri/src/campaign_materials/authored_storage_tests.rs b/src-tauri/src/campaign_materials/authored_storage_tests.rs
+index afb5d9a..1e152c7 100644
+--- a/src-tauri/src/campaign_materials/authored_storage_tests.rs
++++ b/src-tauri/src/campaign_materials/authored_storage_tests.rs
+@@ -1162,3 +1162,31 @@ pub(super) mod authored_letter_file_claims;
+ #[cfg(unix)]
+ #[path = "inspection_order_tests.rs"]
+ pub(super) mod profile_order;
++
++// Added only to write a saved profile for later versions to read. Nothing else is changed.
++#[test]
++fn keep_a_profile_with_an_edited_cv_and_letter() {
++    let Some(out) = std::env::var_os("KAREERO_KEEP_PROFILE") else {
++        return;
++    };
++    tauri::async_runtime::block_on(async {
++        let root = Path::new(&out);
++        let fixture = letter_fixture(root, false).await;
++        let reviews = Reviews::default();
++        let parent = cv_parent(root, &fixture);
++        let proposal = prepared_wording(root, &parent, "Inspected every incoming delivery.");
++        wording::stage(root, approved_wording(&proposal)).unwrap();
++        wording::commit(root, wording_key(&proposal)).unwrap();
++        let edited = reopen(root, &parent);
++        present_file(&reviews, root, export(&edited)).unwrap();
++        save_file(&reviews, root, export(&edited)).unwrap();
++        assert!(check_file(root, export(&edited)).unwrap().document.is_some());
++        assert_eq!(
++            save_reply(root, letter_input(&fixture))["outcome"]["status"],
++            "saved"
++        );
++        let request = authored_letter_file_claims::reviewed_head(root, &fixture);
++        authored_letter_file_claims::admit_and_finish(root, &request);
++        assert!(catalogue(root) == Catalogue::AuthoredFiles);
++    });
++}

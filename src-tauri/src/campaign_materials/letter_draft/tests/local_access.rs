@@ -12,10 +12,9 @@ use crate::{
 };
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn an_exact_personal_save_receipt_cannot_be_read_unqualified() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     let direction = owner::save_short(&applicant);
@@ -138,10 +137,9 @@ fn an_exact_personal_save_receipt_cannot_be_read_unqualified() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     owner::save_short(&applicant);
@@ -251,10 +249,9 @@ fn shapes_are_readable(applicant: &owner::Fixture, check: impl Fn(&str, i64)) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn personal_and_ordinary_letters_stay_readable_in_every_storage_layout() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     let crate::campaign_document_packet::Scope::Campaign(campaign) = fixture.scope else {
@@ -452,12 +449,11 @@ fn goal_of(fixture: &standalone_letter::tests::LetterFixture) -> Uuid {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_personal_letter_and_its_edit_end_with_the_details_which_are_no_input_of_its_preparation() {
     use super::reviewed_file::{DETAIL_LINES, details, signed_lines};
 
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     let reference = super::reviewed_file::provided_packet(root, &fixture);
@@ -617,10 +613,9 @@ fn a_personal_letter_and_its_edit_end_with_the_details_which_are_no_input_of_its
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_personal_letter_which_fits_only_without_its_details_is_refused_before_anything_is_kept() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     owner::save_short(&applicant);

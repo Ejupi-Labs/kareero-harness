@@ -20,6 +20,7 @@ hyper = { version = "=1.13.0", features = ["client", "http1"] }
 hyper-tls = "=0.6.0"
 hyper-util = { version = "=0.1.21", features = ["client-legacy", "http1", "tokio"] }
 native-tls = "=0.2.18"
+ordinary-store = { path = "../ordinary-store" }
 tower-service = "=0.3.3"
 # Sharing libdbus with GTK and AT-SPI keeps dispatch and initialization in one runtime.
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
@@ -44,5 +45,7 @@ dbus-secret-service = { version = "=4.2.0", features = ["crypto-rust"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_System_Threading"] }
 
 [dev-dependencies]
+# A test holds an earlier save and kills the process which makes it.
+ordinary-store = { path = "../ordinary-store", features = ["test-support"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

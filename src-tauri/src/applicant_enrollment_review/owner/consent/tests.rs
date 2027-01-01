@@ -9,12 +9,14 @@ use std::{
     process::Command,
 };
 
-fn isolated_application_paths() -> Option<(PathBuf, PathBuf)> {
-    let root = PathBuf::from(env::var_os("KAREERO_ACCOUNT_REVIEW_CASE")?);
+fn isolated_application_paths() -> (PathBuf, PathBuf) {
+    let root = PathBuf::from(
+        env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").expect("this test needs an isolated account"),
+    );
     assert!(
-        root.file_name()?
-            .to_str()?
-            .starts_with("kareero-account-review-")
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("kareero-account-review-"))
     );
     let data = PathBuf::from(env::var_os("XDG_DATA_HOME").expect("isolated data root"));
     let config = PathBuf::from(env::var_os("XDG_CONFIG_HOME").expect("isolated config root"));
@@ -25,10 +27,10 @@ fn isolated_application_paths() -> Option<(PathBuf, PathBuf)> {
     // platform resolvers and append the packaged application identifier.
     assert_eq!(dirs::data_local_dir().unwrap(), data);
     assert_eq!(dirs::config_dir().unwrap(), config);
-    Some((
+    (
         data.join("com.ejupilabs.kareero"),
         config.join("com.ejupilabs.kareero"),
-    ))
+    )
 }
 
 fn begin(reviews: &ApplicantSetupReviews, location: &Path) -> (Request, Uuid, Uuid) {
@@ -145,10 +147,9 @@ fn assert_original_named_pair(config: &Path, location: &Path) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn withdrawal_after_config_sync_stops_control_admission() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     assert!(!config.exists());
     withdraw_during_named_confirmation(&location, &config, Cut::ConfigurationDirectoryDurable);
     assert!(config.is_dir());
@@ -165,10 +166,9 @@ fn withdrawal_after_config_sync_stops_control_admission() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn withdrawal_after_control_sync_stops_original_reservation() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     assert!(!config.exists());
     withdraw_during_named_confirmation(&location, &config, Cut::ControlDirectoryDurable);
     let control = config.join("applicant-enrollment");
@@ -182,10 +182,9 @@ fn withdrawal_after_control_sync_stops_original_reservation() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn withdrawal_before_binding_admission_preserves_only_the_original_provisional_effects() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let (reviews, review_id) =
         withdraw_during_named_confirmation(&location, &config, Cut::BeforeBindingAdmission);
     let before = original_settlement_counts(&config, &location);
@@ -198,10 +197,9 @@ fn withdrawal_before_binding_admission_preserves_only_the_original_provisional_e
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn binding_admitted_before_withdrawal_commits_once_without_releasing_the_retired_reply() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let (reviews, review_id) =
         withdraw_during_named_confirmation(&location, &config, Cut::BindingAdmitted);
     let before = original_settlement_counts(&config, &location);
@@ -271,19 +269,19 @@ fn original_settlement_counts(config: &Path, location: &Path) -> [i64; 4] {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn first_same_name_contender_wins_the_original_scope() {
     compare_same_name_contenders(0);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn second_same_name_contender_wins_the_original_scope() {
     compare_same_name_contenders(1);
 }
 
 fn compare_same_name_contenders(winner: usize) {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new()
         .recursive(true)
@@ -347,10 +345,9 @@ fn compare_same_name_contenders(winner: usize) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn withheld_committed_response_recovers_scope_until_owning_page_is_replaced() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (request, original) = begin_named_window(&reviews, &location, &config);
     let withheld = reviews.confirm_named(&config, &location, original.review_id);
@@ -406,10 +403,9 @@ fn withheld_committed_response_recovers_scope_until_owning_page_is_replaced() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_profile_is_needed_until_confirmed_and_unverified_once_its_receipt_fails() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     println!("FIXTURE_ENTERED");
     use crate::applicant_enrollment_commands::{ApplicantProfileState, applicant_profile_state};
     let state = || applicant_profile_state(&config, &location);
@@ -457,10 +453,9 @@ fn begin_named_window(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn named_first_use_replays_the_owned_receipt_after_back_and_holds_a_fresh_owner() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let snapshot = || {
         let control = original_bytes(&config);
@@ -598,10 +593,9 @@ fn named_first_use_replays_the_owned_receipt_after_back_and_holds_a_fresh_owner(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn named_first_use_withdrawal_between_leaves_holds_the_original_preparation() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let ReviewStatus::Generation { generation } =
         reviews.review(ReviewAction::ReadGeneration, None)
@@ -675,10 +669,9 @@ fn named_first_use_withdrawal_between_leaves_holds_the_original_preparation() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn named_confirmation_prepares_only_its_original_empty_registry_pair() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, named) = begin_named(&reviews, &location);
     let mut locked_cuts = Vec::new();
@@ -727,10 +720,9 @@ fn named_confirmation_prepares_only_its_original_empty_registry_pair() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn named_confirmation_binds_the_original_registry_to_its_frozen_applicant() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, named) = begin_named(&reviews, &location);
     let receipt = reviews
@@ -821,9 +813,7 @@ fn named_confirmation_binds_the_original_registry_to_its_frozen_applicant() {
 fn refuse_restored_prewrite_bytes(leaf: &str) {
     use std::io::Write;
 
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, named) = begin_named(&reviews, &location);
     let result = reviews.with_named_applicant_confirmation(&location, named.review_id, |held| {
@@ -842,22 +832,23 @@ fn refuse_restored_prewrite_bytes(leaf: &str) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn named_enrollment_withholds_initialization_after_main_content_is_changed_and_restored() {
     refuse_restored_prewrite_bytes("applicant-registry.sqlite3");
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn named_enrollment_withholds_initialization_after_journal_content_is_changed_and_restored() {
     refuse_restored_prewrite_bytes("applicant-registry.sqlite3-journal");
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn named_enrollment_rejects_a_valid_frame_for_a_different_registry_reservation() {
     use std::os::unix::fs::FileExt;
 
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, named) = begin_named(&reviews, &location);
     let result = reviews.with_named_applicant_confirmation(&location, named.review_id, |held| {
@@ -913,10 +904,9 @@ fn named_enrollment_rejects_a_valid_frame_for_a_different_registry_reservation()
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn admitted_named_pair_finishes_before_a_waiting_withdrawal_without_releasing_its_reply() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (withdrawn, obsolete) = begin_named(&reviews, &location);
     reviews.review(ReviewAction::Withdraw { request: withdrawn }, None);
@@ -951,10 +941,9 @@ fn admitted_named_pair_finishes_before_a_waiting_withdrawal_without_releasing_it
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn named_pair_interruption_after_workspace_reservation_stays_held_on_the_original() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, named) = begin_named(&reviews, &location);
     let reached = Cell::new(false);
@@ -1000,10 +989,9 @@ fn named_pair_interruption_after_workspace_reservation_stays_held_on_the_origina
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn deliberate_named_confirmation_lends_the_original_frozen_presentation_once() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (a_request, a) = begin_named(&reviews, &location);
     let (_, b) = begin_named(&reviews, &location);
@@ -1072,10 +1060,9 @@ fn deliberate_named_confirmation_lends_the_original_frozen_presentation_once() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn named_confirmation_orders_withdrawal_after_admission_and_withholds_the_retired_reply() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (request, named) = begin_named(&reviews, &location);
     let entered = std::cell::Cell::new(false);
@@ -1108,10 +1095,9 @@ fn named_confirmation_orders_withdrawal_after_admission_and_withholds_the_retire
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn named_confirmation_refuses_a_substituted_and_restored_workspace() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, named) = begin_named(&reviews, &location);
     let original = location.with_file_name("held-original-workspace");
@@ -1155,10 +1141,9 @@ fn named_confirmation_refuses_a_substituted_and_restored_workspace() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn named_review_is_distinct_and_cannot_prepare_even_with_internal_references() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let make_request = || Request {
         predecessor: reviews.0.lock().unwrap().generation,
@@ -1247,10 +1232,9 @@ fn named_review_is_distinct_and_cannot_prepare_even_with_internal_references() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn real_account_review_and_withdrawal_leave_the_isolated_application_untouched() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (request, operation, generation) = begin(&reviews, &location);
     let guard = reviews
@@ -1301,10 +1285,9 @@ fn real_account_review_and_withdrawal_leave_the_isolated_application_untouched()
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn the_confirmed_person_prepares_only_the_original_child_and_two_empty_files() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_request, operation, generation) = begin(&reviews, &location);
     let owner = AccountControlOwner {
@@ -1411,11 +1394,10 @@ fn the_confirmed_person_prepares_only_the_original_child_and_two_empty_files() {
 }
 
 #[test]
+#[ignore = "started by an account test on its isolated account"]
 fn a_fresh_native_owner_cannot_recover_the_previous_person_from_account_or_directory_alone() {
-    let Some(op) = env::var_os("KAREERO_PREVIOUS_REVIEW_OPERATION") else {
-        return;
-    };
-    let (location, config) = isolated_application_paths().unwrap();
+    let op = env::var_os("KAREERO_PREVIOUS_REVIEW_OPERATION").expect("started by its parent test");
+    let (location, config) = isolated_application_paths();
     let original = original_bytes(&config);
     let reviews = ApplicantSetupReviews::default();
     let owner = AccountControlOwner {
@@ -1481,6 +1463,7 @@ fn run_cold_owner(location: &Path, config: &Path, operation: Uuid, recovery: [u8
         .args([
             "--exact",
             test.split_once("::").unwrap().1,
+            "--ignored",
             "--test-threads=1",
         ])
         .env("KAREERO_PREVIOUS_REVIEW_OPERATION", operation.to_string())
@@ -1509,9 +1492,7 @@ enum Change {
 fn check_registry_order(admitted_first: bool, change: Change) {
     use linux::Cut;
     use std::os::unix::fs::PermissionsExt;
-    let Some((app, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (app, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (request, operation, generation) = begin(&reviews, &app);
     let owner = AccountControlOwner {
@@ -1580,6 +1561,7 @@ fn check_registry_order(admitted_first: bool, change: Change) {
                     .args([
                         "--exact",
                         test.split_once("::").unwrap().1,
+                        "--ignored",
                         "--test-threads=1",
                     ])
                     .env("KAREERO_ARCHIVE_SYNTHETIC_WORKSPACE", "yes")
@@ -1650,37 +1632,43 @@ fn check_registry_order(admitted_first: bool, change: Change) {
 }
 
 #[test]
+#[ignore = "started by an account test on its isolated account"]
 fn archive_the_original_synthetic_workspace_and_present_its_copy() {
-    if env::var("KAREERO_ARCHIVE_SYNTHETIC_WORKSPACE").as_deref() != Ok("yes") {
-        return;
-    }
-    let (app, _) = isolated_application_paths().unwrap();
+    assert_eq!(
+        env::var("KAREERO_ARCHIVE_SYNTHETIC_WORKSPACE").as_deref(),
+        Ok("yes"),
+        "started by its parent test"
+    );
+    let (app, _) = isolated_application_paths();
     fs::rename(&app, app.with_file_name("archived-original")).unwrap();
     fs::rename(app.with_file_name("comparison-copy"), &app).unwrap();
 }
 #[test]
+#[ignore = "needs an isolated account"]
 fn moving_and_restoring_the_workspace_before_registry_admission_preserves_the_reservation() {
     check_registry_order(false, Change::Move);
 }
 #[test]
+#[ignore = "needs an isolated account"]
 fn moving_the_workspace_after_registry_admission_attributes_only_the_original_file() {
     check_registry_order(true, Change::Move);
 }
 #[test]
+#[ignore = "needs an isolated account"]
 fn withdrawing_the_person_before_registry_admission_leaves_the_original_child_empty() {
     check_registry_order(false, Change::Withdraw);
 }
 #[test]
+#[ignore = "needs an isolated account"]
 fn withdrawing_the_person_after_registry_admission_stops_the_journal() {
     check_registry_order(true, Change::Withdraw);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_cooperating_workspace_holder_stops_the_child_until_the_same_person_continues() {
     use std::os::fd::AsRawFd;
-    let Some((app, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (app, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, operation, generation) = begin(&reviews, &app);
     let operation = *operation.as_bytes();
@@ -1718,11 +1706,10 @@ fn a_cooperating_workspace_holder_stops_the_child_until_the_same_person_continue
     );
 }
 #[test]
+#[ignore = "started by an account test on its isolated account"]
 fn stop_the_original_person_process_at_the_requested_registry_checkpoint() {
-    let Ok(stage) = env::var("KAREERO_REGISTRY_PROCESS_STOP") else {
-        return;
-    };
-    let (app, config) = isolated_application_paths().unwrap();
+    let stage = env::var("KAREERO_REGISTRY_PROCESS_STOP").expect("started by its parent test");
+    let (app, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, operation, generation) = begin(&reviews, &app);
     let owner = AccountControlOwner {
@@ -1771,9 +1758,7 @@ fn stop_the_original_person_process_at_the_requested_registry_checkpoint() {
 }
 
 fn check_interrupted_person(stage: &str, code: i32) {
-    let Some((app, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (app, config) = isolated_application_paths();
     let test = concat!(
         module_path!(),
         "::stop_the_original_person_process_at_the_requested_registry_checkpoint"
@@ -1782,6 +1767,7 @@ fn check_interrupted_person(stage: &str, code: i32) {
         .args([
             "--exact",
             test.split_once("::").unwrap().1,
+            "--ignored",
             "--test-threads=1",
         ])
         .env("KAREERO_REGISTRY_PROCESS_STOP", stage)
@@ -1828,10 +1814,12 @@ fn check_interrupted_person(stage: &str, code: i32) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn cold_start_preserves_the_original_registry_attempt_without_replacing_the_person() {
     check_interrupted_person("started", 71);
 }
 #[test]
+#[ignore = "needs an isolated account"]
 fn cold_start_preserves_the_original_durable_registry_without_authorizing_its_peer() {
     check_interrupted_person("durable", 72);
 }
@@ -1846,9 +1834,7 @@ enum JournalComparison {
 fn check_required_registry_at_journal(comparison: JournalComparison) {
     use linux::Cut;
     use std::{io::ErrorKind, os::fd::AsRawFd};
-    let Some((app, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (app, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, operation, generation) = begin(&reviews, &app);
     let operation = *operation.as_bytes();
@@ -1982,18 +1968,22 @@ fn check_required_registry_at_journal(comparison: JournalComparison) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn the_journal_holds_the_original_registry_at_start_creation_and_durable_record() {
     check_required_registry_at_journal(JournalComparison::OriginalHeldThroughDurability);
 }
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_busy_original_registry_prevents_even_the_journal_start_until_the_same_person_continues() {
     check_required_registry_at_journal(JournalComparison::OriginalInUse);
 }
 #[test]
+#[ignore = "needs an isolated account"]
 fn losing_the_real_registry_watch_before_journal_admission_preserves_the_original() {
     check_required_registry_at_journal(JournalComparison::MonitorLostBefore);
 }
 #[test]
+#[ignore = "needs an isolated account"]
 fn losing_the_real_registry_watch_after_journal_creation_withholds_the_pair_record() {
     check_required_registry_at_journal(JournalComparison::MonitorLostAfterCreate);
 }

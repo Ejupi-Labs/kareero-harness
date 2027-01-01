@@ -137,6 +137,26 @@ fn start_up_ends_a_stopped_history_save_before_the_window_can_ask_for_it() {
 }
 
 #[test]
+fn start_up_ends_a_stopped_save_of_the_saved_connections() {
+    let (home, folder) = home();
+    visit(home.path(), "create");
+    // A journal which was never synced, beside an empty list of connections.
+    let list = folder.join("provider-connections.sqlite3");
+    rusqlite::Connection::open(&list)
+        .unwrap()
+        .execute_batch("PRAGMA application_id=1263551566;PRAGMA user_version=2;")
+        .unwrap();
+    let journal = folder.join("provider-connections.sqlite3-journal");
+    fs::write(&journal, [0; 512]).unwrap();
+    for file in [&list, &journal] {
+        set_mode(file, 0o600);
+    }
+    // Reading the list ends nothing, so only the start can have removed it.
+    visit(home.path(), "read");
+    assert!(!journal.exists());
+}
+
+#[test]
 fn a_linked_data_folder_is_left_alone_and_still_refused() {
     let (home, folder) = home();
     let elsewhere = home.path().join("elsewhere");

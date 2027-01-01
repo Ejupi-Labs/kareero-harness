@@ -36,11 +36,13 @@ pub(crate) mod packet_saved_cv;
 pub(crate) mod prepared_letter;
 // The dedicated Cover letter entry will expose this after native verification.
 #[cfg(test)]
-mod kept_word_files;
+mod earlier_documents_tests;
 #[allow(dead_code)]
 pub(crate) mod local_letter_disclosure;
 #[cfg(test)]
 mod plain_cv_comparison_tests;
+#[cfg(test)]
+mod kept_word_files;
 #[cfg(test)]
 mod saved_record_tests;
 mod storage_schema;

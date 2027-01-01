@@ -81,7 +81,7 @@ fn identity(file: &File, directory: bool, _private: bool) -> Result<Identity, Fi
         (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
     ))
 }
-pub(crate) fn directory_identity(path: &Path) -> Result<(u64, u64), FileError> {
+pub fn directory_identity(path: &Path) -> Result<(u64, u64), FileError> {
     identity(&open_bound(path, true)?, true, false)
 }
 
@@ -99,21 +99,21 @@ pub fn directory_exists(path: &Path) -> Result<bool, FileError> {
 /// Keep existing Materials writes available on platforms without a demonstrated
 /// common writer gate. Such platforms cannot establish a fresh still-v1 inspection.
 #[cfg(windows)]
-pub(crate) struct ProfileLifecycle {
+pub struct ProfileLifecycle {
     root: PathBuf,
     directory: File,
 }
 
 #[cfg(windows)]
 impl ProfileLifecycle {
-    pub(crate) fn for_materials(root: &Path) -> Result<Self, FileError> {
+    pub fn for_materials(root: &Path) -> Result<Self, FileError> {
         Ok(Self {
             root: root.into(),
             directory: open_bound(root, true)?,
         })
     }
 
-    pub(crate) fn recheck(&self, expected: Identity) -> Result<(), FileError> {
+    pub fn recheck(&self, expected: Identity) -> Result<(), FileError> {
         if identity(&self.directory, true, false)? != expected
             || identity(&open_bound(&self.root, true)?, true, false)? != expected
         {

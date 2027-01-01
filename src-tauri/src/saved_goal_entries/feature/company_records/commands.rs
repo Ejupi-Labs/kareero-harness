@@ -178,9 +178,9 @@ pub(crate) async fn submit_company_follow<R: tauri::Runtime>(
         entry,
         review,
         move |entries, window| {
-            entries
-                .submit_company_follow(window, entry, review, reason, retry)
-                .map(super::super::company_follow::FollowCheck::Receipt)
+            let caller = Caller::from_window(window)?;
+            let submitted = entries.submit_company_follow(window, entry, review, reason, retry);
+            entries.company_follow_submission(&caller, entry, review, submitted)
         },
     )
     .await

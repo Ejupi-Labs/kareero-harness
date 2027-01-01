@@ -1,8 +1,4 @@
-#[path = "../src/sqlite_header.rs"]
-mod sqlite_header;
-#[cfg_attr(unix, path = "../src/store_file_unix.rs")]
-#[cfg_attr(not(unix), path = "../src/store_file.rs")]
-mod store_file;
+use ordinary_store::{sqlite_header, store_file};
 
 #[path = "../src/vacancy_source_trial.rs"]
 mod vacancy_source_trial;

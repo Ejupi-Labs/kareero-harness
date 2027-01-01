@@ -19,6 +19,34 @@ Limit the introduction to 4,096 UTF-8 bytes and require substantive text. Allow 
 
 Announce the selected company and current instructions. The user chooses their own version, writes the introduction, reviews it in full and then acts. Return focus to the relevant control on Back, Check or validation feedback, and only while this detail still owns the interaction. A timeout is unconfirmed. Neither leaving the page nor pressing a held key submits a second request. Once the visit ends, an earlier response cannot open, clear or steal focus from a later one. After restart the history path verifies the stored association and historical source without requiring that today’s source or file is usable.
 
+## Say when nothing was written
+
+Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
+
+Linux allows a limited number of file watches. Today the watch needed after a save is opened after the first write was allowed, so a shortage can leave a result unconfirmed although nothing changed, and a shortage during Prepare says "Confirm the company’s official source before preparing a draft.", which blames the wrong thing.
+
+- The watch which is needed after the save is opened before the first write is allowed.
+- One spare group of watches is held during the save and released just before the receipt is read, which opens its own.
+- The save answers `not_saved` when SQLite was never allowed to write. After the first write it stays `unconfirmed`, with **Check saved draft**.
+- After a refusal Kareero tries to open one group of watches. If the system refuses, the answer of Prepare or Save is `watch_limit`. This changes only the words.
+
+| Answer | Words |
+| --- | --- |
+| `not_saved` | "The draft was not saved. Nothing was changed. Your introduction is still here. Prepare it again to try once more." |
+| `watch_limit` | "Linux has no free file watches for Kareero right now. Nothing was saved or changed. Close some programs, then try again." |
+
+Both keep an introduction which was already written on the page as selectable text, as every refusal with nothing stored does.
+
+Verify with watches refused at each point before the first write: the page says that the draft was not saved, the store is byte for byte unchanged and the introduction stays readable. A failure immediately after the first write still says unconfirmed, and Check gives the true answer. With exactly the spare watch free, the receipt is read and the draft is reported as saved. Prepare never blames the company's source for a shortage.
+
+## Keep the page open after a shortage
+
+Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
+
+Today a shortage of file watches can close the saved goal's company page as if something had changed. A shortage is not a change of the person's files. The page stays open when every watch it already holds is quiet: the refused visit shows nothing private, and the next command proves the whole route again. A real change still closes the page.
+
+Verify that after a shortage, with watches free again, the person goes on without opening the goal again, and that a goal file or an applicant record replaced during the shortage still closes the page.
+
 ## Move between my private note and the introduction
 
 When both ordinary actions appear on one saved company, keep the note separate from words intended for this employer. An explicit Prepare action must respect the note’s existing pending-change and discard decisions before asking for documents. A person can stay, save or explicitly discard. Never carry the private reason, an earlier experience or uncommitted note text into an introduction, document choice, draft request, status or history. Collapse a previously opened note when starting a new introduction and cancel any outstanding private read. A late reply cannot reopen it or take focus. The note can still be opened deliberately on the same live verified company. Its pending or unsaved changes also guard the separate draft Save. Losing the original child retires both views.

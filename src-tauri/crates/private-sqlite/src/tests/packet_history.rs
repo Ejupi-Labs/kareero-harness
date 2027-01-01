@@ -1,9 +1,13 @@
-//! Exercise close ownership on an existing, independently copied Campaign
-//! packet. The supplied operation comes from the original mail fixture.
+//! Exercise close ownership on a copy of a packet store which an earlier version
+//! saved. See src-tauri/tests/fixtures/earlier-documents.
 use super::*;
 use uuid::Uuid;
 
 const LEAF: &str = "campaign-document-packets.sqlite3";
+const SAVED: &[u8] = include_bytes!(
+    "../../../../tests/fixtures/earlier-documents/reviewed-letter-and-cv/campaign-document-packets.sqlite3"
+);
+const OPERATION: &str = "586eef32-4981-4fd6-a495-ebd228836d7c";
 
 use PacketReadPhase as Boundary;
 
@@ -33,10 +37,12 @@ fn visit(
 }
 
 fn check_release(revoke: Option<Boundary>) {
-    let fixture = PathBuf::from(std::env::var_os("KAREERO_SYNTHETIC_CAMPAIGN_HISTORY").unwrap());
-    let profile = fixture.join("profiles/matched");
-    let operation =
-        Uuid::parse_str(&std::env::var("KAREERO_ORIGINAL_CAMPAIGN_OPERATION").unwrap()).unwrap();
+    let temporary = tempdir().unwrap();
+    let profile = temporary.path().to_owned();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(profile.join(LEAF), SAVED).unwrap();
+    fs::set_permissions(profile.join(LEAF), fs::Permissions::from_mode(0o600)).unwrap();
+    let operation = Uuid::parse_str(OPERATION).unwrap();
     let before = fs::read(profile.join(LEAF)).unwrap();
     let staged = Cell::new(false);
     let closing = Cell::new(false);
@@ -73,17 +79,14 @@ fn check_release(revoke: Option<Boundary>) {
 }
 
 #[test]
-#[ignore = "requires the original synthetic packet"]
 fn a_staged_packet_read_needs_the_closing_owner() {
     check_release(Some(Boundary::BeforeClose))
 }
 #[test]
-#[ignore = "requires the original synthetic packet"]
 fn a_staged_packet_read_needs_the_owner_after_close() {
     check_release(Some(Boundary::AfterClose))
 }
 #[test]
-#[ignore = "requires the original synthetic packet"]
 fn the_original_packet_stays_attributable_across_close() {
     check_release(None)
 }

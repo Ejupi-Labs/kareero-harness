@@ -30,7 +30,7 @@ Exercise strict JSON boundaries, main-window and actual compiled platform grants
 
 ## Retry after a confirmed refusal
 
-[Retry the original Follow](retry-the-original-follow-after-a-local-check.md) adds one exact no-write answer to `check_company_follow` and one distinct input to `submit_company_follow`. All original envelopes remain valid. No other command accepts the retry choice.
+[Retry the original Follow](retry-the-original-follow-after-a-local-check.md) adds one exact no-write answer to `check_company_follow` and one distinct input to `submit_company_follow`, which can also answer that nothing was saved when its review is older than five minutes. All original envelopes remain valid. No other command accepts the retry choice.
 
 ## Recheck the official page on the selected Direct detail
 

@@ -25,7 +25,6 @@ mod official_get;
 #[cfg(target_os = "linux")]
 mod secret_service_check;
 pub mod source_text;
-pub mod sqlite_header;
 pub mod vault;
 
 use serde::{Deserialize, Serialize};
@@ -46,3 +45,12 @@ pub enum Failure {
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
+
+/// End a save of the list of saved connections or of the action marker which a
+/// stopped process left unfinished. A process calls this when it starts, before
+/// it reads either. A busy file, or one which is not provably Kareero's, stays
+/// as it is, and its reader answers for it.
+pub fn end_stopped_saves(data_folder: &std::path::Path) {
+    let _ = config::CATALOG.end_stopped_save(data_folder);
+    let _ = actions::ACTION_MARKER.end_stopped_save(data_folder);
+}

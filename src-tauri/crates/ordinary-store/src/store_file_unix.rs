@@ -27,7 +27,7 @@ fn identity(path: &Path, directory: bool, private: bool) -> Result<Identity, Fil
     Ok((m.dev(), m.ino()))
 }
 
-pub(crate) fn directory_identity(path: &Path) -> Result<Identity, FileError> {
+pub fn directory_identity(path: &Path) -> Result<Identity, FileError> {
     identity(path, true, false)
 }
 
@@ -44,19 +44,19 @@ pub fn directory_exists(path: &Path) -> Result<bool, FileError> {
 
 /// Keep the physical directory open while cooperating application writers order a transition.
 /// The lock has no contents, creates no leaf and is released when the handle is closed.
-pub(crate) struct ProfileLifecycle {
+pub struct ProfileLifecycle {
     root: PathBuf,
     id: Identity,
     directory: fs::File,
 }
 
 impl ProfileLifecycle {
-    #[cfg(test)]
-    pub(crate) fn for_inspection(root: &Path) -> Result<Self, FileError> {
+    #[cfg(feature = "test-support")]
+    pub fn for_inspection(root: &Path) -> Result<Self, FileError> {
         Self::for_materials(root)
     }
 
-    pub(crate) fn for_materials(root: &Path) -> Result<Self, FileError> {
+    pub fn for_materials(root: &Path) -> Result<Self, FileError> {
         use std::{
             fs::OpenOptions,
             os::unix::fs::OpenOptionsExt,
@@ -88,7 +88,7 @@ impl ProfileLifecycle {
         Ok(guard)
     }
 
-    pub(crate) fn recheck(&self, expected: Identity) -> Result<(), FileError> {
+    pub fn recheck(&self, expected: Identity) -> Result<(), FileError> {
         let handle = self.directory.metadata().map_err(|_| FileError)?;
         if self.id != expected
             || (handle.dev(), handle.ino()) != expected
