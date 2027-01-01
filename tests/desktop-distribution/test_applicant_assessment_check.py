@@ -164,8 +164,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 111)
-        self.assertEqual(len(set(CASES.values())), 111)
+        self.assertEqual(len(CASES), 115)
+        self.assertEqual(len(set(CASES.values())), 115)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -706,6 +706,7 @@ class AssessmentChecks(unittest.TestCase):
                                 driver.PAGE_SAVE_FACTS: 240,
                                 "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered": 360,
                                 "private_note_set_up_completes_every_stop_of_a_first_save": 360,
+                                **dict.fromkeys(driver.REPORT_STOPPED_CASES, 540),
                                 }.get(case, 120)
                     for arguments, limit in (
                             (inventory, 120), (visit, expected), (visit + ["--ignored"], 120),
@@ -1028,11 +1029,21 @@ class AssessmentChecks(unittest.TestCase):
         )
         self.assertEqual(driver.OPENING_CASES, opening_cases)
         self.assertEqual(driver.PRIVATE_EXPERIENCE_CASES, note_cases)
-        for case in (*opening_cases, *note_cases):
+        report_cases = (
+            "report_set_up_completes_every_stop_of_a_first_save",
+            "report_set_up_completes_a_stopped_first_transaction",
+            "a_stopped_later_report_save_is_finished_only_by_the_person",
+            "report_set_up_is_never_offered_for_a_store_it_cannot_prove",
+        )
+        self.assertEqual(driver.REPORT_STOPPED_CASES, report_cases)
+        for case in (*opening_cases, *note_cases, *report_cases):
             with self.subTest(case=case):
                 if case in opening_cases:
                     selector = driver.SOURCE_OWNER + "openings::" + case
                     marker = "KAREERO_COMPANY_WRITE_CHECK " + case
+                elif case in report_cases:
+                    selector = "saved_goal_entries::application_history::tests::stopped_reports::" + case
+                    marker = "KAREERO_REPORT_STOPPED_CHECK " + case
                 else:
                     selector = ("applicant_enrollment_bootstrap::linux::anchor::report_store::"
                                 "experience_store::tests::" + case)

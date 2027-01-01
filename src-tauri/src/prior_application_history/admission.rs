@@ -171,6 +171,17 @@ impl OriginalReportForm {
         Ok(())
     }
 
+    /// The person's set up or finish replaced what an earlier save of this
+    /// child could have reached, under the same writing lock. Its offer is
+    /// dropped, so that a report can be recorded again in this visit.
+    pub(crate) fn forget_offer(&self) -> Result<(), PrivateStoreUnavailable> {
+        *self
+            .first_save
+            .lock()
+            .map_err(|_| PrivateStoreUnavailable)? = None;
+        Ok(())
+    }
+
     /// A separate deliberate action can rotate a settled form, after the
     /// owner's fresh report-only projection verified both custody and capacity.
     pub(crate) fn offer_fresh(

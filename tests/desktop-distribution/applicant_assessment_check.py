@@ -219,9 +219,19 @@ PRIVATE_EXPERIENCE_CASES = (
 EXPERIENCE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_store::experience_store::tests::"
 CASES.update({name: EXPERIENCE_OWNER + name for name in PRIVATE_EXPERIENCE_CASES})
 CHECKS.update({name: "KAREERO_PRIVATE_EXPERIENCE_CHECK " + name for name in PRIVATE_EXPERIENCE_CASES})
-EXACT_OWNER_CASES = (*OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
+REPORT_STOPPED_CASES = (
+    "report_set_up_completes_every_stop_of_a_first_save",
+    "report_set_up_completes_a_stopped_first_transaction",
+    "a_stopped_later_report_save_is_finished_only_by_the_person",
+    "report_set_up_is_never_offered_for_a_store_it_cannot_prove",
+)
+REPORT_STOPPED_OWNER = "saved_goal_entries::application_history::tests::stopped_reports::"
+CASES.update({name: REPORT_STOPPED_OWNER + name for name in REPORT_STOPPED_CASES})
+CHECKS.update({name: "KAREERO_REPORT_STOPPED_CHECK " + name for name in REPORT_STOPPED_CASES})
+EXACT_OWNER_CASES = (*OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES, *REPORT_STOPPED_CASES)
 REINSTATEMENT_TRANSACTION = "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision"
-RETIRED_VISITS = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
+RETIRED_VISITS = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES,
+                  *REPORT_STOPPED_CASES)
 COMPOUND_EMPLOYER_CASES = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, ENROLLED_DISCOVERY, *CAMPAIGN_CASES)
 ENROLLED_EMPLOYER_CASES = (
     "the_unused_employer_owner_survives_review_without_creating_a_policy",
@@ -363,6 +373,7 @@ CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCA
                  "KAREERO_EMPLOYER_STORE_CHECK",
                  "KAREERO_COMPANY_SHELF_CHECK", "KAREERO_COMPANY_WRITE_CHECK",
                  "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK", "KAREERO_PRIVATE_EXPERIENCE_CHECK",
+                 "KAREERO_REPORT_STOPPED_CHECK",
                  DISCOVERY_CONFIRMED, *CAMPAIGN_MARKERS.values())
 REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
@@ -1031,7 +1042,10 @@ def invoke(binary, directory, environment, arguments):
             finally:
                 print(f"Applicant proof elapsed {case} {time.monotonic() - started:.3f}s", flush=True)
         if case is not None:
-            if case == "private_note_set_up_completes_every_stop_of_a_first_save":
+            if case in REPORT_STOPPED_CASES:
+                # Each stop needs a new History entry and a new report save.
+                limit = 540
+            elif case == "private_note_set_up_completes_every_stop_of_a_first_save":
                 # Every stop is completed, used and read again.
                 limit = 360
             return employer_visit([str(binary), *arguments], directory, environment, limit)
@@ -1181,7 +1195,7 @@ PART_CASES = {
     "records": ("two-goals", "fresh-reader", "late-names", *COMMANDS, *SETUP, *COEXISTENCE,
                 "writing-return", WRITING_FACTS, *LOCAL_LETTER_CASES,
                 *(name for names in (*RENUMBERED.values(), *PERSONAL_REFUSAL.values()) for name in names),
-                *REPORT_STORAGE),
+                *REPORT_STORAGE, *REPORT_STOPPED_CASES),
     "company": (*(case for case in COMPANY_CASES if case != SELECTED_EMPLOYER), *PRIVATE_EXPERIENCE_CASES),
     "employer": (SELECTED_EMPLOYER, *EMPLOYER_STORAGE),
     "history": (*REPORT_RETURN, *ACCEPTED_RETURN),

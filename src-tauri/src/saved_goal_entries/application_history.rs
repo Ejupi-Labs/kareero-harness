@@ -502,8 +502,101 @@ pub(crate) async fn offer_prior_application_report(
     }
 }
 
+/// The personal reports of this posting or, when they cannot be read because a
+/// save stopped, what the page may say and offer. Nothing is written.
 #[cfg(target_os = "linux")]
 fn read_personal_report(
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    original: &OriginalPosting,
+    selected: &dyn HeldApplicantSelection,
+) -> Result<String, Unavailable> {
+    read_reports_of(held, posting, original, selected).or_else(|unreadable| {
+        with_report_owner(selected, WritingAccess::Read, |owner| {
+            use report_store::stopped_first_save::Stopped;
+            let state = match report_store::stopped(owner)?.ok_or(Unconfirmed)? {
+                Stopped::SetUpAgain => "set-up-again",
+                Stopped::FinishSave => "finish-save",
+                Stopped::NoStorage => "no-storage",
+                Stopped::CannotUse => "cannot-use",
+            };
+            serialized(serde_json::json!({ "kind": "stopped", "state": state }))
+        })
+        .map_err(|_| unreadable)
+    })
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum RecoveryAction {
+    SetUp,
+    Finish,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReportRecoveryInput {
+    entry: Uuid,
+    #[cfg(target_os = "linux")]
+    action: RecoveryAction,
+    #[cfg(not(target_os = "linux"))]
+    action: serde_json::Value,
+}
+
+/// The person's one set up or finish. It records no report. The answer is what
+/// the reports read as afterwards, whether or not the action got through.
+#[cfg(target_os = "linux")]
+fn recover_personal_reports(
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    original: &OriginalPosting,
+    selected: &dyn HeldApplicantSelection,
+    action: RecoveryAction,
+) -> Result<String, Unavailable> {
+    let done = with_report_owner(selected, WritingAccess::Write, |owner| match action {
+        RecoveryAction::SetUp => report_store::complete_first_then(owner, held, |pair, custody| {
+            matches!(
+                initialize_original(pair.write()?, custody, held, posting),
+                private_sqlite::PreparedPairResult::CommittedCandidate(())
+            )
+            .then_some(())
+            .ok_or(Unconfirmed)
+        }),
+        RecoveryAction::Finish => report_store::finish_save(owner, held),
+    });
+    if done.is_ok() {
+        original.form.forget_offer().map_err(|_| Unavailable)?;
+    }
+    read_personal_report(held, posting, original, selected)
+}
+
+#[tauri::command]
+pub(crate) async fn recover_stopped_application_reports<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    input: ReportRecoveryInput,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    #[cfg(target_os = "linux")]
+    {
+        from_current_history(
+            &window,
+            &state,
+            input.entry,
+            move |held, posting, original, selected| {
+                recover_personal_reports(held, posting, original, selected, input.action)
+            },
+        )
+        .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, state, input.entry, input.action);
+        Err(Unavailable)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_reports_of(
     held: &HeldSavedGoal<'_>,
     posting: &OwnedPosting,
     original: &OriginalPosting,

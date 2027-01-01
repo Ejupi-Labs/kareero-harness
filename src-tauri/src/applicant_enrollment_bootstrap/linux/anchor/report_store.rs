@@ -1081,6 +1081,47 @@ pub(crate) fn prepare_first_then<T>(
     prepare_store(owner, &REPORTS, live, visit)
 }
 
+/// Where the report files of an account are, for tests which stop a save.
+#[cfg(test)]
+pub(crate) fn writing_directory(config: &Path, profile: &Path) -> PathBuf {
+    with_protected_writing(config, profile, WritingAccess::Read, |owner| {
+        Ok(owner.workspace_location.join(&owner.writing_name))
+    })
+    .unwrap()
+}
+
+/// Why the reports cannot be read, when the page can say so or offer an action.
+/// Nothing is written.
+pub(crate) fn stopped(
+    owner: &HeldWritingOwner<'_>,
+) -> Result<Option<stopped_first_save::Stopped>, Unconfirmed> {
+    stopped_first_save::stopped(owner, &REPORTS)
+}
+
+/// The person's deliberate completion of a first save which stopped. `format`
+/// adds the empty tables, which needs the posting the person is on. A complete
+/// store is left alone and `format` is not run.
+pub(crate) fn complete_first_then(
+    owner: &HeldWritingOwner<'_>,
+    live: &dyn VisitCheck,
+    format: impl FnOnce(ReportPair<'_>, &ReportCustody<'_>) -> Result<(), Unconfirmed>,
+) -> Result<(), Unconfirmed> {
+    if !stopped_first_save::complete_creation(owner, &REPORTS, live)? {
+        return Ok(());
+    }
+    with_store(owner, &REPORTS, live, |pair, custody| {
+        format(pair.ok_or(Unconfirmed)?, custody)
+    })
+}
+
+/// The person's deliberate undoing of a later save which stopped.
+pub(crate) fn finish_save(
+    owner: &HeldWritingOwner<'_>,
+    live: &dyn VisitCheck,
+) -> Result<(), Unconfirmed> {
+    stopped_first_save::finish_save(owner, &REPORTS, live)
+}
+
 fn prepare_store<T>(
     owner: &HeldWritingOwner<'_>,
     store: &'static StoreNames,

@@ -772,6 +772,8 @@ pub fn run() {
             saved_goal_entries::offer_prior_application_report,
             saved_goal_entries::read_personal_application_reports,
             saved_goal_entries::save_prior_application_report,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::recover_stopped_application_reports,
             saved_goal_entries::check_prior_application_report,
             saved_goal_entries::prepare_prior_application_report_retry,
             saved_goal_entries::retry_prior_application_report,

@@ -4,6 +4,7 @@ import { waitForNativeResponse } from './local-goals';
 import { focusWorkspaceControl } from './workspace-focus';
 import { mountCampaignHistoryReplies, type HistoryReplyHandoff, type HistoryReplyTransition } from './campaign-history-replies';
 import { sameCampaignReplies } from './personal-history-reply';
+import type { StoppedState } from './stopped-first-save';
 import { reconcilesPersonalReports, sameReportRequest, type personalApplicationReports, type PersonalOriginal,
   type PersonalReports, type ReportResult } from './personal-application-reports';
 import { calendarDate, channelLabels, type ApplicantReport, type CampaignEmailResult, type CampaignHistoryReply, type Channel,
@@ -51,10 +52,19 @@ type ChangeDraft = {
 };
 type Inspection = { card: ReportCard; invoking: HTMLButtonElement; node: HTMLElement };
 
+/** What the page does around this section when a save stopped. */
+export type StoppedHandling = {
+  /** Check found why the reports cannot be read. `unsaved` is a report which is not listed anywhere. */
+  halted(state: StoppedState, unsaved?: ReportRequest): void;
+  /** Set after a set up or finish: where its outcome is announced, and choices to put back. */
+  recovered?: { status: HTMLElement; outcome: string; unsaved?: ReportRequest };
+};
+
 /** The ordinary personal section has one list of receipts and one deliberate reporting action. */
 export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElement, leave: HTMLButtonElement,
   posting: PostingReference, entry: SavedGoalFeatureEntry<'prior_application_history'>, port: ReportPort, changes: ReportChanges,
-  responsePort: ReportResponses, initial: PersonalReports, signal: AbortSignal, currentPosting: () => Promise<boolean>, campaignEmail?: CampaignEmailPort) {
+  responsePort: ReportResponses, initial: PersonalReports, signal: AbortSignal, currentPosting: () => Promise<boolean>, campaignEmail?: CampaignEmailPort,
+  stops?: StoppedHandling) {
   const doc = section.ownerDocument;
   const live = () => !signal.aborted && section.isConnected;
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') => {
@@ -113,8 +123,11 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   } else {
     attempts = make('p', 'Applications sent through Kareero are unavailable.', 'personal-history-attempts');
   }
-  section.replaceChildren(header, identity, action, list, attempts);
+  const outcome = stops?.recovered?.status;
+  if (outcome) outcome.textContent = '';
+  section.replaceChildren(header, identity, ...(outcome ? [outcome] : []), action, list, attempts);
   section.removeAttribute('aria-busy');
+  if (outcome) outcome.textContent = stops!.recovered!.outcome;
   if (originalFocus && !doc.getSelection()?.toString()) originalFocus.focus({ preventScroll: true });
 
   let view = initial;
@@ -678,7 +691,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     form.check.removeAttribute('aria-disabled');
   }
 
-  async function openForm() {
+  async function openForm(unsaved?: ReportRequest) {
     if (!live() || !allowedToRecord()) return;
     if (form) form.node.remove();
     const node = make('form', '', 'prior-application-report personal-history-form');
@@ -690,6 +703,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     channel.value = 'unknown'; channelLabel.append(channel);
     const dateLabel = make('label', 'Application date if known');
     const date = make('input'); date.type = 'date'; date.max = localDay(); dateLabel.append(date);
+    if (unsaved) { channel.value = unsaved.reportedChannel; date.value = unsaved.applicationDate ?? ''; }
     node.noValidate = true;
     const save = make('button', 'Save application report', 'button button-primary');
     save.type = 'submit'; save.setAttribute('aria-disabled', 'true');
@@ -747,6 +761,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       (operation === 'prepare' ? control !== card.resolve || card.consentId :
         control !== card.retry || !card.consentId || card.original.state !== 'proved_absent'))) return;
 
+    if (outcome) outcome.textContent = '';
     const consent = card?.consentId;
     if (card && operation === 'retry') card.consentId = null;
     busy = true;
@@ -813,6 +828,11 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       }
       visit.stop();
       if (!live()) return;
+      if (checking && !refreshed && stops) {
+        const seen = await native(child => port.observe(child));
+        if (!live()) return;
+        if (seen?.kind === 'stopped') { stops.halted(seen.state, card ? undefined : request); return; }
+      }
       const current = pending.get(request.requestId);
       const offered = operation === 'prepare' && !!current?.consentId;
       if (current) {
@@ -1135,5 +1155,6 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     }
     notice.textContent = '';
   }
+  if (stops?.recovered?.unsaved) void openForm(stops.recovered.unsaved);
   return { mayLeave: responses.mayLeave };
 }
