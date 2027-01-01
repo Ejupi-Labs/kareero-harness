@@ -154,6 +154,7 @@ impl<'a> Connections<'a> {
             });
         }
         let catalog = self.root.join(CATALOG);
+        provider_connections::end_stopped_saves(self.root);
         let entries = ProviderStore::read_snapshot(&catalog).map_err(connection_error)?;
         if !entries.is_empty()
             && ProviderStore::read_catalog_state(&catalog).map_err(connection_error)?
@@ -528,7 +529,7 @@ impl Mail for Connections<'_> {
     fn saved_account(&self, approved: &Account) -> Result<()> {
         let path = self.root.join(CATALOG);
         let (id, generation) = binding(&approved.id, &approved.generation)?;
-        ProviderStore::end_stopped_save(&path);
+        provider_connections::end_stopped_saves(self.root);
         let saved =
             ProviderStore::read_gmail(&path, id, generation).map_err(|error| match error {
                 Failure::Disconnected => AgentError::new("connection_changed"),

@@ -390,17 +390,6 @@ impl ProviderStore {
         }
     }
 
-    /// Let SQLite undo a save which a stopped process left unfinished: beside its
-    /// journal every read-only opening is refused. A save in progress is left alone.
-    pub fn end_stopped_save(path: &Path) {
-        let mut journal = path.as_os_str().to_os_string();
-        journal.push("-journal");
-        if Path::new(&journal).exists() && path.is_file() {
-            // Opening reads the store, which is what rolls a stopped save back.
-            let _ = Self::open(path);
-        }
-    }
-
     fn catalog_snapshot(path: &Path) -> Result<(Vec<ConnectionStatus>, Option<i64>)> {
         let Some((store, version)) = Self::open_snapshot(path)? else {
             return Ok((Vec::new(), None));
@@ -433,7 +422,7 @@ impl ProviderStore {
         // A first save which did not finish holds no connection.
         let (folder, store) = catalog_store(path)?;
         if store.look(folder) != Found::Store {
-            return Ok((Vec::new(), None));
+            return Ok(None);
         }
         // This catalog uses SQLite's default rollback journal. Refuse WAL and
         // its auxiliary files rather than creating or updating shared memory
@@ -1177,8 +1166,11 @@ mod tests {
     #[test]
     fn a_save_which_was_stopped_is_undone_and_a_running_one_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("connections.sqlite3");
-        let journal = dir.path().join("connections.sqlite3-journal");
+        let path = dir.path().join(CATALOG.file_name);
+        let journal = dir.path().join("provider-connections.sqlite3-journal");
+        crate::end_stopped_saves(dir.path());
+        assert!(ProviderStore::read_snapshot(&path).unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         let account = synthetic_gmail();
         ProviderStore::open(&path)
             .unwrap()
@@ -1193,19 +1185,20 @@ mod tests {
                  CREATE TABLE filler(data BLOB); INSERT INTO filler VALUES (randomblob(200000));",
             )
             .unwrap();
-        let left = (
-            std::fs::read(&path).unwrap(),
-            std::fs::read(&journal).unwrap(),
-        );
-        ProviderStore::end_stopped_save(&path);
+        // Copies keep the permissions of the two files.
+        let copies = ["database.left", "journal.left"].map(|name| dir.path().join(name));
+        std::fs::copy(&path, &copies[0]).unwrap();
+        std::fs::copy(&journal, &copies[1]).unwrap();
+        // A save of this same process is still being made.
+        crate::end_stopped_saves(dir.path());
         assert!(journal.exists());
         saving.execute_batch("ROLLBACK;").unwrap();
         drop(saving);
         // The two files as a stopped process leaves them.
-        std::fs::write(&path, left.0).unwrap();
-        std::fs::write(&journal, left.1).unwrap();
+        std::fs::copy(&copies[0], &path).unwrap();
+        std::fs::copy(&copies[1], &journal).unwrap();
         assert!(read().is_err());
-        ProviderStore::end_stopped_save(&path);
+        crate::end_stopped_saves(dir.path());
         assert!(!journal.exists());
         assert!(read().is_ok());
     }

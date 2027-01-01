@@ -311,7 +311,7 @@ describe('A Gmail approval reads active only when it can send', () => {
     ['campaign_paused', 'This campaign is paused.'],
     ['campaign_changed', 'The campaign or its criteria changed.'],
     ['account_disconnected', 'The Gmail account you approved is no longer connected, so nothing is sent.'],
-    ['account_unreadable', 'Kareero could not read your saved Gmail connection just now'],
+    ['account_unreadable', 'If the connection still cannot be read, your saved connections are damaged'],
   ])('says why an approval is waiting (%s)', async (holdReason, text) => {
     const { entries, button } = mountSaved([{ status: 'held', holdReason }]);
     await vi.waitFor(() => expect(entries()).toHaveLength(1));
@@ -471,7 +471,7 @@ describe('A Gmail approval reads active only when it can send', () => {
     expect(entries()[0].textContent).toContain('After five such checks it passes that vacancy by.');
     expect(entries()[1].textContent).toContain('passed by one vacancy because its saved record could not be read');
     // Which job it was could not be read, so only what passing it by did is certain.
-    expect(entries()[1].textContent).toContain('Kareero sent nothing when it passed it by and does not come back to it.');
+    expect(entries()[1].textContent).toContain('Kareero sent nothing when it passed it by, and this approval does not come back to it.');
     expect(entries()[1].textContent).not.toContain('Nothing was sent for');
     expect(entries()[1].textContent).not.toContain('The latest vacancy needs review.');
   });

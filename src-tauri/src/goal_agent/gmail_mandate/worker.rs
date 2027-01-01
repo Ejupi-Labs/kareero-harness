@@ -1144,6 +1144,7 @@ async fn poll_selected(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::provider_connection_commands::tests::leave_a_stopped_connections_save;
     use crate::{career_documents, goal_agent::delivery::Lookup};
     use provider_connections::{config::ProviderStore, gmail::GmailAccount, vault::SecretRef};
     use std::future::Future;
@@ -1939,29 +1940,6 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    /// The connections file and its journal as a process leaves them which stops
-    /// in the middle of a save. A read-only opening is refused beside them.
-    fn leave_a_stopped_connections_save(catalog: &Path) {
-        let mut journal = catalog.to_path_buf().into_os_string();
-        journal.push("-journal");
-        let saving = rusqlite::Connection::open(catalog).unwrap();
-        saving
-            .execute_batch(
-                "PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE gmail_connections SET active=0;
-                 CREATE TABLE filler(data BLOB); INSERT INTO filler VALUES (randomblob(200000));",
-            )
-            .unwrap();
-        let left = (
-            std::fs::read(catalog).unwrap(),
-            std::fs::read(&journal).unwrap(),
-        );
-        saving.execute_batch("ROLLBACK;").unwrap();
-        drop(saving);
-        std::fs::write(catalog, left.0).unwrap();
-        std::fs::write(&journal, left.1).unwrap();
-        assert!(ProviderStore::read_snapshot(catalog).is_err());
-    }
-
     async fn a_disconnected_account_holds_its_approvals(
         root: &Path,
         goal: Uuid,
@@ -2021,6 +1999,16 @@ pub(crate) mod tests {
             drop(other);
             leave_a_stopped_connections_save(&catalog);
             open_row("active", None);
+            // The account choices of a new approval end a stopped save too.
+            leave_a_stopped_connections_save(&catalog);
+            let choices = Connections::new(root, &owner).choices().unwrap();
+            assert_eq!(
+                serde_json::to_value(choices).unwrap()["accounts"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
             if signed_in_again {
                 let previous = Uuid::parse_str(&mail.generation).unwrap();
                 store.save_gmail(&saved(&new_id()), Some(previous)).unwrap();
@@ -2431,6 +2419,28 @@ pub(crate) mod tests {
             damage_filler_page(&file);
             let mut now = at;
             for _ in 0..VACANCY_TRIES {
+                let outcome = check_once(root, first, &sent, now).await;
+                assert_eq!(outcome["reason"], "store_unavailable");
+                let held = saved_approval(root, first);
+                assert_eq!((held.cursor, held.used), (before.cursor, before.used));
+                now = held.next_at;
+            }
+            assert!(recipients(&sent).is_empty());
+        }
+
+        {
+            // A damaged page of the index which finds a search result passes nothing by.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            reach_own_vacancy(root, first, &sent, at).await;
+            let before = saved_approval(root, first);
+            damage_table_page(
+                &root.join("campaigns.sqlite3"),
+                "sqlite_autoindex_attempts_1",
+            );
+            let mut now = at;
+            for _ in 0..=VACANCY_TRIES {
                 let outcome = check_once(root, first, &sent, now).await;
                 assert_eq!(outcome["reason"], "store_unavailable");
                 let held = saved_approval(root, first);

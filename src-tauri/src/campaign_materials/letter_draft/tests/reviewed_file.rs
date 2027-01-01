@@ -1390,6 +1390,16 @@ fn packet_letter_refuses_a_crossed_source_without_losing_the_original_adoption()
         !entered.get(),
         "crossed source cannot reach letter contents despite intact adoption"
     );
+    assert_eq!(store_bytes(root), before);
+    // A saved row which is not JSON does not hide the authorization of this selection.
+    let db = rusqlite::Connection::open(root.join("campaigns.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO requests VALUES('unread','unread','not a record')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let before = store_bytes(root);
     with_packet_publication(
         root,
         campaign,

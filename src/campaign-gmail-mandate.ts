@@ -77,7 +77,7 @@ const waiting: Record<string, string> = {
   campaign_unreadable: 'Kareero could not read this campaign just now. Choose Refresh.',
   approval_unreadable: 'An approval of this campaign could not be read, and it may be the one which keeps an employer out, so nothing is sent for this one. Revoke it, then approve one for another campaign.',
   account_disconnected: disconnected,
-  account_unreadable: 'Kareero could not read your saved Gmail connection just now, so nothing is sent. Choose Refresh.',
+  account_unreadable: 'Kareero could not read your saved Gmail connection, so nothing is sent. Choose Refresh. If this stays, close Kareero and open it again. If the connection still cannot be read, your saved connections are damaged: nothing is sent, and an approval needs a connection which can be read.',
   employer_excluded: 'This approval writes to an employer you excluded. Revoke it, or allow the employer again under Excluded employers on the goal page.',
   employer_exclusions_need_domains: 'While you exclude an employer, an approval for new employers must be limited to named email domains. Revoke it and approve one with domains, or allow the employer again under Excluded employers on the goal page.',
   employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sends nothing. Open Excluded employers on this goal and remove any entry which cannot be read. If the list does not open, close Kareero and open it again.',
@@ -756,8 +756,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       }
       const passedUnread = mandate.lastCheck?.passedUnreadable ?? 0;
       if (passedUnread) entry.append(el('p', passedUnread === 1
-        ? 'Kareero passed by one vacancy because its saved record could not be read. Kareero sent nothing when it passed it by and does not come back to it.'
-        : `Kareero passed by ${passedUnread} vacancies because their saved records could not be read. Kareero sent nothing when it passed them by and does not come back to them.`));
+        ? 'Kareero passed by one vacancy because its saved record could not be read. Kareero sent nothing when it passed it by, and this approval does not come back to it.'
+        : `Kareero passed by ${passedUnread} vacancies because their saved records could not be read. Kareero sent nothing when it passed them by, and this approval does not come back to them.`));
       if (mandate.passedBy?.length) {
         const passed = el('ul');
         for (const job of [...mandate.passedBy].reverse()) passed.append(el('li',

@@ -198,6 +198,13 @@ pub(crate) fn unreadable(
                 |row| row.get::<_, i64>(0),
             )
             .map_err(database_error)?;
+            // A damaged page of an index fails the search for this record alone.
+            let sound = tx
+                .query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0))
+                .map_err(database_error)?;
+            if sound != "ok" {
+                return Err(Error::StoreUnavailable);
+            }
         }
         Ok(damaged)
     };
