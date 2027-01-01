@@ -12,7 +12,8 @@ pub enum Question {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Progress {
     Asked(Question),
-    Answered(Question),
+    /// Whether the owner allowed the file operation.
+    Answered(Question, bool),
 }
 
 type Follower = Box<dyn FnMut(Progress)>;
@@ -46,11 +47,9 @@ impl Open {
         report(Progress::Asked(question));
         Self(question)
     }
-}
 
-impl Drop for Open {
-    fn drop(&mut self) {
-        report(Progress::Answered(self.0));
+    pub(super) fn answered(self, allowed: bool) {
+        report(Progress::Answered(self.0, allowed));
     }
 }
 

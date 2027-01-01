@@ -1302,9 +1302,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         retired = true;
         if (!companyWorkspace) { holdEntry(); return; }
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
-        const restoreBack = workspace?.contains(doc.activeElement);
-        companyWorkspace.dispose();
-        companyWorkspace = undefined;
+        let restoreBack = workspace?.contains(doc.activeElement);
+        // Words which were not saved stay on the page until the person leaves.
+        if (companyWorkspace.close(!!restoreBack && !doc.hidden)) {
+          restoreBack = false;
+        } else {
+          companyWorkspace.dispose();
+          companyWorkspace = undefined;
+        }
         page.status = heldStatus;
         content.querySelector('.followed-companies')?.removeAttribute('aria-busy');
         const answer = content.querySelector<HTMLElement>('#followed-companies-answer');

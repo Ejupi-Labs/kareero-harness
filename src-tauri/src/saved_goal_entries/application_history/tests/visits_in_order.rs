@@ -55,7 +55,7 @@ async fn poll_once<T>(visit: &mut Pin<Box<impl Future<Output = T>>>) -> Poll<T> 
     poll_fn(|context| Poll::Ready(visit.as_mut().poll(context))).await
 }
 
-fn visits_follow_the_order_of_arrival(first_is_abandoned: bool) {
+fn visits_start_in_the_order_they_were_first_polled(first_is_abandoned: bool) {
     let entries = Arc::new(Entries::default());
     let (app, main) = history_window(&entries);
     let steps = Arc::new(Mutex::new(Vec::new()));
@@ -124,10 +124,10 @@ fn visits_follow_the_order_of_arrival(first_is_abandoned: bool) {
 
 #[test]
 fn a_later_history_visit_starts_only_after_the_earlier_one_has_ended() {
-    visits_follow_the_order_of_arrival(false);
+    visits_start_in_the_order_they_were_first_polled(false);
 }
 
 #[test]
 fn a_history_visit_which_nobody_awaits_still_ends_before_the_next() {
-    visits_follow_the_order_of_arrival(true);
+    visits_start_in_the_order_they_were_first_polled(true);
 }

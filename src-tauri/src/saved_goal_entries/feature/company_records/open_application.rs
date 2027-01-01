@@ -7,7 +7,7 @@ use crate::{
         Unconfirmed,
         anchor::{
             DraftWrite, HeldWritingOwner, ReviewedPageReader, WritingAccess,
-            exclusion_store::transaction as decisions,
+            exclusion_store::transaction as decisions, forget_watch_shortage, short_of_watches,
         },
         company_shelf::{
             CompanyReader,
@@ -26,12 +26,14 @@ use tauri::ipc::InvokeBody;
 use time::OffsetDateTime;
 
 mod compose;
+mod unwritten;
+use unwritten::Attempt;
 #[cfg(test)]
 mod tests;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Intent {
+pub(super) struct Intent {
     #[serde(deserialize_with = "opaque")]
     entry: Uuid,
     #[serde(deserialize_with = "opaque")]
@@ -53,7 +55,7 @@ impl Intent {
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-enum Action {
+pub(super) enum Action {
     Prepare {
         #[serde(deserialize_with = "opaque")]
         entry: Uuid,
@@ -124,7 +126,9 @@ fn decode(window: &str, body: &InvokeBody) -> Result<Action, Unavailable> {
 struct Offer {
     request: Uuid,
     head: u32,
-    review: SavedEmployerReview,
+    /// Released once it has ended, so that it holds no file watches. The
+    /// offer remains and its save is answered as stale.
+    review: Option<Arc<SavedEmployerReview>>,
     coverage: ReviewCoverage,
     original: Witness,
     documents: Vec<Document>,
@@ -134,6 +138,16 @@ struct Offer {
 /// the visit drops the review and the frozen input together.
 #[derive(Default)]
 pub(super) struct Session(Mutex<Stage>);
+
+impl Session {
+    pub(super) fn release_ended_review(&self) {
+        if let Ok(mut stage) = self.0.try_lock()
+            && let Stage::Offered(offer) = &mut *stage
+        {
+            offer.review.take_if(|review| review.ended());
+        }
+    }
+}
 
 #[derive(Default)]
 enum Stage {
@@ -235,11 +249,12 @@ impl Visit<'_> {
     fn perform(
         &self,
         action: Action,
-        review: Option<SavedEmployerReview>,
+        review: Option<Arc<SavedEmployerReview>>,
+        attempt: &Attempt,
     ) -> Result<Value, Unavailable> {
         match action {
             Action::Prepare { .. } => self.prepare(review),
-            Action::Save(intent) => self.save(intent),
+            Action::Save(intent) => self.save(intent, attempt),
             Action::Check(intent) => self.check(intent),
             Action::History { before, .. } => self.history(before),
         }
@@ -247,6 +262,14 @@ impl Visit<'_> {
 }
 
 impl CompanyRecords {
+    /// The draft review of exactly this shown detail, whatever its owners say.
+    fn draft_session(&self, entry: Uuid, evidence: Uuid) -> Option<&Session> {
+        let SourceSelection::Ready(key, detail) = &self.source else {
+            return None;
+        };
+        (key.entry == entry && key.evidence == evidence).then_some(&detail.draft)
+    }
+
     /// Check and History use the original association even after a successful
     /// write retired the displayed file watch. Its owner must still be live.
     pub(super) fn current_detail_for_local_review(
@@ -276,7 +299,8 @@ impl Entries {
         caller: &Caller,
         issuer: &dyn ApplicantAuthority,
         action: Action,
-        review: Option<SavedEmployerReview>,
+        review: Option<Arc<SavedEmployerReview>>,
+        attempt: &Attempt,
     ) -> Result<Value, Unavailable> {
         let (handle, evidence) = action.target();
         let access = if matches!(action, Action::Save(_)) {
@@ -334,7 +358,7 @@ impl Entries {
                         owner,
                         live: &live,
                     };
-                    answer = Some(visit.perform(action, review)?);
+                    answer = Some(visit.perform(action, review, attempt)?);
                     (live.current() && owner.current())
                         .then_some(())
                         .ok_or(Unavailable)
@@ -347,26 +371,69 @@ impl Entries {
 }
 
 #[tauri::command]
-pub(crate) fn visit_open_application<R: tauri::Runtime>(
+pub(crate) async fn visit_open_application<R: tauri::Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, Arc<Entries>>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Value, FollowedCompanyShelfError> {
+    use FollowedCompanyShelfError::{Busy, Unavailable as Held};
+    let (caller, action) = accept_draft_command(&window, request.body())?;
+    let turn = state.company_turn().await.map_err(|_| Busy)?;
+    let entries = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _turn = turn;
+        answer_draft_command(&window, &entries, &caller, action)
+    })
+    .await
+    .unwrap_or(Err(Held))
+}
+
+/// Admit the caller and its one command before it waits for its turn.
+pub(super) fn accept_draft_command<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+    body: &InvokeBody,
+) -> Result<(Caller, Action), FollowedCompanyShelfError> {
     use FollowedCompanyShelfError::{StaleParent, Unavailable as Held};
-    let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
-    let action = decode(window.label(), request.body()).map_err(|_| Held)?;
+    let caller = Caller::from_window(window).map_err(|_| StaleParent)?;
+    let action = decode(window.label(), body).map_err(|_| Held)?;
+    Ok((caller, action))
+}
+
+/// The work of the command, which stays on one thread.
+pub(super) fn answer_draft_command<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+    state: &Entries,
+    caller: &Caller,
+    action: Action,
+) -> Result<Value, FollowedCompanyShelfError> {
+    use FollowedCompanyShelfError::{StaleParent, Unavailable as Held};
     let (entry, evidence) = action.target();
+    forget_watch_shortage();
     let review = matches!(action, Action::Prepare { .. })
-        .then(|| state.selected_employer(&window, entry, evidence).ok())
+        .then(|| state.shared_review(window, entry, evidence).ok())
         .flatten();
-    let issuer = applicant_issuer(&window, ApplicantPurpose::OpenApplication).ok_or(StaleParent)?;
-    if Caller::from_window(&window).map_err(|_| StaleParent)? != caller {
+    let issuer = applicant_issuer(window, ApplicantPurpose::OpenApplication).ok_or(StaleParent)?;
+    if Caller::from_window(window).map_err(|_| StaleParent)? != *caller {
         return Err(StaleParent);
     }
-    let result = state.open_application_for(&caller, issuer.as_ref(), action, review);
-    if Caller::from_window(&window).map_err(|_| StaleParent)? != caller
-        || state.current_company_child(&caller, entry).is_err()
-    {
+    let subject = state.subject(caller, &action);
+    let attempt = Attempt::default();
+    let result = state.open_application_for(caller, issuer.as_ref(), action, review, &attempt);
+    let result = subject.name_unwritten(&attempt, result);
+    if Caller::from_window(window).map_err(|_| StaleParent)? != *caller {
+        return Err(StaleParent);
+    }
+    let closed = state.current_company_child(caller, entry).is_err();
+    // A shortage can close the visit. Saying so shows nothing private, and
+    // the words which the person typed stay on the page.
+    if result.as_ref().is_ok_and(unwritten::is_shortage) {
+        return Ok(status(if closed {
+            "watch_limit_closed"
+        } else {
+            "watch_limit"
+        }));
+    }
+    if closed {
         return Err(StaleParent);
     }
     result.map_err(|_| Held)

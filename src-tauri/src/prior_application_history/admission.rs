@@ -342,6 +342,20 @@ impl<C: ReportWritingNamespace> PreparedPairCustody for ReportCommitCustody<'_, 
     }
 }
 
+/// Ask the guard of a report write about one settlement, as SQLite does, so
+/// that a test can change one fact at a time.
+#[cfg(test)]
+pub(crate) fn ask_report_write(
+    custody: &impl ReportWritingNamespace,
+    settlement: &ReportSettlementLease<'_>,
+) -> bool {
+    ReportCommitCustody {
+        store: custody,
+        settlement,
+    }
+    .originals_current(PreparedPairUse::OriginalObjects)
+}
+
 /// A request supplied to a passive exact read cannot construct a first Save.
 pub(crate) struct NewReportSave {
     request: ReportRequest,

@@ -504,6 +504,18 @@ fn recorded_applications_are_read_and_changed_after_the_disk_is_renumbered() {
     );
 }
 
+#[test]
+#[ignore = "needs an isolated account"]
+fn each_fact_of_a_first_report_save_refuses_in_its_own_answer() {
+    let (location, config) = isolated_application_paths();
+    let writing = confirmed_for_writing(&location, &config);
+    assert_unused_report_storage(&location, &config, &writing);
+    crate::saved_goal_entries::refuse_each_fact_of_a_first_report_save(&location, &config);
+    println!(
+        "\nKAREERO_REPORT_STORAGE_CHECK each_fact_of_a_first_report_save_refuses_in_its_own_answer"
+    );
+}
+
 const ORDINARY_RECEIPTS: &str = "ordinary-report-receipts.json";
 
 #[test]
