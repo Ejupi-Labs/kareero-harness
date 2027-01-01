@@ -79,8 +79,7 @@ CASES.update({name: "campaign_materials::catalogue::local_letter_access::" + nam
 # sanitized completion only after the external proof accepts the exact test.
 CHECKS.update({name: "KAREERO_LOCAL_LETTER_CHECK " + name for name in LOCAL_LETTER_CASES})
 SETTLEMENT = "applicant_enrollment_review::owner::consent::tests::settlement::"
-# Without a synthetic account these return early and still pass, so each one
-# reports its own completion and is accepted only with it.
+# Each of these reports its own completion and is accepted only with it.
 RENUMBERED = {
     SETTLEMENT: ("a_renumbered_disk_keeps_the_applicant_verified_after_a_restart",),
     PARENT + "personal_opening::": (
