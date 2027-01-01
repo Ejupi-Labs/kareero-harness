@@ -2613,7 +2613,9 @@ pub(crate) fn exercise_companion_claim(
         let operation = binding.packet.clone();
         let packet = SavedPacket::Documents { operation };
         let stopped = describe(root, &packet, || Browser::Paired).unwrap();
-        assert!(stopped.form == Form::AttemptRecorded);
+        // A stopped form was not sent, so the documents are answered like any others.
+        // The posting of this fixture is not one whose page Kareero fills in.
+        assert!(stopped.form == Form::NoneSupported);
     }
     assert!(
         companion_application::complete_placement(
