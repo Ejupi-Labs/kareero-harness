@@ -1,4 +1,5 @@
 import { appendLocalLetterBody } from './campaign-local-letter';
+import { appendSignature, laterVersionWords } from './document-lines';
 import { sameValue } from './campaign-cv-draft';
 import { letterSlots, type LetterRevision, type LetterSlot } from './campaign-letter-draft';
 import { personalLetterNotice } from './personal-letter-delivery';
@@ -95,6 +96,7 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
       }
       groupSlot('closing');
     }
+    appendSignature(body, file.contents.contactDetails);
     body.append(heading('p', file.filename + ' · ' + file.byteLength + ' bytes · SHA-256 ' + file.contentDigest));
     if (replacesFocus && !previousFocus.isConnected) title.focus({ preventScroll: true });
   }
@@ -128,6 +130,10 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
     if (!result) {
       if (presented && presented.input.revisionId !== current.id) report(earlier);
       else reviewUnavailable('The saved letter file review could not be confirmed.');
+      return;
+    }
+    if (result.status === 'later_version') {
+      reviewUnavailable(laterVersionWords);
       return;
     }
     if (result.status === 'earlier') head(result.current);
@@ -297,6 +303,8 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
       } else if (result?.status === 'unavailable' && result.recorded && (!knownVersion || knownVersion === result.recorded.fileVersionId)) {
         knownVersion = result.recorded.fileVersionId;
         feedback = retainedFileDescription(result);
+      } else if (result?.status === 'later_version') {
+        feedback = laterVersionWords;
       } else if (result?.status === 'uncertain') {
         feedback = 'The original file save started. Its import could not be confirmed. You can check it again.';
       } else if (result?.status === 'not_observed') {
@@ -340,7 +348,7 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
       report(current?.id === file.input.revisionId ? 'Letter file saved.' :
         'Letter file saved. The saved file is for the earlier reviewed revision.');
     } else {
-      if (result?.status === 'held' || result?.status === 'earlier') {
+      if (result?.status === 'held' || result?.status === 'earlier' || result?.status === 'later_version') {
         submitted.delete(file.reviewDigest);
       } else {
         const check = retainRequest(file, requestId, result);
@@ -349,6 +357,8 @@ export function letterFilePanel(doc: Document, service: LetterFileService, makeI
       if (result?.status === 'held') {
         reviewUnavailable(service.hasLocalLetter ? 'File Save is held. The original source or current presentation could not be confirmed.' :
           'File Save is held. The original source could not be confirmed.');
+      } else if (result?.status === 'later_version') {
+        reviewUnavailable(laterVersionWords);
       } else report(result?.status === 'earlier' ? earlier : result?.status === 'pending' ?
         'The original letter file save is pending.' : result?.status === 'uncertain' ?
         'The original file save started. Its import could not be confirmed.' : 'The original letter file save could not be confirmed.');

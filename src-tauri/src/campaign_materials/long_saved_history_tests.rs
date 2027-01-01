@@ -497,3 +497,76 @@ fn saved_files_resolve_after_a_long_editing_history() {
         }
     });
 }
+
+/// Gives the head invented details under this name, as a page would after the
+/// person saved them in Career profile, or none for an empty name.
+fn set_details(root: &Path, view: &DraftView, name: &str) -> DraftView {
+    use crate::contact_details::{self, Details, DocumentDetails, SaveInput, Stored, TypedDetails};
+    let replaces = match contact_details::read(root) {
+        Stored::Saved { record } => Some(record.revision),
+        _ => None,
+    };
+    contact_details::save(
+        root,
+        &SaveInput {
+            request_id: Uuid::new_v4().to_string(),
+            replaces,
+            details: TypedDetails {
+                name: name.into(),
+                email: String::new(),
+                phone: String::new(),
+                place: String::new(),
+                lines: Vec::new(),
+            },
+        },
+    )
+    .unwrap();
+    let mut input = request(view, view.head.order.clone());
+    input.intent = OrderIntent::UseDetails {
+        contact_details: DocumentDetails::of(&Details {
+            name: (!name.is_empty()).then(|| name.into()),
+            ..Details::default()
+        }),
+    };
+    membership_save(root, view, input)
+}
+
+#[test]
+fn a_long_history_with_new_details_reads_a_fixed_number_of_rows_for_each_revision() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+        let facts = vec![
+            fact(root, "Counted test cartons."),
+            fact(root, "Printed destination labels."),
+            fact(root, "Checked package weights."),
+        ];
+        let review = Reviews::default()
+            .review(root, material(&adoption, Kind::Cv, facts))
+            .unwrap();
+        let mut view = selected(root, &review);
+        view = move_last_section_first(root, &view);
+        // Half of each history stands on the original's block, half on requests.
+        for length in [40, 80] {
+            append_prepared_orders(root, &mut view, length / 2);
+            view = set_details(root, &view, "First Placeholder");
+            append_prepared_orders(root, &mut view, length * 3 / 4);
+            view = set_details(root, &view, "");
+            append_prepared_orders(root, &mut view, length - 2);
+            view = set_details(root, &view, "Second Placeholder");
+            view = move_last_section_first(root, &view);
+            assert_eq!(view.head.ordinal, length);
+            let file = save_expected_file(root, &view, false);
+            for reference in &file.references {
+                let (actual, reads) = measured_lookup(root, reference);
+                let kind = &reference["kind"];
+                println!("details history of {length}, {kind}: {reads:?}");
+                assert_eq!(actual, file.expected, "{length} {kind}");
+                let length = length as usize;
+                assert_eq!(reads.material, 2 * length, "{length} {kind}");
+                assert!(reads.revisions <= 16 * length, "{length} {kind} {reads:?}");
+            }
+        }
+    });
+}

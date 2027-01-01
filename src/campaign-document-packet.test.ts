@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { waysToApply } from './application-ways.test-fixture';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketMember, type PacketReceipt, type SavedMaterialLocation } from './campaign-document-packet';
+import { createNativeCampaignPacket } from './native-campaign-document-packet';
 import type { SavedDocument } from './career-documents';
 
 const id = (n: number) => `123e4567-e89b-42d3-a456-${n.toString(16).padStart(12, '0')}`;
@@ -37,6 +39,35 @@ beforeEach(() => { root = document.createElement('main'); document.body.append(r
 afterEach(() => { controller?.dispose(); document.body.replaceChildren(); vi.useRealTimers(); });
 
 describe('campaign document packet', () => {
+  it.each(['review', 'present', 'save', 'check'] as const)('reads the refusal of a newer record from the %s command', async step => {
+    const call = vi.fn(async (command: string) => {
+      if (command === 'list_career_documents') return { documents: [file], nextBefore: null };
+      if (command === 'list_campaign_document_packets') return { packets: [receipt()], nextBefore: null };
+      if (command === `${step}_campaign_document_packet`) throw 'later_version';
+      if (command === 'review_campaign_document_packet') return receipt();
+      if (command === 'save_campaign_document_packet') throw 'unavailable';
+      throw 'unused';
+    });
+    controller = createNativeCampaignPacket({ context, call, onBack: vi.fn() }); controller.mount(root); await flush();
+    if (step === 'present') button(`open-${id(6)}`).click();
+    else { choose(); button('start').click(); await flush(); if (step === 'save' || step === 'check') button('save').click(); }
+    await flush();
+    if (step === 'check') { button('check').click(); await flush(); }
+    expect(root.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
+  });
+
+  it.each(['review', 'present', 'save'] as const)('says when only a newer version reads the record at %s', async step => {
+    const { service } = setup(undefined, undefined, { packets: [receipt()] });
+    vi.mocked(service[step]).mockResolvedValue({ outcome: 'unavailable', later: true });
+    await flush();
+    const words = 'A newer version of Kareero saved this, so update Kareero to open it.';
+    expect(root.textContent).not.toContain(words);
+    if (step === 'present') button(`open-${id(6)}`).click();
+    else { choose(); button('start').click(); await flush(); if (step === 'save') button('save').click(); }
+    await flush();
+    expect(root.textContent).toContain(words);
+  });
+
   it('says beside a personal letter that Kareero cannot send it, when choosing it and in the saved packet', async () => {
     const letter = { ...file, fileVersionId: id(30), filename: 'Cover letter.docx', format: 'docx' as const, origin: 'generated', personalLetter: true };
     const letterMember: PacketMember = { role: 'cover_letter', fileVersionId: letter.fileVersionId, filename: letter.filename, contentDigest: letter.contentDigest };
@@ -102,6 +133,24 @@ describe('campaign document packet', () => {
     controller=createCampaignPacket({context:local,service,onBack:vi.fn()});controller.mount(root);await flush();choose();button('start').click();await flush();
     expect(service.review).toHaveBeenCalledWith(local,[member]);expect(root.textContent).toContain('Review the exact files');
     button('save').click();await flush();expect(root.textContent).toContain('Packet saved on this device');
+  });
+  it('disables Gmail on a saved Panta packet of a posting which publishes no address, and opens the posting', async () => {
+    const local:PacketContext={pantaContextId:id(20),assessmentId:context.assessmentId,selection:context.selection};
+    const saved=receipt('saved'); delete saved.binding.campaignId; saved.binding.pantaContextId=id(20);
+    const reviewed=structuredClone(saved); reviewed.state='reviewed';
+    const service:CampaignPacketService={documents:vi.fn().mockResolvedValue(available({documents:[file],nextBefore:null})),
+      list:vi.fn().mockResolvedValue(available({packets:[],nextBefore:null})),review:vi.fn().mockResolvedValue(available(reviewed)),
+      present:vi.fn().mockResolvedValue(available(reviewed)),save:vi.fn().mockResolvedValue(available(saved)),check:vi.fn().mockResolvedValue({outcome:'observed',value:saved})};
+    const ways={read:vi.fn(async()=>waysToApply({gmail:{state:'no_published_address'},testPortal:{state:'not_offered',attempt:'none'}})),openPosting:vi.fn(async()=>{})};
+    const onReviewEmail=vi.fn();
+    controller=createCampaignPacket({context:local,service,ways,onReviewEmail,onBack:vi.fn()});controller.mount(root);await flush();choose();button('start').click();await flush();
+    button('save').click();await flush();
+    expect(button('review-gmail').disabled).toBe(true);
+    expect(root.textContent).toContain('This posting publishes no application email address.');
+    expect(root.textContent).not.toContain('test portal');
+    [...root.querySelectorAll('button')].find(node=>node.textContent==='Open the posting')!.click();await flush();
+    expect(ways.openPosting).toHaveBeenCalledWith({kind:'documents',operation:saved.operation});
+    expect(ways.read).toHaveBeenCalledOnce();expect(onReviewEmail).not.toHaveBeenCalled();
   });
   it('reviews an exact original and saves only after the explicit action', async () => {
     const { service } = setup(); await flush(); choose(); button('start').click(); await flush();

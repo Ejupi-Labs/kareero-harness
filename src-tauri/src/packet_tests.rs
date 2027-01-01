@@ -597,23 +597,11 @@ fn retain_synthetic_word_documents() {
 
 /// A certificate which only lets the portal client be built. Its key was not
 /// kept, so the receiver below counts a connection and answers nothing.
-const PORTAL_CERTIFICATE: &str = "\
------BEGIN CERTIFICATE-----\n\
-MIIBbDCCAROgAwIBAgIUXJlXMJTIkvo1X8vwRqUgGFz/PIswCgYIKoZIzj0EAwIw\n\
-FDESMBAGA1UEAwwJMTI3LjAuMC4xMB4XDTI2MTIzMTA4NDg1MFoXDTM2MTIyODA4\n\
-NDg1MFowFDESMBAGA1UEAwwJMTI3LjAuMC4xMFkwEwYHKoZIzj0CAQYIKoZIzj0D\n\
-AQcDQgAEHnInFfcIrJr5Mq7LAQz1HUE+YRi7JawuxKu1YNvuOy2y6ShaiCeSoGyZ\n\
-a7Ea3kKF8zcYnaIShO29LE+3SjslQaNDMEEwHQYDVR0OBBYEFFwu2crqdC4TOkFt\n\
-o3KKGz7pWlrVMA8GA1UdEwEB/wQFMAMBAf8wDwYDVR0RBAgwBocEfwAAATAKBggq\n\
-hkjOPQQDAgNHADBEAiB/+ew/V/4AIMYb1YuoDQ5QkMa5GQvlEDojU5QMyAjXIAIg\n\
-TY/bXCfoEtcVhu5lJWZ01LCEcsHzZMVMbhOhgksyGe4=\n\
------END CERTIFICATE-----\n\
-";
-
 #[test]
 fn the_test_portal_is_not_contacted_for_an_excluded_employer() {
     use crate::{
-        application_actions as actions, application_commands, controlled_portal::ControlledPortal,
+        application_actions as actions, application_commands,
+        controlled_portal::{ControlledPortal, PORTAL_CERTIFICATE},
     };
     use std::{net::TcpListener, thread, time::Duration};
 

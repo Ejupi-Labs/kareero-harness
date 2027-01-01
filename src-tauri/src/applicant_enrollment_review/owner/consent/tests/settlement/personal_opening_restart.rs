@@ -113,14 +113,14 @@ struct RestartCase {
 }
 
 impl RestartCase {
-    fn isolated() -> Option<Self> {
-        let (profile, config) = isolated_application_paths()?;
-        let root = profile.parent()?.parent()?.to_owned();
+    fn isolated() -> Self {
+        let (profile, config) = isolated_application_paths();
+        let root = profile.parent().unwrap().parent().unwrap().to_owned();
         let owner = unsafe { libc::geteuid() };
         for directory in [
             root.as_path(),
-            profile.parent()?,
-            config.parent()?,
+            profile.parent().unwrap(),
+            config.parent().unwrap(),
             profile.as_path(),
         ] {
             let meta = fs::symlink_metadata(directory).unwrap();
@@ -140,7 +140,7 @@ impl RestartCase {
             config,
         };
         case.assert_old_saved_item();
-        Some(case)
+        case
     }
 
     fn assert_old_saved_item(&self) {
@@ -231,10 +231,9 @@ fn run_child(name: &str) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn retained_opening_receipts_reopen_after_the_original_process_has_exited() {
-    let Some(case) = RestartCase::isolated() else {
-        return;
-    };
+    let case = RestartCase::isolated();
     assert!(
         fs::symlink_metadata(case.root.join(EVIDENCE))
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -263,7 +262,7 @@ fn retained_opening_receipts_reopen_after_the_original_process_has_exited() {
 #[test]
 #[ignore = "launched by the separate-process personal assessment test"]
 fn write_personal_openings_before_process_exit() {
-    let case = RestartCase::isolated().expect("marked isolated applicant case");
+    let case = RestartCase::isolated();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &case.profile, &case.config);
     let NamedEnrollmentResult::Confirmed {
@@ -310,7 +309,7 @@ fn write_personal_openings_before_process_exit() {
 #[test]
 #[ignore = "launched after the original assessment writer has exited"]
 fn read_personal_openings_in_a_new_process() {
-    let case = RestartCase::isolated().expect("marked isolated applicant case");
+    let case = RestartCase::isolated();
     let settled = case.settled();
     let originals = settled.originals(&case.config);
     let (record, evidence) = case.evidence();

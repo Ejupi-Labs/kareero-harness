@@ -5,8 +5,8 @@ use crate::applicant_enrollment_bootstrap::linux::anchor::writing_store::{
 };
 
 /// An applicant confirmed without the first-use writing preparation.
-fn confirmed_without_storage() -> Option<(PathBuf, PathBuf, EnrollmentReceipt)> {
-    let (location, config) = fixture()?;
+fn confirmed_without_storage() -> (PathBuf, PathBuf, EnrollmentReceipt) {
+    let (location, config) = fixture();
     let owner = ApplicantSetupReviews::default();
     let (_, proposal) = begin_named_window(&owner, &location, &config);
     let NamedEnrollmentResult::Confirmed {
@@ -19,7 +19,7 @@ fn confirmed_without_storage() -> Option<(PathBuf, PathBuf, EnrollmentReceipt)> 
     };
     StorePaths::original(&config, &location).absent();
     eprintln!("STORE_WRITING_FIXTURE_ENTERED");
-    Some((location, config, receipt))
+    (location, config, receipt)
 }
 
 fn statement(config: &Path, location: &Path) -> Option<MissingStorage> {
@@ -113,10 +113,9 @@ fn first_line(paths: &StorePaths) -> usize {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn applicant_confirmed_without_storage_sets_it_up_once() {
-    let Some((location, config, receipt)) = confirmed_without_storage() else {
-        return;
-    };
+    let (location, config, receipt) = confirmed_without_storage();
     assert_not_set_up(&config, &location);
     let before = snapshot(&config, &location);
     // Read custody can describe the absence but cannot create anything.
@@ -135,10 +134,9 @@ fn applicant_confirmed_without_storage_sets_it_up_once() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn setup_retries_after_each_of_its_own_interruptions() {
-    let Some((location, config, receipt)) = confirmed_without_storage() else {
-        return;
-    };
+    let (location, config, receipt) = confirmed_without_storage();
     let paths = StorePaths::original(&config, &location);
     for point in [
         StorePoint::ReservationDurable,
@@ -153,10 +151,9 @@ fn setup_retries_after_each_of_its_own_interruptions() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn setup_finishes_cut_short_and_partly_removed_leftovers() {
-    let Some((location, config, receipt)) = confirmed_without_storage() else {
-        return;
-    };
+    let (location, config, receipt) = confirmed_without_storage();
     let paths = StorePaths::original(&config, &location);
 
     // The reservation itself was cut short.
@@ -214,10 +211,9 @@ fn setup_finishes_cut_short_and_partly_removed_leftovers() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn setup_finishes_an_interrupted_first_enrollment_preparation() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     run_interrupted_writer(StorePoint::PairDurable, &config, &location);
     let receipt = original_record(&config).0;
     assert_not_set_up(&config, &location);
@@ -225,10 +221,9 @@ fn setup_finishes_an_interrupted_first_enrollment_preparation() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_second_setup_during_creation_changes_nothing() {
-    let Some((location, config, receipt)) = confirmed_without_storage() else {
-        return;
-    };
+    let (location, config, receipt) = confirmed_without_storage();
     let mut competed = 0;
     let first =
         Candidate::new(&config, &location).run_with(WritingAccess::Write, Request::SetUp, |at| {
@@ -249,10 +244,9 @@ fn a_second_setup_during_creation_changes_nothing() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn setup_refuses_storage_that_is_not_this_applicants_unfinished_creation() {
-    let Some((location, config, receipt)) = confirmed_without_storage() else {
-        return;
-    };
+    let (location, config, receipt) = confirmed_without_storage();
     let paths = StorePaths::original(&config, &location);
     interrupt_setup(&config, &location, StorePoint::GenesisClosed);
     let reserved = fs::read_to_string(&paths.record).unwrap();
@@ -304,10 +298,9 @@ fn setup_refuses_storage_that_is_not_this_applicants_unfinished_creation() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn setup_never_follows_a_linked_storage_name() {
-    let Some((location, config, _)) = confirmed_without_storage() else {
-        return;
-    };
+    let (location, config, _) = confirmed_without_storage();
     let paths = StorePaths::original(&config, &location);
     let unrelated = paths.workspace.join("synthetic-unrelated-directory");
     fs::create_dir(&unrelated).unwrap();
@@ -323,10 +316,9 @@ fn setup_never_follows_a_linked_storage_name() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_renumbered_disk_keeps_the_writing_storage_usable() {
-    let Some((location, config, _)) = confirmed_without_storage() else {
-        return;
-    };
+    let (location, config, _) = confirmed_without_storage();
     assert_eq!(set_up(&config, &location), (true, StoreResult::Empty));
     let _restarted = crate::recorded_object::renumbered_disk::restart();
     let before = snapshot(&config, &location);
@@ -340,10 +332,9 @@ fn a_renumbered_disk_keeps_the_writing_storage_usable() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_renumbered_disk_lets_an_interrupted_setup_finish() {
-    let Some((location, config, _)) = confirmed_without_storage() else {
-        return;
-    };
+    let (location, config, _) = confirmed_without_storage();
     let paths = StorePaths::original(&config, &location);
     for point in [
         StorePoint::ReservationDurable,

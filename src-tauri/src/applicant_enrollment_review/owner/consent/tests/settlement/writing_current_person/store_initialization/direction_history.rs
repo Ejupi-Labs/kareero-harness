@@ -483,8 +483,8 @@ struct DirectionFixture {
 }
 
 impl DirectionFixture {
-    fn new() -> Option<Self> {
-        let (location, config, receipt, permit) = first_original()?;
+    fn new() -> Self {
+        let (location, config, receipt, permit) = first_original();
         let paths = StorePaths::original(&config, &location);
         let original = snapshot(&config, &location);
         let initializer = Candidate::authorized(&config, &location, permit);
@@ -499,14 +499,14 @@ impl DirectionFixture {
         ];
         let owner_bytes = fs::read(&paths.record).unwrap();
         eprintln!("DIRECTION_HISTORY_FIXTURE_ENTERED");
-        Some(Self {
+        Self {
             location,
             config,
             paths,
             original,
             owner_bytes,
             pair,
-        })
+        }
     }
 
     fn candidate(&self) -> DirectionCandidate<'_> {
@@ -608,10 +608,9 @@ fn settled(receipt: &Receipt, current: &Revision) -> DirectionOutcome {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn exact_first_save_records_one_operation_one_revision_and_readable_source() {
-    let Some(fixture) = DirectionFixture::new() else {
-        return;
-    };
+    let fixture = DirectionFixture::new();
     let candidate = fixture.candidate();
     fixture.no_change(|| candidate.open(), DirectionOutcome::Empty);
     fixture.no_change(
@@ -661,10 +660,9 @@ fn exact_first_save_records_one_operation_one_revision_and_readable_source() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn exact_unicode_scalar_limit_and_line_feed_are_preserved() {
-    let Some(fixture) = DirectionFixture::new() else {
-        return;
-    };
+    let fixture = DirectionFixture::new();
     let candidate = fixture.candidate();
     let wording = format!("{}\n{}", "𐐷".repeat(999), "é".repeat(1000));
     assert_eq!(wording.chars().count(), 2000);
@@ -688,10 +686,9 @@ fn exact_unicode_scalar_limit_and_line_feed_are_preserved() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn invalid_wording_or_language_never_records_a_reusable_intent() {
-    let Some(fixture) = DirectionFixture::new() else {
-        return;
-    };
+    let fixture = DirectionFixture::new();
     let candidate = fixture.candidate();
     let invalid = [
         Content::new("", &["it"]),
@@ -729,10 +726,9 @@ fn invalid_wording_or_language_never_records_a_reusable_intent() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn read_access_and_real_contenders_never_admit_a_direction_mutation() {
-    let Some(fixture) = DirectionFixture::new() else {
-        return;
-    };
+    let fixture = DirectionFixture::new();
     let candidate = fixture.candidate();
     let intent = initial_intent(Uuid::new_v4());
     let before = fixture.snapshot();
@@ -769,10 +765,9 @@ fn read_access_and_real_contenders_never_admit_a_direction_mutation() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn revise_withdraw_and_replay_keep_original_outcomes_separate_from_current_head() {
-    let Some(fixture) = DirectionFixture::new() else {
-        return;
-    };
+    let fixture = DirectionFixture::new();
     let candidate = fixture.candidate();
     let save = initial_intent(Uuid::new_v4());
     let first = committed(&candidate, &save);
@@ -873,9 +868,7 @@ fn revise_withdraw_and_replay_keep_original_outcomes_separate_from_current_head(
 }
 
 fn competing_order(italian_first: bool) {
-    let Some(fixture) = DirectionFixture::new() else {
-        return;
-    };
+    let fixture = DirectionFixture::new();
     let left = fixture.candidate();
     let right = fixture.candidate();
     let base = committed(&left, &initial_intent(Uuid::new_v4()));
@@ -958,11 +951,13 @@ fn competing_order(italian_first: bool) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn competing_revisions_italian_wins_then_swiss_french_is_reapplied() {
     competing_order(true);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn competing_revisions_swiss_french_wins_then_italian_is_reapplied() {
     competing_order(false);
 }
@@ -1006,7 +1001,7 @@ fn interrupt_writer(fixture: &DirectionFixture, point: DirectionPoint) {
 #[test]
 #[ignore = "launched by the isolated durable direction writer cases"]
 fn interrupt_direction_writer_in_child() {
-    let (location, config) = isolated_application_paths().expect("marked fixture paths");
+    let (location, config) = isolated_application_paths();
     let receipt = original_record(&config).0;
     let paths = StorePaths::original(&config, &location);
     paths.assert_settled(&receipt);
@@ -1041,10 +1036,9 @@ fn interrupt_direction_writer_in_child() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interrupted_durable_intent_is_checkable_but_has_no_effective_direction() {
-    let Some(fixture) = DirectionFixture::new() else {
-        return;
-    };
+    let fixture = DirectionFixture::new();
     interrupt_writer(&fixture, DirectionPoint::IntentDurable);
     let intent = initial_intent(INTERRUPTED_OPERATION);
     exact_ledger(&fixture.paths, 0, &[], &[intent.operation]);
@@ -1079,10 +1073,9 @@ fn interrupted_durable_intent_is_checkable_but_has_no_effective_direction() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interrupted_closed_successor_recovers_the_exact_receipt_and_source() {
-    let Some(fixture) = DirectionFixture::new() else {
-        return;
-    };
+    let fixture = DirectionFixture::new();
     interrupt_writer(&fixture, DirectionPoint::SuccessorClosed);
     let intent = initial_intent(CLOSED_OPERATION);
     exact_ledger(&fixture.paths, 1, &[1], &[intent.operation]);
@@ -1111,10 +1104,9 @@ fn interrupted_closed_successor_recovers_the_exact_receipt_and_source() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn retired_completion_cannot_publish_but_its_exact_settlement_remains_checkable() {
-    let Some(fixture) = DirectionFixture::new() else {
-        return;
-    };
+    let fixture = DirectionFixture::new();
     let candidate = fixture.candidate();
     let intent = initial_intent(Uuid::new_v4());
     let computation = candidate.compute(
@@ -1172,10 +1164,9 @@ fn retired_completion_cannot_publish_but_its_exact_settlement_remains_checkable(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn another_same_named_selection_cannot_read_or_change_a_saved_direction() {
-    let Some(fixture) = DirectionFixture::new() else {
-        return;
-    };
+    let fixture = DirectionFixture::new();
     let candidate = fixture.candidate();
     let first = committed(&candidate, &initial_intent(Uuid::new_v4()));
     let enrollment = original_record(&fixture.config).0;
@@ -1207,10 +1198,9 @@ fn another_same_named_selection_cannot_read_or_change_a_saved_direction() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn cold_check_after_withdrawal_reopens_original_source_and_receipt_without_writes() {
-    let Some(fixture) = DirectionFixture::new() else {
-        return;
-    };
+    let fixture = DirectionFixture::new();
     let candidate = fixture.candidate();
     let first = committed(&candidate, &initial_intent(Uuid::new_v4()));
     let second = committed(
@@ -1258,7 +1248,7 @@ fn cold_check_after_withdrawal_reopens_original_source_and_receipt_without_write
 #[test]
 #[ignore = "launched by the ordinary withdrawn direction recovery fixture"]
 fn read_withdrawn_history_in_child() {
-    let (location, config) = isolated_application_paths().expect("marked fixture paths");
+    let (location, config) = isolated_application_paths();
     let [first, second, third]: [Receipt; 3] =
         serde_json::from_str(&std::env::var("KAREERO_DIRECTION_HISTORY_EXPECTED").unwrap())
             .unwrap();
@@ -1298,10 +1288,9 @@ fn read_withdrawn_history_in_child() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn actual_direction_changes_preserve_prior_assessments_and_authority_denials() {
-    let Some((location, config, receipt, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let selected = selection(&receipt);
     let previous = write_personal_opening_cycle(&location, &config, &paths.root, selected);

@@ -3,6 +3,7 @@ use super::{draft_order::section_membership::SectionMembership, *};
 use crate::{
     campaign_document_packet::{Member, saved_cv::Reason},
     career_documents::{DocumentOrigin, GeneratedFileBinding},
+    contact_details::DocumentDetails,
     profile_facts::{ConfirmationInput, normalize},
     saved_cv_inspection::plain_content::RetainedReview,
     vacancy_assessment::EvidenceSource,
@@ -62,6 +63,8 @@ struct PacketSectionDraft<'a> {
     paragraphs: &'a [DraftParagraph],
     #[serde(skip_serializing_if = "Option::is_none")]
     authored_wording: Option<cv_wording::AuthoredWording>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contact_details: Option<&'a DocumentDetails>,
     packet_sections: PacketSections<'a>,
 }
 
@@ -98,6 +101,7 @@ pub(crate) fn serialize_review<S: serde::Serializer>(
                 .authored_wording
                 .as_ref()
                 .and_then(|wording| wording.for_included_facts(&draft.facts)),
+            contact_details: draft.contact_details.as_ref(),
             packet_sections: PacketSections { draft_id, root },
         },
         content_digest: &review.content_digest,

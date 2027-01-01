@@ -7,7 +7,8 @@ use crate::{
     },
     career_document_db::{self, BoundDatabase, StoreKind},
     career_documents::{self, DocumentStore, StoredDocument},
-    packet_export,
+    contact_details::{self, DocumentDetails},
+    packet_export::{self, with_contact_details},
     profile_fact_store::ProfileFactStore,
     profile_facts::ProfileFact,
     vacancy_assessment::Selection,
@@ -33,11 +34,19 @@ pub(crate) mod local_letter;
 pub(crate) mod local_letter_preparation;
 pub(crate) mod packet_saved_cv;
 pub(crate) mod prepared_letter;
+
 // The dedicated Cover letter entry will expose this after native verification.
 #[allow(dead_code)]
 pub(crate) mod local_letter_disclosure;
+
+#[cfg(test)]
+mod earlier_documents_tests;
+#[cfg(test)]
+mod kept_word_files;
 #[cfg(test)]
 mod plain_cv_comparison_tests;
+#[cfg(test)]
+mod saved_record_tests;
 mod storage_schema;
 // The standalone letter entry will expose this after the scoped lookup is verified.
 #[allow(dead_code)]
@@ -160,9 +169,21 @@ pub(crate) struct Draft {
         deserialize_with = "present_field"
     )]
     section_membership: Option<draft_order::section_membership::SectionMembership>,
+    /// The name and contact details of this document. They are not paragraphs,
+    /// whose positions anchor the photo, the column break and history titles.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_field"
+    )]
+    contact_details: Option<DocumentDetails>,
 }
 
 impl Draft {
+    pub(crate) fn contact_details(&self) -> Option<&DocumentDetails> {
+        self.contact_details.as_ref()
+    }
+
     fn requires_local_packet(&self) -> bool {
         self.authored_wording.is_some() || self.section_membership.is_some()
     }
@@ -410,6 +431,7 @@ fn materialize_current(
     request: &Request,
     eligibility: &crate::vacancy_assessment::matching::Eligibility,
     observation: &crate::vacancy_assessment::official_observation::OfficialObservation,
+    contact_details: Option<&DocumentDetails>,
 ) -> Result<Draft, Error> {
     if !valid_language(&request.language)
         || request.facts.len() > 32
@@ -420,7 +442,14 @@ fn materialize_current(
     let all = ProfileFactStore::new(root)
         .list()
         .map_err(|_| Error::StoreUnavailable)?;
-    materialize_with_facts(root, request, eligibility, observation, &all)
+    materialize_with_facts(
+        root,
+        request,
+        eligibility,
+        observation,
+        &all,
+        contact_details,
+    )
 }
 
 fn materialize_with_facts(
@@ -429,6 +458,7 @@ fn materialize_with_facts(
     eligibility: &crate::vacancy_assessment::matching::Eligibility,
     observation: &crate::vacancy_assessment::official_observation::OfficialObservation,
     all: &[ProfileFact],
+    contact_details: Option<&DocumentDetails>,
 ) -> Result<Draft, Error> {
     materialize_from_source(
         root,
@@ -437,6 +467,7 @@ fn materialize_with_facts(
         all,
         Error::ReviewUnavailable,
         || selection_source(root, eligibility, observation, &request.selection),
+        contact_details,
     )
 }
 
@@ -447,6 +478,7 @@ fn materialize_from_source(
     all: &[ProfileFact],
     changed: Error,
     source: impl FnOnce() -> Result<crate::vacancy_assessment::EvidenceSource, Error>,
+    contact_details: Option<&DocumentDetails>,
 ) -> Result<Draft, Error> {
     if !valid_language(&request.language)
         || request.facts.len() > 32
@@ -509,6 +541,7 @@ fn materialize_from_source(
         paragraphs,
         authored_wording: None,
         section_membership: None,
+        contact_details: contact_details.cloned(),
     })
 }
 
@@ -568,6 +601,54 @@ fn deterministic_paragraphs(
     Ok(paragraphs)
 }
 
+/// The lines of a saved CV or ordinary letter in order, each with its style and
+/// the paragraph it comes from, or none for a contact detail. The Word file is
+/// written from them and its text is read back against them.
+struct DocumentLines<'a> {
+    sources: Vec<Option<&'a Provenance>>,
+    lines: Vec<Paragraph>,
+    /// Present when the document holds contact details: whether it stands on
+    /// the right.
+    right_to_left: Option<bool>,
+}
+
+fn document_lines(draft: &Draft) -> DocumentLines<'_> {
+    let text: Vec<_> = draft
+        .paragraphs
+        .iter()
+        .map(|p| Paragraph {
+            style: if matches!(&p.provenance, Provenance::Opportunity) {
+                ParagraphStyle::Title
+            } else {
+                ParagraphStyle::Body
+            },
+            text: p.text.clone(),
+        })
+        .collect();
+    let sources = draft.paragraphs.iter().map(|p| Some(&p.provenance));
+    let Some(block) = &draft.contact_details else {
+        return DocumentLines {
+            sources: sources.collect(),
+            lines: text,
+            right_to_left: None,
+        };
+    };
+    let document = match draft.request.kind {
+        Kind::Cv => with_contact_details::cv_lines(block.details(), &text),
+        Kind::Letter => with_contact_details::letter_lines(block.details(), &text),
+    };
+    let details = std::iter::repeat_n(None, document.lines.len() - text.len());
+    DocumentLines {
+        // A CV starts with the details, and a letter ends with them.
+        sources: match draft.request.kind {
+            Kind::Cv => details.chain(sources).collect(),
+            Kind::Letter => sources.chain(details).collect(),
+        },
+        lines: document.lines,
+        right_to_left: Some(document.right_to_left),
+    }
+}
+
 /// Project the retained review's original occurrences for both passive readers.
 fn retained_cv_text(
     draft: &Draft,
@@ -575,33 +656,35 @@ fn retained_cv_text(
 ) -> crate::saved_cv_inspection::plain_content::RetainedReview {
     use crate::saved_cv_inspection::{
         contract::ReviewKey,
-        plain_content::{Paragraph, Provenance as Source, RetainedReview, ReviewGroup, Style},
+        plain_content::{
+            Paragraph as ReviewParagraph, Provenance as Source, RetainedReview, ReviewGroup, Style,
+        },
     };
     let mut groups: Vec<ReviewGroup> = Vec::new();
-    for paragraph in &draft.paragraphs {
-        let (provenance, style) = match &paragraph.provenance {
-            Provenance::Opportunity => (Source::Opportunity, Style::Title),
-            Provenance::Fact { id, revision } => (
-                Source::Fact {
-                    id: id.clone(),
-                    revision: revision.clone(),
-                },
-                Style::Body,
-            ),
-            Provenance::Narrative {
+    let document = document_lines(draft);
+    for (source, line) in document.sources.into_iter().zip(document.lines) {
+        let provenance = match source {
+            None => Source::ContactDetails,
+            Some(Provenance::Opportunity) => Source::Opportunity,
+            Some(Provenance::Fact { id, revision }) => Source::Fact {
+                id: id.clone(),
+                revision: revision.clone(),
+            },
+            Some(Provenance::Narrative {
                 file_version_id,
                 content_digest,
-            } => (
-                Source::Narrative {
-                    file_version_id: file_version_id.clone(),
-                    content_digest: content_digest.clone(),
-                },
-                Style::Body,
-            ),
+            }) => Source::Narrative {
+                file_version_id: file_version_id.clone(),
+                content_digest: content_digest.clone(),
+            },
         };
-        let paragraph = Paragraph {
-            style,
-            text: paragraph.text.clone(),
+        let paragraph = ReviewParagraph {
+            style: match line.style {
+                ParagraphStyle::Title => Style::Title,
+                ParagraphStyle::Heading => Style::Heading,
+                ParagraphStyle::Body => Style::Body,
+            },
+            text: line.text,
         };
         if let Some(group) = groups
             .last_mut()
@@ -627,6 +710,7 @@ fn retained_cv_text(
 fn with_fresh_material<T>(
     root: &Path,
     request: &Request,
+    contact_details: Option<&DocumentDetails>,
     committing_file_claim: bool,
     use_draft: impl FnOnce(Draft, Option<i64>) -> Result<T, Error>,
 ) -> Result<T, Error> {
@@ -646,6 +730,7 @@ fn with_fresh_material<T>(
                     facts,
                     Error::StaleRevision,
                     || Ok(source),
+                    contact_details,
                 )?;
                 use_draft(draft, Some(expires_at))
             },
@@ -660,7 +745,14 @@ fn with_fresh_material<T>(
                 ProfileFactStore::new(root).with_stable_facts(
                     |facts| {
                         use_draft(
-                            materialize_with_facts(root, request, eligibility, observation, facts)?,
+                            materialize_with_facts(
+                                root,
+                                request,
+                                eligibility,
+                                observation,
+                                facts,
+                                contact_details,
+                            )?,
                             None,
                         )
                     },
@@ -668,7 +760,7 @@ fn with_fresh_material<T>(
                 )
             } else {
                 use_draft(
-                    materialize_current(root, request, eligibility, observation)?,
+                    materialize_current(root, request, eligibility, observation, contact_details)?,
                     None,
                 )
             }
@@ -709,19 +801,19 @@ fn stored_review_record(draft: &Draft) -> Result<String, Error> {
 }
 
 fn docx(draft: &Draft) -> Result<Vec<u8>, Error> {
-    let paragraphs: Vec<_> = draft
-        .paragraphs
-        .iter()
-        .map(|p| Paragraph {
-            style: if matches!(&p.provenance, Provenance::Opportunity) {
-                ParagraphStyle::Title
-            } else {
-                ParagraphStyle::Body
-            },
-            text: p.text.clone(),
-        })
-        .collect();
-    let bytes = packet_export::doc_bytes(&paragraphs).map_err(|_| Error::StoreUnavailable)?;
+    let DocumentLines {
+        lines,
+        right_to_left,
+        ..
+    } = document_lines(draft);
+    let bytes = match right_to_left {
+        None => packet_export::doc_bytes(&lines),
+        Some(right_to_left) => with_contact_details::doc_bytes(&with_contact_details::Document {
+            lines,
+            right_to_left,
+        }),
+    }
+    .map_err(|_| Error::StoreUnavailable)?;
     if bytes.len() > DOCX_LIMIT {
         return Err(Error::ReviewUnavailable);
     }
@@ -907,8 +999,14 @@ pub(crate) fn verify_for_packet(
             // The claim reconstructs this projection from the exact retained root.
             // Rejoin that complete root with the already-held facts, including omissions.
             let original = claim.original();
-            let current =
-                materialize_with_facts(root, &original.request, eligibility, observation, facts)?;
+            let current = materialize_with_facts(
+                root,
+                &original.request,
+                eligibility,
+                observation,
+                facts,
+                original.contact_details.as_ref(),
+            )?;
             if &current != original {
                 return Err(Error::ReviewUnavailable);
             }
@@ -918,7 +1016,14 @@ pub(crate) fn verify_for_packet(
                 .authored_wording
                 .as_ref()
                 .ok_or(Error::ReviewUnavailable)?;
-            let current = materialize_with_facts(root, request, eligibility, observation, facts)?;
+            let current = materialize_with_facts(
+                root,
+                request,
+                eligibility,
+                observation,
+                facts,
+                stored.draft.contact_details.as_ref(),
+            )?;
             if wording.apply(current)? != stored.draft {
                 return Err(Error::ReviewUnavailable);
             }
@@ -928,7 +1033,15 @@ pub(crate) fn verify_for_packet(
         return Ok(true);
     }
 
-    if materialize_with_facts(root, request, eligibility, observation, facts)? != stored.draft {
+    let current = materialize_with_facts(
+        root,
+        request,
+        eligibility,
+        observation,
+        facts,
+        stored.draft.contact_details.as_ref(),
+    )?;
+    if current != stored.draft {
         return Err(Error::ReviewUnavailable);
     }
     let document = saved_document(root, &operation, &stored)?.ok_or(Error::ReviewUnavailable)?;
@@ -1020,7 +1133,7 @@ fn verify_ordinary(
     if let Some(wording) = &stored.draft.authored_wording {
         draft_order::verify_authored_material(db, operation, stored, wording)
     } else {
-        draft_order::check_unauthored_material(db, operation)
+        draft_order::check_unauthored_material(db, operation, &stored.draft, None)
     }
 }
 
@@ -1047,8 +1160,14 @@ fn lookup_review_row(
     else {
         return Ok(None);
     };
-    let draft: Draft = serde_json::from_str(&record).map_err(|_| Error::StoreUnavailable)?;
-    if draft.authored_wording.is_some()
+    let draft: Draft = serde_json::from_str(&record).map_err(|_| {
+        if contact_details::from_later_version(&record, "") {
+            Error::LaterVersion
+        } else {
+            Error::StoreUnavailable
+        }
+    })?;
+    if (draft.authored_wording.is_some() || draft.contact_details.is_some())
         && serde_json::to_value(&draft).map_err(|_| Error::StoreUnavailable)?
             != serde_json::from_str::<Value>(&record).map_err(|_| Error::StoreUnavailable)?
     {
@@ -1154,13 +1273,15 @@ impl Reviews {
         Ok(())
     }
     pub(crate) fn review(&self, root: &Path, request: Request) -> Result<Review, Error> {
-        self.review_at_commit(root, request, crate::campaign::now)
+        // No preparation puts contact details on a document yet.
+        self.review_at_commit(root, request, None, crate::campaign::now)
     }
 
     fn review_at_commit(
         &self,
         root: &Path,
         request: Request,
+        contact_details: Option<&DocumentDetails>,
         clock: impl FnOnce() -> i64,
     ) -> Result<Review, Error> {
         if let Some(id) = request.operation_id {
@@ -1172,60 +1293,67 @@ impl Reviews {
                     .ok_or(Error::ReviewUnavailable);
             }
         }
-        let result = with_fresh_material(root, &request, false, |draft, expires_at| {
-            let record = stored_review_record(&draft)?;
-            let draft_digest = evidence_digest(&draft).map_err(|_| Error::StoreUnavailable)?;
-            let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
-            let tx = bound
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| Error::StoreUnavailable)?;
-            if let Some(id) = request.operation_id
-                && let Some(operation) = operation_in_goal(&tx, &request.selection.goal_id, id)?
-            {
-                // A concurrent preparation won. Only the original request may read its result.
-                return Ok((operation, None));
-            }
-            let existing: Option<(String, String, String, String)> = tx.query_row(
+        let result = with_fresh_material(
+            root,
+            &request,
+            contact_details,
+            false,
+            |draft, expires_at| {
+                let record = stored_review_record(&draft)?;
+                let draft_digest = evidence_digest(&draft).map_err(|_| Error::StoreUnavailable)?;
+                let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+                let tx = bound
+                    .db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|_| Error::StoreUnavailable)?;
+                if let Some(id) = request.operation_id
+                    && let Some(operation) = operation_in_goal(&tx, &request.selection.goal_id, id)?
+                {
+                    // A concurrent preparation won. Only the original request may read its result.
+                    return Ok((operation, None));
+                }
+                let existing: Option<(String, String, String, String)> = tx.query_row(
                     "SELECT operation,review_digest,record,content_digest FROM material_reviews WHERE draft_digest=?",
                     params![draft_digest], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 ).optional().map_err(|_| Error::StoreUnavailable)?;
-            let (operation, content_digest) = if let Some((
-                id,
-                review_digest,
-                existing_record,
-                content_digest,
-            )) = existing
-            {
-                if existing_record != record
-                    || evidence_digest(&(&draft, &content_digest))
-                        .map_err(|_| Error::StoreUnavailable)?
-                        != review_digest
-                {
-                    return Err(Error::StoreUnavailable);
-                }
-                (
-                    Operation {
-                        operation_id: Uuid::parse_str(&id).map_err(|_| Error::StoreUnavailable)?,
-                        review_digest,
-                    },
+                let (operation, content_digest) = if let Some((
+                    id,
+                    review_digest,
+                    existing_record,
                     content_digest,
-                )
-            } else {
-                let bytes = docx(&draft)?;
-                let inspected = career_documents::inspect(filename(&request.kind), bytes.clone())
-                    .map_err(|_| Error::StoreUnavailable)?;
-                let token = inspected.metadata().token.clone();
-                let content_digest = inspected.metadata().content_digest.clone();
-                let operation = Operation {
-                    operation_id: request.operation_id.unwrap_or_else(Uuid::new_v4),
-                    review_digest: evidence_digest(&(&draft, &content_digest))
-                        .map_err(|_| Error::StoreUnavailable)?,
-                };
-                draft_order::wording::reject_admitted_key(&tx, operation.operation_id)?;
-                letter_draft::file_claims::require_unused_request(&tx, operation.operation_id)?;
-                require_current_authorization(expires_at)?;
-                let inserted = tx.execute(
+                )) = existing
+                {
+                    if existing_record != record
+                        || evidence_digest(&(&draft, &content_digest))
+                            .map_err(|_| Error::StoreUnavailable)?
+                            != review_digest
+                    {
+                        return Err(Error::StoreUnavailable);
+                    }
+                    (
+                        Operation {
+                            operation_id: Uuid::parse_str(&id)
+                                .map_err(|_| Error::StoreUnavailable)?,
+                            review_digest,
+                        },
+                        content_digest,
+                    )
+                } else {
+                    let bytes = docx(&draft)?;
+                    let inspected =
+                        career_documents::inspect(filename(&request.kind), bytes.clone())
+                            .map_err(|_| Error::StoreUnavailable)?;
+                    let token = inspected.metadata().token.clone();
+                    let content_digest = inspected.metadata().content_digest.clone();
+                    let operation = Operation {
+                        operation_id: request.operation_id.unwrap_or_else(Uuid::new_v4),
+                        review_digest: evidence_digest(&(&draft, &content_digest))
+                            .map_err(|_| Error::StoreUnavailable)?,
+                    };
+                    draft_order::wording::reject_admitted_key(&tx, operation.operation_id)?;
+                    letter_draft::file_claims::require_unused_request(&tx, operation.operation_id)?;
+                    require_current_authorization(expires_at)?;
+                    let inserted = tx.execute(
                             "INSERT INTO material_reviews VALUES(?,?,?,?,?,?,?,?,0) ON CONFLICT(operation) DO NOTHING",
                             params![
                                 operation.operation_id.to_string(),
@@ -1239,19 +1367,20 @@ impl Reviews {
                             ],
                         )
                         .map_err(|_| Error::StoreUnavailable)?;
-                if inserted != 1 {
-                    return Err(Error::ReviewUnavailable);
-                }
-                (operation, content_digest)
-            };
-            career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
-                .map_err(|_| Error::StoreUnavailable)?;
-            guard_material_commit(&tx, expires_at, clock)?;
-            tx.commit().map_err(|_| Error::StoreUnavailable)?;
-            bound.recheck().map_err(|_| Error::StoreUnavailable)?;
-            drop(bound);
-            Ok((operation, Some((draft, content_digest))))
-        })?;
+                    if inserted != 1 {
+                        return Err(Error::ReviewUnavailable);
+                    }
+                    (operation, content_digest)
+                };
+                career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
+                    .map_err(|_| Error::StoreUnavailable)?;
+                guard_material_commit(&tx, expires_at, clock)?;
+                tx.commit().map_err(|_| Error::StoreUnavailable)?;
+                bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+                drop(bound);
+                Ok((operation, Some((draft, content_digest))))
+            },
+        )?;
         let stored = lookup(root, &result.0)?.ok_or(Error::StoreUnavailable)?;
         if stored.draft.request != request {
             return Err(Error::ReviewUnavailable);
@@ -1274,21 +1403,28 @@ impl Reviews {
         if matches!(current.state, State::Saved | State::SavePending) {
             return Ok(current);
         }
-        with_fresh_material(root, &current.draft.request, false, |fresh, expires_at| {
-            if fresh != current.draft {
-                return Err(Error::ReviewUnavailable);
-            }
-            let latest = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
-            if latest.draft != current.draft {
-                return Err(Error::ReviewUnavailable);
-            }
-            let review = project(root, operation.clone(), latest)?;
-            if matches!(review.state, State::Reviewed) {
-                require_current_authorization(expires_at)?;
-                self.remember(root, operation)?;
-            }
-            Ok(review)
-        })
+        let details = current.draft.contact_details.as_ref();
+        with_fresh_material(
+            root,
+            &current.draft.request,
+            details,
+            false,
+            |fresh, expires_at| {
+                if fresh != current.draft {
+                    return Err(Error::ReviewUnavailable);
+                }
+                let latest = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+                if latest.draft != current.draft {
+                    return Err(Error::ReviewUnavailable);
+                }
+                let review = project(root, operation.clone(), latest)?;
+                if matches!(review.state, State::Reviewed) {
+                    require_current_authorization(expires_at)?;
+                    self.remember(root, operation)?;
+                }
+                Ok(review)
+            },
+        )
     }
     /// Goal-scoped discovery only; this never grants a save or changes custody.
     #[cfg(test)]
@@ -1362,34 +1498,41 @@ impl Reviews {
             return Err(Error::ReviewUnavailable);
         }
         let request = stored.draft.request.clone();
-        with_fresh_material(root, &request, true, |current, expires_at| {
-            if current != stored.draft {
-                return Err(Error::ReviewUnavailable);
-            }
-            #[cfg(test)]
-            draft_order::tests::pause_at(root, "before-legacy-file-marker");
-            let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
-            let tx = marker
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| Error::StoreUnavailable)?;
-            draft_order::require_legacy_file_claim(&tx, operation)?;
-            require_current_authorization(expires_at)?;
-            let changed = tx.execute("UPDATE material_reviews SET save_attempted=1 WHERE operation=? AND review_digest=? AND save_attempted=0", params![operation.operation_id.to_string(), operation.review_digest]).map_err(|_| Error::StoreUnavailable)?;
-            if changed != 1 {
-                return Err(Error::ReviewUnavailable);
-            }
-            career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
-                .map_err(|_| Error::StoreUnavailable)?;
-            guard_material_commit(&tx, expires_at, clock)?;
-            tx.commit().map_err(|_| Error::StoreUnavailable)?;
-            career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
-                .map_err(|_| Error::StoreUnavailable)?;
-            drop(marker);
-            #[cfg(test)]
-            draft_order::tests::pause_at(root, "after-legacy-file-marker");
-            import_frozen(root, operation, stored)
-        })
+        let details = stored.draft.contact_details.clone();
+        with_fresh_material(
+            root,
+            &request,
+            details.as_ref(),
+            true,
+            |current, expires_at| {
+                if current != stored.draft {
+                    return Err(Error::ReviewUnavailable);
+                }
+                #[cfg(test)]
+                draft_order::tests::pause_at(root, "before-legacy-file-marker");
+                let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+                let tx = marker
+                    .db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|_| Error::StoreUnavailable)?;
+                draft_order::require_legacy_file_claim(&tx, operation)?;
+                require_current_authorization(expires_at)?;
+                let changed = tx.execute("UPDATE material_reviews SET save_attempted=1 WHERE operation=? AND review_digest=? AND save_attempted=0", params![operation.operation_id.to_string(), operation.review_digest]).map_err(|_| Error::StoreUnavailable)?;
+                if changed != 1 {
+                    return Err(Error::ReviewUnavailable);
+                }
+                career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
+                    .map_err(|_| Error::StoreUnavailable)?;
+                guard_material_commit(&tx, expires_at, clock)?;
+                tx.commit().map_err(|_| Error::StoreUnavailable)?;
+                career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
+                    .map_err(|_| Error::StoreUnavailable)?;
+                drop(marker);
+                #[cfg(test)]
+                draft_order::tests::pause_at(root, "after-legacy-file-marker");
+                import_frozen(root, operation, stored)
+            },
+        )
     }
 }
 
@@ -1426,6 +1569,7 @@ mod tests {
         Draft {
             authored_wording: None,
             section_membership: None,
+            contact_details: None,
             request: Request {
                 operation_id: None,
                 campaign_id: Some(Uuid::new_v4()),

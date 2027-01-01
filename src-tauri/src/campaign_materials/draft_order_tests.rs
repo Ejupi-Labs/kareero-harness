@@ -1452,12 +1452,12 @@ fn panta_material_review_and_legacy_claim_commit_require_live_authority() {
 
         let reader = read_lock();
         assert!(matches!(
-            reviews.review_at_commit(root, next.clone(), || expires_at - 1),
+            reviews.review_at_commit(root, next.clone(), None, || expires_at - 1),
             Err(Error::StoreUnavailable)
         ));
         reader.execute_batch("ROLLBACK").unwrap();
         assert!(matches!(
-            reviews.review_at_commit(root, next.clone(), || expires_at),
+            reviews.review_at_commit(root, next.clone(), None, || expires_at),
             Err(Error::StaleRevision)
         ));
         assert!(
@@ -1467,7 +1467,7 @@ fn panta_material_review_and_legacy_claim_commit_require_live_authority() {
         );
 
         let next = reviews
-            .review_at_commit(root, next, || expires_at - 1)
+            .review_at_commit(root, next, None, || expires_at - 1)
             .unwrap();
         let reader = read_lock();
         assert!(matches!(
@@ -2614,7 +2614,12 @@ fn campaign_order_subprocess() {
             authored_storage::profile_order::run(root, action)
         }
         "before-file-upgrade" | "after-file-upgrade" | "after-file-insert" => {
-            authored_storage::authored_letter_file_claims::admit_controlled_file(root);
+            if !authored_storage::authored_letter_file_claims::save_detailed_letter(root) {
+                authored_storage::authored_letter_file_claims::admit_controlled_file(root);
+            }
+        }
+        "save-detailed-letter" => {
+            assert!(authored_storage::authored_letter_file_claims::save_detailed_letter(root));
         }
         "settle-authored-letter-file" => {
             let input = load_fixture(root, "reviewed-letter-file.json");
@@ -5221,14 +5226,11 @@ fn equal_generated_bytes_keep_edited_packets_local_and_cannot_authorize_contact(
             filename: saved.filename.clone(),
             content_digest: saved.content_digest.clone(),
         };
+        let letter_fact = fact(root, "Checked shipping allocations.");
         let letter = reviews
             .review(
                 root,
-                material(
-                    &adoption,
-                    Kind::Letter,
-                    vec![fact(root, "Checked shipping allocations.")],
-                ),
+                material(&adoption, Kind::Letter, vec![letter_fact.clone()]),
             )
             .unwrap();
         let letter = reviews.save(root, &letter.operation).unwrap();
@@ -5321,12 +5323,38 @@ fn equal_generated_bytes_keep_edited_packets_local_and_cannot_authorize_contact(
         );
         assert_eq!(
             packet::check(root, &earlier.operation).unwrap(),
-            Some(earlier)
+            Some(earlier.clone())
         );
         assert_eq!(
             fs::read(root.join("career-documents.sqlite3")).unwrap(),
             before
         );
+
+        use crate::goal_agent::application_ways::{Browser, Form, Gmail, SavedPacket, describe};
+        let ways = |operation: &packet::Operation| {
+            crate::lock_release::wait_for_lock_release(root);
+            let operation = operation.clone();
+            describe(root, &SavedPacket::Documents { operation }, || {
+                Browser::Paired
+            })
+            .unwrap()
+        };
+        let read = ways(&local.operation);
+        assert!(read.gmail == Gmail::DocumentsLocal && read.form == Form::DocumentsLocal);
+        // The letter was written from this fact.
+        ProfileFactStore::new(root)
+            .confirm(ConfirmationInput {
+                request_id: Uuid::new_v4().to_string(),
+                fact_id: Some(letter_fact.id.clone()),
+                expected_revision: Some(letter_fact.revision.clone()),
+                kind: "employment".into(),
+                contribution: "Corrected shipping allocations.".into(),
+                source: "Synthetic work log".into(),
+            })
+            .unwrap();
+        let read = ways(&earlier.operation);
+        assert!(read.gmail == Gmail::DocumentsChanged);
+        assert!(read.form == Form::DocumentsChanged);
 
         let connection = Connection::open(root.join(super::super::FILE)).unwrap();
         connection

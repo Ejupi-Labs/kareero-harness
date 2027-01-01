@@ -29,6 +29,10 @@ export function changesMembership(intent: OrderIntent): intent is Extract<OrderI
   return intent.kind === 'omit_section' || intent.kind === 'restore_section';
 }
 
+/** A change of contact details whose parent is no longer the head can never be saved. */
+export const passedDetailsChange = (request: OrderRequest, current: DraftView) =>
+  request.intent.kind === 'use_details' && !exactOperation(current.head.operation, request.parent);
+
 // The workspace lives for this application session. A cold editor has only
 // the draft and the requests returned by native recovery, never a local guess.
 // Admissions are appended in native order. Newer requests can precede
@@ -142,7 +146,8 @@ export function sectionRecovery(view: DraftView, workspace?: CvDraftWorkspace) {
   }
   return {
     accepts, remember, pending, kept, consistent, recordHistory, choseOrder,
-    heldOrders: (current: DraftView) => Array.from(pending.values()).filter(item => !choseOrder(item, current)),
+    heldOrders: (current: DraftView) => Array.from(pending.values())
+      .filter(item => !choseOrder(item, current) && !passedDetailsChange(item.request, current)),
     reapplied: state.reapplied,
     recheckChoice(operation: PendingOrder) {
       const id = operation.request.requestId;

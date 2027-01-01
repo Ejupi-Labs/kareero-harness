@@ -1,4 +1,5 @@
 import { validLetterRevision, letterSlots } from './campaign-letter-draft';
+import { appendSignature, validContactDetails } from './document-lines';
 import { appendLocalLetterBody, validReadLocalLetter } from './campaign-local-letter';
 import { personalLetterNotice } from './personal-letter-delivery';
 import type { ReviewedLetterFile } from './campaign-letter-file';
@@ -51,7 +52,9 @@ function validFile(value: unknown, reference: SavedPacketCvReference, pin: Lette
   if (!exactSavedPacketValue(value.input, { anchor: { vacancy: { kind: 'campaign', campaignId },
     assessment: assessmentId, selection, original: pin.original }, revisionId: pin.revisionId })) return false;
   const contents = value.contents;
-  if (!keys(contents, 'title', 'revision', 'facts', 'narrative', ...personal ? ['localLetter'] : [])) return false;
+  const signed = object(contents) && Object.hasOwn(contents, 'contactDetails');
+  if (!keys(contents, 'title', 'revision', 'facts', 'narrative', ...personal ? ['localLetter'] : [],
+      ...signed ? ['contactDetails'] : []) || signed && !validContactDetails(contents.contactDetails)) return false;
   return !(contents.title !== source.listingTitle || !safeText(contents.title, 2000) || !validLetterRevision(contents.revision, pin.original) ||
     contents.revision.id !== pin.revisionId || contents.revision.ordinal !== pin.ordinal ||
     !exactSavedPacketValue(contents.revision, {
@@ -261,6 +264,7 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
       }
       authored('closing');
     }
+    appendSignature(detail, file.contents.contactDetails);
     paragraph(detail, `${file.filename} · ${file.byteLength} bytes · SHA-256 ${file.contentDigest}`);
     detail.hidden = false;
     // Focus on the opened title says what opened. A person who moved on hears where it is instead.

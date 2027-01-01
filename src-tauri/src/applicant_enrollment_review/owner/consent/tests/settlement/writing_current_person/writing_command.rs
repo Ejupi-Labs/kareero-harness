@@ -32,8 +32,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Option<Self> {
-        let (location, config, receipt) = initialized_command_applicant()?;
+    fn new() -> Self {
+        let (location, config, receipt) = initialized_command_applicant();
         let paths = StorePaths::original(&config, &location);
         assert_ne!(unsafe { libc::geteuid() }, 0);
         let fixture = Self {
@@ -52,7 +52,7 @@ impl Fixture {
         assert!(genesis.snapshot.pending.is_none());
         assert!(genesis.snapshot.recent_change.is_none());
         eprintln!("WRITING_COMMAND_FIXTURE_ENTERED");
-        Some(fixture)
+        fixture
     }
 
     fn candidate(&self) -> Candidate {
@@ -368,10 +368,9 @@ fn settled_reply(reply: &Value, change: &Value, revision: &Value, expected_snaps
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn strict_versioned_command_joins_the_literal_wire_corpus_without_opening_rejected_input() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let candidate = fixture.candidate();
     let corpus: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -494,10 +493,9 @@ fn strict_versioned_command_joins_the_literal_wire_corpus_without_opening_reject
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_confirmed_applicant_sets_up_missing_storage_and_keeps_what_is_saved() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     let owner = ApplicantSetupReviews::default();
     let (_, proposal) = begin_named_window(&owner, &location, &config);
     assert!(matches!(
@@ -564,10 +562,9 @@ fn a_confirmed_applicant_sets_up_missing_storage_and_keeps_what_is_saved() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn an_interrupted_save_is_finished_only_by_its_own_command() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let intent = save(Uuid::new_v4(), 0, FIRST_TEXT, &["it"]);
     assert!(
         fixture
@@ -593,10 +590,9 @@ fn an_interrupted_save_is_finished_only_by_its_own_command() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn verified_genesis_and_multiple_reads_share_one_exact_pane() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let candidate = fixture.candidate();
     let doc = fixture.no_storage(|| candidate.document());
     let pane = fixture.passive(|| candidate.open(doc, &Attempt::new(1)));
@@ -620,10 +616,9 @@ fn verified_genesis_and_multiple_reads_share_one_exact_pane() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn first_durable_pending_recovers_without_an_operation_identifier_or_second_save() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let operation = Uuid::new_v4();
     let intent = save(operation, 0, FIRST_TEXT, &["it", "fr-CH"]);
     let mut cut_reached = false;
@@ -677,10 +672,9 @@ fn first_durable_pending_recovers_without_an_operation_identifier_or_second_save
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn lost_closed_reply_discovers_the_exact_change_and_keeps_old_receipts_passive() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let operation = Uuid::new_v4();
     let intent = save(operation, 0, FIRST_TEXT, &["it", "fr-CH"]);
     let mut cut_reached = false;
@@ -724,10 +718,9 @@ fn lost_closed_reply_discovers_the_exact_change_and_keeps_old_receipts_passive()
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn withdrawal_checks_its_own_source_and_add_starts_a_new_direction_after_conflict() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let initial_intent = save(Uuid::new_v4(), 0, FIRST_TEXT, &["it", "fr-CH"]);
     let initial = fixture.seed(initial_intent.clone());
     let first_id = revision_id(&initial.revision);
@@ -899,10 +892,9 @@ fn withdrawal_checks_its_own_source_and_add_starts_a_new_direction_after_conflic
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn early_and_delayed_attempt_retirement_cannot_displace_the_newer_pane() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let candidate = fixture.candidate();
     let doc = fixture.no_storage(|| candidate.document());
     let earlier = Attempt::new(1);
@@ -936,10 +928,9 @@ fn early_and_delayed_attempt_retirement_cannot_displace_the_newer_pane() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn retirement_winning_before_native_open_admission_touches_no_store() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let candidate = fixture.candidate();
     let doc = fixture.no_storage(|| candidate.document());
     let attempt = Attempt::new(1);
@@ -976,10 +967,9 @@ fn retirement_winning_before_native_open_admission_touches_no_store() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn retired_admitted_open_suppresses_its_late_reply_and_newer_open_qualifies() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let candidate = fixture.candidate();
     let doc = fixture.no_storage(|| candidate.document());
     let attempt = Attempt::new(1);
@@ -1012,10 +1002,9 @@ fn retired_admitted_open_suppresses_its_late_reply_and_newer_open_qualifies() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn retirement_after_durable_commit_withholds_response_and_new_visit_discovers_it() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let candidate = fixture.candidate();
     let doc = fixture.no_storage(|| candidate.document());
     let pane = fixture.passive(|| candidate.open(doc, &Attempt::new(1)));
@@ -1057,10 +1046,9 @@ fn retirement_after_durable_commit_withholds_response_and_new_visit_discovers_it
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn same_label_selection_and_return_to_original_never_revive_a_visit() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let operation = Uuid::new_v4();
     let seeded = fixture.seed(save(operation, 0, FIRST_TEXT, &["it"]));
     let submitted = change(operation, "create", None, FIRST_TEXT, &["it"]);
@@ -1128,10 +1116,9 @@ fn same_label_selection_and_return_to_original_never_revive_a_visit() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn restored_original_route_does_not_readmit_a_pane_that_lost_continuity() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let candidate = fixture.candidate();
     let doc = fixture.no_storage(|| candidate.document());
     let pane = fixture.passive(|| candidate.open(doc, &Attempt::new(1)));
@@ -1154,10 +1141,9 @@ fn restored_original_route_does_not_readmit_a_pane_that_lost_continuity() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn document_replacement_invalidates_previous_visit_without_displacing_a_fresh_one() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let candidate = fixture.candidate();
     let old_doc = fixture.no_storage(|| candidate.document());
     let attempt = Attempt::new(1);
@@ -1181,10 +1167,9 @@ fn document_replacement_invalidates_previous_visit_without_displacing_a_fresh_on
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn native_command_read_shares_custody_and_mutation_requires_exclusive_custody() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let candidate = fixture.candidate();
     let doc = fixture.no_storage(|| candidate.document());
     let pane = fixture.passive(|| candidate.open(doc, &Attempt::new(1)));
@@ -1230,7 +1215,7 @@ fn native_command_read_shares_custody_and_mutation_requires_exclusive_custody() 
 #[test]
 #[ignore = "started by the isolated native and mounted exchange acceptance"]
 fn exchange_writing_commands_in_child() {
-    let fixture = Fixture::new().expect("marked ordinary synthetic account");
+    let fixture = Fixture::new();
     // These optional scenarios use the same real store preparation and never
     // tell the client an operation identifier before it opens the document.
     let scenario =

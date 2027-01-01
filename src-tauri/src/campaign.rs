@@ -110,6 +110,15 @@ pub enum Error {
     HistoryConflict,
     WriteOutcomeUnknown,
     StoreUnavailable,
+    /// A saved record holds something which only a later version reads.
+    LaterVersion,
+    /// A document which fits its limits only without the person's contact details.
+    TooLongWithContactDetails,
+    /// The details named by a request are not the ones which are saved.
+    ContactDetailsChanged,
+    ContactDetailsUnreadable,
+    /// Two unequal columns for a document which has equal ones only.
+    EqualColumnsOnly,
 }
 
 type Result<T> = std::result::Result<T, Error>;
@@ -1166,6 +1175,7 @@ fn status_in_goal(root: &Path, input: Status, at: i64, goal: Option<Uuid>) -> Re
             (page.goals, page.next_goal_id)
         };
         let catalog = root.join(CATALOG);
+        provider_connections::end_stopped_saves(root);
         if ProviderStore::read_catalog_state(&catalog) != Ok(CatalogState::CurrentOrAbsent) {
             return Err(Error::ConnectionUnavailable);
         }

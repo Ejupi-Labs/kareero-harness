@@ -151,10 +151,9 @@ fn assert_independent_readers(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn exact_preparation_bytes_are_required_for_the_original_warm_and_cold_receipt() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let NamedEnrollmentResult::Confirmed {
@@ -232,10 +231,9 @@ fn exact_preparation_bytes_are_required_for_the_original_warm_and_cold_receipt()
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn an_original_digest_change_during_warm_reply_withholds_the_receipt() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let NamedEnrollmentResult::Confirmed {
@@ -279,10 +277,9 @@ fn an_original_digest_change_during_warm_reply_withholds_the_receipt() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn an_original_settlement_change_during_warm_reply_withholds_the_receipt() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let NamedEnrollmentResult::Confirmed {
@@ -341,10 +338,9 @@ fn an_original_settlement_change_during_warm_reply_withholds_the_receipt() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn failed_publication_keeps_only_the_intact_verified_warm_original() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let occupied = config.join("applicant-enrollment").join(PUBLISHED);
@@ -399,9 +395,7 @@ fn compare_late_required_absence(
     leaf: impl FnOnce(&OriginalFiles) -> PathBuf,
     permits_warm_without_restart: bool,
 ) {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let NamedEnrollmentResult::Confirmed {
@@ -463,11 +457,13 @@ fn compare_late_required_absence(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_late_settlement_staging_name_withholds_the_verified_warm_reply() {
     compare_late_required_absence(|files| files.published.with_file_name(STAGED), true);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_late_original_publication_pending_name_withholds_the_warm_reply() {
     compare_late_required_absence(
         |files| files.control.with_file_name("original.pending"),
@@ -476,6 +472,7 @@ fn a_late_original_publication_pending_name_withholds_the_warm_reply() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_late_registry_wal_name_withholds_the_warm_reply() {
     compare_late_required_absence(
         |files| files.registry.join("applicant-registry.sqlite3-wal"),
@@ -484,6 +481,7 @@ fn a_late_registry_wal_name_withholds_the_warm_reply() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_late_registry_shm_name_withholds_the_warm_reply() {
     compare_late_required_absence(
         |files| files.registry.join("applicant-registry.sqlite3-shm"),
@@ -492,10 +490,9 @@ fn a_late_registry_shm_name_withholds_the_warm_reply() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn unrelated_sibling_changes_preserve_the_verified_warm_reply() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let NamedEnrollmentResult::Confirmed {
@@ -658,10 +655,9 @@ fn compare_delayed_names(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn conflicting_names_withhold_the_cold_original_projection() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let receipt = confirmed_receipt(&config, &location);
     let files = OriginalFiles::open(&config, &location);
     compare_delayed_names(&files, &config, &location, |change| {
@@ -683,10 +679,9 @@ fn conflicting_names_withhold_the_cold_original_projection() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn conflicting_names_withhold_the_active_original_selection() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let receipt = confirmed_receipt(&config, &location);
     let files = OriginalFiles::open(&config, &location);
     let native = FirstApplicantAuthority::new(config.clone());
@@ -706,11 +701,10 @@ fn conflicting_names_withhold_the_active_original_selection() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn conflicting_names_withhold_the_pending_verified_opening_reply() {
     use crate::saved_goal_entries::with_first_public_reply_fixture;
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let old_item = location.join("old-saved-item");
     assert!(fs::read(&old_item).unwrap() == b"synthetic existing saved item");
     let receipt = confirmed_receipt(&config, &location);

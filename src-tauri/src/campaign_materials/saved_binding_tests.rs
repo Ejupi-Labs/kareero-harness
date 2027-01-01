@@ -1094,6 +1094,7 @@ mod controlled_page_evidence {
         let groups: Vec<_> = source.review.groups.iter().map(|group| {
             let provenance = match &group.provenance {
                 crate::ordered_content::Provenance::Opportunity => json!({"kind": "opportunity"}),
+                crate::ordered_content::Provenance::ContactDetails => json!({"kind": "contact_details"}),
                 crate::ordered_content::Provenance::Fact { id, revision } => {
                     json!({"kind": "fact", "id": id, "revision": revision})
                 }

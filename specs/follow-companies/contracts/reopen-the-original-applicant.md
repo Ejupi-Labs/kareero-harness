@@ -19,7 +19,7 @@ Allow the disposable service 1,320 seconds under the same 24 minute step and 50 
 
 ## Run the check in separate parts
 
-The single step took about 44 minutes on a hosted runner: roughly 1,300 seconds of default cases, 320 seconds of history restarts and 800 seconds of protected cases, one after another, after the builds. Run the same check as its own `applicant-account-part` job, repeated on six separate hosted machines that run at the same time. The slowest part is expected to take about a third of the previous step or less. That expectation is calculated from earlier hosted timings and is not credited until a hosted run records it. This changes no product code, case, selector, assertion or per-case limit.
+The single step took about 44 minutes on a hosted runner: roughly 1,300 seconds of default cases, 320 seconds of history restarts and 800 seconds of protected cases, one after another, after the builds. Run the same check as its own `applicant-account-part` job, repeated on separate hosted machines that run at the same time, first six and now nine. With six parts the slowest was expected to take about a third of the previous step or less. That expectation is calculated from earlier hosted timings and is not credited until a hosted run records it. This changes no product code, case, selector, assertion or per-case limit.
 
 | Part | Test program | What its private service runs |
 | --- | --- | --- |
@@ -29,8 +29,11 @@ The single step took about 44 minutes on a hosted runner: roughly 1,300 seconds 
 | `history` | ordinary | the personal application restart followed by the accepted Campaign email restart |
 | `protected` | protected discovery | the eleven protected unit controls, then the enrolled discovery, opening and Campaign cases |
 | `reinstatement` | protected discovery | the original interview after employer reinstatement |
+| `setup` | ordinary | [account tests](../../run-account-tests/spec.md) of entering the writing preferences and setting up their storage |
+| `saves` | ordinary | account tests of saved directions, of finishing an interrupted save and of the writing commands |
+| `enrollment` | ordinary | account tests of confirming an applicant, of the registry and its journal, and of saved letters |
 
-The driver lists the cases of every part. Its tests fail when a case belongs to no part or to two, when a part runs a case outside its list, or when the workflow matrix differs from the driver's parts and programs. Across the six parts every case and protected unit runs exactly once. A part accepts only its own fixed name, never a test name.
+The driver lists the cases of every part. Its tests fail when a case belongs to no part or to two, when a part runs a case outside its list, or when the workflow matrix differs from the driver's parts and programs. Across the nine parts every case and protected unit runs exactly once. A part accepts only its own fixed name, never a test name.
 
 Each part builds only the test program it installs, and the driver checks its exact feature set. Each part keeps all earlier protections on its own machine: a hosted runner and unprivileged user, the driver's tests before the proof, a new system account with a new empty home, an isolated service with the same properties and 1,800 second ceiling, an identity and emptiness check of that home before and after the service, cleanup on exit and the exact report rules. The runner's own home is not modified.
 

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-contact-details"
+description = "Read the saved name and contact details, and save what the person typed."
+commands.allow = ["read_contact_details", "save_contact_details"]

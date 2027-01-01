@@ -187,6 +187,7 @@ pub(super) fn with_current<T>(
                 facts,
                 Error::StaleEvidence,
                 || Ok(source),
+                retained.contact_details.as_ref(),
             )?;
             if &current != retained || expires_at <= campaign::now() {
                 return Err(Error::StaleEvidence);

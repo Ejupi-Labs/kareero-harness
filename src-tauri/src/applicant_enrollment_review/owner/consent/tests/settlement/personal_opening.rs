@@ -5,10 +5,9 @@ use crate::saved_goal_entries::{
 };
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn first_selected_person_saves_and_recovers_opening_assessments_under_both_goals() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let old_item = location.join("old-saved-item");
     assert!(fs::read(&old_item).unwrap() == b"synthetic existing saved item");
     let reviews = ApplicantSetupReviews::default();
@@ -52,10 +51,9 @@ fn first_selected_person_saves_and_recovers_opening_assessments_under_both_goals
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn saved_opening_assessments_stay_readable_after_a_disk_renumbering() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let NamedEnrollmentResult::Confirmed {
