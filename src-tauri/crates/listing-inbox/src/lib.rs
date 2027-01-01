@@ -9,5 +9,4 @@ pub use protocol::{
 pub use store::{Inbox, InboxError, SavedListing};
 mod database_file;
 #[cfg(unix)]
-#[path = "../../../src/sqlite_header.rs"]
-mod sqlite_header;
+use ordinary_store::sqlite_header;

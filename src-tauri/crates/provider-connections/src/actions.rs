@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use ordinary_store::{first_save::OrdinaryStore, publication::rename_durably, save_durably};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -171,6 +172,16 @@ fn fail(error: Failure) -> &'static str {
     }
 }
 
+/// The record of the last change which has not been acknowledged.
+pub const ACTION_MARKER: OrdinaryStore<'static> = OrdinaryStore {
+    folder: "",
+    file_name: "provider-connection-action-marker.sqlite3",
+    application_id: 1_263_551_567,
+    versions: &[1],
+    // Earlier versions created it readable by every user of the computer.
+    owner_only: false,
+};
+
 /// A lost IPC response is not evidence that an operation finished. Existing
 /// request IDs are never replayed; a running operation fences new mutations.
 fn marker_path(catalog: &Path) -> Result<PathBuf, &'static str> {
@@ -180,7 +191,7 @@ fn marker_path(catalog: &Path) -> Result<PathBuf, &'static str> {
     Ok(catalog
         .parent()
         .ok_or("invalid_input")?
-        .join("provider-connection-action-marker.sqlite3"))
+        .join(ACTION_MARKER.file_name))
 }
 
 fn marker_read(catalog: &Path) -> Result<Option<Uuid>, &'static str> {
@@ -239,8 +250,9 @@ fn marker_read(catalog: &Path) -> Result<Option<Uuid>, &'static str> {
 }
 
 /// Change the marker by writing a complete new file beside it and renaming that
-/// over it, so an interruption leaves the old file or the new one. The caller
-/// holds the process lock.
+/// over it, so an interruption leaves the old file or the new one, and a power
+/// cut does not undo a finished change. Only its owner may read the new file.
+/// The caller holds the process lock.
 fn replace_marker(
     catalog: &Path,
     change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), &'static str>,
@@ -264,13 +276,24 @@ fn replace_marker(
             _ => (),
         }
     }
-    if existing {
-        std::fs::copy(&path, &new).map_err(|_| FAILED)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    let mut copy = options.open(&new).map_err(|_| FAILED)?;
+    if existing {
+        let mut old = std::fs::File::open(&path).map_err(|_| FAILED)?;
+        std::io::copy(&mut old, &mut copy).map_err(|_| FAILED)?;
+    }
+    drop(copy);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let mut db = Connection::open_with_flags(&new, flags).map_err(|_| FAILED)?;
+    save_durably(&db, "main").map_err(|_| FAILED)?;
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| FAILED)?;
@@ -279,8 +302,11 @@ fn replace_marker(
     db.close().map_err(|_| FAILED)?;
     // Windows does not rename over a file which a reader has open for a moment.
     for _ in 0..50 {
-        if std::fs::rename(&new, &path).is_ok() {
-            return Ok(());
+        match rename_durably(&new, &path) {
+            Ok(()) => return Ok(()),
+            // Renamed, and the folder could not be synced.
+            Err(_) if !new.exists() => break,
+            Err(_) => (),
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -375,10 +401,13 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
     let guard = ledger()
         .lock()
         .map_err(|_| "connection_status_unavailable")?;
+    // A request whose marker could not be saved may be in the file all the
+    // same, so the file decides.
     if guard
         .entries
         .get(&id)
         .is_some_and(|entry| !entry.recorded && entry.result.is_some())
+        && !matches!(marker_read(catalog), Ok(Some(marked)) if marked == id)
     {
         return Ok(ActionStatus {
             request_id: None,
@@ -407,7 +436,7 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
             result: None,
         });
     }
-    replace_marker(catalog, |tx| {
+    let cleared = replace_marker(catalog, |tx| {
         let deleted = tx
             .execute(
                 "DELETE FROM marker WHERE singleton=1 AND request_id=?1",
@@ -418,7 +447,13 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
             return Err("connection_status_unavailable");
         }
         Ok(())
-    })?;
+    });
+    // The new marker may have its name although its folder was not synced.
+    if let Err(code) = cleared
+        && !matches!(marker_read(catalog), Ok(None))
+    {
+        return Err(code);
+    }
     drop(guard);
     Ok(ActionStatus {
         request_id: None,
