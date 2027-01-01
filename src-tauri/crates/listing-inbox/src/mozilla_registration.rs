@@ -358,6 +358,9 @@ mod tests {
             accounts: Some(format!("mira:x:{uid}:{gid}::/srv/mira:/bin/sh\n")),
             groups: Some(format!("mira:x:{gid}:\n")),
             directory_service_running: false,
+            alternate_accounts: None,
+            alternate_groups: None,
+            user_records: Some(vec![]),
             account_name: Some("mira".into()),
             group: Some(("mira".into(), vec![])),
         }

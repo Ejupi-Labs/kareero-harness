@@ -18,6 +18,13 @@ pub struct AccountLists {
     pub accounts: Option<String>,
     /// `/etc/group`.
     pub groups: Option<String>,
+    /// `/usr/lib/passwd`, which the `altfiles` source reads.
+    pub alternate_accounts: Option<String>,
+    /// `/usr/lib/group`, which the `altfiles` source reads.
+    pub alternate_groups: Option<String>,
+    /// The names of the files in systemd's user record folders, or nothing when
+    /// one of those folders cannot be read.
+    pub user_records: Option<Vec<String>>,
     /// Whether the directory service behind the `sss` source answers.
     pub directory_service_running: bool,
     /// The account's name as the system resolves its number.
@@ -46,6 +53,9 @@ pub fn system_lists(user: u32, group: u32) -> AccountLists {
         name_services: fs::read_to_string("/etc/nsswitch.conf").ok(),
         accounts: fs::read_to_string("/etc/passwd").ok(),
         groups: fs::read_to_string("/etc/group").ok(),
+        alternate_accounts: list_which_may_be_absent("/usr/lib/passwd"),
+        alternate_groups: list_which_may_be_absent("/usr/lib/group"),
+        user_records: user_records(&USER_RECORD_FOLDERS.map(Path::new), 0),
         // Only a positive absence counts as not running.
         directory_service_running: !matches!(
             fs::symlink_metadata("/var/lib/sss/pipes/nss"),
@@ -56,28 +66,98 @@ pub fn system_lists(user: u32, group: u32) -> AccountLists {
     }
 }
 
+const USER_RECORD_FOLDERS: [&str; 5] = [
+    "/etc/userdb",
+    "/run/userdb",
+    "/run/host/userdb",
+    "/usr/local/lib/userdb",
+    "/usr/lib/userdb",
+];
+
+/// A list which is not there adds no entry; any other failure tells nothing.
+fn list_which_may_be_absent(path: &str) -> Option<String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        other => other.ok(),
+    }
+}
+
+/// A folder which only its `administrator` may open is left unseen, as the
+/// contract says. Any other which cannot be read tells nothing.
+fn user_records(folders: &[&Path], administrator: u32) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for folder in folders {
+        match fs::read_dir(folder) {
+            Ok(entries) => {
+                for entry in entries {
+                    names.push(entry.ok()?.file_name().into_string().ok()?);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && fs::metadata(folder).is_ok_and(|folder| {
+                        folder.uid() == administrator && folder.mode() & 0o022 == 0
+                    }) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(names)
+}
+
+/// Whether a record is named for the group or the account, as `name.user`,
+/// `42.group` or `name:group.membership` are.
+fn names_one_of(record: &str, names: &[&str]) -> bool {
+    let stem = record.rsplit_once('.').map_or(record, |(stem, _)| stem);
+    stem.split(':').any(|part| names.contains(&part))
+}
+
 fn group_is_theirs_alone(user: u32, group: u32, lists: &AccountLists) -> bool {
     let (Some(name), Some((group_name, members))) = (&lists.account_name, &lists.group) else {
         return false;
     };
-    group_name == name
-        && members.iter().all(|member| member == name)
-        && lists
-            .name_services
-            .as_deref()
-            .is_some_and(|services| only_local_sources(services, lists.directory_service_running))
-        && lists
-            .accounts
-            .as_deref()
-            .is_some_and(|list| only_account_of_group(list, name, user, group))
-        && lists
-            .groups
-            .as_deref()
-            .is_some_and(|list| listed_alone(list, name, group))
+    if group_name != name || members.iter().any(|member| member != name) {
+        return false;
+    }
+    let Some(sources) = lists
+        .name_services
+        .as_deref()
+        .and_then(|services| local_sources(services, lists.directory_service_running))
+    else {
+        return false;
+    };
+    let (Some(mut accounts), Some(mut groups)) = (lists.accounts.clone(), lists.groups.clone())
+    else {
+        return false;
+    };
+    if sources.iter().any(|source| source == "altfiles") {
+        let (Some(more_accounts), Some(more_groups)) =
+            (&lists.alternate_accounts, &lists.alternate_groups)
+        else {
+            return false;
+        };
+        accounts = accounts + "\n" + more_accounts;
+        groups = groups + "\n" + more_groups;
+    }
+    if sources.iter().any(|source| source == "systemd") {
+        let numbers = [user.to_string(), group.to_string()];
+        let theirs = [name.as_str(), &numbers[0], &numbers[1]];
+        if !lists
+            .user_records
+            .as_ref()
+            .is_some_and(|records| records.iter().all(|record| !names_one_of(record, &theirs)))
+        {
+            return false;
+        }
+    }
+    only_account_of_group(&accounts, name, user, group) && listed_alone(&groups, name, group)
 }
 
-fn only_local_sources(services: &str, directory_service_running: bool) -> bool {
+/// The sources of accounts and groups, or nothing unless every one of them is of
+/// this computer.
+fn local_sources(services: &str, directory_service_running: bool) -> Option<Vec<String>> {
     let (mut accounts, mut groups) = (false, false);
+    let mut found = Vec::new();
     for line in services.lines() {
         let line = line.split('#').next().unwrap_or_default();
         let Some((database, sources)) = line.split_once(':') else {
@@ -106,13 +186,14 @@ fn only_local_sources(services: &str, directory_service_running: bool) -> bool {
                 "files" | "compat" | "systemd" | "altfiles" | "mymachines"
             ) || (source == "sss" && !directory_service_running);
             if !local {
-                return false;
+                return None;
             }
+            found.push(source.to_owned());
         }
         accounts |= named && database == "passwd";
         groups |= named && database == "group";
     }
-    accounts && groups
+    (accounts && groups).then_some(found)
 }
 
 /// The fields of every entry, or nothing when any line cannot be understood.

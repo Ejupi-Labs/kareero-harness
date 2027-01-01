@@ -52,6 +52,47 @@ def absolute(value):
 LOCAL_FILE_SYSTEMS = {"ext2", "ext3", "ext4", "btrfs", "xfs", "tmpfs", "f2fs", "zfs", "bcachefs", "ecryptfs"}
 
 
+USER_RECORD_FOLDERS = (
+    "/etc/userdb",
+    "/run/userdb",
+    "/run/host/userdb",
+    "/usr/local/lib/userdb",
+    "/usr/lib/userdb",
+)
+
+
+def list_which_may_be_absent(path):
+    """A list which is not there adds no entry; any other failure tells nothing."""
+    try:
+        return Path(path).read_text()
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError):
+        return None
+
+
+def user_records(folders, administrator):
+    """The names of the files in systemd's user record folders. A folder which
+    only its administrator may open is left unseen, as the contract says. Any
+    other which cannot be read tells nothing."""
+    names = []
+    for folder in folders:
+        try:
+            names.extend(os.listdir(folder))
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            try:
+                found = os.stat(folder)
+            except OSError:
+                return None
+            if found.st_uid != administrator or found.st_mode & 0o022:
+                return None
+        except OSError:
+            return None
+    return names
+
+
 def account_lists(user, group):
     """What this computer says about one account and one group. A test replaces it."""
     lists = {}
@@ -64,6 +105,9 @@ def account_lists(user, group):
             lists[name] = Path(path).read_text()
         except (OSError, UnicodeError):
             lists[name] = None
+    lists["alternate_accounts"] = list_which_may_be_absent("/usr/lib/passwd")
+    lists["alternate_groups"] = list_which_may_be_absent("/usr/lib/group")
+    lists["user_records"] = user_records(USER_RECORD_FOLDERS, 0)
     try:
         os.lstat("/var/lib/sss/pipes/nss")
         lists["directory_service_running"] = True
@@ -83,8 +127,10 @@ def account_lists(user, group):
     return lists
 
 
-def only_local_sources(services, directory_service_running):
-    named = set()
+def local_sources(services, directory_service_running):
+    """The sources of accounts and groups, or None unless every one of them is of
+    this computer."""
+    named, found = set(), set()
     for line in services.splitlines():
         database, colon, sources = line.split("#", 1)[0].partition(":")
         database = database.strip()
@@ -94,9 +140,10 @@ def only_local_sources(services, directory_service_running):
         for source in re.sub(r"\[[^\]]*(\]|$)", " ", sources).split():
             local = source in ("files", "compat", "systemd", "altfiles", "mymachines")
             if not local and not (source == "sss" and not directory_service_running):
-                return False
+                return None
             named.add(database)
-    return {"passwd", "group"} <= named
+            found.add(source)
+    return found if {"passwd", "group"} <= named else None
 
 
 def entries(text, fields):
@@ -116,10 +163,23 @@ def group_is_theirs_alone(user, group, lists):
         or resolved[0] != name
         or any(member != name for member in resolved[1])
         or any(lists[key] is None for key in ("name_services", "accounts", "groups"))
-        or not only_local_sources(lists["name_services"], lists["directory_service_running"])
     ):
         return False
-    accounts, groups = entries(lists["accounts"], 7), entries(lists["groups"], 4)
+    sources = local_sources(lists["name_services"], lists["directory_service_running"])
+    if sources is None:
+        return False
+    account_list, group_list = lists["accounts"], lists["groups"]
+    if "altfiles" in sources:
+        if lists["alternate_accounts"] is None or lists["alternate_groups"] is None:
+            return False
+        account_list += "\n" + lists["alternate_accounts"]
+        group_list += "\n" + lists["alternate_groups"]
+    if "systemd" in sources:
+        theirs = {name, str(user), str(group)}
+        records = lists["user_records"]
+        if records is None or any(theirs & set(record.rsplit(".", 1)[0].split(":")) for record in records):
+            return False
+    accounts, groups = entries(account_list, 7), entries(group_list, 4)
     if accounts is None or groups is None:
         return False
     number = re.compile("[0-9]+").fullmatch
@@ -184,11 +244,19 @@ def only_owner_writes(path, metadata):
     )
 
 
-def shared_directory(path):
-    return RegistrationError(
+def shared_directory(path, owner):
+    refused = (
         f"{path} is shared: other accounts can change it, or Kareero could not confirm "
-        "that only yours can. It was not used. Remove write permission for the group and "
-        f"others with: chmod go-w {shlex.quote(str(path))} and run the command again."
+        "that only yours can. It was not used."
+    )
+    if owner != os.getuid():
+        return RegistrationError(
+            f"{refused} It belongs to the system, so an administrator has to change it. "
+            "You can also use a place which is not below it."
+        )
+    return RegistrationError(
+        f"{refused} Remove write permission for the group and others with: "
+        f"chmod go-w {shlex.quote(str(path))} and run the command again."
     )
 
 
@@ -205,12 +273,12 @@ def ensure_directory(path):
         if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid not in (0, os.getuid()):
             raise RegistrationError(f"Untrusted directory: {directory}")
         if not sticky_root and not only_owner_writes(directory, metadata):
-            raise shared_directory(directory)
+            raise shared_directory(directory, metadata.st_uid)
     metadata = path.lstat()
     if metadata.st_uid != os.getuid():
         raise RegistrationError(f"A user-owned directory is required: {path}")
     if not only_owner_writes(path, metadata):
-        raise shared_directory(path)
+        raise shared_directory(path, metadata.st_uid)
 
 
 def read_file(path, limit, mode=None):

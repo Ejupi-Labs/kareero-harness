@@ -18,6 +18,9 @@ fn lists() -> AccountLists {
         )),
         groups: Some(format!("root:x:0:\nmira:x:{GROUP}:\nwheel:x:10:mira\n")),
         directory_service_running: false,
+        alternate_accounts: None,
+        alternate_groups: None,
+        user_records: Some(vec![]),
         account_name: Some("mira".into()),
         group: Some(("mira".into(), vec![])),
     }
@@ -70,6 +73,76 @@ fn only_a_group_of_ones_own_with_no_other_member_is_theirs_alone() {
     assert!(!group_is_theirs_alone(USER, GROUP + 1, &lists()));
 }
 
+#[test]
+fn the_lists_and_records_of_other_local_sources_count() {
+    let alone = |change: fn(&mut AccountLists)| {
+        let mut found = lists();
+        found.name_services =
+            Some("passwd: files altfiles\ngroup: files altfiles systemd\n".into());
+        found.alternate_accounts = Some("sys:x:990:990::/:/bin/false\n".into());
+        found.alternate_groups = Some("sys:x:990:\n".into());
+        change(&mut found);
+        group_is_theirs_alone(USER, GROUP, &found)
+    };
+    assert!(alone(|_| {}));
+    assert!(alone(|found| {
+        found.user_records = Some(vec![
+            "noor.user".into(),
+            "4003.group".into(),
+            "notes".into(),
+        ]);
+    }));
+    let refused: [fn(&mut AccountLists); 11] = [
+        |found| found.alternate_accounts = None,
+        |found| found.alternate_groups = None,
+        |found| found.alternate_groups = Some(format!("mira:x:{GROUP}:noor\n")),
+        |found| found.alternate_accounts = Some(format!("noor:x:4003:{GROUP}::/:/bin/sh\n")),
+        |found| found.user_records = None,
+        |found| found.user_records = Some(vec!["mira.group".into()]),
+        |found| found.user_records = Some(vec![format!("{GROUP}.group")]),
+        |found| found.user_records = Some(vec!["noor:mira.membership".into()]),
+        |found| found.user_records = Some(vec!["mira.user".into()]),
+        |found| found.user_records = Some(vec![format!("{USER}.user")]),
+        |found| found.user_records = Some(vec!["mira:wheel.membership".into()]),
+    ];
+    for (case, change) in refused.into_iter().enumerate() {
+        assert!(!alone(change), "case {case}");
+    }
+    // Neither matters where its source is not named.
+    let mut found = lists();
+    found.name_services = Some("passwd: files\ngroup: files\n".into());
+    found.user_records = None;
+    assert!(group_is_theirs_alone(USER, GROUP, &found));
+}
+
+#[test]
+fn a_record_folder_which_cannot_be_read_tells_nothing_unless_it_is_the_administrators() {
+    let root = tempfile::tempdir().unwrap();
+    let (open, closed, absent) = (
+        root.path().join("open"),
+        root.path().join("closed"),
+        root.path().join("absent"),
+    );
+    fs::create_dir(&open).unwrap();
+    fs::write(open.join("mira.group"), "{}").unwrap();
+    fs::create_dir(&closed).unwrap();
+    let mine = unsafe { libc::geteuid() };
+    let read = |folders: &[&Path], administrator| user_records(folders, administrator);
+    assert_eq!(
+        read(&[&open, &absent], mine),
+        Some(vec!["mira.group".into()])
+    );
+    // Not a folder, so reading it fails for another reason than permission.
+    assert_eq!(read(&[&open.join("mira.group")], mine), None);
+    fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
+    // The account which may read every folder sees into this one.
+    if fs::read_dir(&closed).is_err() {
+        assert_eq!(read(&[&closed], mine), Some(vec![]));
+        assert_eq!(read(&[&closed], mine.wrapping_add(1)), None);
+    }
+    fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
+}
+
 fn list(entries: &[(u16, u16, u32)]) -> Vec<u8> {
     let mut bytes = 2_u32.to_le_bytes().to_vec();
     for (tag, permissions, number) in entries {
@@ -111,6 +184,9 @@ fn invented_own_group(user: u32, _: u32) -> AccountLists {
         accounts: Some(format!("mira:x:{user}:{group}::/srv/mira:/bin/sh\n")),
         groups: Some(format!("mira:x:{group}:\n")),
         directory_service_running: false,
+        alternate_accounts: None,
+        alternate_groups: None,
+        user_records: Some(vec![]),
         account_name: Some("mira".into()),
         group: Some(("mira".into(), vec![])),
     }
@@ -164,4 +240,5 @@ fn the_lists_of_this_computer_can_be_read() {
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
     let found = system_lists(user, group);
     assert!(found.accounts.is_some() && found.groups.is_some());
+    assert!(found.alternate_accounts.is_some() && found.alternate_groups.is_some());
 }

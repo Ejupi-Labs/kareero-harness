@@ -164,6 +164,9 @@ fn own_group(user: u32, _: u32) -> AccountLists {
         accounts: Some(format!("mira:x:{user}:{group}::/srv/mira:/bin/sh\n")),
         groups: Some(format!("mira:x:{group}:\n")),
         directory_service_running: false,
+        alternate_accounts: None,
+        alternate_groups: None,
+        user_records: Some(vec![]),
         account_name: Some("mira".into()),
         group: Some(("mira".into(), vec![])),
     }
@@ -203,6 +206,61 @@ fn a_private_group_may_write_to_the_chosen_folder_and_its_parent() {
         fs::metadata(f.output()).unwrap().permissions().mode() & 0o7777,
         0o700
     );
+}
+
+#[test]
+fn a_private_chosen_folder_below_a_shared_one_is_refused() {
+    let f = Fixture::new();
+    let above = f.chosen.parent().unwrap();
+    for (mode, lookup) in [
+        (0o775, another_member as fn(u32, u32) -> AccountLists),
+        (0o777, own_group),
+    ] {
+        fs::set_permissions(above, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            Folder::open_with(&f.workspace, &f.chosen, lookup).err(),
+            Some(Refused::Shared)
+        );
+        assert!(names(&f.chosen).is_empty());
+    }
+}
+
+thread_local! {
+    static JOINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The group has another member once the test says that one joined.
+fn own_group_until_joined(user: u32, group: u32) -> AccountLists {
+    if JOINED.get() {
+        another_member(user, group)
+    } else {
+        own_group(user, group)
+    }
+}
+
+#[test]
+fn a_group_which_gains_a_member_after_the_choice_saves_nothing() {
+    let f = Fixture::new();
+    fs::set_permissions(&f.chosen, fs::Permissions::from_mode(0o775)).unwrap();
+    let folder = Folder::open_with(&f.workspace, &f.chosen, own_group_until_joined).unwrap();
+    JOINED.set(true);
+    assert_eq!(
+        folder.save(f.packet, CV, None, || true),
+        Outcome::Unconfirmed
+    );
+    assert!(names(&f.chosen).is_empty());
+    JOINED.set(false);
+    // The member joins while the files are staged.
+    assert_eq!(
+        folder.save(f.packet, CV, None, || {
+            JOINED.set(!names(&f.chosen).is_empty());
+            true
+        }),
+        Outcome::Unconfirmed
+    );
+    assert!(names(&f.chosen).is_empty());
+    JOINED.set(false);
+    assert_eq!(folder.save(f.packet, CV, None, || true), Outcome::Saved);
 }
 
 #[test]
