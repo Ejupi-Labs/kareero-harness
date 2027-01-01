@@ -18,6 +18,11 @@ use crate::{
     },
 };
 use provider_connections::gmail_handoff::HandoffClock;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+};
 
 struct Ready {
     mandate: Mandate,
@@ -145,12 +150,23 @@ impl EmployerMailClaim {
     }
 }
 
-pub(super) fn attempts(conn: &Connection, mandate: &str) -> Result<Vec<Attempt>> {
+/// The attempts of an approval as the page lists them. One which cannot be read is
+/// named and never left out.
+pub(super) fn attempts(conn: &Connection, mandate: &str) -> Result<Vec<Value>> {
     let mut statement = conn.prepare(
-        "SELECT record FROM gmail_mandate_attempts WHERE mandate=?1 ORDER BY rowid DESC LIMIT 20",
+        "SELECT id,record FROM gmail_mandate_attempts WHERE mandate=?1 ORDER BY rowid DESC LIMIT 20",
     )?;
-    let rows = statement.query_map([mandate], |row| row.get::<_, String>(0))?;
-    rows.map(|row| decode(&row?)).collect()
+    let rows = statement.query_map([mandate], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| {
+        let (id, record) = row?;
+        Ok(decode::<Attempt>(&record).map_or_else(
+            |_| json!({"attemptId":id,"status":"unreadable"}),
+            |attempt| json!(attempt),
+        ))
+    })
+    .collect()
 }
 
 /// Created only after the pending outcome and shared submission identity commit.
@@ -191,22 +207,21 @@ enum Next<T> {
 // Preserve the stored order without recording a turn for a mandate that
 // lacks a writer. One held employer must not stall unrelated goals.
 fn first_runnable<T>(
-    ordered: impl IntoIterator<Item = Result<Option<T>>>,
+    ordered: impl IntoIterator<Item = Option<T>>,
     eligible: impl Fn(&T) -> bool,
-) -> Result<Next<T>> {
+) -> Next<T> {
     let mut none = Next::Idle;
-    for item in ordered {
-        let Some(candidate) = item? else { continue };
+    for candidate in ordered.into_iter().flatten() {
         if eligible(&candidate) {
-            return Ok(Next::Ready(candidate));
+            return Next::Ready(candidate);
         }
         none = Next::Held;
     }
-    Ok(none)
+    none
 }
 
-/// `connected` passes over an approval whose account cannot be used, so that
-/// the others are served.
+/// `connected` passes over an approval whose account cannot be used, and an
+/// approval whose vacancies cannot be read is held, so that the others are served.
 fn select_ready(
     root: &Path,
     at: i64,
@@ -218,32 +233,32 @@ fn select_ready(
             if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2 {
                 return Ok(Vec::new());
             }
-            let mut query = conn.prepare(
-                "SELECT id FROM gmail_mandates WHERE json_extract(record,'$.state')='active'
-             AND json_extract(record,'$.nextAt')<=?1
-             AND json_extract(record,'$.review.draft.expiresAt')>?1
-             AND json_extract(record,'$.used')<json_extract(record,'$.review.draft.maxAttempts')
-             ORDER BY COALESCE(json_extract(record,'$.lastCheck.pollOrder'),0),
-                      json_extract(record,'$.nextAt'),rowid",
-            )?;
-            let rows = query.query_map([at], |row| row.get::<_, String>(0))?;
-            rows.map(|row| load(conn, &row?)).collect()
+            let mut waiting = readable_approvals(conn)?;
+            waiting.retain(|mandate| due(mandate, at));
+            // The one served least recently comes first.
+            waiting.sort_by_key(|mandate| (poll_order(mandate), mandate.next_at));
+            Ok(waiting)
         })?
         .unwrap_or_default();
     let ordered = due_grants.into_iter().map(|mandate| {
         let class = &mandate.review.class;
         if gmail_candidates::current(root, class, at).is_err() || !connected(&mandate) {
-            return Ok(None);
+            return None;
         }
-        Ok(gmail_candidates::next(root, class, mandate.cursor)
-            .map_err(|_| unavailable())?
-            .map(|(cursor, assessment_id)| Ready {
+        match gmail_candidates::next(root, class, mandate.cursor) {
+            Ok(next) => next.map(|(cursor, assessment_id)| Ready {
                 mandate,
                 cursor,
                 assessment_id,
-            }))
+            }),
+            Err(_) => {
+                // A hold which cannot be saved changes nothing and is met again.
+                let _ = hold_failed(root, &mandate, None, unavailable().code, at);
+                None
+            }
+        }
     });
-    first_runnable(ordered, eligible)
+    Ok(first_runnable(ordered, eligible))
 }
 
 #[cfg(test)]
@@ -255,15 +270,117 @@ fn next_ready(root: &Path, at: i64) -> Result<Option<Ready>> {
     }
 }
 
+/// The place of an approval's last turn among all turns. One without comes first.
+fn poll_order(mandate: &Mandate) -> i64 {
+    mandate
+        .last_check
+        .as_ref()
+        .and_then(|check| check["pollOrder"].as_i64())
+        .unwrap_or_default()
+}
+
 fn record_turn(tx: &Transaction<'_>, mandate: &mut Mandate, mut outcome: Value) -> Result<()> {
-    let order: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(json_extract(record,'$.lastCheck.pollOrder')),0) FROM gmail_mandates",
-        [],
-        |row| row.get(0),
-    )?;
+    let order = readable_approvals(tx)?
+        .iter()
+        .map(poll_order)
+        .max()
+        .unwrap_or_default();
     outcome["pollOrder"] = json!(order.checked_add(1).ok_or_else(unavailable)?);
+    // The count of vacancies passed by for their record outlives the later checks.
+    if outcome.get(PASSED_UNREAD).is_none()
+        && let Some(passed) = mandate
+            .last_check
+            .as_ref()
+            .and_then(|check| check.get(PASSED_UNREAD))
+    {
+        outcome[PASSED_UNREAD] = passed.clone();
+    }
     mandate.last_check = Some(outcome);
     save(tx, mandate)
+}
+
+/// The reason of a check whose vacancy has a saved record which cannot be read.
+const VACANCY_UNREADABLE: &str = "vacancy_unreadable";
+/// After this many such checks in a row the approval passes the vacancy by.
+const VACANCY_TRIES: u64 = 5;
+/// Where the last-check receipt counts the vacancies passed by for their record.
+const PASSED_UNREAD: &str = "passedUnreadable";
+
+/// The troubles which pass or which only the person ends. Each is looked at again
+/// after a minute; every other failure waits longer each time.
+const EVERY_MINUTE: [&str; 9] = [
+    "account_unavailable",
+    "account_changed",
+    "connection_unavailable",
+    "connection_unsupported",
+    "campaign_changed",
+    "mandate_expired",
+    "stale_packet",
+    "original_required",
+    "unsupported_mail_attachments",
+];
+
+/// How long an approval waits after this many failed checks in a row.
+fn hold_delay(reason: &str, failures: u64) -> i64 {
+    if EVERY_MINUTE.contains(&reason) {
+        return 60;
+    }
+    (60_i64 << failures.clamp(1, 7).saturating_sub(1)).min(3600)
+}
+
+/// Record a check which failed on the approval it selected. Nothing is written once
+/// the approval differs, as it does after a claim, so a hold never gives back a use
+/// or a vacancy.
+fn hold_failed(
+    root: &Path,
+    selected: &Mandate,
+    vacancy: Option<(i64, Uuid)>,
+    reason: &'static str,
+    at: i64,
+) -> Result<Value> {
+    let mut outcome = json!({"status":"held","reason":reason,"at":at});
+    if let Some((_, assessment_id)) = vacancy {
+        outcome["assessmentId"] = json!(assessment_id);
+    }
+    let failures = selected
+        .last_check
+        .as_ref()
+        .filter(|check| {
+            check["status"] == "held"
+                && check["reason"] == reason
+                && check["assessmentId"] == outcome["assessmentId"]
+        })
+        .and_then(|check| check["failures"].as_u64())
+        .unwrap_or(0)
+        .saturating_add(1);
+    let passed_by = vacancy.filter(|_| reason == VACANCY_UNREADABLE && failures >= VACANCY_TRIES);
+    // Neither of these two waits for anything at the vacancy.
+    let waits = passed_by.is_none() && !matches!(reason, "campaign_changed" | "mandate_expired");
+    if waits {
+        outcome["waiting"] = json!(true);
+        outcome["failures"] = json!(failures);
+    }
+    Store::new(root).write_history(|tx| {
+        let mut active = load(tx, &selected.id)?;
+        if active != *selected || !due(&active, at) {
+            return Ok(());
+        }
+        let mut outcome = outcome.clone();
+        if let Some((cursor, _)) = passed_by {
+            let passed = active
+                .last_check
+                .as_ref()
+                .and_then(|check| check[PASSED_UNREAD].as_u64())
+                .unwrap_or(0);
+            outcome[PASSED_UNREAD] = json!(passed.saturating_add(1));
+            active.cursor = cursor;
+            active.next_at = at + 60;
+        } else {
+            active.next_at = at + hold_delay(reason, failures);
+        }
+        record_turn(tx, &mut active, outcome)
+    })?;
+    Ok(outcome)
 }
 
 /// How many passed-by vacancies an approval keeps.
@@ -287,20 +404,6 @@ impl Mandate {
 }
 
 impl Ready {
-    fn report_blocked(&self, root: &Path, error: AgentError, at: i64) -> Result<Value> {
-        let outcome =
-            json!({"status":"held","assessmentId":self.assessment_id,"reason":error.code,"at":at});
-        Store::new(root).write_history(|tx| {
-            let mut active = load(tx, &self.mandate.id)?;
-            if active == self.mandate && due(&active, at) {
-                active.next_at = at + 60;
-                record_turn(tx, &mut active, outcome.clone())?;
-            }
-            Ok(())
-        })?;
-        Ok(outcome)
-    }
-
     fn source(&self, root: &Path, at: i64) -> Result<(Eligibility, OfficialObservation)> {
         let review = &self.mandate.review;
         let authorized = self.mandate.authorized_at;
@@ -323,7 +426,12 @@ impl Ready {
             ),
         }
         .map_err(|error| {
-            if matches!(error, campaign::Error::StoreUnavailable) {
+            if gmail_candidates::unreadable(root, &review.class, self.assessment_id) {
+                AgentError::new(VACANCY_UNREADABLE)
+            } else if matches!(
+                error,
+                campaign::Error::StoreUnavailable | campaign::Error::GoalUnavailable
+            ) {
                 unavailable()
             } else {
                 AgentError::new("candidate_outside_class")
@@ -337,18 +445,15 @@ impl Ready {
         source: &OfficialObservation,
     ) -> Result<bool> {
         let class = &self.mandate.review.class;
-        Ok(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM gmail_mandates WHERE goal=?1 AND campaign=?2
-                AND json_type(record,'$.review.draft.futureEmployers') IS NULL
-                AND json_extract(record,'$.employerReleased') IS NOT 1
-                AND lower(json_extract(record,'$.review.draft.tenant'))=lower(?3))",
-            params![
-                class.goal_id.to_string(),
-                class.campaign_id.to_string(),
-                source.identity.tenant
-            ],
-            |row| row.get(0),
-        )?)
+        // One which cannot be read may be the one which keeps this employer out.
+        if campaign_has_unreadable(conn, class)? {
+            return Err(AgentError::new(APPROVAL_UNREADABLE));
+        }
+        Ok(readable_approvals(conn)?.iter().any(|mandate| {
+            mandate.belongs_to(class)
+                && !mandate.employer_released
+                && mandate.names_board(&source.identity.tenant)
+        }))
     }
 
     fn check(&self, root: &Path, tx: &Transaction<'_>, at: i64) -> Result<Payload> {
@@ -863,12 +968,11 @@ fn record_checks(root: &Path, at: i64, expiring_ready: impl Fn(&str) -> bool) ->
             if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2 {
                 return Ok(Vec::new());
             }
-            let mut query = conn.prepare(
-                "SELECT id FROM gmail_mandates WHERE json_extract(record,'$.state')='active'
-                   AND json_extract(record,'$.review.draft.expiresAt')>?1",
-            )?;
-            let rows = query.query_map([at], |row| row.get::<_, String>(0))?;
-            rows.map(|row| load(conn, &row?)).collect()
+            let mut open = readable_approvals(conn)?;
+            open.retain(|mandate| {
+                mandate.state == State::Active && mandate.review.draft.expires_at > at
+            });
+            Ok(open)
         })?
         .unwrap_or_default();
     let due: Vec<_> = due
@@ -891,16 +995,59 @@ fn record_checks(root: &Path, at: i64, expiring_ready: impl Fn(&str) -> bool) ->
             if mandate != *seen {
                 continue;
             }
-            mandate.last_check.get_or_insert_with(|| json!({}))["checkedAt"] = json!(at);
+            let check = mandate.last_check.get_or_insert_with(|| json!({}));
+            if !check.is_object() {
+                *check = json!({});
+            }
+            check["checkedAt"] = json!(at);
             save(tx, &mandate)?;
         }
         Ok(())
     })
 }
 
+/// How many mail turns in a row could not read the application history of a profile.
+static UNREAD_TURNS: Mutex<BTreeMap<PathBuf, u32>> = Mutex::new(BTreeMap::new());
+/// From this such turn on, the worker asks for the repair of a stopped save.
+const TURNS_BEFORE_REPAIR: u32 = 2;
+
+fn history_reads(root: &Path) -> bool {
+    let readable = Store::new(root).read_history(|_| Ok(())).is_ok();
+    let unread = {
+        let mut turns = UNREAD_TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+        if readable {
+            turns.remove(root);
+            0
+        } else {
+            let count = turns.entry(root.to_path_buf()).or_default();
+            *count = count.saturating_add(1);
+            *count
+        }
+    };
+    if unread >= TURNS_BEFORE_REPAIR {
+        // It leaves a save alone which is still being made.
+        store::end_stopped_save(root);
+    }
+    readable
+}
+
 /// The runner supplies its own device/campaign admission fence around the
 /// synchronous claim callback. No provider future runs under that fence.
+/// No error leaves a mail turn: mail waits and the worker goes on.
 pub(crate) async fn poll_ready(
+    root: &Path,
+    gate: impl FnOnce(&mut dyn FnMut() -> ClaimResult) -> Option<ClaimResult>,
+) -> Result<Value> {
+    let waiting = |reason: &str| json!({"status":"waiting","reason":reason});
+    if !history_reads(root) {
+        return Ok(waiting("history_unreadable"));
+    }
+    Ok(mail_turn(root, gate)
+        .await
+        .unwrap_or_else(|error| waiting(error.code)))
+}
+
+async fn mail_turn(
     root: &Path,
     gate: impl FnOnce(&mut dyn FnMut() -> ClaimResult) -> Option<ClaimResult>,
 ) -> Result<Value> {
@@ -917,7 +1064,7 @@ pub(crate) async fn poll_ready(
             expiring_ready(&review.class.goal_id.to_string())
         })
     })?;
-    poll_selected(root, selected, async |candidate, goal| {
+    poll_selected(root, selected, time_now, async |candidate, goal| {
         run(
             root,
             candidate,
@@ -936,12 +1083,14 @@ async fn poll_using(
     at: i64,
     poll: impl AsyncFnOnce(&Ready, &str) -> Result<Value>,
 ) -> Result<Value> {
-    poll_selected(root, select_ready(root, at, |_| true, |_| true)?, poll).await
+    let selected = select_ready(root, at, |_| true, |_| true)?;
+    poll_selected(root, selected, || at, poll).await
 }
 
 async fn poll_selected(
     root: &Path,
     selected: Next<Ready>,
+    clock: impl Fn() -> i64,
     poll: impl AsyncFnOnce(&Ready, &str) -> Result<Value>,
 ) -> Result<Value> {
     let candidate = match selected {
@@ -950,16 +1099,10 @@ async fn poll_selected(
         Next::Ready(candidate) => candidate,
     };
     let goal = candidate.mandate.review.class.goal_id.to_string();
-    let result = poll(&candidate, &goal).await;
-    match result {
-        Err(error)
-            if WAITS.contains(&error.code)
-                || matches!(error.code, "campaign_changed" | "mandate_expired") =>
-        {
-            candidate.report_blocked(root, error, time_now())
-        }
-        other => other,
-    }
+    poll(&candidate, &goal).await.or_else(|error| {
+        let vacancy = (candidate.cursor, candidate.assessment_id);
+        hold_failed(root, &candidate.mandate, Some(vacancy), error.code, clock())
+    })
 }
 
 #[cfg(test)]
@@ -967,7 +1110,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::{career_documents, goal_agent::delivery::Lookup};
     use provider_connections::{config::ProviderStore, gmail::GmailAccount, vault::SecretRef};
-    use std::{future::Future, sync::Mutex};
+    use std::future::Future;
 
     use provider_connections::campaign_fixture::Receiver;
 
@@ -978,30 +1121,24 @@ pub(crate) mod tests {
         let pending = [Some(first), None, Some(other), Some(first)];
         for _ in 0..2 {
             assert_eq!(
-                first_runnable(pending.into_iter().map(Ok), |goal| *goal != first).unwrap(),
+                first_runnable(pending, |goal| *goal != first),
                 Next::Ready(other)
             );
         }
-        assert_eq!(
-            first_runnable(pending.into_iter().map(Ok), |_| false).unwrap(),
-            Next::Held
-        );
-        assert_eq!(
-            first_runnable(pending.into_iter().map(Ok), |_| true).unwrap(),
-            Next::Ready(first)
-        );
-        assert_eq!(
-            first_runnable([Ok(None::<Uuid>)], |_| true).unwrap(),
-            Next::Idle
-        );
-        // A failed original read cannot be silently reclassified as a hold.
-        assert!(
-            first_runnable(
-                [Ok(Some(first)), Err(unavailable()), Ok(Some(other))],
-                |goal| *goal != first
-            )
-            .is_err()
-        );
+        assert_eq!(first_runnable(pending, |_| false), Next::Held);
+        assert_eq!(first_runnable(pending, |_| true), Next::Ready(first));
+        assert_eq!(first_runnable([None::<Uuid>], |_| true), Next::Idle);
+    }
+
+    #[test]
+    fn a_failed_check_waits_a_minute_or_longer_each_time() {
+        for failures in [1, 2, 9] {
+            assert_eq!(hold_delay("account_unavailable", failures), 60);
+        }
+        let growing: Vec<_> = (1..=8)
+            .map(|failures| hold_delay("vault_unavailable", failures) / 60)
+            .collect();
+        assert_eq!(growing, [1, 2, 4, 8, 16, 32, 60, 60]);
     }
 
     pub(crate) fn network_command(
@@ -1903,6 +2040,311 @@ pub(crate) mod tests {
         }
     }
 
+    fn saved_approval(root: &Path, id: &str) -> Mandate {
+        Store::new(root)
+            .read_history(|db| load(db, id))
+            .unwrap()
+            .unwrap()
+    }
+
+    fn listed_approval(listed: &Value, id: &str) -> Value {
+        let rows = listed["mandates"].as_array().unwrap();
+        rows.iter().find(|row| row["id"] == id).unwrap().clone()
+    }
+
+    /// Change one stored record behind the back of Kareero.
+    fn damage(root: &Path, file: &str, sql: &str, id: &str) {
+        let db = Connection::open(root.join(file)).unwrap();
+        assert!(db.execute(sql, [id]).unwrap() > 0);
+    }
+
+    /// Turns of the worker at one time, each through its own selection, until no
+    /// approval is due.
+    async fn turns(root: &Path, mail: &SyntheticMail, at: i64) {
+        for _ in 0..12 {
+            let selected = select_ready(root, at, |_| true, |_| true).unwrap();
+            if matches!(selected, Next::Idle) {
+                return;
+            }
+            poll_selected(
+                root,
+                selected,
+                || at,
+                async |candidate, _| run(root, candidate, mail, || at, |claim| Some(claim())).await,
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    /// One turn for `approval`, whose check fails with `code`.
+    async fn fail_a_check(root: &Path, approval: &str, code: &'static str, at: i64) {
+        let selected = select_ready(root, at, |mandate| mandate.id == approval, |_| true).unwrap();
+        assert!(matches!(selected, Next::Ready(_)));
+        let turn = poll_selected(
+            root,
+            selected,
+            || at,
+            async |_, _| Err(AgentError::new(code)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(turn["reason"], code);
+    }
+
+    /// Whatever cannot be checked holds its own approval, says so and leaves the
+    /// other one sending.
+    async fn a_failed_check_holds_only_its_approval(
+        root: &Path,
+        goal: Uuid,
+        first: &str,
+        mail: &SyntheticMail,
+        at: i64,
+    ) {
+        let synthetic = || SyntheticMail {
+            id: mail.id.clone(),
+            generation: mail.generation.clone(),
+            messages: Mutex::default(),
+        };
+        let recipients = |mail: &SyntheticMail| {
+            let messages = mail.messages.lock().unwrap();
+            messages
+                .iter()
+                .map(|message| message.recipient.clone())
+                .collect::<Vec<_>>()
+        };
+        let other = "hire@second.example.invalid";
+
+        for damaged in ["json_set(record,'$.unread',1)", "'not a record'"] {
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sql = format!("UPDATE gmail_mandates SET record={damaged} WHERE id=?1");
+            damage(root, "goal-agent.sqlite3", &sql, first);
+            let stored = || {
+                Store::new(root)
+                    .read_history(|db| {
+                        Ok(db.query_row(
+                            "SELECT record FROM gmail_mandates WHERE id=?1",
+                            [first],
+                            |row| row.get::<_, String>(0),
+                        )?)
+                    })
+                    .unwrap()
+                    .unwrap()
+            };
+            let left = stored();
+            let sent = synthetic();
+            turns(root, &sent, at).await;
+            record_checks(root, at + 120, |_| true).unwrap();
+            assert_eq!(recipients(&sent), [other]);
+            assert_eq!(stored(), left);
+            let listed = list(root, goal, at, true).unwrap();
+            assert_eq!(listed["mandates"].as_array().unwrap().len(), 1);
+            assert_eq!(listed["unreadable"][0]["id"], first);
+            assert!(listed["unreadable"][0]["campaignId"].is_string());
+        }
+
+        {
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            turns(root, &sent, at).await;
+            damage(
+                root,
+                "goal-agent.sqlite3",
+                "UPDATE gmail_mandate_attempts SET record='{}' WHERE mandate=?1",
+                first,
+            );
+            let row = listed_approval(&list(root, goal, at, true).unwrap(), first);
+            assert_eq!(row["attempts"].as_array().unwrap().len(), 1);
+            assert_eq!(row["attempts"][0]["status"], "unreadable");
+            assert!(row["attempts"][0]["attemptId"].is_string());
+            assert_eq!(row["used"], 1);
+            // Its vacancy stays taken and it goes on only with another one.
+            let before = recipients(&sent).len();
+            turns(root, &sent, at + 1900).await;
+            assert_eq!(recipients(&sent).len(), before);
+        }
+
+        {
+            // Rows which are not JSON, in the searches of this and another plan.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let campaigns = Connection::open(root.join("campaigns.sqlite3")).unwrap();
+            campaigns
+                .execute_batch(
+                    "INSERT INTO requests VALUES('unread','unread','not a record');
+                     INSERT INTO campaigns VALUES('unread',1,'not a record',0,0);
+                     INSERT INTO attempts SELECT 'unread',campaign,revision,due+1,started,
+                       status,'not a record' FROM attempts LIMIT 1;",
+                )
+                .unwrap();
+            drop(campaigns);
+            let sent = synthetic();
+            turns(root, &sent, at).await;
+            assert_eq!(recipients(&sent), ["cv@first.example.invalid", other]);
+            let listed = list(root, goal, at, true).unwrap();
+            assert_eq!(listed["unreadableSearchRecords"], 1);
+            assert_eq!(listed["campaigns"].as_array().unwrap().len(), 1);
+        }
+
+        for (reason, delays) in [
+            ("account_unavailable", [1, 1, 1, 1, 1]),
+            ("account_changed", [1, 1, 1, 1, 1]),
+            ("original_required", [1, 1, 1, 1, 1]),
+            ("vault_unavailable", [1, 2, 4, 8, 16]),
+            ("store_unavailable", [1, 2, 4, 8, 16]),
+        ] {
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let before = saved_approval(root, first);
+            let mut now = at;
+            for (failures, minutes) in (1..).zip(delays) {
+                fail_a_check(root, first, reason, now).await;
+                // A reopened profile keeps the count and the delay.
+                let reopened = copy_profile(root);
+                let held = saved_approval(reopened.path(), first);
+                assert_eq!(held.next_at, now + minutes * 60);
+                assert_eq!(held.last_check.as_ref().unwrap()["failures"], failures);
+                assert_eq!((held.cursor, held.used), (before.cursor, before.used));
+                let row = listed_approval(&list(root, goal, now, true).unwrap(), first);
+                assert_eq!(row["status"], "held");
+                assert_eq!(row["holdReason"], reason);
+                let early = select_ready(root, held.next_at - 1, |m| m.id == first, |_| true);
+                assert!(matches!(early.unwrap(), Next::Idle));
+                now = held.next_at;
+            }
+            // The other approval is served meanwhile.
+            let sent = synthetic();
+            turns(root, &sent, at + 10).await;
+            assert_eq!(recipients(&sent), [other]);
+            // Another reason starts counting again.
+            fail_a_check(root, first, "unexpected", now).await;
+            assert_eq!(saved_approval(root, first).next_at, now + 60);
+        }
+
+        for (file, sql, by_search) in [
+            (
+                "campaigns.sqlite3",
+                "UPDATE requests SET receipt=json_set(receipt,'$.unread',1) WHERE id=?1",
+                false,
+            ),
+            (
+                "campaigns.sqlite3",
+                "UPDATE attempts SET evidence=json_set(evidence,'$.unread',1) WHERE id=?1",
+                true,
+            ),
+        ] {
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let ready = next_ready(root, at).unwrap().unwrap();
+            assert_eq!(ready.mandate.id, first);
+            let mut id = ready.assessment_id.to_string();
+            if by_search {
+                let db = Connection::open(root.join("campaigns.sqlite3")).unwrap();
+                id = db
+                    .query_row(
+                        "SELECT json_extract(receipt,'$.assessment.binding.operationId')
+                         FROM requests WHERE id=?1",
+                        [&id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+            }
+            damage(root, file, sql, &id);
+            let sent = synthetic();
+            let mut now = at;
+            for turn in 1..=VACANCY_TRIES {
+                let selected =
+                    select_ready(root, now, |mandate| mandate.id == first, |_| true).unwrap();
+                let outcome = poll_selected(
+                    root,
+                    selected,
+                    || now,
+                    async |candidate, _| {
+                        run(root, candidate, &sent, || now, |claim| Some(claim())).await
+                    },
+                )
+                .await
+                .unwrap();
+                assert_eq!(outcome["reason"], VACANCY_UNREADABLE);
+                let held = saved_approval(root, first);
+                let passed = turn == VACANCY_TRIES;
+                assert_eq!(held.cursor == ready.cursor, passed);
+                assert_eq!(held.used, 0);
+                now = held.next_at;
+            }
+            let row = listed_approval(&list(root, goal, now, true).unwrap(), first);
+            assert_eq!(row["lastCheck"]["passedUnreadable"], 1);
+            assert!(recipients(&sent).is_empty());
+            if !by_search {
+                // The count stays with the approval through its later checks.
+                turns(root, &sent, now).await;
+                let later = saved_approval(root, first).last_check.unwrap();
+                assert_eq!(later["passedUnreadable"], 1);
+            }
+        }
+
+        for cut in crate::stopped_save::tests::Cut::BOTH {
+            let profile = copy_profile(root);
+            let root = profile.path();
+            crate::goal_agent::tests::leave_a_stopped_save(root, cut);
+            let turn = || poll_ready(root, |_| panic!("no claim without a connection"));
+            assert_eq!(turn().await.unwrap()["reason"], "history_unreadable");
+            assert_eq!(
+                list(root, goal, at, true).unwrap_err().code,
+                "history_unreadable"
+            );
+            // The second turn in a row repairs the stopped save.
+            assert_eq!(turn().await.unwrap()["reason"], "history_unreadable");
+            assert_eq!(turn().await.unwrap()["status"], "idle");
+            list(root, goal, at, true).unwrap();
+        }
+    }
+
+    /// An approval for new employers waits beside one which cannot be read.
+    async fn an_unread_approval_keeps_new_employers_waiting(
+        root: &Path,
+        goal: Uuid,
+        [narrow, broad]: [&str; 2],
+        mail: &SyntheticMail,
+        at: i64,
+    ) {
+        let profile = copy_profile(root);
+        let root = profile.path();
+        damage(
+            root,
+            "goal-agent.sqlite3",
+            "UPDATE gmail_mandates SET record=json_set(record,'$.unread',1) WHERE id=?1",
+            narrow,
+        );
+        let row = listed_approval(&list(root, goal, at, true).unwrap(), broad);
+        assert_eq!(row["status"], "held");
+        assert_eq!(row["holdReason"], APPROVAL_UNREADABLE);
+        let sent = SyntheticMail {
+            id: mail.id.clone(),
+            generation: mail.generation.clone(),
+            messages: Mutex::default(),
+        };
+        let turn = poll_using(root, at, async |candidate, _| {
+            run(root, candidate, &sent, || at, |claim| Some(claim())).await
+        })
+        .await
+        .unwrap();
+        assert_eq!(turn["reason"], APPROVAL_UNREADABLE);
+        assert!(sent.messages.lock().unwrap().is_empty());
+        assert_eq!(saved_approval(root, broad).used, 0);
+        let refused = execute(
+            root,
+            serde_json::from_value(json!({"version":1,"action":"control","goalId":goal,
+                "requestId":new_id(),"mandateId":broad,"expectedRevision":1,"change":"pause"}))
+            .unwrap(),
+            &sent,
+            at,
+        );
+        assert_eq!(refused.unwrap()["mandate"]["status"], "paused");
+    }
+
     pub(crate) async fn exercise_future_employers<F: Future<Output = Vec<Uuid>>>(
         root: &Path,
         goal: Uuid,
@@ -2066,6 +2508,8 @@ pub(crate) mod tests {
         let first = next_ready(root, now()).unwrap().unwrap();
         assert_eq!(first.assessment_id, ids[8]);
         a_trouble_at_gmail_holds_the_approval(root, goal, now()).await;
+        an_unread_approval_keeps_new_employers_waiting(root, goal, [&narrow_id, &id], &mail, now())
+            .await;
         let synthetic = || SyntheticMail {
             id: mail.id.clone(),
             generation: mail.generation.clone(),
@@ -2611,6 +3055,7 @@ pub(crate) mod tests {
         reject_overlap();
         control("resume", &first, 2);
         let new_employer = retain_candidates().await;
+        a_failed_check_holds_only_its_approval(root, goal, &first, &mail, now()).await;
         {
             // An approval whose account cannot be used is passed over, and the
             // approval of another account sends.

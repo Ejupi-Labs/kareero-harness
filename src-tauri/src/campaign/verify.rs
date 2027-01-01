@@ -736,7 +736,8 @@ pub(super) fn companion_source(evidence: &Evidence, id: Uuid) -> Result<String> 
 
 /// Other verified reads of one posting which are newer than the given one, or
 /// disagree with it at the same moment.
-const COMPETING: &str = "FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
+const COMPETING: &str = "FROM attempts, json_each(CASE WHEN json_valid(attempts.evidence)
+        THEN attempts.evidence ELSE '{}' END, '$.postings') AS receipts
       WHERE attempts.status='completed'
         AND json_extract(receipts.value, '$.state')='verified'
         AND json_extract(receipts.value, '$.id')<>?1

@@ -249,7 +249,8 @@ describe('Gmail application approvals', () => {
 });
 
 const command = `echo '{"version":1,"pollSeconds":30}' | ~/.local/bin/kareero-cli campaign worker`;
-function mountSaved(mandates: Array<Record<string, unknown>>, options: { oneEmployer?: boolean; workerCommand?: string } = {}) {
+function mountSaved(mandates: Array<Record<string, unknown>>, options: { oneEmployer?: boolean; workerCommand?: string;
+  listed?: Record<string, unknown>; listError?: { code: string } } = {}) {
   const host = document.body.appendChild(document.createElement('main'));
   const rows = mandates.map((fields, index) => ({
     id: `mandate-${index}`, revision: 1, used: 0, nextAt: 1900000000, attempts: [], status: 'active',
@@ -268,8 +269,9 @@ function mountSaved(mandates: Array<Record<string, unknown>>, options: { oneEmpl
         paused: false, revoked: false, unsettled: false }] };
     if (name === 'manage_installed_campaign_worker') throw 'platform_unsupported';
     if (input.action === 'control') return { status: 'controlled' };
+    if (options.listError) throw options.listError;
     return { status: 'listed', campaigns: [approved], instructions: [observed], mandates: rows,
-      oneEmployer: options.oneEmployer ?? false, workerCommand: options.workerCommand };
+      oneEmployer: options.oneEmployer ?? false, workerCommand: options.workerCommand, ...options.listed };
   });
   mountCampaignGmailMandate(host, { goal, back: vi.fn(), call, makeId: () => 'request',
     readChoices: async () => ({ accounts: [account], models: [] }) });
@@ -380,6 +382,69 @@ describe('A Gmail approval reads active only when it can send', () => {
     expect(shown.indexOf('at the last recorded check')).toBeGreaterThan(shown.indexOf('Approved, no recent check'));
     expect(shown).toContain('Unlock it before the next check.');
     expect(shown).not.toContain('tries again');
+  });
+
+  const failed = { reason: 'store_unavailable', waiting: true, at: 1_700_000_000 };
+
+  it('says when a check failed, that it sent nothing and when the next one comes', async () => {
+    const attempts = [{ attemptId: 'earlier', status: 'uncertain', claimedAt: 1_700_000_000 }];
+    const { entries } = mountSaved([{ status: 'held', holdReason: failed.reason, lastCheck: failed, nextAt: 1_999_999_999, attempts },
+      { status: 'active' }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(2));
+    const shown = entries()[0].textContent!;
+    const unconfirmed = shown.indexOf('could not confirm whether an earlier application of this approval was sent');
+    expect(unconfirmed).toBeGreaterThan(-1);
+    expect(shown.indexOf('failed. That check sent nothing. Kareero tries again at ')).toBeGreaterThan(unconfirmed);
+    expect(shown.split('That check sent nothing.')).toHaveLength(2);
+    expect(shown).toContain('Your other approvals continue.');
+    expect(shown).not.toContain('store_unavailable');
+    expect(shown).not.toContain('The campaign for this approval cannot be used now.');
+    expect(entries()[1].textContent).not.toContain('That check sent nothing.');
+  });
+
+  it('keeps a failed check below a missing recent one, without a new try', async () => {
+    const { entries } = mountSaved([{ status: 'not_running', lastCheck: failed }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    const shown = entries()[0].textContent!;
+    expect(shown).toContain('failed. That check sent nothing.');
+    expect(shown).not.toContain('tries again');
+    expect(shown).not.toContain('other approvals');
+  });
+
+  it('says that a vacancy with an unread record is tried again, then passed by', async () => {
+    const reason = 'vacancy_unreadable';
+    const { entries } = mountSaved([
+      { status: 'held', holdReason: reason, lastCheck: { ...failed, reason }, nextAt: 1_999_999_999 },
+      { lastCheck: { reason, passedUnreadable: 1 } },
+    ]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(2));
+    expect(entries()[0].textContent).toContain('could not read the saved record of the next vacancy');
+    expect(entries()[0].textContent).toContain('After five such checks it passes that vacancy by.');
+    expect(entries()[1].textContent).toContain('passed by one vacancy because its saved record could not be read');
+    expect(entries()[1].textContent).not.toContain('The latest vacancy needs review.');
+  });
+
+  it('names what cannot be read and keeps the other approvals', async () => {
+    const attempts = [{ attemptId: 'damaged', status: 'unreadable' }];
+    const { host, entries } = mountSaved([{ status: 'held', holdReason: 'approval_unreadable', attempts }], {
+      listed: { unreadable: [{ id: 'broken', campaignId: approved.campaignId }], unreadableSearchRecords: 2 } });
+    await vi.waitFor(() => expect(entries()).toHaveLength(2));
+    expect(entries()[0].textContent).toContain('This approval could not be read. Nothing is sent for it.');
+    expect(entries()[0].querySelector('button')).toBeNull();
+    expect(entries()[1].textContent).toContain('may be the one which keeps an employer out');
+    expect(entries()[1].textContent).toContain('One attempt of this approval could not be read. It may have been sent.');
+    expect(host.textContent).toContain('could not read 2 saved records of your searches');
+  });
+
+  it('does not call Gmail applications off beside only an unread approval', async () => {
+    const { host, entries } = mountSaved([], { listed: { unreadable: [{ id: 'broken', campaignId: 'unknown' }] } });
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(host.textContent).not.toContain('Automatic Gmail applications are off');
+  });
+
+  it('says that nothing can send while the application history cannot be read', async () => {
+    const { host } = mountSaved([], { listError: { code: 'history_unreadable' } });
+    await vi.waitFor(() => expect(host.textContent).toContain('no approval can send while this lasts'));
   });
 
   it('asks for a refresh, never a revocation, when the campaign cannot be read', async () => {

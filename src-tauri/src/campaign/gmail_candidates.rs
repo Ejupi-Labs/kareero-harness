@@ -67,9 +67,11 @@ pub(crate) fn options(root: &Path, goal: Uuid) -> Result<Vec<Class>> {
     };
     let mut statement = db
         .prepare(
-            "SELECT id,revision FROM campaigns WHERE json_extract(plan,'$.goalId')=?1
+            "SELECT id,revision FROM (SELECT rowid AS position,id,revision,
+           CASE WHEN json_valid(plan) THEN plan END AS plan FROM campaigns)
+         WHERE json_extract(plan,'$.goalId')=?1
          AND json_type(plan,'$.matching')='object' AND json_extract(plan,'$.expiresAt')>?2
-         ORDER BY rowid DESC LIMIT 20",
+         ORDER BY position DESC LIMIT 20",
         )
         .map_err(database_error)?;
     let rows = statement
@@ -80,10 +82,13 @@ pub(crate) fn options(root: &Path, goal: Uuid) -> Result<Vec<Class>> {
     let mut out = Vec::new();
     for row in rows {
         let (id, revision) = row.map_err(database_error)?;
-        let campaign = Uuid::parse_str(&id).map_err(|_| Error::StoreUnavailable)?;
+        let Ok(campaign) = Uuid::parse_str(&id) else {
+            continue;
+        };
         match class(root, goal, campaign, revision) {
             Ok(value) => out.push(value),
-            Err(Error::ReviewUnavailable) => (),
+            // A damaged plan is not offered and leaves the others.
+            Err(Error::ReviewUnavailable | Error::StoreUnavailable) => (),
             Err(error) => return Err(error),
         }
     }
@@ -94,8 +99,11 @@ pub(crate) fn next(root: &Path, approved: &Class, after: i64) -> Result<Option<(
     let db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
     let row: Option<(i64, String)> = db
         .query_row(
-            "SELECT cursor,assessment FROM (
-                SELECT rowid AS cursor,id AS assessment FROM requests WHERE rowid>?1
+            "WITH saved AS (SELECT rowid AS position,id,
+                CASE WHEN json_valid(receipt) THEN receipt END AS receipt
+                FROM requests WHERE rowid>?1)
+            SELECT cursor,assessment FROM (
+                SELECT position AS cursor,id AS assessment FROM saved WHERE 1
                   AND json_extract(receipt,'$.kind')='vacancy_assessment'
                   AND json_extract(receipt,'$.assessment.binding.goalId')=?2
                   AND json_extract(receipt,'$.assessment.binding.campaignId')=?3
@@ -103,8 +111,8 @@ pub(crate) fn next(root: &Path, approved: &Class, after: i64) -> Result<Option<(
                   AND json_extract(receipt,'$.assessmentOnlyReviewId') IS NULL
                   AND COALESCE(json_extract(receipt,'$.semanticState'),'')!='uncertain'
                 UNION ALL
-                SELECT rowid AS cursor,json_extract(receipt,'$.adoptAssessmentOnly.assessmentId')
-                  FROM requests WHERE rowid>?1
+                SELECT position AS cursor,json_extract(receipt,'$.adoptAssessmentOnly.assessmentId')
+                  FROM saved WHERE 1
                   AND json_extract(receipt,'$.kind')='retained_vacancy_adoption'
                   AND json_extract(receipt,'$.adoptAssessmentOnly.goalId')=?2
                   AND json_extract(receipt,'$.adoptAssessmentOnly.campaignId')=?3
@@ -126,6 +134,48 @@ pub(crate) fn next(root: &Path, approved: &Class, after: i64) -> Result<Option<(
         ))
     })
     .transpose()
+}
+
+/// Whether the saved assessment of a vacancy, or the saved search result under it,
+/// cannot be read while the campaigns, goals and profile facts all read. A store
+/// which cannot be read is no fault of the vacancy.
+pub(crate) fn unreadable(root: &Path, approved: &Class, assessment_id: Uuid) -> bool {
+    let read = || -> Result<bool> {
+        let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+        let tx = db.transaction().map_err(database_error)?;
+        GoalStore::new(root)
+            .get_existing_goal(&approved.goal_id.to_string())
+            .map_err(|_| Error::GoalUnavailable)?;
+        matching::selected_snapshot(root)?;
+        let binding = match matching::read_receipt(&tx, approved.campaign_id, assessment_id) {
+            Ok(receipt) => receipt.assessment.binding,
+            Err(Error::ReviewUnavailable) => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        // The transaction already holds its reading, so this fails only on the record.
+        Ok(verify::historical_attempt(
+            &tx,
+            binding.campaign_id,
+            binding.operation_id,
+            binding.revision,
+        )
+        .is_err())
+    };
+    read().unwrap_or(false)
+}
+
+/// How many saved records of the searches are not JSON, so that no vacancy comes
+/// from them.
+pub(crate) fn unreadable_records(root: &Path) -> Result<i64> {
+    let Some(db) = open(root, false)? else {
+        return Ok(0);
+    };
+    db.query_row(
+        "SELECT count(*) FROM requests WHERE NOT json_valid(receipt)",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(database_error)
 }
 
 /// Why the worker leaves every approval of a campaign revision waiting.
@@ -314,11 +364,13 @@ pub(crate) fn examples(
     let tx = db.transaction().map_err(database_error)?;
     let mut stmt = tx
         .prepare(
-            "SELECT id,json_extract(receipt,'$.assessment.binding.campaignId') FROM requests
+            "SELECT id,json_extract(receipt,'$.assessment.binding.campaignId')
+          FROM (SELECT rowid AS position,id,
+            CASE WHEN json_valid(receipt) THEN receipt END AS receipt FROM requests)
           WHERE json_extract(receipt,'$.kind')='vacancy_assessment'
             AND json_extract(receipt,'$.assessment.binding.goalId')=?1
             AND json_extract(receipt,'$.assessment.status')='eligible'
-          ORDER BY rowid DESC LIMIT 64",
+          ORDER BY position DESC LIMIT 64",
         )
         .map_err(database_error)?;
     let rows = stmt
@@ -329,17 +381,15 @@ pub(crate) fn examples(
     let mut out = Vec::new();
     for row in rows {
         let (id, campaign) = row.map_err(database_error)?;
-        let campaign = Uuid::parse_str(&campaign).map_err(|_| Error::StoreUnavailable)?;
-        let id = Uuid::parse_str(&id).map_err(|_| Error::StoreUnavailable)?;
+        let (Ok(campaign), Ok(id)) = (Uuid::parse_str(&campaign), Uuid::parse_str(&id)) else {
+            continue;
+        };
         let Some(class) = classes.iter().find(|class| class.campaign_id == campaign) else {
             continue;
         };
-        match qualified(root, &tx, class, id, at, EvidencePolicy::Reviewed) {
-            Ok((_, _, example)) => out.push(example),
-            Err(Error::ReviewUnavailable | Error::StaleRevision | Error::ConnectionUnavailable) => {
-                continue;
-            }
-            Err(error) => return Err(error),
+        // An example is only offered. A vacancy which cannot be read offers none.
+        if let Ok((_, _, example)) = qualified(root, &tx, class, id, at, EvidencePolicy::Reviewed) {
+            out.push(example);
         }
     }
     Ok(out)
