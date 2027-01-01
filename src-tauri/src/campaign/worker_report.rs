@@ -45,6 +45,18 @@ pub(super) struct Hold {
     pub failures: u64,
     pub at: i64,
     pub until: i64,
+    /// A search which may have reached the provider, whose answer was not confirmed saved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer_unsaved: bool,
+}
+
+/// The longest a hold lasts from its start, whatever the file says.
+const LONGEST: i64 = 3600;
+
+impl Hold {
+    pub(super) fn ends(&self) -> i64 {
+        self.until.min(self.at.saturating_add(LONGEST))
+    }
 }
 
 /// Something which went wrong, and when it first did.
@@ -75,10 +87,10 @@ impl Report {
     pub(super) fn held(&self, subject: &Subject, at: i64) -> bool {
         self.holds
             .iter()
-            .any(|hold| hold.subject == *subject && hold.at <= at && at < hold.until)
+            .any(|hold| hold.subject == *subject && hold.at <= at && at < hold.ends())
     }
 
-    fn fail(&mut self, subject: &Subject, at: i64) {
+    fn fail(&mut self, subject: &Subject, at: i64, answer_unsaved: bool) {
         let failures = self
             .holds
             .iter()
@@ -91,7 +103,7 @@ impl Report {
                 .holds
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, hold)| hold.until)
+                .min_by_key(|(_, hold)| hold.ends())
                 .map_or(0, |(index, _)| index);
             self.holds.remove(first);
         }
@@ -100,6 +112,7 @@ impl Report {
             failures,
             at,
             until: at.saturating_add(growing_delay(failures)),
+            answer_unsaved,
         });
     }
 
@@ -114,6 +127,8 @@ pub(super) struct Passing<'a> {
     at: i64,
     pub failed: Vec<Subject>,
     pub succeeded: Vec<Subject>,
+    /// What to hold if the search which was claimed fails.
+    pub claimed: Option<Subject>,
 }
 
 impl<'a> Passing<'a> {
@@ -123,6 +138,7 @@ impl<'a> Passing<'a> {
             at,
             failed: Vec::new(),
             succeeded: Vec::new(),
+            claimed: None,
         }
     }
 
@@ -180,7 +196,12 @@ impl Keeper {
     }
 
     pub(super) fn fail(&mut self, subject: &Subject, at: i64) {
-        self.report.fail(subject, at);
+        self.report.fail(subject, at, false);
+        self.save();
+    }
+
+    pub(super) fn answer_unsaved(&mut self, subject: &Subject, at: i64) {
+        self.report.fail(subject, at, true);
         self.save();
     }
 
@@ -281,6 +302,20 @@ mod tests {
         keeper.fail(&subject("one", 2), 4000);
         assert_eq!(keeper.report.holds.len(), 1);
         assert_eq!(read(dir.path()).unwrap().holds.len(), 1);
+    }
+
+    #[test]
+    fn a_hold_read_from_the_file_lasts_at_most_an_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = format!(
+            r#"{{"version":1,"holds":[{{"campaign":"one","revision":1,"controlRevision":1,
+                "failures":1,"at":100,"until":{}}}]}}"#,
+            i64::MAX
+        );
+        fs::write(dir.path().join(FILE), file).unwrap();
+        let report = read(dir.path()).unwrap();
+        assert!(report.held(&subject("one", 1), 3699));
+        assert!(!report.held(&subject("one", 1), 3700));
     }
 
     #[test]

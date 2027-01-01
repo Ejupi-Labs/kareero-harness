@@ -1224,8 +1224,7 @@ fn claim_passing(
     )? {
         Admission::Idle => Ok(None),
         Admission::Claimed(claim) => {
-            let db = open(root, false)?.ok_or(Error::StoreUnavailable)?;
-            let subject = search_subject(&db, &claim.campaign, claim.revision);
+            let subject = passing.claimed.take().ok_or(Error::StoreUnavailable)?;
             Ok(Some((*claim, subject)))
         }
         Admission::Replayed(_) => Err(Error::StoreUnavailable),
@@ -1368,7 +1367,11 @@ fn claim_in_goal(
             Err(error) => Err(error),
         };
         match (plan, &mut passing) {
-            (Ok(plan), _) => {
+            (Ok(plan), passing) => {
+                // Taken before the claim is saved: nothing may fail between the two.
+                if let Some(passing) = passing {
+                    passing.claimed = subject;
+                }
                 chosen = Some((campaign, revision, plan, due));
                 break;
             }

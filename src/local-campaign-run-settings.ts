@@ -13,7 +13,11 @@ export type RunSettings = Control & {
   /** What the worker on this device last wrote down about itself. */
   report?: WorkerReport;
 };
-export type WorkerHold = { foundJobs: boolean; failures: number; at: number; until: number };
+export type WorkerHold = {
+  foundJobs: boolean; failures: number; at: number; until: number;
+  /** A search which may have reached the provider, whose answer was not confirmed saved. */
+  answerUnsaved?: boolean;
+};
 export type WorkerNotice = { reason: string; at: number };
 export type WorkerReport = {
   startedAt?: number; ended?: WorkerNotice; store?: WorkerNotice; mail?: WorkerNotice;
@@ -76,6 +80,10 @@ const unreadableStores: Record<string, string> = {
 };
 /** One held search or check of found jobs. A time which has passed is never given as the next try. */
 export function workerHoldMessage(hold: WorkerHold) {
+  if (hold.answerUnsaved) {
+    return `A search of this campaign may have reached your provider, but at ${clockTime(hold.at)} Kareero could not confirm that its answer was saved. `
+      + 'It counts as a run and is not made again. Your other campaigns continue.';
+  }
   return (hold.foundJobs ? 'The check of jobs found by this campaign' : 'The search of this campaign')
     + ` could not be done at ${clockTime(hold.at)}.`
     + (hold.failures > 1 ? ` This happened ${hold.failures} times in a row.` : '')
@@ -98,28 +106,57 @@ export function workerEndMessage(report?: WorkerReport, device?: WorkerState | n
     return `${stopped} because Kareero could not read your ${store} for about half an hour. `
       + 'This worker sent nothing after that. Close and open Kareero, then start the worker again.';
   }
+  if (ended.reason === 'searches_save') {
+    return `${stopped} because Kareero could not save to your saved searches for about half an hour. `
+      + `This worker sent nothing after that. ${checkSaving}, then start the worker again.`;
+  }
+  if (ended.reason === 'stopped') return `${stopped} because it was asked to stop.`;
   if (ended.reason === 'gate_closed') {
     return `${stopped} because it was paused or removed on this device, or Kareero was updated.`;
   }
   if (ended.reason === 'stop_listener') {
     return `${stopped} because it could no longer be asked to stop. Start the worker again.`;
   }
-  return `${stopped} because it was asked to stop.`;
+  return `${stopped} for a reason which this version of Kareero does not know. Start the worker again.`;
 }
-/** What the running or last worker met which concerns every campaign on this device. */
-export function workerTroubleMessages(report?: WorkerReport): string[] {
+const checkSaving = 'Check that the disk has free space and that no other program holds or protects the Kareero data folder';
+/**
+ * What the running or last worker met which concerns every campaign on this device.
+ * Without a device state, Kareero cannot see whether a worker still runs.
+ */
+export function workerTroubleMessages(report?: WorkerReport, device?: WorkerState | null): string[] {
   if (!report) return [];
   const messages: string[] = [];
   const { store, mail, ended, unreadablePlans: plans, unreadableRecords: records } = report;
+  const over = device ? !device.running : false;
   if (!ended && store) {
-    messages.push(`The worker could not read your ${unreadableStores[store.reason] ?? 'saved data'} at ${clockTime(store.at)}. `
-      + 'This worker searches and sends nothing while this lasts. It keeps trying and stops after about half an hour.');
+    const met = store.reason === 'searches_save' ? 'save to your saved searches'
+      : `read your ${unreadableStores[store.reason] ?? 'saved data'}`;
+    const check = store.reason === 'searches_save' ? ` ${checkSaving}.` : '';
+    if (over) {
+      messages.push(`Before it ended, the worker could not ${met}, first at ${clockTime(store.at)}.${check}`);
+    } else {
+      messages.push(`The worker could not ${met} at ${clockTime(store.at)}. `
+        + (device ? 'This worker searches and sends nothing while this lasts. It keeps trying and stops after about half an hour.'
+          : 'A running worker searches and sends nothing while this lasts, and stops after about half an hour of it.')
+        + check);
+    }
   }
   if (!ended && mail) {
-    messages.push(mail.reason === 'history_unreadable'
-      ? `Mail waits since ${clockTime(mail.at)}: Kareero could not read your application history, so no approval sends while this lasts. `
-        + 'Close Kareero and open it again if this stays.'
-      : `The worker could not finish its mail check at ${clockTime(mail.at)}. Your Gmail approvals show what each approval did.`);
+    const history = mail.reason === 'history_unreadable';
+    const again = ' Close Kareero and open it again if this stays.';
+    if (over) {
+      messages.push(history
+        ? `Before it ended, the worker could not read your application history, first at ${clockTime(mail.at)}, and mail waited.`
+        : `Before it ended, the worker could not finish its mail check at ${clockTime(mail.at)}. Your Gmail approvals show what each approval did.`);
+    } else if (history) {
+      messages.push((device
+        ? `Mail waits since ${clockTime(mail.at)}: Kareero could not read your application history, so no approval sends while this lasts.`
+        : `At its last check the worker could not read your application history, first at ${clockTime(mail.at)}. No approval sends while this lasts.`)
+        + again);
+    } else {
+      messages.push(`The worker could not finish its mail check at ${clockTime(mail.at)}. Your Gmail approvals show what each approval did.`);
+    }
   }
   if (plans > 0) {
     messages.push(plans === 1 ? 'One saved search plan on this device cannot be read. Nothing is searched for it.'
@@ -147,6 +184,7 @@ function workerReport(value: unknown): WorkerReport | undefined {
 }
 function workerHold(value: unknown): value is WorkerHold {
   return object(value) && typeof value.foundJobs === 'boolean' && integer(value.failures)
+    && (value.answerUnsaved === undefined || typeof value.answerUnsaved === 'boolean')
     && integer(value.at) && integer(value.until);
 }
 function control(value: unknown): value is Control & Record<string, unknown> {

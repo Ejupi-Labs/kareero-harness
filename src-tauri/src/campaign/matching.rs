@@ -877,3 +877,29 @@ fn eligible_campaign_assessment(
         .ok_or(Error::ReviewUnavailable)?;
     Ok((eligibility, latest))
 }
+
+#[cfg(test)]
+mod debit_tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_record_which_is_not_json_does_not_stop_the_count_of_model_questions() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE requests(id TEXT PRIMARY KEY, digest TEXT, receipt TEXT);
+             INSERT INTO requests VALUES('unreadable','digest','{');",
+        )
+        .unwrap();
+        let input = Assess {
+            version: 1,
+            request_id: Uuid::new_v4(),
+            campaign_id: Uuid::new_v4(),
+            expected_revision: 1,
+            operation_id: Uuid::new_v4(),
+            verification_id: Uuid::new_v4(),
+            proposed_quotes: Vec::new(),
+        };
+        let tx = db.transaction().unwrap();
+        assert_eq!(debit_available(&tx, &input, 1), Ok(()));
+    }
+}

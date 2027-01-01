@@ -3,6 +3,7 @@ use super::*;
 use crate::goal_agent::gmail_mandate;
 use crate::goals::ErrorCode;
 use crate::profile_fact_store::ProfileFactStore;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
 
 pub(super) const CONTROL_SCHEMA: &str = "CREATE TABLE campaign_controls(campaign TEXT PRIMARY KEY REFERENCES campaigns(id), plan_revision INTEGER NOT NULL, revision INTEGER NOT NULL CHECK(revision>0), background_enabled INTEGER NOT NULL CHECK(background_enabled IN (0,1)), paused INTEGER NOT NULL CHECK(paused IN (0,1))) STRICT";
@@ -387,8 +388,12 @@ pub(super) fn list_for_goal(root: &Path, input: GoalControls) -> Result<Value> {
                         && hold.subject.control_revision == control.control_revision
                 })
                 .map(|hold| {
-                    json!({"foundJobs":hold.subject.operation.is_some(),"failures":hold.failures,
-                        "at":hold.at,"until":hold.until})
+                    let mut shown = json!({"foundJobs":hold.subject.operation.is_some(),
+                        "failures":hold.failures,"at":hold.at,"until":hold.ends()});
+                    if hold.answer_unsaved {
+                        shown["answerUnsaved"] = json!(true);
+                    }
+                    shown
                 })
                 .collect::<Vec<_>>();
             let mut row = json!({"campaignId":id,"revision":revision,"unsettled":unsettled,
@@ -788,8 +793,42 @@ fn shared_stores(root: &Path) -> std::result::Result<(), &'static str> {
         .map_err(|_| "profile_facts")
 }
 
-/// Hold what failed and release what succeeded, unless a shared store stopped
-/// reading meanwhile: then no record is at fault and nothing is held.
+/// Whether every saved record and page of the searches can be read.
+fn searches_read_whole(root: &Path) -> Result<()> {
+    if let Some(mut db) = open(root, false)? {
+        let tx = db.transaction().map_err(database_error)?;
+        super::gmail_candidates::read_every_record(&tx)?;
+        super::gmail_candidates::check_pages(&tx)?;
+    }
+    Ok(())
+}
+
+/// Whether a write to the searches is committed. It writes back the version
+/// which is there, so that nothing saved changes.
+fn searches_save(root: &Path) -> Result<()> {
+    if let Some(mut db) = open(root, false)? {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(database_error)?;
+        let version: i64 = tx
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(database_error)?;
+        tx.pragma_update(None, "user_version", version)
+            .map_err(database_error)?;
+        tx.commit().map_err(database_error)?;
+    }
+    Ok(())
+}
+
+/// Asked after an error. Only when this succeeds is a record at fault.
+fn stores_sound(root: &Path) -> std::result::Result<(), &'static str> {
+    shared_stores(root)?;
+    searches_read_whole(root).map_err(|_| "searches")?;
+    searches_save(root).map_err(|_| "searches_save")
+}
+
+/// Hold what failed and release what succeeded. When something failed and a store is
+/// not sound, no record is at fault and nothing is held.
 fn settle(
     root: &Path,
     keeper: &mut Keeper,
@@ -798,7 +837,7 @@ fn settle(
     at: i64,
 ) -> std::result::Result<(), Turn> {
     if !failed.is_empty() {
-        shared_stores(root).map_err(Turn::Unreadable)?;
+        stores_sound(root).map_err(Turn::Unreadable)?;
     }
     for subject in &failed {
         keeper.fail(subject, at);
@@ -867,7 +906,7 @@ where
         Ok(Some(step)) => step,
         Ok(None) => return Ok(false),
         Err(_) => {
-            shared_stores(root).map_err(Turn::Unreadable)?;
+            stores_sound(root).map_err(Turn::Unreadable)?;
             return Ok(false);
         }
     };
@@ -899,31 +938,50 @@ where
     let report = keeper.report.clone();
     let mut passing = Passing::new(&report, at);
     let claim = gate.admit(|| claim_passing(root, at, &mut passing))?;
-    settle(root, keeper, passing.failed, Vec::new(), at)?;
+    let mut failed = passing.failed;
     let (claim, subject) = match claim {
         Ok(Some(claim)) => claim,
-        Ok(None) => return Ok(()),
-        Err(_) => {
-            shared_stores(root).map_err(Turn::Unreadable)?;
+        nothing => {
+            settle(root, keeper, failed, Vec::new(), at)?;
+            if nothing.is_err() {
+                stores_sound(root).map_err(Turn::Unreadable)?;
+            }
             return Ok(());
         }
     };
-    let receipt = settle_due(
-        root,
-        claim,
-        &steps.clock,
-        &steps.check_binding,
-        &steps.discover,
-    )
+    // The claim is saved, so its search is made before anything can end the turn.
+    let reached = AtomicBool::new(false);
+    let receipt = settle_due(root, claim, &steps.clock, &steps.check_binding, |work| {
+        let search = (steps.discover)(work);
+        let reached = &reached;
+        async move {
+            let result = search.await;
+            let sent_nothing = matches!(
+                result,
+                DiscoveryResult::NotDispatched | DiscoveryResult::NotConnected
+            );
+            reached.store(!sent_nothing, Ordering::Relaxed);
+            result
+        }
+    })
     .await;
     let at = (steps.clock)();
     gate.searched(at, &receipt);
-    let (failed, succeeded) = if receipt.is_ok() {
-        (Vec::new(), vec![subject])
+    let mut succeeded = Vec::new();
+    let unsaved = receipt.is_err() && reached.load(Ordering::Relaxed);
+    if unsaved {
+        // What happened to the search, which stays true beside a store which fails.
+        keeper.answer_unsaved(&subject, at);
+    } else if receipt.is_ok() {
+        succeeded.push(subject);
     } else {
-        (vec![subject], Vec::new())
-    };
-    settle(root, keeper, failed, succeeded, at)
+        failed.push(subject);
+    }
+    settle(root, keeper, failed, succeeded, at)?;
+    if unsaved {
+        stores_sound(root).map_err(Turn::Unreadable)?;
+    }
+    Ok(())
 }
 
 /// The device gate of the installed Windows worker.

@@ -44,7 +44,7 @@ The terminal worker and the installed Windows worker run the same turn. Only the
 
 A turn does this in order:
 
-1. Open the shared stores: the saved searches, the goals, the profile facts and, on Windows, the device files. When one cannot be read, or the searches [cannot be saved](#a-record-or-a-store), do nothing else, hold no record, note the store and count the turn. A store which does not exist yet is not unreadable.
+1. Open the shared stores: the saved searches, the goals, the profile facts and, on Windows, the device files. When one cannot be read, here or [after an error](#a-record-or-a-store), do nothing else, hold no record, note the store and count the turn. A store which does not exist yet is not unreadable.
 2. Do one step for found jobs. A job set which is held or cannot be read is passed over and the next one is tried in the same turn.
 3. When there was no such step, or it failed, run one due search. A plan which is held, damaged or behind a damaged earlier run is passed over and the next due plan is claimed.
 4. Do one mail turn. The mail turn returns no error to the worker.

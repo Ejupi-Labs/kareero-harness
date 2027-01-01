@@ -371,7 +371,7 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
       }
     }
     const end = workerEndMessage(campaignState?.report, device);
-    for (const message of [...(end ? [end] : []), ...workerTroubleMessages(campaignState?.report)]) {
+    for (const message of [...(end ? [end] : []), ...workerTroubleMessages(campaignState?.report, device)]) {
       worker.append(element('p', message));
     }
     body.append(worker);

@@ -164,6 +164,19 @@ impl Profile {
 
     /// The worker until it has made `turns` mail turns, with the clock at `at`.
     fn run(&self, gate: &impl Gate, pace: Pace, at: i64, turns: usize, seen: &Seen) -> Result<()> {
+        self.run_reading(gate, pace, at, turns, seen, || ())
+    }
+
+    /// The same, with something which happens while a page is being read.
+    fn run_reading(
+        &self,
+        gate: &impl Gate,
+        pace: Pace,
+        at: i64,
+        turns: usize,
+        seen: &Seen,
+        during_read: impl Fn(),
+    ) -> Result<()> {
         let root = self.root();
         let finished = tokio::sync::Notify::new();
         let steps = Steps {
@@ -178,6 +191,7 @@ impl Profile {
                     panic!("unexpected route")
                 };
                 seen.reads.borrow_mut().push(request.source_url.clone());
+                during_read();
                 std::future::ready(verify::RouteOutcome::Greenhouse(posting(
                     request.source_url,
                 )))
@@ -337,6 +351,12 @@ fn a_damaged_record_of_one_goal_leaves_the_other_goal_its_page_assessment_search
                     .all(|hold| hold.subject.campaign == damaged.to_string() && hold.failures == 1),
                 "{case}"
             );
+            if case == "a damaged search result" {
+                assert!(
+                    holds.iter().any(|hold| hold.subject.operation.is_some()),
+                    "{case}"
+                );
+            }
             if case.starts_with("a plan") || case == "a damaged earlier run" {
                 assert!(!seen.searches.borrow().contains(&damaged_goal), "{case}");
                 assert!(!holds.is_empty(), "{case}");
@@ -520,4 +540,240 @@ fn an_answer_which_cannot_be_saved_at_once_is_saved_at_a_later_try() {
         )
         .unwrap();
     assert_eq!(saved, (2, "completed".into()));
+}
+
+/// Overwrite the page on which a table of the searches begins, and no other.
+fn damage_table(root: &Path, table: &str) {
+    let db = Connection::open(root.join(FILE)).unwrap();
+    let page: u32 = db
+        .query_row(
+            "SELECT rootpage FROM sqlite_schema WHERE name=?1",
+            [table],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let size: u32 = db
+        .pragma_query_value(None, "page_size", |row| row.get(0))
+        .unwrap();
+    drop(db);
+    let mut bytes = fs::read(root.join(FILE)).unwrap();
+    let (page, size) = (page as usize, size as usize);
+    bytes[(page - 1) * size..page * size].fill(b'x');
+    fs::write(root.join(FILE), bytes).unwrap();
+}
+
+fn overwrite(path: &Path) {
+    let length = fs::read(path).unwrap().len();
+    fs::write(path, vec![b'x'; length]).unwrap();
+}
+
+#[test]
+fn a_damaged_part_of_the_searches_holds_no_record_and_stops_the_searches() {
+    for table in ["requests", "attempts"] {
+        let profile = Profile::new();
+        profile.goal(1, 5);
+        profile.goal(2, 6);
+        damage_table(profile.root(), table);
+        let seen = Seen::default();
+        assert_eq!(
+            profile.run(&DeviceGate::default(), AT_ONCE, 20, 1, &seen),
+            Err(Error::StoreUnavailable),
+            "{table}"
+        );
+        let report = profile.report();
+        assert_eq!(report.ended.unwrap().reason, "searches", "{table}");
+        assert!(report.holds.is_empty(), "{table}");
+        assert!(seen.searches.borrow().is_empty(), "{table}");
+        assert_eq!(seen.mail_turns.get(), 0, "{table}");
+    }
+}
+
+/// Keeps the searches from being saved until the worker has said so.
+struct Reading<'a> {
+    root: &'a Path,
+    reader: RefCell<Option<Connection>>,
+    said: RefCell<Option<String>>,
+}
+
+impl Gate for Reading<'_> {
+    fn admit<T>(&self, step: impl FnOnce() -> T) -> std::result::Result<T, Refused> {
+        if let Some(notice) = worker_report::read(self.root).and_then(|report| report.store) {
+            *self.said.borrow_mut() = Some(notice.reason);
+            self.reader.borrow_mut().take();
+        }
+        Ok(step())
+    }
+}
+
+#[test]
+fn searches_which_cannot_be_saved_hold_no_record_and_are_named() {
+    let profile = Profile::new();
+    let (goal, _) = profile.goal(1, 5);
+    let reader = Connection::open(profile.root().join(FILE)).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    reader
+        .query_row("SELECT count(*) FROM campaigns", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
+    let gate = Reading {
+        root: profile.root(),
+        reader: RefCell::new(Some(reader)),
+        said: RefCell::new(None),
+    };
+    let seen = Seen::default();
+    profile.run(&gate, AT_ONCE, 20, 6, &seen).unwrap();
+    assert_eq!(gate.said.borrow().as_deref(), Some("searches_save"));
+    let report = profile.report();
+    assert!(report.holds.is_empty() && report.store.is_none());
+    assert_eq!(seen.reads.borrow().len(), 1);
+    assert_eq!(*seen.searches.borrow(), vec![goal]);
+}
+
+#[test]
+fn a_busy_device_lock_is_not_counted() {
+    let profile = Profile::new();
+    profile.goal(1, 5);
+    let busy = (0..10).flat_map(|_| [None, Some(Refused::Busy)]);
+    let seen = Seen::default();
+    profile
+        .run(&DeviceGate::answering(busy), AT_ONCE, 20, 1, &seen)
+        .unwrap();
+    assert_eq!(profile.report().ended.unwrap().reason, "stopped");
+}
+
+#[test]
+fn found_jobs_which_fail_are_held_with_a_growing_delay() {
+    let profile = Profile::new();
+    let (_, campaign) = profile.goal(1, 5);
+    // The page is read, and what it gave cannot be saved beside the damaged result.
+    let seen = Seen::default();
+    profile
+        .run_reading(&DeviceGate::default(), AT_ONCE, 100, 1, &seen, || {
+            profile.change(
+                "UPDATE attempts SET evidence='{' WHERE campaign=?1",
+                campaign,
+            );
+        })
+        .unwrap();
+    assert_eq!(seen.reads.borrow().len(), 1);
+    let found = || {
+        let holds = profile.report().holds;
+        let hold = holds.iter().find(|hold| hold.subject.operation.is_some());
+        hold.map(|hold| (hold.failures, hold.at, hold.until))
+    };
+    assert_eq!(found(), Some((1, 100, 160)));
+    // New workers keep the delay, and the selection which fails counts like the step.
+    for (at, expected) in [(159, (1, 100, 160)), (160, (2, 160, 280))] {
+        let seen = Seen::default();
+        profile
+            .run(&DeviceGate::default(), AT_ONCE, at, 3, &seen)
+            .unwrap();
+        assert!(seen.reads.borrow().is_empty());
+        assert_eq!(found(), Some(expected), "{at}");
+    }
+}
+
+#[test]
+fn a_store_which_stops_reading_during_a_step_holds_nothing() {
+    let profile = Profile::new();
+    profile.goal(1, 5);
+    let seen = Seen::default();
+    let ended = profile.run_reading(&DeviceGate::default(), AT_ONCE, 20, 1, &seen, || {
+        overwrite(&profile.root().join("goals.sqlite3"));
+    });
+    assert_eq!(ended, Err(Error::StoreUnavailable));
+    let report = profile.report();
+    assert_eq!(report.ended.unwrap().reason, "goals");
+    assert!(report.holds.is_empty());
+}
+
+/// Damages the goals as soon as a search has been claimed.
+struct AfterClaim<'a>(&'a Path, Cell<bool>);
+
+impl Gate for AfterClaim<'_> {
+    fn admit<T>(&self, step: impl FnOnce() -> T) -> std::result::Result<T, Refused> {
+        let value = step();
+        let claimed: i64 = Connection::open(self.0.join(FILE))
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM attempts WHERE status='claimed'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if claimed > 0 && !self.1.replace(true) {
+            overwrite(&self.0.join("goals.sqlite3"));
+        }
+        Ok(value)
+    }
+}
+
+#[test]
+fn a_claimed_search_is_made_when_a_store_fails_right_after_the_claim() {
+    let profile = Profile::new();
+    let (_, damaged) = profile.goal(1, 5);
+    let (goal, _) = profile.goal(2, 6);
+    profile.change(
+        "UPDATE campaigns SET plan=json_set(plan,'$.unknown',1) WHERE id=?1",
+        damaged,
+    );
+    let seen = Seen::default();
+    let gate = AfterClaim(profile.root(), Cell::new(false));
+    assert!(profile.run(&gate, AT_ONCE, 20, 20, &seen).is_err());
+    assert_eq!(*seen.searches.borrow(), vec![goal]);
+    let db = open(profile.root(), false).unwrap().unwrap();
+    let claimed: i64 = db
+        .query_row(
+            "SELECT count(*) FROM attempts WHERE status='claimed'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(claimed, 0);
+}
+
+#[test]
+fn an_answer_is_saved_beside_a_damaged_earlier_run() {
+    let profile = Profile::new();
+    let (_, campaign) = profile.goal(1, 5);
+    let root = profile.root();
+    let claimed = claim(root, 20, worker::Mode::Manual).unwrap().unwrap();
+    profile.change(
+        "INSERT INTO attempts VALUES('00000000-0000-4000-8000-000000000001',?1,1,4,4,'uncertain','{')",
+        campaign,
+    );
+    let receipt = finish(root, claimed, DiscoveryResult::Uncertain).unwrap();
+    assert_eq!(receipt["status"], "uncertain");
+}
+
+#[test]
+fn a_damaged_result_of_another_goal_leaves_a_saved_job_readable() {
+    let profile = Profile::new();
+    let (_, damaged) = profile.goal(1, 5);
+    let (_, campaign) = profile.goal(2, 6);
+    let seen = Seen::default();
+    profile
+        .run(&DeviceGate::default(), AT_ONCE, 20, 6, &seen)
+        .unwrap();
+    profile.change(
+        "UPDATE attempts SET evidence='{' WHERE campaign=?1",
+        damaged,
+    );
+    let mut db = open(profile.root(), false).unwrap().unwrap();
+    let tx = db.transaction().unwrap();
+    let id: String = tx
+        .query_row(
+            "SELECT id FROM requests WHERE json_extract(receipt,'$.kind')='vacancy_assessment'
+             AND json_extract(receipt,'$.assessment.binding.campaignId')=?1",
+            [campaign.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let saved = matching::read_receipt(&tx, campaign, Uuid::parse_str(&id).unwrap()).unwrap();
+    assert!(
+        verify::load_for_matching(&tx, &saved.assessment.binding)
+            .unwrap()
+            .is_some()
+    );
 }

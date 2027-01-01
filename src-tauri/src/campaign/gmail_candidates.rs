@@ -191,24 +191,37 @@ pub(crate) fn unreadable(
     if damaged {
         // Some of these readings go through every saved row. A damaged part which
         // belongs to another vacancy fails them too, and then this one is not at fault.
-        tx.query_row(
-            "SELECT (SELECT count(json_valid(evidence)) FROM attempts)
-                + (SELECT count(json_valid(receipt)) FROM requests)",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(database_error)?;
+        read_every_record(&tx)?;
     }
-    // A damaged index can make a saved record look absent, without any error.
-    let sound = tx
+    check_pages(&tx)?;
+    Ok(damaged)
+}
+
+/// Read every saved run and request, so that a damaged part of either is an error.
+pub(super) fn read_every_record(db: &Connection) -> Result<()> {
+    db.query_row(
+        "SELECT (SELECT count(json_valid(evidence)) FROM attempts)
+            + (SELECT count(json_valid(receipt)) FROM requests)",
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(drop)
+    .map_err(database_error)
+}
+
+/// The store's own check of its pages. A damaged index can make a saved record look
+/// absent, without any error.
+pub(super) fn check_pages(db: &Connection) -> Result<()> {
+    let sound = db
         .query_row("PRAGMA integrity_check(1)", [], |row| {
             row.get::<_, String>(0)
         })
         .map_err(database_error)?;
-    if sound != "ok" {
-        return Err(Error::StoreUnavailable);
+    if sound == "ok" {
+        Ok(())
+    } else {
+        Err(Error::StoreUnavailable)
     }
-    Ok(damaged)
 }
 
 /// How many saved records of the searches are not JSON, or are assessments which
