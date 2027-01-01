@@ -337,7 +337,7 @@ fn an_imported_history_and_an_older_official_packet_are_named() {
     assert!(ways(&f, &packet).earlier.applications.is_empty());
 
     let rows = serde_json::json!({"version":1,"rows":[
-        {"source":"elsewhere","posting":"synthetic-77","url":address,"kind":"apply","status":"sent"}]});
+        {"source":"https://jobs.lever.co","posting":posting,"kind":"apply","status":"sent"}]});
     let imported = inspect_history_document(
         "previous-applications.json",
         &inspect_history(rows.to_string().into_bytes()).unwrap(),
@@ -355,7 +355,7 @@ fn an_imported_history_and_an_older_official_packet_are_named() {
         )
         .unwrap();
     let mapping = serde_json::json!({
-        "sourceAuthority":"source","postingId":"posting","advertisedUrl":"url","outcome":"status",
+        "sourceAuthority":"source","postingId":"posting","outcome":"status",
         "reportedValues":["sent"],"uncertainValues":[],"recordKind":"kind",
         "applicationValues":["apply"]});
     let input = serde_json::from_value(serde_json::json!({"version":1,
