@@ -11,6 +11,10 @@ Each folder is the private data folder, or a part of it, written by an earlier p
 
 The search records (`campaigns.sqlite3`) are left out. Reading a saved document does not use them.
 
+## Layouts with and without a saved file
+
+The store of reviewed materials (`campaign-reviewed-materials.sqlite3`) has had layouts 1 to 7, and today's is 7. `reviewed-letter-and-cv` holds layout 1 and `edited-letter-and-cv` layout 5. Layouts 2, 3, 4 and 6 have no saved file. For every earlier layout, the test `every_earlier_layout_keeps_every_row_when_upgraded` in `src/campaign_materials/storage_schema.rs` makes an empty store from today's table definitions, puts one invented row in every table, upgrades it and compares every row. It does not show that today's code reads what an earlier version wrote in those layouts.
+
 ## How they were made
 
 Export the commit with `git archive <commit>` into an empty folder, make `dist/index.html` there (the build only needs it to exist) and apply `generators/<commit>.patch`. The patches change tests only: they keep what a test wrote. Then run, in that folder, with `OUT` an empty folder for each command:
