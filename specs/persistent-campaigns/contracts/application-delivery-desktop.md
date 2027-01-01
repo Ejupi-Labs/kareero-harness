@@ -127,7 +127,7 @@ Every page which shows a saved packet asks the read above and leads only to ways
 
 - The browser form page of a Campaign job shows them beside the form. **Review with Gmail** is disabled, with the sentence of the table, while Gmail cannot be used.
 - The packet page of a Panta job shows them beside **Use packet for Gmail review**, which is disabled in the same way.
-- The page of a saved captured, typed or older packet shows them in the place of the former button which always opened the test portal. **Review with Gmail** leads into the Agent session of the goal with that saved version chosen. From a saved browser listing it first shows the Word attachments, which lead on to the Agent session. Inside the Agent session the button stays **Use this version in agent session**.
+- The page of a saved captured, typed or older packet shows them in the place of the former button which always opened the test portal. **Review with Gmail** leads into the Agent session of the goal with that saved version chosen. Campaign or Panta documents which that session had chosen for mail before are put aside, so that the email form shown is the one of this version. From a saved browser listing it first shows the Word attachments, which lead on to the Agent session. Inside the Agent session the button stays **Use this version in agent session**.
 
 **What each page shows.**
 
@@ -136,7 +136,13 @@ Every page which shows a saved packet asks the read above and leads only to ways
 - **Earlier applications:** each is named with where it is listed, its goal and whether it was confirmed, and with the button which opens that place. A form which was sent from other saved documents is opened from the browser form page only. The imported history and a reservation which no list shows are named without a button. When a record could not be read, the page says that there may be an earlier application it cannot show.
 - **Test portal:** nothing at all, unless the pairing is `paired` or `damaged`, or an attempt is `recorded`. A recorded attempt always has its button, so that it can be settled.
 
-A refusal which says that an application is already recorded reads the ways again and names the place where that application is listed, for opening, placement and submission.
+**Leaving a packet page.** A button which opens another place asks like every other way out. Unsaved edits and a kept draft are asked about first, and an unfinished email holds the person, with the sentence the Agent session uses for its own buttons. This is the same for a packet page opened inside the Agent session, also under a saved listing. The applications of the goal whose session is open are on that screen already: the button moves to them and nothing is left.
+
+**An earlier application on the browser form page.** While the ways name an earlier application, a new form cannot be placed. The page then offers no inspection, setup or form, and does not ask for a tab. It says that Kareero will not open a browser form for this job while an application for it is recorded.
+
+**Beside the disabled button.** On the browser form page the sentence which disables **Review with Gmail** stands beside that button. A browser form of other saved documents which cannot be opened is said on the page, where it can be read.
+
+A refusal which says that an application is already recorded reads the ways again and names the place where that application is listed, for opening, placement and submission. When the ways could not be read then, and are read later, the sentence follows what was read.
 
 If the ways cannot be read, the packet page of a captured, typed or older job keeps its copies and its way back, says that the ways could not be read and offers to read them again. The browser form page and the Panta packet page keep their own buttons, whose reviews check everything themselves.
 
