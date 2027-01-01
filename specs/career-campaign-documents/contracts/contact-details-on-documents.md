@@ -73,6 +73,7 @@ Career profile offers **Name and contact details**. The page says in one sentenc
 - A save which is refused, fails or cannot be confirmed keeps every typed word. After a lost reply the page reads the saved details to learn whether the save took effect.
 - A refusal says what happened and what the person can do. For a full disk: free some space. For a missing permission: give the account permission to read or write in Kareero's data folder. For something standing in a file's place: move away the folder or link named after the contact details. Without a known reason the page offers to try again.
 - When the details were changed elsewhere, the page shows the saved ones and asks whether to replace them or to drop what was typed.
+- A save which could not be confirmed can arrive later. When a further save then finds saved exactly what this page itself sent, the page does not say that the details were changed elsewhere. It says that its earlier save did arrive, and offers the same two choices only if what is typed differs from it.
 - When the saved file is damaged, the page says so and the save button says that it replaces them.
 
 After **Discard changes** the focus is on the button of Career profile which opens this page. Keyboard focus moves to the heading on arrival and to the first refused field after a refusal. After a save made with the button it moves to the outcome, unless the person has moved on in the meantime; a save made with Enter from a field leaves the focus in that field and announces the outcome.
@@ -101,7 +102,7 @@ The way of writing files without details stays byte for byte and is used for eve
 |---|---|
 | CV | The name as the title. Then email, phone, place and each free line, one body line each. Then the job title as the smaller heading. Then the rest, unchanged |
 | Letter | The letter as it is. Then, after the closing, the name, email, phone, place and each free line, one body line each |
-| Two-column CV | The name as the title, then email, phone, place and each free line across the full width, then the lines which were there before, the job title among them in the same style as before. [Its contract](../../compose-graphical-cv-variant/contracts/save-two-column-cv.md#name-and-contact-details) says more |
+| Two-column CV | The name as the title, then email, phone, place and each free line across the full width, then the lines which were there before, the job title among them in bold with space before it. [Its contract](../../compose-graphical-cv-variant/contracts/save-two-column-cv.md#name-and-contact-details) says more |
 
 A CV without a name starts with the other details, and its job title is still the smaller heading. An absent value gives no line. Each value stays one whole paragraph, however long it is, and no label and no hyperlink is added.
 
