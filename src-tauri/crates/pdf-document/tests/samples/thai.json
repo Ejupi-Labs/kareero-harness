@@ -1,0 +1,36 @@
+{
+ "sample": "thai",
+ "script": "Thai",
+ "language": "th",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Thai"],
+ "breaks_without_space": true,
+ "cv": [
+  {"style": "title", "text": "กมลวรรณ ป่าสายใจ"},
+  {"style": "body", "text": "ผู้จัดการส\u0e33นักงาน เวลมอรา"},
+  {"style": "heading", "text": "ประสบการณ์"},
+  {"style": "body", "text": "2021 - 2026 ผู้จัดการส\u0e33นักงาน บริษัทตัมซารี"},
+  {"style": "body", "text": "ฉันดูแลงานประจ\u0e33วันของทีมเล็กๆ"},
+  {"style": "body", "text": "ฉันตรวจค\u0e33สั่งซื้อและตอบค\u0e33ถามลูกค้า"},
+  {"style": "heading", "text": "การศึกษา"},
+  {"style": "body", "text": "2018 ประกาศนียบัตรการบริหารธุรกิจ วิทยาลัยออร์เวนา"},
+  {"style": "heading", "text": "ภาษา"},
+  {"style": "body", "text": "ฉันพูดภาษาไทยและภาษาอังกฤษได้"},
+  {"style": "body", "text": "ฉันจัดน้\u0e33ดื่มและสั่งสินค้าเข้าส\u0e33นักงาน"}
+ ],
+ "letter": [
+  {"style": "title", "text": "กมลวรรณ ป่าสายใจ"},
+  {"style": "body", "text": "ถึง บริษัทตัมซารี เวลมอรา"},
+  {"style": "body", "text": "เรียน คุณสุดารัตน์"},
+  {"style": "body", "text": "ฉันอยากท\u0e33งานกับบริษัทของคุณ ฉันมีประสบการณ์ห้าปี ฉันเริ่มงานได้ในเดือนมีนาคม ฉันดูแลงานประจ\u0e33วันของทีมเล็กๆ ฉันตรวจค\u0e33สั่งซื้อและตอบค\u0e33ถามลูกค้า", "may_wrap": true},
+  {"style": "body", "text": "ขอบคุณที่สละเวลา"},
+  {"style": "body", "text": "ขอแสดงความนับถือ"},
+  {"style": "body", "text": "กมลวรรณ ป่าสายใจ"}
+ ],
+ "hard_cases": [
+  {"name": "sara am", "code_points": "U+0E33", "document": "cv", "line": 1},
+  {"name": "sara am under a tone mark", "code_points": "U+0E49 U+0E33", "document": "cv", "line": 10},
+  {"name": "tone mark above a vowel", "code_points": "U+0E31 U+0E48", "document": "cv", "line": 5}
+ ]
+}
