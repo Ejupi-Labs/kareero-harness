@@ -865,6 +865,17 @@ fn umlauts_written_as_two_letters_still_match_in_both_directions() {
         ("MUELLERBAU", "M\u{fc}ller Bau"),
         // Written with a letter and combining dots.
         ("Mueller", "Mu\u{308}ller"),
+        // Each dotted letter is read on its own.
+        ("Mueller Kohler", "M\u{fc}ller K\u{f6}hler"),
+        ("Muller Koehler", "M\u{fc}ller K\u{f6}hler"),
+        ("Baeckerei Muller", "B\u{e4}ckerei M\u{fc}ller"),
+        ("M\u{fc}ller B\u{e4}ckerei", "Mueller Baeckerei"),
+        ("MuellerKohler", "M\u{fc}ller K\u{f6}hler"),
+        ("Muellerkohlerbau", "M\u{fc}ller K\u{f6}hler Bau"),
+        // The next word begins with `e`, after the one the dots stand for.
+        ("Malmoe", "Malm\u{f6} Energi"),
+        ("Jyvaeskylae", "Jyv\u{e4}skyl\u{e4} Energia"),
+        ("Aloe", "Al\u{f6} Energy"),
     ]
     .into_iter()
     .enumerate()
@@ -879,12 +890,31 @@ fn umlauts_written_as_two_letters_still_match_in_both_directions() {
             }
         }
     }
+    // A dotted letter may also lie inside another name, as either spelling.
+    for (row, (excluded, employer_name)) in [
+        ("M\u{fc}ller", "Stadtmueller Kontor"),
+        ("Mueller Kohler", "Gebr\u{fc}der M\u{fc}ller K\u{f6}hler"),
+        ("eller Kontor", "M\u{fc}ller Kontor"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            verdict(&[exclusion(excluded)], &employer(employer_name), AUTOMATIC),
+            Some(NEEDS_ANSWER),
+            "inside {row}"
+        );
+    }
     // The two letters are never read as one letter: ordinary words stay apart.
     for (excluded, other) in [
         ("Mueller", "Muller"),
         ("Blue Harbour", "Blu Harbour"),
         ("Shoe House", "Sho House"),
         ("Aero", "Aro"),
+        ("M\u{fc}ller Blue Yard", "Mueller Blu Yard"),
+        ("M\u{fc}ller", "Mueeller"),
+        // Neither side has the dots of the second word.
+        ("M\u{fc}ller Backerei", "Mueller Baeckerei"),
     ] {
         for (excluded, other) in [(excluded, other), (other, excluded)] {
             for contact in [REVIEWED, AUTOMATIC] {
@@ -894,6 +924,76 @@ fn umlauts_written_as_two_letters_still_match_in_both_directions() {
                     "{excluded} {other}"
                 );
             }
+        }
+    }
+}
+
+/// Every way a short name can be spelled out, as its words.
+fn spellings(name: &str) -> Vec<Vec<String>> {
+    let mut all = vec![vec![String::new()]];
+    for c in name.chars() {
+        if c == ' ' {
+            all.iter_mut().for_each(|words| words.push(String::new()));
+            continue;
+        }
+        let ways: &[&str] = match c {
+            '\u{f6}' => &["o", "oe"],
+            'o' => &["o"],
+            'e' => &["e"],
+            _ => &["x"],
+        };
+        all = all
+            .iter()
+            .flat_map(|words| {
+                ways.iter().map(move |way| {
+                    let mut words = words.clone();
+                    words.last_mut().unwrap().push_str(way);
+                    words
+                })
+            })
+            .collect();
+    }
+    all
+}
+
+#[test]
+fn short_names_compare_as_every_spelling_of_them_does() {
+    let mut names = vec![String::new()];
+    let mut from = 0;
+    for _ in 0..4 {
+        let to = names.len();
+        for at in from..to {
+            for c in ['o', '\u{f6}', 'e', 'x', ' '] {
+                names.push(format!("{}{c}", names[at]));
+            }
+        }
+        from = to;
+    }
+    names.retain(|name| !name.starts_with(' ') && !name.ends_with(' ') && !name.contains("  "));
+    names.remove(0);
+    let spelled: Vec<_> = names.iter().map(|name| spellings(name)).collect();
+    // Whether the whole of `a` is the first words of `b`.
+    let begins = |a: &[String], b: &[String]| {
+        let whole = a.concat();
+        (1..=b.len()).any(|words| b[..words].concat() == whole)
+    };
+    for (a, a_spelled) in names.iter().zip(&spelled) {
+        for (b, b_spelled) in names.iter().zip(&spelled) {
+            let any = |test: &dyn Fn(&[String], &[String]) -> bool| {
+                a_spelled
+                    .iter()
+                    .any(|a| b_spelled.iter().any(|b| test(a, b)))
+            };
+            assert_eq!(
+                same_name(a, b),
+                any(&|a, b| a.concat() == b.concat()),
+                "same {a:?} {b:?}"
+            );
+            assert_eq!(
+                leading_name(a, b),
+                any(&|a, b| begins(a, b) || begins(b, a)),
+                "leading {a:?} {b:?}"
+            );
         }
     }
 }

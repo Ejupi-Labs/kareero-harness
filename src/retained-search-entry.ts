@@ -276,7 +276,11 @@ export class RetainedSearchEntry {
       const value = await waitForNativeResponse(this.call('read_panta_search_criteria', { input: { entry, goalId: this.goalId } }), agentReadTimeoutMs);
       if (!this.ownsPantaCriteria() || !isPantaCriteriaSnapshot(value, this.goalId)) throw 'unavailable';
       return value;
-    } catch { throw 'unavailable'; }
+    } catch (error) {
+      // These two say why what is saved cannot be used. Anything else is a check that failed.
+      if (this.ownsPantaCriteria() && (error === 'later' || error === 'unreadable')) throw error;
+      throw 'unavailable';
+    }
   }
 
   async changePantaCriteria(expectedRevision: string, requestId: string, criteria: VacancyBrief | null,
@@ -291,7 +295,7 @@ export class RetainedSearchEntry {
     try {
       const value = await waitForNativeResponse(this.call('change_panta_search_criteria', { input }), agentReadTimeoutMs);
       if (!this.ownsPantaCriteria()) throw 'unknown';
-      if (!isPantaCriteriaSnapshot(value, this.goalId) || value.revision === expectedRevision
+      if (!isPantaCriteriaSnapshot(value, this.goalId) || value.revision === expectedRevision || value.copiedCriteria
         || value.requestId !== requestId || !samePantaCriteria(value.criteria, exactCriteria)) throw 'unknown';
       return value;
     } catch (error) {

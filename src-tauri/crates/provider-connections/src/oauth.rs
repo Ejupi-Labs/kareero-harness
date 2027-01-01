@@ -91,13 +91,26 @@ pub(crate) async fn authorize_and_save<V: Vault>(
     }
     let account = pending.complete(vault, SecretRef::fresh(), stop).await?;
     // A catalog which refuses the account must not leave what was just saved.
-    if let Err(error) = store.save_gmail(&account, None) {
-        let token = discard(vault, &account.refresh_token);
-        if let Some(reference) = &account.client_secret {
-            discard(vault, reference)?;
+    let saved = store.commit_gmail_save(&account, None);
+    let listed = match saved {
+        Ok(true) => Some(true),
+        Ok(false) => {
+            store.lists_after_an_error("gmail_connections", account.id, account.generation)
         }
-        token?;
-        return Err(error.into());
+        Err(_) => Some(false),
+    };
+    match listed {
+        Some(true) => (),
+        Some(false) => {
+            let token = discard(vault, &account.refresh_token);
+            if let Some(reference) = &account.client_secret {
+                discard(vault, reference)?;
+            }
+            token?;
+            return Err(saved.err().unwrap_or(Failure::Unavailable).into());
+        }
+        // Both stay, as the saved connection may need them.
+        None => return Err(ConnectFailure::LeftInStore),
     }
     Ok(account.public_status())
 }

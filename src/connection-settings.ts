@@ -92,7 +92,7 @@ const connectionFailures: {'api-key': Failures; gmail: Failures & Record<NewConn
     entry_unavailable: 'Kareero could not open its window for your key, so OpenAI was not connected. Keep Kareero’s window open and choose Set up to try again.',
     refused: 'Kareero refused this setup, so OpenAI was not connected. Choose Set up to try again.',
     unsupported: 'Kareero cannot make this connection on this computer, so OpenAI was not connected. You can set up a local AI model instead.',
-    left_in_store: `Kareero could not remove what it had just saved, so OpenAI was not connected. An unused entry with your key may remain ${inStore}. ${keepOthers} Unlock the store and delete it there, then choose Set up to try again.`,
+    left_in_store: `Kareero could not remove what it had just saved, and could not confirm that OpenAI was connected. If the connections are shown without a new OpenAI connection, an unused entry with your key may remain ${inStore}. ${keepOthers} Unlock the store and delete it there, then choose Set up to try again.`,
     unavailable: 'OpenAI was not connected, and Kareero could not find out why.',
   },
   gmail: {
@@ -109,7 +109,7 @@ const connectionFailures: {'api-key': Failures; gmail: Failures & Record<NewConn
     client_refused: 'Google refused to finish the sign-in, so Gmail was not connected. Check that the client is a Desktop app, that the client ID is complete, and that you entered its client secret. If you no longer have the secret, add a new one on the client’s page at Google. Then choose Set up to try again.',
     google_unreachable: 'Google could not be reached or could not finish the sign-in just now. Gmail was not connected. Check your internet connection, then choose Set up to try again.',
     unsupported: 'Kareero cannot make this connection on this computer, so Gmail was not connected. Check for a newer version of Kareero.',
-    left_in_store: `Kareero could not remove what it had just saved, so Gmail was not connected. An unused entry with your client secret or Google’s permission may remain ${inStore}. ${keepOthers} Unlock the store and delete it there. A permission you already gave may also remain in your Google Account.`,
+    left_in_store: `Kareero could not remove what it had just saved, and could not confirm that Gmail was connected. If the connections are shown without a new Gmail connection, an unused entry with your client secret or Google’s permission may remain ${inStore}. ${keepOthers} Unlock the store and delete it there. A permission you already gave may also remain in your Google Account.`,
     unavailable: 'Gmail was not connected, and Kareero could not find out why.',
   },
 };

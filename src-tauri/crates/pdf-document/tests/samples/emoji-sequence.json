@@ -1,0 +1,34 @@
+{
+ "sample": "emoji-sequence",
+ "script": "Latin and emoji",
+ "language": "en",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans", "Noto Emoji"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "Ines Kortvale"},
+  {"style": "body", "text": "Web developer, Velmora"},
+  {"style": "heading", "text": "Experience"},
+  {"style": "body", "text": "2021 - 2026, Web developer, Tamsari Supplies"},
+  {"style": "body", "text": "I build and test small web pages."},
+  {"style": "body", "text": "I fix faults that customers report."},
+  {"style": "heading", "text": "Education"},
+  {"style": "body", "text": "2018, Certificate in web development, Orvenna College"},
+  {"style": "heading", "text": "Languages"},
+  {"style": "body", "text": "I speak English and Spanish."},
+  {"style": "body", "text": "My daily tools \ud83d\udc69\u200d\ud83d\udcbb are a laptop and a notebook."}
+ ],
+ "letter": [
+  {"style": "title", "text": "Ines Kortvale"},
+  {"style": "body", "text": "To Tamsari Supplies, Velmora"},
+  {"style": "body", "text": "Hello Mr Aurell,"},
+  {"style": "body", "text": "I would like to join your team. I have three years of experience. I can start in May. I build and test small web pages. I fix faults that customers report.", "may_wrap": true},
+  {"style": "body", "text": "Thank you for reading."},
+  {"style": "body", "text": "Best wishes,"},
+  {"style": "body", "text": "Ines Kortvale"}
+ ],
+ "hard_cases": [
+  {"name": "emoji sequence of two emoji and a zero width joiner", "code_points": "U+1F469 U+200D U+1F4BB", "document": "cv", "line": 10}
+ ]
+}

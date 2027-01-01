@@ -303,11 +303,11 @@ fn malformed_linked_oversized_and_replaced_goal_storage_never_becomes_empty() {
     let check = || {
         assert_eq!(
             f.read(&entries, entry, f.first).err(),
-            Some(CriteriaError::Unavailable)
+            Some(CriteriaError::Unreadable)
         );
         assert_eq!(
             f.change(&entries, write.clone()).err(),
-            Some(CriteriaError::Unavailable)
+            Some(CriteriaError::Unreadable)
         );
     };
     let outside = f._temporary.path().join("other");
@@ -341,7 +341,7 @@ fn malformed_linked_oversized_and_replaced_goal_storage_never_becomes_empty() {
     let reopened = f.open(&entries, f.first);
     assert_eq!(
         f.read(&entries, reopened, f.first).err(),
-        Some(CriteriaError::Unavailable)
+        Some(CriteriaError::Unreadable)
     );
 }
 
@@ -543,11 +543,11 @@ fn stored_criteria_requires_objects_with_unique_fields_at_every_level() {
         fs::write(&path, &bytes).unwrap();
         assert_eq!(
             f.read(&entries, entry, f.first).err(),
-            Some(CriteriaError::Unavailable)
+            Some(CriteriaError::Unreadable)
         );
         assert_eq!(
             f.change(&entries, fresh.clone()).err(),
-            Some(CriteriaError::Unavailable)
+            Some(CriteriaError::Unreadable)
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
@@ -563,11 +563,11 @@ fn stored_criteria_requires_objects_with_unique_fields_at_every_level() {
         fs::write(&path, &malformed).unwrap();
         assert_eq!(
             f.read(&entries, entry, f.first).err(),
-            Some(CriteriaError::Unavailable)
+            Some(CriteriaError::Unreadable)
         );
         assert_eq!(
             f.change(&entries, fresh.clone()).err(),
-            Some(CriteriaError::Unavailable)
+            Some(CriteriaError::Unreadable)
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), malformed);
     }
@@ -641,28 +641,9 @@ fn a_renumbered_disk_keeps_saved_criteria_readable_replaceable_and_removable() {
     );
 }
 
-#[test]
-fn a_renumbered_disk_still_refuses_another_folder_and_a_copied_profile() {
-    let f = Fixture::new();
-    let entries = Entries::default();
-    let entry = f.open(&entries, f.first);
-    let create = change(entry, f.first, "initial", Uuid::new_v4(), criteria());
-    f.change(&entries, create).unwrap();
-    let path = f.record_path(f.first);
-    let recorded = record_other_numbers(&path, renumber);
-    assert!(f.read(&entries, entry, f.first).is_ok());
-
-    record_other_numbers(&path, |profile| {
-        profile["inode"] = json!(profile["inode"].as_u64().unwrap() + 1);
-    });
-    assert_eq!(
-        f.read(&entries, entry, f.first).err(),
-        Some(CriteriaError::Unavailable)
-    );
-    fs::write(&path, &recorded).unwrap();
-
-    // The copy has the same goals and records in a folder with another inode.
-    drop(entries);
+/// Put a copy of the whole profile where the original was, as a restored backup
+/// does, and keep the original beside it. Returns where the original went.
+fn copy_the_profile(f: &Fixture) -> std::path::PathBuf {
     let held = f.caller.profile.with_extension("held");
     fs::rename(&f.caller.profile, &held).unwrap();
     fs::create_dir(&f.caller.profile).unwrap();
@@ -675,11 +656,227 @@ fn a_renumbered_disk_still_refuses_another_folder_and_a_copied_profile() {
         let leaf = leaf.unwrap();
         fs::copy(leaf.path(), f.caller.profile.join(leaf.file_name())).unwrap();
     }
-    let copied = Entries::default();
-    let entry = f.open(&copied, f.first);
+    held
+}
+
+/// What the window receives.
+fn released(f: &Fixture, entries: &Entries, receipt: &Receipt) -> Value {
+    use tauri::ipc::{InvokeResponseBody, IpcResponse};
+    let response = entries.release_criteria(&f.caller, receipt).unwrap();
+    match response.body().unwrap() {
+        InvokeResponseBody::Json(text) => serde_json::from_str(&text).unwrap(),
+        InvokeResponseBody::Raw(_) => panic!("The reply is not text"),
+    }
+}
+
+/// A copy with one saved setting, opened for the first goal.
+struct Copied {
+    f: Fixture,
+    entries: Entries,
+    entry: Uuid,
+    request: Uuid,
+    saved: Value,
+    bytes: Vec<u8>,
+    original: std::path::PathBuf,
+}
+
+impl Copied {
+    fn new() -> Self {
+        let f = Fixture::new();
+        let entries = Entries::default();
+        let entry = f.open(&entries, f.first);
+        let request = Uuid::new_v4();
+        let create = change(entry, f.first, "initial", request, criteria());
+        let saved = json!(f.change(&entries, create).unwrap().snapshot);
+        drop(entries);
+        let bytes = fs::read(f.record_path(f.first)).unwrap();
+        let held = copy_the_profile(&f);
+        let original = held.join(f.record_path(f.first).file_name().unwrap());
+        let entries = Entries::default();
+        let entry = f.open(&entries, f.first);
+        Self {
+            f,
+            entries,
+            entry,
+            request,
+            saved,
+            bytes,
+            original,
+        }
+    }
+
+    fn read(&self) -> Value {
+        let receipt = self
+            .f
+            .read(&self.entries, self.entry, self.f.first)
+            .unwrap();
+        released(&self.f, &self.entries, &receipt)
+    }
+
+    fn change(&self, revision: &str, request: Uuid, values: Value) -> Result<Value, CriteriaError> {
+        let input = change(self.entry, self.f.first, revision, request, values);
+        let receipt = self.f.change(&self.entries, input)?;
+        Ok(released(&self.f, &self.entries, &receipt))
+    }
+
+    fn assert_nothing_changed(&self) {
+        assert_eq!(
+            fs::read(self.f.record_path(self.f.first)).unwrap(),
+            self.bytes
+        );
+        assert_eq!(fs::read(&self.original).unwrap(), self.bytes);
+    }
+}
+
+#[test]
+fn a_copied_profile_shows_its_criteria_only_for_reading() {
+    let copy = Copied::new();
+    let mut expected = copy.saved.clone();
+    expected["criteria"] = Value::Null;
+    expected["copiedCriteria"] = criteria();
+    assert_eq!(copy.read(), expected);
+    let revision = copy.saved["revision"].as_str().unwrap();
+    // The request which saved the original confirms nothing in the copy.
+    for values in [criteria(), Value::Null] {
+        assert_eq!(
+            copy.change("initial", copy.request, values).err(),
+            Some(CriteriaError::Stale)
+        );
+    }
+    // A request made before anything was saved must not take the place of it.
     assert_eq!(
-        f.read(&copied, entry, f.first).err(),
-        Some(CriteriaError::Unavailable)
+        copy.change("initial", Uuid::new_v4(), criteria()).err(),
+        Some(CriteriaError::Stale)
     );
-    assert_eq!(fs::read(&path).unwrap(), recorded);
+    assert_eq!(
+        copy.change(revision, copy.request, criteria()).err(),
+        Some(CriteriaError::Stale)
+    );
+    copy.assert_nothing_changed();
+}
+
+#[test]
+fn a_copied_setting_is_replaced_once_and_the_original_stays() {
+    for values in [criteria(), Value::Null] {
+        let copy = Copied::new();
+        let revision = copy.saved["revision"].as_str().unwrap();
+        // Another window which read the same copied record loses without a write.
+        let other = Entries::default();
+        let other_entry = copy.f.open(&other, copy.f.first);
+        let held = copy.f.read(&other, other_entry, copy.f.first).unwrap();
+        let request = Uuid::new_v4();
+        let next = copy.change(revision, request, values.clone()).unwrap();
+        assert_eq!(next["criteria"], values);
+        assert!(next.get("copiedCriteria").is_none());
+        assert!(other.release_criteria(&copy.f.caller, &held).is_err());
+        let late = change(
+            other_entry,
+            copy.f.first,
+            revision,
+            Uuid::new_v4(),
+            criteria(),
+        );
+        assert_eq!(
+            copy.f.change(&other, late).err(),
+            Some(CriteriaError::Stale)
+        );
+        assert_eq!(copy.change(revision, request, values).unwrap(), next);
+        assert_eq!(fs::read(&copy.original).unwrap(), copy.bytes);
+
+        let reopened = Entries::default();
+        let entry = copy.f.open(&reopened, copy.f.first);
+        let read = copy.f.read(&reopened, entry, copy.f.first).unwrap();
+        assert_eq!(released(&copy.f, &reopened, &read), next);
+    }
+}
+
+#[test]
+fn a_copy_of_a_removal_keeps_its_revision_and_accepts_new_criteria() {
+    let copy = Copied::new();
+    let revision = copy.saved["revision"].as_str().unwrap();
+    let removed = copy.change(revision, Uuid::new_v4(), Value::Null).unwrap();
+    // A second copy, of the profile which now holds only the removal.
+    let first = copy.f.caller.profile.with_extension("first");
+    fs::rename(copy.f.caller.profile.with_extension("held"), first).unwrap();
+    copy_the_profile(&copy.f);
+    let entries = Entries::default();
+    let entry = copy.f.open(&entries, copy.f.first);
+    let read = copy.f.read(&entries, entry, copy.f.first).unwrap();
+    assert_eq!(released(&copy.f, &entries, &read), removed);
+    let delayed = change(entry, copy.f.first, "initial", Uuid::new_v4(), criteria());
+    assert_eq!(
+        copy.f.change(&entries, delayed).err(),
+        Some(CriteriaError::Stale)
+    );
+    let revision = removed["revision"].as_str().unwrap();
+    let save = change(entry, copy.f.first, revision, Uuid::new_v4(), criteria());
+    let saved = copy.f.change(&entries, save).unwrap();
+    assert_eq!(json!(saved.snapshot)["criteria"], criteria());
+}
+
+#[test]
+fn a_copy_still_refuses_damaged_foreign_and_later_records_without_a_change() {
+    let copy = Copied::new();
+    let path = copy.f.record_path(copy.f.first);
+    let record: Value = serde_json::from_slice(&copy.bytes).unwrap();
+    let edited = |pointer: &str, value: Value| {
+        let mut record = record.clone();
+        *record.pointer_mut(pointer).unwrap() = value;
+        serde_json::to_vec(&record).unwrap()
+    };
+    let mut later = record.clone();
+    later["version"] = json!(2);
+    later["addedLater"] = json!(true);
+    for (bytes, refusal) in [
+        (serde_json::to_vec(&later).unwrap(), CriteriaError::Later),
+        (edited("/version", json!(2)), CriteriaError::Later),
+        (edited("/version", json!(0)), CriteriaError::Unreadable),
+        (
+            edited("/snapshot/goalId", json!(copy.f.second.to_string())),
+            CriteriaError::Unreadable,
+        ),
+        (
+            edited("/goalCreatedAt", json!("2000-01-01T00:00:00.000Z")),
+            CriteriaError::Unreadable,
+        ),
+        (
+            edited("/snapshot/criteria/canton", json!("XX")),
+            CriteriaError::Unreadable,
+        ),
+        (b"{".to_vec(), CriteriaError::Unreadable),
+    ] {
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            copy.f.read(&copy.entries, copy.entry, copy.f.first).err(),
+            Some(refusal)
+        );
+        let revision = copy.saved["revision"].as_str().unwrap();
+        assert_eq!(
+            copy.change(revision, Uuid::new_v4(), Value::Null).err(),
+            Some(refusal)
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn a_renumbered_disk_still_tells_another_folder_apart() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let entry = f.open(&entries, f.first);
+    let create = change(entry, f.first, "initial", Uuid::new_v4(), criteria());
+    f.change(&entries, create).unwrap();
+    let path = f.record_path(f.first);
+    record_other_numbers(&path, renumber);
+    let read = f.read(&entries, entry, f.first).unwrap();
+    assert_eq!(released(&f, &entries, &read)["criteria"], criteria());
+
+    let elsewhere = record_other_numbers(&path, |profile| {
+        profile["inode"] = json!(profile["inode"].as_u64().unwrap() + 1);
+    });
+    let read = f.read(&entries, entry, f.first).unwrap();
+    let reply = released(&f, &entries, &read);
+    assert_eq!(reply["criteria"], Value::Null);
+    assert_eq!(reply["copiedCriteria"], criteria());
+    assert_eq!(fs::read(&path).unwrap(), elsewhere);
 }

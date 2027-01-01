@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1171,4 +1172,227 @@ async fn the_marker_is_replaced_whole_and_an_empty_one_records_nothing() {
     key(&profile, &vault, typed("synthetic-key")).await;
     assert_eq!(std::fs::read(&again).unwrap(), second_before);
     assert_ne!(std::fs::read(&marker).unwrap(), second_before);
+}
+
+/// The empty list and marker which a first save left when it stopped, made as
+/// earlier versions opened both files.
+fn stopped_first_saves() -> Profile {
+    let profile = profile();
+    for path in [&profile.path, &marker_path(&profile.path).unwrap()] {
+        drop(rusqlite::Connection::open(path).unwrap());
+        assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+    }
+    profile
+}
+
+#[tokio::test]
+async fn openai_is_set_up_after_a_stopped_first_save() {
+    let _gate = TEST_GATE.lock().await;
+    let (profile, vault) = (stopped_first_saves(), FakeVault::default());
+    // Settings reads no connection and no earlier change, and writes nothing.
+    assert_eq!(listed(&profile), 0);
+    assert_eq!(
+        ProviderStore::read_catalog_state(&profile.path),
+        Ok(crate::config::CatalogState::CurrentOrAbsent)
+    );
+    assert_eq!(read(&profile, None).state, "none");
+    assert_eq!(std::fs::metadata(&profile.path).unwrap().len(), 0);
+
+    let result = key(&profile, &vault, typed("synthetic-key")).await;
+    assert_eq!(result.outcome, "configured");
+    assert_eq!(listed(&profile), 1);
+    let shown = read(&profile, Some(&result.request_id));
+    assert_eq!(shown.state, "settled");
+    assert_eq!(acknowledge(&profile, &result.request_id), "none");
+}
+
+#[tokio::test]
+async fn gmail_is_connected_after_a_stopped_first_save() {
+    let _gate = TEST_GATE.lock().await;
+    let (profile, vault) = (stopped_first_saves(), FakeVault::default());
+    let (google, _) = google(Answer::Permission, Reply::default());
+    let result = gmail(&profile, &vault, google, false, never).await;
+    assert_eq!(result.outcome, "connected");
+    assert_eq!(listed(&profile), 1);
+    assert_eq!(acknowledge(&profile, &result.request_id), "none");
+}
+
+#[tokio::test]
+async fn the_marker_is_saved_durably_and_only_its_owner_reads_it() {
+    let _gate = TEST_GATE.lock().await;
+    let profile = profile();
+    // The first change creates the marker, the second replaces it.
+    for _ in 0..2 {
+        replace_marker(&profile.path, |tx| {
+            let read = |pragma| {
+                tx.pragma_query_value::<i64, _>(None, pragma, |row| row.get(0))
+                    .unwrap()
+            };
+            assert_eq!((read("synchronous"), read("fullfsync")), (3, 1));
+            Ok(())
+        })
+        .unwrap();
+        let marker = marker_path(&profile.path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&marker).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            // An earlier version left it readable by others.
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(not(unix))]
+        assert!(marker.is_file());
+    }
+}
+
+/// A save of the list whose last step, the sync of the folder, reports an error,
+/// after `then` has run. The change itself is made.
+fn fail_the_save(
+    profile: &Profile,
+    then: impl FnOnce() + Send + 'static,
+) -> impl FnOnce() + Send + 'static {
+    let mut journal = profile.path.clone().into_os_string();
+    journal.push("-journal");
+    move || ordinary_store::pause::fail_the_folder_sync_after_removing(Path::new(&journal), then)
+}
+
+/// A list which cannot be read any more.
+fn spoil(profile: &Profile) -> impl FnOnce() + Send + 'static {
+    let path = profile.path.clone();
+    move || std::fs::write(path, [b'x'; 8192]).unwrap()
+}
+
+/// Set up OpenAI or sign in to Gmail while the save of the list reports an error.
+async fn connect_while_the_save_fails(
+    profile: &Profile,
+    vault: &FakeVault,
+    service: &str,
+    then: impl FnOnce() + Send + 'static,
+) -> ConnectionAction {
+    let fail = fail_the_save(profile, then);
+    if service == "openai" {
+        let input = ConfigureInput {
+            request_id: Uuid::new_v4().to_string(),
+            route: ConfigureRoute::ApiKey {
+                model: "synthetic-model".into(),
+            },
+        };
+        let ask = typed("synthetic-key");
+        configure_with(profile.path.clone(), input, vault.clone(), ask, fail)
+            .await
+            .unwrap()
+    } else {
+        let (google, _) = google(Answer::Permission, Reply::default());
+        let ask = typed("synthetic-secret");
+        let input = gmail_input(true);
+        sign_in(
+            profile.path.clone(),
+            input,
+            vault.clone(),
+            google,
+            false,
+            fail,
+            ask,
+        )
+        .await
+        .unwrap()
+    }
+}
+
+const SERVICES: [(&str, &str, &[&str]); 2] = [
+    ("openai", "configured", &["synthetic-key"]),
+    (
+        "gmail",
+        "connected",
+        &["synthetic-refresh", "synthetic-secret"],
+    ),
+];
+
+#[tokio::test]
+async fn a_connection_which_is_saved_despite_an_error_keeps_its_secrets() {
+    let _gate = TEST_GATE.lock().await;
+    for (service, done, kept) in SERVICES {
+        let (profile, vault) = (profile(), FakeVault::default());
+        let result = connect_while_the_save_fails(&profile, &vault, service, || ()).await;
+        assert_eq!(result.outcome, done, "{service}");
+        assert!(result.connection.is_some(), "{service}");
+        assert_eq!(vault.values(), kept, "{service}");
+        assert_eq!(listed(&profile), 1, "{service}");
+        assert_eq!(acknowledge(&profile, &result.request_id), "none");
+    }
+}
+
+#[tokio::test]
+async fn a_list_which_cannot_be_read_after_an_error_keeps_the_secrets() {
+    let _gate = TEST_GATE.lock().await;
+    for (service, _, kept) in SERVICES {
+        let (profile, vault) = (profile(), FakeVault::default());
+        let then = spoil(&profile);
+        let result = connect_while_the_save_fails(&profile, &vault, service, then).await;
+        assert_eq!(result.outcome, "left_in_store", "{service}");
+        assert_eq!(vault.values(), kept, "{service}");
+        assert_eq!(acknowledge(&profile, &result.request_id), "none");
+    }
+}
+
+/// The marker has its new name, and the sync of its folder reports an error.
+fn fail_the_marker(profile: &Profile) -> impl FnOnce() + Send + 'static {
+    let marker = marker_path(&profile.path).unwrap();
+    move || ordinary_store::pause::fail_the_folder_sync_after_renaming(&marker)
+}
+
+#[tokio::test]
+async fn a_marker_which_is_replaced_despite_an_error_can_be_cleared() {
+    let _gate = TEST_GATE.lock().await;
+    let (profile, vault) = (profile(), FakeVault::default());
+    // From an empty folder, and then from a filled one.
+    for round in 0..2 {
+        for (route, ask) in [(true, "synthetic-key"), (false, "synthetic-secret")] {
+            let fail = fail_the_marker(&profile);
+            let result = if route {
+                let input = ConfigureInput {
+                    request_id: Uuid::new_v4().to_string(),
+                    route: ConfigureRoute::ApiKey {
+                        model: "synthetic-model".into(),
+                    },
+                };
+                let ask = typed(ask);
+                configure_with(profile.path.clone(), input, vault.clone(), ask, fail)
+                    .await
+                    .unwrap()
+            } else {
+                let (google, _) = google(Answer::Permission, Reply::default());
+                let ask = typed(ask);
+                let input = gmail_input(true);
+                sign_in(
+                    profile.path.clone(),
+                    input,
+                    vault.clone(),
+                    google,
+                    false,
+                    fail,
+                    ask,
+                )
+                .await
+                .unwrap()
+            };
+            assert_eq!(result.outcome, "unavailable", "round {round}");
+            assert!(vault.values().is_empty());
+            assert!(marker_read(&profile.path).unwrap().is_some());
+            assert_eq!(acknowledge(&profile, &result.request_id), "none");
+            assert!(
+                marker_read(&profile.path).unwrap().is_none(),
+                "round {round}"
+            );
+        }
+    }
+    // The clearing of a marker can fail in the same way.
+    let result = key(&profile, &vault, typed("synthetic-key")).await;
+    assert_eq!(result.outcome, "configured");
+    fail_the_marker(&profile)();
+    assert_eq!(acknowledge(&profile, &result.request_id), "none");
+    assert!(marker_read(&profile.path).unwrap().is_none());
+    let next = key(&profile, &vault, typed("another-synthetic-key")).await;
+    assert_eq!(next.outcome, "configured");
 }

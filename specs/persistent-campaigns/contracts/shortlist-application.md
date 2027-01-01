@@ -18,7 +18,7 @@ A refused send names its reason: the last check is older than 24 hours, the post
 
 A result adopted from a Panta read is outside the 24-hour rule and is not held by a campaign check of the same posting. It is limited by the expiry the person chose when adopting it.
 
-The paired-browser route reads the check before it looks at the form inspection, at opening, review, placement, approval and claim. A changed or closed posting is named with that reason at review, placement, approval and claim, and never as an unconfirmed outcome. At opening, the browser form on Windows ends without passing the reason to the page, and nothing is sent.
+The paired-browser route reads the check before it looks at the form inspection, at opening, review, placement, approval and claim. A changed or closed posting is named with that reason at review, placement, approval and claim, and never as an unconfirmed outcome. At opening, the browser form on Windows passes the same reason to the page, and nothing is sent. What the page says at each step is in the [delivery contract](application-delivery-desktop.md#refused-browser-forms).
 
 A refusal for a changed or closed posting names the next step: search again, or apply on the site. A closed text also says that the posting may have moved to another address.
 

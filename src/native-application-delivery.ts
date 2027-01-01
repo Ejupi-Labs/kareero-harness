@@ -12,7 +12,7 @@ type RetainedApplication = { reference: Reference; assessmentId: string; inspect
 type Inspectable = { kind: 'can_inspect'; reference: Reference; assessmentId: string; origin: string; reviewDigest: string };
 type Readiness =
   | { kind: 'ready'; retained: RetainedApplication }
-  | { kind: 'not_available' | 'needs_pairing' | 'awaiting_person' }
+  | { kind: 'not_available' | 'unsupported' | 'needs_pairing' | 'awaiting_person' }
   | Inspectable
   | { kind: 'attempt'; receipt: Readback };
 export type ResolveApplication = (context: DeliveryContext) => Promise<Readiness>;
@@ -100,6 +100,8 @@ export function createNativeApplicationReadiness(call: Invoke = invoke): Resolve
     if (channel.reason !== 'form_observation_required' || !origin || !digest(channel.reviewDigest)) throw new Error();
     const connection = await pairing('status');
     if (connection.status === 'unavailable') throw new Error();
+    // No browser form can be filled on this system, so no setup is offered.
+    if (connection.status === 'unsupported') return { kind: 'unsupported' };
     if (connection.status !== 'paired') return { kind: 'needs_pairing' };
     const retained = { reference: result.reference, assessmentId: context.assessmentId };
     if (isGoalId(result.inspectionId)) return { kind: 'ready', retained: { ...retained, inspectionId: result.inspectionId } };
@@ -289,7 +291,12 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
     }
 
     const form = live;
-    if (!form || form.scope !== scope || command.sessionId !== form.sessionId || form.expiresAt <= Date.now() / 1000) throw new Error();
+    if (!form || form.scope !== scope || command.sessionId !== form.sessionId || form.expiresAt <= Date.now() / 1000) {
+      // Nothing goes to the browser. A placement which was never sent is released by the next status read.
+      const unsent = form?.scope === scope && command.sessionId === form.sessionId ? form.review : undefined;
+      if (command.action === 'place' && unsent && unsent.requestId === null) unsent.requestId = command.requestId;
+      throw { code: 'companion_session_unavailable' };
+    }
     if (command.action === 'review') {
       const choices = command.answers.map(answer => 'value' in answer
         ? { kind: 'answer', controlId: answer.controlId, value: answer.value }

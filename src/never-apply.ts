@@ -15,7 +15,11 @@ type Listed = {
   entries: Entry[];
   job: { name: string | null; domain: string | null; board: Entry['board'] } | null;
 };
-export type NeverApplyOptions = { goalId: string; vacancyId?: string; recipient?: string; call?: Invoke };
+export type NeverApplyOptions = {
+  goalId: string; vacancyId?: string; recipient?: string; call?: Invoke;
+  /** The vacancy or employer this job's button belongs to, for its spoken name. */
+  label?: string;
+};
 type Draft = { open: boolean; name: string | null; domain: string | null; scope: '' | 'goal' | 'all'; board: boolean };
 
 const command = 'manage_employer_exclusions';
@@ -61,6 +65,8 @@ const problems: Record<string, string> = {
 const drafts = new Map<string, Draft>();
 /** How each field reads the shared draft again, so that two panels of one job show the same. */
 const readsDraft = new WeakMap<HTMLInputElement, () => void>();
+/** How each panel shows a list which another panel of its job has just saved. */
+const takesList = new WeakMap<Element, (entries: Entry[]) => void>();
 let nextId = 0;
 
 /** Whether the person's word about this one job would let it through. */
@@ -70,7 +76,7 @@ export const asksAboutEmployer = (code: unknown) =>
 const answered = 'Saved for this job only. Try again. A match on the job itself, its job board account or its web domain is still refused.';
 
 /** The answer, placed beside the refusal which asks for it. */
-export function createEmployerAnswer(doc: Document, options: Omit<NeverApplyOptions, 'recipient'> & { vacancyId: string }): HTMLElement {
+export function createEmployerAnswer(doc: Document, options: Omit<NeverApplyOptions, 'recipient' | 'label'> & { vacancyId: string }): HTMLElement {
   const call = options.call ?? invoke;
   const root = doc.createElement('div');
   root.className = 'never-apply-answer';
@@ -125,6 +131,9 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
   }
 
   const root = element('div', undefined, 'never-apply');
+  // The other panels of this job which are on the page.
+  const others = () => Array.from(doc.querySelectorAll<HTMLElement>('[data-never-apply]'))
+    .filter(other => other !== root && other.dataset.neverApply === key);
   // Show in every panel of this job what was last typed or chosen in one.
   const share = () => {
     for (const input of doc.querySelectorAll('input')) {
@@ -145,10 +154,12 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
   const panel = element('div');
   panel.id = 'never-apply-' + id;
   toggle.setAttribute('aria-controls', panel.id);
+  if (options.label) toggle.setAttribute('aria-label', toggle.textContent + ' · ' + options.label);
   const status = element('p', '', 'supporting');
   // Announced politely without becoming the page's own status line.
   status.setAttribute('aria-live', 'polite');
   const body = element('div');
+  const listing = element('div');
   // A place for the focus when an action redraws the button which held it.
   status.tabIndex = -1;
   panel.append(element('p', 'Kareero will not send applications to an excluded employer or fill in its forms. Its jobs may still appear. Kareero cannot recognise an employer which a listing does not name, or one under another name, job board account and web domain. While any exclusion applies, a recurring approval for new employers which accepts any email domain waits.'), body, status);
@@ -158,6 +169,8 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
     busy = true;
     status.textContent = 'Reading your excluded employers…';
     const held = root.contains(doc.activeElement);
+    // What an exclusion is saved from: only that is cleared once it is saved.
+    const sent = { name: draft.name, domain: draft.domain, scope: draft.scope };
     try {
       const job = input.action === 'list'
         ? { vacancyId: options.vacancyId ?? null, recipient: options.recipient ?? null } : {};
@@ -165,10 +178,17 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
       if (!listed(result)) throw new Error();
       // Saving and removing answer with the list alone; what the job says stays.
       state = { entries: result.entries, job: result.job ?? state?.job ?? null };
-      if (input.action === 'add') { draft.name = null; draft.domain = null; draft.scope = ''; }
+      if (input.action === 'add') {
+        if (draft.name === sent.name) draft.name = null;
+        if (draft.domain === sent.domain) draft.domain = null;
+        if (draft.scope === sent.scope) draft.scope = '';
+      }
       status.textContent = done;
       draw();
       if (input.action === 'add') share();
+      if (input.action === 'add' || input.action === 'remove') {
+        for (const other of others()) takesList.get(other)?.(result.entries);
+      }
       // Only a focus which was lost with what was redrawn comes here.
       if (held && (!doc.activeElement || doc.activeElement === doc.body)) status.focus();
     } catch (error) {
@@ -204,12 +224,25 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
     return wrapper;
   }
 
-  function draw() {
-    panel.hidden = !draft.open;
-    toggle.setAttribute('aria-expanded', String(draft.open));
-    body.replaceChildren();
+  // Only the list changes, so the fields and whatever has the focus stay.
+  takesList.set(root, entries => {
     if (!state) return;
-    const { entries, job } = state;
+    // The save answered without what each entry matches of this job.
+    const known = new Map(state.entries.map(entry => [entry.id, entry.matches]));
+    state = { job: state.job, entries: entries.map(entry => ({ ...entry, matches: entry.matches ?? known.get(entry.id) })) };
+    const focused = doc.activeElement;
+    const held = listing.contains(focused);
+    const entry = (focused as HTMLElement | null)?.dataset.entry;
+    drawList();
+    if (!held) return;
+    const same = Array.from(listing.querySelectorAll('button')).find(node => node.dataset.entry === entry);
+    (same ?? status).focus();
+  });
+
+  function drawList() {
+    listing.replaceChildren();
+    if (!state) return;
+    const { entries } = state;
     const list = element('ul');
     const names = new Map<HTMLButtonElement, { label: string; board: string }>();
     for (const entry of entries) {
@@ -222,6 +255,7 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
       ).filter(Boolean).join(' · ') + ' ');
       const remove = button('Allow this employer again', () => void run({ action: 'remove', id: entry.id },
         'Removed. Vacancies which automatic sending already passed by are not sent later.'));
+      remove.dataset.entry = entry.id;
       // Two entries of one name are told apart by where and for what they apply.
       const namesake = entries.some(other => other !== entry && other.name === entry.name);
       names.set(remove, {
@@ -245,10 +279,22 @@ export function createNeverApply(doc: Document, options: NeverApplyOptions): HTM
       remove.setAttribute('aria-label',
         count(all, label) > 1 ? `${label}, ${count(seen, label)} of ${count(all, label)}` : label);
     }
-    body.append(entries.length ? list : element('p', 'No employer is excluded for this goal.'));
+    listing.append(entries.length ? list : element('p', 'No employer is excluded for this goal.'));
     if (options.vacancyId && entries.length) {
-      body.append(button(answer, () => void run({ action: 'allow_job', vacancyId: options.vacancyId }, answered)));
+      const allow = button(answer, () => void run({ action: 'allow_job', vacancyId: options.vacancyId }, answered));
+      allow.dataset.entry = 'answer';
+      listing.append(allow);
     }
+  }
+
+  function draw() {
+    panel.hidden = !draft.open;
+    toggle.setAttribute('aria-expanded', String(draft.open));
+    body.replaceChildren();
+    if (!state) return;
+    const { job } = state;
+    drawList();
+    body.append(listing);
     const form = element('form');
     const scope = element('fieldset');
     scope.append(element('legend', 'Exclude for'),

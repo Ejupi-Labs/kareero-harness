@@ -5,7 +5,7 @@ use super::{
     delivery::ExpiringAccountVerification,
     employer_exclusions, employer_replies,
     gmail_mandate::SCHEMA as MANDATE_SCHEMA,
-    history_storage::{LEGACY_DATABASE, LegacyHistoryAdmission},
+    history_storage::{LEGACY_DATABASE, LegacyHistoryAdmission, OTHER_SAVE_WAIT},
     material_claim::MaterialClaim,
     types::{AgentError, Request, Result, Session, unavailable, uuid},
 };
@@ -17,6 +17,7 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     io::ErrorKind,
     path::Path,
+    time::{Duration, Instant},
 };
 
 const APPLICATION_ID: i64 = 0x4b474153;
@@ -86,6 +87,27 @@ fn keep_last_commit(conn: &mut Connection) -> Result<()> {
     };
     save().map_err(|_| AgentError::new("write_outcome_unknown"))
 }
+
+/// Read again while another process's save stands in the way, for as long as an
+/// opening to save waits for it. A save which starts or ends during a reading
+/// refuses that reading, so it is made again as a whole.
+fn read_after_other_save<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
+    let until = Instant::now() + OTHER_SAVE_WAIT;
+    loop {
+        match read() {
+            Err(error) if error.code == "store_unavailable" && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+}
+
+// Stands for a save which is reported as unknown. The value says whether it
+// reached the disk all the same.
+#[cfg(test)]
+thread_local!(pub(super) static NEXT_SAVE_UNKNOWN: std::cell::Cell<Option<bool>> =
+    const { std::cell::Cell::new(None) });
 
 pub(super) struct Store<'a> {
     root: &'a Path,
@@ -469,9 +491,10 @@ impl<'a> Store<'a> {
 
     pub fn read(&self, goal: &str) -> Result<Session> {
         uuid(goal)?;
-        Ok(self
-            .read_compatible(|conn| load_ordinary_session(conn, goal))?
-            .unwrap_or_else(|| Session::empty(goal)))
+        Ok(read_after_other_save(|| {
+            self.read_compatible(|conn| load_ordinary_session(conn, goal))
+        })?
+        .unwrap_or_else(|| Session::empty(goal)))
     }
 
     pub fn replay(
@@ -482,17 +505,19 @@ impl<'a> Store<'a> {
     ) -> Result<Option<Session>> {
         uuid(request.goal)?;
         uuid(request.id)?;
-        self.read_compatible(|conn| {
-            let hash = digest(&(command, input))?;
-            if replay(conn, request, &hash)? {
-                let session = load_ordinary_session(conn, request.goal)?;
-                return if session.reported_replies.is_some() {
-                    Ok(Some(session))
-                } else {
-                    Err(unavailable())
-                };
-            }
-            Ok(None)
+        let hash = digest(&(command, input))?;
+        read_after_other_save(|| {
+            self.read_compatible(|conn| {
+                if replay(conn, request, &hash)? {
+                    let session = load_ordinary_session(conn, request.goal)?;
+                    return if session.reported_replies.is_some() {
+                        Ok(Some(session))
+                    } else {
+                        Err(unavailable())
+                    };
+                }
+                Ok(None)
+            })
         })
         .map(Option::flatten)
     }
@@ -575,11 +600,21 @@ impl<'a> Store<'a> {
         write_state(&tx, &mut session)?;
         opened.admission.check()?;
         opened.file.recheck().map_err(|_| unavailable())?;
+        #[cfg(test)]
+        let unknown = NEXT_SAVE_UNKNOWN.take();
+        #[cfg(test)]
+        if unknown == Some(false) {
+            return Err(AgentError::new("write_outcome_unknown"));
+        }
         materials.commit(self.root, || {
             tx.commit()
                 .map_err(|_| AgentError::new("write_outcome_unknown"))
         })?;
         keep_last_commit(&mut opened.connection)?;
+        #[cfg(test)]
+        if unknown == Some(true) {
+            return Err(AgentError::new("write_outcome_unknown"));
+        }
         Ok(Mutation {
             session,
             effect: Some(effect),

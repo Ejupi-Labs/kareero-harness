@@ -2338,6 +2338,7 @@ dependencies = [
  "kareero-setup",
  "libc",
  "listing-inbox",
+ "ordinary-store",
  "panta-source",
  "private-sqlite",
  "provider-connections",
@@ -2490,6 +2491,7 @@ name = "listing-inbox"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "ordinary-store",
  "rusqlite",
  "rustix",
  "serde",
@@ -3045,6 +3047,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ordinary-store"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "ordinary-store",
+ "rusqlite",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "pango"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3392,6 +3405,7 @@ dependencies = [
  "hyper-util",
  "keyring",
  "native-tls",
+ "ordinary-store",
  "reqwest",
  "rpassword",
  "rusqlite",
