@@ -68,6 +68,16 @@ src-tauri/src/saved_cv_inspection/installed_toolchain/fedora.rs::recognizes_the_
 # read that text on standard input, with no line break after it. The history test reads it, one
 # line break and then the text which bind_installed_open_application_drafts prints after
 # KAREERO_COMPANY_ORIGINAL_DRAFTS.
+# Between the seed and the other four, the installed program has to save, for the company at
+# https://alder.example/works and nothing for the other one: the private note "I spoke with the
+# workshop team."; then the introduction "I can help with shipment tracking." with the first CV
+# which the seed imported; then "I can coordinate a warehouse team." with the second. The draft
+# and bind tests read that state, with no comparison and no application recorded. The history
+# test needs, after bind, two reports on the first introduction, both without a date: applied,
+# then an interview. It allows no comparison, so the priorities test needs another account, where
+# after the introductions two comparison changes are saved: first the criteria "Publishes company
+# information" (importance 3) and "Predictable shifts" (team Platform, importance 2), then one
+# judgment that the official company passage supports the first.
 src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::bind_installed_open_application_drafts
 src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::seed_installed_open_application_companies
 src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::verify_installed_company_priorities
