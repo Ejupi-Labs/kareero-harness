@@ -448,6 +448,12 @@ impl Folder {
     }
 }
 
+// A folder made inside one with the set-group-ID bit carries that bit too,
+// which gives nobody any permission.
+fn private_directory(mode: u32) -> bool {
+    mode & 0o7777 & !libc::S_ISGID == 0o700
+}
+
 fn output_name(packet: Uuid) -> io::Result<CString> {
     require(packet.get_version_num() == 4 && packet.get_variant() == uuid::Variant::RFC4122)?;
     Ok(CString::new(format!("Kareero application {packet}"))?)
@@ -530,7 +536,7 @@ fn compare(
             && (before.owner == user || before.owner == 0),
     )?;
     if installed.is_some() {
-        require(before.owner == user && before.mode & 0o7777 == 0o700)?;
+        require(before.owner == user && private_directory(before.mode))?;
     }
     let expected = members(cv, letter)
         .map(|(name, _)| name.to_bytes().to_vec())
@@ -604,7 +610,7 @@ impl<'a> Stage<'a> {
         let metadata = directory.metadata()?;
         require(
             identity.mount == parent_id.mount
-                && metadata.mode() & 0o7777 == 0o700
+                && private_directory(metadata.mode())
                 && metadata.uid() == unsafe { libc::geteuid() },
         )?;
         creation.confirm().map_err(|_| io::ErrorKind::InvalidData)?;

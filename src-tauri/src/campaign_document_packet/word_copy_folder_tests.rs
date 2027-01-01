@@ -366,3 +366,13 @@ fn the_destination_leaf_cannot_read_the_active_workspace() {
     assert_eq!(folder.check(f.packet, CV, None), Outcome::Unconfirmed);
     assert_eq!(fs::read(f.output().join("CV variant.docx")).unwrap(), CV);
 }
+
+#[test]
+fn a_folder_which_hands_its_group_down_saves_and_checks() {
+    let f = Fixture::new();
+    fs::set_permissions(&f.chosen, fs::Permissions::from_mode(0o2775)).unwrap();
+    let folder = Folder::open_with(&f.workspace, &f.chosen, own_group).unwrap();
+    assert_eq!(folder.save(f.packet, CV, None, || true), Outcome::Saved);
+    assert_eq!(folder.check(f.packet, CV, None), Outcome::Matches);
+    assert_eq!(names(&f.chosen).len(), 1);
+}
