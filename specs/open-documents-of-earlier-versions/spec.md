@@ -7,8 +7,10 @@ Tests which upgrade saved documents needed files that no program here writes, so
 - A CV, a cover letter, a packet and a career history saved by an earlier version open with today's code. The words are the same, the stored document files are the same bytes, and reading changes no store.
 - The first new edit that changes how a store is laid out keeps every row of every earlier table.
 - The saved files used to check this are made by the code of the earlier version, hold invented people only and are small. A README beside them says from which public commit and with which command each was made.
-- The store of reviewed materials has had layouts 1 to 7, and today's is 7. The saved files hold layout 1 (a reviewed CV, letter and packet) and layout 5 (an edited CV and letter). No saved file holds layout 2, 3, 4 or 6. For every earlier layout, a test makes an empty store from today's table definitions, puts one invented row in every table, upgrades it and compares every row. That shows that an upgrade keeps rows, not that today's code reads what an earlier version wrote in those layouts.
-- Every ignored test and every test which returns early for lack of something is either run by the hosted checks or listed with the reason and how to run it. A test started only by another test counts as run when that test is. A test which only names itself, or which only tests that do not run start, is started by nothing. A test written by a macro is listed under the macro's name, unless it is ignored for lack of an isolated account: the list of account cases holds those.
+- The store of reviewed materials has had layouts 1 to 7, and today's is 7. The saved files hold layout 1 (a reviewed CV, letter and packet), layout 2 (a CV whose order of confirmed facts was saved) and layout 5 (an edited CV and letter). No saved file holds layout 3, 4 or 6. For every earlier layout, a test makes an empty store from today's table definitions, puts one invented row in every table, upgrades it and compares every row. That shows that an upgrade keeps rows, not that today's code reads what an earlier version wrote in those layouts.
+- Every ignored test and every test which returns early for lack of something is either run by the hosted checks or listed with the reason and how to run it. A test started only by another test counts as run when that test is. A test which only names itself, or which only tests that do not run start, is started by nothing. A test name kept in a constant starts the test only where a running function other than that test uses the constant. A name written with its module path starts only the test of that module. A test written by a macro is listed under the macro's name, unless it is ignored for lack of an isolated account: the list of account cases holds those.
+- Following an instruction on the list selects the test which it names: a name is given without `--exact`, and a test of a crate with its package.
+- The tests of the packet which an application history reads run in the Linux checks. Each makes its own store of invented data with today's code and runs alone in its own process, because the lock on the packet store belongs to the whole test program and a history never waits for it. They need no file from elsewhere. They show how today's code reads what today's code writes, not what an earlier version wrote.
 - Skipped script and interface tests are listed in the same way, whether they stand in `tests`, in `tools`, in the test folder of a crate or beside the interface sources.
 - A test is deleted only when the data it needs can no longer be made. The change which deletes it says what it proved and what proves it now.
 - A test which compares against recorded request bodies or recorded answers runs in a plain test run, from committed files.
@@ -19,22 +21,28 @@ Tests which upgrade saved documents needed files that no program here writes, so
 | Criterion | Verification |
 | --- | --- |
 | Earlier documents open with the same words and bytes. | The library tests for earlier documents, on Linux and Windows in the hosted checks. The edited CV is left out on Windows, see below. |
+| The CV order saved in layout 2 opens with the same words, its Word file is the same bytes and an upgrade keeps every row. | The library test for earlier documents of that layout. |
+| The packet tests of an application history need nothing which the repository cannot make. | They are not ignored and pass in the hosted Linux checks. |
 | A broken upgrade step is noticed. | In a scratch copy, make one step delete the rows of one table and run those tests and the tests of the store's layouts. |
 | A changed byte of a recorded request body is noticed. | Change a byte and run its test without any setting. |
 | An ignored or skipping test which nothing names fails the guard. | Add one to a copy and run `python3 tests/check_every_test_is_run.py`. Try also a test which names itself, an ignored test written by a macro, `it.concurrent.skip`, `{ skip: true }`, a second `it.skipIf` in one file and a step of a workflow which is commented out. |
+| A test named only through a constant which it alone reads, or through the same function name in another module, fails the guard. So do a return after `geteuid()` written with an inner brace, a message printed before a return, `context.skip()`, `{ todo: true }`, `it.only` and a job switched off with `if: false`. | Add each alone to a copy and run the guard. |
+| An instruction on the list selects its test. | For one test of each group, list the tests which the instruction selects. |
 | A listed test which no longer exists or no longer needs listing fails the guard. | Change the list in a copy and run the guard. |
 | The longest hosted job does not grow. | Tests which need their own build run in a job of their own. Compare the hosted durations. |
 
 ## Limits
 
-The guard reads the text of the sources and does not parse them. It sees the ignore attribute, an early return written as `else { return` or after `env::var`, `is_none()`, `_supported()` or `geteuid()` in an `if`, and the skip calls and skip options of the interface and script tests. It does not see:
+The guard reads the text of the sources and does not parse them. It sees the ignore attribute; an early return written as `else { return` or after `env::var`, `is_none()`, `_supported()` or `geteuid()` in an `if`, also with a printed message before the return; a setting read into a name and then tested with `is_err()` or `is_none()`; and the skip, todo and only calls and options of the interface and script tests. It does not see:
 
 - a test which returns at once, after `if cfg!(..)`, when a file is missing or on `Err(_)`;
 - a test whose checks all stand inside `if let Some(..)`, so that it passes when there is nothing;
 - a helper which returns before it calls the check;
-- a Python or TypeScript test which returns early;
-- a test which is left out by a build condition for another system.
+- a return after any other call or condition, or after a statement other than a printed message;
+- a Python or TypeScript test which returns early, or which is skipped through a name given to a skip call (`const maybe = it.skip`);
+- a test which is left out by a build condition for another system;
+- a step switched off with `if:`, or a job switched off by any condition other than a plain `false`.
 
-It takes a quoted test name in a running test, or in a function which a running test uses, as that test being started, whatever the text is used for.
+It takes a quoted test name in a running test, in a function which a running test uses, or in a workflow or a script which chooses tests, as that test being started, whatever the text is used for. A name without a module path means a test of the same file in the sources, and any test of that name in a workflow or such a script: an ignored test with the same name as a hosted case counts as run. Module paths are read from `mod` lines and their `path` attributes; a module brought in by a macro or `include!` is taken as a file of its own.
 
 A CV whose wording was edited is read only after the app has made its Word file again and found every byte the same. The Word file names the kind of system which wrote it, Windows or another, so the saved edited CV used here, made on Linux, cannot be opened on Windows. Nothing here checks an edited CV which an earlier version saved on Windows.
