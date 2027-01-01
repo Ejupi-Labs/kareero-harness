@@ -175,7 +175,8 @@ def single_test_problems(root, files):
                     if not chosen(name, path, texts, literals)]
     for path in files:
         if path.endswith((".py", ".test.ts", ".mjs")) and path != "tests/check_every_test_is_run.py" and (
-                path.endswith(".test.ts") or path.startswith(("tests/", "tools/"))):
+                path.endswith(".test.ts") or path.startswith(("tests/", "tools/"))
+                or "/tests/" in path and "/vendor/" not in path):
             text = (root / path).read_text(encoding="utf-8")
             for match in SCRIPT_SKIP.finditer(text):
                 message = re.search(r"""(["'])((?:(?!\1).){8,}?)\1\s*\)""", text[match.end() - 1:match.end() + 300])

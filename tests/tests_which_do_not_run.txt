@@ -151,6 +151,7 @@ src-tauri/src/packet_tests.rs::retain_synthetic_word_documents
 src/saved-cv-inspection-view.test.ts::it.skipIf
 
 # Skipped on Windows and macOS only; the hosted Linux jobs run them.
+src-tauri/crates/pdf-document/tests/test_measure_extraction.py::the stand-in program is a script
 tests/application-delivery/test_installed_mail_observer.py::memfd_create
 tests/browser-pairing/test_distribution_pairing.py::The installed manager targets Linux.
 tests/browser-pairing/test_firefox_registration.py::Linux desktop registration
@@ -166,6 +167,10 @@ tests/desktop-distribution/test_installed_workspace_records.py::The installed ch
 tests/desktop-distribution/test_installed_workspace_visit.py::/bin/bash
 tests/desktop-distribution/test_installed_workspace_visit.py::Requires {name}
 tests/desktop-distribution/test_linux_desktop_runtime.py::Native ELF control requires a Linux build environment
+
+# Need pypdf, which no hosted job installs. Run by hand where it is installed, with
+# python3 -B -m unittest discover -s src-tauri/crates/pdf-document/tests -p 'test_*.py'.
+src-tauri/crates/pdf-document/tests/test_measure_extraction.py::pypdf is not importable
 
 # Needs a POSIX terminal: skipped on Windows. The hand-started workflow of earlier desktop
 # programs runs it.
