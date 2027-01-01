@@ -48,7 +48,8 @@ type PacketLetterInput =
   | { action: 'open', reference: SavedPacketCvReference, pin: LetterPin }
 type PacketLetterReply =
   | { state: 'listed', reference: SavedPacketCvReference,
-      items: { status: 'saved' | 'unavailable', pin: LetterPin }[], incomplete: boolean }
+      items: { status: 'saved' | 'unavailable', personal?: true, pin: LetterPin }[],
+      incomplete: boolean, unread?: true }
   | { state: 'opened', reference: SavedPacketCvReference, pin: LetterPin, file: VerifiedLetterFile }
   | { state: 'unavailable' }
 ```
@@ -56,6 +57,21 @@ type PacketLetterReply =
 A listed row always has a positively recorded receipt, including when its physical file has become unavailable. Return no wording in a list. A retained pending, uncertain or otherwise unverified match makes the list incomplete unless the entire request is unavailable. A match whose original letter's record cannot be read, or whose original operation identity a two-column review or photo edit also holds, is unverified on its own and leaves the other verified rows listed. It cannot be opened. Use at most 32 entries with a bounded scan and conservative incomplete reporting on overflow. Provide a reason when the display may be partial. Keep the existing History route available. Bound requests at 512 KiB and replies at 1 MiB. Release no raw database records, arbitrary file paths, eligibility grants or replacement operations.
 
 Check exact echoed reference and pin against the still-active request before rendering. Reject repeated file operation or version identities, wrong types, malformed or unexpected keys and inconsistent revision, original, file, origin, receipt or scope. The native reader independently proves the original and the stored publication. Source disclosure uses the reviewed facts and excerpt bound to the returned immutable revision. Neither entry may treat a previously listed row as sufficient authority to display a file.
+
+### Read many letters within the time the page waits
+
+The page waits ten seconds for a List. The number of times a List checks the applicant and opens the packet and its five stores does not grow with the number of letters:
+
+- The first pass opens the packet once. It finds the claims, reads the letters which need no applicant and only names the personal ones.
+- When there are personal letters, Kareero checks their applicant once, opens the packet once more under that check and verifies every personal letter inside it, each with its own record, receipt and file. This order keeps the applicant outside the packet's store locks, as for Open.
+- A letter which fails its own verification is left out alone and makes the list incomplete.
+- When that second pass cannot finish its final custody check, because a store or the applicant changed while it read, Kareero reads it once more. A letter which was changed then fails alone. A second failure releases no personal letter and leaves the other rows.
+- A changed applicant releases no personal letter.
+- Kareero stops starting on further letters five seconds after the request began. It returns the rows already verified, after the same final custody checks, with `incomplete: true` and `unread: true`.
+
+The page accepts `unread` only as `true` beside `incomplete: true`. It then shows the rows and says: **Kareero ran out of time before it read every saved letter, so this list is incomplete. Choose Find saved letters to try again.**
+
+Acceptance: a native test with 32 personal letters of an invented applicant counts the same openings and applicant checks as with one, holds alone a letter changed during the read and releases no personal letter after the applicant changed. A native test which stops the time after some letters returns those and marks the rest unread. A page test shows the found rows with the words above.
 
 ### Read the words that were actually saved
 
