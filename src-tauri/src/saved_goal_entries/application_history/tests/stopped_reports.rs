@@ -17,7 +17,7 @@ use crate::{
     recorded_object::renumbered_disk,
 };
 use serde_json::json;
-use std::{cell::Cell, cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{cell::Cell, cell::RefCell, rc::Rc};
 
 const RECORD: &str = "prior-application-reports.owner";
 const SPENT: &str = "prior-application-reports.spent";
@@ -169,10 +169,17 @@ impl Account {
         assert!(view["reports"].as_array().unwrap().len() == 1);
     }
 
-    /// The lines which one first save wrote, from a store made unused again.
-    fn first_save(&self) -> Written {
+    /// The lines which the creation of a first save writes, from a store made
+    /// unused again. They are the same for a save which also adds a report.
+    fn created_lines(&self) -> Written {
         self.forget();
-        self.open().report_once();
+        with_protected_writing(
+            &self.config,
+            &self.profile,
+            WritingAccess::Write,
+            report_store::prepare_first,
+        )
+        .unwrap();
         let record = fs::read(self.control(RECORD)).unwrap();
         let mut lines = record[self.unused.len()..].split_inclusive(|byte| *byte == b'\n');
         Written {
@@ -180,6 +187,28 @@ impl Account {
             reserved: lines.next().unwrap().to_vec(),
             complete: lines.next().unwrap().to_vec(),
         }
+    }
+
+    /// The questions of a visit before which a file of the store has grown
+    /// or appeared: a visit which ends there leaves each different state.
+    fn writes_seen_by(&self, visit: impl FnOnce(&dyn Fn() -> bool)) -> Vec<usize> {
+        let asked = Cell::new(0);
+        let seen = RefCell::new(Vec::<(usize, [Option<u64>; 4])>::new());
+        visit(&|| {
+            let shape = self
+                .files()
+                .map(|path| fs::metadata(path).ok().map(|file| file.len()));
+            let mut seen = seen.borrow_mut();
+            if seen.last().is_none_or(|(_, last)| *last != shape) {
+                seen.push((asked.get(), shape));
+            }
+            asked.set(asked.get() + 1);
+            true
+        });
+        seen.into_inner()
+            .into_iter()
+            .map(|(question, _)| question)
+            .collect()
     }
 
     fn pair(&self) -> [PathBuf; 2] {
@@ -194,16 +223,21 @@ impl Account {
     }
 
     /// What a process which is killed during `save` can leave: both files as
-    /// they are at each question which SQLite asks, each different pair once
-    /// and with the number of the first such question.
+    /// they are at the questions which SQLite asks. Pairs which differ only
+    /// inside pages of the same kind of stop are taken once, with the number
+    /// of the first question which saw them.
     fn left_by_a_kill(&self, save: impl FnOnce()) -> Vec<(usize, Pair)> {
         let found = Rc::new(RefCell::new(Vec::<(usize, Pair)>::new()));
         let (kept, paths) = (Rc::clone(&found), self.pair());
+        let before = fs::read(&paths[0]).unwrap_or_default();
         let asked = Cell::new(0);
         let copy: Rc<dyn Fn()> = Rc::new(move || {
-            let pair = paths.clone().map(|path| fs::read(path).unwrap());
+            let pair = paths.clone().map(|path| fs::read(path).unwrap_or_default());
             let mut kept = kept.borrow_mut();
-            if kept.iter().all(|(_, known)| *known != pair) {
+            if kept
+                .iter()
+                .all(|(_, known)| kind_of(known, &before) != kind_of(&pair, &before))
+            {
                 kept.push((asked.get(), pair));
             }
             asked.set(asked.get() + 1);
@@ -219,6 +253,14 @@ impl Account {
 }
 
 type Pair = [Vec<u8>; 2];
+
+/// What decides how a pair is judged: both lengths, the header of the journal
+/// and whether the database still has the bytes from before the save.
+fn kind_of<'a>(pair: &'a Pair, before: &[u8]) -> (usize, usize, &'a [u8], bool) {
+    let [main, journal] = pair;
+    let header = &journal[..journal.len().min(12)];
+    (main.len(), journal.len(), header, main == before)
+}
 
 /// Copy now and wait for the next question.
 fn at_each_question(copy: Rc<dyn Fn()>) {
@@ -350,16 +392,21 @@ fn cuts(line: &[u8], added: &[&str]) -> Vec<usize> {
     cuts
 }
 
-/// Create the store with a visit which ends after `questions` of its questions.
-/// The posting is needed for the tables, which the action writes the same way.
-fn create_until(open: &Open, questions: usize) -> bool {
+/// A visit which ends after `questions` of the questions it is asked.
+fn ends_after(questions: usize) -> impl Fn() -> bool {
     let asked = Cell::new(0);
+    move || {
+        asked.set(asked.get() + 1);
+        asked.get() <= questions
+    }
+}
+
+/// Create the store as a first save does. The posting is needed for the
+/// tables, which the action writes the same way.
+fn create(open: &Open, visit: &dyn Fn() -> bool) -> bool {
     open.run(|held, posting, _, selected| {
         with_report_owner(selected, WritingAccess::Write, |owner| {
-            let live = || {
-                asked.set(asked.get() + 1);
-                asked.get() <= questions && held.current()
-            };
+            let live = || visit() && held.current();
             report_store::prepare_first_then(owner, &live, |pair, custody| {
                 matches!(
                     initialize_original(pair.write()?, custody, held, posting),
@@ -374,6 +421,18 @@ fn create_until(open: &Open, questions: usize) -> bool {
     .is_ok()
 }
 
+/// The completion of a creation, without the tables.
+fn complete(open: &Open, visit: &dyn Fn() -> bool) -> bool {
+    open.run(|held, _, _, selected| {
+        with_report_owner(selected, WritingAccess::Write, |owner| {
+            let live = || visit() && held.current();
+            report_store::complete_first_then(owner, &live, |_, _| Ok(()))?;
+            serialized(())
+        })
+    })
+    .is_ok()
+}
+
 #[test]
 fn report_set_up_completes_every_stop_of_a_first_save() {
     let Some(account) = Account::enroll() else {
@@ -382,34 +441,27 @@ fn report_set_up_completes_every_stop_of_a_first_save() {
     let (_, view) = account.page();
     assert_empty(&view);
 
-    // A visit which ends during the creation, at each question it is asked.
-    let mut shapes = BTreeSet::new();
-    for questions in 0.. {
+    // A visit which ends during the creation, before each of its writes.
+    account.forget();
+    let open = account.open();
+    let stops = account.writes_seen_by(|visit| assert!(create(&open, visit)));
+    assert!(stops.len() > 5, "too few stops were found");
+    for questions in stops {
         account.forget();
-        if create_until(&account.open(), questions) {
-            break;
-        }
-        assert!(questions < 2000, "the creation never finished");
-        // Many questions fall between two writes: each shape is completed once.
-        let shape = account.bytes().map(|bytes| bytes.map(|bytes| bytes.len()));
-        if !shapes.insert(shape) {
-            continue;
-        }
+        assert!(!create(&account.open(), &ends_after(questions)));
         let _restarted = renumbered_disk::restart();
-        // A visit which ended before the first write, or after the last one,
-        // leaves a store which reads.
+        // A visit which ended before the first write leaves a store which reads.
         match state(&account.page().1) {
             Some(SET_UP) => account.complete_and_use(),
             None => {}
             _ => panic!("a stopped first save was not offered set up"),
         }
     }
-    assert!(shapes.len() > 5, "too few stops were reached");
 
     // Lines written in part, each made from a finished first save in place. A
     // new marker has other identifiers, so its lines are measured each time.
     for index in 0.. {
-        let written = account.first_save();
+        let written = account.created_lines();
         let cuts = cuts(&written.marker, &["marker"]);
         let cut = cuts.get(index).copied().unwrap_or(written.marker.len());
         cut_to(&account.control(RECORD), account.unused.len());
@@ -423,7 +475,7 @@ fn report_set_up_completes_every_stop_of_a_first_save() {
         }
     }
     for index in 0.. {
-        let written = account.first_save();
+        let written = account.created_lines();
         let Some(cut) = cuts(&written.reserved, &["spent"]).get(index).copied() else {
             break;
         };
@@ -434,7 +486,7 @@ fn report_set_up_completes_every_stop_of_a_first_save() {
         account.complete_and_use();
     }
     for index in 0.. {
-        let written = account.first_save();
+        let written = account.created_lines();
         let Some(cut) = cuts(&written.complete, &["main", "journal"])
             .get(index)
             .copied()
@@ -453,7 +505,7 @@ fn report_set_up_completes_every_stop_of_a_first_save() {
 
     // A reservation beside one or no file.
     for keep in [None, Some(MAIN), Some(JOURNAL)] {
-        let written = account.first_save();
+        let written = account.created_lines();
         cut_to(
             &account.control(RECORD),
             account.unused.len() + written.reserved.len(),
@@ -470,7 +522,7 @@ fn report_set_up_completes_every_stop_of_a_first_save() {
 
     // The action itself stops after each of its writes and is then repeated.
     let reserve_with_a_cut_marker = || {
-        account.first_save();
+        account.created_lines();
         cut_to(&account.control(RECORD), account.unused.len());
         cut_to(&account.control(SPENT), 1);
         fs::remove_file(account.writing.join(MAIN)).unwrap();
@@ -491,27 +543,16 @@ fn report_set_up_completes_every_stop_of_a_first_save() {
     }
 
     // The posting is lost while the action completes the creation.
-    for questions in 1.. {
+    reserve_with_a_cut_marker();
+    let open = account.open();
+    let stops = account.writes_seen_by(|visit| assert!(complete(&open, visit)));
+    for questions in stops {
         reserve_with_a_cut_marker();
-        let asked = Cell::new(0);
-        let completed = account.open().run(|held, _, _, selected| {
-            with_report_owner(selected, WritingAccess::Write, |owner| {
-                let live = || {
-                    asked.set(asked.get() + 1);
-                    asked.get() <= questions && held.current()
-                };
-                report_store::complete_first_then(owner, &live, |_, _| Ok(()))?;
-                serialized(())
-            })
-        });
-        if completed.is_ok() {
-            break;
-        }
-        assert!(questions < 2000, "the completion never finished");
-        match state(&account.page().1) {
-            Some(SET_UP) => {}
-            _ => panic!("a lost posting left no set up"),
-        }
+        assert!(!complete(&account.open(), &ends_after(questions)));
+        assert!(
+            state(&account.page().1) == Some(SET_UP),
+            "a lost posting left no set up"
+        );
     }
     account.complete_and_use();
     println!("\nKAREERO_REPORT_STOPPED_CHECK report_set_up_completes_every_stop_of_a_first_save");
@@ -571,7 +612,7 @@ fn report_set_up_completes_a_stopped_first_transaction() {
 
     // A cleared journal which kept its one header sector, and one a byte longer.
     for (length, offered) in [(512, SET_UP), (513, "cannot-use")] {
-        account.first_save();
+        account.created_lines();
         cut_to(&account.writing.join(MAIN), 0);
         fs::write(account.writing.join(JOURNAL), vec![0; length]).unwrap();
         let (open, view) = account.page();
