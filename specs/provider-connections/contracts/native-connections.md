@@ -84,7 +84,7 @@ The folder is synced after the change itself, so a save can report an error alth
 
 A setup without a secret, a disconnection, a revocation and the recovery of older connections record their marker before any work; a setup or sign-in which asks for a secret records it afterwards. When Kareero cannot write the marker before any work, or cannot take the lock of changes or read the marker before it starts one, no work runs: nothing reaches Google or the password store and the list is not changed. The request then ends as a settled result with the outcome `not_started`, also for a read of the same request ID, and the ID cannot be used again. Its acknowledgement follows the rule above, so the page clears it without a restart. A setup or sign-in whose marker cannot be written after it has asked for its secret stores nothing and ends as `unavailable`. An error after work has begun is never `not_started`.
 
-Settings says that the change was not made and what to check. It acknowledges such a result by itself, as it does for every other result which leaves nothing to review.
+Settings says that the change was not made and what to check, also while the list cannot be read and beside connections in an older format. While the list cannot be read, it also still says that Google did not confirm a revocation. It acknowledges such a result by itself, as it does for every other result which leaves nothing to review.
 
 A request which asks for a secret and ends at steps 2 or 3 has written no marker. Its result is read as `settled` while the process lives, its ID cannot be used again, and acknowledging it answers `none`.
 
@@ -125,7 +125,7 @@ Consent has five minutes. Each connection to the loopback callback gets a few se
 | `unsupported` | This build cannot make this connection on this system |
 | `unavailable` | Any other cause, also an identity which Google has not verified or an address which Kareero cannot read |
 
-Only the status of Google's reply is read for these outcomes. Its text is neither shown nor logged. A failed setup or sign-in leaves the catalog unchanged; only after `left_in_store` from a list which could not be read is it not known whether the connection is in it. A failed sign-in leaves no secret behind, except where `left_in_store` says so. Only `unavailable` and `connection_changed` ask the person to review the connections. Model requests, campaigns and portal passwords keep their present errors.
+Only the status of Google's reply is read for these outcomes. Its text is neither shown nor logged. A failed setup or sign-in leaves the catalog unchanged; only when a save of the list reported an error and the list could not be read afterwards is it not known whether the connection is in it: a setup or sign-in which saved a secret then gives `left_in_store`, and a local model or Copilot setup gives `unavailable`. A failed sign-in leaves no secret behind, except where `left_in_store` says so. Only `unavailable` and `connection_changed` ask the person to review the connections. Model requests, campaigns and portal passwords keep their present errors.
 
 ## Removing a secret
 
