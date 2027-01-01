@@ -1,6 +1,7 @@
-"""Fail when a test file is neither run by a workflow nor listed here as run by hand.
+"""Fail when a test file or a single test does not run and nothing says why.
 
-This reads only the command forms the workflows use. See specs/run-every-test-file/spec.md.
+This reads only the command forms the workflows use and the source forms the tests use. See
+specs/run-every-test-file/spec.md and specs/open-documents-of-earlier-versions/spec.md.
 """
 
 from fnmatch import fnmatch
@@ -89,6 +90,99 @@ def is_run(path, lines):
     return False
 
 
+# Single tests which do not run by themselves, each under the reason and how to run it.
+NOT_RUN = "tests/tests_which_do_not_run.txt"
+# The workflows' own text, and the scripts they run which choose single tests by name.
+CHOOSERS = ("tests/desktop-distribution/applicant_assessment_check.py",
+            "tests/application-delivery/check_windows_campaign_journeys.py",
+            "tests/application-delivery/test_controlled_receiver.py")
+# An early return because a setting, a fixture, a system or a permission is missing.
+RUST_SKIP = re.compile(
+    r"\belse\s*\{\s*return\b"
+    r"|\bif\b[^{};]*(?:env::var|is_none\(\)|_supported\(\)|geteuid\(\))[^{};]*\{\s*return\b")
+SCRIPT_SKIP = re.compile(
+    r"(?:\bskipUnless|\bskipIf|\bskipTest|\bSkipTest|\bunittest\.skip)\s*\("
+    r"|\b(?:it|test|describe)\.(?:skip|skipIf|runIf|todo)\b")
+
+
+def rust_tests_which_do_not_run(path, text):
+    """Return the names of the tests which are ignored or can return early."""
+    lines = text.split("\n")
+    found = []
+    for start, line in enumerate(lines):
+        indent = line[:len(line) - len(line.lstrip())]
+        if not re.match(r"#\[(?:[\w]+::)*test\b|#\[(?:ignore|cfg_attr)\b", line.strip()):
+            continue
+        attributes = []
+        for index in range(start, len(lines)):
+            name = re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)", lines[index])
+            if name:
+                break
+            attributes.append(lines[index].strip())
+        else:
+            continue
+        attributes = " ".join(attributes)
+        if not re.search(r"#\[(?:\w+::)*test\b", attributes) and not any(
+                re.search(r"#\[(?:\w+::)*test\b", before.strip()) for before in lines[max(0, start - 3):start]):
+            continue
+        body = []
+        for following in lines[index + 1:]:
+            if following == indent + "}":
+                break
+            body.append(following.split("//")[0])
+        if re.search(r"\bignore\b", attributes) or RUST_SKIP.search("\n".join(body)):
+            found.append(name[1])
+    return found
+
+
+def chosen(name, path, texts, literals):
+    """Say whether another test starts this one, or a hosted check chooses it."""
+    if any(literal.endswith("::" + name) for literal in literals["all"]) or name in literals[path]:
+        return True
+    return any(re.search(rf"[\"']{name}[\"']|::{name}\b", text) for text in texts)
+
+
+def listed(root):
+    """Return each listed test with whether it stands under a reason."""
+    entries, reason = {}, False
+    path = root / NOT_RUN
+    for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+        if not line.strip():
+            reason = False
+        elif line.startswith("#"):
+            reason = True
+        else:
+            entries[line.strip()] = reason
+    return entries
+
+
+def single_test_problems(root, files):
+    texts = [path.read_text(encoding="utf-8") for path in sorted((root / ".github" / "workflows").glob("*.yml"))]
+    texts += [(root / path).read_text(encoding="utf-8") for path in CHOOSERS if (root / path).is_file()]
+    sources = {path: (root / path).read_text(encoding="utf-8")
+               for path in files if path.endswith(".rs") and "/vendor/" not in path}
+    literals = {path: set(re.findall(r'"([^"\\\n]*)"', text)) for path, text in sources.items()}
+    literals["all"] = set().union(*literals.values()) if literals else set()
+    stopped = []
+    for path, text in sources.items():
+        stopped += [f"{path}::{name}" for name in rust_tests_which_do_not_run(path, text)
+                    if not chosen(name, path, texts, literals)]
+    for path in files:
+        if path.endswith((".py", ".test.ts", ".mjs")) and path != "tests/check_every_test_is_run.py" and (
+                path.endswith(".test.ts") or path.startswith(("tests/", "tools/"))):
+            text = (root / path).read_text(encoding="utf-8")
+            for match in SCRIPT_SKIP.finditer(text):
+                message = re.search(r"""(["'])((?:(?!\1).){8,}?)\1\s*\)""", text[match.end() - 1:match.end() + 300])
+                stopped.append(f"{path}::{message[2] if message else match[0]}")
+    entries = listed(root)
+    found = [f"{test}: it does not run by itself and {NOT_RUN} does not name it"
+             for test in sorted(set(stopped)) if test not in entries]
+    found += [f"{test}: listed in {NOT_RUN} but it runs, or no longer exists"
+              for test in entries if test not in stopped]
+    found += [f"{test}: listed in {NOT_RUN} under no reason" for test, reason in entries.items() if not reason]
+    return found
+
+
 def problems(root):
     files = repository_files(root)
     lines = commands(root / ".github" / "workflows")
@@ -99,7 +193,7 @@ def problems(root):
             found.append(f"{path}: listed as run by hand but missing")
         elif is_run(path, lines):
             found.append(f"{path}: listed as run by hand but a workflow runs it")
-    return found
+    return found + single_test_problems(root, files)
 
 
 def main():
