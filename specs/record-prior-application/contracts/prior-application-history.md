@@ -68,7 +68,7 @@ A person opening **Application history** on a saved Campaign posting needs to re
 ### Native boundaries
 
 - The original main-window owner may lend the settled first applicant to the existing History purpose for this route only. Require current stable profile, applicant and selection generations, live goal and child, original enrollment, exact Campaign posting and current authority through close and publication. Hold the writing lock under that same verified enrollment. Keep read, deliberate Save and any settlement distinct. A public reader, renderer-supplied path, applicant ID or reconstructed posting cannot confer authority. Preserve the existing controls on all other purposes and platforms.
-- Bind the profile separately from the allocated workspace and its original writing directory. Use the prepared main database and persistent rollback journal under that directory. Bind their original identities to the settled owner independently of the files they describe. Only a deliberate first Save with conclusive unused state may initialize them. A read, open, offer, passive Check or failure cannot create or repair storage. Missing or replaced committed files, a mismatched owner, partial initialization or ambiguous custody must hold, never reset existing data or imply absence. A first save which stopped may be completed only by the person's own [set up again](#set-up-application-reports-again) (not built yet). Keep the existing writing-direction and assessment stores independent and usable.
+- Bind the profile separately from the allocated workspace and its original writing directory. Use the prepared main database and persistent rollback journal under that directory. Bind their original identities to the settled owner independently of the files they describe. Only a deliberate first Save with conclusive unused state may initialize them. A read, open, offer, passive Check or failure cannot create or repair storage. Missing or replaced committed files, a mismatched owner, partial initialization or ambiguous custody must hold, never reset existing data or imply absence. A first save which stopped may be completed only by the person's own [set up again](#set-up-application-reports-again). Keep the existing writing-direction and assessment stores independent and usable.
 - Use the existing native offer, claim, durable retention, guarded record and cold receipt verification. Validate canonical channel and optional calendar date and the recovery bound before admission. An unresolved save prevents unrelated replacement. No new request may push this posting beyond the 20 reachable original admissions. A previously authorized matching read remains available at the bound. Never infer absence from an empty join or silently hide a committed receipt.
 - Add only narrowly typed commands needed by the ordinary main window. Expose a distinct personal result with attributable current records, original requests, their observed states and any positive permission to start a new report. Preserve the separate combined History contract and its independent attempt proof. Keep unknown commands, malformed responses, stale owners and conflicting records unavailable.
 
@@ -78,7 +78,7 @@ Start with failing tests. Exercise two same-title postings, distinct goals and a
 
 ## Set up application reports again
 
-Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md). The states and words are in [words after a stopped first save](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md).
+The states and words are in [words after a stopped first save](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md).
 
 The application report store has the same record, the same creation order and the same stops as [private notes](../../exclude-employer/contracts/keep-a-private-experience.md#set-up-private-notes-again). The action **completes the same creation** by the same table, with the same named exception; here the page says that Kareero *found no saved report*, and saving a report alone still refuses. As there, a cleared journal counts only when it is no longer than one header sector; a longer one beside an empty database is "cannot be used". **Finish the interrupted save** and "No storage" also follow the private note rules.
 
@@ -107,10 +107,8 @@ The channel and application date of a report which was being saved stay readable
 
 At start, before the window opens, Kareero ends a stopped transaction of this store, of private notes and of the exclusion store with SQLite's own rollback.
 
-- Kareero leaves alone a journal beside an empty database, which SQLite would delete although the owner record names that exact file, and one whose header records an original size of zero pages. The set up action, which is not built yet, handles both.
+- Kareero leaves alone a journal beside an empty database, which SQLite would delete although the owner record names that exact file, and one whose header records an original size of zero pages. The set up action handles both.
 - Each store returns its own result, and one which cannot be recovered does not stop the next.
-
-Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
 
 - If a later save could not be ended, the page finds the active journal itself and offers **Finish the interrupted save**. It only rolls back the step which was stopped. A new report is saved in two steps, so its original save can remain: it is then [finished](finish-one-interrupted-report.md) and not entered again. The [words after finishing](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md#after-a-later-save-is-finished) cover both.
 
