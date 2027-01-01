@@ -30,7 +30,7 @@ The **No storage** state of [words after a stopped first save](../../finish-a-st
 
 Today Kareero keeps a partial first save, so a stop during the first follow, the first private note or the first report can leave that record unavailable. The page does not know which cause made a record unavailable, so it names this one as a possibility: when followed companies, a private note or this history cannot be read, it says that it can stay unavailable after such a stop and that nothing saved is removed. Checked by renderer tests.
 
-This changes. The pages read the state and offer at most one deliberate action, with [the shared words](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md). Kareero still never completes or retries a save by itself. Each page removes the sentence above when it receives its states. Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
+This will change. The pages will read the state and offer at most one deliberate action, with [the shared words](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md). Kareero still never completes or retries a save by itself. Each page removes the sentence above when it receives its states. Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
 
 ## Acceptance
 

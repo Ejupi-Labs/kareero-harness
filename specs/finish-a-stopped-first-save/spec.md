@@ -2,7 +2,7 @@
 
 Closing Kareero, a crash or a power cut can stop the first save of a store. Today several stores then stay unusable: the page cannot be read and the next save fails. A person must be able to save again, and a finished save must still be there.
 
-This specification states what Kareero must do. [Tasks](tasks.md) show which parts are built. Until a part is ticked, Kareero behaves as described under "today".
+This specification states what Kareero must do. [Tasks](tasks.md) and [what is built](#what-is-built) show how far the code follows it. A requirement of a part which is not built describes what that part will do, not what Kareero does now.
 
 | Part | Where it is specified |
 | --- | --- |
@@ -14,6 +14,15 @@ This specification states what Kareero must do. [Tasks](tasks.md) show which par
 | Protected employer exclusions | [Exclusion store contract](../exclude-employer/contracts/protect-the-original-exclusion-store.md#recovery-at-the-next-start) |
 | Panta request history and kept sources | [First use of Panta](contracts/panta-first-use.md) |
 
+## What is built
+
+Built:
+
+- The `ordinary-store` crate: the file checks, the header reader, the end of a stopped save, the publication of a new store, the three answers about one store, its creator and the one function for the save setting (FR-01 to FR-03, FR-05 except the choice of each caller in way 3, FR-07).
+- The list of saved connections and the action marker: FR-04, FR-06, their part of FR-11 and of FR-14, and the durable rename of the marker. The desktop and `kareero-connection-secret` end their leftovers when they start.
+
+Not built: every other store of the table below behaves as described under [without the rule](#without-the-rule). There is no `recover_stopped_saves` and no table at start: `kareero-cli` and the campaign worker end only the Agent history, and the desktop ends the Agent history and the two connection files, then starts the scheduler, then recovers the protected stores. The document stores keep their recovery on every opening and the Agent history its own. FR-08, FR-09, FR-10, FR-12, FR-13, FR-15 and FR-16 are not built, and FR-14 only for the stores named above. The [protected stores](#rules-which-stay) and [Panta](contracts/panta-first-use.md) keep their present behaviour.
+
 ## Rules which stay
 
 For protected stores:
@@ -23,7 +32,7 @@ For protected stores:
 - A missing file of a finished save is never recreated, and never read as "nothing saved".
 - A file Kareero cannot prove to be its own stays byte for byte unchanged.
 
-Ordinary stores carry no record of their original files, so their limits are narrower. A link, a file of another user, a file which others can write (modes are not checked on Windows) and a file with another id or an unknown version are refused and stay byte for byte unchanged. A store with no file and no side file reads as "nothing saved", and the next save creates it. A copy which passes these checks is opened like the original. An empty file of this user is taken as an unfinished first save.
+Ordinary stores carry no record of their original files, so their limits are narrower. Kareero fills or rolls back a file only when it can show that it is the store's own. An empty file or a leftover of a stopped save which is a link, has two names, belongs to another user or can be written by others (modes are not checked on Windows) stays byte for byte unchanged, and so does a file with another id or an unknown version. A complete store is opened by the store's own rules, as before: a complete list of connections or action marker which others can write is still opened and changed. A store with no file and no side file reads as "nothing saved", and the next save creates it. A copy which passes these checks is opened like the original. An empty file of this user is taken as an unfinished first save.
 
 ## Ordinary stores
 
@@ -33,9 +42,11 @@ An ordinary store is a SQLite file in the application's data folder which Kareer
 2. an empty file with a journal;
 3. a file with some tables and a journal which leads back to nothing.
 
-### What happens today
+### Without the rule
 
-| Store | Today, after a stopped first save |
+The connections now follow the rule, so their row describes earlier versions. Every other row still holds.
+
+| Store | Without the rule, after a stopped first save |
 | --- | --- |
 | `career-documents` | An empty file cannot be read. The document list and letter files fail until a plain import. A two-column save records the empty file as an existing store, so its one attempt ends unknown. |
 | `history-mapping-drafts`, `campaign-document-packets`, `campaign-reviewed-materials` | Reads fail until the next save. |
@@ -58,12 +69,12 @@ Stores which already publish a complete file (`application-packets`, `applicatio
 - **FR-02.** Each store describes itself once: its folder, file name, application id, accepted format versions, and whether only its owner may read it.
 - **FR-03.** Looking at a store gives one of three answers:
   - **Nothing:** neither the file nor a side file exists.
-  - **Unfinished first save:** a regular file of this user with one link, no `-wal` and no `-shm`, which meets the store's ownership rule, and is one of: an empty file without a journal; an empty file with a journal which records no pages, whether SQLite synced it or not; or a file whose header carries this store's own id and version and a change counter of one, beside a synced journal which records an original size of zero pages. Every later save raises the counter, so a store with a finished later save is never taken for a first one.
+  - **Unfinished first save:** a regular file of this user with one link, no `-wal` and no `-shm`, which meets the store's ownership rule, and is one of: an empty file without a journal; an empty file with a journal which records no pages, whether SQLite synced it or not; or a file whose header carries this store's own id and version and a change counter of one, beside a synced journal which records an original size of zero pages and the page size of that file. Every later save raises the counter, so a store with a finished later save is never taken for a first one.
   - **A store:** anything else. The store's own checks accept or refuse it as before.
 
   Ending a save follows the same proof and leaves the files unchanged when it fails: a file with a change counter above one is not rolled back against a journal which records an original size of zero pages, and an empty file beside a journal which records pages is refused, also when that journal was never synced, because it may hold all that is left of the store.
 
-  Another process may end a leftover while Kareero looks. When the files change during a look which would answer "a store", Kareero looks again, so that a roll back in progress is not taken for a store.
+  Another process may end a leftover while Kareero looks. A look which would answer "a store" is repeated, at most eight times in all, while the store file or its journal changes during it or the store file is empty: ending the leftover of an empty store makes a journal and removes it again, which leaves the files as they were. Ending a save is repeated in the same way before it refuses. This is so that a roll back in progress is not taken for a store.
 - **FR-04.** A reader answers an unfinished first save as it answers "nothing", writes nothing and waits for nothing.
 - **FR-05.** A creator works as follows:
   1. Nothing there: build the tables, id and version in a private temporary file named `.<store>-init-*`, close it, check it, rename it without replacing and sync the folder.
@@ -137,7 +148,7 @@ An ordinary save ends when SQLite removes the rollback journal. Linux keeps that
 - **FR-15.** On Windows and macOS only, the bundled SQLite cuts the journal to zero length and syncs it before it closes and removes it, as its own TRUNCATE mode does. This applies only to a commit, only with EXTRA, and not to a save over two files. If the cut or its sync fails, the commit reports an error. Once the cut is synced the save is finished: if the removal then fails, for example because another program holds the file, the commit reports success and leaves the empty journal.
 - **FR-16.** Kareero's passive readers and the first-save rule treat an empty journal as no journal, because it can undo nothing.
 
-The marker is finished by the rename which replaces it, not by the removal of a journal. After the rename its folder is synced on Linux and macOS, and on Windows the rename is made with write-through.
+The marker is finished by the rename which replaces it, not by the removal of a journal. After the rename its folder is synced on Linux and macOS, and on Windows the rename is made with write-through. The [connection contract](../provider-connections/contracts/native-connections.md#after-a-save-which-reports-an-error) states what Kareero does when a save or a sync reports an error.
 
 Confirming a goal draft is not covered by FR-15. Cutting one journal before the other could separate the goal from its draft. On Windows and macOS a power cut may undo that whole confirmation; the draft is then pending again and can be confirmed once more.
 
@@ -165,7 +176,7 @@ No macOS job runs these tests. No text may promise anything for macOS about inte
 
 ## What a person sees
 
-Ordinary stores need no new words. On Linux and Windows, after a stopped first save the list, form or button is the one of a first use. Nothing is promised here for macOS.
+These are the words once each part is built; today only the connections behave so. Ordinary stores need no new words for a first save. On Linux and Windows, after a stopped first save the list, form or button is the one of a first use. Nothing is promised here for macOS.
 
 | Store | What the person sees |
 | --- | --- |
@@ -178,9 +189,11 @@ Ordinary stores need no new words. On Linux and Windows, after a stopped first s
 
 ## Acceptance
 
+A row which names a store or a step that is not built has not been run.
+
 | Criterion | Verification |
 | --- | --- |
-| Each stop and each hand-made shape gives the answer of FR-03. A refused shape stays byte for byte unchanged. | Tests of the crate (`ordinary-store/tests/first_save.rs`): empty, empty with each journal, an empty file beside a synced and an unsynced journal which records pages, a leftover which is rolled back during a look, a store with a later save beside a journal which records none, a stop inside a first save larger than SQLite's page cache, two links, writable by others, another id, id 0 with an unknown version, a WAL file. |
+| Each stop and each hand-made shape gives the answer of FR-03. A refused shape stays byte for byte unchanged. | Tests of the crate (`ordinary-store/tests/first_save.rs`): empty, empty with each journal, an empty file beside a synced and an unsynced journal which records pages, a leftover which is rolled back during a look or a recovery, a journal which comes and goes beside an empty file, another page size in the journal, a store with a later save beside a journal which records none, a stop inside a first save larger than SQLite's page cache, two links, writable by others, another id, id 0 with an unknown version, a WAL file. |
 | Two creators leave one winner, and an unsupported rename still gives a working first save which a stop does not close. | The same tests, with two processes and with a rename which reports "unsupported". |
 | For every store of the table, after a stop at each point the public list is empty or "nothing", the first save works and reads back. | One table test through the public functions. A second process is killed at: file created, journal not synced, journal synced with no page written, pages written, before and after publication. |
 | Marker and catalog with mode 0644 work, also with a journal which an earlier version left from a later save. An empty marker with such a journal allows a change, also after it was already replaced. | Files made through the earlier opening, not by hand. |
