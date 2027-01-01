@@ -157,7 +157,7 @@ Show the first of these that applies, with what the person can do:
 3. **Approved, cannot send now** when the worker's campaign check refuses the approved campaign revision. Say which: background search is off, the campaign is paused, the campaign revision is revoked or expired, or the campaign or its criteria changed. When the campaign cannot be read, say so and ask for a refresh; do not report a change;
 4. **Approved, cannot send now** when the excluded employers stop every vacancy of the approval, or when the approval sends to new verified employers and another approval of the same campaign cannot be read;
 5. **Approved, no recent check** until the worker has recorded a check of this approval within the last five minutes. Say that no check is recorded yet, or none lately, that a running worker checks within about a minute, and when to choose **Refresh**. Do not say that nothing is running or that nothing will be sent. What the last recorded check met stays below. The recorded time nearest to now counts, so that a corrected clock does not hide a current check. An approval which reached its attempt cap gets no further record;
-6. **Approved, cannot send now** when a recent check left the approval waiting at its vacancy: Gmail could not be reached, Google no longer accepts the sign-in, the password store could not be opened, the Gmail connection could not be used, the approved document could not be used, or the check failed for any other reason. A vacancy which was only passed by does not hold the approval;
+6. **Approved, cannot send now** when a recent check left the approval waiting at its vacancy: Gmail could not be reached, Google no longer accepts the sign-in, the password store could not be opened, the Gmail connection could not be used, the approved document could not be used, the posting could not be read again, or the check failed for any other reason. A vacancy which was only passed by does not hold the approval;
 7. **Active** otherwise.
 
 The desktop and the worker read the approved account from the saved connections without the network, without the password store and without writing. Only that account's record is read, so another saved connection which cannot be read holds no approval. A save of the connections which a stopped process left unfinished is undone first, by the shared repair of a stopped save, which leaves a save in progress alone and creates no file; this is the only write. The desktop does the same when it starts and before every reading of the connections for a page: **Settings**, the account choices of an approval and the model connections offered for a search. The worker passes over an approval whose account does not read as approved and serves the others.
@@ -165,6 +165,36 @@ The desktop and the worker read the approved account from the saved connections 
 A turn which meets one of the troubles of point 6 records it, waits as [One failed check holds one approval](#one-failed-check-holds-one-approval) states, keeps the vacancy, the count of attempts and every other approval as they were, and the worker goes on. The page tells them apart: Gmail not reached says that Kareero tries again by itself; a refused sign-in says to disconnect that account, set Gmail up again and approve anew; a password store which could not be opened says to unlock it and when Kareero tries again, never with a time which has passed. A document which no later check can send, because it is generated or does not fit the Gmail attachment rules, says to revoke the approval and approve one with another document. Each says that the check sent nothing. Google's answer refuses the sign-in when it names the permission or the client as no longer valid; every other failed request counts as Gmail not reached.
 
 A check is recorded when a worker turn considers the approval, whether or not a vacancy was waiting. The record adds only a time to the approval's last-check receipt, at most once a minute, and keeps the last outcome and reason. An approval of a kind this sender cannot serve gets no record. One whose account does not read as approved is still recorded, and its account reason comes first. A failure to record a check changes nothing else and does not stop the worker.
+
+## The posting is read again before an automatic application
+
+An automatic application needs an official read of its posting less than 24 hours old, by the [rule and the clock](shortlist-application.md#sending-needs-a-recent-official-check) of a reviewed send. Nobody is there to press **Check this vacancy again**, so the worker makes that same check itself.
+
+### When the worker reads
+
+The worker reads once, before it asks anything about the Gmail account, when all of these hold for the vacancy it is about to serve: the approval could send for it otherwise, no excluded employer stops or holds it, no approval for one named employer covers it, and the last read of its posting is older than 24 hours or dated more than 10 minutes after the clock. The read is the one of **Check this vacancy again**: it contacts only the official posting service which the saved vacancy already names, costs nothing, does not search, and saves its answer on every saved read of the posting. There is at most one such read for each turn of the mail worker, which serves one vacancy. No campaign permission beyond the one which lets the approval send is needed, and no approval sends or reads while its campaign is paused or its background search is off.
+
+The claim asks the age of the read again, inside its own save, and claims nothing for a read which is not recent.
+
+### What the answer does
+
+| Answer | What the approval does |
+|---|---|
+| Unchanged | Goes on with this vacancy in the same turn, or in a later one if something else holds it. |
+| Changed, or the source no longer lists it | Passes the vacancy by, uses no attempt, and names it on the approval with that reason. |
+| No answer, a refusal or an unreadable answer | Holds the approval at this vacancy, which it neither passes by nor counts. It tries again after the [growing delay](#the-hold). |
+
+A changed or closed answer which was saved before, for example by the person's own check, passes the vacancy by in the same way without a read. An excluded employer is the reason named before either. A result which a newer read of the same posting replaced is not named this way.
+
+### A vacancy which comes back
+
+A vacancy passed by for a changed or closed posting stays on the approval. When a later check finds that posting unchanged, the approval considers it again, before the next new vacancy, and reads it again if that check is older than 24 hours by then. It is considered under all the ordinary conditions of the approval, never twice at once and never after an attempt was claimed for it. The approval keeps the latest twenty of these. A version of Kareero which does not know this list opens the approval and does not come back to them.
+
+The list is part of the approval's last-check receipt, which earlier versions read as free data. No other saved record changes.
+
+### What the page says
+
+Before approval and beside every saved approval the page says that Kareero reads a posting again before it sends when its last read is more than 24 hours old, that a changed or closed posting is not sent, and that a posting which cannot be read makes the approval wait. A hold for an unread posting says that the posting could not be read, that this check sent nothing, when Kareero tries again, and that the person can check the connection or use **Check this vacancy again** in the goal's Campaign shortlist. The list of vacancies passed by for their posting names title, employer, reason and time, says that this approval sent nothing for them, and that it considers one again when a later check finds it unchanged.
 
 ## One failed check holds one approval
 
@@ -179,7 +209,7 @@ The hold is written only when the saved approval is exactly the one the check se
 | Reason | Wait before the next check |
 |---|---|
 | Gmail not reached, account changed, connection unavailable or unsupported, campaign changed, approval expired, approved document unavailable, generated or unsupported | 1 minute |
-| Every other reason, among them an unopened password store, a refused sign-in and an unexpected error | 1, 2, 4, 8, 16, 32, then 60 minutes |
+| Every other reason, among them an unopened password store, a refused sign-in, a posting which could not be read again and an unexpected error | 1, 2, 4, 8, 16, 32, then 60 minutes |
 
 The page says when the failed check was made, that this check sent nothing and when Kareero tries again, never with a time which has passed. It says that the other approvals continue only when every other approval which is not revoked reads **Active**. An unconfirmed or unreadable attempt of the approval is named above every statement that a check sent nothing.
 
@@ -199,6 +229,8 @@ The worker passes a vacancy by only when one of that vacancy's own records canno
 ### Verification
 
 A synthetic profile with several approvals shows, one case at a time, a damaged approval, a damaged attempt, rows which are not JSON or name no vacancy, a locked store of saved vacancies, an unopened password store and an unknown error: the other approval sends once, the list opens and each says what happened. Count and delay survive a reopened store. Five failed checks for offline, password store, account or document leave the cursor where it was. Five checks of a damaged assessment, of a damaged or no longer agreeing search result and of a damaged saved job pass that vacancy by and say so, and five checks beside unreadable profile facts, beside a damaged page of another search result or beside a damaged page of the index of search results pass nothing by. An adopted result is still read beside a row which is not JSON, and a damaged adoption or review of it counts against its vacancy. A history beside the journal of a stopped save lets mail wait for one turn and is repaired on the second.
+
+Synthetic vacancies with an old read and a controlled reader show, for each system: an unchanged posting is read once and sent once in the same turn; a changed and a closed one are read once, sent to nobody, named on the approval with their reason, and sent once after a later check found them unchanged, also behind a vacancy served in between; an unreadable one leaves the cursor, the count and the message count as they were, waits longer each time and reads once for each turn; an excluded employer is named and not read, also when a saved check had found the posting closed; and a recent read is not repeated. A claim made beside a read which is no longer recent claims nothing.
 
 ### Running the worker on Linux and macOS
 
