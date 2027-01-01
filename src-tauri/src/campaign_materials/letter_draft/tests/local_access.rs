@@ -9,10 +9,9 @@ use crate::{
 };
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn an_exact_personal_save_receipt_cannot_be_read_unqualified() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     let direction = owner::save_short(&applicant);
@@ -135,10 +134,9 @@ fn an_exact_personal_save_receipt_cannot_be_read_unqualified() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     owner::save_short(&applicant);
@@ -248,10 +246,9 @@ fn shapes_are_readable(applicant: &owner::Fixture, check: impl Fn(&str, i64)) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn personal_and_ordinary_letters_stay_readable_in_every_storage_layout() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     let crate::campaign_document_packet::Scope::Campaign(campaign) = fixture.scope else {

@@ -1,0 +1,42 @@
+diff --git a/src-tauri/src/campaign/tests.rs b/src-tauri/src/campaign/tests.rs
+index 34c374c..ef5a7a1 100644
+--- a/src-tauri/src/campaign/tests.rs
++++ b/src-tauri/src/campaign/tests.rs
+@@ -3733,6 +3733,13 @@ fn generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occ
+                         .is_some()
+                 );
+             }
++            if cold_root.is_some() {
++                let mut cv_request = request.clone();
++                cv_request.kind = Kind::Cv;
++                cv_request.narrative = None;
++                let cv_review = reviews.review(root, cv_request).unwrap();
++                reviews.save(root, &cv_review.operation).unwrap();
++            }
+             if let Ok(id) = std::env::var("KAREERO_MATERIALS_LOST_REVIEW") {
+                 // Only the ID allocated before the request survives the simulated lost reply.
+                 let mut unacknowledged = request;
+diff --git a/src-tauri/src/packet_tests.rs b/src-tauri/src/packet_tests.rs
+index 0c94d17..d9775c9 100644
+--- a/src-tauri/src/packet_tests.rs
++++ b/src-tauri/src/packet_tests.rs
+@@ -289,6 +289,19 @@ fn retain_synthetic_word_documents() {
+     let preview = r.preview(dir, d).unwrap();
+     let saved = r.save(dir, preview.operation.unwrap()).unwrap();
+     let result = packet_export::export(dir, &id(&saved)).unwrap();
++    if let Some(keep) = std::env::var_os("KAREERO_KEEP_PROFILE") {
++        for entry in fs::read_dir(dir).unwrap() {
++            let entry = entry.unwrap();
++            if entry.file_type().unwrap().is_file() {
++                fs::copy(entry.path(), std::path::Path::new(&keep).join(entry.file_name())).unwrap();
++            }
++        }
++    }
++    if let Some(keep) = std::env::var_os("KAREERO_KEEP_PROFILE") {
++        let keep = std::path::Path::new(&keep);
++        fs::copy(&result.cv, keep.join("exported-cv.docx")).unwrap();
++        fs::copy(&result.letter, keep.join("exported-cover-letter.docx")).unwrap();
++    }
+     let destination = tempfile::Builder::new()
+         .prefix("kareero-packet-example-")
+         .tempdir()

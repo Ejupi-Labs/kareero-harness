@@ -416,10 +416,9 @@ fn exercise_personal_opening(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_session() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let mut request = application(root);
     let original = owner::save_short(&applicant);
@@ -634,10 +633,9 @@ fn the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_ses
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_changed_direction_precedes_the_material_operation_and_does_not_claim_a_result() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let request = application(root);
     let reviews = Reviews::default();
