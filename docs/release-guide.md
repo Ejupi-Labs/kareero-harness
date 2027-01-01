@@ -14,7 +14,7 @@ Close the app before upgrading or rolling back. The program and its user data ha
 
 ## Copying, restoring or moving your data
 
-Some records name the folder where they were saved. They do not carry over when you copy Kareero's data folder, restore it from a backup or move it to another disk. The original folder stays as it is. Kareero still opens your saved goals from the copy. Only the records listed below are not used there.
+Some records name the folder where they were saved. They do not carry over when you copy Kareero's data folder, restore it from a backup or move it to another disk. The original folder stays as it is. Kareero still opens your saved goals from the copy. The records listed below are not used there.
 
 On Linux, these do not carry over:
 
@@ -28,6 +28,8 @@ On every system, these do not carry over:
 
 - the record behind a letter saved as a Word file
 - the check of a search that had not finished
+
+The OpenAI API key, the Google client secret and the Gmail permission are not in the data folder. Kareero keeps them in your system's password store, so a copy on another computer or user account does not have them. Set those connections up again there in **Settings → Connections**.
 
 ## Work from a saved goal
 
