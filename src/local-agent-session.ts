@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { isDeliveryRefusal, type DeliveryRefusal } from './delivery-refusals';
 import { exclusionRefusalCodes } from './never-apply';
 import type { PacketOperation } from './campaign-document-packet';
 import { validSelection, type Finding } from './local-assessments';
@@ -48,6 +49,8 @@ export type AgentSnapshot = {
   plan: AgentPlanStep[]; events: { id: string; kind: string; detail: string; createdAt: string }[];
   vacancies: AgentVacancy[]; assessment: AgentAssessment | null; packet: AgentPacket | null;
   applications: AgentApplication[]; turns: AgentTurn[];
+  /** The applications whose send is still running. Never saved. */
+  runningSends?: string[];
   reportedReplies?: EmployerReply[] | null;
 };
 export type AgentAction =
@@ -74,7 +77,7 @@ const refusals = [
   ...exclusionRefusalCodes,
   'vacancy_check_needed', 'vacancy_changed', 'vacancy_closed',
 ] as const;
-export type AgentResult = { ok: true; value: AgentSnapshot } | { ok: false; code: typeof refusals[number] | 'unavailable' | 'unconfirmed'; letterVersion?: string };
+export type AgentResult = { ok: true; value: AgentSnapshot } | { ok: false; code: typeof refusals[number] | DeliveryRefusal | 'unavailable' | 'unconfirmed'; letterVersion?: string };
 export type AgentAdapter = ReturnType<typeof createAgentAdapter>;
 
 type Obj = Record<string, unknown>;
@@ -178,17 +181,28 @@ export function isAgentSnapshot(v: unknown, goalId: string): v is AgentSnapshot 
     || (context.selectedVacancy?.id ?? null) !== context.selectedVacancyId) return false;
   return every(v.plan, step) && every(v.events, event)
     && every(v.vacancies, vacancy) && nullable(v.assessment, assessment) && nullable(v.packet, (value): value is AgentPacket => packet(value, goalId))
+    && (v.runningSends === undefined || every(v.runningSends, key))
     && every(v.applications, application) && verifiedAcceptances(v.applications) && every(v.turns, turn) && v.turns.every(item => item.goalId === goalId)
     && (v.reportedReplies === undefined || v.reportedReplies === null ||
       verifiedReplyList(v.reportedReplies, goalId, v.revision, v.applications));
 }
 
 export const agentReadTimeoutMs = 10_000;
+/** Kareero may need 12 seconds to check the account and 30 to send. */
+export const gmailSendTimeoutMs = 75_000;
+
+/** Whether an action reviews, approves or sends a Gmail application. */
+export function isDelivery(mutation: AgentMutation): boolean {
+  return mutation.command === 'send_goal_agent_application' || (mutation.command === 'update_goal_agent_session'
+    && (mutation.action.kind === 'review_application' || mutation.action.kind === 'approve_application'));
+}
 
 export function createAgentAdapter(call: Invoke = invoke) {
-  async function run(command: string, input: { goalId: string }, writing: boolean, searching = false): Promise<AgentResult> {
+  async function run(command: string, input: { goalId: string }, writing: boolean, searching = false,
+    delivering = false): Promise<AgentResult> {
     try {
-      const timeout = command === 'run_goal_agent_turn' ? 45_000 : agentReadTimeoutMs;
+      const timeout = command === 'run_goal_agent_turn' ? 45_000
+        : command === 'send_goal_agent_application' ? gmailSendTimeoutMs : agentReadTimeoutMs;
       const response = await waitForNativeResponse(call(command, { input }), timeout);
       if (isAgentSnapshot(response, input.goalId)) return { ok: true, value: response };
     } catch (error) {
@@ -197,6 +211,8 @@ export function createAgentAdapter(call: Invoke = invoke) {
         if (code === 'personal_letter_not_delivered') {
           return { ok: false, code, ...(isGoalId(error.letterVersion) ? { letterVersion: error.letterVersion } : {}) };
         }
+        // A review, approval or send keeps the native code, which has its own words.
+        if (delivering) return { ok: false, code: isDeliveryRefusal(code) ? code : 'unconfirmed' };
         if (oneOf(code, refusals)) return { ok: false, code };
         if (code === 'store_unavailable' && searching) {
           return { ok: false, code: 'unavailable' };
@@ -231,7 +247,7 @@ export function createAgentAdapter(call: Invoke = invoke) {
     mutate(identity: MutationIdentity, mutation: AgentMutation) {
       const { command, ...fields } = mutation;
       const searching = command === 'update_goal_agent_session' && mutation.action.kind === 'search_saved_vacancies';
-      return run(command, { ...identity, ...fields }, true, searching);
+      return run(command, { ...identity, ...fields }, true, searching, isDelivery(mutation));
     },
   };
 }

@@ -162,7 +162,7 @@ A check is recorded when a worker turn considers the approval, whether or not a 
 
 ### Running the worker on Linux and macOS
 
-**Run settings** offers **Allow background search** on every system. On macOS the page tells the person to use the path where Kareero is installed. Systems without automatic start show the terminal command that runs the installed worker, in **Run settings** and beside each approval that is waiting for it. On Linux the command is `echo '{"version":1,"pollSeconds":30}' | ~/.local/bin/kareero-cli campaign worker`. On macOS it names the program inside `/Applications/Kareero.app`. The person keeps the terminal open and can stop the worker with Ctrl+C. Opening the desktop or granting an approval still starts nothing.
+**Run settings** offers **Allow background search** on every system. On macOS, wherever the command is shown, in **Run settings** and beside an approval, the page tells the person to change the path if Kareero is installed somewhere else. Systems without automatic start show the terminal command that runs the installed worker, in **Run settings** and beside each approval that is waiting for it. On Linux the command is `echo '{"version":1,"pollSeconds":30}' | ~/.local/bin/kareero-cli campaign worker`. On macOS it names the program inside `/Applications/Kareero.app`. The person keeps the terminal open and can stop the worker with Ctrl+C. Opening the desktop or granting an approval still starts nothing.
 
 ### The employer held by an earlier approval
 

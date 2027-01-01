@@ -4,6 +4,7 @@ import { mountApplicationDelivery, type ApplicationDelivery, type DeliveryComman
 import type { PacketReceipt } from './campaign-document-packet';
 import { createNativeApplicationDelivery, createNativeApplicationReadiness } from './native-application-delivery';
 import type { Invoke } from './local-goals';
+import type { VacancyCheckAdapter } from './vacancy-check';
 import { mountCompanionSetup, type CompanionSetup } from './companion-setup';
 
 const id = (n: number) => '123e4567-e89b-42d3-a456-' + n.toString(16).padStart(12, '0');
@@ -81,7 +82,7 @@ it('names a personal letter that cannot be placed and says what to do instead', 
   await flush();
   expect(root.textContent).toContain(`Cover letter.docx, version ${id(7)}, is a personal letter, which Kareero cannot send yet.`);
   expect(root.textContent).toContain('prepare a packet without this letter');
-  expect(deliver.mock.calls.map(([, command]) => command.action)).toEqual(['status', 'open', 'review', 'place']);
+  expect(deliver.mock.calls.map(([, command]) => command.action)).toEqual(['status', 'open', 'review', 'place', 'status']);
 });
 
 it('offers the answer beside a placement refused until the employer is named', async () => {
@@ -143,6 +144,8 @@ it('opens an exact packet by a passive read and makes placement and submission s
     }
   });
   await reachReview();
+  expect(root.querySelector('.never-apply button')!.getAttribute('aria-label'))
+    .toBe('Never apply to this employer · Synthetic opportunity');
   expect(root.textContent).toContain(disclosures[0].value);
   expect(root.textContent).toContain(disclosures[1].value);
   expect(key('submit')).toBeNull();
@@ -609,7 +612,7 @@ it('says the entries are kept when the form session ends during a refusal', asyn
   expect(root.textContent).not.toContain('What you typed is kept');
   click('review');
   await flush();
-  expect(root.textContent).toContain('Kareero could not check this application.');
+  expect(root.textContent).toContain('Kareero could not finish this step. Nothing was filled in or sent.');
   expect(root.textContent).toContain('What you typed is kept and is filled in again');
 });
 
@@ -627,4 +630,402 @@ it('promises no new form for typed entries once the posting is gone', async () =
   await flush();
   expect(root.textContent).toContain('The official source no longer lists this posting.');
   expect(root.textContent).not.toContain('What you typed is kept');
+});
+
+type Check = Awaited<ReturnType<VacancyCheckAdapter['read']>>;
+const old: Check = { checkedAt: 1, recent: false, found: null, host: 'api.lever.co', sourceUrl: origin + '/synthetic' };
+
+// A screen with the vacancy box. The saved check is recent until a test lets it age.
+function checkedDelivery(respond: (command: DeliveryCommand) => DeliveryState | Promise<DeliveryState>,
+  first: Check = { ...old, recent: true }) {
+  let saved = first;
+  const vacancyCheck: VacancyCheckAdapter = {
+    read: vi.fn(async () => saved),
+    check: vi.fn(async () => {
+      saved = { ...saved, recent: true, found: saved.found ?? 'unchanged' };
+      return { ...saved, result: saved.found! };
+    }),
+  };
+  const deliver = vi.fn<ApplicationDelivery>(async (context, command) => ({ context, state: await respond(command) }));
+  const announce = vi.fn();
+  close = mountApplicationDelivery(root, { packet, deliver, vacancyCheck, onReviewEmail: vi.fn(), onBack: vi.fn(),
+    onSetup: vi.fn(), announce, makeId: () => id(40), deadlineMs: 100 }).dispose;
+  return { deliver, announce, vacancyCheck, age: (check: Check = old) => { saved = check; } };
+}
+const checkAgain = () => Array.from(root.querySelectorAll('button'))
+  .find(node => node.textContent === 'Check this vacancy again' && !node.hidden)!;
+const feedback = () => root.querySelector('[data-delivery-focus="status"]')!.textContent;
+const tooOld = 'This vacancy was last checked more than 24 hours ago.';
+
+async function openLetter() {
+  await flush();
+  click('open');
+  await flush();
+  fill();
+}
+
+it('keeps the fields after an old check at review and names the next button once the posting was checked', async () => {
+  let refused = false;
+  const screen = checkedDelivery(command => {
+    if (command.action === 'status') return { kind: 'ready' };
+    if (command.action === 'open') return letter;
+    if (!refused) { refused = true; screen.age(); return Promise.reject({ code: 'vacancy_check_needed' }); }
+    return { ...review, kind: 'review' };
+  });
+  await openLetter();
+  click('review');
+  await flush();
+  expect(feedback()).toBe(tooOld + ' Nothing was filled in or sent. Use Check this vacancy again, then choose Review entries.');
+  expect(filled()).toEqual([disclosures[0].value, id(7), typed]);
+  // The vacancy box stands before the exclusion of the employer, and reads the check again.
+  expect(root.querySelector('.vacancy-check')!.nextElementSibling!.className).toBe('never-apply');
+  expect(root.querySelector('.vacancy-check')!.textContent).toContain('Check it again before you send.');
+  checkAgain().focus();
+  checkAgain().click();
+  await flush();
+  expect(feedback()).toBe('The posting was checked and is unchanged. Nothing was filled in or sent. Choose Review entries.');
+  expect(document.activeElement).toBe(checkAgain());
+  expect(screen.announce).toHaveBeenLastCalledWith(feedback());
+  click('review');
+  await flush();
+  expect(key('place')).not.toBeNull();
+});
+
+it('says before anything is typed that the last check is too old', async () => {
+  const screen = checkedDelivery(command => command.action === 'status' ? { kind: 'ready' } : letter, old);
+  await flush();
+  const notice = 'Use Check this vacancy again below before you type anything.';
+  expect(root.textContent).toContain(notice);
+  click('open');
+  await flush();
+  expect(root.textContent).toContain(notice);
+  expect(screen.announce).toHaveBeenLastCalledWith(expect.stringContaining(notice));
+  checkAgain().click();
+  await flush();
+  expect(root.textContent).not.toContain(notice);
+  expect(key('review')).not.toBeNull();
+});
+
+it('says that a placement refused for an old check stays reserved, until a newer check changes the sentence', async () => {
+  const screen = checkedDelivery(command => {
+    if (command.action === 'status') return { kind: 'ready' };
+    if (command.action === 'open') return letter;
+    if (command.action === 'review') return { ...review, kind: 'review' };
+    screen.age();
+    return Promise.reject({ code: 'vacancy_check_needed' });
+  });
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  const reserved = 'This browser form stays reserved until it expires, within five minutes. Then choose Check browser status and review the form again. What you typed will be filled in again.';
+  expect(feedback()).toBe(tooOld + ' Nothing was filled in. Use Check this vacancy again. ' + reserved);
+  checkAgain().click();
+  await flush();
+  const resolved = 'The posting was checked and is unchanged. Nothing was filled in. ' + reserved;
+  expect(feedback()).toBe(resolved);
+  click('check');
+  await flush();
+  expect(feedback()).toBe(resolved);
+  expect(screen.deliver.mock.calls.map(([, command]) => command.action))
+    .toEqual(['status', 'open', 'review', 'place', 'status', 'status']);
+});
+
+// The submission was approved in the record, and the claim which would send it was refused.
+const approvedRecord = { ...attempt, revision: 4, kind: 'uncertain', phase: 'approved' } as const;
+const refusedSubmission = (code: string, after: () => DeliveryState, arrange: () => void = () => {}) =>
+  (command: DeliveryCommand): DeliveryState | Promise<DeliveryState> => {
+    if (command.action === 'open') return letter;
+    if (command.action === 'review') return { ...review, kind: 'review' };
+    if (command.action === 'place') return { ...review, revision: 3, kind: 'placed' };
+    if (command.action === 'submit') { arrange(); return Promise.reject({ code }); }
+    return after();
+  };
+async function submit() {
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  click('submit');
+  await flush();
+}
+
+it('says that Kareero will not submit a form refused for an old check, also after a newer check', async () => {
+  let asked = 0;
+  const screen = checkedDelivery(refusedSubmission('vacancy_check_needed',
+    () => asked++ ? { ...approvedRecord, requestId: id(40) } : { kind: 'ready' }, () => screen.age()));
+  await submit();
+  const stopped = 'Kareero did not submit the form and will not submit it. What it filled in is still in your browser. If you still want to apply, submit it there yourself.';
+  expect(feedback()).toBe(tooOld + ' ' + stopped);
+  checkAgain().click();
+  await flush();
+  expect(feedback()).toBe('The posting was checked and is unchanged. ' + stopped);
+  click('check');
+  await flush();
+  expect(feedback()).toBe('The posting was checked and is unchanged. ' + stopped);
+  expect(key('submit')).toBeNull();
+  expect(key('email')!.disabled).toBe(true);
+});
+
+it.each(['vacancy_changed', 'vacancy_closed'])('promises no submission and no new form after %s at submission', async code => {
+  checkedDelivery(refusedSubmission(code, () => ({ kind: 'ready' })));
+  await submit();
+  expect(feedback()).toContain('Kareero did not submit the form and will not submit it. What it filled in is still in your browser.');
+  expect(feedback()).not.toContain('submit it there yourself');
+  expect(feedback()).not.toContain('What you typed');
+});
+
+it('shows the record, not the refusal, when the read after a refused submission finds a claim', async () => {
+  let checks = 0;
+  delivery(refusedSubmission('application_review_changed',
+    () => checks++ ? { ...uncertain, revision: 5, requestId: id(33) } : { kind: 'ready' }));
+  await submit();
+  expect(feedback()).toContain('Kareero could not confirm what happened in the browser.');
+  expect(root.textContent).toContain('Attempt: ' + id(20));
+  expect(root.textContent).not.toContain('did not submit');
+});
+
+it.each(['write_outcome_unknown', 'store_unavailable', 'companion_unavailable', 'a_code_of_tomorrow'])(
+  'leaves a submission answered with %s unconfirmed', async code => {
+    delivery(refusedSubmission(code, () => ({ kind: 'ready' })));
+    await submit();
+    expect(feedback()).toBe('The outcome is still unconfirmed. Check browser status before taking further action.');
+    expect(key('email')!.disabled).toBe(true);
+  });
+
+it.each([
+  ['chrome_unreached', 'Kareero could not reach Chrome.', 'open'],
+  ['companion_unavailable', 'Kareero could not reach Chrome.', 'open'],
+  ['companion_session_unavailable', 'The connection to Chrome ended.', 'open'],
+  ['application_form_changed', 'The page in Chrome changed since Kareero read it.', 'open'],
+  ['application_review_changed', 'Something changed since your review', 'review'],
+  ['unsupported_form', 'Kareero cannot fill in this form.', 'email'],
+])('leaves a usable button after %s at review', async (code, words, button) => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : command.action === 'open' ? letter
+    : Promise.reject({ code }));
+  await openLetter();
+  click('review');
+  await flush();
+  expect(feedback()).toContain(words);
+  expect(feedback()).toContain('Nothing was filled in or sent.');
+  expect(feedback()).not.toContain('unconfirmed');
+  expect(key(button)!.disabled).toBe(false);
+  expect(root.querySelector('.delivery-warning')).toBeNull();
+});
+
+it.each([
+  ['duplicate_application', 'An application for this job is already recorded.'],
+  ['application_history_requires_review', 'Your imported application history lists this job.'],
+])('says at placement why %s stops the form', async (code, words) => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : command.action === 'open' ? letter
+    : command.action === 'review' ? { ...review, kind: 'review' } : Promise.reject({ code }));
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(feedback()).toContain(words);
+  expect(feedback()).toContain('Nothing was filled in.');
+  expect(feedback()).not.toContain('review the form again');
+  expect(key('back')!.disabled).toBe(false);
+});
+
+it('asks before Companion setup, and not once a saved attempt is shown', async () => {
+  let checks = 0;
+  const { onBack } = delivery(command => {
+    if (command.action === 'open') return letter;
+    checks++;
+    if (checks === 1) return { kind: 'ready' };
+    if (checks === 2) return { kind: 'needs_pairing' };
+    if (checks === 3) return confirmed;
+    throw new Error();
+  });
+  await openLetter();
+  click('check');
+  await flush();
+  click('pair');
+  expect(root.textContent).toContain('Your wording has not been saved.');
+  answerQuestion('Keep editing')!.click();
+  click('check');
+  await flush();
+  // A failed check of a finished application promises no new form.
+  click('check');
+  await flush();
+  expect(feedback()).toContain('The last saved status is shown below.');
+  expect(feedback()).not.toContain('What you typed');
+  click('back');
+  expect(onBack).toHaveBeenCalledOnce();
+});
+
+it('names the system and offers no setup where no browser form can be filled', async () => {
+  const campaignId = packet.binding.campaignId!;
+  const { assessmentId } = packet.binding;
+  const reference = { goalId: id(3), campaignId, operationId: id(15), verificationId: id(5) };
+  const call = vi.fn<Invoke>(async name => {
+    if (name === 'manage_companion_connection') throw { code: 'unsupported_platform' };
+    return { revision: 1, reference, inspectionId: null, attempt: null, channelReview: { reference, assessmentId,
+      version: 1, status: 'channel_review', reason: 'form_observation_required', authorizesSend: false,
+      destination: origin + '/synthetic/apply', reviewDigest: digest } };
+  });
+  close = mountApplicationDelivery(root, { packet, deliver: createNativeApplicationDelivery(
+    createNativeApplicationReadiness(call), call), onReviewEmail: vi.fn(), onBack: vi.fn(),
+  onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(40) }).dispose;
+  await flush();
+  expect(feedback()).toContain('Browser forms work only on Windows in this version of Kareero.');
+  expect(key('pair')).toBeNull();
+  expect(key('email')!.disabled).toBe(false);
+});
+
+it.each(['inspect', 'open'] as const)('says that nothing was filled in or sent when %s fails without a reason', async step => {
+  delivery(command => {
+    if (command.action !== 'status') throw new Error();
+    return step === 'inspect' ? { kind: 'can_inspect', origin } : { kind: 'ready' };
+  });
+  await flush();
+  click(step);
+  await flush();
+  expect(feedback()).toContain('Nothing was filled in or sent.');
+  expect(feedback()).not.toContain('unconfirmed');
+});
+
+it.each(['open', 'review'])('takes the form buttons away after an unsupported form at %s', async step => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' }
+    : command.action === step ? Promise.reject({ code: 'unsupported_form' }) : letter);
+  await flush();
+  click('open');
+  await flush();
+  if (step === 'review') {
+    fill();
+    click('review');
+    await flush();
+  }
+  expect(feedback()).toContain('Kareero cannot fill in this form.');
+  expect(feedback()).toContain('choose Review with Gmail');
+  expect(key('open')).toBeNull();
+  expect(key('review')).toBeNull();
+  expect(key('email')!.disabled).toBe(false);
+});
+
+it('offers the form again for a page which asks the person at review', async () => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' }
+    : command.action === 'open' ? letter : Promise.reject({ code: 'form_needs_person' }));
+  await openLetter();
+  click('review');
+  await flush();
+  expect(feedback()).toContain('asks for something only you can answer');
+  expect(feedback()).toContain('choose Review browser form.');
+  expect(key('open')).not.toBeNull();
+});
+
+it('says that nothing was submitted, not that nothing was filled in, after a change at placement', async () => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : command.action === 'open' ? letter
+    : command.action === 'review' ? { ...review, kind: 'review' }
+      : Promise.reject({ code: 'application_review_changed' }));
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(feedback()).toContain('Nothing was submitted.');
+  expect(feedback()).not.toContain('Nothing was filled in.');
+});
+
+it('reads the vacancy check again once the form is open', async () => {
+  let age = () => {};
+  const screen = checkedDelivery(command => {
+    if (command.action === 'status') return { kind: 'ready' };
+    age();
+    return letter;
+  });
+  age = screen.age;
+  await flush();
+  const notice = 'Use Check this vacancy again below before you type anything.';
+  expect(root.textContent).not.toContain(notice);
+  click('open');
+  await flush();
+  expect(root.textContent).toContain(notice);
+});
+
+it.each(['open', 'review'])('names Check browser status after the vacancy check of an old-check refusal at %s, while the status cannot be read', async step => {
+  let refused = false;
+  const screen = checkedDelivery(command => {
+    if (command.action === 'status') {
+      if (refused) throw new Error();
+      return { kind: 'ready' };
+    }
+    if (command.action === step) { screen.age(); refused = true; return Promise.reject({ code: 'vacancy_check_needed' }); }
+    return letter;
+  });
+  await flush();
+  click('open');
+  await flush();
+  if (step === 'review') {
+    fill();
+    click('review');
+    await flush();
+  }
+  click('check');
+  await flush();
+  expect(feedback()).toContain('Check browser status before choosing a channel.');
+  checkAgain().click();
+  await flush();
+  expect(feedback()).toContain('The posting was checked and is unchanged. Nothing was filled in or sent. Choose Check browser status.');
+});
+
+it('names the step again after the vacancy check once the status could be read', async () => {
+  let reads = 0;
+  const screen = checkedDelivery(command => {
+    if (command.action === 'status') {
+      if (!reads++) throw new Error();
+      return { kind: 'ready' };
+    }
+    screen.age();
+    return Promise.reject({ code: 'vacancy_check_needed' });
+  });
+  await flush();
+  click('check');
+  await flush();
+  click('open');
+  await flush();
+  checkAgain().click();
+  await flush();
+  expect(feedback()).toBe('The posting was checked and is unchanged. Nothing was filled in or sent. Choose Review browser form.');
+});
+
+it.each([
+  ['companion_session_active', 'An application form is still open in Chrome. Nothing was filled in or sent. Its session ends within two minutes. Then choose Review browser form.'],
+  ['other_page_attached', 'The tab you attached shows a different page from the application. Nothing was filled in or sent. Choose Review browser form, then attach the tab with the application page.'],
+  ['attached_tab_lost', 'Kareero lost the connection to the tab just after you attached it. Nothing was filled in or sent. The address in that tab must end in “apply”, with nothing after it, and Chrome must be open with Kareero Companion. Then choose Review browser form.'],
+])('says why %s opened no form and offers the step again', async (code, sentence) => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : Promise.reject({ code }));
+  await flush();
+  click('open');
+  await flush();
+  expect(feedback()).toBe(sentence);
+  expect(key('open')).not.toBeNull();
+});
+
+it('offers no form for a saved address which Kareero cannot check, and names the other ways', async () => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : Promise.reject({ code: 'address_not_checkable' }));
+  await flush();
+  click('open');
+  await flush();
+  expect(feedback()).toBe('Kareero cannot check the address of this application page in the browser. Nothing was filled in or sent. Apply on the site yourself, or choose Review with Gmail.');
+  expect(key('open')).toBeNull();
+  expect(key('email')!.disabled).toBe(false);
+});
+
+it('promises no new form after the saved documents changed at placement', async () => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : command.action === 'open' ? letter
+    : command.action === 'review' ? { ...review, kind: 'review' } : Promise.reject({ code: 'stale_packet' }));
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(feedback()).toContain('Choose Back to packet and review your documents again.');
+  expect(feedback()).not.toContain('What you typed');
+  expect(feedback()).not.toContain('review the form again');
 });

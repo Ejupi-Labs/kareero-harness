@@ -316,3 +316,28 @@ it('keeps a known attempt closed when a read after expiry reports none', async (
     clock.mockRestore();
   }
 });
+
+it('sends nothing for an ended session and releases a placement which never left', async () => {
+  const { call, deliver } = await reviewed();
+  const clock = pastExpiry();
+  await expect(deliver(context, place)).rejects.toEqual({ code: 'companion_session_unavailable' });
+  expect(call).not.toHaveBeenCalled();
+  call.mockResolvedValueOnce(unrecorded).mockResolvedValueOnce(restored[0]).mockResolvedValueOnce(restored[1]);
+  expect(await deliver(context, status)).toEqual({ context, state: { kind: 'ready' }, unrecordedRequestId: place.requestId });
+  expect(commands(call)).toEqual([read, lookup, 'manage_companion_connection']);
+  clock.mockRestore();
+});
+
+it('keeps a filled form known when its session ends before the submission', async () => {
+  const { call, deliver } = await reviewed();
+  call.mockResolvedValueOnce({ revision: 7, attempt: { ...attempt, state: 'placed' } });
+  await deliver(context, place);
+  const clock = pastExpiry();
+  call.mockClear();
+  await expect(deliver(context, submit)).rejects.toEqual({ code: 'companion_session_unavailable' });
+  expect(call).not.toHaveBeenCalled();
+  call.mockResolvedValueOnce({ revision: 7, attempt: { ...attempt, state: 'placed' } });
+  expect((await deliver(context, status)).state).toMatchObject({ kind: 'uncertain', phase: 'placed' });
+  expect(commands(call)).toEqual([read]);
+  clock.mockRestore();
+});

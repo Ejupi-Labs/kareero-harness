@@ -1,4 +1,5 @@
-import { asksAboutEmployer, createEmployerAnswer, createNeverApply, exclusionRefusalCodes, exclusionRefusals } from './never-apply';
+import { asksAboutEmployer, createEmployerAnswer, createNeverApply } from './never-apply';
+import { deliveryRefusals, isDeliveryRefusal } from './delivery-refusals';
 import { createAssessmentAdapter } from './local-assessments';
 import { mountVacancyCheck, type VacancyCheckAdapter } from './vacancy-check';
 import { personalLetterRefusal } from './personal-letter-delivery';
@@ -8,7 +9,7 @@ import './agent-session.css';
 import { changedBrowserChoiceWarning, watchChangedChoiceWarning } from './agent-session-warning';
 import { visibleResultText } from './visible-result-text';
 import {
-  agentToolOutcome, manualListingId, validSearchTerms, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
+  agentToolOutcome, isDelivery, manualListingId, validSearchTerms, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
   type AgentModelChoice, type AgentMutation, type AgentResult, type AgentSnapshot, type AgentTurn,
   type AgentVacancy, type AgentPacket, type AgentAccountChoice, type CampaignMailPacket, type ReadAgentChoices, type SavedVacancySearch,
 } from './local-agent-session';
@@ -177,10 +178,9 @@ const deliveryState: Record<AgentApplication['status'], string> = {
   not_sent: 'Not submitted', uncertain: 'Submission unconfirmed',
 };
 const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
+  // Each review, approval and send refusal; the entries below serve other actions.
+  ...deliveryRefusals,
   stale_revision: 'This session changed. Check its current state before continuing.',
-  vacancy_check_needed: 'Nothing was sent. This vacancy was last checked more than 24 hours ago. Use Check this vacancy again, then continue.',
-  vacancy_changed: 'Nothing was sent. The posting changed since Kareero read it. Search again to have the new text assessed, or apply on the site yourself.',
-  vacancy_closed: 'Nothing was sent. The official source no longer lists this posting. It may have moved to another address: search again to find it, or look on the employer’s own site.',
   request_conflict: 'This request conflicts with work already recorded. Check the current session.',
   validation: 'The current input could not be used. Review the fields and try again.',
   application_not_found: 'This application is no longer available.',
@@ -191,16 +191,15 @@ const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   invalid_state: 'This action is unavailable in the current state. Check the session.',
   model_unavailable: 'The model is unavailable. You can continue with the saved goal and manual tools.',
   connection_unavailable: 'The connection is unavailable. Open Connections to check it.',
-  application_email_unverified: 'This address is not evidenced as an application destination on the saved publication.',
-  unsupported_mail_attachments: 'This packet exceeds the Gmail attachment limits or contains an unsupported filename.',
-  personal_letter_not_delivered: personalLetterRefusal(),
-  ...exclusionRefusals,
   unavailable: 'Kareero could not check the saved session. Check again or return to the goal. If this keeps happening, close Kareero and open it again.',
   unconfirmed: 'Kareero could not confirm this action. Check the saved session before continuing.',
 };
 
-const refusalText = (result: Exclude<AgentResult, { ok: true }>) =>
-  result.code === 'personal_letter_not_delivered' ? personalLetterRefusal(result.letterVersion) : failure[result.code];
+const unconfirmedSave = 'Reviewing and approving send nothing. Kareero could not confirm that this was saved. Check the saved session before continuing.';
+
+const refusalText = (result: Exclude<AgentResult, { ok: true }>, delivering = false) =>
+  result.code === 'personal_letter_not_delivered' ? personalLetterRefusal(result.letterVersion)
+    : delivering && isDeliveryRefusal(result.code) ? deliveryRefusals[result.code] : failure[result.code];
 
 export function mountAgentSession(host: HTMLElement, options: Options) {
   const { goal, adapter, view } = options;
@@ -859,6 +858,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (next.goalId !== goal.id || (snapshot && next.revision < snapshot.revision)) return false;
     const previous = snapshot;
     const changed = !previous || next.revision > previous.revision || packetViewKey(next) !== packetViewKey(previous) ||
+      String(next.runningSends) !== String(previous.runningSends) ||
       next.turns.some(item => previous.turns.find(turn => turn.id === item.id)?.status !== item.status) ||
       next.applications.some(item => previous.applications.find(app => app.id === item.id)?.status !== item.status);
     snapshot = next;
@@ -898,7 +898,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function settleFences(next: AgentSnapshot) {
     if (sendStorageUnavailable) return;
     for (const item of next.applications) {
-      if (['revoked', 'sending', 'sent', 'not_sent', 'uncertain'].includes(item.status) && fenced(item.id)) {
+      // Approved with no send running means that nothing was claimed.
+      const unclaimed = item.status === 'approved' && submittingApplication !== item.id &&
+        next.runningSends !== undefined && !next.runningSends.includes(item.id);
+      if ((unclaimed || ['revoked', 'sending', 'sent', 'not_sent', 'uncertain'].includes(item.status)) && fenced(item.id)) {
         writeFence(item.id, null);
       }
     }
@@ -1313,7 +1316,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
     captured.busy = false;
     if (!result.ok && !['unconfirmed', 'stale_revision', 'request_conflict'].includes(result.code)) {
-      capturedNotice(refusalText(result));
+      capturedNotice(refusalText(result, true));
       captured.attempt = undefined;
       draw(); return;
     }
@@ -1573,17 +1576,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (code === 'unconfirmed' && mutation.command === 'control_goal_agent_turn' && mutation.action === 'resume') {
         uncertainTurn = { id: mutation.turnId, expectedRevision: request.expectedRevision, resumed: true };
       }
-      // An employer or vacancy refusal is made before the send is claimed, so it can be tried again.
-      const refusedBeforeSending: string[] = ['stale_revision', 'validation', 'application_not_found',
-        'vacancy_check_needed', 'vacancy_changed', 'vacancy_closed', ...exclusionRefusalCodes];
       const approving = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'approve_application'
         ? mutation.action.applicationId : null;
       const asked = sending ?? approving;
       if (asked && asksAboutEmployer(code)) askedAboutEmployer = asked;
-      if (sending && refusedBeforeSending.includes(code)) {
+      // A refusal is made before the send is claimed, so it can be tried again.
+      // While another send of this application runs, the mark stays.
+      if (sending && isDeliveryRefusal(code) && code !== 'operation_in_progress') {
         writeFence(sending, null);
       }
-      setStatus(result.ok ? failure.unconfirmed : refusalText(result));
+      const unsent = code === 'unconfirmed' && !sending && isDelivery(mutation);
+      setStatus(result.ok ? failure.unconfirmed : unsent ? unconfirmedSave : refusalText(result, isDelivery(mutation)));
       // A refusal for the vacancy shows its saved state beside the application.
       if (code.startsWith('vacancy_')) refreshVacancyChecks();
     }
@@ -2924,7 +2927,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       ]));
       research.append(finding);
     }
-    research.append(createNeverApply(doc, { goalId: goal.id, vacancyId: choice.id }));
+    research.append(createNeverApply(doc, { goalId: goal.id, vacancyId: choice.id, label: choice.title }));
     return research;
   }
 
@@ -3307,7 +3310,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       stateLabel.id = 'agent-application-status-' + item.id;
       applicationHeading.setAttribute('aria-describedby', stateLabel.id);
       const neverApply = createNeverApply(doc, {
-        goalId: goal.id, vacancyId: reviewed.vacancyId, recipient: reviewed.recipient,
+        goalId: goal.id, vacancyId: reviewed.vacancyId, recipient: reviewed.recipient, label: reviewed.vacancyTitle,
       });
       record.append(applicationHeading, stateLabel, facts([
         ['Gmail account', reviewed.accountLabel], ['Recipient', reviewed.recipient], ['Subject', reviewed.subject],

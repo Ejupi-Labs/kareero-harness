@@ -206,4 +206,78 @@ describe('the panel of excluded employers', () => {
     // Once saved, neither panel keeps showing what is no longer held.
     expect(input(first, 'Employer name').value).toBe('Acme');
   });
+
+  const twoPanels = async (n: string, native: Invoke, label?: string) => {
+    const options = { goalId: '12345678-0000-4000-8000-0000000000' + n, vacancyId: 'vacancy-a', call: native, label };
+    const panels = [createNeverApply(document, options), createNeverApply(document, options)];
+    document.body.append(...panels);
+    for (const host of panels) {
+      button(host, 'Never apply to this employer').click();
+      await settle();
+    }
+    return panels;
+  };
+  const nothing: Invoke = async () => ({ entries: [], job: null });
+
+  it('shows in the other panel what is being typed, before anything else is done there', async () => {
+    const [first, second] = await twoPanels('30', nothing);
+    type(input(first, 'Employer name'), 'Harbour Ovens');
+    expect(input(second, 'Employer name').value).toBe('Harbour Ovens');
+  });
+
+  it('catches up a panel which was away once it is used again', async () => {
+    const [first, second] = await twoPanels('31', nothing);
+    second.remove();
+    type(input(first, 'Employer name'), 'Typed meanwhile');
+    document.body.append(second);
+    input(second, 'Web domain').focus();
+    expect(input(second, 'Employer name').value).toBe('Typed meanwhile');
+  });
+
+  it('shows a saved or removed employer in the other panel and leaves the focus and typing alone', async () => {
+    let entries: object[] = [];
+    const [first, second] = await twoPanels('32', async (_, args) => {
+      const sent = (args as { input: { action: string } }).input;
+      if (sent.action === 'add') entries = [entry];
+      if (sent.action === 'remove') entries = [];
+      return { entries, job: null };
+    });
+    type(input(first, 'Employer name'), 'Acme Bakery');
+    input(first, ' This goal').click();
+    const domain = input(second, 'Web domain');
+    domain.focus();
+    button(first, 'Save exclusion').click();
+    type(domain, 'typed-meanwhile.example');
+    await settle();
+    expect(second.querySelector('li')!.textContent).toContain('Acme Bakery · This goal');
+    expect(second.textContent).not.toContain('No employer is excluded');
+    expect(document.activeElement).toBe(domain);
+    expect(domain.value).toBe('typed-meanwhile.example');
+    button(first, 'Allow this employer again').click();
+    await settle();
+    expect(second.textContent).toContain('No employer is excluded for this goal.');
+    expect(document.activeElement).toBe(domain);
+    expect(domain.value).toBe('typed-meanwhile.example');
+  });
+
+  it('moves the focus to the other panel’s status only when its button was removed there', async () => {
+    let entries: object[] = [entry];
+    let answer!: () => void;
+    const [first, second] = await twoPanels('33', async (_, args) => {
+      if ((args as { input: { action: string } }).input.action !== 'remove') return { entries, job: null };
+      return new Promise(resolve => { answer = () => resolve({ entries: entries = [], job: null }); });
+    });
+    button(first, 'Allow this employer again').click();
+    button(second, 'Allow this employer again').focus();
+    answer();
+    await settle();
+    expect(second.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement!.getAttribute('aria-live')).toBe('polite');
+  });
+
+  it('names its button with the vacancy it belongs to', async () => {
+    const [first] = await twoPanels('34', nothing, 'Night baker');
+    expect(button(first, 'Never apply to this employer').getAttribute('aria-label'))
+      .toBe('Never apply to this employer · Night baker');
+  });
 });

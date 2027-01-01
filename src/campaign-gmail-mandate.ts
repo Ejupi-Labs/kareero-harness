@@ -673,6 +673,9 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         entry.append(el('h4', 'Passed by because of your excluded employers'), el('p',
           'This approval does not send these later, also not after you allow the employer again. To apply to one, open it in this goal and review and send it yourself. Allow an excluded employer again first. For a similar or missing name, choose “This job is not from an excluded employer” when Kareero asks.'),
           passed);
+        // The approval keeps this many, and not whether there were more.
+        if (mandate.passedBy.length >= 20) entry.append(el('p',
+          'Only the latest twenty are listed here. The vacancies of this goal are in its Campaign shortlist.'));
       }
       const summary = el('details');
       summary.dataset.readback = 'approval/' + mandate.id;

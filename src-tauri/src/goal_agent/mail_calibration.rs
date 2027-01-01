@@ -103,6 +103,7 @@ impl Mail for FixtureMail<'_> {
         {
             DeliveryOutcome::Sent { provider_ref } => MailResult::Sent(provider_ref),
             DeliveryOutcome::NotSent => MailResult::NotSent,
+            DeliveryOutcome::NotConnected => MailResult::NotConnected,
             DeliveryOutcome::Uncertain => MailResult::Uncertain,
         }
     }
