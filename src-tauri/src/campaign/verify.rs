@@ -735,18 +735,21 @@ pub(super) fn companion_source(evidence: &Evidence, id: Uuid) -> Result<String> 
 }
 
 /// Other verified reads of one posting which are newer than the given one, or
-/// disagree with it at the same moment.
+/// disagree with it at the same moment. What is saved where a posting belongs and
+/// is not one is passed over, so that it fails no other vacancy.
 const COMPETING: &str = "FROM attempts, json_each(CASE WHEN json_valid(attempts.evidence)
         THEN attempts.evidence ELSE '{}' END, '$.postings') AS receipts
       WHERE attempts.status='completed'
-        AND json_extract(receipts.value, '$.state')='verified'
-        AND json_extract(receipts.value, '$.id')<>?1
-        AND COALESCE(json_extract(receipts.value, '$.officialApi.authority'), 'greenhouse')=?6
-        AND json_extract(receipts.value, '$.posting.tenant')=?2
-        AND json_extract(receipts.value, '$.posting.postingId')=?3
-        AND (json_extract(receipts.value, '$.posting.observedAt')>?4
-          OR (json_extract(receipts.value, '$.posting.observedAt')=?4
-            AND json_extract(receipts.value, '$.posting.responseSha256')<>?5))";
+        AND CASE WHEN receipts.type='object' THEN
+          json_extract(receipts.value, '$.state')='verified'
+          AND json_extract(receipts.value, '$.id')<>?1
+          AND COALESCE(json_extract(receipts.value, '$.officialApi.authority'), 'greenhouse')=?6
+          AND json_extract(receipts.value, '$.posting.tenant')=?2
+          AND json_extract(receipts.value, '$.posting.postingId')=?3
+          AND (json_extract(receipts.value, '$.posting.observedAt')>?4
+            OR (json_extract(receipts.value, '$.posting.observedAt')=?4
+              AND json_extract(receipts.value, '$.posting.responseSha256')<>?5))
+        END";
 
 /// The plan whose newer read of the same posting replaced a saved one.
 pub(super) fn replaced_by(tx: &Connection, receipt: &Receipt) -> Result<Option<Uuid>> {

@@ -97,8 +97,8 @@ pub(crate) fn options(root: &Path, goal: Uuid) -> Result<Vec<Class>> {
 
 pub(crate) fn next(root: &Path, approved: &Class, after: i64) -> Result<Option<(i64, Uuid)>> {
     let db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
-    let row: Option<(i64, String)> = db
-        .query_row(
+    let mut query = db
+        .prepare(
             "WITH saved AS (SELECT rowid AS position,id,
                 CASE WHEN json_valid(receipt) THEN receipt END AS receipt
                 FROM requests WHERE rowid>?1)
@@ -116,24 +116,34 @@ pub(crate) fn next(root: &Path, approved: &Class, after: i64) -> Result<Option<(
                   AND json_extract(receipt,'$.kind')='retained_vacancy_adoption'
                   AND json_extract(receipt,'$.adoptAssessmentOnly.goalId')=?2
                   AND json_extract(receipt,'$.adoptAssessmentOnly.campaignId')=?3
-            ) ORDER BY cursor LIMIT 1",
-            params![
-                after,
-                approved.goal_id.to_string(),
-                approved.campaign_id.to_string(),
-                approved.revision
-            ],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            ) ORDER BY cursor",
         )
-        .optional()
         .map_err(database_error)?;
-    row.map(|(cursor, id)| {
-        Ok((
-            cursor,
-            Uuid::parse_str(&id).map_err(|_| Error::StoreUnavailable)?,
-        ))
-    })
-    .transpose()
+    let mut rows = query
+        .query(params![
+            after,
+            approved.goal_id.to_string(),
+            approved.campaign_id.to_string(),
+            approved.revision
+        ])
+        .map_err(database_error)?;
+    while let Some(row) = rows.next().map_err(database_error)? {
+        // A record which names no vacancy qualifies none and does not stand in
+        // front of the ones after it.
+        if let Some(id) = vacancy_of(row, 1).map_err(database_error)? {
+            return Ok(Some((row.get(0).map_err(database_error)?, id)));
+        }
+    }
+    Ok(None)
+}
+
+/// The vacancy which a saved record names, if it names one.
+fn vacancy_of(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<Uuid>> {
+    Ok(row
+        .get_ref(column)?
+        .as_str()
+        .ok()
+        .and_then(|id| Uuid::parse_str(id).ok()))
 }
 
 /// Whether the saved assessment of a vacancy, or the saved search result under it,
@@ -164,18 +174,37 @@ pub(crate) fn unreadable(root: &Path, approved: &Class, assessment_id: Uuid) -> 
     read().unwrap_or(false)
 }
 
-/// How many saved records of the searches are not JSON, so that no vacancy comes
-/// from them.
+/// How many saved records of the searches are not JSON, or are assessments which
+/// name no vacancy, so that no vacancy comes from them.
 pub(crate) fn unreadable_records(root: &Path) -> Result<i64> {
     let Some(db) = open(root, false)? else {
         return Ok(0);
     };
-    db.query_row(
-        "SELECT count(*) FROM requests WHERE NOT json_valid(receipt)",
-        [],
-        |row| row.get(0),
-    )
-    .map_err(database_error)
+    let mut count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM requests WHERE NOT json_valid(receipt)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(database_error)?;
+    let mut query = db
+        .prepare(
+            "SELECT CASE json_extract(receipt,'$.kind') WHEN 'vacancy_assessment' THEN id
+                ELSE json_extract(receipt,'$.adoptAssessmentOnly.assessmentId') END
+            FROM (SELECT id,CASE WHEN json_valid(receipt) THEN receipt END AS receipt
+                FROM requests)
+            WHERE json_extract(receipt,'$.kind')='vacancy_assessment'
+              OR json_extract(receipt,'$.kind')='retained_vacancy_adoption'
+              AND json_type(receipt,'$.adoptAssessmentOnly')='object'",
+        )
+        .map_err(database_error)?;
+    let mut rows = query.query([]).map_err(database_error)?;
+    while let Some(row) = rows.next().map_err(database_error)? {
+        if vacancy_of(row, 0).map_err(database_error)?.is_none() {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// Why the worker leaves every approval of a campaign revision waiting.
@@ -375,13 +404,13 @@ pub(crate) fn examples(
         .map_err(database_error)?;
     let rows = stmt
         .query_map([goal.to_string()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((vacancy_of(r, 0)?, r.get::<_, String>(1)?))
         })
         .map_err(database_error)?;
     let mut out = Vec::new();
     for row in rows {
         let (id, campaign) = row.map_err(database_error)?;
-        let (Ok(campaign), Ok(id)) = (Uuid::parse_str(&campaign), Uuid::parse_str(&id)) else {
+        let (Ok(campaign), Some(id)) = (Uuid::parse_str(&campaign), id) else {
             continue;
         };
         let Some(class) = classes.iter().find(|class| class.campaign_id == campaign) else {

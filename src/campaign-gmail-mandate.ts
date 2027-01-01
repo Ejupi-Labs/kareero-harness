@@ -699,13 +699,14 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       if (mandate.status === 'cannot_send') entry.append(el('p', 'Nothing is sent for this approval. This version of Kareero cannot guard the record of a send to one named employer. Revoke it. To have applications sent without asking each time, set up New verified employers, which you can limit to named email domains. This employer stays outside that approval until you include it.'));
       const held = mandate.status === 'held' ? mandate.holdReason ?? '' : null;
       const check = mandate.lastCheck;
-      const others = saved.some(other => other.id !== mandate.id && other.status !== 'revoked');
-      // An attempt which may have been sent stands above a statement that a check sent nothing.
-      const unconfirmed = mandate.attempts.some(attempt => ['uncertain', 'unreadable'].includes(attempt.status));
-      const failed = (holds: boolean) => {
-        if (unconfirmed) entry.append(el('p', 'Kareero could not confirm whether an earlier application of this approval was sent. It is listed under Attempts.'));
-        return failedCheck(check!, holds, mandate.nextAt, others);
-      };
+      // Said only when it is true of every one of them: one which is expired, paused, used up or held does not send.
+      const rest = saved.filter(other => other.id !== mandate.id && other.status !== 'revoked');
+      const others = rest.length > 0 && rest.every(other => other.status === 'active');
+      const failed = (holds: boolean) => failedCheck(check!, holds, mandate.nextAt, others);
+      // An attempt which may have been sent stands above every statement that a check sent nothing.
+      if ((held !== null || check?.reason) && mandate.attempts.some(attempt => ['uncertain', 'unreadable'].includes(attempt.status))) {
+        entry.append(el('p', 'Kareero could not confirm whether an earlier application of this approval was sent. It is listed under Attempts.'));
+      }
       if (held !== null) entry.append(el('p', waiting[held] ?? checkTrouble(held, true, mandate.nextAt)
         ?? (check?.waiting && check.reason === held ? failed(true) : 'The campaign for this approval cannot be used now.')));
       if (mandate.status === 'not_running') {

@@ -447,12 +447,18 @@ fn resolve(
 /// The refusal and hold of an approval beside one which cannot be read.
 const APPROVAL_UNREADABLE: &str = "approval_unreadable";
 
+/// A stored name, also when damage left it something other than text. A name read
+/// like this finds no record, so its row is listed as unreadable and fails nothing.
+fn saved_text(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<String> {
+    Ok(String::from_utf8_lossy(row.get_ref(column)?.as_bytes().unwrap_or_default()).into_owned())
+}
+
 /// The approvals which can be read, in the order they were saved. They are chosen
 /// from here rather than in a query, so that one which cannot be read fails nothing.
 fn readable_approvals(conn: &Connection) -> Result<Vec<Mandate>> {
     let ids = conn
         .prepare("SELECT id FROM gmail_mandates ORDER BY rowid")?
-        .query_map([], |row| row.get::<_, String>(0))?
+        .query_map([], |row| saved_text(row, 0))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(ids.iter().filter_map(|id| load(conn, id).ok()).collect())
 }
@@ -477,7 +483,7 @@ fn unreadable_approvals(conn: &Connection, goal: Uuid) -> Result<Vec<(String, St
         conn.prepare("SELECT id,campaign FROM gmail_mandates WHERE goal=?1 ORDER BY rowid DESC")?;
     let rows = query
         .query_map([goal.to_string()], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((saved_text(row, 0)?, saved_text(row, 1)?))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows
@@ -719,8 +725,12 @@ fn include_employer(tx: &Transaction<'_>, chosen: &Mandate, at: i64) -> Result<(
 
 fn list(root: &Path, goal: Uuid, at: i64, one_employer_sends: bool) -> Result<Value> {
     let classes = gmail_candidates::options(root, goal).map_err(|_| unavailable())?;
+    // Only a history which does not open stops every approval. What fails inside it
+    // is no reason to say that nothing can be sent.
+    let mut opened = false;
     let (rows, unread) = Store::new(root)
         .read_history(|conn| {
+            opened = true;
             if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2 {
                 return Ok((Vec::new(), Vec::new()));
             }
@@ -753,7 +763,13 @@ fn list(root: &Path, goal: Uuid, at: i64, one_employer_sends: bool) -> Result<Va
             }
             Ok((out, unread))
         })
-        .map_err(|_| AgentError::new("history_unreadable"))?
+        .map_err(|error| {
+            if opened {
+                error
+            } else {
+                AgentError::new("history_unreadable")
+            }
+        })?
         .unwrap_or_default();
     let rows = rows
         .into_iter()

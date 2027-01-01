@@ -164,15 +164,16 @@ pub(super) fn read_receipt(
     campaign_id: Uuid,
     assessment_id: Uuid,
 ) -> Result<Receipt> {
-    let json: Option<String> = tx
+    // A value which is not text is a record which cannot be read, not a failed store.
+    let json: Option<Option<String>> = tx
         .query_row(
             "SELECT receipt FROM requests WHERE id=?1",
             [assessment_id.to_string()],
-            |row| row.get(0),
+            |row| Ok(row.get_ref(0)?.as_str().ok().map(str::to_owned)),
         )
         .optional()
         .map_err(database_error)?;
-    let receipt: Receipt = serde_json::from_str(&json.ok_or(Error::ReviewUnavailable)?)
+    let receipt: Receipt = serde_json::from_str(&json.flatten().ok_or(Error::ReviewUnavailable)?)
         .map_err(|_| Error::ReviewUnavailable)?;
     if receipt.version != 1
         || receipt.assessment.binding.campaign_id != campaign_id

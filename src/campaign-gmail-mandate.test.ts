@@ -402,6 +402,34 @@ describe('A Gmail approval reads active only when it can send', () => {
     expect(entries()[1].textContent).not.toContain('That check sent nothing.');
   });
 
+  it.each(['account_unavailable', 'vault_unavailable', 'sign_in_refused', 'original_required'])(
+    'names an unconfirmed attempt above what the check met (%s)', async reason => {
+      const attempts = [{ attemptId: 'earlier', status: 'uncertain', claimedAt: 1_700_000_000 }];
+      const { entries } = mountSaved([
+        { status: 'held', holdReason: reason, lastCheck: { reason }, nextAt: 1_999_999_999, attempts },
+        { status: 'not_running', lastCheck: { reason }, attempts }]);
+      await vi.waitFor(() => expect(entries()).toHaveLength(2));
+      for (const entry of entries()) {
+        const shown = entry.textContent!;
+        const unconfirmed = shown.indexOf('could not confirm whether an earlier application of this approval was sent');
+        expect(unconfirmed).toBeGreaterThan(-1);
+        // A document trouble which no longer holds the approval says nothing of sending.
+        if (reason !== 'original_required' || entry === entries()[0]) {
+          expect(shown.search(/sent nothing|Nothing was sent|nothing is sent/)).toBeGreaterThan(unconfirmed);
+        }
+        expect(shown.split('It is listed under Attempts.')).toHaveLength(2);
+      }
+    });
+
+  it.each(['expired', 'paused', 'cap_reached', 'held'])(
+    'does not say that the others continue beside one which is %s', async status => {
+      const { entries } = mountSaved([{ status: 'held', holdReason: failed.reason, lastCheck: failed, nextAt: 1_999_999_999 },
+        { status: 'active' }, { status }]);
+      await vi.waitFor(() => expect(entries()).toHaveLength(3));
+      expect(entries()[0].textContent).toContain('failed. That check sent nothing.');
+      expect(entries()[0].textContent).not.toContain('Your other approvals continue.');
+    });
+
   it('keeps a failed check below a missing recent one, without a new try', async () => {
     const { entries } = mountSaved([{ status: 'not_running', lastCheck: failed }]);
     await vi.waitFor(() => expect(entries()).toHaveLength(1));

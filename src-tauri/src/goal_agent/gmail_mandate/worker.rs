@@ -157,16 +157,16 @@ pub(super) fn attempts(conn: &Connection, mandate: &str) -> Result<Vec<Value>> {
         "SELECT id,record FROM gmail_mandate_attempts WHERE mandate=?1 ORDER BY rowid DESC LIMIT 20",
     )?;
     let rows = statement.query_map([mandate], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        // A record which is not text is as unreadable as one which does not decode.
+        let record = row.get_ref(1)?.as_str().ok();
+        Ok(record
+            .and_then(|record| decode::<Attempt>(record).ok())
+            .map_or(
+                json!({"attemptId":saved_text(row, 0)?,"status":"unreadable"}),
+                |attempt| json!(attempt),
+            ))
     })?;
-    rows.map(|row| {
-        let (id, record) = row?;
-        Ok(decode::<Attempt>(&record).map_or_else(
-            |_| json!({"attemptId":id,"status":"unreadable"}),
-            |attempt| json!(attempt),
-        ))
-    })
-    .collect()
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
 /// Created only after the pending outcome and shared submission identity commit.
@@ -246,11 +246,16 @@ fn select_ready(
             return None;
         }
         match gmail_candidates::next(root, class, mandate.cursor) {
-            Ok(next) => next.map(|(cursor, assessment_id)| Ready {
+            Ok(Some((cursor, assessment_id))) => Some(Ready {
                 mandate,
                 cursor,
                 assessment_id,
             }),
+            Ok(None) => {
+                // A hold which cannot be ended stays and is ended at a later turn.
+                let _ = end_hold_without_vacancy(root, &mandate, at);
+                None
+            }
             Err(_) => {
                 // A hold which cannot be saved changes nothing and is met again.
                 let _ = hold_failed(root, &mandate, None, unavailable().code, at);
@@ -383,6 +388,24 @@ fn hold_failed(
     Ok(outcome)
 }
 
+/// A hold which names no vacancy came from a failed search for one. A search which
+/// now finds none waiting ends it, because no claim will come to do so.
+fn end_hold_without_vacancy(root: &Path, selected: &Mandate, at: i64) -> Result<()> {
+    let held = selected.last_check.as_ref().is_some_and(|check| {
+        check["status"] == "held" && check["waiting"] == true && check.get("assessmentId").is_none()
+    });
+    if !held {
+        return Ok(());
+    }
+    Store::new(root).write_history(|tx| {
+        let mut active = load(tx, &selected.id)?;
+        if active != *selected {
+            return Ok(());
+        }
+        record_turn(tx, &mut active, json!({"status":"idle","at":at}))
+    })
+}
+
 /// How many passed-by vacancies an approval keeps.
 const PASSED_BY_KEPT: usize = 20;
 
@@ -472,8 +495,15 @@ impl Ready {
             .ok_or_else(unavailable)?
             .mailbox
             .clone();
+        // Only a vacancy which no longer matches is passed by. A store which cannot
+        // be read or is locked holds the approval at it.
         let adopted = matching::adopt_for_packet(root, class.campaign_id, self.assessment_id)
-            .map_err(|_| AgentError::new("stale_evidence"))?;
+            .map_err(|error| match error {
+                campaign::Error::StoreUnavailable | campaign::Error::GoalUnavailable => {
+                    unavailable()
+                }
+                _ => AgentError::new("stale_evidence"),
+            })?;
         if adopted.eligibility != eligible {
             return Err(AgentError::new("stale_evidence"));
         }
@@ -2092,6 +2122,29 @@ pub(crate) mod tests {
         assert_eq!(turn["reason"], code);
     }
 
+    /// Let `approval` pass the vacancies which are not for it, up to its own.
+    async fn reach_own_vacancy(root: &Path, approval: &str, mail: &SyntheticMail, at: i64) {
+        for _ in 0..12 {
+            let Next::Ready(ready) =
+                select_ready(root, at, |mandate| mandate.id == approval, |_| true).unwrap()
+            else {
+                break;
+            };
+            if ready.source(root, at).is_ok() {
+                return;
+            }
+            poll_selected(
+                root,
+                Next::Ready(ready),
+                || at,
+                async |candidate, _| run(root, candidate, mail, || at, |claim| Some(claim())).await,
+            )
+            .await
+            .unwrap();
+        }
+        panic!("the approval has no vacancy of its own");
+    }
+
     /// Turns for `approval` until it claims, then a failure of that same check.
     async fn fail_after_claim(root: &Path, approval: &str, mail: &SyntheticMail, at: i64) {
         for _ in 0..12 {
@@ -2171,17 +2224,15 @@ pub(crate) mod tests {
             assert!(listed["unreadable"][0]["campaignId"].is_string());
         }
 
-        {
+        // A record which does not decode, and one which is not even text.
+        for damaged in ["'{}'", "CAST(x'ff' AS TEXT)"] {
             let profile = copy_profile(root);
             let root = profile.path();
             let sent = synthetic();
             turns(root, &sent, at).await;
-            damage(
-                root,
-                "goal-agent.sqlite3",
-                "UPDATE gmail_mandate_attempts SET record='{}' WHERE mandate=?1",
-                first,
-            );
+            let sql =
+                format!("UPDATE gmail_mandate_attempts SET record={damaged} WHERE mandate=?1");
+            damage(root, "goal-agent.sqlite3", &sql, first);
             let row = listed_approval(&list(root, goal, at, true).unwrap(), first);
             assert_eq!(row["attempts"].as_array().unwrap().len(), 1);
             assert_eq!(row["attempts"][0]["status"], "unreadable");
@@ -2202,6 +2253,9 @@ pub(crate) mod tests {
                 .execute_batch(
                     "INSERT INTO requests VALUES('unread','unread','not a record');
                      INSERT INTO campaigns VALUES('unread',1,'not a record',0,0);
+                     INSERT INTO attempts SELECT 'stray',campaign,revision,due+2,started,
+                       status,'{\"postings\":[\"not a posting\"]}' FROM attempts
+                       WHERE status='completed' LIMIT 1;
                      INSERT INTO attempts SELECT 'unread',campaign,revision,due+1,started,
                        status,'not a record' FROM attempts LIMIT 1;",
                 )
@@ -2251,6 +2305,117 @@ pub(crate) mod tests {
         }
 
         {
+            // An approval which changed after its selection gets no hold.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let selected = select_ready(root, at, |mandate| mandate.id == first, |_| true).unwrap();
+            record_checks(root, at + 600, |_| true).unwrap();
+            let changed = saved_approval(root, first);
+            poll_selected(root, selected, || at + 600, async |_, _| Err(unavailable()))
+                .await
+                .unwrap();
+            assert_eq!(saved_approval(root, first), changed);
+        }
+
+        {
+            // A locked store of saved vacancies is no fault of the vacancy.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            reach_own_vacancy(root, first, &sent, at).await;
+            let before = saved_approval(root, first);
+            let lock = Connection::open(root.join("goal-vacancies.sqlite3")).unwrap();
+            lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            let selected = select_ready(root, at, |mandate| mandate.id == first, |_| true).unwrap();
+            let turn = poll_selected(
+                root,
+                selected,
+                || at,
+                async |candidate, _| {
+                    run(root, candidate, &sent, || at, |claim| Some(claim())).await
+                },
+            )
+            .await
+            .unwrap();
+            drop(lock);
+            assert_eq!(turn["reason"], "store_unavailable");
+            let held = saved_approval(root, first);
+            assert_eq!((held.cursor, held.used), (before.cursor, before.used));
+            turns(root, &sent, held.next_at).await;
+            assert!(recipients(&sent).contains(&"cv@first.example.invalid".to_owned()));
+        }
+
+        {
+            // Profile facts which cannot be read are never blamed on the vacancy.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let before = saved_approval(root, first);
+            std::fs::write(root.join("career-profile.sqlite3"), "not a database").unwrap();
+            let sent = synthetic();
+            let mut now = at;
+            for _ in 0..VACANCY_TRIES {
+                let selected =
+                    select_ready(root, now, |mandate| mandate.id == first, |_| true).unwrap();
+                let turn = poll_selected(
+                    root,
+                    selected,
+                    || now,
+                    async |candidate, _| {
+                        run(root, candidate, &sent, || now, |claim| Some(claim())).await
+                    },
+                )
+                .await
+                .unwrap();
+                assert_eq!(turn["reason"], "store_unavailable");
+                let held = saved_approval(root, first);
+                assert_eq!((held.cursor, held.used), (before.cursor, before.used));
+                now = held.next_at;
+            }
+            assert!(recipients(&sent).is_empty());
+        }
+
+        {
+            // A saved assessment whose identifier is damaged names no vacancy.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let ready = next_ready(root, at).unwrap().unwrap();
+            assert_eq!(ready.mandate.id, first);
+            damage(
+                root,
+                "campaigns.sqlite3",
+                "UPDATE requests SET id=CAST(x'ff' AS TEXT) WHERE id=?1",
+                &ready.assessment_id.to_string(),
+            );
+            let sent = synthetic();
+            turns(root, &sent, at).await;
+            // The ones after it still qualify.
+            assert_eq!(recipients(&sent), ["cv@first.example.invalid", other]);
+            let listed = list(root, goal, at, true).unwrap();
+            assert_eq!(listed["unreadableSearchRecords"], 1);
+        }
+
+        {
+            // A hold from a search which failed ends when none finds a vacancy waiting.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            damage(
+                root,
+                "goal-agent.sqlite3",
+                "UPDATE gmail_mandates SET record=json_set(record,'$.cursor',1000000) WHERE id=?1",
+                first,
+            );
+            let saved = saved_approval(root, first);
+            hold_failed(root, &saved, None, "store_unavailable", at).unwrap();
+            let sent = synthetic();
+            turns(root, &sent, at + 120).await;
+            assert_eq!(recipients(&sent), [other]);
+            let later = saved_approval(root, first).last_check.unwrap();
+            assert_eq!(later["status"], "idle");
+            let listed = list(root, goal, at + 120, true).unwrap();
+            assert_ne!(listed_approval(&listed, first)["status"], "held");
+        }
+
+        {
             // A check which fails after its claim holds nothing and gives nothing back.
             let profile = copy_profile(root);
             let root = profile.path();
@@ -2264,6 +2429,12 @@ pub(crate) mod tests {
         }
 
         for (file, sql, by_search) in [
+            (
+                "campaigns.sqlite3",
+                "UPDATE requests SET receipt=json_set(receipt,'$.unread',CAST(x'ff' AS TEXT))
+                 WHERE id=?1",
+                false,
+            ),
             (
                 "campaigns.sqlite3",
                 "UPDATE requests SET receipt=json_set(receipt,'$.unread',1) WHERE id=?1",
@@ -2350,7 +2521,8 @@ pub(crate) mod tests {
         mail: &SyntheticMail,
         at: i64,
     ) {
-        let profile = copy_profile(root);
+        let original = root;
+        let profile = copy_profile(original);
         let root = profile.path();
         damage(
             root,
@@ -2383,6 +2555,39 @@ pub(crate) mod tests {
             at,
         );
         assert_eq!(refused.unwrap()["mandate"]["status"], "paused");
+
+        // The employer of an earlier approval stays held beside one which cannot be read.
+        let profile = copy_profile(original);
+        let root = profile.path();
+        damage(
+            root,
+            "goal-agent.sqlite3",
+            "UPDATE gmail_mandates SET record=json_set(record,'$.unread',1) WHERE id=?1",
+            broad,
+        );
+        let control = |revision: u64, change: &str| {
+            execute(
+                root,
+                serde_json::from_value(json!({"version":1,"action":"control","goalId":goal,
+                    "requestId":new_id(),"mandateId":narrow,"expectedRevision":revision,
+                    "change":change}))
+                .unwrap(),
+                &sent,
+                at,
+            )
+        };
+        let mut ended = saved_approval(root, narrow);
+        if ended.state != State::Revoked {
+            control(ended.revision, "revoke").unwrap();
+            ended = saved_approval(root, narrow);
+        }
+        assert_eq!(
+            control(ended.revision, "include_employer")
+                .unwrap_err()
+                .code,
+            "employer_approval_unreadable"
+        );
+        assert!(!saved_approval(root, narrow).employer_released);
     }
 
     pub(crate) async fn exercise_future_employers<F: Future<Output = Vec<Uuid>>>(
