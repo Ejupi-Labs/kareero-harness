@@ -4,7 +4,7 @@ A saved Word file names the kind of system which wrote it, and a later release o
 
 ## Every place which writes a Word file again to check a saved one
 
-Before this change each of them compared bytes. "The record" is what Kareero saved beside the file.
+Before this change each of them compared the bytes of the two files, or digests of them. "The record" is what Kareero saved beside the file.
 
 | Read | What the comparison proves | Against what | Recorded digest which proves the file |
 | --- | --- | --- | --- |
@@ -16,6 +16,9 @@ Before this change each of them compared bytes. "The record" is what Kareero sav
 | A personal cover letter prepared from a writing direction | The saved file says what the frozen letter says | The file written from the frozen letter and contact details | The file digest of the review |
 | An edited personal cover letter which is being saved or was saved | The claimed file says what the original letter and the chosen revision say, and the review I confirmed was of these contents | The file written from them | The file digest and length of the claim, which its review digest includes |
 | Checking, finishing or repeating a recorded Save of an edited letter | The request is for the file which was claimed | The file written from the original and the revision | The claim's digest and length |
+| The recorded request of a wording edit which was saved, also while a CV with sections left out is read | The request which I approved led to that revision | The wording, the review digest and the file digest which come of writing the edited revision again | The file digest of that revision, which its review digest includes |
+| The recorded request of a wording edit which was not finished | The request says what the edit would say | The same; there is no saved file | None |
+| Repeating the review of a two-column CV, or saving it | The reviewed file is what today's sources, layout and photo give | The two-column file composed again | The file digest and length of the review |
 
 Reading these files is also what precedes saving them again, adding them to an application and sending them.
 
@@ -36,10 +39,16 @@ Header fields which say nothing of the contents are not compared: the system and
 
 The written file is read only to learn its parts and is never kept. What is shown, saved, added to an application or sent is always the saved file. A recorded Save answers with the recorded digest and length, not with those of the file written today.
 
+## Recorded requests and reviews
+
+- A recorded wording request keeps the file digest which it was approved with. The revision's record has to give the request's review digest over that digest, and the saved file of a finished request is compared as above.
+- A wording request which was not finished can always be read. Finishing it still writes the file first and is refused when that file is not the approved one byte for byte, as after a change of the sources: I review the wording again.
+- A two-column review which was made is compared with the file composed today part by part. Save keeps the reviewed file, not the composed one.
+
 ## What stays as it was
 
 - What is written for a new document, and every saved record and file.
-- A CV with two columns is checked by reading its parts, without writing it again.
+- A saved CV with two columns is read by checking its parts, without writing it again.
 - An unedited review and a CV which was only reordered are not written again when they are read for themselves.
 - A packet made from a listing which I entered has no saved Word file. Its files are written from the saved words when they are needed, and an approved email is refused, to be reviewed again, when a file is not byte for byte the one I approved. The attachments of an email are exactly those approved.
 - A review of a letter which I have not saved shows the file which Save would keep.
