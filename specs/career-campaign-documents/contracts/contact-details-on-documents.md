@@ -124,6 +124,8 @@ The markup of one paragraph is exactly the following. The two-column CV uses the
 
 Block version 1 is written this way forever. A later change of look, or of the rule for the side, needs version 2. Files of version 1 are kept in the repository and checked against the writer byte for byte: a CV and a letter which hold Hebrew, a CV which holds Arabic with Latin names inside its lines, a CV whose right-to-left lines begin with Latin names, and a two-column CV which stands on the right.
 
+A Word file records which system wrote it, in one byte of each entry of its central directory, and Windows writes another value there than Linux and macOS do. The writer stays as it is, because a saved file is checked by writing it again. The kept files were made on Linux, and on Windows their tests expect the byte of Windows and no other difference. The kept stores of invented records hold files and digests as Linux writes them, so the tests which read those files back run on Linux and macOS.
+
 ### Reading the file back
 
 - Inside a paragraph, the text reader learns exactly the markup above and nothing else. It refuses a file which mixes the two forms, a direction mark or an alignment which does not agree with the text, and any other property, order or size.
@@ -250,6 +252,8 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | Both commands are granted to the main window and nothing else is changed | Renderer command permission test |
 | Word files without details keep their bytes | Native test against files kept in the repository |
 | Word files with details keep their bytes | Native test against files kept in the repository |
+| The two-column header holds these lines, in this order and on this side | Native test which names the paragraphs and marks by themselves, without the function which the writer and the reader share |
+| A two-column document which stands on the right runs its columns from right to left, and no other does | Native test of the section setting, the reader's refusal of a file which differs in it, and a person who looks at rendered pages |
 | One side for the whole document, decided by the job title and text, also when Latin names inside right-to-left lines outnumber the other letters | Native writer and reader tests with mixed scripts |
 | A line reads from right to left by its first strong letter or by most of its strong letters, and only letters count | Native writer and reader tests with mixed scripts |
 | Name, details, job title and text are written once each and read back as typed, in several scripts and at the longest lengths | Native writer and reader tests with invented values |
@@ -269,6 +273,10 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | Letter claims and personal letters saved before the block keep their records, bytes and digests | Native tests which read stores of invented letters kept in the repository |
 | An edited CV takes new details, or none, and keeps order, wording, left-out sections and its earlier revision and file; the next edits keep them; a repeated request adds no revision; details which change after staging leave nothing pending | Native journey tests with invented details |
 | A revision whose block has no recorded request is refused, and each rebuild uses the block of the revision rather than of the original review | Native tests with a revision whose block differs from the original's |
+| The request which set the details is committed and records exactly that revision; a request takes no used ID; a later block version in a request has its own error; details too long for a CV with a left-out section are refused | Native tests which alter one record at a time |
+| A reordered CV opens although its original cannot be read, and a block which disagrees with a readable original is refused | Native test which damages the original's record and its Word bytes |
+| The rows read for each revision stay a fixed number also after requests for new details | Native test which counts the reads of long histories |
+| A request which can no longer be saved does not hold back the two-column layout, and one which can still be saved does | Native tests with an overtaken order and wording request |
 | A pending order request stays checkable after the details changed | Native test |
 | A block which does not fit the record is refused before anything is recorded | Native test with a CV just below the record limit |
 | Each page reader accepts a draft with a block, lists the lines in order and shows them in place | Page tests with invented details |
