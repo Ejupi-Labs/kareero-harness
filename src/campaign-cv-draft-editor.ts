@@ -2807,7 +2807,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         const loaded = await reload(winner);
         if (disposed) return;
         refreshRequired = !loaded;
-        pending = null; advisory = null;
+        pending = null; advisory = null; readingOverLocalMoves = false;
         message = 'The CV was saved again before this change of contact details, so the change can no longer be saved.' +
           (loaded ? '' : ' Refresh the saved CV draft to go on.');
       } else if (winner) {

@@ -141,7 +141,9 @@ function pendingRequest(atParent: boolean) {
 }
 
 const press = async (host: HTMLElement, label: string) => {
-  [...host.querySelectorAll('button')].find(node => node.textContent === label)!.click();
+  const control = [...host.querySelectorAll('button')].find(node => node.textContent === label)!;
+  control.focus();
+  control.click();
   await flush();
 };
 
@@ -169,5 +171,7 @@ describe('a request for other contact details in the CV editor', () => {
     expect(host.textContent).not.toContain('Reapply to current revision');
     expect(host.textContent).not.toContain('Your unsaved order');
     expect(host.textContent).toContain('Pending change of contact details');
+    // The pressed Check moved to the list of unconfirmed saves, so focus goes to the result.
+    expect((document.activeElement as HTMLElement).dataset.cvFocus).toBe('result');
   });
 });
