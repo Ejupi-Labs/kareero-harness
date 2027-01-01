@@ -112,10 +112,9 @@ fn installed_readback_requires_both_original_revisions_and_a_separate_private_no
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn installed_company_follow_uses_the_admitted_original_owner_and_first_confirmation() {
-    let Some((profile, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (profile, config) = isolated_application_paths();
     let original = confirm_with_original_writing(&profile, &config);
     let frame = start_frame(&config, &profile);
     let exact_goal = goal(&profile);

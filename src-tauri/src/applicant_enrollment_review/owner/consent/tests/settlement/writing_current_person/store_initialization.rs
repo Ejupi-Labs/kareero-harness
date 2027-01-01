@@ -379,28 +379,28 @@ fn fresh_original_at(
     (receipt, permit)
 }
 
-fn first_original() -> Option<(
+fn first_original() -> (
     PathBuf,
     PathBuf,
     EnrollmentReceipt,
     WritingStoreInitialization,
-)> {
-    let (location, config) = fixture()?;
+) {
+    let (location, config) = fixture();
     let (receipt, permit) = fresh_original_at(&location, &config);
     eprintln!("STORE_WRITING_FIXTURE_ENTERED");
-    Some((location, config, receipt, permit))
+    (location, config, receipt, permit)
 }
 
 // The command-boundary fixture must start with the same independently
 // authorized and positively checked synthetic store as the native cases.
-pub(super) fn initialized_command_applicant() -> Option<(PathBuf, PathBuf, EnrollmentReceipt)> {
-    let (location, config, receipt, permit) = first_original()?;
+pub(super) fn initialized_command_applicant() -> (PathBuf, PathBuf, EnrollmentReceipt) {
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let before = snapshot(&config, &location);
     let initializer = Candidate::authorized(&config, &location, permit);
     require_created(&initializer, &paths, &receipt);
     unchanged_outside_store(&before, &config, &location, &paths);
-    Some((location, config, receipt))
+    (location, config, receipt)
 }
 
 fn selection(receipt: &EnrollmentReceipt) -> ApplicantSelection {
@@ -516,10 +516,9 @@ fn assert_passively_unavailable(candidate: &Candidate<'_>) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn passive_open_and_check_never_create_a_store() {
-    let Some((location, config, _, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, _, permit) = first_original();
     let candidate = Candidate::authorized(&config, &location, permit);
     let paths = StorePaths::original(&config, &location);
     assert_passively_unavailable(&candidate);
@@ -529,10 +528,9 @@ fn passive_open_and_check_never_create_a_store() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn explicit_initialization_creates_a_closed_original_pair_and_cold_empty() {
-    let Some((location, config, receipt, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let selected = selection(&receipt);
     assert_other_authorities(&config, &location, selected);
@@ -589,7 +587,7 @@ fn explicit_initialization_creates_a_closed_original_pair_and_cold_empty() {
 #[test]
 #[ignore = "launched by the completed ordinary writing-store fixture"]
 fn read_completed_store_in_child() {
-    let (location, config) = isolated_application_paths().expect("marked fixture paths");
+    let (location, config) = isolated_application_paths();
     let receipt = original_record(&config).0;
     StorePaths::original(&config, &location).assert_settled(&receipt);
     let candidate = Candidate::new(&config, &location);
@@ -647,9 +645,7 @@ fn run_interrupted_writer(point: StorePoint, config: &Path, location: &Path) {
 }
 
 fn interrupted_at(point: StorePoint) {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     run_interrupted_writer(point, &config, &location);
     let partial = snapshot(&config, &location);
     let cold = Candidate::new(&config, &location);
@@ -661,7 +657,7 @@ fn interrupted_at(point: StorePoint) {
 #[test]
 #[ignore = "launched by the ordinary interrupted writing-store fixture"]
 fn interrupt_store_writer_in_child() {
-    let (location, config) = isolated_application_paths().expect("marked fixture paths");
+    let (location, config) = isolated_application_paths();
     // The new process performs the original enrollment itself. The one-use
     // permit is never serialized or reconstructed by a returned applicant.
     let (receipt, permit) = fresh_original_at(&location, &config);
@@ -697,25 +693,27 @@ fn interrupt_store_writer_in_child() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interrupted_reservation_never_qualifies_as_empty_or_reusable_creation() {
     interrupted_at(StorePoint::ReservationDurable);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interrupted_prepared_pair_never_qualifies_as_empty_or_reusable_creation() {
     interrupted_at(StorePoint::PairDurable);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn closed_genesis_without_settled_owner_never_qualifies_as_empty() {
     interrupted_at(StorePoint::GenesisClosed);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn lost_reservation_does_not_authorize_another_initialization() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     run_interrupted_writer(StorePoint::ReservationDurable, &config, &location);
     let paths = StorePaths::original(&config, &location);
     assert_eq!(paths.owner_state()["state"], "reserved");
@@ -761,10 +759,9 @@ pub(super) fn independent_lock(path: &Path, mode: libc::c_int) -> Option<File> {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn shared_or_contended_custody_cannot_initialize() {
-    let Some((location, config, _, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, _, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let candidate = Candidate::authorized(&config, &location, permit);
     let before = snapshot(&config, &location);
@@ -785,10 +782,9 @@ fn shared_or_contended_custody_cannot_initialize() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn same_named_replacement_cannot_initialize_the_original_namespace() {
-    let Some((location, config, receipt, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     add_distinct_same_name_selection(&config, &location, &receipt);
     let before = snapshot(&config, &location);
@@ -801,10 +797,9 @@ fn same_named_replacement_cannot_initialize_the_original_namespace() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn unconfirmed_named_applicant_cannot_create_a_namespace() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     let owner = ApplicantSetupReviews::default();
     let _proposal = begin_named_window(&owner, &location, &config);
     eprintln!("STORE_WRITING_FIXTURE_ENTERED");
@@ -822,10 +817,9 @@ fn private_file(path: &Path, content: &[u8]) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn unqualified_existing_pair_and_unsupported_witness_are_never_adopted() {
-    let Some((location, config, receipt, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     fs::create_dir(&paths.namespace).unwrap();
     fs::set_permissions(&paths.namespace, fs::Permissions::from_mode(0o700)).unwrap();
@@ -870,10 +864,9 @@ fn unqualified_existing_pair_and_unsupported_witness_are_never_adopted() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn hard_linked_original_candidates_never_gain_custody() {
-    let Some((location, config, _, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, _, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     fs::create_dir(&paths.namespace).unwrap();
     fs::set_permissions(&paths.namespace, fs::Permissions::from_mode(0o700)).unwrap();
@@ -893,10 +886,9 @@ fn hard_linked_original_candidates_never_gain_custody() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn symlink_namespace_cannot_open_or_adopt_an_unrelated_target() {
-    let Some((location, config, _, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, _, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let unrelated = paths.workspace.join("synthetic-unrelated-directory");
     fs::create_dir(&unrelated).unwrap();
@@ -938,10 +930,9 @@ fn require_created(candidate: &Candidate<'_>, paths: &StorePaths, receipt: &Enro
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn displaced_complete_owner_and_pair_do_not_authorize_another_initialization() {
-    let Some((location, config, receipt, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let candidate = Candidate::authorized(&config, &location, permit);
     require_created(&candidate, &paths, &receipt);
@@ -988,10 +979,9 @@ fn displaced_complete_owner_and_pair_do_not_authorize_another_initialization() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn missing_or_replaced_settlement_and_pair_are_never_reported_empty() {
-    let Some((location, config, receipt, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let candidate = Candidate::authorized(&config, &location, permit);
     require_created(&candidate, &paths, &receipt);
@@ -1054,10 +1044,9 @@ fn missing_or_replaced_settlement_and_pair_are_never_reported_empty() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn movement_and_restoration_during_read_and_before_release_withhold_empty() {
-    let Some((location, config, receipt, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let candidate = Candidate::authorized(&config, &location, permit);
     require_created(&candidate, &paths, &receipt);
@@ -1090,10 +1079,9 @@ fn movement_and_restoration_during_read_and_before_release_withhold_empty() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn incoherent_initial_head_is_unavailable_without_repair() {
-    let Some((location, config, receipt, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let candidate = Candidate::authorized(&config, &location, permit);
     require_created(&candidate, &paths, &receipt);
@@ -1116,10 +1104,9 @@ fn incoherent_initial_head_is_unavailable_without_repair() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn new_namespace_preserves_existing_assessments_and_other_authority_denials() {
-    let Some((location, config, receipt, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let selected = selection(&receipt);
     let previous = write_personal_opening_cycle(&location, &config, &paths.root, selected);
@@ -1137,10 +1124,9 @@ fn new_namespace_preserves_existing_assessments_and_other_authority_denials() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn temporary_movement_during_an_assessment_visit_retires_first_use() {
-    let Some((location, config, receipt, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let issuer = FirstApplicantAuthority::new(config.clone());
     // An actual personal History admission observes a transient move of the original directory.
@@ -1172,10 +1158,9 @@ fn temporary_movement_during_an_assessment_visit_retires_first_use() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn new_namespace_keeps_the_existing_assessment_directory_capacity_boundary() {
-    let Some((location, config, receipt, permit)) = first_original() else {
-        return;
-    };
+    let (location, config, receipt, permit) = first_original();
     let paths = StorePaths::original(&config, &location);
     let candidate = Candidate::authorized(&config, &location, permit);
     assert_personal_opening_directory_capacity(
@@ -1196,10 +1181,9 @@ fn new_namespace_keeps_the_existing_assessment_directory_capacity_boundary() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn explicit_fresh_confirmation_prepares_empty_writing_and_replay_stays_passive() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     let owner = ApplicantSetupReviews::default();
     let (request, proposal) = begin_named_window_for_writing(&owner, &location, &config);
     let before = snapshot(&config, &location);
@@ -1270,10 +1254,9 @@ fn explicit_fresh_confirmation_prepares_empty_writing_and_replay_stays_passive()
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn cancelled_and_existing_enrollment_never_authorize_writing_genesis() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     let owner = ApplicantSetupReviews::default();
     let (request, cancelled) = begin_named_window_for_writing(&owner, &location, &config);
     assert_eq!(
@@ -1344,10 +1327,9 @@ fn cancelled_and_existing_enrollment_never_authorize_writing_genesis() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn competing_check_and_withdrawal_between_holds_never_prepare_writing() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     let owner = ApplicantSetupReviews::default();
     let (request, proposal) = begin_named_window_for_writing(&owner, &location, &config);
     let (result, writing) =
@@ -1392,10 +1374,9 @@ fn competing_check_and_withdrawal_between_holds_never_prepare_writing() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn writing_failure_preserves_fresh_enrollment_and_never_licenses_a_retry() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     let owner = ApplicantSetupReviews::default();
     let (_, proposal) = begin_named_window_for_writing(&owner, &location, &config);
     let mut lock = None;

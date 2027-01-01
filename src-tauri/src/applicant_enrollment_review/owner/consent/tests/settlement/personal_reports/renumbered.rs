@@ -15,8 +15,7 @@ pub(super) const COMPLETE: &str = "RENUMBERED_REPORTS_COMPLETE";
 #[test]
 #[ignore = "launched in its own process by the renumbered report check"]
 fn record_applications_then_renumber_the_disk() {
-    let (location, config) =
-        isolated_application_paths().expect("marked isolated Linux account case");
+    let (location, config) = isolated_application_paths();
     let writing = confirmed_for_writing(&location, &config);
     let evidence = write_ordinary_reports(&location, &config);
 

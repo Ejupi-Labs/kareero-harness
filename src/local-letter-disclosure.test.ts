@@ -887,73 +887,76 @@ it.each([
   expect(fixture.root.textContent).not.toContain('excluded');
 });
 
-const nativeCollisions = process.env.KAREERO_LETTER_COLLISION_OUTPUT;
+// Answers as the native code gives them. Its own tests fail when these are no longer what it answers.
+const recordedAnswers = (name: string): string =>
+  readFileSync(`${process.cwd()}/src-tauri/tests/fixtures/local-letter-answers/${name}`, 'utf8');
 
-it.skipIf(!nativeCollisions)('holds each crossed native title and employer in either direction of a joined-label collision', async () => {
+// A reply which is already there is handled before the next timer, so no check has to be polled.
+const replyHandled = (): Promise<void> => new Promise(resolve => setTimeout(resolve));
+
+it.each(['Campaign', 'Panta'])('holds each crossed native title and employer in either direction of a %s joined-label collision', async route => {
   const cases: Record<string, { answer: string; request: string }> =
-    JSON.parse(readFileSync(nativeCollisions!, 'utf8'));
+    JSON.parse(recordedAnswers('collisions.json'));
   expect(Object.keys(cases)).toHaveLength(8);
-  for (const route of ['Campaign', 'Panta']) {
-    for (const pair of [1, 2]) {
-      const entries = [1, 2].map(variant => {
-        const native = cases[`${route}-${pair}-${variant}`];
-        const reply: { outcome: 'available'; proposal: LocalLetterProposal } = JSON.parse(native.answer);
-        const parsed = JSON.parse(native.request);
-        expect(reply.outcome).toBe('available');
-        expect(reply.proposal.source.route).toBe(route);
-        expect(reply.proposal.source.goalTitle).toBe('Recherche · Développement');
-        expect(reply.proposal.source.officialIdentity).toEqual({ authority: 'greenhouse', tenant: 'synthetic', postingId: '42' });
-        const vacancy = JSON.parse(parsed.messages[1].content).vacancy;
-        expect(vacancy[0]).toEqual({ label: 'vacancy-title', text: reply.proposal.source.vacancyTitle });
-        expect(vacancy[1]).toEqual({ label: 'employer', text: reply.proposal.source.employer });
-        return { reply, body: native.request };
-      });
-      const [first, second] = entries;
-      const join = ({ reply: { proposal: { source } } }: typeof first) => [source.vacancyTitle, source.employer].join(' · ');
-      expect(join(first)).toBe(join(second));
-      expect(first.body).not.toBe(second.body);
-      for (const [current, alternate] of [[first, second], [second, first]]) {
-        const fixture = setup('ready');
-        const valid = current.reply.proposal;
-        const alternateSource = alternate.reply.proposal.source;
-        fixture.readDisclosure.mockResolvedValueOnce(current.reply);
-        fixture.click('Draft with a local model');
-        await vi.waitFor(() => expect(fixture.root.querySelector('ol')).toBeTruthy());
-        const labels = [...fixture.root.querySelectorAll('p')].map(row => [row.querySelector('strong')?.textContent, row.querySelector('bdi')?.textContent]);
-        expect(labels).toContainEqual(['Vacancy', valid.source.vacancyTitle]);
-        expect(labels).toContainEqual(['Employer', valid.source.employer]);
-        for (const fields of [['vacancyTitle'], ['employer'], ['vacancyTitle', 'employer']] as const) {
-          const crossedSource = { ...valid.source };
-          for (const field of fields) crossedSource[field] = alternateSource[field];
-          const crossedUnits = valid.units.map(unit => {
-            if (unit.label === 'vacancy-title' && fields.some(field => field === 'vacancyTitle')) {
-              return { ...unit, text: alternateSource.vacancyTitle };
-            }
-            if (unit.label === 'employer' && fields.some(field => field === 'employer')) {
-              return { ...unit, text: alternateSource.employer };
-            }
-            return unit;
-          });
-          for (const crossed of [{ ...valid, source: crossedSource }, { ...valid, units: crossedUnits }]) {
-            fixture.view.setReadiness('ready');
-            fixture.readDisclosure.mockResolvedValueOnce({ outcome: 'available', proposal: crossed });
-            fixture.click('Draft with a local model');
-            await vi.waitFor(() => expect(fixture.status.textContent).toContain('Change inputs'));
-            expect(fixture.root.querySelector('ol')).toBeNull();
-            expect(fixture.root.textContent).not.toContain('Synthetic applicant');
+  for (const pair of [1, 2]) {
+    const entries = [1, 2].map(variant => {
+      const native = cases[`${route}-${pair}-${variant}`];
+      const reply: { outcome: 'available'; proposal: LocalLetterProposal } = JSON.parse(native.answer);
+      const parsed = JSON.parse(native.request);
+      expect(reply.outcome).toBe('available');
+      expect(reply.proposal.source.route).toBe(route);
+      expect(reply.proposal.source.goalTitle).toBe('Recherche · Développement');
+      expect(reply.proposal.source.officialIdentity).toEqual({ authority: 'greenhouse', tenant: 'synthetic', postingId: '42' });
+      const vacancy = JSON.parse(parsed.messages[1].content).vacancy;
+      expect(vacancy[0]).toEqual({ label: 'vacancy-title', text: reply.proposal.source.vacancyTitle });
+      expect(vacancy[1]).toEqual({ label: 'employer', text: reply.proposal.source.employer });
+      return { reply, body: native.request };
+    });
+    const [first, second] = entries;
+    const join = ({ reply: { proposal: { source } } }: typeof first) => [source.vacancyTitle, source.employer].join(' · ');
+    expect(join(first)).toBe(join(second));
+    expect(first.body).not.toBe(second.body);
+    for (const [current, alternate] of [[first, second], [second, first]]) {
+      const fixture = setup('ready');
+      const valid = current.reply.proposal;
+      const alternateSource = alternate.reply.proposal.source;
+      fixture.readDisclosure.mockResolvedValueOnce(current.reply);
+      fixture.click('Draft with a local model');
+      await replyHandled();
+      expect(fixture.root.querySelector('ol')).toBeTruthy();
+      const labels = [...fixture.root.querySelectorAll('p')].map(row => [row.querySelector('strong')?.textContent, row.querySelector('bdi')?.textContent]);
+      expect(labels).toContainEqual(['Vacancy', valid.source.vacancyTitle]);
+      expect(labels).toContainEqual(['Employer', valid.source.employer]);
+      for (const fields of [['vacancyTitle'], ['employer'], ['vacancyTitle', 'employer']] as const) {
+        const crossedSource = { ...valid.source };
+        for (const field of fields) crossedSource[field] = alternateSource[field];
+        const crossedUnits = valid.units.map(unit => {
+          if (unit.label === 'vacancy-title' && fields.some(field => field === 'vacancyTitle')) {
+            return { ...unit, text: alternateSource.vacancyTitle };
           }
+          if (unit.label === 'employer' && fields.some(field => field === 'employer')) {
+            return { ...unit, text: alternateSource.employer };
+          }
+          return unit;
+        });
+        for (const crossed of [{ ...valid, source: crossedSource }, { ...valid, units: crossedUnits }]) {
+          fixture.view.setReadiness('ready');
+          fixture.readDisclosure.mockResolvedValueOnce({ outcome: 'available', proposal: crossed });
+          fixture.click('Draft with a local model');
+          await replyHandled();
+          expect(fixture.status.textContent).toContain('Change inputs');
+          expect(fixture.root.querySelector('ol')).toBeNull();
+          expect(fixture.root.textContent).not.toContain('Synthetic applicant');
         }
-        fixture.view.dispose();
       }
+      fixture.view.dispose();
     }
   }
 });
 
-const nativeComparison = process.env.KAREERO_LETTER_COMPARISON_OUTPUT;
-
-it.skipIf(!nativeComparison)('renders the original serialized native answers and exact ordered request units', async () => {
+it('renders the original serialized native answers and exact ordered request units', async () => {
   const cases: Record<string, { answer: string; request?: string }> =
-    JSON.parse(readFileSync(nativeComparison!, 'utf8'));
+    JSON.parse(recordedAnswers('answers.json'));
   for (const [route, fixtureCase] of Object.entries(cases)) {
     const fixture = setup('ready');
     // Decode the original native result directly. Build the expectation separately from the request.

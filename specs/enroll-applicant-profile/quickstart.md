@@ -55,7 +55,7 @@ KAREERO_ACCOUNT_REVIEW_CASE="$applicant_case" \
   XDG_DATA_HOME="$applicant_case/data" XDG_CONFIG_HOME="$applicant_case/config" \
   cargo test --manifest-path src-tauri/Cargo.toml --locked -p kareero \
   applicant_enrollment_review::owner::consent::tests::named_first_use_replays_the_owned_receipt_after_back_and_holds_a_fresh_owner \
-  -- --exact --test-threads=1
+  -- --ignored --exact --test-threads=1
 ```
 
 For the stock installed run, build the tracked Linux package from the clean pinned candidate. Record the packager's revision and archive SHA-256, installed paths and revision, executable identity and observed process identities. Install from the verified archive in the disposable account and start it through the ordinary **Kareero** desktop entry. Follow the [distribution installer instructions](../../tools/distribution/linux-install.txt), including `./linux_install.py install` and `kareero-distribution status` in the user's local bin directory.

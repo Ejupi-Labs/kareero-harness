@@ -36,10 +36,9 @@ fn original_files(pair: &Pair<'_>) -> Result<[(u64, u64, u64); 2], Unconfirmed> 
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision() {
-    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
-        return;
-    };
+    let fixture = local_letter_test_owner::enrolled_for_employer_decisions();
     let goal = Uuid::new_v4();
     let first = entry(goal);
     let company = Uuid::new_v4();

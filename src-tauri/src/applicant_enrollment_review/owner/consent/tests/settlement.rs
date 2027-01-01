@@ -37,10 +37,9 @@ fn completed_body(path: &Path) -> Option<Value> {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn closed_named_enrollment_publishes_exact_independent_settlement_once() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let NamedEnrollmentResult::Confirmed {
@@ -89,10 +88,9 @@ fn closed_named_enrollment_publishes_exact_independent_settlement_once() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn failed_settlement_publication_preserves_the_known_warm_result() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let control = config.join("applicant-enrollment");
@@ -124,10 +122,9 @@ fn failed_settlement_publication_preserves_the_known_warm_result() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn physical_settlement_copy_cannot_replace_the_original_evidence() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     assert!(matches!(
@@ -163,10 +160,9 @@ fn physical_settlement_copy_cannot_replace_the_original_evidence() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn incomplete_or_extended_settlement_frames_do_not_verify() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     assert!(matches!(
@@ -199,9 +195,7 @@ fn incomplete_or_extended_settlement_frames_do_not_verify() {
 }
 
 fn compare_withdrawal(cut: Cut, expected_leaf: Option<&str>, completed: bool) {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let (reviews, review_id) = withdraw_during_named_confirmation(&location, &config, cut);
     let control = config.join("applicant-enrollment");
     assert_eq!(control.join(STAGED).exists(), expected_leaf == Some(STAGED));
@@ -221,31 +215,37 @@ fn compare_withdrawal(cut: Cut, expected_leaf: Option<&str>, completed: bool) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn withdrawal_before_staging_leaves_the_closed_original_without_evidence() {
     compare_withdrawal(Cut::BeforeSettlementStaging, None, false);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn admitted_staging_finishes_without_publishing_after_withdrawal() {
     compare_withdrawal(Cut::SettlementStagingAdmitted, Some(STAGED), false);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn withdrawal_before_publication_preserves_the_staged_body() {
     compare_withdrawal(Cut::SettlementStaged, Some(STAGED), false);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn admitted_publication_finishes_without_completion_after_withdrawal() {
     compare_withdrawal(Cut::SettlementPublicationAdmitted, Some(PUBLISHED), false);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn withdrawal_after_parent_sync_preserves_the_uncompleted_publication() {
     compare_withdrawal(Cut::SettlementParentSynced, Some(PUBLISHED), false);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn admitted_completion_finishes_without_releasing_the_retired_response() {
     compare_withdrawal(Cut::SettlementCompletionAdmitted, Some(PUBLISHED), true);
 }
@@ -253,7 +253,7 @@ fn admitted_completion_finishes_without_releasing_the_retired_response() {
 #[test]
 #[ignore = "launched by the separate settlement interruption cases"]
 fn stop_after_the_requested_settlement_effect() {
-    let (location, config) = isolated_application_paths().unwrap();
+    let (location, config) = isolated_application_paths();
     let checkpoint = env::var("KAREERO_SETTLEMENT_STOP").unwrap();
     let (point, exit) = match checkpoint.as_str() {
         "closed" => (Cut::BeforeSettlementStaging, 82),
@@ -290,9 +290,7 @@ fn interrupt(checkpoint: &str, code: i32) {
 }
 
 fn compare_interruption(checkpoint: &str, code: i32, expected_leaf: Option<&str>, completed: bool) {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     interrupt(checkpoint, code);
     let control = config.join("applicant-enrollment");
     assert_eq!(control.join(STAGED).exists(), expected_leaf == Some(STAGED));
@@ -358,10 +356,9 @@ fn queue_eligibility<'a>(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn older_queued_eligibility_cannot_replace_the_new_pages_choice_in_either_worker_order() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     interrupt("complete", 86);
     let reviews = ApplicantSetupReviews::default();
     let mut observed = Vec::new();
@@ -462,11 +459,10 @@ fn with_selection_fixture(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn ordinary_return_rejects_each_contradictory_namespace_binding_under_b() {
     use rusqlite::params;
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     interrupt("complete", 86);
     let a_page = ApplicantSetupReviews::default();
     let (_, current_a, _) = fresh_choice(&a_page, &config, &location);
@@ -718,10 +714,9 @@ fn assert_history(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn fresh_return_checks_only_the_deliberately_chosen_original() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     interrupt("complete", 86);
     let registry = reserved_child(&config, &location);
     let settled = config.join("applicant-enrollment").join(PUBLISHED);
@@ -762,10 +757,9 @@ fn fresh_return_checks_only_the_deliberately_chosen_original() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_renumbered_disk_keeps_the_applicant_verified_after_a_restart() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     interrupt("complete", 86);
     let registry = reserved_child(&config, &location);
     let control = config.join("applicant-enrollment");
@@ -826,10 +820,9 @@ fn a_renumbered_disk_keeps_the_applicant_verified_after_a_restart() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn visible_completion_can_attest_parent_sync_with_fresh_custody_after_interruption() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     // Exit before the writer can flush its witness or report a positive result.
     interrupt("digest-visible", 87);
     assert!(completed_body(&config.join("applicant-enrollment").join(PUBLISHED)).is_some());
@@ -842,10 +835,9 @@ fn visible_completion_can_attest_parent_sync_with_fresh_custody_after_interrupti
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn fresh_return_holds_a_committed_predecessor_without_independent_settlement() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     interrupt("closed", 82);
     let reviews = ApplicantSetupReviews::default();
     assert!(matches!(
@@ -856,10 +848,9 @@ fn fresh_return_holds_a_committed_predecessor_without_independent_settlement() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn fresh_return_holds_a_visible_publication_without_completion() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     interrupt("renamed", 84);
     let reviews = ApplicantSetupReviews::default();
     assert!(matches!(
@@ -870,10 +861,9 @@ fn fresh_return_holds_a_visible_publication_without_completion() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn lost_returning_writing_root_retires_the_choice_even_after_restoration() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     interrupt("complete", 86);
     let reviews = ApplicantSetupReviews::default();
     let (_, choice, _) = fresh_choice(&reviews, &config, &location);
@@ -913,26 +903,31 @@ fn lost_returning_writing_root_retires_the_choice_even_after_restoration() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interruption_after_registry_close_preserves_one_commit_without_evidence() {
     compare_interruption("closed", 82, None, false);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interruption_during_staging_leaves_only_the_staged_body() {
     compare_interruption("staging", 83, Some(STAGED), false);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interruption_after_rename_before_parent_sync_leaves_no_completion() {
     compare_interruption("renamed", 84, Some(PUBLISHED), false);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interruption_during_completion_leaves_an_unproved_publication() {
     compare_interruption("completing", 85, Some(PUBLISHED), false);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn interruption_after_verified_completion_preserves_the_exact_published_evidence() {
     compare_interruption("complete", 86, Some(PUBLISHED), true);
 }
@@ -940,6 +935,7 @@ fn interruption_after_verified_completion_preserves_the_exact_published_evidence
 /// Confirm once through the real review owner. Neither warm nor newly created
 /// public-reader issuers need a prior historical Check.
 #[test]
+#[ignore = "needs an isolated account"]
 fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
     use crate::{
         applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
@@ -948,9 +944,7 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
             assert_first_public_routes,
         },
     };
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let issuer = FirstApplicantAuthority::new(config.clone());
     assert!(issuer.permits(ApplicantPurpose::Capture));
     assert!(issuer.permits(ApplicantPurpose::Feature(
@@ -1219,14 +1213,13 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_warm_only_enrollment_cannot_lend_first_selected_public_custody() {
     use crate::{
         applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
         saved_goal_entries::{ApplicantAuthority, ApplicantPurpose},
     };
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     interrupt("closed", 82);
     let issuer = FirstApplicantAuthority::new(config);
     assert!(
@@ -1253,14 +1246,13 @@ fn a_warm_only_enrollment_cannot_lend_first_selected_public_custody() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_completed_predecessor_lends_the_first_selection_on_a_new_process_without_check() {
     use crate::{
         applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
         saved_goal_entries::{ApplicantAuthority, ApplicantSelection, assert_first_public_routes},
     };
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     interrupt("complete", 86);
     let body = completed_body(&config.join("applicant-enrollment").join(PUBLISHED)).unwrap();
     let receipt: crate::applicant_enrollment_commands::EnrollmentReceipt =

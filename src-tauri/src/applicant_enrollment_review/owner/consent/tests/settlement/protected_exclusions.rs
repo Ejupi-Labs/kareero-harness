@@ -40,10 +40,9 @@ fn check_unused(location: &Path, config: &Path) -> Result<(Uuid, Uuid), Unconfir
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn the_unused_employer_owner_survives_review_without_creating_a_policy() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let writing = enroll(&location, &config);
     let account = config.join("applicant-enrollment");
     let file = account.join(RECORD);
@@ -86,10 +85,9 @@ fn the_unused_employer_owner_survives_review_without_creating_a_policy() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let writing = enroll(&location, &config);
     let account = config.join("applicant-enrollment");
     let report = account.join("prior-application-reports.owner");
@@ -181,13 +179,12 @@ fn the_employer_store_is_separate_and_rejects_replaced_request_history_or_journa
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn the_exclusion_owner_requires_its_own_selection_and_only_a_review_reads_the_company() {
     use crate::applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority;
     use crate::saved_goal_entries::{ApplicantAuthority, ApplicantPurpose};
 
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let writing = enroll(&location, &config);
     let account = config.join("applicant-enrollment");
     let original = fs::read(account.join(RECORD)).unwrap();
