@@ -948,6 +948,11 @@ impl ColdEvidence {
 }
 
 fn employer_context() -> tauri::Context<MockRuntime> {
+    employer_context_and(&[])
+}
+
+/// The same authority for a fixture which registers further commands.
+fn employer_context_and(further: &[&str]) -> tauri::Context<MockRuntime> {
     use tauri::utils::acl::{
         ExecutionContext,
         resolved::{Resolved, ResolvedCommand},
@@ -966,7 +971,6 @@ fn employer_context() -> tauri::Context<MockRuntime> {
         has_app_acl: true,
         allowed_commands: [
             "read_followed_companies_shelf",
-            "read_followed_company",
             "visit_employer_decisions",
             PRIVATE_COMMAND,
             DRAFT_COMMAND,
@@ -976,6 +980,7 @@ fn employer_context() -> tauri::Context<MockRuntime> {
             DISPATCH_PROBE,
         ]
         .into_iter()
+        .chain(further.iter().copied())
         .map(|command| (command.into(), vec![local_main.clone()]))
         .collect(),
         ..Default::default()

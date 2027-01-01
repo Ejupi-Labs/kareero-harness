@@ -52,7 +52,7 @@ impl Entries {
                 super::super::super::open_application::visit_open_application,
                 super::super::super::super::employer_decisions::experience::visit_company_note
             ])
-            .build(employer_context())
+            .build(employer_context_and(&["read_followed_company"]))
             .unwrap();
         let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
             .build()
