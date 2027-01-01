@@ -59,9 +59,40 @@ Asking for a secret and storing it are separate native steps. A request runs in 
 1. Is another connection change open or waiting for review? If so the outcome is `busy` and nothing is asked.
 2. Can the password store save? Kareero saves a random test value and removes it, so any unlock window appears before a secret is typed and before Google opens. No store or no default keyring gives `store_missing`. A store which stays locked, whose unlock window is closed or not answered within its limit, or which refuses gives `store_locked`. A store which does not answer in time gives `store_timeout`. The unlock window has a fixed limit of at most two minutes. These three outcomes are returned only by this step.
 3. Ask for the secret, outside the asynchronous runtime. While Kareero asks, the request is held in memory: its read answers `pending`, another change answers `busy`, and no durable marker exists. Closing Kareero here leaves nothing behind.
-4. Record the durable marker, then do the work. For Gmail a typed client secret stays in memory while the person is at Google. It is saved only together with Google's token, after consent has succeeded: first the secret, then the token. Ending or killing Kareero or the helper while it waits for Google therefore leaves no secret. Ending or killing it in the short moment after consent, while the two values are being saved, can leave an entry which no connection uses. The same holds for the short moment between saving an OpenAI key and recording its connection. A save which fails gives `not_stored`, after Kareero has removed what that sign-in or setup had written. When a removal cannot be done or confirmed, the outcome is `left_in_store` and its sentence says what may remain and where.
+4. Record the durable marker, then do the work. For Gmail a typed client secret stays in memory while the person is at Google. It is saved only together with Google's token, after consent has succeeded: first the secret, then the token. Ending or killing Kareero or the helper while it waits for Google therefore leaves no secret. Ending or killing it while a secret is being saved, and before its connection is in the list, leaves an entry which [the next comparison](#entries-of-a-stopped-save) removes. A save which fails gives `not_stored`, after Kareero has removed what that sign-in or setup had written. When a removal cannot be done or confirmed, the outcome is `left_in_store` and its sentence says what may remain and where.
 
 The marker file is never changed in place: Kareero writes a complete new file beside it and renames it over the old one. An interruption leaves the old file or the new one. An empty marker file records nothing.
+
+## Entries of a stopped save
+
+Before Kareero saves the first secret of a new connection, it writes into the record of changes the names of exactly the password store entries which this change may write: for OpenAI the entry of the key, and for Gmail the entry of Google's permission and, when a client secret was typed, its entry too. A name is a random identifier. Neither the secret nor anything derived from it is in the record. The names are written once the store is known to be unlocked, immediately before the first save. When they cannot be written, nothing is saved and the outcome is `unavailable`.
+
+Kareero compares the recorded names with the list of saved connections:
+
+- after every connection change, before its result is shown;
+- when the desktop starts, in the background, and when `kareero-connection-secret` starts.
+
+A comparison holds the lock of changes while it reads the record and the list. Every change holds that lock from before it writes its names until it has ended, so a comparison never judges the names of a change which is still running, in this or another process.
+
+| A recorded name | What Kareero does |
+| --- | --- |
+| Its change is still running | Nothing. The name and the entry stay |
+| The list cannot be read, or is in the older format | Nothing. The name and the entry stay |
+| The list has ever given this name to a connection, also one which is no longer shown | The entry is not touched. The name is forgotten |
+| The list never had it, and the password store removes the entry or has none | The entry is removed. The name is forgotten |
+| The list never had it, and the store is locked, missing, does not answer or refuses | The name stays and is tried again at the next comparison. Settings says that an entry may remain |
+
+A comparison never asks for an unlock and shows no window of its own. Windows Credential Manager asks for none. On macOS a locked keychain can show a dialog of the system, so the comparison at start reads and forgets names but removes nothing there; the comparison after a connection change removes.
+
+The names are a table of their own beside the marker in the marker's file. Every earlier version which reads that file looks only at the marker and at the request IDs: it treats a stopped change as the unfinished change it treats it as today, keeps the table when it writes the file again, and removes no entry. A record which an earlier version wrote has no names, and such a change is handled as before; an entry which it left stays unnamed.
+
+A store which is still carrying out a save when the process which asked for it has ended, and which answers a later removal that it has no such entry before it has finished that save, would keep an entry which nothing names. Kareero does not guard against this.
+
+Kareero saves a Google permission only when Google first gives it. A renewed access token is kept in memory and never saved, and no other entry is written when it is renewed.
+
+`has_unused_password_entry` takes no arguments and returns a boolean. It is true when the record names an entry which the list never had and no change is running. It opens no password store, writes nothing and belongs to the permission which lets the main window read connection status. Settings asks it on every refresh of the list and, when it is true, says:
+
+> An unused entry may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Kareero was stopped, or could not remove it, while it saved a connection. It tries again when you next change a connection, so unlock your password store before you do. Your other connections use similar names, so leave those entries.
 
 ## After a stopped save
 
