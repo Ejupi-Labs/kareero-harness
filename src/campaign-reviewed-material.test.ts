@@ -815,6 +815,29 @@ describe('reviewed campaign material', () => {
     active.mockRestore(); focused.mockRestore(); app.view.dispose();
   });
 
+  it.each(['open', 'takeover'] as const)('says when only a newer version reads the CV draft, when %s is refused', async entry => {
+    const draft = draftFixture();
+    const later = async () => ({ ok: false as const, reason: 'later_version' });
+    const read = vi.fn<CvDraftService['read']>().mockResolvedValue({ ok: true, value: entry === 'open' ? draft : null });
+    if (entry === 'open') read.mockImplementation((_scope, draftId) =>
+      draftId ? later() : Promise.resolve({ ok: true, value: draft }));
+    const takeover = vi.fn<CvDraftService['takeover']>().mockImplementation(later);
+    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover } });
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: draft.review.draft.facts });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [draft.review], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: draft.review });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    if (entry === 'takeover') {
+      app.control<HTMLButtonElement>(`open-${draft.root.operationId}`).click();
+      await flush();
+    }
+    const action = app.control<HTMLButtonElement>(entry === 'open' ? 'open-cv-draft' : 'take-over-cv');
+    action.focus(); action.click(); await flush();
+    expect(app.root.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
+    expect(app.root.textContent).not.toContain('The CV draft could not be opened.');
+    app.view.dispose();
+  });
+
   it.each([false, true])('retains the parent letter receipt across CV entry (letter first = %s)', async letterFirst => {
     vi.useFakeTimers();
     const draft = draftFixture(), announce = vi.fn();
@@ -1948,6 +1971,25 @@ describe('deliberate local Campaign letter preparation', () => {
       expect(app.root.querySelector('.local-letter-passage')).toBeNull();
       expect(app.control('edit-letter')).toBeNull();
       expect(app.root.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
+    } finally { app.view.dispose(); }
+  });
+
+  it('takes an open personal letter off screen when Edit letter finds that only a newer version reads it', async () => {
+    const read = vi.fn<LetterRead>();
+    const app = await localHistory(read);
+    try {
+      read.mockResolvedValueOnce({ status: 'editable', original: app.original });
+      app.open().click(); await flush();
+      expect(app.root.textContent).toContain('Vi sottopongo la mia candidatura.');
+      read.mockRejectedValueOnce('later_version');
+      const edit = app.control<HTMLButtonElement>('edit-letter')!;
+      edit.focus(); edit.click(); await flush();
+      expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+      expect(app.root.textContent).not.toContain('Vi sottopongo la mia candidatura.');
+      expect(app.control('edit-letter')).toBeNull();
+      expect(app.root.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
+      expect(document.activeElement).toBe(app.open());
+      expect(read).toHaveBeenCalledTimes(2);
     } finally { app.view.dispose(); }
   });
 

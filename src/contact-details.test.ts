@@ -133,6 +133,57 @@ describe('contact details page', () => {
     expect(page.unsaved()).toBe(false);
   });
 
+  it('says that its own unanswered save did arrive, not that the details were changed elsewhere', async () => {
+    const own = 'Your earlier save did arrive. What you typed since differs from it and is not saved yet.';
+    const v = open(saved({ name: 'Rowan' }));
+    await flush();
+    v.save.mockResolvedValueOnce({ outcome: 'refused', code: 'outcome_unknown' });
+    v.read.mockResolvedValueOnce(saved({ name: 'Rowan' }));
+    type('name', 'Rowan Vale');
+    await press('Save contact details');
+    // The first save lands, and the next one is told that the file has changed.
+    v.save.mockResolvedValueOnce({ outcome: 'refused', code: 'changed' });
+    v.read.mockResolvedValueOnce(saved({ name: 'Rowan Vale' }, ids[0]));
+    type('place', 'Example Harbour');
+    await press('Save contact details');
+    expect(host.textContent).toContain(own);
+    expect(host.textContent).not.toContain('changed elsewhere');
+    expect(host.textContent).toContain('Saved now:');
+    expect(field('place').value).toBe('Example Harbour');
+    expect(button('Drop what I typed and show the saved details')).toBeDefined();
+    await press('Save what I typed instead');
+    expect(v.save).toHaveBeenLastCalledWith(expect.objectContaining({ replaces: ids[0] }));
+    expect(host.textContent).toContain('Contact details saved on this device.');
+  });
+
+  it.each(['changed', 'outcome_unknown'] as const)(
+    'asks nothing when its unanswered save holds what is typed: %s', async code => {
+    const v = open();
+    await flush();
+    v.save.mockResolvedValueOnce({ outcome: 'refused', code: 'outcome_unknown' });
+    type('name', 'Rowan');
+    await press('Save contact details');
+    v.save.mockResolvedValueOnce({ outcome: 'refused', code });
+    v.read.mockResolvedValueOnce(saved({ name: 'Rowan' }, ids[0]));
+    await press('Save contact details');
+    expect(host.textContent).toContain('Contact details saved on this device.');
+    expect(page.unsaved()).toBe(false);
+  });
+
+  it('still says that details saved by others were changed elsewhere after an unanswered save', async () => {
+    const v = open();
+    await flush();
+    v.save.mockResolvedValueOnce({ outcome: 'refused', code: 'outcome_unknown' });
+    type('name', 'Rowan');
+    await press('Save contact details');
+    v.save.mockResolvedValueOnce({ outcome: 'refused', code: 'changed' });
+    v.read.mockResolvedValueOnce(saved({ name: 'Somebody Else' }));
+    type('name', 'Rowan Vale');
+    await press('Save contact details');
+    expect(host.textContent).toContain('Your contact details were changed elsewhere since you opened them.');
+    expect(host.textContent).not.toContain('did arrive');
+  });
+
   it('does not call an unanswered save saved', async () => {
     vi.useFakeTimers();
     const v = open({ state: 'none' }, 50);

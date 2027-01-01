@@ -229,6 +229,15 @@ pub(crate) fn compose_retained(
     if photo.is_some() && (body_start == 0 || body_start >= paragraphs.len()) {
         return Err(invalid());
     }
+    let header = header_with_details(draft);
+    // Such a document has two equal columns, whatever was asked for.
+    if header
+        .as_ref()
+        .is_some_and(|document| document.right_to_left)
+        && widths != ColumnWidths::Equal
+    {
+        return Err(invalid());
+    }
     write_columns(
         paragraphs,
         body_start,
@@ -237,13 +246,13 @@ pub(crate) fn compose_retained(
         widths,
         column_break,
         photo,
-        header_with_details(draft).as_ref(),
+        header.as_ref(),
     )
 }
 
 /// The lines of a CV which holds contact details: the details, then every saved
 /// paragraph, and the side on which they stand. This layout writes the job title
-/// as body text, so all saved paragraphs stay body text.
+/// in the size of the body text, so all saved paragraphs stay body text.
 pub(crate) fn header_with_details(draft: &Draft) -> Option<Document> {
     let block = draft.contact_details()?;
     let text: Vec<_> = draft
@@ -356,7 +365,12 @@ fn write_columns(
             .filter(|_| last_of_header)
             .map(|picture| inline_picture(picture.metrics.width_emu, picture.metrics.height_emu))
             .unwrap_or_default();
-        let marks = marks(&ParagraphStyle::Body, &line.text);
+        let marks = match details {
+            Some(document) if line.provenance == Provenance::Opportunity => {
+                with_contact_details::job_title_marks(&line.text, document.right_to_left)
+            }
+            _ => marks(&ParagraphStyle::Body, &line.text),
+        };
         push_paragraph(&mut xml, style, marks, open, &line.text, &picture)?;
     }
     let (left, right) = match widths {
@@ -365,13 +379,13 @@ fn write_columns(
         ColumnWidths::WiderRight => (3596, 5070),
     };
     // A document with details which stands on the right runs its columns from
-    // right to left, so its first column is the right one.
-    let (first, second, direction) = if details.is_some_and(|document| document.right_to_left) {
-        (right, left, "<w:bidi/>")
+    // right to left. Its two widths are equal.
+    let direction = if details.is_some_and(|document| document.right_to_left) {
+        "<w:bidi/>"
     } else {
-        (left, right, "")
+        ""
     };
-    xml.push_str(&format!(r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{first}" w:space="360"/><w:col w:w="{second}" w:space="0"/></w:cols>{direction}</w:sectPr></w:body></w:document>"#));
+    xml.push_str(&format!(r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{left}" w:space="360"/><w:col w:w="{right}" w:space="0"/></w:cols>{direction}</w:sectPr></w:body></w:document>"#));
 
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
     let mut types = TYPES.to_owned();

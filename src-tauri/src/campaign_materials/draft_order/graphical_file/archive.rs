@@ -132,6 +132,26 @@ fn marks(side: Option<bool>, title: bool, text: &str) -> (String, String) {
     )
 }
 
+/// The markup of the job title in a document with contact details: bold, and
+/// with space before it.
+fn job_title_marks(side: bool, text: &str) -> (String, String) {
+    let marked = reads_right_to_left(text);
+    let (bidi, rtl) = if marked {
+        ("<w:bidi/>", "<w:rtl/>")
+    } else {
+        ("", "")
+    };
+    let align = if marked == side {
+        ""
+    } else {
+        r#"<w:jc w:val="right"/>"#
+    };
+    (
+        format!(r#"{bidi}<w:spacing w:before="180"/>{align}"#),
+        format!(r#"<w:rPr><w:b/><w:bCs/><w:szCs w:val="24"/>{rtl}</w:rPr>"#),
+    )
+}
+
 /// Consumes one run of text, which must hold exactly `expected`.
 fn text_run(xml: &mut &str, run: &str, expected: &str) -> Result<String, Error> {
     expect(xml, &format!(r#"<w:r>{run}<w:t xml:space="preserve">"#))?;
@@ -181,7 +201,12 @@ fn document(frozen: &Frozen, mut xml: &str) -> Result<Vec<String>, Error> {
     }
     let mut decoded = Vec::with_capacity(paragraphs.len());
     for (index, line) in paragraphs.iter().enumerate() {
-        let (direction, run) = marks(side, false, &line.text);
+        let (direction, run) = match side {
+            Some(right_side) if line.provenance == Provenance::Opportunity => {
+                job_title_marks(right_side, &line.text)
+            }
+            _ => marks(side, false, &line.text),
+        };
         expect(
             &mut xml,
             &format!(r#"<w:p><w:pPr><w:pStyle w:val="Normal"/>{direction}"#),
@@ -210,15 +235,19 @@ fn document(frozen: &Frozen, mut xml: &str) -> Result<Vec<String>, Error> {
         ColumnWidths::WiderLeft => (5070, 3596),
         ColumnWidths::WiderRight => (3596, 5070),
     };
-    let (first, second, direction) = if side == Some(true) {
-        (right, left, "<w:bidi/>")
+    let direction = if side == Some(true) {
+        // A document with details which stands on the right has equal columns.
+        if left != right {
+            return Err(Error::StoreUnavailable);
+        }
+        "<w:bidi/>"
     } else {
-        (left, right, "")
+        ""
     };
     expect(
         &mut xml,
         &format!(
-            r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{first}" w:space="360"/><w:col w:w="{second}" w:space="0"/></w:cols>{direction}</w:sectPr></w:body></w:document>"#
+            r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{left}" w:space="360"/><w:col w:w="{right}" w:space="0"/></w:cols>{direction}</w:sectPr></w:body></w:document>"#
         ),
     )?;
     if !xml.is_empty() {

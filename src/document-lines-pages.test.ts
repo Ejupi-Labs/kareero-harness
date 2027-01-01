@@ -64,6 +64,16 @@ describe('the lines of a document with contact details', () => {
       expect(validContactDetails(wrong), JSON.stringify(wrong)).toBe(false);
     }
   });
+
+  it('refuses a value without any visible character, as the native side does', () => {
+    // The examples of the native test of the same rule.
+    for (const nothing of ['\u200d', '\u200c\u200f', '\u2800', '\u3164\u00ad', '\ufeff', '\u2060\u00a0\u180e']) {
+      const value = nothing.trim();
+      expect(validContactDetails({ version: '1', name: value, lines: [] }), JSON.stringify(nothing)).toBe(false);
+      expect(validContactDetails({ ...block, email: value }), JSON.stringify(nothing)).toBe(false);
+      expect(validContactDetails({ ...block, lines: [value, 'kept'] }), JSON.stringify(nothing)).toBe(false);
+    }
+  });
 });
 
 describe('each page reader', () => {

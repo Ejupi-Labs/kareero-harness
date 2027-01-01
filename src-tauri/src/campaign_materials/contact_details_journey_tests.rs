@@ -491,7 +491,13 @@ fn a_two_column_cv_writes_the_details_in_order_and_on_the_side_of_its_text() {
         for (facts, on_the_right) in [(ENGLISH_FACTS, false), (HEBREW_FACTS, true)] {
             let directory = tempfile::tempdir().unwrap();
             let root = directory.path();
-            let (_, input) = two_column_layout(root, facts, "wider_left", Some(&block())).await;
+            // Only a document which stands on the left has unequal columns.
+            let widths = if on_the_right { "equal" } else { "wider_left" };
+            let (view, input) = two_column_layout(root, facts, widths, Some(&block())).await;
+            assert_eq!(
+                serde_json::to_value(&view).unwrap().get("equalColumnsOnly"),
+                on_the_right.then_some(&serde_json::Value::Bool(true))
+            );
             let (_, bytes) = layout_preview::preview_bytes(root, input).unwrap();
             keep_to_look_at(
                 if on_the_right {
@@ -517,16 +523,67 @@ fn a_two_column_cv_writes_the_details_in_order_and_on_the_side_of_its_text() {
                     (NORMAL, side, false, facts[1]),
                 ]
             );
-            // The columns run the way of the document. Their widths keep their
-            // names, so the right column is listed first where it stands first.
+            // The job title alone is bold and stands apart from the details.
+            let title_line = xml
+                .split("<w:p>")
+                .find(|paragraph| paragraph.contains(JOB))
+                .unwrap();
+            assert!(title_line.contains(r#"<w:spacing w:before="180"/>"#));
+            assert!(title_line.contains(r#"<w:rPr><w:b/><w:bCs/><w:szCs w:val="24"/>"#));
+            assert_eq!(xml.matches("<w:b/>").count(), 1);
+            assert_eq!(xml.matches("<w:spacing ").count(), 1);
+            // The columns run the way of the document.
             let (first, second, direction) = if on_the_right {
-                (3596, 5070, "<w:bidi/>")
+                (4333, 4333, "<w:bidi/>")
             } else {
                 (5070, 3596, "")
             };
             assert!(xml.ends_with(&format!(
                 r#"<w:col w:w="{first}" w:space="360"/><w:col w:w="{second}" w:space="0"/></w:cols>{direction}</w:sectPr></w:body></w:document>"#
             )));
+        }
+    });
+}
+
+#[test]
+fn a_cv_on_the_right_with_details_takes_equal_columns_only() {
+    tauri::async_runtime::block_on(async {
+        // On the left, and without the details, all three widths stay.
+        for (facts, details, equal_only) in [
+            (HEBREW_FACTS, Some(block()), true),
+            (ENGLISH_FACTS, Some(block()), false),
+            (HEBREW_FACTS, None, false),
+        ] {
+            for widths in ["equal", "wider_left", "wider_right"] {
+                let directory = tempfile::tempdir().unwrap();
+                let root = directory.path();
+                let (_, input) = two_column_layout(root, facts, widths, details.as_ref()).await;
+                let preview = layout_preview::preview(root, input.clone())
+                    .map(|preview| serde_json::json!(preview));
+                // The review names the file which the page saw. A refused one
+                // saw none.
+                let seen = preview.clone().unwrap_or_else(
+                    |_| serde_json::json!({"contentDigest": "a".repeat(64), "byteLength": 1}),
+                );
+                let review = graphical_file::Input::parse(&serde_json::json!({
+                    "kind": "review", "requestId": Uuid::new_v4(),
+                    "composition": input, "photo": "off",
+                    "contentDigest": seen["contentDigest"], "byteLength": seen["byteLength"],
+                }))
+                .unwrap();
+                let review = graphical_file::handle(&Reviews::default(), root, review).map(|_| ());
+                if equal_only && widths != "equal" {
+                    assert_eq!(
+                        preview.map(|_| ()),
+                        Err(Error::EqualColumnsOnly),
+                        "{widths}"
+                    );
+                    assert_eq!(review, Err(Error::EqualColumnsOnly), "{widths}");
+                } else {
+                    assert!(preview.is_ok(), "{widths}");
+                    assert_eq!(review, Ok(()), "{widths}");
+                }
+            }
         }
     });
 }
@@ -541,7 +598,7 @@ fn a_two_column_cv_on_the_right_keeps_its_bytes() {
             ..invented()
         };
         let block = block_of(&details);
-        let (_, input) = two_column_layout(root, HEBREW_FACTS, "wider_left", block.as_ref()).await;
+        let (_, input) = two_column_layout(root, HEBREW_FACTS, "equal", block.as_ref()).await;
         let (_, bytes) = layout_preview::preview_bytes(root, input).unwrap();
         keep_to_look_at("contact-cv-two-column.docx", &bytes);
         // Block version 1 is written this way forever.
@@ -592,7 +649,7 @@ fn first_paragraph(xml: &str) -> &str {
 #[test]
 fn a_two_column_record_is_read_only_with_exactly_its_header_and_marks() {
     type Change = fn(&str) -> String;
-    let changes: [(&str, Change); 8] = [
+    let changes: [(&str, Change); 11] = [
         ("a detail is left out", |xml| {
             xml.replacen(first_paragraph(xml), "", 1)
         }),
@@ -621,6 +678,23 @@ fn a_two_column_record_is_read_only_with_exactly_its_header_and_marks() {
         ("a detail has other words", |xml| {
             xml.replacen("zoe@example.invalid", "zoe@example.invalid ", 1)
         }),
+        ("the job title is not bold", |xml| {
+            xml.replacen(
+                "<w:b/><w:bCs/><w:szCs w:val=\"24\"/>",
+                "<w:szCs w:val=\"24\"/>",
+                1,
+            )
+        }),
+        ("the job title loses its space", |xml| {
+            xml.replacen(r#"<w:spacing w:before="180"/>"#, "", 1)
+        }),
+        ("the columns are unequal", |xml| {
+            xml.replacen(r#"w:w="4333""#, r#"w:w="5070""#, 1).replacen(
+                r#"w:w="4333""#,
+                r#"w:w="3596""#,
+                1,
+            )
+        }),
     ];
     tauri::async_runtime::block_on(async {
         let directory = tempfile::tempdir().unwrap();
@@ -630,29 +704,34 @@ fn a_two_column_record_is_read_only_with_exactly_its_header_and_marks() {
             ..invented()
         };
         let block = block_of(&details);
-        let (_, input) = two_column_layout(root, HEBREW_FACTS, "wider_left", block.as_ref()).await;
+        let (_, input) = two_column_layout(root, HEBREW_FACTS, "equal", block.as_ref()).await;
         let goal = input.goal_id().unwrap();
+        let (_, written) = layout_preview::preview_bytes(root, input.clone()).unwrap();
         let read = |file: &dyn Fn(&Draft, Vec<u8>) -> Vec<u8>| {
             let id = graphical_file::keep_review_of_file(root, input.clone(), file).unwrap();
             graphical_file::check(root, goal, id, None).map(|review| review.is_some())
         };
         assert_eq!(read(&|_, bytes| bytes), Ok(true));
-        // The file as it was written before this layout could hold the details.
-        assert_eq!(
-            read(&|draft, bytes| {
-                let header = detail_lines().len();
-                assert_eq!(draft.contact_details, block);
-                with_document(&bytes, |xml| {
-                    (0..header).fold(xml.to_owned(), |xml, _| {
-                        xml.replacen(first_paragraph(&xml), "", 1)
-                    })
-                })
-            }),
-            Err(Error::StoreUnavailable)
-        );
-        for (name, change) in changes {
+        // Each changed file is made before a write starts, so that a change
+        // which does not apply fails here and leaves no store open.
+        // The first is the file as it was written before this layout could hold
+        // the details.
+        let header = detail_lines().len();
+        let without_details = with_document(&written, |xml| {
+            (0..header).fold(xml.to_owned(), |xml, _| {
+                xml.replacen(first_paragraph(&xml), "", 1)
+            })
+        });
+        let changed: Vec<_> = std::iter::once(("the details are left out", without_details))
+            .chain(
+                changes
+                    .into_iter()
+                    .map(|(name, change)| (name, with_document(&written, change))),
+            )
+            .collect();
+        for (name, file) in changed {
             assert_eq!(
-                read(&|_, bytes| with_document(&bytes, change)),
+                read(&|_, _| file.clone()),
                 Err(Error::StoreUnavailable),
                 "{name}"
             );

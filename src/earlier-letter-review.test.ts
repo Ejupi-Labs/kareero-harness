@@ -118,6 +118,26 @@ it('says when only a newer version reads the earlier letters', async () => {
   expect(ui.host.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
 });
 
+it('says so where saved wording revisions and the selected wording are read', async () => {
+  const later = 'A newer version of Kareero saved this, so update Kareero to open it.';
+  const ui = setup();
+  Object.assign(ui.reader, { needsLaterVersion: () => true });
+  ui.reader.revisions.mockResolvedValueOnce(null);
+  await ui.click(opener);
+  await ui.click(source.operation.operationId);
+  expect(ui.host.textContent).toContain(later);
+  expect(ui.host.textContent).not.toContain('could not be confirmed');
+  await ui.click('Try again');
+  await ui.click(revision.id);
+  expect(ui.host.textContent).not.toContain(later);
+  ui.reader.recheck.mockResolvedValueOnce(false);
+  ui.boxes()[0].click();
+  await ui.click(use);
+  expect(ui.host.textContent).toContain(later);
+  expect(ui.host.textContent).not.toContain('could not be confirmed');
+  expect(ui.words()).toEqual(['', '', '']);
+});
+
 it('does not disclose a late catalogue after typing or entering a different visit', async () => {
   const ui = setup();
   const pending = deferred<Awaited<ReturnType<EarlierLetterReader['list']>>>();

@@ -92,7 +92,7 @@ describe('a CV whose contact details a request set or cleared', () => {
     expect(changed(() => {})).toBe(true);
     // The head no longer names the request of its parent, or names something else.
     expect(changed(next => { delete next.head.contactDetailsFrom; })).toBe(false);
-    expect(changed(next => { next.head.contactDetailsFrom = next.head.parent!.operationId.replace(/^./u, 'f'); })).toBe(false);
+    expect(changed(next => { next.head.contactDetailsFrom = next.head.parent!.operationId.replace(/^./u, first => first === 'f' ? 'e' : 'f'); })).toBe(false);
     // The draft holds other details than the request which set them.
     expect(changed(next => { next.review.draft.contactDetails = { version: '1', name: 'Noa Example', lines: [] }; })).toBe(false);
 
@@ -289,6 +289,79 @@ describe('what the CV editor says about a change of contact details', () => {
     expect(words(host)).toContain(laterVersionWords);
   });
 
+  it.each([
+    ['stale_evidence', 'This save is pending. Source evidence changed. Your change of contact details is retained.'],
+    [null, 'This save is pending. Current evidence is unavailable. Your change of contact details is retained.'],
+    ['unread', 'This save could not be read. Your change of contact details is retained. Check again.'],
+  ])('says that the change, never an order, is retained: %s', async (evidence, said) => {
+    const { view, pending, check } = pendingRequest(true);
+    const host = edit(view, () => null, { check: async () => evidence === 'unread' ? { ok: false, reason: 'unavailable' }
+      : { ok: true, value: { ...check(), save: pending,
+        advisory: evidence ? { head: view.head, evidence: 'stale_evidence' as const }
+          : { head: null, evidence: 'unavailable' as const } } as never } });
+    await press(host, 'Check this save');
+    expect(words(host)).toContain(said);
+    expect(words(host)).not.toContain('order is retained');
+  });
+
+  it('says that the change, never an order, is being checked', async () => {
+    const { view } = pendingRequest(true);
+    const host = edit(view, () => null, { check: () => new Promise<never>(() => {}) });
+    await press(host, 'Check this save');
+    expect(words(host)).toContain('Checking the change of contact details\u2026');
+    expect(words(host)).not.toContain('Checking the saved order');
+  });
+
+  it('names the changed details with the revision which a check finds saved', async () => {
+    const { view, pending } = pendingRequest(false);
+    const saved = detailsSaves(copy('reorderedAfterNewDetails').view).find(save => save.outcome.state === 'committed')!;
+    expect(saved.request.requestId).toBe(pending.request.requestId);
+    const host = edit(view, () => answer(view, saved));
+    await press(host, 'Check this save');
+    expect(words(host)).toContain('Saved revision 2 with changed contact details. A newer revision is current.');
+  });
+
+  it('lets go of a change which Refresh shows to be passed', async () => {
+    const { view, pending } = pendingRequest(true);
+    // The pending change is not the latest save, so the page opens without holding it.
+    const reorder = view.requests.saves[0];
+    const saved = copy('reorderedAfterNewDetails').view.requests.saves.find(save => save.request.intent.kind === 'reorder')!;
+    expect(reorder).toEqual(pending);
+    view.requests = { saves: [saved, pending], nextBefore: null };
+    const newer = copy('detailsCleared').view;
+    newer.requests.saves.push(pending);
+    expect(newer.head.ordinal).toBeGreaterThan(view.head.ordinal);
+    // A review of the CV file is still being read when the change is selected. Its refusal asks for a Refresh.
+    let answerFile!: (result: { ok: false; reason: string }) => void;
+    const host = edit(view, () => null, { read: async () => ({ ok: true, value: structuredClone(newer) }),
+      presentFile: () => new Promise(resolve => { answerFile = resolve; }) });
+    await press(host, 'Review CV file');
+    await press(host, 'Review CV saves');
+    const row = host.querySelector<HTMLButtonElement>(`[data-cv-focus="select-${pending.request.requestId}"]`)!;
+    row.focus(); row.click(); await flush();
+    const held = 'Check the unconfirmed save before changing sections.';
+    expect(words(host)).toContain(held);
+    answerFile({ ok: false, reason: 'stale_parent' });
+    await flush();
+    await press(host, 'Refresh saved CV draft');
+    expect(words(host)).toContain(`Current draft refreshed. Saved revision ${newer.head.ordinal}.`);
+    expect(words(host)).not.toContain(held);
+    // It is listed apart again, to be checked, and no longer owns the editor.
+    expect(cvControl(host, 'recover-save-' + pending.request.requestId)).toBeTruthy();
+  });
+
+  it('holds nothing back for a passed change which is selected among the saves', async () => {
+    const { view, pending } = pendingRequest(false);
+    const host = edit(view, () => null);
+    await press(host, 'Review CV saves');
+    const row = host.querySelector<HTMLButtonElement>(`[data-cv-focus="select-${pending.request.requestId}"]`)!;
+    row.focus(); row.click(); await flush();
+    expect(words(host)).toContain('The CV was saved again after this change of contact details, so it holds no other change back. ' +
+      'Check this save to recover its result.');
+    expect(words(host)).not.toContain('Pending order selected');
+    expect(host.querySelector('[data-cv-focus^="omit-"]')!.getAttribute('aria-disabled')).toBeNull();
+  });
+
   it.each([['unavailable', 'This save could not be read.'], ['later_version', laterVersionWords]])(
     'lets go of a passed change even when its check answers %s', async (reason, found) => {
     const { view, check } = pendingRequest(false);
@@ -328,5 +401,45 @@ describe('what the CV editor says about a change of contact details', () => {
     await press(host, 'Check this save');
     await press(host, 'Undo move');
     expect(words(host)).not.toContain(held);
+  });
+});
+
+describe('the two-column layout while another save is unconfirmed', () => {
+  const hold = 'Check the earlier save before comparing layouts.';
+  // A page opened anew, as after a restart, holding one request which is pending.
+  const opened = (view: DraftView) => {
+    const host = edit(view, () => null, { previewLayout: async () => ({ ok: false, reason: 'unused' }) });
+    return { host, compare: cvControl(host, 'compare-layouts') };
+  };
+  const pendingSave = (name: keyof typeof states, kind: string) => {
+    const { view } = copy(name);
+    const save: OrderSave = { ...view.requests.saves.find(save => save.request.intent.kind === kind)!,
+      outcome: { state: 'pending' } };
+    view.requests = { saves: [save], nextBefore: null };
+    return { view, save };
+  };
+
+  it.each([['reorderedAfterNewDetails', 'reorder'], ['newDetailsAfterSectionChanges', 'omit_section']] as const)(
+    'can be compared when the request can never be saved: %s, %s', async (name, kind) => {
+    const { view, save } = pendingSave(name, kind);
+    expect(save.request.parent).not.toEqual(view.head.operation);
+    const { host, compare } = opened(view);
+    // The request is still there to be checked.
+    expect(host.textContent).toContain(save.request.requestId.slice(-8));
+    expect(cvControl(host, 'order-check')).toBeTruthy();
+    expect(host.textContent).not.toContain(hold);
+    expect(compare.getAttribute('aria-disabled')).toBeNull();
+    compare.click();
+    expect(host.querySelector('.campaign-cv-comparison')).not.toBeNull();
+  });
+
+  it('waits for a request which can still be saved', () => {
+    const { view, save } = pendingSave('reorderedAfterNewDetails', 'reorder');
+    save.request = { ...save.request, parent: view.head.operation, order: [...view.head.order].reverse() };
+    const { host, compare } = opened(view);
+    expect(host.textContent).toContain(hold);
+    expect(compare.getAttribute('aria-disabled')).toBe('true');
+    compare.click();
+    expect(host.querySelector('.campaign-cv-comparison')).toBeNull();
   });
 });

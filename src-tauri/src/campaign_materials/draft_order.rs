@@ -1057,6 +1057,9 @@ pub(crate) struct DraftView {
     previous: Option<Revision>,
     review: Review,
     requests: OrderSavePage,
+    /// The two-column layout offers this CV equal columns only.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    equal_columns_only: bool,
 }
 
 impl RetainedDraft {
@@ -1135,6 +1138,7 @@ fn snapshot_in(db: &Connection, draft: RetainedDraft) -> Result<DraftSnapshot, E
 
 impl DraftSnapshot {
     fn view(self, root: &Path) -> DraftView {
+        let equal_columns_only = layout_preview::equal_columns_only(&self.material.draft);
         let review = history_view(root, self.head.operation.clone(), self.material);
         DraftView {
             binding: self.binding,
@@ -1143,6 +1147,7 @@ impl DraftSnapshot {
             previous: self.previous,
             review,
             requests: self.requests,
+            equal_columns_only,
         }
     }
 }

@@ -437,8 +437,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   function comparisonHold() {
     if (retainedFilePending || retainedRead)
       return 'Check the earlier file save before comparing layouts. Find the confirmed receipt in Document review history.';
-    if (pending || filePending || unsettledHeadReceipt || recovery.heldOrders(view).length)
-      return 'Check the earlier save before comparing layouts.';
+    // A request whose parent is no longer the saved revision can never be saved,
+    // so the layouts are not held for it.
+    const waiting = [...pending ? [pending] : [], ...recovery.heldOrders(view)]
+      .some(item => exactOperation(view.head.operation, item.request.parent));
+    if (waiting || filePending || unsettledHeadReceipt) return 'Check the earlier save before comparing layouts.';
     if (!originalFileAgrees())
       return 'Recheck the file in Document review history before comparing layouts.';
     // A cold read can still describe a pending claim after Check has recovered
@@ -451,7 +454,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       return 'Refresh the saved CV draft before comparing layouts.';
     if (nextSave || readingSaves) return 'Finish checking the CV saves before comparing layouts.';
     if (dirty() || omission || restoration || readingOverLocalMoves) return 'Save or undo your section changes to compare the saved revision.';
-    if (editsHeld() || reviewingFile || checkingFromContinue) return 'Finish the current check before comparing layouts.';
+    if (workingOnCv() || reviewingFile || checkingFromContinue) return 'Finish the current check before comparing layouts.';
     return '';
   }
   function compareLayouts(opener: HTMLButtonElement, update: () => void) {
@@ -496,8 +499,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return !!neighbor && (!restoration || sameSection(order[index], restoration) || sameSection(neighbor, restoration));
   }
   const dirty = () => !sameOrder(order, view.head.order);
-  const editsHeld = () => busy || checkingRestoreSources || !!pending || recovery.holdsEdits() ||
+  const workingOnCv = () => busy || checkingRestoreSources ||
     confirming || refreshRequired || !!filePending || !!wordingEditor || !!layoutVisit;
+  const editsHeld = () => workingOnCv() || !!pending || recovery.holdsEdits();
   const membershipHeld = () => conflictingHistory || !!nextSave || recovery.heldOrders(view).length > 0;
   // The ordinary submission outlives its announcement and reader. The
   // operation, ordered references and admitted digest identify it throughout.

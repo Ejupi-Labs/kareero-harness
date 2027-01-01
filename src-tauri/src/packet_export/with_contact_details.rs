@@ -73,6 +73,24 @@ fn line(style: ParagraphStyle, text: &str) -> Paragraph {
     }
 }
 
+/// The job title of a layout which writes it in the size of the body text: bold,
+/// with the space before it which the heading of the other documents has.
+pub(super) fn job_title_marks(text: &str, right_to_left: bool) -> (String, String) {
+    let (direction, run) = marks(&ParagraphStyle::Body, text, right_to_left);
+    // The space stands between the reading direction and the alignment.
+    let after_direction = if direction.starts_with("<w:bidi/>") {
+        "<w:bidi/>".len()
+    } else {
+        0
+    };
+    let mut direction = direction;
+    direction.insert_str(after_direction, r#"<w:spacing w:before="180"/>"#);
+    (
+        direction,
+        run.replacen("<w:rPr>", "<w:rPr><w:b/><w:bCs/>", 1),
+    )
+}
+
 /// What one paragraph states about its direction and complex scripts: the
 /// properties which follow its style, then those of its run. A paragraph which
 /// reads against the side of the document is aligned to its far end, which is

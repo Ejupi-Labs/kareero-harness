@@ -117,6 +117,8 @@ pub enum Error {
     /// The details named by a request are not the ones which are saved.
     ContactDetailsChanged,
     ContactDetailsUnreadable,
+    /// Two unequal columns for a document which has equal ones only.
+    EqualColumnsOnly,
 }
 
 type Result<T> = std::result::Result<T, Error>;

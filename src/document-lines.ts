@@ -2,7 +2,7 @@
  * The lines of a CV or letter as the desktop writes them into its Word file.
  * Every page which shows, counts or compares a document's lines takes them from here.
  */
-import { refusedField } from './contact-details';
+import { refusedField, visibleValue } from './contact-details';
 import type { Paragraph } from './campaign-reviewed-material';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 
@@ -22,7 +22,7 @@ export const isLaterVersion = (reason: unknown) => reason === 'later_version';
 export const contactLineLimit = 7;
 
 const contactFields = ['name', 'email', 'phone', 'place'] as const;
-const written = (value: unknown): value is string => typeof value === 'string' && value !== '' &&
+const written = (value: unknown): value is string => typeof value === 'string' && visibleValue(value) &&
   value === trimUnicodeWhitespace(value) && !/\p{Cs}/u.test(value);
 
 /** Accepts only a block which a save of the details could have written. */

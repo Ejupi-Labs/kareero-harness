@@ -8,7 +8,7 @@ use super::{
 use crate::{
     campaign_materials::{DraftParagraph, required_option, saved_document},
     contact_details::DocumentDetails,
-    packet_export::graphical_cv::{ColumnWidths, compose_retained},
+    packet_export::graphical_cv::{ColumnWidths, compose_retained, header_with_details},
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -196,6 +196,12 @@ fn require_settled(db: &Connection, draft: &RetainedDraft, head: &Operation) -> 
     Ok(())
 }
 
+/// A CV which holds contact details and reads from right to left has two equal
+/// columns and no other width.
+pub(super) fn equal_columns_only(draft: &Draft) -> bool {
+    header_with_details(draft).is_some_and(|document| document.right_to_left)
+}
+
 pub(super) const ARCHIVE_LIMIT: usize = 6 * 1024 * 1024;
 
 pub(super) struct Composition {
@@ -291,6 +297,9 @@ pub(super) fn compose_current(
     confirmed_file_claim(db, &export, &stored)?;
     if stored.save_attempted && saved_document(root, &input.revision, &stored)?.is_none() {
         return Err(Error::ReviewUnavailable);
+    }
+    if input.widths() != ColumnWidths::Equal && equal_columns_only(&stored.draft) {
+        return Err(Error::EqualColumnsOnly);
     }
     let start = start_index(input, &head)?
         .map(|index| {

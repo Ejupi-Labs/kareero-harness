@@ -51,6 +51,8 @@ export type OrderPage = { saves: OrderSave[]; nextBefore: string | null };
 export type DraftView = {
   binding: DraftBinding; root: MaterialOperation; head: OrderRevision; previous: OrderRevision | null;
   review: MaterialReview; requests: OrderPage; membershipRoot?: MaterialReview;
+  /** The two-column layout offers this CV equal columns only. */
+  equalColumnsOnly?: true;
 };
 export type HistoryAnchor = { goalId: string; review: MaterialOperation };
 export type SaveReference = Pick<OrderRequest, 'binding' | 'requestId'>;

@@ -150,12 +150,34 @@ describe('the pages which show a two-column CV with contact details', () => {
       .toEqual([view.review.draft.paragraphs[0].text]);
     await page.generate();
     expect(page.sheet().some(node => 'headingLine' in node.dataset)).toBe(false);
+    // The two-column file writes the job title in bold, apart from the details.
+    expect(page.sheet().filter(node => 'jobTitleLine' in node.dataset).map(node => node.textContent))
+      .toEqual([view.review.draft.paragraphs[0].text]);
     expect(page.sheet().map(node => node.textContent)).toEqual(words);
     expect(page.sheet().slice(0, contact.length).every(node => node.dir === 'auto')).toBe(true);
     expect([...page.panel().querySelectorAll('ol li')].map(node => node.textContent)).toEqual(words);
     // The header above the columns holds the details and the job title.
     expect([...page.panel().querySelectorAll('.cv-layout-sheet > [data-layout-paragraph]')].map(node => node.textContent))
       .toEqual(words.slice(0, contact.length + 1));
+  });
+
+  it('offers equal columns only, and says why, for a CV which reads from right to left with them', async () => {
+    const why = 'This CV reads from right to left, so with your contact details Kareero offers equal columns only.';
+    const widths = (page: ReturnType<typeof openLayout>) =>
+      [...page.panel().querySelectorAll('select')].find(node => node.labels?.[0]?.textContent === 'Column widths')!;
+    const view = signedView();
+    view.equalColumnsOnly = true;
+    const page = openLayout(view);
+    expect([...widths(page).options].map(option => option.text)).toEqual(['Equal']);
+    expect(page.panel().textContent).toContain(why);
+    expect(page.panel().ownerDocument.getElementById(widths(page).getAttribute('aria-describedby')!)!.textContent).toBe(why);
+    document.body.replaceChildren();
+
+    const other = openLayout(signedView(), async () => ({ ok: false, reason: 'equal_columns_only' }));
+    expect([...widths(other).options].map(option => option.text)).toEqual(['Equal', 'Wider left', 'Wider right']);
+    expect(other.panel().textContent).not.toContain(why);
+    await other.generate();
+    expect(other.panel().textContent).toContain(why);
   });
 
   it('looks as before without them and says when only a newer version reads the CV', async () => {

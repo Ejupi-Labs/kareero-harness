@@ -21,6 +21,9 @@ type Options = {
 };
 const widths = { equal: [4333, 4333], wider_left: [5070, 3596], wider_right: [3596, 5070] } as const;
 
+/** Said where a CV with contact details, which reads from right to left, has no other widths. */
+export const equalColumnsWords = 'This CV reads from right to left, so with your contact details Kareero offers equal columns only.';
+
 type Line = Pick<DocumentLine, 'text' | 'provenance'>;
 
 function fromSection(paragraph: Line, section: FactReference) {
@@ -124,7 +127,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     parameters.append(group);
     return control;
   }
-  const width = select('Column widths', 'widths', [
+  const width = select('Column widths', 'widths', source.equalColumnsOnly ? [['equal', 'Equal']] : [
     ['equal', 'Equal'], ['wider_left', 'Wider left'], ['wider_right', 'Wider right'],
   ]);
   const starts: [string, string][] = [['auto', 'Automatic flow']];
@@ -143,6 +146,12 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   const generate = button('Preview layout', () => void preview(), true);
   const controls = element('div', undefined, 'cv-layout-tools');
   controls.append(parameters, position, generate);
+  if (source.equalColumnsOnly) {
+    const reason = element('p', equalColumnsWords, 'hint');
+    reason.id = visit + '-widths-note';
+    width.setAttribute('aria-describedby', reason.id);
+    parameters.after(reason);
+  }
   const status = element('p', '', 'cv-layout-status');
   status.setAttribute('role', 'status');
   status.setAttribute('aria-atomic', 'true');
@@ -169,8 +178,8 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       entry.dataset.layoutParagraph = '';
       markContactLine(entry, line);
       if (line.provenance.kind === 'contact_details' && line.style === 'body') entry.dataset.bodyLine = '';
-      // The Plain file writes the job title below a name or details as the smaller heading.
-      if (plainLayout && line.style === 'heading') entry.dataset.headingLine = '';
+      // The Plain file writes it as the smaller heading, the two-column file in bold.
+      if (line.style === 'heading') entry.dataset[plainLayout ? 'headingLine' : 'jobTitleLine'] = '';
       parent.append(entry);
     }
   }
@@ -370,7 +379,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     progress(true);
     status.textContent = 'Checking the saved revision and preparing the DOCX…';
     content.replaceChildren();
-    let later = false;
+    let later = false, equalOnly = false;
     try {
       const result = await options.preview(structuredClone(source), structuredClone(layout));
       if (!current() || request !== generation) return;
@@ -381,11 +390,13 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
         return;
       }
       later = !result.ok && isLaterVersion(result.reason);
+      equalOnly = !result.ok && result.reason === 'equal_columns_only';
     } catch { /* Do not display native error strings or paths. */ }
     finally { if (current() && request === generation) progress(false); }
     if (!current() || request !== generation) return;
     content.replaceChildren();
     status.textContent = later ? laterVersionWords
+      : equalOnly ? equalColumnsWords
       : 'Could not verify this layout. Return to the CV and refresh the saved draft, or try again.';
   }
   for (const control of [plain, graphical, width, placement]) {

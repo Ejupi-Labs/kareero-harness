@@ -36,9 +36,11 @@ const setValue = (details: ContactDetails, field: FieldName, value: string) => {
   else details.lines[Number(field.slice(4)) - 1] = value;
 };
 const invisible = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
+/** Whether a reader would see any of it. The native side follows the same rule. */
+export const visibleValue = (value: string) => !invisible.test(value);
 /** What a save would keep: trimmed values which show something, without absent free lines. */
 function kept(details: ContactDetails): ContactDetails {
-  const trim = (value: string) => invisible.test(value) ? '' : trimUnicodeWhitespace(value);
+  const trim = (value: string) => visibleValue(value) ? trimUnicodeWhitespace(value) : '';
   return { name: trim(details.name), email: trim(details.email), phone: trim(details.phone), place: trim(details.place),
     lines: details.lines.map(trim).filter(Boolean) };
 }
@@ -133,6 +135,7 @@ const notOpenedBecause: Record<Cause, string> = {
 };
 const unconfirmed = 'Kareero could not confirm that your contact details were saved. What you typed is still here. Save again to make sure.';
 
+const ownSaveArrived = 'Your earlier save did arrive. What you typed since differs from it and is not saved yet.';
 const maySaveStillStand = 'The last save may already have taken effect. Discarding removes what you typed here and does not undo saved contact details.';
 
 type Options = { adapter: ContactDetailsAdapter; makeId: () => string; deadlineMs: number; onBack: () => void;
@@ -153,6 +156,8 @@ export function createContactDetailsPage(options: Options) {
   let saving = false;
   /** No answer told whether the last save took effect, and nothing has told since. */
   let unconfirmedSave = false;
+  /** What this page sent with the saves which got no answer, by their request. */
+  const unanswered = new Map<string, ContactDetails>();
   let asking = false;
   /** Saved details which differ from the ones these fields were opened on. */
   let elsewhere: { details: ContactDetails | null; replaces: string | null } | null = null;
@@ -218,6 +223,7 @@ export function createContactDetailsPage(options: Options) {
     const attempt = ++sequence;
     read = 'loading';
     message = ''; problem = null; elsewhere = null; unconfirmedSave = false; asking = false;
+    unanswered.clear();
     render();
     const saved = await within(options.adapter.read(), null);
     if (attempt !== sequence) return;
@@ -249,6 +255,7 @@ export function createContactDetailsPage(options: Options) {
     replaces = revision;
     damaged = false;
     unconfirmedSave = false;
+    unanswered.clear();
     say(untouched ? savedWords : changedSinceWords);
   }
 
@@ -274,15 +281,23 @@ export function createContactDetailsPage(options: Options) {
     else {
       // The reply does not tell what is saved now, so ask.
       const saved = await within(options.adapter.read(), null);
-      if (saved?.state === 'saved' && (saved.revision === requestId || result.code === 'changed' && same(saved.details, sent))) {
+      const earlier = saved?.state === 'saved' ? unanswered.get(saved.revision) : undefined;
+      // An earlier save of this page which got no answer has arrived since.
+      const ownArrived = saved?.state === 'saved' && !!earlier && same(saved.details, earlier);
+      if (saved?.state === 'saved' && (saved.revision === requestId ||
+          (result.code === 'changed' || ownArrived) && same(saved.details, sent))) {
         accept(saved.revision, saved.details, sent);
       } else {
-        if (result.code === 'outcome_unknown') unconfirmedSave = true;
+        if (result.code === 'outcome_unknown') {
+          unconfirmedSave = true;
+          unanswered.set(requestId, sent);
+        }
         const now = !saved ? undefined : saved.state === 'saved' ? saved.revision : saved.state === 'none' ? null : saved.replaces;
         const moved = saved && now !== replaces && !(saved.state === 'unreadable' && saved.replaces === null);
         if (moved) {
           elsewhere = { details: saved.state === 'saved' ? saved.details : saved.state === 'none' ? empty() : null, replaces: now ?? null };
-          say('Your contact details were changed elsewhere since you opened them. Nothing was replaced and what you typed is still here.');
+          say(ownArrived ? ownSaveArrived
+            : 'Your contact details were changed elsewhere since you opened them. Nothing was replaced and what you typed is still here.');
         } else say(result.code === 'changed' ? notWritten : unconfirmed);
       }
     }
