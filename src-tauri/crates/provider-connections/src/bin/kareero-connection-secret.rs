@@ -278,6 +278,9 @@ enum Service {
 fn clear_failure(outcome: &str, service: Service, disconnecting: bool) -> Option<String> {
     let gmail = service == Service::Gmail;
     let minutes = oauth::LIFETIME.as_secs() / 60;
+    if outcome == "not_started" {
+        return Some("Kareero could not use its own record of connection changes, so it did not make this change. Check that this computer's disk has free space and can be written to, then run the command again.".to_owned());
+    }
     if disconnecting {
         let kept = "so nothing was removed and the connection is still saved.";
         return Some(match outcome {
@@ -304,8 +307,8 @@ fn clear_failure(outcome: &str, service: Service, disconnecting: bool) -> Option
         "store_timeout" => "Your computer's password store did not answer in time, so Kareero asked for nothing. Run the command again.".to_owned(),
         "not_stored" if gmail => "Kareero could not confirm that your computer's password store saved what Gmail needs, so Gmail was not connected. A permission you already gave may remain in your Google Account. Check that the store is unlocked, then run the command again.".to_owned(),
         "not_stored" => "Kareero could not confirm that your computer's password store saved the key, so OpenAI was not connected. Check that the store is unlocked, then run the command again.".to_owned(),
-        "left_in_store" if gmail => format!("Kareero could not remove what it had just saved, and could not confirm that Gmail was connected. If Kareero shows the connections without a new Gmail connection, an unused entry with your client secret or Google's permission may remain in your computer's password store, {STORE_ENTRY}. Unlock the store and delete it there. A permission you already gave may also remain in your Google Account."),
-        "left_in_store" => format!("Kareero could not remove what it had just saved, and could not confirm that OpenAI was connected. If Kareero shows the connections without a new OpenAI connection, an unused entry with your key may remain in your computer's password store, {STORE_ENTRY}. Unlock the store and delete it there, then run the command again."),
+        "left_in_store" if gmail => format!("Kareero could not confirm that Gmail was connected. It could not remove what it had just saved, or it kept it on purpose. If Kareero shows the connections without a new Gmail connection, an unused entry with your client secret or Google's permission may remain in your computer's password store, {STORE_ENTRY}. Unlock the store and delete it there. A permission you already gave may also remain in your Google Account."),
+        "left_in_store" => format!("Kareero could not confirm that OpenAI was connected. It could not remove what it had just saved, or it kept it on purpose. If Kareero shows the connections without a new OpenAI connection, an unused entry with your key may remain in your computer's password store, {STORE_ENTRY}. Unlock the store and delete it there, then run the command again."),
         "no_browser" => "Kareero could not open your web browser, so Gmail was not connected. Choose a default browser, then run the command again.".to_owned(),
         "expired" => format!("The sign-in was not finished within {minutes} minutes. Gmail was not connected. If Google showed an error, follow what its page says. Then run the command again."),
         "refused" if gmail => "Google did not give Kareero the permission, so Gmail was not connected. Run the command again.".to_owned(),
@@ -528,9 +531,12 @@ impl Folders {
     }
 }
 
-/// The two setups which save a secret. A test stands in for them, to see what
-/// the terminal hands to each without opening a password store.
+/// What this program asks of the password store. A test stands in for it, to see
+/// what the terminal hands to each setup without opening a password store.
 trait Setups {
+    /// Remove what a stopped connection left, before anything else.
+    fn remove_unused_entries(&self, folder: &Path);
+
     async fn add_openai(
         &self,
         path: PathBuf,
@@ -553,6 +559,10 @@ trait Setups {
 struct SystemStore;
 
 impl Setups for SystemStore {
+    fn remove_unused_entries(&self, folder: &Path) {
+        provider_connections::remove_unused_entries(folder);
+    }
+
     async fn add_openai(
         &self,
         path: PathBuf,
@@ -600,6 +610,7 @@ async fn run(program: String, args: Vec<OsString>, folders: Folders, setups: &im
     // Before anything reads the list or the marker.
     if let Some(folder) = path.parent() {
         provider_connections::end_stopped_saves(folder);
+        setups.remove_unused_entries(folder);
     }
     let invocation = Invocation {
         program,
@@ -799,7 +810,10 @@ mod tests {
     /// Stands in for both setups: it notes what it was handed, records a change
     /// under the same request and reports that the cause is unknown.
     #[derive(Default)]
-    struct Handed(std::sync::Mutex<Vec<&'static str>>);
+    struct Handed(
+        std::sync::Mutex<Vec<&'static str>>,
+        std::sync::Mutex<Vec<PathBuf>>,
+    );
 
     impl Handed {
         async fn end(
@@ -824,6 +838,10 @@ mod tests {
     }
 
     impl Setups for Handed {
+        fn remove_unused_entries(&self, folder: &Path) {
+            self.1.lock().unwrap().push(folder.to_owned());
+        }
+
         async fn add_openai(
             &self,
             path: PathBuf,
@@ -846,6 +864,24 @@ mod tests {
             let handed = [name(&ask), name(&interrupt), name(&open)];
             self.end(path, input.request_id, &handed).await
         }
+    }
+
+    #[tokio::test]
+    async fn every_start_compares_what_a_stopped_connection_left() {
+        let _gate = ONE_AT_A_TIME.lock().await;
+        let (folder, invocation) = profile();
+        let setups = Handed::default();
+        let mut args = words(&["status", "--store"]);
+        args.push(invocation.path.into());
+        let folders = Folders {
+            data: None,
+            data_home: None,
+        };
+        run("helper".into(), args, folders, &setups).await.unwrap();
+        assert!(
+            *setups.1.lock().unwrap() == [folder.path()],
+            "the folder of the list"
+        );
     }
 
     /// Which function a value is, told by its type and without running it.
@@ -1142,6 +1178,20 @@ mod tests {
             let said =
                 conclude(&invocation, result, "disconnected", None, Service::OpenAi).unwrap_err();
             assert!(said.contains(sentence), "{said}");
+            assert_eq!(marked(&invocation.path), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_change_which_was_not_started_says_so_and_is_cleared() {
+        let _gate = ONE_AT_A_TIME.lock().await;
+        let (_folder, invocation) = profile();
+        for success in ["configured", "disconnected"] {
+            let mut result = local(&invocation.path).await;
+            result.outcome = "not_started";
+            result.connection = None;
+            let said = conclude(&invocation, result, success, None, Service::OpenAi).unwrap_err();
+            assert!(said.contains("so it did not make this change"), "{said}");
             assert_eq!(marked(&invocation.path), None);
         }
     }

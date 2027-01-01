@@ -5,6 +5,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import { packetRoles, PacketChoices, samePacketDocument } from './campaign-packet-choices';
 import { focusWorkspaceControl } from './workspace-focus';
 import { watchPacketReading } from './campaign-packet-reading';
+import { gmailNotice, mountApplicationWays, packetPageLinks, type ApplicationWaysPanel, type WaysAdapter } from './application-ways';
 import { exactSavedPacketValue, type SavedPacketCvReference, type SavedPacketCvService } from './native-saved-campaign-packet-cv';
 import { mountSavedPacketCvReader, watchSavedPacketCvPress } from './saved-campaign-packet-cv';
 import { savedPacketLettersPanel, type createNativeSavedPacketLetters } from './saved-campaign-packet-letters';
@@ -44,6 +45,8 @@ type Options = {
   service: CampaignPacketService;
   savedCv?: SavedPacketCvService;
   savedLetters?: ReturnType<typeof createNativeSavedPacketLetters>;
+  /** The ways to apply, where no other page follows to show them. */
+  ways?: WaysAdapter;
   onBack: () => void;
   onPrepareMaterial?: (refuse: (message: string) => void, currentEntry: () => boolean) => void;
   onReviewEmail?: (packet: PacketReceipt) => void;
@@ -316,6 +319,34 @@ export function createCampaignPacket(options: Options) {
     }
   }
 
+  // Kept across redraws, so that a saved packet is asked about once.
+  const waysToApply = new Map<string, ApplicationWaysPanel>();
+  function applyGmail(button: HTMLButtonElement, shown: ApplicationWaysPanel) {
+    const answer = shown.answer();
+    if (answer && !gmailNotice(answer).usable) button.disabled = true;
+    const reason = shown.element.querySelector('[data-gmail-reason]');
+    if (reason) button.setAttribute('aria-describedby', reason.id);
+  }
+  function ways(doc: Document, saved: PacketReceipt) {
+    const { packetVersionId } = saved.operation;
+    let shown = waysToApply.get(packetVersionId);
+    if (!shown && options.ways && host) {
+      shown = mountApplicationWays(doc, {
+        packet: { kind: 'documents', operation: saved.operation },
+        adapter: options.ways,
+        goalId: saved.binding.selection.goalId,
+        links: packetPageLinks(host),
+        onAnswer: () => {
+          const button = host?.querySelector<HTMLButtonElement>('[data-packet-focus="review-gmail"]');
+          const current = waysToApply.get(packetVersionId);
+          if (button && current) applyGmail(button, current);
+        },
+      });
+      waysToApply.set(packetVersionId, shown);
+    }
+    return shown;
+  }
+
   function personalLetterHint(doc: Document) {
     const hint = doc.createElement('p'); hint.textContent = personalLetterNotice; return hint;
   }
@@ -465,7 +496,13 @@ export function createCampaignPacket(options: Options) {
         if (options.onReviewDelivery) {
           card.append(button(doc, 'Review application channels', 'review-delivery', continueReview, !canUse(saved)));
         } else if (options.onReviewEmail) {
-          card.append(button(doc, 'Use packet for Gmail review', 'review-gmail', continueReview, !canUse(saved)));
+          const email = button(doc, 'Use packet for Gmail review', 'review-gmail', continueReview, !canUse(saved));
+          card.append(email);
+          const shown = ways(doc, saved);
+          if (shown) {
+            applyGmail(email, shown);
+            card.append(shown.element);
+          }
         }
       }
       section.append(card);
@@ -1000,6 +1037,6 @@ export function createCampaignPacket(options: Options) {
       if (contextValid) void load(false, !!locator);
     },
     unmount,
-    dispose() { disposed = true; unmount(); },
+    dispose() { disposed = true; unmount(); for (const shown of waysToApply.values()) shown.dispose(); },
   };
 }

@@ -25,6 +25,7 @@ mod official_get;
 #[cfg(target_os = "linux")]
 mod secret_service_check;
 pub mod source_text;
+pub mod unlisted_entries;
 pub mod vault;
 
 use serde::{Deserialize, Serialize};
@@ -53,4 +54,13 @@ pub type Result<T> = std::result::Result<T, Failure>;
 pub fn end_stopped_saves(data_folder: &std::path::Path) {
     let _ = config::CATALOG.end_stopped_save(data_folder);
     let _ = actions::ACTION_MARKER.end_stopped_save(data_folder);
+}
+
+/// Remove from the password store what a connection which was stopped while it
+/// was saved left there, without asking the person anything. The desktop and the
+/// terminal helper call this when they start, after [`end_stopped_saves`]. A
+/// password store can be slow to answer.
+pub fn remove_unused_entries(data_folder: &std::path::Path) {
+    let catalog = data_folder.join(config::CATALOG.file_name);
+    unlisted_entries::remove_at_start(&catalog, &vault::SystemVault::default());
 }

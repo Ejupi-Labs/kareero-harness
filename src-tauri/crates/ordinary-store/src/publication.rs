@@ -244,3 +244,27 @@ fn move_file(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
         Err(io::Error::last_os_error())
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A folder which may be changed but not opened lets a rename happen and
+    /// refuses the sync after it. The system's administrator may open it anyway.
+    #[test]
+    fn a_durable_rename_syncs_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let (from, to) = (folder.join("new"), folder.join("kept"));
+        fs::write(&from, b"synthetic").unwrap();
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o300);
+        let cannot_be_opened = fs::File::open(&folder).is_err();
+        let renamed = rename_durably(&from, &to);
+        mode(0o700);
+        assert_eq!(renamed.is_err(), cannot_be_opened);
+        assert!(!from.exists() && to.exists());
+    }
+}

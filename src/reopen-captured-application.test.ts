@@ -4047,6 +4047,7 @@ describe('returning to the same captured application from either view', () => {
       if (command === 'get_provider_catalog_state') return 'currentOrAbsent';
       if (command === 'list_provider_connections') return [];
       if (command === 'get_secret_entry') return { nativeEntry: true, terminalEntry: false };
+      if (command === 'has_unused_password_entry') return false;
       if (command === 'read_provider_connection_action') return { state: 'none', requestId: null, result: null };
       if (returning && command === 'get_goal_agent_session') {
         expect(args).toEqual({ input: { goalId: goal.id } });
