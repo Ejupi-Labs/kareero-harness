@@ -77,8 +77,8 @@ CONFIRMATION_SENTENCES = (
     ("not-verified", "This workspace\u2019s applicant could not be verified."),
     ("not-pressed", "Proposed applicant"),
 )
-SENTENCE_NAMES = {name for name, _ in CONFIRMATION_SENTENCES} | {"none-of-these"}
-ENROLLMENT_STEPS = {"nothing-written", "enrollment-started", "enrollment-recorded", "writing-store-started",
+SENTENCE_NAMES = {name for name, _ in CONFIRMATION_SENTENCES} | {"none-of-these", "page-not-readable"}
+ENROLLMENT_STEPS = {"nothing-written", "preparation-started", "enrollment-started", "enrollment-recorded", "writing-store-started",
                     "writing-store-recorded", "unreadable"}
 
 
@@ -115,6 +115,8 @@ def visible_text(tree, viewport):
 
 def confirmation_sentence(tree, viewport):
     """Name the sentence on the page, looking outside the window only when none is inside it."""
+    if not tree:
+        return "page-not-readable", False
     anywhere = " ".join(" ".join(part for node in tree for part in (node["name"], node["text"])).split())
     for in_view, text in ((True, visible_text(tree, viewport)), (False, anywhere)):
         for name, sentence in CONFIRMATION_SENTENCES:
@@ -133,7 +135,9 @@ def enrollment_step(config):
         settlement = control / "applicant-settlement"
         if os.path.lexists(settlement) and b"kareero-settlement-complete-v1\n" in settlement.read_bytes():
             return "enrollment-recorded"
-        return "enrollment-started" if os.path.lexists(control / "original.json") else "nothing-written"
+        if os.path.lexists(control / "original.json"):
+            return "enrollment-started"
+        return "preparation-started" if os.path.lexists(control) else "nothing-written"
     except OSError:
         return "unreadable"
 
@@ -144,7 +148,11 @@ def last_write_ms(config, workspace, pressed):
     try:
         for root in (config / "applicant-enrollment", *workspace.glob("applicant-registry-*")):
             for path in (root, *root.rglob("*")):
-                written = path.lstat().st_mtime
+                try:
+                    written = path.lstat().st_mtime
+                except FileNotFoundError:
+                    # Renamed or removed while read. Its folder still shows the write.
+                    continue
                 # File times can trail the clock by a few milliseconds.
                 if written >= pressed - 0.1 and (newest is None or written > newest):
                     newest = written
@@ -163,9 +171,10 @@ def confirmation_record(app, config, workspace):
         try:
             sentence, in_view = app.confirmation_shown()
         except Exception:
-            sentence, in_view = "none-of-these", False
+            sentence, in_view = "page-not-readable", False
+        first = app.sentences_seen.get(sentence)
         record = {"sentence": sentence, "inView": in_view, "step": enrollment_step(config),
-                  "seenMs": seen, "writtenMs": last_write_ms(config, workspace, pressed)}
+                  "shownMs": None if first is None else max(0, round((first - pressed) * 1000)), "seenMs": seen, "writtenMs": last_write_ms(config, workspace, pressed)}
         return record if valid_confirmation(record) else None
     except Exception:
         return None
@@ -176,10 +185,11 @@ def valid_confirmation(record):
         return type(value) is int and 0 <= value <= 600_000
 
     return record is None or (
-        isinstance(record, dict) and set(record) == {"sentence", "inView", "step", "seenMs", "writtenMs"}
+        isinstance(record, dict) and set(record) == {"sentence", "inView", "step", "shownMs", "seenMs", "writtenMs"}
         and isinstance(record["sentence"], str) and record["sentence"] in SENTENCE_NAMES
         and type(record["inView"]) is bool
         and isinstance(record["step"], str) and record["step"] in ENROLLMENT_STEPS
+        and (record["shownMs"] is None or milliseconds(record["shownMs"]))
         and milliseconds(record["seenMs"])
         and (record["writtenMs"] is None or milliseconds(record["writtenMs"])))
 

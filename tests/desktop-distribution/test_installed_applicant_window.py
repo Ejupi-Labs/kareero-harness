@@ -749,6 +749,24 @@ class ConfirmationPressTests(unittest.TestCase):
         self.assertEqual(order, [("key", window.confirm_pressed)])
         self.assertIs(type(window.confirm_pressed), float)
 
+    def test_the_wait_keeps_when_each_sentence_was_first_seen_and_reads_the_owned_window(self):
+        def page(text):
+            return [{"name": text, "text": "", "role": "paragraph", "states": {"VISIBLE", "SHOWING"},
+                     "rect": (15, 20, 400, 30)}]
+
+        confirmed = "Applicant confirmed for this workspace. You can now set writing preferences in Settings."
+        waiting = page("Confirming this applicant\u2026")
+        window = driver.Window(Mock(pid=4242), "1", Path("/synthetic"), "a" * 64)
+        window.focus = window.key = window.identity = Mock()
+        window.client = Mock(return_value=CLIENT)
+        with patch.object(driver, "accessibility", side_effect=[waiting, waiting, page(confirmed), page(confirmed)]) as read, \
+                patch.object(driver.time, "time", side_effect=[100.0, 101.0, 102.0, 103.0]), \
+                patch.object(driver.time, "sleep"):
+            window.confirm_applicant()
+            self.assertEqual(window.sentences_seen, {"still-confirming": 101.0, "confirmed-writing-ready": 103.0})
+            self.assertEqual(window.confirmation_shown(), ("confirmed-writing-ready", True))
+        self.assertEqual(read.call_args, call(4242))
+
 
 if __name__ == "__main__":
     unittest.main()
