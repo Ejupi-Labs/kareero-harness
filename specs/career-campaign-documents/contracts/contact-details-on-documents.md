@@ -227,7 +227,7 @@ Among the prepared files which go out, each must have a name, and an email or a 
 
 ## Never in a request
 
-The details never enter a request to a model, a search or a provider. Nothing built so far reads the file except Career profile. When documents carry the block, a test with unusual marker text captures every request and finds no marker.
+The details never enter a request to a model, a search or a provider. Besides Career profile, only the staging of a [request for new details](#new-details-in-a-cv-which-was-already-edited) reads the file, and no page offers that request. When documents carry the block, a test with unusual marker text captures every request and finds no marker.
 
 ## Older versions
 
@@ -285,5 +285,5 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | The pages accept what the native commands answer about a CV whose details a request set or cleared: draft, saves, preview, two-column review and return from History | Page tests with replies kept in the repository; a native test compares their members and values, apart from new identifiers, with what the commands answer today |
 | A change of contact details which is pending, can be continued or can no longer be saved is named as such and holds no other change back | Page tests |
 | A record with a later block version is one held row in history which says so, for a CV, a letter, a personal letter and a two-column CV | Native tests which alter a kept store |
-| Each page which receives `later_version` says the sentence above | Page tests |
+| The pages of CVs, letters, packets, document history and saved files say the sentence above when a read, a save or a check answers `later_version` | Page tests |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |
