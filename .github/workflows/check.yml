@@ -234,6 +234,12 @@ jobs:
             program: protected-employer-discovery
           - part: reinstatement
             program: protected-employer-discovery
+          - part: setup
+            program: ordinary
+          - part: saves
+            program: ordinary
+          - part: enrollment
+            program: ordinary
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
     steps:

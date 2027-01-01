@@ -98,7 +98,7 @@ CHOOSERS = ("tests/desktop-distribution/applicant_assessment_check.py",
             "tests/application-delivery/test_controlled_receiver.py")
 # An early return because a setting, a fixture, a system or a permission is missing.
 RUST_SKIP = re.compile(
-    r"\belse\s*\{\s*return\b"
+    r"\belse\s*\{\s*return\s*(?:;|\}|Ok\(\(\)\))"
     r"|\bif\b[^{};]*(?:env::var|is_none\(\)|_supported\(\)|geteuid\(\))[^{};]*\{\s*return\b")
 SCRIPT_SKIP = re.compile(
     r"(?:\bskipUnless|\bskipIf|\bskipTest|\bSkipTest|\bunittest\.skip)\s*\("
@@ -118,8 +118,14 @@ def rust_tests_which_do_not_run(path, text):
             name = re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)", lines[index])
             if name:
                 break
+            # A macro writes this test. Its uses name it, not the function which follows.
+            if re.match(r"\s*fn\s+\$", lines[index]):
+                name = None
+                break
             attributes.append(lines[index].strip())
         else:
+            continue
+        if not name:
             continue
         attributes = " ".join(attributes)
         if not re.search(r"#\[(?:\w+::)*test\b", attributes) and not any(

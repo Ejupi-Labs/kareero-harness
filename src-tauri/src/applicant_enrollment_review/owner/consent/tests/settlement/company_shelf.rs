@@ -204,10 +204,9 @@ fn confirm_with_original_writing(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn existing_writing_and_report_effects_keep_their_original_owner_after_company_extension() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let receipt = confirm_with_original_writing(&location, &config);
     let writing = |access, request| {
         let pending = with_protected_writing(&config, &location, access, |owner| {
@@ -298,10 +297,9 @@ fn existing_writing_and_report_effects_keep_their_original_owner_after_company_e
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn previously_settled_applicant_has_direct_company_navigation_without_a_company_write() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let NamedEnrollmentResult::Confirmed {
@@ -354,10 +352,9 @@ fn previously_settled_applicant_has_direct_company_navigation_without_a_company_
 mod writer;
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn review_an_official_source_and_recover_its_actual_follow_from_the_selected_goal() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     confirm_with_original_writing(&location, &config);
     let native = FirstApplicantAuthority::new(config.clone());
     let saved_goal = || {

@@ -63,8 +63,8 @@ impl<'a> Candidate<'a> {
     }
 }
 
-pub(super) fn first_original() -> Option<(PathBuf, PathBuf, EnrollmentReceipt)> {
-    let (location, config) = fixture()?;
+pub(super) fn first_original() -> (PathBuf, PathBuf, EnrollmentReceipt) {
+    let (location, config) = fixture();
     let owner = ApplicantSetupReviews::default();
     let (_, proposal) = begin_named_window(&owner, &location, &config);
     let NamedEnrollmentResult::Confirmed {
@@ -78,7 +78,7 @@ pub(super) fn first_original() -> Option<(PathBuf, PathBuf, EnrollmentReceipt)> 
     assert_eq!(original_record(&config).0, receipt);
     assert_eq!(original_settlement_counts(&config, &location), [1, 1, 1, 1]);
     eprintln!("PROTECTED_WRITING_FIXTURE_ENTERED");
-    Some((location, config, receipt))
+    (location, config, receipt)
 }
 
 /// A separate open description proves actual lock contention. It never
@@ -132,10 +132,9 @@ fn calls() -> (Rc<RefCell<usize>>, impl FnMut() + 'static) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn uncontended_candidate_enters_current_original_and_leaves_every_store_unchanged() {
-    let Some((location, config, _)) = first_original() else {
-        return;
-    };
+    let (location, config, _) = first_original();
     let candidate = Candidate::new(&config, &location);
     let token = candidate.enter();
     let before = snapshot(&config, &location);
@@ -201,10 +200,9 @@ fn observed_locks(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn protected_read_keeps_account_and_control_after_registry_close_and_shares_only_writing_reads() {
-    let Some((location, config, _)) = first_original() else {
-        return;
-    };
+    let (location, config, _) = first_original();
     let candidate = Candidate::new(&config, &location);
     let token = candidate.enter();
     let before = snapshot(&config, &location);
@@ -228,10 +226,9 @@ fn protected_read_keeps_account_and_control_after_registry_close_and_shares_only
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn protected_mutation_excludes_even_shared_writing_custody_after_registry_close() {
-    let Some((location, config, _)) = first_original() else {
-        return;
-    };
+    let (location, config, _) = first_original();
     let candidate = Candidate::new(&config, &location);
     let token = candidate.enter();
     let before = snapshot(&config, &location);
@@ -253,10 +250,9 @@ fn protected_mutation_excludes_even_shared_writing_custody_after_registry_close(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn account_writer_winning_before_candidate_use_never_opens_the_settlement() {
-    let Some((location, config, _)) = first_original() else {
-        return;
-    };
+    let (location, config, _) = first_original();
     let candidate = Candidate::new(&config, &location);
     let token = candidate.enter();
     let competing = probe(&config, libc::LOCK_EX).expect("independent account owner admitted");
@@ -272,9 +268,7 @@ fn account_writer_winning_before_candidate_use_never_opens_the_settlement() {
 }
 
 fn refuse_contended_use(access: Access, competing_lock: libc::c_int) {
-    let Some((location, config, _)) = first_original() else {
-        return;
-    };
+    let (location, config, _) = first_original();
     let root = writing_root(&config, &location);
     let competing = probe(&root, competing_lock).expect("independent directory owner admitted");
     let before = snapshot(&config, &location);
@@ -300,11 +294,13 @@ fn refuse_contended_use(access: Access, competing_lock: libc::c_int) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn directory_writer_winning_before_protected_read_does_not_change_advisory_eligibility() {
     refuse_contended_use(Access::Read, libc::LOCK_EX);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn directory_reader_winning_before_protected_mutation_does_not_change_advisory_eligibility() {
     refuse_contended_use(Access::Write, libc::LOCK_SH);
 }
@@ -371,9 +367,7 @@ fn assert_native_selection_changed(
 }
 
 fn refuse_selection_before_use(returned_to_original: bool) {
-    let Some((location, config, original)) = first_original() else {
-        return;
-    };
+    let (location, config, original) = first_original();
     let candidate = Candidate::new(&config, &location);
     let token = candidate.enter();
     // An actual conflicting account owner selects a different same-name
@@ -398,19 +392,19 @@ fn refuse_selection_before_use(returned_to_original: bool) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn different_same_name_selection_wins_before_admission() {
     refuse_selection_before_use(false);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn returning_to_the_same_applicant_with_a_new_generation_wins_before_admission() {
     refuse_selection_before_use(true);
 }
 
 fn refuse_selection_before_release(returned_to_original: bool) {
-    let Some((location, config, original)) = first_original() else {
-        return;
-    };
+    let (location, config, original) = first_original();
     let candidate = Candidate::new(&config, &location);
     let token = candidate.enter();
     let account = config.clone();
@@ -446,20 +440,21 @@ fn refuse_selection_before_release(returned_to_original: bool) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn different_same_name_selection_after_completed_use_withholds_old_delivery() {
     refuse_selection_before_release(false);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn original_applicant_with_new_generation_after_completed_use_withholds_old_delivery() {
     refuse_selection_before_release(true);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn retirement_winning_before_candidate_admission_never_enters_protected_data() {
-    let Some((location, config, _)) = first_original() else {
-        return;
-    };
+    let (location, config, _) = first_original();
     let candidate = Candidate::new(&config, &location);
     let token = candidate.enter();
     assert!(candidate.owner.leave_writing_visit(token));
@@ -472,10 +467,9 @@ fn retirement_winning_before_candidate_admission_never_enters_protected_data() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn retirement_during_candidate_use_releases_custody_without_reviving_the_old_visit() {
-    let Some((location, config, _)) = first_original() else {
-        return;
-    };
+    let (location, config, _) = first_original();
     let candidate = Candidate::new(&config, &location);
     let token = candidate.enter();
     let owner = candidate.owner.clone();
@@ -503,10 +497,9 @@ fn retirement_during_candidate_use_releases_custody_without_reviving_the_old_vis
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn retirement_after_completed_use_withholds_delivery_and_preserves_a_newer_visit() {
-    let Some((location, config, _)) = first_original() else {
-        return;
-    };
+    let (location, config, _) = first_original();
     let candidate = Candidate::new(&config, &location);
     let token = candidate.enter();
     let before = snapshot(&config, &location);
@@ -525,10 +518,9 @@ fn retirement_after_completed_use_withholds_delivery_and_preserves_a_newer_visit
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn page_replacement_refuses_old_queued_and_completed_uses_without_reopening_them() {
-    let Some((location, config, _)) = first_original() else {
-        return;
-    };
+    let (location, config, _) = first_original();
     let candidate = Candidate::new(&config, &location);
     let old_document = candidate.owner.writing_document().unwrap();
     let completed = candidate.enter();
