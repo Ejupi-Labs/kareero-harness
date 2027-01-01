@@ -36,6 +36,10 @@ These stores have fixed file names, and the one-time permission to create cannot
 
 A first transaction which rolled back leaves at most that one header sector. A cleared journal which is longer comes from a later save and still holds earlier words, so a database emptied beside it is never set up: the journal may be the last copy. A database emptied after only its first save looks like a rolled-back one, and then no copy of a record is left to lose.
 
+A line written in part may stop inside a device number. Comparisons with a record ignore that number, so the line is completed with the digits already written. A number which an earlier line recorded is never replaced.
+
+The state is reported by the existing note command, in answer to opening the note and to **Check**, and the two actions are two further requests of that command, each naming the same company and current source as opening does. A successful action answers with the note read again.
+
 The action then commits the empty tables, so the store opens normally. The person enters the note again. If the action stops, the same action continues later. It does not send the words typed before the stop. Opening, reading and **Check** write nothing. It needs neither a goal nor a posting and uses the existing note command and permissions. An unused record without a marker and without files is the ordinary untouched state: the first Save works as before and nothing is offered.
 
 One exception is deliberate and named. An unused record with a written marker and no database or journal cannot be told apart from a record which someone cut back by hand after deleting both files, a state Kareero otherwise treats as spent. A real stop leaves exactly this state, so the action is offered. Both files must be absent, so nothing existing is overwritten, and the page says that Kareero *found no saved private note*. Saving a note alone still refuses in this state.

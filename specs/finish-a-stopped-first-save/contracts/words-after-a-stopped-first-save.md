@@ -4,6 +4,8 @@ Followed companies, private notes and application reports are protected Linux st
 
 Opening a page, reading and **Check** write nothing in any state. An action is one deliberate press. It never carries words which were typed before the stop.
 
+A visit learns the state when it reads: on opening, and on **Check** or reading again after a save whose answer was lost. Words which are still on the page stay readable and selectable beside the state and while the action runs. After the action they are back in the editor, unsaved, and only the person's own save sends them. In every state, closing asks before it discards them.
+
 ## The states
 
 `{record}` is "report", "private note" or "followed company". `{records}` is "application reports", "private notes" or "followed companies".
