@@ -2,9 +2,16 @@
 
 ## Outcome and boundaries
 
-Today → Applications lists the applications which may have reached an employer, from every goal: email sent through Gmail after a review, email sent by an automatic Gmail approval, and browser forms which were submitted. A person who applied never reads **No applications recorded yet.**
+Today → Applications lists the applications which may have reached an employer, from every goal: email sent through Gmail after a review, email sent by an automatic Gmail approval, and browser forms which were submitted. The page never says that I have not applied. It says only what it read.
 
 The list is read from the histories which already hold these applications. Nothing is copied, and reading sends, saves and repairs nothing. No new store, schema or file is added.
+
+## An empty list
+
+When every Gmail and browser record was read, none is listed and no test portal attempt is listed, the page says **Kareero has recorded no application sent by Gmail or in the browser.** Two other records are not part of this list, and the page says so when there is one:
+
+- An imported application history with at least one record which is not only a contact: the page says that it is not part of this list and offers **Open imported application history**, which opens Career documents with the focus on that history. Back from there returns to Applications.
+- Applications which I reported myself: the page says that they are not part of this list, and that to read one I go back to Today, open its goal and choose **Application history** beside the listing. Their records stay with their owner, so this page only asks whether a report file is there. A file which holds only withdrawn reports or an unfinished first save counts too.
 
 ## What is listed
 
@@ -24,7 +31,9 @@ Each row has one button, with the words the packet pages use for the same places
 
 - A reviewed Gmail email: **Open that goal’s applications**. The goal opens in its Agent session with the focus on that application.
 - An automatic approval: **Open Manage Gmail approvals** of that goal.
-- A browser form: **Open that browser form**. The browser form page of its saved documents opens, with **Back to applications**. When the saved documents cannot be read, the list stays and says that Kareero could not open that browser form.
+- A browser form: **Open that browser form**. The browser form page of its saved documents opens, with **Back to applications**. When the saved documents cannot be read, the list stays and says that Kareero could not open that browser form. **Open Applications** on that page closes it and shows the list.
+
+Manage Gmail approvals shows at most the latest twenty revoked approvals of a goal and the latest twenty attempts of each approval. An older automatic application is still listed here, and the page which its button opens may not show it.
 
 Because browser forms are now listed, the sentences which named a browser form as one which no list shows say that it is listed under Today, Applications.
 
@@ -34,11 +43,12 @@ The test portal is for trying Kareero. Its attempts are listed only while a test
 
 ## What cannot be read
 
-- A goal whose history cannot be read hides only its own rows. The page names the goal, says that its applications are not shown, and says to check the sent mail of the Gmail account before applying again to a job of that goal.
-- When the history cannot be read at all, the page says that the Gmail and browser applications could not be read. It does not say that none are recorded.
+- A goal whose history cannot be read hides only its own rows. The page names the goal, says that its applications are not shown, and says that before applying again to a job of that goal I should look in the sent mail of the Gmail account and, for an application made in the browser, on the site of the employer.
+- When the history cannot be read at all, the page says that the Gmail and browser applications could not be read. It gives the same advice and does not say that none are recorded.
+- A test portal history which cannot be read hides only the test portal attempts. The page says so and shows the Gmail and browser applications.
 
-Both offer **Try reading applications again**. The test portal attempts are read on their own and stay as before when only this list fails.
+Each offers **Try reading applications again**. The test portal attempts and this list are read on their own, so a failure of one leaves the other.
 
 ## Verification
 
-Native tests save, in two goals, a sent and an unconfirmed reviewed email, and check the rows, their states and that reading leaves every saved file as it was; they cover one unreadable goal, an unreadable history and the test portal with and without a pairing. The journeys of an automatic approval and of a submitted browser form check that each appears with its state. Interface tests drive the list, each button, the focus after it, both unreadable cases and the empty list.
+Native tests save, in two goals, a sent and an unconfirmed reviewed email, and check the rows, their states and that reading leaves every saved file as it was; they cover one unreadable goal, an unreadable history, an unreadable test portal history, the test portal with and without a pairing, the two records which the empty list names, an email which is being sent and an automatic attempt which was not sent. The journeys of an automatic approval and of a submitted browser form check that each appears with its state. Interface tests drive the list, each button, the focus after it, each unreadable case, the empty list with each of its sentences and **Open Applications** on a browser form page opened from the list.
