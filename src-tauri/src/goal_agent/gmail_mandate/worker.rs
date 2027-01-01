@@ -2216,8 +2216,8 @@ pub(crate) mod tests {
             let sent = synthetic();
             turns(root, &sent, at).await;
             record_checks(root, at + 120, |_| true).unwrap();
-            assert_eq!(recipients(&sent), [other]);
-            assert_eq!(stored(), left);
+            assert!(recipients(&sent) == [other]);
+            assert!(stored() == left);
             let listed = list(root, goal, at, true).unwrap();
             assert_eq!(listed["mandates"].as_array().unwrap().len(), 1);
             assert_eq!(listed["unreadable"][0]["id"], first);
@@ -2263,7 +2263,7 @@ pub(crate) mod tests {
             drop(campaigns);
             let sent = synthetic();
             turns(root, &sent, at).await;
-            assert_eq!(recipients(&sent), ["cv@first.example.invalid", other]);
+            assert!(recipients(&sent) == ["cv@first.example.invalid", other]);
             let listed = list(root, goal, at, true).unwrap();
             assert_eq!(listed["unreadableSearchRecords"], 1);
             assert_eq!(listed["campaigns"].as_array().unwrap().len(), 1);
@@ -2298,7 +2298,7 @@ pub(crate) mod tests {
             // The other approval is served meanwhile.
             let sent = synthetic();
             turns(root, &sent, at + 10).await;
-            assert_eq!(recipients(&sent), [other]);
+            assert!(recipients(&sent) == [other]);
             // Another reason starts counting again.
             fail_a_check(root, first, "unexpected", now).await;
             assert_eq!(saved_approval(root, first).next_at, now + 60);
@@ -2314,7 +2314,7 @@ pub(crate) mod tests {
             poll_selected(root, selected, || at + 600, async |_, _| Err(unavailable()))
                 .await
                 .unwrap();
-            assert_eq!(saved_approval(root, first), changed);
+            assert!(saved_approval(root, first) == changed);
         }
 
         {
@@ -2389,7 +2389,7 @@ pub(crate) mod tests {
             let sent = synthetic();
             turns(root, &sent, at).await;
             // The ones after it still qualify.
-            assert_eq!(recipients(&sent), ["cv@first.example.invalid", other]);
+            assert!(recipients(&sent) == ["cv@first.example.invalid", other]);
             let listed = list(root, goal, at, true).unwrap();
             assert_eq!(listed["unreadableSearchRecords"], 1);
         }
@@ -2408,7 +2408,7 @@ pub(crate) mod tests {
             hold_failed(root, &saved, None, "store_unavailable", at).unwrap();
             let sent = synthetic();
             turns(root, &sent, at + 120).await;
-            assert_eq!(recipients(&sent), [other]);
+            assert!(recipients(&sent) == [other]);
             let later = saved_approval(root, first).last_check.unwrap();
             assert_eq!(later["status"], "idle");
             let listed = list(root, goal, at + 120, true).unwrap();
@@ -2425,7 +2425,7 @@ pub(crate) mod tests {
             assert_eq!(saved.used, 1);
             assert_eq!(saved.next_at, at + 30 * 60);
             assert_eq!(saved.last_check.unwrap()["status"], "uncertain");
-            assert_eq!(recipients(&sent), ["cv@first.example.invalid"]);
+            assert!(recipients(&sent) == ["cv@first.example.invalid"]);
         }
 
         for (file, sql, by_search) in [
