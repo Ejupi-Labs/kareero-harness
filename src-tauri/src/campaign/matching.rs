@@ -164,15 +164,16 @@ pub(super) fn read_receipt(
     campaign_id: Uuid,
     assessment_id: Uuid,
 ) -> Result<Receipt> {
-    let json: Option<String> = tx
+    // A value which is not text is a record which cannot be read, not a failed store.
+    let json: Option<Option<String>> = tx
         .query_row(
             "SELECT receipt FROM requests WHERE id=?1",
             [assessment_id.to_string()],
-            |row| row.get(0),
+            |row| Ok(row.get_ref(0)?.as_str().ok().map(str::to_owned)),
         )
         .optional()
         .map_err(database_error)?;
-    let receipt: Receipt = serde_json::from_str(&json.ok_or(Error::ReviewUnavailable)?)
+    let receipt: Receipt = serde_json::from_str(&json.flatten().ok_or(Error::ReviewUnavailable)?)
         .map_err(|_| Error::ReviewUnavailable)?;
     if receipt.version != 1
         || receipt.assessment.binding.campaign_id != campaign_id
@@ -559,7 +560,8 @@ fn adopt_for_packet_if(
     let receipt = read_receipt(&tx, campaign_id, assessment_id)?;
     let at = now();
     if receipt.assessment_only_review_id.is_some() {
-        let (adopted, _) = retained::adoption::approved(root, &tx, &receipt, at)?;
+        let (adopted, _) =
+            retained::adoption::approved(root, &tx, &receipt, at, Error::StoreUnavailable)?;
         check(&adopted.eligibility)?;
         return Ok(adopted);
     }
@@ -652,9 +654,49 @@ pub(super) fn eligible_source(
     assessment_id: Uuid,
     at: i64,
 ) -> Result<(Eligibility, OfficialObservation)> {
+    // A list shows an adopted vacancy whose saved job cannot be read as one to
+    // review, and goes on.
+    eligible_source_or(
+        root,
+        tx,
+        campaign_id,
+        assessment_id,
+        at,
+        Error::ReviewUnavailable,
+    )
+}
+
+/// As [`eligible_source`], for a send: a saved job which cannot be read is a store
+/// failure, so that the vacancy is not passed by for it.
+pub(super) fn eligible_source_to_send(
+    root: &Path,
+    tx: &Transaction<'_>,
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+    at: i64,
+) -> Result<(Eligibility, OfficialObservation)> {
+    eligible_source_or(
+        root,
+        tx,
+        campaign_id,
+        assessment_id,
+        at,
+        Error::StoreUnavailable,
+    )
+}
+
+fn eligible_source_or(
+    root: &Path,
+    tx: &Transaction<'_>,
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+    at: i64,
+    unread_job: Error,
+) -> Result<(Eligibility, OfficialObservation)> {
     let receipt = read_receipt(tx, campaign_id, assessment_id)?;
     if receipt.assessment_only_review_id.is_some() {
-        let (adopted, observation) = retained::adoption::approved(root, tx, &receipt, at)?;
+        let (adopted, observation) =
+            retained::adoption::approved(root, tx, &receipt, at, unread_job)?;
         return Ok((adopted.eligibility, observation));
     }
     eligible_campaign_assessment(root, tx, receipt, at)

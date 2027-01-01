@@ -6484,7 +6484,7 @@ it('keeps the send mark when a reply does not say which sends are running', asyn
   expect(view.button('Check saved application state')).toBeTruthy();
 });
 
-it('waits 75 seconds for a send, and clears the mark of a refusal which came later', async () => {
+it('waits 90 seconds for a send, and clears the mark of a refusal which came later', async () => {
   const waiting = deferred();
   let running = [applicationId];
   const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? approvedNow(running) : waiting.promise);
@@ -6492,7 +6492,7 @@ it('waits 75 seconds for a send, and clears the mark of a refusal which came lat
   await view.open();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   view.button('Send approved application').click();
-  await vi.advanceTimersByTimeAsync(74_999);
+  await vi.advanceTimersByTimeAsync(89_999);
   expect(view.button('Submitting application…')).toBeTruthy();
   await vi.advanceTimersByTimeAsync(1);
   await flush();

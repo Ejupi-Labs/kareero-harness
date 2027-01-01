@@ -96,11 +96,33 @@ fn read_after_other_save<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
     loop {
         match read() {
             Err(error) if error.code == "store_unavailable" && Instant::now() < until => {
+                #[cfg(test)]
+                reading_hook(&AFTER_A_REFUSED_READING);
                 std::thread::sleep(Duration::from_millis(5));
             }
             result => return result,
         }
     }
+}
+
+/// What a test does where another process's save can meet a reading of the history,
+/// and after a reading which was refused. On Linux a reading shuts out a save for as
+/// long as it lasts, so the save begins before it; elsewhere it can begin during it.
+#[cfg(test)]
+pub(super) type ReadingHook = std::cell::RefCell<Option<Box<dyn FnMut()>>>;
+#[cfg(test)]
+thread_local! {
+    pub(super) static WHERE_A_SAVE_MEETS_A_READING: ReadingHook = const { std::cell::RefCell::new(None) };
+    pub(super) static AFTER_A_REFUSED_READING: ReadingHook =
+        const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn reading_hook(hook: &'static std::thread::LocalKey<ReadingHook>) {
+    hook.with(|hook| {
+        if let Some(run) = hook.borrow_mut().as_mut() {
+            run();
+        }
+    });
 }
 
 // Stands for a save which is reported as unknown. The value says whether it
@@ -353,6 +375,8 @@ impl<'a> Store<'a> {
 
     #[cfg(target_os = "linux")]
     fn read_compatible<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<Option<T>> {
+        #[cfg(test)]
+        reading_hook(&WHERE_A_SAVE_MEETS_A_READING);
         self.with_compatible_history(None, || true, |db, _| read(db))
     }
 
@@ -419,6 +443,8 @@ impl<'a> Store<'a> {
         let transaction = connection.transaction()?;
         verified_application_history_version(&transaction)?;
         let result = read(&transaction)?;
+        #[cfg(test)]
+        reading_hook(&WHERE_A_SAVE_MEETS_A_READING);
         check_read_snapshot(&file, self.root, LEGACY_DATABASE).map_err(|_| unavailable())?;
         transaction.commit()?;
         drop(connection);
