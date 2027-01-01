@@ -472,12 +472,13 @@ fn a_renumbered_workspace_cannot_pass_as_distinct_from_its_control_folder() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn journal_admission_rejects_an_unrelated_held_empty_registry_in_a_passive_comparison() {
     use std::os::unix::fs::OpenOptionsExt;
-    let Some(root) = std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE") else {
-        return;
-    };
-    let root = std::path::PathBuf::from(root);
+    let root = std::path::PathBuf::from(
+        std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE")
+            .expect("this test needs an isolated account"),
+    );
     assert!(
         root.file_name()
             .unwrap()

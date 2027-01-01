@@ -26,12 +26,12 @@ struct OriginalSourceFixture {
 }
 
 impl OriginalSourceFixture {
-    fn install() -> Option<Self> {
+    fn install() -> Self {
         Self::install_page(URL, URL, None)
     }
 
-    fn install_page(url: &str, final_url: &str, registration: Option<&str>) -> Option<Self> {
-        let (location, config) = isolated_application_paths()?;
+    fn install_page(url: &str, final_url: &str, registration: Option<&str>) -> Self {
+        let (location, config) = isolated_application_paths();
         confirm_with_original_writing(&location, &config);
         let initial = start_frame(&config, &location);
         let prefix = original_bytes(&config).1;
@@ -64,14 +64,14 @@ impl OriginalSourceFixture {
             &initial,
             &frames(&original_bytes(&config).1, &prefix),
         );
-        Some(Self {
+        Self {
             config,
             location,
             pair,
             initial,
             original,
             receipt,
-        })
+        }
     }
 
     fn read(
@@ -192,10 +192,9 @@ impl BeforeSourceEffect {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn existing_source_check_keeps_the_original_follow_and_retains_changed_evidence() {
-    let Some(fixture) = OriginalSourceFixture::install() else {
-        return;
-    };
+    let fixture = OriginalSourceFixture::install();
     let other = input(&fixture.initial, goal(&fixture.location))
         .freeze()
         .unwrap();
@@ -309,10 +308,9 @@ fn existing_source_check_keeps_the_original_follow_and_retains_changed_evidence(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn source_check_rejects_an_intervening_writer_even_when_its_status_is_identical() {
-    let Some(fixture) = OriginalSourceFixture::install() else {
-        return;
-    };
+    let fixture = OriginalSourceFixture::install();
     let (company, original) = fixture.read(&fixture.original, fixture.receipt);
     let apply_now = |expected: &SourceEvidence, response| {
         let watch = BeforeSourceEffect::observe(&fixture.pair);
@@ -401,15 +399,12 @@ mod held_pair;
 mod processes;
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn only_the_current_detail_can_update_the_original_official_page() {
     let address = "https://alder.example/works?lang=it&page=2#careers";
     let final_address = "https://alder.example/published-works";
     let registration = "Trade register: Synthetic 47";
-    let Some(fixture) =
-        OriginalSourceFixture::install_page(address, final_address, Some(registration))
-    else {
-        return;
-    };
+    let fixture = OriginalSourceFixture::install_page(address, final_address, Some(registration));
     // The durable projection accepts this attributed legacy page, but the
     // narrower public-page policy must refuse its unsupported query field.
     let unsafe_address = "https://other-alder.example/works?token=synthetic";
@@ -469,10 +464,9 @@ mod installed_draft;
 pub(super) mod renumbered;
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     employer_restart::prove(&location, &config);
     println!("KAREERO_EMPLOYER_STORE_CHECK selected=1 withdrawn=1 restored=1 remaining=1");
     println!("KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1");

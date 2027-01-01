@@ -19,7 +19,7 @@ Allow the disposable service 1,320 seconds under the same 24 minute step and 50 
 
 ## Run the check in separate parts
 
-The single step took about 44 minutes on a hosted runner: roughly 1,300 seconds of default cases, 320 seconds of history restarts and 800 seconds of protected cases, one after another, after the builds. Run the same check as its own `applicant-account-part` job, repeated on six separate hosted machines that run at the same time. The slowest part is expected to take about a third of the previous step or less. That expectation is calculated from earlier hosted timings and is not credited until a hosted run records it. This changes no product code, case, selector, assertion or per-case limit.
+The single step took about 44 minutes on a hosted runner: roughly 1,300 seconds of default cases, 320 seconds of history restarts and 800 seconds of protected cases, one after another, after the builds. Run the same check as its own `applicant-account-part` job, repeated on separate hosted machines that run at the same time, first six and now nine. With six parts the slowest was expected to take about a third of the previous step or less. That expectation is calculated from earlier hosted timings and is not credited until a hosted run records it. This changes no product code, case, selector, assertion or per-case limit.
 
 | Part | Test program | What its private service runs |
 | --- | --- | --- |
@@ -29,15 +29,18 @@ The single step took about 44 minutes on a hosted runner: roughly 1,300 seconds 
 | `history` | ordinary | the personal application restart followed by the accepted Campaign email restart |
 | `protected` | protected discovery | the eleven protected unit controls, then the enrolled discovery, opening and Campaign cases |
 | `reinstatement` | protected discovery | the original interview after employer reinstatement |
+| `setup` | ordinary | [account tests](../../run-account-tests/spec.md) of entering the writing preferences and setting up their storage |
+| `saves` | ordinary | account tests of saved directions, of finishing an interrupted save and of the writing commands |
+| `enrollment` | ordinary | account tests of confirming an applicant, of the registry and its journal, and of saved letters |
 
-The driver lists the cases of every part. Its tests fail when a case belongs to no part or to two, when a part runs a case outside its list, or when the workflow matrix differs from the driver's parts and programs. Across the six parts every case and protected unit runs exactly once. A part accepts only its own fixed name, never a test name.
+The driver lists the cases of every part. Its tests fail when a case belongs to no part or to two, when a part runs a case outside its list, or when the workflow matrix differs from the driver's parts and programs. Across the nine parts every case and protected unit runs exactly once. A part accepts only its own fixed name, never a test name.
 
 Each part builds only the test program it installs, and the driver checks its exact feature set. Each part keeps all earlier protections on its own machine: a hosted runner and unprivileged user, the driver's tests before the proof, a new system account with a new empty home, an isolated service with the same properties and 1,800 second ceiling, an identity and emptiness check of that home before and after the service, cleanup on exit and the exact report rules. The runner's own home is not modified.
 
 Parts do not depend on each other and a failed part does not cancel the others. Within a part the earlier rules hold: a refused company case still lets the remaining cases of that part run after the empty home is positively admitted again, and then fails the part. The company refusal no longer repeats the history restarts inside another part, because the `history` part runs them regardless. Likewise a failure in `protected` no longer prevents the `reinstatement` part from producing its own evidence.
 
-One final job, `applicant-account`, named `Reopen saved assessments as a fresh Linux applicant`, needs every part, always runs and fails unless the combined result of the parts is success. A failed, cancelled or skipped part therefore fails it.
+One final job, `applicant-account`, named `Reopen saved assessments as a fresh Linux applicant`, needs every part, always runs with them and fails unless the combined result of the parts is success. A failed, cancelled or skipped part therefore fails it. Only a manual start which chose [another part of the checks](../../start-one-part-of-checks/spec.md) skips the parts and this job together.
 
-Give each part a 50 minute job and a 40 minute step for preparation, builds, the service and cleanup. Each is at least double the expected time. The `linux-native` job keeps all its other steps and takes a 60 minute limit, at least double its expected ordinary time without this check.
+Give each part a 50 minute job and a 40 minute step for preparation, builds, the service and cleanup. Each is at least double the expected time. The other native Linux steps stay outside these parts, in the `linux-native`, `linux-lint` and `linux-saved-criteria-count` jobs, each with a 60 minute limit, at least double their expected ordinary time together without this check.
 
 Verify with the driver's unit tests, the repository tests that read the workflow, a YAML parse of the workflow and a shell syntax check of each changed block. A hosted Linux run with every part and the final job succeeding is required before claiming the check passes or the expected duration.

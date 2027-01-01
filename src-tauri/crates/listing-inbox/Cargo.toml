@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 dirs = "6"
+ordinary-store = { path = "../ordinary-store" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

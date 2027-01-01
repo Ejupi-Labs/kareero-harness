@@ -501,82 +501,133 @@ fn exact_budget_and_measurement_holds_serialize_without_any_proposal() {
     }
 }
 
+/// The three request bodies kept in tests/fixtures/local-letter-requests. Set
+/// KAREERO_WRITE_LETTER_FIXTURES to write them again after a deliberate change
+/// of the request.
 #[test]
 fn recorded_equal_size_counts_and_escaped_request_limit_use_the_frozen_bytes() {
-    let Some(corpus) = std::env::var_os("KAREERO_LETTER_FROZEN_BODIES") else {
-        return;
-    };
-    let corpus = Path::new(&corpus);
-    let fitting = fs::read(corpus.join("context-fits.json")).unwrap();
-    let larger_count = fs::read(corpus.join("context-exceeds.json")).unwrap();
-    let last_byte = fs::read(corpus.join("wire-last-byte.json")).unwrap();
-    assert_eq!(
-        (fitting.len(), larger_count.len(), last_byte.len()),
-        (9372, 9372, 24576)
-    );
-    assert_ne!(fitting, larger_count);
-    for (bytes, tokens, outcome) in [
-        (&fitting, 7289, "available"),
-        (&larger_count, 7917, "capacity"),
-        (&last_byte, 4948, "available"),
+    macro_rules! recorded {
+        ($name:literal) => {
+            (
+                $name,
+                include_bytes!(concat!(
+                    "../../../tests/fixtures/local-letter-requests/",
+                    $name
+                ))
+                .as_slice(),
+            )
+        };
+    }
+    for ((name, recorded), size, heading, word, quotes, tokens, outcome) in [
+        (
+            recorded!("context-fits.json"),
+            9372,
+            "Stock clerk",
+            "count ",
+            0,
+            7289,
+            "available",
+        ),
+        (
+            recorded!("context-exceeds.json"),
+            9372,
+            "Stock clerk",
+            "check ",
+            0,
+            7917,
+            "capacity",
+        ),
+        (
+            recorded!("wire-last-byte.json"),
+            24576,
+            "Baker \"early\" shift \\ weekday",
+            "knead ",
+            1900,
+            4948,
+            "available",
+        ),
     ] {
-        let envelope: Value = serde_json::from_slice(bytes).unwrap();
-        let payload: Value =
-            serde_json::from_str(envelope["messages"][1]["content"].as_str().unwrap()).unwrap();
-        let mut scenario = Scenario::new();
-        scenario.model = envelope["model"].as_str().unwrap().into();
-        scenario.input.language = payload["targetLocale"].as_str().unwrap().into();
-        let vacancy = payload["vacancy"].as_array().unwrap();
-        scenario.observation.title = vacancy[0]["text"].as_str().unwrap().into();
-        scenario.observation.organization = Some(vacancy[1]["text"].as_str().unwrap().into());
-        scenario.observation.text = vacancy[2]["text"].as_str().unwrap().into();
-        scenario.input.expected_applicant.vacancy.publication =
-            ObservationVersion::from(&scenario.observation);
-        scenario.input.posting_span = Some(ByteSpan {
-            start: 0,
-            end: scenario.observation.text.len(),
-        });
-        let literal = payload["providedLiteral"]["text"].as_str().unwrap();
-        scenario.input.literal = Some(import_narrative(
-            scenario.root.path(),
-            "frozen-provided.txt",
-            literal,
-            literal,
-        ));
-        let template = scenario.facts.remove(0);
-        scenario.facts = payload["facts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .enumerate()
-            .map(|(index, fact)| {
-                let mut selected = template.clone();
-                selected.id = format!("frozen-fact-{index}");
-                selected.contribution = fact["text"].as_str().unwrap().into();
-                selected
-            })
-            .collect();
-        scenario.input.facts = scenario
-            .facts
-            .iter()
-            .map(|fact| FactVersion {
-                id: fact.id.clone(),
-                revision: fact.revision.clone(),
-            })
-            .collect();
-        let measured = decoded(
-            scenario.review_body(0, Change::None, tokens, |body, _| assert_eq!(body, bytes)),
-        );
+        // Quotation marks take four bytes each in the request. Plain words then
+        // fill it to its exact size, within the limit of each selected part.
+        let with_plain = |plain: usize| {
+            let mut scenario = Scenario::new();
+            let mut left = plain;
+            let mut words = |limit: usize| {
+                let length = left.clamp(1, limit);
+                left = left.saturating_sub(length);
+                let mut text = word.repeat(length / word.len() + 1);
+                text.truncate(length - 1);
+                text.push('.');
+                text
+            };
+            scenario.observation.title = heading.into();
+            scenario.observation.organization = Some("Synthetic employer".into());
+            scenario.observation.text = words(3900);
+            let mut contributions = vec![words(1990), words(1990), words(1990)];
+            if quotes > 0 {
+                contributions.extend(vec!["\"".repeat(quotes); 2]);
+            }
+            let template = scenario.facts.remove(0);
+            scenario.facts = contributions
+                .into_iter()
+                .enumerate()
+                .map(|(index, contribution)| {
+                    let mut selected = template.clone();
+                    selected.id = format!("frozen-fact-{index}");
+                    selected.contribution = contribution;
+                    selected
+                })
+                .collect();
+            scenario.input.facts = scenario
+                .facts
+                .iter()
+                .map(|fact| FactVersion {
+                    id: fact.id.clone(),
+                    revision: fact.revision.clone(),
+                })
+                .collect();
+            scenario.input.expected_applicant.vacancy.publication =
+                ObservationVersion::from(&scenario.observation);
+            scenario.input.posting_span = Some(ByteSpan {
+                start: 0,
+                end: scenario.observation.text.len(),
+            });
+            scenario
+        };
+        let build = |plain: usize| {
+            let mut body = Vec::new();
+            with_plain(plain)
+                .review_body(0, Change::None, tokens, |bytes, _| body = bytes.to_vec());
+            assert!(
+                !body.is_empty(),
+                "the selected input no longer makes a request"
+            );
+            body
+        };
+        let mut plain = 1000;
+        for _ in 0..3 {
+            plain = plain + size - build(plain).len();
+        }
+        if let Some(folder) = std::env::var_os("KAREERO_WRITE_LETTER_FIXTURES") {
+            fs::write(Path::new(&folder).join(name), build(plain)).unwrap();
+            continue;
+        }
+        assert_eq!(recorded.len(), size);
+        let mut scenario = with_plain(plain);
+        let measured = decoded(scenario.review_body(0, Change::None, tokens, |body, _| {
+            assert!(body == recorded, "{name} is no longer the request body")
+        }));
         assert_eq!(measured["outcome"], outcome);
-        if bytes == &fitting {
-            let crossed = scenario.review_body(0, Change::None, tokens, |body, measurement| {
-                assert_eq!(body, bytes);
-                measurement.request_sha256 = Sha256::digest(&larger_count).into();
+        if name == "context-fits.json" {
+            let crossed = scenario.review_body(0, Change::None, tokens, |_, measurement| {
+                measurement.request_sha256 = Sha256::digest(b"another request").into();
             });
             assert_eq!(decoded(crossed), json!({"outcome":"modelProof"}));
         }
-        if bytes == &last_byte {
+        if name == "wire-last-byte.json" {
             scenario.observation.text.push('x');
+            scenario.input.expected_applicant.vacancy.publication =
+                ObservationVersion::from(&scenario.observation);
             scenario.input.posting_span.as_mut().unwrap().end += 1;
             let refusal = scenario.review_body(0, Change::None, tokens, |_, _| {
                 panic!("a 24,577-byte request cannot count")
@@ -606,123 +657,182 @@ fn confirm(root: &Path, wording: &str) -> FactVersion {
     }
 }
 
+/// The interface tests render these recorded answers, so they must stay what
+/// this code answers.
+fn same_as_recorded(name: &str, recorded: &str, today: serde_json::Map<String, Value>) {
+    if let Some(folder) = std::env::var_os("KAREERO_WRITE_LETTER_FIXTURES") {
+        fs::write(
+            Path::new(&folder).join(name),
+            serde_json::to_vec(&today).unwrap(),
+        )
+        .unwrap();
+        return;
+    }
+    let recorded: Value = serde_json::from_str(recorded).unwrap();
+    assert!(
+        comparable(&Value::Object(today)) == comparable(&recorded),
+        "{name} is no longer what is answered"
+    );
+}
+
+/// Each run names the imported file anew. Everything else must be the same.
+fn comparable(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(name, value)| match name.as_str() {
+                    "fileVersionId" => (name.clone(), Value::Null),
+                    _ => (name.clone(), comparable(value)),
+                })
+                .collect(),
+        ),
+        Value::Array(values) => values.iter().map(comparable).collect(),
+        Value::String(text) if text.starts_with('{') => {
+            serde_json::from_str(text).map_or_else(|_| value.clone(), |inner| comparable(&inner))
+        }
+        _ => value.clone(),
+    }
+}
+
 #[test]
 fn guarded_typed_sources_and_serialized_answers() {
     tauri::async_runtime::block_on(async {
-        let output = std::env::var_os("KAREERO_LETTER_COMPARISON_OUTPUT");
-        let fixture_has_employer = std::env::var_os("KAREERO_LETTER_COMPARISON_EMPLOYER").is_some();
         let mut records = serde_json::Map::new();
         for (route, name) in ["retainedCampaign", "genericCampaign", "panta"]
             .into_iter()
             .enumerate()
         {
-            let root = tempfile::tempdir().unwrap();
-            let root = root.path();
-            let goal = Uuid::new_v4();
-            GoalStore::new(root)
-                .create_goal(CreateGoalInput {
-                    id: goal.to_string(),
-                    title: "Synthetic warehouse goal".into(),
-                    aim: None,
-                })
+            // A letter needs a named employer, so each way is checked without and with one.
+            for with_employer in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let root = root.path();
+                let goal = Uuid::new_v4();
+                GoalStore::new(root)
+                    .create_goal(CreateGoalInput {
+                        id: goal.to_string(),
+                        title: "Synthetic warehouse goal".into(),
+                        aim: None,
+                    })
+                    .unwrap();
+                let employer = "Synthetic employer";
+                let adoption = match (route, with_employer) {
+                    (0, false) => draft_order_fixture::current_campaign(root, goal, "42").await,
+                    (1, false) => draft_order_fixture::assessment_only(root, goal, "42").await,
+                    (_, false) => draft_order_fixture::retained_panta(root, goal).await,
+                    (0, true) => {
+                        draft_order_fixture::current_campaign_with_letter_employer(
+                            root, goal, employer,
+                        )
+                        .await
+                    }
+                    (1, true) => {
+                        draft_order_fixture::campaign_with_letter_employer(root, goal, employer)
+                            .await
+                    }
+                    (_, true) => {
+                        draft_order_fixture::panta_with_letter_employer(root, goal, employer).await
+                    }
+                };
+                let observation = campaign::with_draft_evidence(
+                    root,
+                    adoption.scope,
+                    adoption.assessment,
+                    |evidence| Ok(evidence.observation),
+                )
                 .unwrap();
-            let adoption = match route {
-                0 => draft_order_fixture::current_campaign(root, goal, "42").await,
-                1 => draft_order_fixture::assessment_only(root, goal, "42").await,
-                _ => draft_order_fixture::retained_panta(root, goal).await,
-            };
-            let observation = campaign::with_draft_evidence(
-                root,
-                adoption.scope,
-                adoption.assessment,
-                |evidence| Ok(evidence.observation),
-            )
-            .unwrap();
-            let mut input = input(root);
-            input.expected_applicant.vacancy = VacancyBinding {
-                scope: adoption.scope,
-                assessment: adoption.assessment,
-                selection: adoption.selection,
-                publication: ObservationVersion::from(&observation),
-            };
-            if route != 1 {
-                let first = confirm(root, "Selected first.");
-                let second = confirm(root, "Selected second.");
-                confirm(root, "Unselected private fact.");
-                input.facts = vec![second, first];
-                input.literal = Some(import(root, "work-log.txt"));
-                import(root, "another-version.md");
-                input.posting_span = Some(ByteSpan {
-                    start: 0,
-                    end: observation.text.char_indices().nth(10).unwrap().0,
-                });
-            }
-            let time = Cell::new(ReviewTime::now());
-            let destination = destination(&input, time.get().monotonic + Duration::from_secs(30));
-            let worker = worker(&destination, time.get().monotonic, destination.expires_at);
-            let visit = Uuid::new_v4();
-            let mut owner = Owner {
-                visit,
-                physical_root: Uuid::new_v4(),
-                continuity: Uuid::new_v4(),
-                deadline: destination.expires_at,
-                input,
-                destination: destination.clone(),
-                worker: &worker,
-                time: &time,
-                reads: 0,
-                change_at: 0,
-                change: Change::None,
-                second_version: None,
-            };
-            let before = capture(root);
-            let body = std::cell::RefCell::new(Vec::new());
-            let wire = measured_review(&mut owner, visit, &worker, |disclosure| {
-                body.borrow_mut()
-                    .extend_from_slice(disclosure.request.body());
-                Ok(measurement(&worker, disclosure, Instant::now(), 7680))
-            });
-            assert_eq!(capture(root), before);
-            let value: Value = serde_json::from_slice(&wire).unwrap();
-            if fixture_has_employer {
-                assert_eq!(value["outcome"], "available", "{name}: {value}");
-                records.insert(name.into(), json!({"answer":String::from_utf8(wire).unwrap(),"request":String::from_utf8(body.into_inner()).unwrap()}));
-            } else {
-                assert_eq!(value, json!({"outcome":"inputs"}));
-                assert!(body.into_inner().is_empty());
-            }
-            let vacancy = root.join("goal-vacancies.sqlite3");
-            let moved = root.join("held-vacancies.sqlite3");
-            fs::rename(&vacancy, &moved).unwrap();
-            for pristine in [false, true] {
-                if pristine {
-                    fs::File::create_new(&vacancy).unwrap();
+                let mut input = input(root);
+                input.expected_applicant.vacancy = VacancyBinding {
+                    scope: adoption.scope,
+                    assessment: adoption.assessment,
+                    selection: adoption.selection,
+                    publication: ObservationVersion::from(&observation),
+                };
+                if route != 1 {
+                    let first = confirm(root, "Selected first.");
+                    let second = confirm(root, "Selected second.");
+                    confirm(root, "Unselected private fact.");
+                    input.facts = vec![second, first];
+                    input.literal = Some(import(root, "work-log.txt"));
+                    import(root, "another-version.md");
+                    input.posting_span = Some(ByteSpan {
+                        start: 0,
+                        end: observation.text.char_indices().nth(10).unwrap().0,
+                    });
                 }
+                let time = Cell::new(ReviewTime::now());
+                let destination =
+                    destination(&input, time.get().monotonic + Duration::from_secs(30));
+                let worker = worker(&destination, time.get().monotonic, destination.expires_at);
+                let visit = Uuid::new_v4();
+                let mut owner = Owner {
+                    visit,
+                    physical_root: Uuid::new_v4(),
+                    continuity: Uuid::new_v4(),
+                    deadline: destination.expires_at,
+                    input,
+                    destination: destination.clone(),
+                    worker: &worker,
+                    time: &time,
+                    reads: 0,
+                    change_at: 0,
+                    change: Change::None,
+                    second_version: None,
+                };
                 let before = capture(root);
-                assert_eq!(
-                    decoded(measured_review(&mut owner, visit, &worker, |_| panic!(
-                        "source hold cannot count"
-                    ))),
-                    json!({"outcome":"inputs"})
-                );
+                let body = std::cell::RefCell::new(Vec::new());
+                let wire = measured_review(&mut owner, visit, &worker, |disclosure| {
+                    body.borrow_mut()
+                        .extend_from_slice(disclosure.request.body());
+                    Ok(measurement(&worker, disclosure, Instant::now(), 7680))
+                });
                 assert_eq!(capture(root), before);
-                assert_eq!(vacancy.exists(), pristine);
+                let value: Value = serde_json::from_slice(&wire).unwrap();
+                if with_employer {
+                    assert_eq!(value["outcome"], "available", "{name}: {value}");
+                    records.insert(name.into(), json!({"answer":String::from_utf8(wire).unwrap(),"request":String::from_utf8(body.into_inner()).unwrap()}));
+                } else {
+                    assert_eq!(value, json!({"outcome":"inputs"}));
+                    assert!(body.into_inner().is_empty());
+                }
+                let vacancy = root.join("goal-vacancies.sqlite3");
+                let moved = root.join("held-vacancies.sqlite3");
+                fs::rename(&vacancy, &moved).unwrap();
+                for pristine in [false, true] {
+                    if pristine {
+                        fs::File::create_new(&vacancy).unwrap();
+                    }
+                    let before = capture(root);
+                    assert_eq!(
+                        decoded(measured_review(&mut owner, visit, &worker, |_| panic!(
+                            "source hold cannot count"
+                        ))),
+                        json!({"outcome":"inputs"})
+                    );
+                    assert_eq!(capture(root), before);
+                    assert_eq!(vacancy.exists(), pristine);
+                }
             }
         }
-        if let Some(output) = output {
-            let scenario = Scenario::new();
-            for (name, change, tokens) in [
-                ("enrollment", Change::EnrollmentMissing, 7680),
-                ("selection", Change::Selection, 7680),
-                ("modelChoice", Change::ModelChoiceMissing, 7680),
-                ("modelProof", Change::Connection, 7680),
-                ("inputs", Change::EnclosingFailure, 7680),
-                ("capacity", Change::None, 7681),
-            ] {
-                records.insert(name.into(), json!({"answer":String::from_utf8(scenario.review(2, change, tokens)).unwrap()}));
-            }
-            fs::write(output, serde_json::to_vec(&records).unwrap()).unwrap();
+        let scenario = Scenario::new();
+        for (name, change, tokens) in [
+            ("enrollment", Change::EnrollmentMissing, 7680),
+            ("selection", Change::Selection, 7680),
+            ("modelChoice", Change::ModelChoiceMissing, 7680),
+            ("modelProof", Change::Connection, 7680),
+            ("inputs", Change::EnclosingFailure, 7680),
+            ("capacity", Change::None, 7681),
+        ] {
+            records.insert(
+                name.into(),
+                json!({"answer":String::from_utf8(scenario.review(2, change, tokens)).unwrap()}),
+            );
         }
+        same_as_recorded(
+            "answers.json",
+            include_str!("../../../tests/fixtures/local-letter-answers/answers.json"),
+            records,
+        );
     });
 }
 
@@ -780,9 +890,11 @@ fn structured_review_preserves_vacancy_and_employer_even_when_joined_attribution
             }
         }
     }
-    if let Some(output) = std::env::var_os("KAREERO_LETTER_COLLISION_OUTPUT") {
-        fs::write(output, serde_json::to_vec(&records).unwrap()).unwrap();
-    }
+    same_as_recorded(
+        "collisions.json",
+        include_str!("../../../tests/fixtures/local-letter-answers/collisions.json"),
+        records,
+    );
     for (key, actual, wanted) in expected {
         assert_eq!(actual, wanted, "{key}");
     }

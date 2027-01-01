@@ -1,0 +1,34 @@
+{
+ "sample": "telugu",
+ "script": "Telugu",
+ "language": "te",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Telugu"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "లావణ్య వనమాల"},
+  {"style": "body", "text": "కార్యాలయ నిర్వాహకురాలు, వెల్మోరా"},
+  {"style": "heading", "text": "అనుభవం"},
+  {"style": "body", "text": "2021 - 2026, కార్యాలయ నిర్వాహకురాలు, తమ్సారి సంస్థ"},
+  {"style": "body", "text": "నేను ఒక చిన్న బృందం రోజువారీ పనిని చూసుకుంటాను."},
+  {"style": "body", "text": "నేను ఆర్డర్లు పరిశీలించి వినియోగదారులకు జవాబు ఇస్తాను."},
+  {"style": "heading", "text": "విద్య"},
+  {"style": "body", "text": "2018, వ్యాపార నిర్వహణలో డిప్లొమా, ఓర్వేనా కళాశాల"},
+  {"style": "heading", "text": "భాషలు"},
+  {"style": "body", "text": "నేను తెలుగు మరియు ఇంగ్లీష్ మాట్లాడతాను."},
+  {"style": "body", "text": "నేను కొత్త సాఫ్ట్\u200cవేర్ త్వరగా నేర్చుకుంటాను."}
+ ],
+ "letter": [
+  {"style": "title", "text": "లావణ్య వనమాల"},
+  {"style": "body", "text": "తమ్సారి సంస్థ, వెల్మోరా వారికి"},
+  {"style": "body", "text": "గౌరవనీయులైన శ్రీమతి రెడ్డి గారికి,"},
+  {"style": "body", "text": "నేను మీ సంస్థలో పని చేయాలనుకుంటున్నాను. నాకు ఐదు సంవత్సరాల అనుభవం ఉంది. నేను మార్చి నుండి పని ప్రారంభించగలను. నేను ఒక చిన్న బృందం రోజువారీ పనిని చూసుకుంటాను. నేను ఆర్డర్లు పరిశీలించి వినియోగదారులకు జవాబు ఇస్తాను.", "may_wrap": true},
+  {"style": "body", "text": "మీ సమయానికి ధన్యవాదాలు."},
+  {"style": "body", "text": "భవదీయురాలు,"},
+  {"style": "body", "text": "లావణ్య వనమాల"}
+ ],
+ "hard_cases": [
+  {"name": "zero width non-joiner between a virama and the next consonant", "code_points": "U+0C4D U+200C U+0C35", "document": "cv", "line": 10}
+ ]
+}

@@ -116,15 +116,15 @@ struct RestartCase {
 }
 
 impl RestartCase {
-    fn isolated() -> Option<Self> {
-        let (location, config) = isolated_application_paths()?;
-        let root = location.parent()?.parent()?.to_owned();
+    fn isolated() -> Self {
+        let (location, config) = isolated_application_paths();
+        let root = location.parent().unwrap().parent().unwrap().to_owned();
         let uid = unsafe { libc::geteuid() };
         assert_ne!(uid, 0);
         for directory in [
             root.as_path(),
-            location.parent()?,
-            config.parent()?,
+            location.parent().unwrap(),
+            config.parent().unwrap(),
             &location,
         ] {
             let metadata = fs::symlink_metadata(directory).unwrap();
@@ -146,7 +146,7 @@ impl RestartCase {
             config,
         };
         case.old_item();
-        Some(case)
+        case
     }
 
     fn evidence_path(&self) -> PathBuf {
@@ -331,10 +331,9 @@ fn run_child(name: &str, phase: &str) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn lost_writing_reply_recovers_the_original_source_after_writer_exit() {
-    let Some(case) = RestartCase::isolated() else {
-        return;
-    };
+    let case = RestartCase::isolated();
     case.assert_fresh();
     eprintln!("WRITING_COMMAND_FIXTURE_ENTERED");
     run_child("write_direction_before_process_exit", "writer");
@@ -353,7 +352,7 @@ fn lost_writing_reply_recovers_the_original_source_after_writer_exit() {
 #[test]
 #[ignore = "started by the separate-process writing command case"]
 fn write_direction_before_process_exit() {
-    let case = RestartCase::isolated().expect("marked isolated writing case");
+    let case = RestartCase::isolated();
     case.assert_fresh();
     eprintln!("KAREERO_WRITING_CHILD writer-entered");
     let old_item = case.location.join("old-saved-item");
@@ -444,7 +443,7 @@ fn write_direction_before_process_exit() {
 #[test]
 #[ignore = "started after the writing command's original process has exited"]
 fn read_direction_after_writer_exit() {
-    let case = RestartCase::isolated().expect("marked isolated writing case");
+    let case = RestartCase::isolated();
     eprintln!("KAREERO_WRITING_CHILD reader-entered");
     let before = case.protected_hashes();
     let candidate = case.candidate(ApplicantSetupReviews::default());

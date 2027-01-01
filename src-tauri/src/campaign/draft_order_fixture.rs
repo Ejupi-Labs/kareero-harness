@@ -91,7 +91,23 @@ pub(crate) fn read_current_campaign_packet_candidate(
     packet_picker::execute(root, input, now())
 }
 
-#[cfg(target_os = "linux")]
+pub(crate) async fn current_campaign_with_letter_employer(
+    root: &Path,
+    goal: Uuid,
+    employer: &str,
+) -> Adoption {
+    campaign_adoption(
+        root,
+        goal,
+        "42",
+        true,
+        WAREHOUSE_TITLE,
+        DEFAULT_SOURCE_LIFETIME,
+        Some(employer),
+    )
+    .await
+}
+
 pub(crate) async fn campaign_with_letter_employer(
     root: &Path,
     goal: Uuid,
@@ -756,7 +772,6 @@ async fn retained_panta_for_posting_with_content(
     retained_panta_with_lifetime(root, goal, posting, content, DEFAULT_SOURCE_LIFETIME, None).await
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) async fn panta_with_letter_employer(
     root: &Path,
     goal: Uuid,

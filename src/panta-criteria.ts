@@ -13,7 +13,9 @@ export const pantaLocations = {
   remote_ch_eligible: 'Remote from Switzerland',
   multi_country_ch: 'Switzerland among several countries',
 };
-export type PantaCriteriaSnapshot = { goalId: string; revision: string; requestId: string | null; criteria: VacancyBrief | null };
+/** `copiedCriteria` came with a copy of the data. They are only for reading, never for use. */
+export type PantaCriteriaSnapshot = { goalId: string; revision: string; requestId: string | null; criteria: VacancyBrief | null;
+  copiedCriteria?: VacancyBrief };
 
 function fields(value: unknown, keys: string[]): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -35,7 +37,10 @@ export function isPantaCriteria(value: unknown): value is VacancyBrief {
     && typeof internshipOnly === 'boolean';
 }
 export function isPantaCriteriaSnapshot(value: unknown, goalId: string): value is PantaCriteriaSnapshot {
-  if (!isGoalId(goalId) || !fields(value, ['goalId', 'revision', 'requestId', 'criteria']) || value.goalId !== goalId) return false;
+  const copied = typeof value === 'object' && value !== null && Object.hasOwn(value, 'copiedCriteria');
+  if (!isGoalId(goalId) || !fields(value, ['goalId', 'revision', 'requestId', 'criteria', ...(copied ? ['copiedCriteria'] : [])])
+    || value.goalId !== goalId) return false;
+  if (copied && (value.revision === 'initial' || value.criteria !== null || !isPantaCriteria(value.copiedCriteria))) return false;
   if (value.revision === 'initial') return value.requestId === null && value.criteria === null;
   return isGoalId(value.revision) && isGoalId(value.requestId) && (value.criteria === null || isPantaCriteria(value.criteria));
 }

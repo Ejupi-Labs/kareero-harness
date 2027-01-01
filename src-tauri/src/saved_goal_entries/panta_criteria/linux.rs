@@ -195,11 +195,29 @@ struct Record {
     snapshot: Snapshot,
 }
 
+/// The one field read from a record before the rest of its shape is trusted.
+#[derive(Deserialize)]
+struct Written {
+    version: u64,
+}
+
 impl Record {
-    fn validate(&self, goal: &Goal, profile: &ProfileIdentity) -> Result<(), CriteriaError> {
+    fn parse(bytes: &[u8]) -> Result<Self, CriteriaError> {
+        if serde_json::from_slice::<Object<Written>>(bytes)
+            .is_ok_and(|Object(written)| written.version > u64::from(RECORD_VERSION))
+        {
+            return Err(CriteriaError::Later);
+        }
+        serde_json::from_slice::<Object<Self>>(bytes)
+            .map(|object| object.0)
+            .map_err(|_| CriteriaError::Unreadable)
+    }
+
+    /// Everything but the folder. A record in order here which names another
+    /// folder came with a copy of the profile.
+    fn validate(&self, goal: &Goal) -> Result<(), CriteriaError> {
         let snapshot = &self.snapshot;
         if self.version != RECORD_VERSION
-            || !self.profile.is_same_object(profile)
             || self.goal_created_at != goal.created_at
             || snapshot.goal_id != goal.id
             || uuid(&snapshot.revision).is_err()
@@ -215,7 +233,7 @@ impl Record {
                 .as_ref()
                 .is_some_and(|values| values.validate().is_err())
         {
-            return Err(CriteriaError::Unavailable);
+            return Err(CriteriaError::Unreadable);
         }
         Ok(())
     }
@@ -226,6 +244,8 @@ struct RecordFile {
     bytes: Vec<u8>,
     identity: Metadata,
     record: Record,
+    /// The record names another profile folder, so its values are not used.
+    copied: bool,
 }
 
 fn same_inode(left: &Metadata, right: &Metadata) -> bool {
@@ -327,7 +347,7 @@ impl Directory {
         };
         let observed = marker.metadata().map_err(unavailable)?;
         if !private_regular(&observed) || observed.len() > MAX_RECORD_BYTES {
-            return Err(CriteriaError::Unavailable);
+            return Err(CriteriaError::Unreadable);
         }
         let file = self
             .open(
@@ -356,11 +376,11 @@ impl Directory {
         {
             return Err(CriteriaError::Unavailable);
         }
-        let Object(record): Object<Record> =
-            serde_json::from_slice(&bytes).map_err(|_| CriteriaError::Unavailable)?;
-        record.validate(goal, &self.profile)?;
+        let record = Record::parse(&bytes)?;
+        record.validate(goal)?;
         Ok(Some(RecordFile {
             file,
+            copied: !record.profile.is_same_object(&self.profile),
             record,
             bytes,
             identity: after,
@@ -509,19 +529,35 @@ pub(crate) struct Receipt {
     entry: Uuid,
     goal: Arc<OriginalGoal>,
     pub(crate) snapshot: Snapshot,
+    /// Values of a copied record, sent only for the person to read.
+    copied: Option<Criteria>,
     record: Option<RecordFile>,
+}
+
+#[derive(Serialize)]
+struct Reply<'a> {
+    #[serde(flatten)]
+    snapshot: &'a Snapshot,
+    #[serde(rename = "copiedCriteria", skip_serializing_if = "Option::is_none")]
+    copied: Option<&'a Criteria>,
 }
 
 impl Receipt {
     fn new(handle: Uuid, entry: &Entry, saved: &Goal, record: Option<RecordFile>) -> Self {
-        let snapshot = record
+        let mut snapshot = record
             .as_ref()
             .map(|value| value.record.snapshot.clone())
             .unwrap_or_else(|| Snapshot::empty(saved));
+        let copied = if record.as_ref().is_some_and(|value| value.copied) {
+            snapshot.criteria.take()
+        } else {
+            None
+        };
         Self {
             entry: handle,
             goal: Arc::clone(&entry.goal),
             snapshot,
+            copied,
             record,
         }
     }
@@ -625,7 +661,11 @@ impl Entries {
                     .map(|stored| stored.record.snapshot.clone())
                     .unwrap_or_else(|| Snapshot::empty(&saved));
                 if current.request_id.as_deref() == Some(input.request_id.as_str()) {
-                    let previous = previous.as_ref().ok_or(CriteriaError::Unavailable)?;
+                    // A copied record's request was made for another folder.
+                    let previous = previous
+                        .as_ref()
+                        .filter(|stored| !stored.copied)
+                        .ok_or(CriteriaError::Stale)?;
                     if current.criteria != input.criteria
                         || previous.record.base_revision != input.expected_revision
                     {
@@ -663,7 +703,7 @@ impl Entries {
                         criteria: input.criteria,
                     },
                 };
-                next.validate(&saved, &directory.profile)?;
+                next.validate(&saved)?;
                 let record = directory.publish(&saved, previous.as_ref(), &next, verify_goal)?;
                 Ok(Receipt::new(handle, entry, &saved, Some(record)))
             },
@@ -687,8 +727,11 @@ impl Entries {
                     return Err(CriteriaError::Unavailable);
                 }
                 directory.verify_record(&saved, receipt.record.as_ref())?;
-                let encoded = serde_json::to_string(&receipt.snapshot)
-                    .map_err(|_| CriteriaError::Unavailable)?;
+                let encoded = serde_json::to_string(&Reply {
+                    snapshot: &receipt.snapshot,
+                    copied: receipt.copied.as_ref(),
+                })
+                .map_err(|_| CriteriaError::Unavailable)?;
                 Ok(tauri::ipc::Response::new(encoded))
             },
         )

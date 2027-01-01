@@ -1,0 +1,31 @@
+{
+ "sample": "korean",
+ "script": "Hangul",
+ "language": "ko",
+ "regional_form": "KR",
+ "direction": "ltr",
+ "fonts": ["Noto Sans CJK KR"],
+ "breaks_without_space": true,
+ "cv": [
+  {"style": "title", "text": "한서윤"},
+  {"style": "body", "text": "사무 책임자, 벨모라시"},
+  {"style": "heading", "text": "경력"},
+  {"style": "body", "text": "2021 - 2026, 사무 책임자, 탐사리 주식회사"},
+  {"style": "body", "text": "작은 팀의 일상 업무를 맡고 있습니다."},
+  {"style": "body", "text": "주문을 확인하고 고객에게 답변합니다."},
+  {"style": "heading", "text": "학력"},
+  {"style": "body", "text": "2018, 경영학 수료증, 오르베나 전문대학"},
+  {"style": "heading", "text": "언어"},
+  {"style": "body", "text": "한국어와 영어를 할 수 있습니다."}
+ ],
+ "letter": [
+  {"style": "title", "text": "한서윤"},
+  {"style": "body", "text": "벨모라시 탐사리 주식회사 귀중"},
+  {"style": "body", "text": "채용 담당자님께"},
+  {"style": "body", "text": "귀사에서 일하고 싶습니다. 사무 경력이 오 년 있습니다. 삼월부터 근무할 수 있습니다. 작은 팀의 일상 업무를 맡고 있습니다. 주문을 확인하고 고객에게 답변합니다.", "may_wrap": true},
+  {"style": "body", "text": "시간을 내주셔서 감사합니다."},
+  {"style": "body", "text": "올림"},
+  {"style": "body", "text": "한서윤"}
+ ],
+ "hard_cases": []
+}

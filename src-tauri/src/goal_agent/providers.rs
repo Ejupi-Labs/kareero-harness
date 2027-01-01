@@ -63,6 +63,8 @@ pub(super) struct Connections<'a> {
     admission_pause: Option<private_sqlite::MailAdmissionPhase>,
     #[cfg(all(test, target_os = "linux"))]
     legacy_transport_fixture: bool,
+    #[cfg(test)]
+    earlier_approval_offer: bool,
 }
 
 impl<'a> Connections<'a> {
@@ -77,6 +79,8 @@ impl<'a> Connections<'a> {
             admission_pause: None,
             #[cfg(all(test, target_os = "linux"))]
             legacy_transport_fixture: false,
+            #[cfg(test)]
+            earlier_approval_offer: false,
         }
     }
 
@@ -89,6 +93,15 @@ impl<'a> Connections<'a> {
         Self {
             receiver: Some(receiver),
             ..Self::new(root, goal)
+        }
+    }
+
+    /// Make an approval for one employer, as versions which offered it saved it.
+    #[cfg(test)]
+    pub(super) fn offering_one_employer(self) -> Self {
+        Self {
+            earlier_approval_offer: true,
+            ..self
         }
     }
 
@@ -349,6 +362,7 @@ fn mail_outcome(response: DeliveryOutcome) -> MailResult {
     match response {
         DeliveryOutcome::Sent { provider_ref } => MailResult::Sent(provider_ref),
         DeliveryOutcome::NotSent => MailResult::NotSent,
+        DeliveryOutcome::NotConnected => MailResult::NotConnected,
         DeliveryOutcome::Uncertain => MailResult::Uncertain,
     }
 }
@@ -356,6 +370,10 @@ fn mail_outcome(response: DeliveryOutcome) -> MailResult {
 impl Mail for Connections<'_> {
     #[cfg(target_os = "linux")]
     fn expiring_ready(&self) -> bool {
+        #[cfg(test)]
+        if self.earlier_approval_offer {
+            return true;
+        }
         with_admitted_mail_history(self.root, |held| {
             ProviderStore::verify_current_gmail_catalog(held.catalog())
                 .map_err(|_| private_sqlite::PrivateStoreUnavailable)?;
@@ -371,6 +389,10 @@ impl Mail for Connections<'_> {
 
     #[cfg(not(target_os = "linux"))]
     fn expiring_ready(&self) -> bool {
+        #[cfg(test)]
+        if self.earlier_approval_offer {
+            return true;
+        }
         false
     }
 

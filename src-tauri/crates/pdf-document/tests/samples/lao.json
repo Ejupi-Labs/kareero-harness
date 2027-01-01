@@ -1,0 +1,34 @@
+{
+ "sample": "lao",
+ "script": "Lao",
+ "language": "lo",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Lao"],
+ "breaks_without_space": true,
+ "cv": [
+  {"style": "title", "text": "ນາງ ຄ\u0eb3ແພງ ປ່າຫຼວງ"},
+  {"style": "body", "text": "ຜູ້ຈັດການຫ້ອງການ ເວນໂມລາ"},
+  {"style": "heading", "text": "ປະສົບການ"},
+  {"style": "body", "text": "2021 - 2026 ຜູ້ຈັດການຫ້ອງການ ບໍລິສັດ ຕ\u0eb3ຊາລີ"},
+  {"style": "body", "text": "ຂ້ອຍເບິ່ງແຍງວຽກປະຈ\u0eb3ວັນຂອງທີມນ້ອຍ"},
+  {"style": "body", "text": "ຂ້ອຍກວດຄ\u0eb3ສັ່ງຊື້ ແລະ ຕອບລູກຄ້າ"},
+  {"style": "heading", "text": "ການສຶກສາ"},
+  {"style": "body", "text": "2018 ປະກາສະນີຍະບັດ ການບໍລິຫານທຸລະກິດ ວິທະຍາໄລ ອໍເວນາ"},
+  {"style": "heading", "text": "ພາສາ"},
+  {"style": "body", "text": "ຂ້ອຍເວົ້າພາສາລາວ ແລະ ພາສາອັງກິດ"}
+ ],
+ "letter": [
+  {"style": "title", "text": "ນາງ ຄ\u0eb3ແພງ ປ່າຫຼວງ"},
+  {"style": "body", "text": "ເຖິງ ບໍລິສັດ ຕ\u0eb3ຊາລີ ເວນໂມລາ"},
+  {"style": "body", "text": "ຮຽນ ທ່ານນາງ ສຸດາ"},
+  {"style": "body", "text": "ຂ້ອຍຢາກເຮັດວຽກກັບບໍລິສັດຂອງທ່ານ ຂ້ອຍມີປະສົບການຫ້າປີ ຂ້ອຍເລີ່ມວຽກໄດ້ໃນເດືອນມີນາ ຂ້ອຍເບິ່ງແຍງວຽກປະຈ\u0eb3ວັນຂອງທີມນ້ອຍ ຂ້ອຍກວດຄ\u0eb3ສັ່ງຊື້ ແລະ ຕອບລູກຄ້າ", "may_wrap": true},
+  {"style": "body", "text": "ຂອບໃຈທີ່ສະລະເວລາ"},
+  {"style": "body", "text": "ດ້ວຍຄວາມນັບຖື"},
+  {"style": "body", "text": "ນາງ ຄ\u0eb3ແພງ ປ່າຫຼວງ"}
+ ],
+ "hard_cases": [
+  {"name": "Lao vowel am", "code_points": "U+0EB3", "document": "cv", "line": 0},
+  {"name": "tone mark", "code_points": "U+0EC9", "document": "cv", "line": 1}
+ ]
+}

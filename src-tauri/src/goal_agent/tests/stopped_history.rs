@@ -151,7 +151,18 @@ fn stopped_history_child() {
         record_call();
         pause::cut_power(&work("paused").unwrap());
     }
-    if step == "save" {
+    if step == "slow" {
+        save_slowly(&root);
+        return;
+    }
+    if step == "rhythm" || step == "nonstop" {
+        keep_saving(&root, step == "rhythm");
+        return;
+    }
+    if step == "exclude" {
+        pause::arm(HISTORY, cut(), &work("paused").unwrap());
+        exclude(&root).unwrap();
+    } else if step == "save" {
         pause::arm(HISTORY, cut(), &work("paused").unwrap());
         save_note(&root, "An unfinished note.").unwrap();
     } else {
@@ -263,6 +274,40 @@ fn an_interrupted_first_save_leaves_a_history_which_reads_and_saves() {
         assert!(!f.root().join(JOURNAL).exists());
         assert_eq!(f.session(FIRST).revision, 0);
         assert_eq!(save_note(f.root(), "Saved.").unwrap().revision, 1);
+    }
+}
+
+fn exclude(root: &Path) -> Result<serde_json::Value> {
+    crate::goal_agent::employer_exclusions::execute(
+        root,
+        crate::goal_agent::employer_exclusions::Input::Add {
+            goal_id: FIRST.into(),
+            name: "Excluded employer".into(),
+            domain: None,
+            all_goals: true,
+            vacancy_id: None,
+            include_board: false,
+        },
+    )
+}
+
+#[test]
+fn a_history_stopped_while_it_gains_exclusions_keeps_every_record() {
+    for cut in Cut::BOTH {
+        let work = tempfile::tempdir().unwrap();
+        let f = Fixture::new();
+        let (first, _) = two_approvals(&f);
+        send(f.root(), &FakeMail::default(), &first).unwrap();
+        let before = claims(f.root());
+        start(CHILD, "exclude", work.path(), f.root(), cut).kill();
+        restart(f.root());
+        assert_eq!(claims(f.root()), before);
+        assert_eq!(
+            f.session(FIRST).applications[0].status,
+            DeliveryStatus::Sent
+        );
+        exclude(f.root()).unwrap();
+        assert_eq!(claims(f.root()), before);
     }
 }
 
@@ -547,4 +592,144 @@ fn a_start_without_a_profile_creates_nothing() {
     let root = parent.path().join("absent");
     recover_stopped_application_history(&root);
     assert!(!root.exists());
+}
+
+/// How long the slow save lasts: two turns of the repair and more.
+const SLOW_SAVE: Duration = Duration::from_secs(9);
+const SLOW_NOTE: &str = "A slow save ended by itself.";
+
+/// One ordinary save which is alive and takes long.
+fn save_slowly(root: &Path) {
+    Store::new(root)
+        .checkpoint(FIRST, |tx, session| {
+            // The journal exists from the first change on.
+            tx.execute("UPDATE sessions SET state=state WHERE goal_id=?1", [FIRST])?;
+            fs::write(work("paused").unwrap(), b"saving").unwrap();
+            std::thread::sleep(SLOW_SAVE);
+            session.event("note", SLOW_NOTE)
+        })
+        .unwrap();
+}
+
+/// Save another goal again and again, until the parent says to stop.
+fn keep_saving(root: &Path, with_pauses: bool) {
+    let mut saved = false;
+    while !work("stop").unwrap().exists() {
+        let note = UpdateAction::SaveContext {
+            note: "Another goal.".into(),
+        };
+        let done = Store::new(root).read(SECOND).and_then(|session| {
+            update(
+                root,
+                &FakeMail::default(),
+                UpdateInput {
+                    goal_id: SECOND.into(),
+                    request_id: new_id(),
+                    expected_revision: session.revision,
+                    action: note,
+                },
+            )
+        });
+        // The other process may be saving, and then this save is refused.
+        if done.is_ok() && !saved {
+            saved = true;
+            fs::write(work("paused").unwrap(), b"saving").unwrap();
+        }
+        if with_pauses {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+}
+
+/// Another process stops in the middle of a save and leaves its journal.
+pub(crate) fn leave_a_stopped_save(root: &Path, cut: Cut) {
+    let work = tempfile::tempdir().unwrap();
+    start(CHILD, "save", work.path(), root, cut).kill();
+    assert!(root.join(JOURNAL).exists());
+}
+
+/// Gmail answers while another process is in the middle of a save.
+struct AnswersBesideASave<'a> {
+    mail: FakeMail,
+    work: &'a Path,
+    root: &'a Path,
+    /// Where that process is killed. `None` leaves it alive and slow.
+    dies_at: Option<Cut>,
+    alive: std::sync::Mutex<Option<Held>>,
+}
+impl Mail for AnswersBesideASave<'_> {
+    fn account(&self, id: &str, generation: &str) -> Result<Account> {
+        self.mail.account(id, generation)
+    }
+    async fn send(&self, message: Envelope) -> MailResult {
+        match self.dies_at {
+            Some(cut) => leave_a_stopped_save(self.root, cut),
+            None => {
+                let held = start(CHILD, "slow", self.work, self.root, Cut::Pages);
+                *self.alive.lock().unwrap() = Some(held);
+            }
+        }
+        self.mail.send(message).await
+    }
+    async fn reconcile(&self, lookup: Lookup) -> MailResult {
+        self.mail.reconcile(lookup).await
+    }
+}
+
+#[test]
+fn the_answer_is_saved_although_a_process_died_or_is_slow_in_its_save() {
+    for dies_at in [Some(Cut::Journal), Some(Cut::Pages), None] {
+        let work = tempfile::tempdir().unwrap();
+        let f = Fixture::new();
+        let (first, _) = two_approvals(&f);
+        let mail = AnswersBesideASave {
+            mail: FakeMail::default(),
+            work: work.path(),
+            root: f.root(),
+            dies_at,
+            alive: std::sync::Mutex::new(None),
+        };
+        let session = send(f.root(), &mail, &first).unwrap();
+        assert_eq!(session.applications[0].status, DeliveryStatus::Sent);
+        assert_eq!(mail.mail.sends.load(Ordering::SeqCst), 1);
+        assert_eq!(claims(f.root()), (1, 1));
+        assert!(!f.root().join(JOURNAL).exists());
+        if let Some(mut held) = mail.alive.lock().unwrap().take() {
+            // Its save was never ended for it: it finished and is still there.
+            assert!(held.0.wait().unwrap().success());
+            let events = f.session(FIRST).events;
+            assert!(events.iter().any(|event| event.detail == SLOW_NOTE));
+        }
+    }
+}
+
+#[test]
+fn a_reviewed_send_beside_a_saving_process_goes_through_or_claims_nothing() {
+    for step in ["rhythm", "nonstop"] {
+        for _ in 0..3 {
+            let work = tempfile::tempdir().unwrap();
+            let f = Fixture::new();
+            let (first, _) = two_approvals(&f);
+            let mut saver = start(CHILD, step, work.path(), f.root(), Cut::Pages);
+            let mail = FakeMail::default();
+            let outcome = send(f.root(), &mail, &first);
+            fs::write(work.path().join("stop"), b"stop").unwrap();
+            assert!(saver.0.wait().unwrap().success());
+            let sends = mail.sends.load(Ordering::SeqCst);
+            let status = f.session(FIRST).applications[0].status;
+            if step == "rhythm" || sends > 0 {
+                assert_eq!(outcome.unwrap().applications[0].status, status);
+                assert_eq!(status, DeliveryStatus::Sent);
+                assert_eq!(sends, 1);
+                assert_eq!(claims(f.root()), (1, 1));
+            } else {
+                // Refused, or closed because its claim could not be confirmed.
+                assert!(matches!(
+                    status,
+                    DeliveryStatus::Approved | DeliveryStatus::NotSent
+                ));
+                assert_eq!(claims(f.root()), (0, 0));
+            }
+        }
+    }
 }

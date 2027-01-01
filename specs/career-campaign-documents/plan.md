@@ -125,21 +125,23 @@ Reuse the [recovery boundary](contracts/finish-a-captured-application.md) withou
 
 A process that is killed, crashes or loses power while saving leaves a rollback journal beside the store. The stores for saved documents, history drafts, document packets and reviewed materials must open again afterwards, with every finished save intact and only the unfinished save missing.
 
-`src-tauri/src/stopped_save.rs` ends such a save for one store, named by its folder, file name and application id. Every ordinary opening of the four stores calls it before it looks for sidecar files, for reading as well as for writing. Another ordinary rollback-mode store can call the same function with its own name and application id.
+`src-tauri/crates/ordinary-store/src/stopped_save.rs` ends such a save for one store, named by its folder, file name and application id. Every ordinary opening of the four stores calls it before it looks for sidecar files, for reading as well as for writing. Another ordinary rollback-mode store can call the same function with its own name and application id.
 
 The function acts only when all of the following hold. Otherwise it changes no byte and the store stays refused.
 
 - There is no `-wal` or `-shm` file.
 - The store and the journal are regular files owned by this user, private to this user and with a single link.
 - The journal starts with the SQLite journal signature, or with zeros because it was never synced. An empty journal counts as never synced. Any other content is unknown.
-- The store is empty, which only a stop during its first save leaves behind, or its header is a rollback-mode SQLite header with the expected application id. The header is read through SQLite's own file handle.
-- A synced journal has the store's page size, and where it kept the first page, the store holds that page's change counter or the next one. A journal left by a later copy of the store differs. Two copies whose counters happen to match cannot be told apart.
+- The store is empty beside a journal which records no pages, which only a stop during its first save leaves behind, or its header is a rollback-mode SQLite header with the expected application id. The header is read through SQLite's own file handle. An empty store beside a journal which records pages is refused, whether that journal was synced or not.
+- A synced journal has the store's page size, and where it kept the first page, the store holds that page's change counter or the next one. A synced journal which records no pages was left by a first save, so the store beside it must have a change counter of one. A journal left by a later copy of the store differs. Two copies whose counters happen to match cannot be told apart.
 
 SQLite then takes its writer lock and rolls a synced journal back itself. A journal that was never synced changed nothing in the store and SQLite ignores it, so the function removes it by committing one write that keeps every stored value. If another process holds the writer, the function changes nothing and answers busy. The command reports the store's existing unavailable result and the same request succeeds once that save has finished.
 
 A catalogue upgrade that runs inside a save is rolled back the same way, to the earlier catalogue and its rows.
 
-Passive readers that promise never to write do not end a stopped save. They refuse until an ordinary opening of that store has ended it. A store that was still being created stays empty after the roll back, and the next save creates it.
+[Finish a stopped first save](../finish-a-stopped-first-save/spec.md) keeps this step in a shared crate and also requires a rule for a first save: an unfinished one reads as an empty list, the next save or two-column save fills it, the start of each process ends leftovers, and these stores save with `fullfsync`. Only the shared step is built for these four stores. The rest is not built yet: see [tasks](../finish-a-stopped-first-save/tasks.md).
+
+Passive readers that promise never to write do not end a stopped save. They refuse until an ordinary opening of that store has ended it. An unfinished first save is the exception: once [that rule](../finish-a-stopped-first-save/spec.md#one-shared-rule) is built, a reader answers it as nothing saved and writes nothing. A store that was still being created stays empty after the roll back, and the next save creates it.
 
 ### Verification
 

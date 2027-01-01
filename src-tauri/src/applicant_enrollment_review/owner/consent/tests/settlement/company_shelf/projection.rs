@@ -486,10 +486,9 @@ fn fixture_distinct_current(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let receipt = confirm_with_original_writing(&location, &config);
     let native = FirstApplicantAuthority::new(config.clone());
     let [first, second, empty] = std::array::from_fn(|_| {

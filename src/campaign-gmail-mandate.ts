@@ -42,9 +42,13 @@ type Attempt = {
 };
 type Mandate = {
   id: string; revision: number; status: string; review: Review; used: number; nextAt: number;
-  lastCheck?: { reason?: string }; attempts: Attempt[];
+  lastCheck?: { reason?: string }; passedBy?: { title: string; employer: string; reason: string; exclusion?: string; at: number }[]; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
 };
-type List = { status: 'listed'; campaigns: CampaignClass[]; instructions?: ObservedInstruction[]; mandates: Mandate[] };
+type List = {
+  status: 'listed'; campaigns: CampaignClass[]; instructions?: ObservedInstruction[]; mandates: Mandate[];
+  /** Whether this build can send for an approval which names one employer. */
+  oneEmployer?: boolean; workerCommand?: string | null;
+};
 type ReviewReply = { status: 'review'; reviewDigest: string; review: Review };
 type Options = {
   goal: Goal; readChoices: ReadAgentChoices; makeId: () => string; back: () => void; call?: Invoke;
@@ -56,9 +60,26 @@ const command = 'manage_goal_gmail_mandate';
 const futureScope = 'future-verified-employers';
 const statuses: Record<string, string> = {
   active: 'Active', paused: 'Paused', revoked: 'Revoked', expired: 'Expired', cap_reached: 'Attempt cap reached',
+  cannot_send: 'Cannot send in this version', held: 'Approved, cannot send now', not_running: 'Approved, no recent check',
   uncertain: 'Outcome uncertain', not_sent: 'Not sent', connector_accepted: 'Accepted by Gmail',
 };
+const waiting: Record<string, string> = {
+  background_off: 'Background search is off for this campaign. Choose Run settings, then Allow background search.',
+  campaign_paused: 'This campaign is paused. Choose Run settings, then Resume campaign.',
+  campaign_revoked: 'This campaign revision has been revoked. Revoke this approval, then approve one for a current campaign.',
+  campaign_expired: 'This campaign revision has expired. Revoke this approval, then approve one for a current campaign.',
+  campaign_changed: 'The campaign or its criteria changed. Revoke this approval, then review the current campaign.',
+  campaign_unreadable: 'Kareero could not read this campaign just now. Choose Refresh.',
+  account_disconnected: 'Kareero cannot use the Gmail account approved here, so nothing is sent. Choose Refresh. If you disconnected it or signed in again, revoke this approval and approve a new one.',
+  employer_excluded: 'This approval writes to an employer you excluded. Revoke it, or allow the employer again under Excluded employers on the goal page.',
+  employer_exclusions_need_domains: 'While you exclude an employer, an approval for new employers must be limited to named email domains. Revoke it and approve one with domains, or allow the employer again under Excluded employers on the goal page.',
+  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sends nothing. Open Excluded employers on this goal and remove any entry which cannot be read. If the list does not open, close Kareero and open it again.',
+};
 const errors: Record<string, string> = {
+  one_employer_cannot_send: 'Kareero cannot send for one named employer in this version. Set up New verified employers, which you can limit to named email domains.',
+  employer_approval_still_open: 'Another approval for this employer is still open. Revoke it first.',
+  account_unavailable: 'The approved Gmail account could not be used. Check it under Settings, then revoke this approval and approve a new one if you signed in again.',
+  connection_unavailable: 'Gmail is not connected. Connect it under Settings. A new sign-in needs a new approval.',
   candidate_outside_class: 'The vacancy or its application instructions fell outside this approval.',
   employer_has_specific_approval: 'This employer has a separate board approval and is outside this scope.',
   duplicate_application: 'An earlier application already covers this publication.',
@@ -75,7 +96,20 @@ const errors: Record<string, string> = {
   review_unavailable: 'This review expired or was already used. Refresh before continuing.',
   stale_revision: 'Another window changed this approval. Refresh before continuing.',
   write_outcome_unknown: 'The outcome could not be confirmed. Refresh to see the saved state.',
+  employer_excluded: 'The vacancy is from an employer you excluded. Nothing was sent.',
+  employer_match_needs_answer: 'The latest vacancy’s employer has a name like one you excluded. Kareero sent nothing and passed it by. If it is a different employer, review and send it yourself.',
+  employer_unknown: 'The latest vacancy does not name its employer and you excluded at least one. Kareero sent nothing and passed it by. To apply, review and send it yourself.',
+  employer_exclusions_need_domains: 'While you exclude an employer, an approval for any email domain waits. Revoke it and approve one with named domains, or allow the employer again.',
+  employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sent nothing. Open Excluded employers on this goal and remove any entry which cannot be read. If the list does not open, close Kareero and open it again.',
 };
+/** Why a vacancy was passed by, naming the exclusion which the employer matched or resembles. */
+function passedByReason(reason: string, exclusion?: string) {
+  if (reason === 'employer_excluded') return exclusion ? `covered by your exclusion “${exclusion}”` : 'an employer you excluded';
+  if (reason === 'employer_match_needs_answer') {
+    return exclusion ? `a name like your exclusion “${exclusion}”` : 'a name like one you excluded';
+  }
+  return reason === 'employer_unknown' ? 'no employer named' : undefined;
+}
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const stamp = (seconds: number) => new Date(seconds * 1000).toLocaleString();
 const reviewWindowOpen = (review: Review) => review.confirmUntil > Math.floor(Date.now() / 1000);
@@ -120,6 +154,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   let staged: ReviewReply | null = null;
   let stagedProblem: string | undefined;
   let confirmId: string | null = null;
+  let confirmInclude: string | null = null;
   let focusAfter: (() => void) | undefined;
   let refreshSetup: (() => void) | undefined;
   let setupAvailable = false;
@@ -554,6 +589,27 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     return group;
   }
 
+  /** An ended approval for one employer keeps it out of the wider scope until the person says otherwise. */
+  function inclusion(mandate: Mandate, include: () => void): HTMLElement[] {
+    if (mandate.employerReleased) return [el('p', 'This employer is no longer held by this approval.')];
+    const held = el('p', 'This approval still keeps this employer out of New verified employers.');
+    const actions = el('div', undefined, 'actions');
+    const choose = (id: string | null, focus: string) => {
+      if (busy) return;
+      confirmInclude = id;
+      showApprovals();
+      Array.from(approvals.querySelectorAll('button')).find(item => item.textContent === focus)?.focus();
+    };
+    if (confirmInclude === mandate.id) {
+      actions.append(button('Confirm: include this employer', () => { confirmInclude = null; include(); }),
+        button('Keep it held', () => choose(null, 'Include this employer again')));
+    } else {
+      actions.append(button('Include this employer again', () => choose(mandate.id, 'Confirm: include this employer')));
+    }
+    for (const action of actions.querySelectorAll('button')) action.disabled = !approvalsCurrent;
+    return confirmInclude === mandate.id ? [held, el('p', 'If you include it, an approval for new verified employers may send this employer applications for its matching vacancies, also ones found earlier and not yet considered. Including it sends nothing by itself and cannot be undone, and this approval stays revoked. The wider approval cannot be narrowed again: you can only pause or revoke it, or exclude the employer.'), actions] : [held, actions];
+  }
+
   function showApprovals() {
     const content = doc.createDocumentFragment();
     content.append(el('h2', 'Saved approvals'));
@@ -567,18 +623,32 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       entry.append(el('h3', draft.futureEmployers ? 'New verified employers' : draft.mailbox), el('p',
         `${mandate.review.class.query} · ${draft.futureEmployers ? 'Verified Greenhouse offers' : 'Greenhouse board ' + draft.tenant}`), el('p',
         `Gmail approval · ${statusText} · ${mandate.used} of ${mandate.review.draft.maxAttempts} attempts used`, 'agent-state'));
-      if (approvalsCurrent && (mandate.status === 'active' || mandate.status === 'paused')) {
+      const running = ['active', 'held', 'not_running'].includes(mandate.status);
+      if (mandate.status === 'cannot_send') entry.append(el('p', 'Nothing is sent for this approval. This version of Kareero cannot guard the record of a send to one named employer. Revoke it. To have applications sent without asking each time, set up New verified employers, which you can limit to named email domains. This employer stays outside that approval until you include it.'));
+      if (mandate.status === 'held') entry.append(el('p', waiting[mandate.holdReason ?? ''] ?? 'The campaign for this approval cannot be used now.'));
+      if (mandate.status === 'not_running') {
+        const command = listing?.workerCommand;
+        entry.append(el('p', (mandate.lastCheck ? 'No check of this approval is recorded in the last few minutes.'
+          : 'No check of this approval is recorded yet.') + ' A running worker checks within about a minute, then choose Refresh. '
+          + (command ? 'If none is running, start it in a terminal with this command and keep the terminal open.'
+            + (command.includes('.app/') ? ' Change the path if Kareero is installed somewhere else.' : '')
+            : 'If none is running, open Run settings and start the worker on this device.')));
+        if (command) entry.append(el('code', command, 'agent-verbatim'));
+      }
+      if (approvalsCurrent && (running || mandate.status === 'paused')) {
         const { class: approved, draft } = mandate.review;
         if (draft.campaignId === approved.campaignId && draft.campaignRevision === approved.revision) {
           entry.append(execution.section(approved, 'saved-' + mandate.id));
         } else entry.append(el('p', 'The campaign revision for this approval could not be verified.'));
       }
-      if (mandate.status === 'active') entry.append(el('p', `Earliest time allowed by this approval is ${stamp(mandate.nextAt)}. A qualifying vacancy and a running worker are required.`));
+      if (mandate.status === 'active' || mandate.status === 'not_running') entry.append(el('p', `Earliest time allowed by this approval is ${stamp(mandate.nextAt)}. A qualifying vacancy and a running worker are required.`));
       if (mandate.lastCheck?.reason) {
         const reason = mandate.lastCheck.reason;
         const problem = fileProblem({ code: reason });
         entry.append(el('p', errors[reason] ?? 'The latest vacancy needs review.'));
-        if (approvalsCurrent && problem && mandate.status !== 'revoked') {
+        // A copy of an approval for one employer is offered only where one can be approved.
+        if (approvalsCurrent && problem && mandate.status !== 'revoked'
+          && (draft.futureEmployers || listing?.oneEmployer)) {
           // The copy replaces the form, so typed wording is asked about first.
           entry.append(button('Choose an original for fresh review', () => {
             if (busy) return;
@@ -595,6 +665,17 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
             });
           }));
         }
+      }
+      if (mandate.passedBy?.length) {
+        const passed = el('ul');
+        for (const job of [...mandate.passedBy].reverse()) passed.append(el('li',
+          [job.title, job.employer, passedByReason(job.reason, job.exclusion), stamp(job.at)].filter(Boolean).join(' · ')));
+        entry.append(el('h4', 'Passed by because of your excluded employers'), el('p',
+          'This approval does not send these later, also not after you allow the employer again. To apply to one, open it in this goal and review and send it yourself. Allow an excluded employer again first. For a similar or missing name, choose “This job is not from an excluded employer” when Kareero asks.'),
+          passed);
+        // The approval keeps this many, and not whether there were more.
+        if (mandate.passedBy.length >= 20) entry.append(el('p',
+          'Only the latest twenty are listed here. The vacancies of this goal are in its Campaign shortlist.'));
       }
       const summary = el('details');
       summary.dataset.readback = 'approval/' + mandate.id;
@@ -626,19 +707,22 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         }
         entry.append(el('h4', 'Attempts'), history);
       }
+      const control = (change: string) => perform(async () => {
+        if (!approvalsCurrent) return;
+        await send({ action: 'control', change, mandateId: mandate.id, expectedRevision: mandate.revision, requestId: options.makeId() });
+        await reload();
+        if (!disposed) {
+          if (originalHold) announceHold();
+          else notice('Gmail approval updated.');
+          focusAfter = () => refresh.focus();
+        }
+      });
+      if (!draft.futureEmployers && (mandate.status === 'revoked' || mandate.status === 'expired')) {
+        entry.append(...inclusion(mandate, () => void control('include_employer')));
+      }
       if (mandate.status !== 'revoked') {
         const actions = el('div', undefined, 'actions');
-        const control = (change: string) => perform(async () => {
-          if (!approvalsCurrent) return;
-          await send({ action: 'control', change, mandateId: mandate.id, expectedRevision: mandate.revision, requestId: options.makeId() });
-          await reload();
-          if (!disposed) {
-            if (originalHold) announceHold();
-            else notice('Gmail approval updated.');
-            focusAfter = () => refresh.focus();
-          }
-        });
-        if (mandate.status === 'active') actions.append(button('Pause approval', () => void control('pause')));
+        if (running) actions.append(button('Pause approval', () => void control('pause')));
         if (mandate.status === 'paused') actions.append(button('Resume approval', () => void control('resume')));
         actions.append(button('Revoke approval', () => void control('revoke')));
         for (const action of actions.querySelectorAll('button')) action.disabled = !approvalsCurrent;
@@ -735,6 +819,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     const wording = el('select');
     const destinationFields = el('div');
     const fixedFields = el('div');
+    const oneEmployerNotice = el('p', 'Approvals for one employer are not offered in this version, because Kareero cannot send for them. An approval for new verified employers can be limited to named email domains.', 'supporting');
     fixedFields.append(field('Greenhouse board', tenant), field('Published application email', mailbox));
     const futureFields = el('div');
     const domains = input('text', previous?.futureEmployers?.domains.join(', '));
@@ -764,13 +849,15 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       }
     }
     function loadWording(selected?: string) {
-      const choice = selected ?? (wording.value === futureScope ? futureScope : '');
-      examples = (listing?.instructions ?? []).filter(row => row.campaignId === campaign.value);
+      const offered = listing?.oneEmployer === true;
+      const choice = !offered ? futureScope : selected ?? (wording.value === futureScope ? futureScope : '');
+      oneEmployerNotice.hidden = offered;
+      examples = offered ? (listing?.instructions ?? []).filter(row => row.campaignId === campaign.value) : [];
       const standard = el('option', '“How to apply” · “To apply, email your CV to …”');
       standard.value = '';
       const future = el('option', 'Allow sending to new verified employers');
       future.value = futureScope;
-      wording.replaceChildren(standard, future);
+      wording.replaceChildren(...(offered ? [standard, future] : [future]));
       for (const example of examples) {
         const option = el('option', `${example.heading} · ${example.excerpt} (${example.title} · ${example.tenant}/${example.postingId})`);
         option.value = example.assessmentId; wording.append(option);
@@ -861,7 +948,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     fileMetadata.append(el('summary', 'View original file details'), fileTerms);
     identity.append(fileLabel, fileMetadata);
     form.append(field('Campaign', campaign), executionHost, field('Gmail account', account),
-      field('Recipient and application scope', wording), destinationFields,
+      field('Recipient and application scope', wording), oneEmployerNotice, destinationFields,
       field('Subject', subject), field('Message', body), field('CV original', document), identitySlot, listStatus, more, retry,
       field('Minimum minutes between attempts', interval), field('Maximum attempts', cap), field('Expires at', expiry));
     for (const node of [tenant, mailbox, domains, subject, body, interval, cap, expiry]) {

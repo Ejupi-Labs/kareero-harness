@@ -12,11 +12,36 @@ Build and run Kareero from source using the Node.js, Rust and Tauri prerequisite
 
 Close the app before upgrading or rolling back. The program and its user data have separate lifecycles. The previous program still needs a compatible data schema to open the retained data. [Linux installation and recovery](../tools/distribution/linux-install.txt) · [Windows installation and recovery](../tools/windows-installation.txt)
 
+## Copying, restoring or moving your data
+
+Some records name the folder where they were saved. They do not carry over when you copy Kareero's data folder, restore it from a backup or move it to another disk. The original folder stays as it is. Kareero still opens your saved goals from the copy. The records listed below are not used there.
+
+On Linux, these do not carry over:
+
+- your applicant profile and the writing directions saved with it
+- followed companies, with their drafts and application history
+- applications recorded as sent elsewhere, private company notes and employer exclusions
+- assessments of openings that Kareero had verified
+- saved criteria for a Panta search. In the goal's Panta search, choose **Saved criteria** to read them, then remove them or save new ones.
+
+On every system, these do not carry over:
+
+- the record behind a letter saved as a Word file
+- the check of a search that had not finished
+
+The OpenAI API key, the Google client secret and the Gmail permission are not in the data folder. Kareero keeps them in your system's password store, so a copy on another computer or user account does not have them. Set those connections up again there in **Settings → Connections**.
+
+Portal passwords saved under **Settings → Portal passwords** are in the system's password store too, on Windows, Linux and macOS. A copy on another computer or user account has the list of your sign-ins without their passwords. Enter each password again there. On Windows, choose **Replace password** on that page. On Linux and macOS, run this in a terminal and follow its questions: `~/.local/bin/kareero-cli portal-passwords replace` on Linux, `/Applications/Kareero.app/Contents/MacOS/kareero-cli portal-passwords replace` on macOS.
+
+On Windows there is one exception: in such a copy, you cannot replace the password of a sign-in whose registration is prepared, pending or uncertain. Choose **Remove** for it. If it was prepared, you can then prepare the registration again. If it was pending or uncertain, make sure you have an account on the portal and know its password, then choose **Add sign-in**.
+
 ## Work from a saved goal
 
 1. Open **Today → Create a goal**. Save a title and an optional aim. Reopen the goal to work on its saved searches and listings.
 2. Select a saved listing before assessing or drafting materials. For a live Swiss search, review the goal, source and search inputs before you authorize the request.
 3. For local role suggestions, use a compatible single-model llama.cpp server listening on `127.0.0.1`. Choose it from **Suggest role terms** for the goal, then review what will be sent to the model. Manual entry remains available.
+
+**Following a company.** **Followed companies** opens on Linux only. In a saved goal, open it and choose **Follow a company**. A looked-up page can be followed for five minutes. If Kareero answers **Not saved**, your reason is still in the form: choose **Look up official source** again, then **Follow company**. If the follow is unconfirmed, choose **Check this follow** before you try anything else.
 
 ## Search and apply from a goal
 
@@ -31,11 +56,11 @@ Close the app before upgrading or rolling back. The program and its user data ha
 
 **Preparing a document.** From an eligible vacancy’s packet, choose **Prepare a document from confirmed facts** for a CV variant or a cover letter. Set **Document language** to the language of your text, for example `en` or `fr-CH`. Choose the confirmed facts and saved narrative to include, then choose **Review draft text**. The selected text keeps its original wording. Check the wording and its sources. **Save this document** gives the DOCX a version you can select alongside an imported original. Kareero assembles these drafts on your device.
 
-**Delegating future applications.** Open **Applications → Manage Gmail approvals** in the goal and choose the campaign. For a known employer, specify its Greenhouse board and published application mailbox. If Kareero already verified an eligible posting on that board, you can select its supported CV-only instruction.
+**Delegating future applications.** Open **Applications → Manage Gmail approvals** in the goal and choose the campaign. Approvals that name one employer are not offered in this version, because Kareero cannot send for them. An earlier one is shown as **Cannot send in this version** and you can revoke it. It still keeps its employer out of the approval below until you choose **Include this employer again**.
 
-To let Kareero apply to employers it finds later, select **Allow sending to new verified employers**. Kareero can send only for an eligible, verified Greenhouse posting with one active instruction to send a CV to one published address. Enter exact email domains if you want to limit recipients. Leaving the field blank allows the address in a qualifying instruction on any domain. A board with a separate employer approval keeps its own rules. Review the sending account, CV version, literal subject and message, frequency, total attempt limit and expiry. Choose **Approve sending to new verified employers** to authorize future sends within those terms. Other postings remain available for individual review.
+To let Kareero apply to employers it finds later, select **Allow sending to new verified employers**. Kareero can send only for an eligible, verified Greenhouse posting with one active instruction to send a CV to one published address. Enter exact email domains if you want to limit recipients. Leaving the field blank allows the address in a qualifying instruction on any domain. An employer with an earlier separate approval stays outside it until you include that employer. Review the sending account, CV version, literal subject and message, frequency, total attempt limit and expiry. Choose **Approve sending to new verified employers** to authorize future sends within those terms. Other postings remain available for individual review.
 
-**Checking delegated applications.** Each approval shows its **Background execution** status. Its displayed time is the earliest permitted attempt. Open **Run settings** to check campaign permission and the installed worker, then **Back to Gmail approvals** to refresh. Under **Attempts**, new submissions show the posting, actual recipient, document version and outcome. A Gmail reference identifies a request accepted by the provider. An uncertain attempt stays in the history and its status can be read again without resending. Use **Pause approval** or **Revoke approval** to stop new attempts.
+**Checking delegated applications.** An approval reads **Active** only when a running worker has checked it in the last five minutes. **Approved, cannot send now** names what to change, in the campaign, the Gmail account or your excluded employers. **Approved, no recent check** means that no check of the approval is recorded in the last few minutes, or none yet. A running worker checks within about a minute, then choose **Refresh**. If none is running, the approval says how to start one. An approval which is running or paused also shows its **Background execution** status. **Earliest time allowed by this approval** is not a promised sending time, because a qualifying vacancy and a running worker are also needed. Open **Run settings** to check campaign permission and the worker, then **Back to Gmail approvals** to refresh. Under **Attempts**, new submissions show the posting, actual recipient, document version and outcome. A Gmail reference identifies a request accepted by the provider. An uncertain attempt stays in the history, and Kareero does not send it again. Vacancies which your excluded employers made Kareero pass by are listed on the approval, the latest twenty at most. Use **Pause approval** or **Revoke approval** to stop new attempts.
 
 **Starting the agent on Windows.** Open **Search online → Run settings** for the campaign and choose **Allow background search**. Under **Worker on this device**, choose **Review start at sign-in**, then **Enable start at sign-in**. Use **Start worker now** to start working before your next sign-in. Check for **Worker running**. Opening the desktop alone leaves the worker in its current state. With the window closed, a running worker and background permission for the campaign let due searches continue while the user is signed in. To send a delegated Gmail application, Kareero also needs a valid Google connection for the approved sender and a matching active employer approval. Reconnect in **Settings → Connections** if Google requires consent again. You can pause the individual campaign or the worker for the device in Run settings.
 
@@ -46,6 +71,14 @@ To let Kareero apply to employers it finds later, select **Allow sending to new 
 ```
 
 Keep that PowerShell window open. The worker checks for due work at 30-second intervals. Each campaign uses its approved schedule and limits. Press **Ctrl+C** in the same window to stop the session worker.
+
+**Running the worker on Linux.** Open **Run settings** for the campaign and choose **Allow background search**. Then run this command in a terminal of your own desktop session, with an unlocked Secret Service, and keep the terminal open. Kareero does not start the worker by itself on Linux.
+
+```sh
+echo '{"version":1,"pollSeconds":30}' | ~/.local/bin/kareero-cli campaign worker
+```
+
+If you run Kareero with a custom `XDG_DATA_HOME`, set the same value in that terminal. Press **Ctrl+C** there to stop the worker. On macOS, run `/Applications/Kareero.app/Contents/MacOS/kareero-cli campaign worker` with the same input.
 
 ## Connections
 

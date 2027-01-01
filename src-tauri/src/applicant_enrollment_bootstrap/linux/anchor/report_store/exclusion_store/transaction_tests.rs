@@ -82,10 +82,9 @@ fn frozen_exclusion(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision() {
-    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
-        return;
-    };
+    let fixture = local_letter_test_owner::enrolled_for_employer_decisions();
     let goal = Uuid::new_v4();
     let first = entry(goal);
     let company = Uuid::new_v4();
@@ -519,10 +518,9 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
 /// The store already holds one decision. Its first write would not do: there
 /// the visit itself contains the review, which hides a missing fact.
 #[test]
+#[ignore = "needs an isolated account"]
 fn each_fact_of_a_decision_write_refuses_in_its_own_answer() {
-    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
-        return;
-    };
+    let fixture = local_letter_test_owner::enrolled_for_employer_decisions();
     let goal = Uuid::new_v4();
     let first = entry(goal);
     let account = (fixture.config.as_path(), fixture.root.as_path());

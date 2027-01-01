@@ -699,7 +699,20 @@ mod tests {
         .await
     }
 
-    fn exercise_bound_claim(root: &Path, inspection: CurrentInspection, delivery: Option<bool>) {
+    /// How a reviewed delivery ends.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Journey {
+        Confirmed,
+        UnmatchedReceipt,
+        /// The goals cannot be read after the first field was written.
+        GoalsLostFillingIn,
+        /// The goals cannot be read after the form was sent.
+        GoalsLostSubmitting,
+        /// The provider's confirmation cannot be saved.
+        ConfirmationNotSaved,
+    }
+
+    fn exercise_bound_claim(root: &Path, inspection: CurrentInspection, delivery: Option<Journey>) {
         let CurrentInspection {
             reference,
             assessment_id,
@@ -745,7 +758,7 @@ mod tests {
             )
             .unwrap();
         let packet = reviews.save(root, &reviewed.operation).unwrap().operation;
-        if let Some(accepted) = delivery {
+        if let Some(journey) = delivery {
             exercise_reviewed_delivery(
                 root,
                 reference,
@@ -753,10 +766,22 @@ mod tests {
                 inspection_id,
                 packet,
                 &saved.file_version_id,
-                accepted,
+                journey,
             );
             return;
         }
+        let identity = current_inspection(root, reference, assessment_id, inspection_id)
+            .unwrap()
+            .identity;
+        let posting_closed = |closed| {
+            use crate::campaign::source_check::{Found, save_answer};
+            let found = if closed {
+                Found::Closed
+            } else {
+                Found::Unchanged
+            };
+            save_answer(root, &identity, now(), found);
+        };
         goal_agent::tests::exercise_companion_claim(
             root,
             goal_agent::companion_application::Binding {
@@ -773,6 +798,7 @@ mod tests {
                 placement_digest: "d".repeat(64),
                 expires_at: now() + 120,
             },
+            &posting_closed,
         );
     }
 
@@ -783,8 +809,15 @@ mod tests {
 
     #[test]
     fn reviewed_companion_delivery_verifies_placement_and_settles_only_a_matching_receipt() {
-        exercise_official_channel(Some(true));
-        exercise_official_channel(Some(false));
+        exercise_official_channel(Some(Journey::Confirmed));
+        exercise_official_channel(Some(Journey::UnmatchedReceipt));
+    }
+
+    #[test]
+    fn a_filled_or_sent_form_never_reads_as_refused_when_the_goals_cannot_be_read() {
+        exercise_official_channel(Some(Journey::GoalsLostFillingIn));
+        exercise_official_channel(Some(Journey::GoalsLostSubmitting));
+        exercise_official_channel(Some(Journey::ConfirmationNotSaved));
     }
 
     fn exercise_reviewed_delivery(
@@ -794,7 +827,7 @@ mod tests {
         inspection_id: Uuid,
         packet: campaign_document_packet::Operation,
         file_version_id: &str,
-        accepted: bool,
+        journey: Journey,
     ) {
         use crate::reviewed_application::{
             self as delivery, Approval, Choice, Control, ControlKind, Disclosure, MediaType,
@@ -894,6 +927,65 @@ mod tests {
             assert_eq!(code(refused), reason);
         }
         check(Found::Unchanged);
+        // An excluded employer is refused when the form is opened, before
+        // anything is typed, and again when the entries are reviewed.
+        delivery::check_employer(root, &selection).unwrap();
+        // The command which opens a form asks before it reaches the browser.
+        #[cfg(target_os = "linux")]
+        let open_form = || crate::companion_delivery_commands::open_code(root, &selection);
+        #[cfg(target_os = "linux")]
+        assert_ne!(open_form(), "employer_excluded");
+        let vacancy =
+            crate::campaign_document_packet::check(root, &selection.packet.clone().into())
+                .unwrap()
+                .unwrap()
+                .source()
+                .vacancy_id
+                .clone();
+        let excluded =
+            crate::goal_agent::tests::exclude_employer_of(root, reference.goal_id, &vacancy);
+        for refused in [
+            delivery::check_employer(root, &selection).unwrap_err(),
+            ReviewedApplication::review(root, selection.clone(), form.clone(), choices())
+                .err()
+                .unwrap(),
+        ] {
+            assert_eq!(
+                serde_json::to_value(refused).unwrap()["code"],
+                "employer_excluded"
+            );
+        }
+        // With the posting closed as well, the excluded employer is named first.
+        let named = || {
+            [
+                delivery::check_employer(root, &selection).unwrap_err(),
+                ReviewedApplication::review(root, selection.clone(), form.clone(), choices())
+                    .err()
+                    .unwrap(),
+                delivery::hosted_route(root, &selection).err().unwrap(),
+                delivery::page_to_attach(root, &selection).err().unwrap(),
+            ]
+            .map(code)
+        };
+        check(Found::Closed);
+        assert_eq!(named(), ["employer_excluded"; 4]);
+        #[cfg(target_os = "linux")]
+        assert_eq!(open_form(), "employer_excluded");
+        // A vacancy check which finds the posting unchanged lifts no exclusion.
+        check(Found::Unchanged);
+        assert_eq!(
+            code(
+                ReviewedApplication::review(root, selection.clone(), form.clone(), choices())
+                    .err()
+                    .unwrap()
+            ),
+            "employer_excluded"
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(open_form(), "employer_excluded");
+        crate::goal_agent::tests::allow_employer_again(root, reference.goal_id, excluded);
+        #[cfg(target_os = "linux")]
+        assert_ne!(open_form(), "employer_excluded");
         assert!(
             ReviewedApplication::review(root, selection.clone(), form.clone(), Vec::new()).is_err()
         );
@@ -930,6 +1022,34 @@ mod tests {
             .unwrap();
         assert_eq!(code(refused), "vacancy_closed");
         check(Found::Unchanged);
+        let goals = root.join("goals.sqlite3");
+        let hidden = root.join("goals.hidden");
+        let saved_state = || {
+            delivery::status(root, reference.goal_id, review.attempt_id)
+                .unwrap()
+                .attempt
+                .unwrap()
+                .state
+        };
+        if journey == Journey::GoalsLostFillingIn {
+            let mut written = 0;
+            let request = grant(Uuid::new_v4(), review.expected_revision);
+            let error = session
+                .place(root, &form, request, |_| {
+                    written += 1;
+                    if written == 1 {
+                        std::fs::rename(&goals, &hidden).unwrap();
+                    }
+                    written == 1
+                })
+                .err()
+                .unwrap();
+            assert_eq!(code(error), "write_outcome_unknown");
+            assert_eq!(written, 2);
+            std::fs::rename(&hidden, &goals).unwrap();
+            assert_eq!(saved_state(), "placement_uncertain");
+            return;
+        }
         let place_id = Uuid::new_v4();
         let mut placements = 0;
         let placed = session
@@ -972,6 +1092,48 @@ mod tests {
             .unwrap();
         crate::goal_agent::tests::before_submission(root, reference.goal_id, review.attempt_id);
         let send_id = Uuid::new_v4();
+        let accepted = journey == Journey::Confirmed;
+        if journey == Journey::GoalsLostSubmitting {
+            let error = session
+                .submit(
+                    root,
+                    &form,
+                    grant(send_id, placed.revision),
+                    |attempt, _| {
+                        std::fs::rename(&goals, &hidden).unwrap();
+                        Some(ProviderReceipt {
+                            attempt_id: attempt,
+                            provider_reference: "synthetic-acceptance".into(),
+                        })
+                    },
+                )
+                .err()
+                .unwrap();
+            assert_eq!(code(error), "write_outcome_unknown");
+            std::fs::rename(&hidden, &goals).unwrap();
+            assert_eq!(saved_state(), "confirmed");
+            return;
+        }
+        if journey == Journey::ConfirmationNotSaved {
+            // A reference which the record refuses. The form has left by then.
+            let error = session
+                .submit(
+                    root,
+                    &form,
+                    grant(send_id, placed.revision),
+                    |attempt, _| {
+                        Some(ProviderReceipt {
+                            attempt_id: attempt,
+                            provider_reference: String::new(),
+                        })
+                    },
+                )
+                .err()
+                .unwrap();
+            assert_eq!(code(error), "write_outcome_unknown");
+            assert_eq!(saved_state(), "uncertain");
+            return;
+        }
         let sent = session
             .submit(
                 root,
@@ -1029,7 +1191,7 @@ mod tests {
         assert_eq!(archived.status.attempt.unwrap().state, observed);
     }
 
-    fn exercise_official_channel(delivery: Option<bool>) {
+    fn exercise_official_channel(delivery: Option<Journey>) {
         tauri::async_runtime::block_on(async {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();

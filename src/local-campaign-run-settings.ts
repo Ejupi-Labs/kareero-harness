@@ -3,7 +3,12 @@ import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 
 type Scope = { goalId: string; campaignId: string; revision: number };
 type Control = { controlRevision: number; backgroundEnabled: boolean; paused: boolean; revoked: boolean };
-export type RunSettings = Control & { unsettled: boolean; pausedAfterLostReplies?: boolean };
+export type RunSettings = Control & {
+  unsettled: boolean;
+  pausedAfterLostReplies?: boolean;
+  /** How to run the worker on a system whose release does not start it. */
+  workerCommand?: string;
+};
 /** Why the plan is paused, and what Resume campaign can still do for it. */
 export function lostRepliesPauseText(plan: { expiresAt: number; maxRuns?: number }, used?: number) {
   const paused = 'Paused after three searches in a row got no confirmed reply. Each still counts as a run and none is repeated. Candidate processing and automatic sending under this plan wait too. ';
@@ -86,7 +91,8 @@ export function createCampaignRunSettings(call: Invoke = invoke) {
         || !control(row) || typeof row.unsettled !== 'boolean') throw new Error('Campaign changed');
       return { controlRevision: row.controlRevision, backgroundEnabled: row.backgroundEnabled,
         paused: row.paused, revoked: row.revoked, unsettled: row.unsettled,
-        ...(row.pausedAfterLostReplies === true ? { pausedAfterLostReplies: true } : {}) };
+        ...(row.pausedAfterLostReplies === true ? { pausedAfterLostReplies: true } : {}),
+        ...(typeof reply.workerCommand === 'string' ? { workerCommand: reply.workerCommand } : {}) };
     },
     async change(scope: Scope, previous: RunSettings, action: CampaignAction, requestId: string) {
       if (!validScope(scope) || !isGoalId(requestId)) throw new Error('Invalid campaign request');

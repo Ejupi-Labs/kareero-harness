@@ -102,10 +102,7 @@ mod schedule_commands;
 mod search_schedule;
 mod search_schedule_store;
 mod secret_entry;
-mod sqlite_header;
 mod stopped_save;
-#[cfg_attr(unix, path = "store_file_unix.rs")]
-mod store_file;
 pub mod vacancies;
 mod vacancy_assessment;
 mod vacancy_commands;
@@ -115,6 +112,7 @@ mod vacancy_source_trial;
 #[path = "vacancy_source_trial/tests.rs"]
 mod vacancy_source_trial_tests;
 mod vacancy_store;
+use ordinary_store::{sqlite_header, store_file};
 
 // The native writers and the saved page reader share the original contract
 // and state engine. Only the installed worker and tests need the Word order checks.
@@ -437,6 +435,8 @@ fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std:
     data_folder::prepare(&app.path().app_local_data_dir()?);
     // Before anything reads the history, which a save left unfinished keeps closed.
     recover_stopped_application_history(&app.path().app_local_data_dir()?);
+    // Likewise the saved connections.
+    provider_connections::end_stopped_saves(&app.path().app_local_data_dir()?);
     schedule_commands::start(app)?;
     // Before any page can read them, end saves which a stop interrupted.
     #[cfg(target_os = "linux")]
@@ -624,6 +624,7 @@ pub fn run() {
             campaign::worker::update_goal_campaign_control,
             campaign::worker::manage_installed_campaign_worker,
             goal_agent::gmail_mandate::manage_goal_gmail_mandate,
+            goal_agent::employer_exclusions::manage_employer_exclusions,
             career_document_commands::list_career_documents,
             career_document_commands::check_career_document_import,
             career_document_picker::choose_career_document,

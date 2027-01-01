@@ -6,6 +6,7 @@ pub mod companion_delivery;
 mod delivery;
 #[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
 pub(crate) use delivery::protected_application as controlled_campaign;
+pub(crate) mod employer_exclusions;
 mod employer_replies;
 pub(crate) mod gmail_mandate;
 pub(crate) mod history;
@@ -89,12 +90,34 @@ impl LiveOperations {
         self.0.lock().map_or(true, |live| live.contains_key(key))
     }
 
+    /// What this process holds now. A reply takes it before it reads a session,
+    /// whose copy may be older than the claim of a send which ends meanwhile.
+    pub(crate) fn keys(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .map(|live| live.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
     fn sending(&self, key: &str) -> bool {
         self.0.lock().is_ok_and(|live| live.get(key) == Some(&true))
     }
 }
 
+/// The applications whose send, check or running batch this process holds.
+fn running_sends(session: &Session, live: &LiveOperations) -> Vec<String> {
+    session
+        .applications
+        .iter()
+        .filter(|app| {
+            live.contains(&app.id) || app.batch_id.as_deref().is_some_and(|id| live.contains(id))
+        })
+        .map(|app| app.id.clone())
+        .collect()
+}
+
 fn snapshot(mut session: Session, root: &Path, live: &LiveOperations) -> Session {
+    session.running_sends = Some(running_sends(&session, live));
     let other_turn = session
         .turns
         .iter()
@@ -264,6 +287,16 @@ fn snapshot(mut session: Session, root: &Path, live: &LiveOperations) -> Session
     session
 }
 
+fn with_earlier_sends(mut session: Session, held: &[String]) -> Session {
+    let running = session.running_sends.get_or_insert_default();
+    for app in &session.applications {
+        if held.contains(&app.id) && !running.contains(&app.id) {
+            running.push(app.id.clone());
+        }
+    }
+    session
+}
+
 fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> {
     use UpdateAction::*;
     let action = |tx: &rusqlite::Transaction<'_>, session: &mut Session| {
@@ -322,7 +355,7 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
                 campaign_packet,
                 panta_packet,
             } => {
-                delivery::review(
+                let source = delivery::review(
                     root,
                     session,
                     mail,
@@ -336,6 +369,22 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
                         panta_packet: panta_packet.as_deref(),
                     },
                 )?;
+                // A review only tells the person early. One which would ask a
+                // question is shown, and approval asks it.
+                if let Err(error) = employer_exclusions::check(
+                    root,
+                    tx,
+                    &source,
+                    employer_exclusions::Contact {
+                        recipient: Some(&delivery::address(recipient)?),
+                        mode: employer_exclusions::Mode::Reviewed,
+                    },
+                ) && !matches!(
+                    error.code,
+                    employer_exclusions::NEEDS_ANSWER | employer_exclusions::UNKNOWN
+                ) {
+                    return Err(error);
+                }
                 (
                     "application_reviewed",
                     "The application is ready for an explicit mandate.",
@@ -345,13 +394,22 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
                 application_id,
                 review_digest,
             } => {
-                delivery::approve(
+                let source = delivery::approve(
                     root,
                     &input.goal_id,
                     session,
                     mail,
                     application_id,
                     review_digest,
+                )?;
+                employer_exclusions::check(
+                    root,
+                    tx,
+                    &source,
+                    employer_exclusions::Contact {
+                        recipient: Some(&session.application(application_id)?.review.recipient),
+                        mode: employer_exclusions::Mode::Reviewed,
+                    },
                 )?;
                 (
                     "application_approved",
@@ -394,11 +452,32 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
         store.apply_existing(input.request(), "update", &input, action)
     } else {
         store.apply(input.request(), "update", &input, action)
-    }?;
+    }
+    .map_err(|refusal| excluded_first(root, &input, refusal))?;
     if report {
         employer_replies::confirms_request(&change.session, &input)?;
     }
     Ok(change.session)
+}
+
+/// A review or approval refused for its vacancy names an excluded employer first.
+fn excluded_first(root: &Path, input: &UpdateInput, refusal: AgentError) -> AgentError {
+    match &input.action {
+        UpdateAction::ReviewApplication {
+            recipient,
+            campaign_packet: Some(packet),
+            ..
+        } => employer_exclusions::named_first(
+            root,
+            &packet.operation,
+            delivery::address(recipient).ok().as_deref(),
+            refusal,
+        ),
+        UpdateAction::ApproveApplication { application_id, .. } => {
+            delivery::excluded_application_first(root, &input.goal_id, application_id, refusal)
+        }
+        _ => refusal,
+    }
 }
 
 struct LocalModelAdapter<'a> {
@@ -485,8 +564,9 @@ pub(crate) fn present_person_session(
     session: PersonSession,
     root: &Path,
     live: &LiveOperations,
+    held_before_reading: &[String],
 ) -> PersonSession {
-    snapshot(session, root, live)
+    with_earlier_sends(snapshot(session, root, live), held_before_reading)
 }
 
 fn directory(app: &AppHandle) -> Result<PathBuf> {
@@ -605,12 +685,14 @@ pub(crate) async fn get_goal_agent_session(
 ) -> Result<Session> {
     let root = directory(&app)?;
     let work_root = root.clone();
+    // A send which ends while the session is read must still count as running.
+    let held = live.keys();
     let session = local(move || {
         tools::goal(&work_root, &input.goal_id)?;
         original_person_session(&work_root, &input.goal_id)
     })
     .await?;
-    Ok(snapshot(session, &root, &live))
+    Ok(present_person_session(session, &root, &live, &held))
 }
 
 #[tauri::command]

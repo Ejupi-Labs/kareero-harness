@@ -6,9 +6,63 @@ An applicant can explicitly exclude a verified employer from active searches and
 
 ## Availability
 
-**Excluding an employer is not available.** An ordinary build shows no Excluded employers screen or Exclude employer action and registers no command which saves or reinstates an exclusion. Nothing that searches or sends is offered an exclusion to respect. The screens and native owners described here are exercised only by controlled tests until every route in this specification honors the decision.
+**Kareero offers a narrower decision than the one this specification designs: Never apply to this employer.** It is described in the next section and is available in every build. The rest of this document, from **User Scenarios & Testing** on, designs the larger feature with verified companies, private notes and filtered search. That feature is **not available**: an ordinary build shows no screen and registers no command for it, and its records are not read by anything that sends.
 
-A saved decision cannot exist in an ordinary workspace, so preparing an open application never answers that the employer is excluded.
+## Never apply to this employer
+
+### The promise
+
+Kareero will not send an application to an excluded employer or fill in its form. It applies to every route which sends: one Gmail application, a list of Gmail applications, a recurring approval, filling and submitting a form in the browser, the test portal, and a retry of any of them, including approvals given before the exclusion. Jobs stay visible. A [vacancy check](../persistent-campaigns/contracts/shortlist-application.md) sends nothing and lifts no exclusion, and when a check and an exclusion both refuse a send, the exclusion is the reason named. Kareero cannot recognise an employer which a listing does not name, a recruiter who posts on its behalf, or another legal name, board account and web domain.
+
+### What a person does
+
+- Chooses **Never apply to this employer** on a reviewed application or on a saved vacancy, or **Excluded employers** on a goal, and saves a name with **This goal** or **All my goals**. Neither is preselected. A web domain is optional. The job board account is taken from the job when there is one.
+- Reads the list of exclusions which apply to the goal, with scope and date, and removes one with **Allow this employer again**. Two entries of one name have distinct button names. Two panels for one job show the same typed text. Each **Never apply to this employer** button on a reviewed application or a saved vacancy is also named with the vacancy it belongs to, for a screen reader; the test portal screen has one such button, which keeps the plain name. After a save or a removal in one panel, every other open panel of the same job shows the new list; the focus stays where it is, and nothing typed there is lost, also what was typed while the save was on its way. An action in the panel moves the keyboard focus to the panel only when the focus was lost with what it redrew. On a job, each entry which matches the saved job says how: the job itself, the job board account, the web domain or the name. An entry which cannot be read is listed as such and can be removed; nothing is sent while it is there. Vacancies which automatic sending already passed by are not sent later.
+- When Kareero asks whether a job belongs to an excluded employer, can answer **This job is not from an excluded employer**. The answer covers that job and the exclusions saved at that moment only. It never changes a match on the job itself, the job board account or the web domain. The answer is offered beside the refusal which asks for it: when a Gmail application is approved or sent, when a browser form is opened, reviewed or filled in, and on the test portal.
+- A browser form asks when it is opened, before anything is typed into Kareero. A refusal at opening or at the review of the entries leaves the screen as it was, with what was typed. What was typed is filled in again when a new form of the same screen has a field with the same label and kind. When a form session ends while the person deals with a refusal, the screen says that the entries are kept. Every way out of that screen which would discard typed entries asks first, with the question used for other [unsaved wording](../career-campaign-documents/contracts/leave-with-unsaved-wording.md).
+- On a recurring approval, reads which vacancies an exclusion or an unanswered question made automatic sending pass by, with title, employer, reason and the excluded name which the employer matched or resembles, the latest twenty. When twenty are listed, the list says that it keeps only the latest twenty and that the goal's vacancies are in its Campaign shortlist: what is saved does not say whether there were more. The list says that this approval does not send them later, also after the employer is allowed again, and that the person can review and send one from the goal.
+- Reads in the panel that a recurring approval for new employers which accepts any email domain waits while an exclusion applies.
+- After the browser form refuses to fill in, the form stays reserved until it expires, within five minutes, and the refusal says so: then the person checks the browser status and reviews the form again. After it refuses to submit, Kareero cannot submit that form again. The refusal says that what was filled in stays in the browser and that the person can submit it there, and offers no answer.
+
+### Matching
+
+One check, made where the sending record is claimed and therefore before any row is written or any personal data leaves, decides for every route.
+
+| What matches | A send the person reviews | An automatic send |
+| --- | --- | --- |
+| The job the exclusion was made on, its job board account, or its web domain (also a subdomain) in the recipient address or the posting address | Refused | Refused |
+| The name alone, ignoring case, spacing, punctuation, accents and the other marks often left out in typing, and reading letters such as ß or ø as ss or o, and ä, ö or ü both without the dots and as ae, oe or ue, each such letter on its own | Asks | Waits |
+| One name begins with the other as whole words and goes on, such as with a legal form, however short the name, also when one of the two is typed without its spaces | Asks | Waits |
+| Another name which contains the excluded name, or is contained in it | Proceeds | Waits |
+| The job names no employer while an exclusion applies | Says so and asks | Waits |
+| A recurring approval for new employers which accepts any email domain, while an exclusion applies | Not applicable | Waits |
+| The list cannot be read | Refused | Waits |
+
+The name comparison has these limits. Only a letter written with its two dots is also read as ae, oe or ue: the letters ue, oe or ae in a name are never read as u, o or a, so **Muller** and **Mueller** stay two names, and so do ordinary words such as **Blue** and **Blu**. Each letter written with its dots is read by itself, so **Müller Köhler** also matches **Mueller Kohler** and **Muller Koehler**. This holds also where the next word begins with an e: **Malmoe** and **Malmö Energi** match in either order. The comparison never tries the spellings one after another: the time it takes grows in proportion to the length of the compared name, an excluded name having at most 200 characters. No other transliteration, abbreviation or translation is recognised. A SmartRecruiters web address names a job board account only as a company page or a posting of that company. Any other address form there names no account, and nothing is refused because of it.
+
+Shared job boards, public mail providers and the endings which many organisations share, such as `co.uk` or `com.au`, never count as an employer's web domain, in whichever country's spelling the provider uses. A refusal or wait says what happened and what the person can do. For the background worker every one of them is a recorded hold on that approval: it goes on to other work. An excluded vacancy, or one which needs an answer, is passed by. A recurring approval which waits because it accepts any domain, or because the list cannot be read, keeps its place. A recurring approval which the check would always refuse or hold, also because every email domain it allows is excluded, does not read **Active**.
+
+### Records
+
+Exclusions and answers are stored with the application history on this device. The history gains schema version 5 when the first one is saved, in one transaction: every earlier record is kept, a stop at any point leaves either the old history or the new one, and an earlier Kareero refuses the newer history instead of sending without the exclusions. Below version 5 the list is empty. Every part of Kareero reads and writes the list in the folder which holds the application history. Saving and removing report the list as it was saved, so a saved change is never reported as failed. An entry whose stored text cannot be read, whatever it holds, stays listed and removable, and the refusal for it says to remove it.
+
+### Limits
+
+An application already claimed when the exclusion is saved can still leave. A form already filled in the browser keeps what was filled in; Kareero will not submit it, and the person still can.
+
+### Acceptance
+
+| Criterion | Verified by |
+| --- | --- |
+| On the single Gmail, list, recurring, form placement, form claim and test portal routes: approve, exclude, send. The exact refusal, no new sending row, no use counted and no provider call, while another employer is sent exactly once. | Native tests with counting transports; the test portal test connects to a counting loopback receiver |
+| The desktop command which opens a browser form refuses an excluded employer itself. | On every system, a native test of the check which the command uses, for an excluded employer and one which is not. On Linux, the same test also calls the command. |
+| The history of versions 1 to 4 upgrades without loss; a stop during the upgrade leaves a readable history; a version above 5 is refused. | Native tests |
+| An unreadable list refuses to send. After a hold the worker serves the next approval. | Native tests |
+| No command opens another data folder for the list than the one senders read. | Native source test |
+| A source file which hands an application to a provider without claiming it fails a test. The test reads the application and its own crates, sees every way to post to a web address and does not depend on where the folder lies. | Native source test |
+| The list, adding, removing and the answer can be reached and name their outcome. A refused send can be tried again after the answer. | Mounted interface tests |
+| Typed form entries survive a refusal and a new form session. After an action in the panel the keyboard focus stays in the panel. | Mounted interface tests |
+| A form is refused at opening before anything is typed. A vacancy passed by is listed on its approval. A job board account is recognised in every address form which official checks read. | Native tests |
 
 ## User Scenarios & Testing
 

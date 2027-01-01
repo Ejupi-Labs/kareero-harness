@@ -18,7 +18,7 @@ function find(label: string) {
   return found;
 }
 
-function setup(unsupported = false, lostReplies = false) {
+function setup(unsupported = false, lostReplies = false, workerCommand?: string) {
   let state = { controlRevision: 0, backgroundEnabled: false, paused: lostReplies, revoked: false };
   let worker = { revision: 0, intent: 'disabled', registration: 'missing', configured: false,
     installedReleaseCurrent: false, running: false };
@@ -39,7 +39,7 @@ function setup(unsupported = false, lostReplies = false) {
       expect(input).toEqual({ goalId: goal, campaignId: campaign });
       return { version: 1, campaigns: [{ campaignId: campaign, revision: 1, ...state, unsettled: false,
         ...(lostReplies && state.paused ? { pausedAfterLostReplies: true } : {}) }],
-        nextAfterCampaignId: null };
+        nextAfterCampaignId: null, ...(workerCommand ? { workerCommand } : {}) };
     }
     if (command === 'update_goal_campaign_control') {
       expect(input).toEqual({ version: 1, requestId, goalId: goal, campaignId: campaign, expectedRevision: 1,
@@ -76,6 +76,8 @@ function setup(unsupported = false, lostReplies = false) {
   return { view, actions, loseNext: () => { loseNext = true; } };
 }
 afterEach(() => document.body.replaceChildren());
+const settings = () => [...document.querySelectorAll('h1')]
+  .find(node => node.textContent === 'Campaign run settings')!.parentElement!;
 
 it('opens settings from the campaign and separates per-goal work, device registration and start', async () => {
   const { view, actions } = setup();
@@ -122,11 +124,23 @@ it('says why a search paused after lost replies and offers Resume', async () => 
   await flush();
   expect(document.body.textContent).toContain('Paused after three searches in a row got no confirmed reply.');
   find('Run settings').click(); await flush();
-  expect(document.body.textContent).toContain('Paused after three searches in a row got no confirmed reply.');
-  expect(document.body.textContent).toContain('none is repeated');
+  // The search behind the settings says it too, so only the settings are read.
+  expect(settings().textContent).toContain('Paused after three searches in a row got no confirmed reply.');
+  expect(settings().textContent).toContain('none is repeated');
   find('Resume campaign').click(); await flush();
   expect(actions).toEqual(['resume']);
   find('Back to search').click(); await flush();
   expect(document.body.textContent).not.toContain('Paused after three searches');
+  view.dispose();
+});
+
+it.each([
+  ['/Applications/Kareero.app/Contents/MacOS/kareero-cli campaign worker', true],
+  ['~/.local/bin/kareero-cli campaign worker', false],
+])('says beside the command when its path may differ (%s)', async (command, differs) => {
+  const { view } = setup(true, false, command);
+  await flush(); find('Run settings').click(); await flush();
+  expect(settings().querySelector('code')?.textContent).toBe(command);
+  expect(settings().textContent!.includes('Change the path if Kareero is installed somewhere else.')).toBe(differs);
   view.dispose();
 });

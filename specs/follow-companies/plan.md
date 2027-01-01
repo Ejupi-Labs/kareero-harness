@@ -48,7 +48,7 @@ Use the [baseline findings](research.md) to review native goal scope, vacancy ev
 | Repository path | Implementation intent |
 | --- | --- |
 | `src-tauri/src/followed_companies.rs` and `src-tauri/src/followed_companies/` | Proposed native command boundary, scope/identity checks, local persistence, evidence projection and focused controls. Use the existing storage and HTML/transport primitives only where their behavior matches the contract. |
-| `src-tauri/src/lib.rs`, `src-tauri/src/goals.rs`, `src-tauri/src/store_file.rs` | Existing native wiring and scope/custody precedents. Preserve existing goal behavior and add a passive exact-goal validation seam if the existing path can initialize or alter a store. |
+| `src-tauri/src/lib.rs`, `src-tauri/src/goals.rs`, `src-tauri/crates/ordinary-store/src/store_file.rs` | Existing native wiring and scope/custody precedents. Preserve existing goal behavior and add a passive exact-goal validation seam if the existing path can initialize or alter a store. |
 | `src-tauri/permissions/followed-companies.toml`, `src-tauri/capabilities/main.json` | Proposed narrow local-window grants, with compiled denials for remote, unapproved and wrong-scope callers. Preserve unrelated grants. |
 | `src/followed-companies.ts`, `src/native-followed-companies.ts`, `src/main.ts` | Proposed shared shelf and typed adapter in the actual saved goal route. Keep the established Agent return and vacancy mounts. |
 | `src/followed-companies.test.ts`, `src-tauri/src/followed_companies/tests.rs` | Proposed renderer, native and controlled-source cases. Assert stable association identity, exact scope and effects, including no passive transport. |

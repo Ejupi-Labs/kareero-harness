@@ -196,13 +196,10 @@ impl Held<'_> {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn each_fact_of_a_note_editor_refuses_in_its_own_answer() {
     let page = "https://alder.example/works";
-    let Some(fixture) =
-        OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"))
-    else {
-        return;
-    };
+    let fixture = OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"));
     crate::saved_goal_entries::Entries::refuse_each_fact_of_a_note_editor(
         &fixture.location,
         &FirstApplicantAuthority::new(fixture.config.clone()),
@@ -214,13 +211,10 @@ fn each_fact_of_a_note_editor_refuses_in_its_own_answer() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn each_fact_of_a_company_page_save_refuses_in_its_own_answer() {
     let page = "https://alder.example/works";
-    let Some(fixture) =
-        OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"))
-    else {
-        return;
-    };
+    let fixture = OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"));
     crate::saved_goal_entries::Entries::refuse_each_fact_of_a_company_page_save(
         &fixture.location,
         &FirstApplicantAuthority::new(fixture.config.clone()),
@@ -235,13 +229,10 @@ fn each_fact_of_a_company_page_save_refuses_in_its_own_answer() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_shortage_of_file_watches_says_what_was_written() {
     let page = "https://alder.example/works";
-    let Some(fixture) =
-        OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"))
-    else {
-        return;
-    };
+    let fixture = OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"));
     crate::saved_goal_entries::Entries::refuse_file_watches_to_a_draft(
         &fixture.location,
         &FirstApplicantAuthority::new(fixture.config.clone()),
@@ -253,14 +244,11 @@ fn a_shortage_of_file_watches_says_what_was_written() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn each_fact_of_a_company_page_guard_refuses_in_its_own_answer() {
     // The page names its trade registration, which notes and drafts rely on.
     let page = "https://alder.example/works";
-    let Some(fixture) =
-        OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"))
-    else {
-        return;
-    };
+    let fixture = OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"));
     let goal = fixture.original.goal();
     let (company, detail) = fixture.read(&fixture.original, fixture.receipt);
     let expected = &detail.expected;

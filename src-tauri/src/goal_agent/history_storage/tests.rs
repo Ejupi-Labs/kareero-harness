@@ -28,6 +28,34 @@ fn any_original_recovery_sidecar_withholds_legacy_before_open() {
     }
 }
 
+#[test]
+fn an_opening_waits_for_another_save_and_not_longer_than_a_second() {
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile.path();
+    let active = LegacyHistoryAdmission::acquire(root).unwrap().unwrap();
+    fs::write(root.join(LEGACY_DATABASE), b"legacy test bytes").unwrap();
+    let journal = root.join(format!("{LEGACY_DATABASE}-journal"));
+
+    fs::write(&journal, b"a save in progress").unwrap();
+    let ends = std::thread::spawn({
+        let journal = journal.clone();
+        move || {
+            std::thread::sleep(Duration::from_millis(100));
+            fs::remove_file(journal).unwrap();
+        }
+    });
+    assert!(active.existing_legacy_main().unwrap());
+    ends.join().unwrap();
+
+    // One which does not end is refused, and stays as it was.
+    fs::write(&journal, b"a save which does not end").unwrap();
+    let started = Instant::now();
+    assert!(active.existing_legacy_main().is_err());
+    assert!(started.elapsed() >= OTHER_SAVE_WAIT);
+    assert!(started.elapsed() < OTHER_SAVE_WAIT * 5);
+    assert_eq!(fs::read(&journal).unwrap(), b"a save which does not end");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn an_upgraded_reader_holds_the_profile_against_exclusive_recovery_until_release() {

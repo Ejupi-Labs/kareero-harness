@@ -1,4 +1,5 @@
 use super::{
+    employer_exclusions::{self, Contact},
     store::{self, Store, sha_hex},
     types::{AgentError, Result, unavailable, uuid},
 };
@@ -575,10 +576,13 @@ pub(super) fn check_application(
     root: &Path,
     tx: &Transaction<'_>,
     source: &crate::vacancy_assessment::EvidenceSource,
+    contact: Contact<'_>,
 ) -> Result<(String, Option<String>)> {
     let posting = super::tools::posting_identity(source)?;
     let publication = owned_publication(source);
     let [url, alias] = publication_aliases(publication.as_deref());
+    // Before any row is written and before anything personal leaves.
+    employer_exclusions::check(root, tx, source, contact)?;
     store::ensure_history(tx)?;
     check_delivery(tx, &posting, publication.as_deref())?;
     let duplicate: bool = tx.query_row(
@@ -591,9 +595,13 @@ pub(super) fn check_application(
     if store::prior_delivery_from_sessions(tx, &posting)? {
         return Err(AgentError::new("duplicate_application"));
     }
-    for legacy in
-        crate::application_actions::prior_submission_sources(root).map_err(AgentError::new)?
-    {
+    for legacy in crate::application_actions::prior_submission_sources(root).map_err(|code| {
+        AgentError::new(if code == "store_unavailable" {
+            "store_unavailable"
+        } else {
+            "history_source_unavailable"
+        })
+    })? {
         let legacy_url = owned_publication(&legacy).as_deref().and_then(url_key);
         if super::tools::posting_identity(&legacy)? == posting
             || legacy_url
@@ -612,8 +620,9 @@ pub(super) fn claim_application(
     source: &crate::vacancy_assessment::EvidenceSource,
     attempt: &str,
     channel: SubmissionChannel,
+    contact: Contact<'_>,
 ) -> Result<SubmissionIdentity> {
-    let (posting, url) = check_application(root, tx, source)?;
+    let (posting, url) = check_application(root, tx, source, contact)?;
     let kind = match channel {
         SubmissionChannel::Mail => "mail",
         SubmissionChannel::Portal => "portal",
@@ -647,7 +656,16 @@ pub(crate) fn claim_portal(
 ) -> Result<()> {
     uuid(attempt)?;
     Store::new(root)
-        .write_history(|tx| claim_application(root, tx, source, attempt, SubmissionChannel::Portal))
+        .write_history(|tx| {
+            claim_application(
+                root,
+                tx,
+                source,
+                attempt,
+                SubmissionChannel::Portal,
+                Contact::FORM,
+            )
+        })
         .map(|_| ())
 }
 
@@ -881,7 +899,15 @@ mod tests {
         attempt: &str,
     ) -> Result<()> {
         Store::new(root).write_history(|tx| {
-            claim_application(root, tx, source, attempt, SubmissionChannel::Mail).map(|_| ())
+            claim_application(
+                root,
+                tx,
+                source,
+                attempt,
+                SubmissionChannel::Mail,
+                Contact::FORM,
+            )
+            .map(|_| ())
         })
     }
 
@@ -1005,7 +1031,14 @@ mod tests {
             Some(FIXTURE_URL),
         )];
         let write = |tx: &Transaction<'_>| {
-            claim_application(root, tx, &mail_source, &mail, SubmissionChannel::Mail)?;
+            claim_application(
+                root,
+                tx,
+                &mail_source,
+                &mail,
+                SubmissionChannel::Mail,
+                Contact::FORM,
+            )?;
             let journal_metadata = std::fs::symlink_metadata(&journal).unwrap();
             assert!(journal_metadata.is_file() && journal_metadata.len() > 0);
             assert_eq!(claim_rows_without_delivery(tx).unwrap(), winner);
@@ -1088,7 +1121,14 @@ mod tests {
         let portal = Uuid::new_v4().to_string();
         store
             .write_history(|tx| {
-                claim_application(root, tx, &source, &mail, SubmissionChannel::Mail)
+                claim_application(
+                    root,
+                    tx,
+                    &source,
+                    &mail,
+                    SubmissionChannel::Mail,
+                    Contact::FORM,
+                )
             })
             .unwrap();
         assert_eq!(
@@ -1107,7 +1147,8 @@ mod tests {
                     tx,
                     &source,
                     &mail,
-                    SubmissionChannel::Mail
+                    SubmissionChannel::Mail,
+                    Contact::FORM
                 ))
                 .unwrap_err()
                 .code,
@@ -1262,7 +1303,8 @@ mod tests {
                             tx,
                             &b,
                             &Uuid::new_v4().to_string(),
-                            SubmissionChannel::Mail
+                            SubmissionChannel::Mail,
+                            Contact::FORM
                         ))
                         .unwrap_err()
                         .code,

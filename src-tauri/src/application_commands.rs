@@ -142,6 +142,9 @@ pub(crate) async fn approve_application_review(
         let packet =
             actions::require_reviewed_packet(&dir, &slot.as_ref().ok_or("stale_review")?.preview)?;
         application_packet::validate_delivery_source(&dir, &packet).map_err(|error| error.code)?;
+        // Before the review is spent, so that an answer can still use it.
+        crate::goal_agent::employer_exclusions::check_saved(&dir, &packet.reviewed.source)
+            .map_err(|error| error.code)?;
         slot.take().ok_or("stale_review")?
     };
     let portal = ControlledPortal::open(&dir)?;

@@ -154,11 +154,9 @@ fn withdraw_intent(previous: &DirectionRevision, operation: Uuid) -> DirectionIn
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effects() {
-    let Some(owner) = crate::applicant_enrollment_review::local_letter_test_owner::initialized()
-    else {
-        return;
-    };
+    let owner = crate::applicant_enrollment_review::local_letter_test_owner::initialized();
     let (root, config, receipt) = (&owner.root, &owner.config, &owner.receipt);
     eprintln!("LOCAL_LETTER_WRITING_CUSTODY_FIXTURE_ENTERED");
     let work = Material::synthetic();
@@ -242,11 +240,9 @@ fn writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effec
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_historical_body() {
-    let Some(owner) = crate::applicant_enrollment_review::local_letter_test_owner::initialized()
-    else {
-        return;
-    };
+    let owner = crate::applicant_enrollment_review::local_letter_test_owner::initialized();
     let (root, config) = (&owner.root, &owner.config);
     eprintln!("LOCAL_LETTER_WRITING_CUSTODY_FIXTURE_ENTERED");
     let work = Material::synthetic();
@@ -434,22 +430,22 @@ pub(crate) mod local_letter_test_owner {
         pub(super) receipt: EnrollmentReceipt,
     }
 
-    pub(crate) fn isolated_location() -> Option<(PathBuf, PathBuf)> {
+    pub(crate) fn isolated_location() -> (PathBuf, PathBuf) {
         super::super::isolated_application_paths()
     }
 
-    pub(crate) fn initialized() -> Option<Fixture> {
-        let (root, config, receipt) = initialized_command_applicant()?;
+    pub(crate) fn initialized() -> Fixture {
+        let (root, config, receipt) = initialized_command_applicant();
         eprintln!("LOCAL_LETTER_MATERIAL_OWNER_FIXTURE_ENTERED");
-        Some(Fixture {
+        Fixture {
             root,
             config,
             receipt,
-        })
+        }
     }
 
-    pub(crate) fn enrolled_for_employer_decisions() -> Option<Fixture> {
-        let (root, config, receipt) = super::super::protected_operation::first_original()?;
+    pub(crate) fn enrolled_for_employer_decisions() -> Fixture {
+        let (root, config, receipt) = super::super::protected_operation::first_original();
         with_protected_writing(&config, &root, WritingAccess::Read, |owner| {
             assert_eq!(owner.receipt, &receipt);
             exclusion_store::with_existing(owner, &|| true, |pair, custody| {
@@ -461,11 +457,11 @@ pub(crate) mod local_letter_test_owner {
             })
         })
         .expect("the original enrollment must have its unused employer decision owner");
-        Some(Fixture {
+        Fixture {
             root,
             config,
             receipt,
-        })
+        }
     }
 
     pub(crate) fn save_short(owner: &Fixture) -> DirectionRevision {
