@@ -164,8 +164,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 105)
-        self.assertEqual(len(set(CASES.values())), 105)
+        self.assertEqual(len(CASES), 107)
+        self.assertEqual(len(set(CASES.values())), 107)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -599,6 +599,7 @@ class AssessmentChecks(unittest.TestCase):
             "competing_follow_reviews_preserve_one_original_and_its_private_reason",
             "followed_companies_are_read_and_saved_after_the_disk_is_renumbered",
             "saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start",
+            "a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself",
         )
         self.assertEqual(driver.COMPANY_WRITES, cases)
         for case in cases:
@@ -990,6 +991,8 @@ class AssessmentChecks(unittest.TestCase):
             "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
             "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision": "transaction_tests",
             "each_fact_of_a_decision_write_refuses_in_its_own_answer": "transaction_tests",
+            "a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start":
+                "transaction_tests",
         }
         owner = "applicant_enrollment_bootstrap::linux::anchor::report_store::exclusion_store::"
         self.assertEqual(driver.EMPLOYER_STORAGE, (*names, *transactions))

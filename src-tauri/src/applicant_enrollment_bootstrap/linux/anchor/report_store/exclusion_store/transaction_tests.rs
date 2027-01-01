@@ -9,7 +9,7 @@ use crate::{
 use std::{
     cell::{Cell, RefCell},
     io::Write,
-    os::unix::fs::MetadataExt,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::Path,
     rc::Rc,
 };
@@ -620,5 +620,148 @@ fn each_fact_of_a_decision_write_refuses_in_its_own_answer() {
     assert_eq!(std::fs::read(&requests).unwrap(), original);
     println!(
         "\nKAREERO_EMPLOYER_STORE_CHECK each_fact_of_a_decision_write_refuses_in_its_own_answer"
+    );
+}
+
+const STOPPED_LEAF: &str = "KAREERO_STOPPED_DECISION_DATABASE";
+const STOPPED_CUT: &str = "KAREERO_STOPPED_DECISION_CUT";
+const STOPPED_SIGNAL: &str = "KAREERO_STOPPED_DECISION_SIGNAL";
+
+/// In the second process: begin a save which would drop every decision and wait
+/// at the asked cut to be killed.
+fn stop_a_decision_save_when_asked() {
+    let Some(database) = std::env::var_os(STOPPED_LEAF) else {
+        return;
+    };
+    let database = Path::new(&database);
+    let cut = std::env::var(STOPPED_CUT).unwrap();
+    let cut = ordinary_store::pause::Cut::BOTH
+        .into_iter()
+        .find(|found| found.name() == cut)
+        .unwrap();
+    ordinary_store::pause::arm(
+        database.file_name().unwrap().to_str().unwrap(),
+        cut,
+        Path::new(&std::env::var_os(STOPPED_SIGNAL).unwrap()),
+    );
+    let connection = rusqlite::Connection::open(database).unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA journal_mode=PERSIST; PRAGMA foreign_keys=OFF; BEGIN;
+             DROP TABLE employer_exclusion_events; COMMIT",
+        )
+        .unwrap();
+    panic!("the decision save was not held");
+}
+
+fn journal_is_active(database: &Path) -> bool {
+    let mut journal = database.as_os_str().to_owned();
+    journal.push("-journal");
+    let bytes = std::fs::read(journal).unwrap();
+    bytes.iter().take(28).any(|byte| *byte != 0)
+}
+
+#[test]
+fn a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start() {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::restore_stopped_saves;
+    stop_a_decision_save_when_asked();
+    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
+        return;
+    };
+    let test = "a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start";
+    let goal = Uuid::new_v4();
+    let first = entry(goal);
+    let account = (fixture.config.as_path(), fixture.root.as_path());
+    let (retained, policy) = frozen_exclusion(
+        account,
+        first,
+        (Uuid::new_v4(), Uuid::new_v4()),
+        time(),
+        "Synthetic Rail Cooperative, Utrecht",
+    );
+    with_protected_writing(account.0, account.1, WritingAccess::Write, |owner| {
+        submit(
+            owner,
+            first,
+            &|| true,
+            DeliberateDecision {
+                request: &retained,
+                policy: ReviewedAction::Exclusion(&policy),
+                employer: employer(),
+                review: &|bytes| bytes == retained.as_bytes(),
+                retain: &|_| true,
+            },
+            time,
+        )
+    })
+    .unwrap();
+    let decisions = || {
+        with_protected_writing(account.0, account.1, WritingAccess::Read, |owner| {
+            let page = read_page(owner, entry(goal), &|| true, ShelfPosition::first())?;
+            let rows = page.decisions.ok_or(Unconfirmed)?.rows;
+            Ok(rows
+                .into_iter()
+                .map(|row| {
+                    (
+                        row.employer,
+                        row.decision.scope == DecisionScopeChoice::ThisGoal,
+                        row.decision.active,
+                        row.decision.cue,
+                        row.decision.excluded_at,
+                    )
+                })
+                .collect::<Vec<_>>())
+        })
+        .unwrap()
+    };
+    let earlier = decisions();
+    assert_eq!(earlier.len(), 1);
+    let database = with_protected_writing(account.0, account.1, WritingAccess::Read, |owner| {
+        with_existing(owner, &|| true, |pair, _| {
+            let pair = pair.ok_or(Unconfirmed)?;
+            let held = format!("/proc/self/fd/{}", pair.0.main.as_raw_fd());
+            Ok(std::fs::read_link(held)?)
+        })
+    })
+    .unwrap();
+    let saved = std::fs::read(&database).unwrap();
+
+    let selector = module_path!().split_once("::").unwrap().1;
+    for cut in ordinary_store::pause::Cut::BOTH {
+        let signal = std::env::temp_dir().join(format!("decision-save-{}", Uuid::new_v4()));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{selector}::{test}"),
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(STOPPED_LEAF, &database)
+            .env(STOPPED_CUT, cut.name())
+            .env(STOPPED_SIGNAL, &signal)
+            // The hosted check reads one test's report; the child's must not join it.
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let held = (0..3000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            signal.exists() || child.try_wait().unwrap().is_some()
+        }) && signal.exists();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(held, "the decision save was not held");
+        assert!(journal_is_active(&database));
+
+        let recovery = restore_stopped_saves(account.0, account.1);
+        assert!(recovery.exclusions.is_ok());
+        assert!(!journal_is_active(&database));
+        assert!(
+            std::fs::read(&database).unwrap() == saved,
+            "the decisions changed"
+        );
+        assert!(decisions() == earlier, "the decisions read differently");
+    }
+    println!(
+        "\nKAREERO_EMPLOYER_STORE_CHECK a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start"
     );
 }

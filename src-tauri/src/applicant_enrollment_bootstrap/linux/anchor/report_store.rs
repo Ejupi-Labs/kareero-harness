@@ -1023,15 +1023,16 @@ fn with_store<T>(
     custody.current().then_some(result).ok_or(Unconfirmed)
 }
 
-/// End a transaction which a stopped save left in either private report store.
-pub(super) fn restore_stopped(config: &Path, profile: &Path) {
-    for store in [&REPORTS, &EXPERIENCES] {
-        let _ = with_protected_writing(config, profile, WritingAccess::Write, |owner| {
+/// End a transaction which a stopped save left in the report, exclusion and
+/// private note stores, each by itself and in that order.
+pub(super) fn restore_stopped(config: &Path, profile: &Path) -> [Result<(), Unconfirmed>; 3] {
+    [&REPORTS, &EXCLUSIONS, &EXPERIENCES].map(|store| {
+        with_protected_writing(config, profile, WritingAccess::Write, |owner| {
             with_store(owner, store, &|| true, |pair, custody| {
                 let Some(pair) = pair else {
                     return Ok(());
                 };
-                if !stopped_save::journal_active(pair.journal)? {
+                if !stopped_save::interrupted_transaction(pair.main, pair.journal)? {
                     return Ok(());
                 }
                 if !custody.admit_content_writes() {
@@ -1044,8 +1045,8 @@ pub(super) fn restore_stopped(config: &Path, profile: &Path) {
                     custody,
                 )
             })
-        });
-    }
+        })
+    })
 }
 
 /// Invoked only after a deliberate, previously unclaimed form Save has bound its

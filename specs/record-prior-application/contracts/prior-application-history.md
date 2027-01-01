@@ -99,15 +99,15 @@ Formatting a new report pair needs both files at zero length, the held goal and 
 
 ## Recovery at the next start
 
+At start, before the window opens, Kareero ends a stopped transaction of this store, of private notes and of the exclusion store with SQLite's own rollback.
+
+- Kareero leaves alone a journal beside an empty database, which SQLite would delete although the owner record names that exact file, and one whose header records an original size of zero pages. The set up action, which is not built yet, handles both.
+- Each store returns its own result, and one which cannot be recovered does not stop the next.
+
 Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
 
-Today start-up runs SQLite's rollback on every active journal of this store and of private notes. A journal beside an empty database is then deleted by SQLite, although the owner record names that exact file, and the store can never open again. This follows from reading the code and was not reproduced; a test must show it failing before the change.
-
-- Kareero skips a journal beside an empty database, and one whose header records an original size of zero pages. The set up action handles both.
-- The exclusion store is added to the stores recovered at start.
-- Each store returns its own result, and one which cannot be recovered does not stop the next.
 - If a later save could not be ended, the page finds the active journal itself and offers **Finish the interrupted save**. It only rolls back the step which was stopped. A new report is saved in two steps, so its original save can remain: it is then [finished](finish-one-interrupted-report.md) and not entered again. The [words after finishing](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md#after-a-later-save-is-finished) cover both.
 
 A store whose recorded journal was already removed cannot be repaired: it is "cannot be used" and stays unchanged. The command line and the campaign worker do not recover protected stores; a leftover there makes the store refuse.
 
-Verify that a stop between the synced journal and the first database page leaves both recorded files after a restart, seen to fail on the present code first.
+Verify that a stop between the synced journal and the first database page leaves both recorded files after a restart.

@@ -147,6 +147,7 @@ COMPANY_WRITES = (
     "competing_follow_reviews_preserve_one_original_and_its_private_reason",
     "followed_companies_are_read_and_saved_after_the_disk_is_renumbered",
     "saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start",
+    "a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself",
 )
 CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})
@@ -229,6 +230,8 @@ EMPLOYER_TRANSACTION_CASES = {
     "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
     REINSTATEMENT_TRANSACTION: "transaction_tests",
     "each_fact_of_a_decision_write_refuses_in_its_own_answer": "transaction_tests",
+    "a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start":
+        "transaction_tests",
 }
 EMPLOYER_STORAGE = (*ENROLLED_EMPLOYER_CASES, *EMPLOYER_TRANSACTION_CASES)
 COMPANY_FAILURE_CASES = (*COMPANY_CASES, *EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES)
