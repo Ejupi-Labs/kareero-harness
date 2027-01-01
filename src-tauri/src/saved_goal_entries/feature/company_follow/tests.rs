@@ -90,6 +90,41 @@ fn the_approved_page_stays_with_its_own_job_without_exposing_a_second_source() {
 }
 
 #[test]
+fn not_saved_is_certain_only_for_a_lapsed_review_which_cannot_have_written() {
+    let now = Instant::now();
+    let late = now + REVIEW_LIFETIME;
+    let mut visit = CompanyVisit::default();
+    let owner = owner();
+    let goal = Uuid::new_v4();
+    let token = visit.begin(now).unwrap();
+    visit
+        .publish(
+            token,
+            now,
+            owner.clone(),
+            goal,
+            ReviewedObservation::from_source(observation()).unwrap(),
+        )
+        .unwrap();
+    assert!(!visit.lapsed_without_writing(token, now));
+    assert!(visit.lapsed_without_writing(token, late));
+    assert!(!visit.lapsed_without_writing(Uuid::new_v4(), late));
+    assert!(visit.consume(token, late, &owner, goal, REASON).is_err());
+    assert!(visit.lapsed_without_writing(token, late));
+
+    visit.consume(token, now, &owner, goal, REASON).unwrap();
+    for (disposition, certain) in [
+        (AttemptDisposition::Running, false),
+        (AttemptDisposition::Uncertain, false),
+        (AttemptDisposition::Stopped, true),
+    ] {
+        visit.record_mut(token).unwrap().disposition = disposition;
+        assert!(!visit.lapsed_without_writing(token, now));
+        assert!(visit.lapsed_without_writing(token, late) == certain);
+    }
+}
+
+#[test]
 fn the_exact_review_consumes_once_and_response_loss_cannot_write_again() {
     let now = Instant::now();
     let mut visit = CompanyVisit::default();
@@ -385,6 +420,20 @@ fn actual_current_company_entry_binds_the_original_goal_and_discards_late_eviden
     );
 }
 
+fn stored_files(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    for child in std::fs::read_dir(root).unwrap() {
+        let path = child.unwrap().path();
+        if path.is_dir() {
+            found.extend(stored_files(&path));
+        } else if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            found.insert(path, bytes);
+        }
+    }
+    found
+}
+
 /// Reuse the stock company authority, database, pager and original entry with
 /// one controlled source reply per deliberate lookup.
 pub(crate) fn assert_direct_company_follow(
@@ -434,6 +483,31 @@ pub(crate) fn assert_direct_company_follow(
     let first_review = review(&entries, first_child);
     assert!(first_review.first_use);
     let token = first_review.review;
+    let submit = |child, token| {
+        let submitted =
+            entries.submit_company_follow_for(config, &caller, child, issuer, token, REASON.into());
+        entries.company_follow_submission(&caller, child, token, submitted)
+    };
+    // A review past its deadline is refused before either store changes.
+    let reviewed_deadline = |replace| {
+        entries
+            .with_locked_entry(&caller, first_child, |entry| {
+                let mut visit = entry.company_visit.lock().unwrap();
+                let VisitState::Reviewed(review) = &mut visit.state else {
+                    panic!("the review is not submitted yet");
+                };
+                Ok(std::mem::replace(&mut review.ticket.expires, replace))
+            })
+            .unwrap()
+    };
+    let original_deadline = reviewed_deadline(Instant::now());
+    let stored = (stored_files(config), stored_files(profile));
+    assert!(matches!(
+        submit(first_child, token),
+        Ok(FollowCheck::NotSaved(None))
+    ));
+    assert!(stored == (stored_files(config), stored_files(profile)));
+    reviewed_deadline(original_deadline);
     // Keep the accepted inner result out of the caller's response. Check
     // must independently read the exact receipt without replaying the write.
     use std::{fs::File, os::fd::AsRawFd};
@@ -494,7 +568,13 @@ pub(crate) fn assert_direct_company_follow(
             .unwrap(),
         FollowCheck::NotSaved(None)
     ));
+    // Every claimed attempt stopped before any effect, so this is certain too.
+    assert!(matches!(
+        submit(first_child, token),
+        Ok(FollowCheck::NotSaved(None))
+    ));
     deadline(original_deadline);
+    assert!(submit(first_child, token).is_err());
     let first_visit = FollowVisit {
         caller: &caller,
         child: first_child,
@@ -726,6 +806,33 @@ pub(crate) fn assert_direct_company_follow(
     assert_ne!(saved.observation, other.observation);
     assert_ne!(saved.request, other.request);
     assert_eq!(transports.get(), 4);
+
+    // The five minutes can end after the claim. The writer is entered, the
+    // company store is not called, and the refusal is certain.
+    let late = Entries::default();
+    let late_child = enter(&late, goal);
+    let late_token = review(&late, late_child).review;
+    let stored = (stored_files(config), stored_files(profile));
+    LAPSE_AFTER_CLAIM.set(true);
+    let submitted = late.submit_company_follow_for(
+        config,
+        &caller,
+        late_child,
+        issuer,
+        late_token,
+        REASON.into(),
+    );
+    assert!(submitted.is_err());
+    assert!(!LAPSE_AFTER_CLAIM.get());
+    assert!(matches!(
+        late.company_follow_submission(&caller, late_child, late_token, submitted),
+        Ok(FollowCheck::NotSaved(None))
+    ));
+    assert!(matches!(
+        late.deliberate_company_follow_check(&caller, late_child, issuer, late_token),
+        Ok(FollowCheck::NotSaved(None))
+    ));
+    assert!(stored == (stored_files(config), stored_files(profile)));
 }
 
 #[test]

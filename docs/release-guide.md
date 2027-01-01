@@ -12,11 +12,36 @@ Build and run Kareero from source using the Node.js, Rust and Tauri prerequisite
 
 Close the app before upgrading or rolling back. The program and its user data have separate lifecycles. The previous program still needs a compatible data schema to open the retained data. [Linux installation and recovery](../tools/distribution/linux-install.txt) · [Windows installation and recovery](../tools/windows-installation.txt)
 
+## Copying, restoring or moving your data
+
+Some records name the folder where they were saved. They do not carry over when you copy Kareero's data folder, restore it from a backup or move it to another disk. The original folder stays as it is. Kareero still opens your saved goals from the copy. The records listed below are not used there.
+
+On Linux, these do not carry over:
+
+- your applicant profile and the writing directions saved with it
+- followed companies, with their drafts and application history
+- applications recorded as sent elsewhere, private company notes and employer exclusions
+- assessments of openings that Kareero had verified
+- saved criteria for a Panta search. In the goal's Panta search, choose **Saved criteria** to read them, then remove them or save new ones.
+
+On every system, these do not carry over:
+
+- the record behind a letter saved as a Word file
+- the check of a search that had not finished
+
+The OpenAI API key, the Google client secret and the Gmail permission are not in the data folder. Kareero keeps them in your system's password store, so a copy on another computer or user account does not have them. Set those connections up again there in **Settings → Connections**.
+
+Portal passwords saved under **Settings → Portal passwords** are in the system's password store too, on Windows, Linux and macOS. A copy on another computer or user account has the list of your sign-ins without their passwords. Enter each password again there. On Windows, choose **Replace password** on that page. On Linux and macOS, run this in a terminal and follow its questions: `~/.local/bin/kareero-cli portal-passwords replace` on Linux, `/Applications/Kareero.app/Contents/MacOS/kareero-cli portal-passwords replace` on macOS.
+
+On Windows there is one exception: in such a copy, you cannot replace the password of a sign-in whose registration is prepared, pending or uncertain. Choose **Remove** for it. If it was prepared, you can then prepare the registration again. If it was pending or uncertain, make sure you have an account on the portal and know its password, then choose **Add sign-in**.
+
 ## Work from a saved goal
 
 1. Open **Today → Create a goal**. Save a title and an optional aim. Reopen the goal to work on its saved searches and listings.
 2. Select a saved listing before assessing or drafting materials. For a live Swiss search, review the goal, source and search inputs before you authorize the request.
 3. For local role suggestions, use a compatible single-model llama.cpp server listening on `127.0.0.1`. Choose it from **Suggest role terms** for the goal, then review what will be sent to the model. Manual entry remains available.
+
+**Following a company.** **Followed companies** opens on Linux only. In a saved goal, open it and choose **Follow a company**. A looked-up page can be followed for five minutes. If Kareero answers **Not saved**, your reason is still in the form: choose **Look up official source** again, then **Follow company**. If the follow is unconfirmed, choose **Check this follow** before you try anything else.
 
 ## Search and apply from a goal
 
