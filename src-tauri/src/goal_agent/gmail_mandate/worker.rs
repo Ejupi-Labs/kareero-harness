@@ -2092,6 +2092,33 @@ pub(crate) mod tests {
         assert_eq!(turn["reason"], code);
     }
 
+    /// Turns for `approval` until it claims, then a failure of that same check.
+    async fn fail_after_claim(root: &Path, approval: &str, mail: &SyntheticMail, at: i64) {
+        for _ in 0..12 {
+            let selected =
+                select_ready(root, at, |mandate| mandate.id == approval, |_| true).unwrap();
+            poll_selected(
+                root,
+                selected,
+                || at,
+                async |candidate, _| {
+                    let turn = run(root, candidate, mail, || at, |claim| Some(claim())).await?;
+                    if turn["status"] == "uncertain" {
+                        Err(unavailable())
+                    } else {
+                        Ok(turn)
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            if !mail.messages.lock().unwrap().is_empty() {
+                return;
+            }
+        }
+        panic!("the approval reached no claim");
+    }
+
     /// Whatever cannot be checked holds its own approval, says so and leaves the
     /// other one sending.
     async fn a_failed_check_holds_only_its_approval(
@@ -2221,6 +2248,19 @@ pub(crate) mod tests {
             // Another reason starts counting again.
             fail_a_check(root, first, "unexpected", now).await;
             assert_eq!(saved_approval(root, first).next_at, now + 60);
+        }
+
+        {
+            // A check which fails after its claim holds nothing and gives nothing back.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            fail_after_claim(root, first, &sent, at).await;
+            let saved = saved_approval(root, first);
+            assert_eq!(saved.used, 1);
+            assert_eq!(saved.next_at, at + 30 * 60);
+            assert_eq!(saved.last_check.unwrap()["status"], "uncertain");
+            assert_eq!(recipients(&sent), ["cv@first.example.invalid"]);
         }
 
         for (file, sql, by_search) in [
