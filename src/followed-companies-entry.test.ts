@@ -2745,7 +2745,7 @@ it.each(['Follow company', 'Check this follow'] as const)(
     reasonField.dispatchEvent(new Event('input', { bubbles: true }));
     companyButton('Go back to the list').click();
     expect(document.activeElement?.textContent).toBe('Leave without saving?');
-    expect(root.querySelector('[data-company-unsaved-copy]')?.textContent).toBe('Your reason for following will be cleared.');
+    expect(root.querySelector('[data-company-unsaved-copy]')?.textContent).toBe('Your reason for following and the page address you typed will be cleared.');
     companyButton('Keep writing').click();
     expect(document.activeElement).toBe(reasonField);
     lookup.click();
@@ -2813,7 +2813,7 @@ it.each([
   } else {
     await vi.waitFor(() => expect(root.textContent).toContain('Not saved.'));
     expect(asked.hidden).toBe(false);
-    expect(asked.querySelector('[data-company-unsaved-copy]')?.textContent).toBe('Your reason for following will be cleared.');
+    expect(asked.querySelector('[data-company-unsaved-copy]')?.textContent).toBe('Your reason for following and the page address you typed will be cleared.');
     expect(document.activeElement?.textContent).toBe('Leave without saving?');
   }
 });
@@ -2839,6 +2839,80 @@ it.each(['Go back to the list', 'Back to goal'] as const)('asks before %s clears
   companyButton('Go back to the list').click();
   companyButton('Discard address').click();
   expect(url.isConnected).toBe(false);
+  expect(document.activeElement).toBe(companyButton('Follow a company'));
+});
+
+it('names what would be cleared while the fields change under an open question', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'empty' };
+    return nativeCompanyRoute(command);
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(companyButton('Follow a company')).toBeTruthy());
+  companyButton('Follow a company').click();
+  const url = companyField<HTMLInputElement>('Official company page', source.sourceUrl);
+  companyButton('Go back to the list').click();
+  const asked = root.querySelector<HTMLElement>('[data-company-unsaved]')!;
+  const copy = () => asked.querySelector('[data-company-unsaved-copy]')?.textContent;
+  const reason = companyField<HTMLTextAreaElement>('Why you follow', 'Their workshop trains people.');
+  expect(copy()).toBe('Your reason for following and the page address you typed will be cleared.');
+  expect(companyButton('Discard reason')).toBeTruthy();
+  companyField<HTMLInputElement>('Official company page', '');
+  expect(copy()).toBe('Your reason for following will be cleared.');
+  companyField<HTMLTextAreaElement>('Why you follow', '');
+  expect(asked.hidden).toBe(true);
+  expect(url.isConnected && reason.isConnected).toBe(true);
+});
+
+it('says only what will be cleared once a retry is offered', async () => {
+  const answer = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review: id(22), goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow': return { status: 'unconfirmed' };
+      case 'check_company_follow': return answer.promise;
+      case 'retire_company_review': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openUnconfirmedCompanyFollow(call, 'Rail opportunities');
+  companyButton('Check this follow').click();
+  companyButton('Go back to the list').click();
+  const asked = root.querySelector<HTMLElement>('[data-company-unsaved]')!;
+  expect(asked.textContent).toContain('This ends Check for this attempt.');
+  answer.resolve({ status: 'not_saved', retry: id(61) });
+  await vi.waitFor(() => expect(root.textContent).toContain('Retry with the same page and reason.'));
+  expect(asked.hidden).toBe(false);
+  expect(asked.querySelector('[data-company-unsaved-copy]')?.textContent).toBe('Your reason for following and the page address you typed will be cleared.');
+});
+
+it('still asks for a reason which an already followed company did not record', async () => {
+  const answer = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review: id(22), goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow': return answer.promise;
+      case 'retire_company_review': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  const { reasonField } = await openUnconfirmedCompanyFollow(call, 'Rail opportunities', 'Follow company');
+  companyButton('Go back to the list').click();
+  const asked = root.querySelector<HTMLElement>('[data-company-unsaved]')!;
+  answer.resolve({ status: 'already_followed', company: railCompany });
+  await vi.waitFor(() => expect(root.textContent).toContain('Already followed for this goal.'));
+  expect(asked.hidden).toBe(false);
+  expect(asked.querySelector('[data-company-unsaved-copy]')?.textContent).toBe('Your reason for following and the page address you typed will be cleared.');
+  companyButton('Keep writing').click();
+  expect(document.activeElement).toBe(reasonField);
+  companyButton('Go back to the list').click();
+  expect(asked.hidden).toBe(false);
+  expect(reasonField.isConnected).toBe(true);
+  companyButton('Discard reason').click();
+  expect(reasonField.isConnected).toBe(false);
   expect(document.activeElement).toBe(companyButton('Follow a company'));
 });
 

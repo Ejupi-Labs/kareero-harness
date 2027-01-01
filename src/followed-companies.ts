@@ -385,6 +385,8 @@ export function mountFollowedCompanies(
     let busy: 'lookup' | FollowAction | null = null;
     let frozenReason: string | null = null;
     let held = false;
+    // The last answer proved that the attempt saved nothing.
+    let notSaved = false;
     let retryChoice: string | null = null;
     const seenRetryChoices = new Set<string>();
     let committed: Exclude<CompanyFollowResult, { status: 'unconfirmed' }> | null = null;
@@ -394,14 +396,22 @@ export function mountFollowedCompanies(
     const unsaved = find('unsaved');
     function describeUnsaved() {
       const typedReason = !!reason.value.trim();
-      find('unsaved-copy').textContent = frozenReason !== null
+      const typedAddress = !!url.value.trim();
+      find('unsaved-copy').textContent = frozenReason !== null && !notSaved && !committed
         ? 'This ends Check for this attempt. If the company was saved, you’ll see it when you open Followed companies again.'
-        : typedReason ? 'Your reason for following will be cleared.' : 'The page address you typed will be cleared.';
+        : !typedAddress ? 'Your reason for following will be cleared.'
+          : typedReason ? 'Your reason for following and the page address you typed will be cleared.'
+            : 'The page address you typed will be cleared.';
       control('discard').textContent = typedReason ? 'Discard reason' : 'Discard address';
+    }
+    // A company which was already followed keeps its first reason, so only a
+    // save records what is in the fields.
+    function unrecorded() {
+      return committed?.status !== 'saved' && !!(reason.value.trim() || url.value.trim());
     }
     const visit = {
       mayLeave() {
-        if (!active() || committed || !reason.value.trim() && !url.value.trim()) return true;
+        if (!active() || !unrecorded()) return true;
         describeUnsaved();
         unsaved.hidden = false;
         host.querySelector<HTMLElement>('#company-unsaved-heading')!.focus();
@@ -432,9 +442,9 @@ export function mountFollowedCompanies(
       retry.hidden = retryChoice === null && doc.activeElement !== retry;
       disable(retry, busy !== null || retryChoice === null);
       showSaved.hidden = committed === null;
-      // An open question about leaving follows what the attempt has settled.
+      // An open question about leaving follows the fields and the attempt.
       if (unsaved.hidden) return;
-      if (committed === null) { describeUnsaved(); return; }
+      if (unrecorded()) { describeUnsaved(); return; }
       const asked = unsaved.contains(doc.activeElement);
       unsaved.hidden = true;
       if (asked) focusWorkspaceControl(showSaved, confirmation);
@@ -508,6 +518,7 @@ export function mountFollowedCompanies(
       // A newer Check invalidates the displayed choice before it is sent.
       // Retry also consumes the local copy before awaiting native custody.
       retryChoice = null;
+      if (action !== 'check') notSaved = false;
       busy = action;
       announce(action === 'check' ? 'Checking the original follow…' : 'Saving this follow…');
       update();
@@ -533,6 +544,7 @@ export function mountFollowedCompanies(
         update();
       } else if (result.status === 'not_saved') {
         held = true;
+        notSaved = true;
         if (result.retry !== null && !seenRetryChoices.has(result.retry)) {
           seenRetryChoices.add(result.retry);
           retryChoice = result.retry;
@@ -544,6 +556,7 @@ export function mountFollowedCompanies(
         if (canMove && retryChoice) focusWorkspaceControl(retry, confirmation);
       } else if (result.status === 'unconfirmed' || !sameLabel(result.company, token.source)) {
         held = true;
+        notSaved = false;
         announce('The follow is unconfirmed. Use Check this follow to look for the original result.');
         update();
         if (canMove) {
@@ -594,7 +607,10 @@ export function mountFollowedCompanies(
         update();
       }
     }, { signal });
-    reason.addEventListener('input', () => reason.removeAttribute('aria-invalid'), { signal });
+    reason.addEventListener('input', () => {
+      reason.removeAttribute('aria-invalid');
+      update();
+    }, { signal });
     signal.addEventListener('abort', () => {
       retryChoice = null;
       if (reviewed && !committed) void native.retire(reviewed.review);
