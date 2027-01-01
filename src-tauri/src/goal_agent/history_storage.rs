@@ -2,10 +2,17 @@
 //! A separate recovery owner must qualify and publish any replacement generation.
 use super::types::{Result, unavailable};
 use crate::store_file;
-use std::{fs, io::ErrorKind, path::Path};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 pub(super) const LEGACY_DATABASE: &str = "goal-agent.sqlite3";
 const RECOVERY_CONTROL: &str = "application-history-recovery";
+/// How long one opening waits for another process's save to finish.
+pub(super) const OTHER_SAVE_WAIT: Duration = Duration::from_secs(1);
 
 pub(super) struct LegacyHistoryAdmission<'a> {
     root: &'a Path,
@@ -117,17 +124,27 @@ impl<'a> LegacyHistoryAdmission<'a> {
 
     pub(super) fn existing_legacy_main(&self) -> Result<bool> {
         self.check()?;
-        for sidecar in [
-            "goal-agent.sqlite3-journal",
-            "goal-agent.sqlite3-wal",
-            "goal-agent.sqlite3-shm",
-        ] {
+        self.wait_for_other_save()?;
+        for sidecar in ["goal-agent.sqlite3-wal", "goal-agent.sqlite3-shm"] {
             self.require_absent(sidecar)?;
         }
         match fs::symlink_metadata(self.root.join(LEGACY_DATABASE)) {
             Ok(metadata) if metadata.is_file() => Ok(true),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
             _ => Err(unavailable()),
+        }
+    }
+
+    /// A save keeps its journal until it ends. One that stays is not waited for again.
+    fn wait_for_other_save(&self) -> Result<()> {
+        let until = Instant::now() + OTHER_SAVE_WAIT;
+        loop {
+            match self.require_absent("goal-agent.sqlite3-journal") {
+                Err(_) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                result => return result,
+            }
         }
     }
 }
