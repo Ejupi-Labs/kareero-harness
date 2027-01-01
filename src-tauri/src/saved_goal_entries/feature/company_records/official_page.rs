@@ -489,6 +489,21 @@ impl Entries {
         })
     }
 
+    /// Open the page in a turn of the company page, which ends before the
+    /// browser gets the address: a text browser answers only when it is closed.
+    pub(super) fn open_official_page_in_turn<R: tauri::Runtime>(
+        &self,
+        window: &WebviewWindow<R>,
+        key: EvidenceKey,
+        turn: super::super::super::company_turn::Turn,
+        sink: impl FnOnce(&str) -> std::io::Result<()>,
+    ) -> Result<WebsiteDecision, Unavailable> {
+        self.open_official_page_with(window, key, move |address| {
+            drop(turn);
+            sink(address)
+        })
+    }
+
     pub(super) fn open_official_page_with<R: tauri::Runtime>(
         &self,
         window: &WebviewWindow<R>,

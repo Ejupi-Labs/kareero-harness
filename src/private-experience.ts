@@ -457,7 +457,8 @@ export function mountPrivateExperience(options: {
       }
     } else if (reply.status === 'busy') {
       // The command was not run, so the note and the words stay as they were.
-      outcome = stillBusy;
+      // An earlier save may still be running, so its Check settles nothing.
+      outcome = action === 'check' ? stillBusy + ' The change is not confirmed. Check the current note.' : stillBusy;
     } else if (reply.status === 'conflict') {
       note = null;
       pending = null;

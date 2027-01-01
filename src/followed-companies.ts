@@ -1,4 +1,4 @@
-import { escapeHtml } from './workspace-controls';
+import { escapeHtml, stillBusy } from './workspace-controls';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import { focusWorkspaceControl } from './workspace-focus';
@@ -529,7 +529,19 @@ export function mountFollowedCompanies(
       focus.release();
       if (!active() || reviewed !== token) return;
       busy = null;
-      if (result.status === 'not_saved' && result.retry === null) {
+      if (result.status === 'busy') {
+        // The attempt was not run, so what it started from still holds: the
+        // typed fields of a first attempt, or the offer to retry.
+        if (action === 'submit') frozenReason = null;
+        else {
+          notSaved = true;
+          retryChoice = choice;
+        }
+        announce(stillBusy);
+        update();
+        if (canMove) focusWorkspaceControl(action === 'submit' ? submit : retry, confirmation);
+        update();
+      } else if (result.status === 'not_saved' && result.retry === null) {
         // Nothing was written and this review can't be tried again, so the
         // words go back to the person for a fresh lookup.
         discardReview();

@@ -2618,6 +2618,45 @@ it('retries only with the exact frozen reason and one fresh choice from the orig
   expect(call.mock.calls.filter(([name]) => name === 'review_company_source')).toHaveLength(1);
 });
 
+it('gives the fields back, and offers the same retry again, when a follow waited too long', async () => {
+  const review = id(22), choice = id(61), reason = 'Rail opportunities';
+  const busy = 'Kareero was still busy with your previous step, so this one was not started. Try again in a moment.';
+  let submissions = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review, goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow':
+        // The native command which never got its turn is rejected with this word.
+        if (++submissions === 1 || submissions === 3) throw 'busy';
+        return submissions === 2 ? { status: 'unconfirmed' } : { status: 'saved', company: railCompany };
+      case 'check_company_follow': return { status: 'not_saved', retry: choice };
+      case 'read_followed_company': return detail;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  const { url, reasonField } = await openUnconfirmedCompanyFollow(call, reason, 'Follow company');
+  await vi.waitFor(() => expect(root.textContent).toContain(busy));
+  expect(url.readOnly || reasonField.readOnly).toBe(false);
+  expect(reasonField.value).toBe(reason);
+  expect(root.querySelector('[data-company-action="check"]:not([hidden])')).toBeNull();
+  expect(document.activeElement).toBe(companyButton('Follow company'));
+  companyButton('Follow company').click();
+  await vi.waitFor(() => expect(companyButton('Check this follow')).toBeTruthy());
+  companyButton('Check this follow').click();
+  await vi.waitFor(() => expect(companyButton('Retry follow')).toBeTruthy());
+  companyButton('Retry follow').click();
+  await vi.waitFor(() => expect(root.textContent).toContain(busy));
+  expect(url.readOnly && reasonField.readOnly).toBe(true);
+  expect(document.activeElement).toBe(companyButton('Retry follow'));
+  companyButton('Retry follow').click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason));
+  expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow').slice(2)).toEqual([
+    ['submit_company_follow', { input: { entry: id(3), review, reason, retry: choice } }],
+    ['submit_company_follow', { input: { entry: id(3), review, reason, retry: choice } }],
+  ]);
+});
+
 it('withdraws a retry choice when Check supersedes it and preserves the later reading selection', async () => {
   const review = id(22), old = id(61), replacement = id(62);
   const next = deferred<unknown>();
@@ -5614,7 +5653,7 @@ it.each(['save', 'check'] as const)(
 it('says that a preparation which waited too long was not started', async () => {
   await openDraftPage(() => { throw 'busy'; });
   clickCompany('Prepare an open application');
-  await vi.waitFor(() => expect(draftSaid()).toBe('Kareero was still busy with your previous step, so this one was not started. Nothing was changed. Try again in a moment.'));
+  await vi.waitFor(() => expect(draftSaid()).toBe('Kareero was still busy with your previous step, so this one was not started. Try again in a moment.'));
   expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('false');
 });
 
@@ -5631,6 +5670,32 @@ it.each(['form', 'review'] as const)(
     await vi.waitFor(() => expect(closedNote()).toBeTruthy());
     expectClosedView(closedAfterShortage.replace('Then close some programs and open', 'Then open'));
     expect(closedWords()!.value).toBe(keptIntroduction);
+  });
+
+it.each(['form', 'review'] as const)(
+  'keeps first words which were never sent when the visit closes at the %s', async stage => {
+    enableCompanyNotes();
+    await openDraftPage(() => ready(), undefined, command => {
+      if (command === 'visit_company_note') throw 'stale_parent';
+      return undefined;
+    });
+    clickCompany('Prepare an open application');
+    const select = () => draftPanel().querySelector('select')!;
+    await vi.waitFor(() => expect(select().closest('[hidden]')).toBeNull());
+    companyField<HTMLTextAreaElement>('Your introduction', keptIntroduction);
+    if (stage === 'review') {
+      select().selectedIndex = 1;
+      // This DOM refreshes its selected options only after the tree changes.
+      select().options[1].setAttribute('value', select().options[1].value);
+      select().dispatchEvent(new Event('change', { bubbles: true }));
+      clickCompany('Review draft');
+    }
+    await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+    pressPrivateNote('Open private note');
+    await vi.waitFor(() => expect(closedNote()).toBeTruthy());
+    expectClosedView(closedAfterShortage.replace('Then close some programs and open', 'Then open'));
+    expectKeptWords();
+    leaveClosedView();
   });
 
 it('offers the read at once when words are discarded while a later page reads the company', async () => {

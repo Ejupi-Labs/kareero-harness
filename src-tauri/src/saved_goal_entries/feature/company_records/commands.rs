@@ -319,8 +319,7 @@ pub(crate) async fn open_company_source_website<R: tauri::Runtime>(
     let turn = state.company_turn().await.map_err(|_| Failure::Busy)?;
     let entries = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        let _turn = turn;
-        match entries.open_official_page_with(&window, key, webbrowser::open) {
+        match entries.open_official_page_in_turn(&window, key, turn, webbrowser::open) {
             Ok(reply) => Ok(reply),
             Err(_) if failure(&window, &entries, key.entry) == StaleParent => Err(StaleParent),
             Err(_) => Ok(WebsiteDecision::UNCONFIRMED),

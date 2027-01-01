@@ -50,6 +50,7 @@ impl Entries {
                 read_followed_companies_shelf,
                 super::super::super::commands::read_followed_company,
                 super::super::super::open_application::visit_open_application,
+                super::super::super::priorities::visit_company_priorities,
                 super::super::super::super::employer_decisions::experience::visit_company_note
             ])
             .build(employer_context_and(&["read_followed_company"]))
@@ -106,6 +107,12 @@ impl Entries {
                 json!({"operation":"prepare","entry":entry,"evidence":evidence}),
             )
         };
+        let priorities = |evidence: &Value| {
+            (
+                PRIORITIES,
+                json!({"operation":"read","entry":entry,"evidence":evidence}),
+            )
+        };
         let open = || entries.current_company_child(&caller, entry).is_ok();
         let mut evidence = answer(&send(&main, read()))["evidence"].clone();
 
@@ -117,7 +124,7 @@ impl Entries {
             }
             let replies: Vec<Reply> = calls
                 .into_iter()
-                .chain([read()])
+                .chain([priorities(&evidence), read()])
                 .map(|call| {
                     let reply = send(&main, call);
                     std::thread::sleep(ARRIVAL);
@@ -128,7 +135,9 @@ impl Entries {
             drop(held);
             assert_eq!(answer(&replies[0])["status"], "ready");
             assert_eq!(answer(&replies[1])["status"], "ready");
-            evidence = answer(&replies[2])["evidence"].clone();
+            // The priorities answered too, or `answer` would have stopped here.
+            answer(&replies[2]);
+            evidence = answer(&replies[3])["evidence"].clone();
             assert!(open(), "the company page was closed");
         }
 
@@ -147,7 +156,12 @@ impl Entries {
         // A command whose turn does not come is not run.
         entries.wait_for_the_turn_at_most(Duration::from_millis(50));
         let held = tauri::async_runtime::block_on(entries.company_turn()).unwrap();
-        for call in [note(&evidence), prepare(&evidence), read()] {
+        for call in [
+            note(&evidence),
+            prepare(&evidence),
+            priorities(&evidence),
+            read(),
+        ] {
             let refused = send(&main, call).recv_timeout(REPLY).unwrap();
             assert_eq!(refused, Err(json!("busy")));
         }

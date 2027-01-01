@@ -1,5 +1,5 @@
 /** A command of the page waited too long for the one before it. */
-export const stillBusy = 'Kareero was still busy with your previous step, so this one was not started. Nothing was changed. Try again in a moment.';
+export const stillBusy = 'Kareero was still busy with your previous step, so this one was not started. Try again in a moment.';
 
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!);

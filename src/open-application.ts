@@ -80,8 +80,6 @@ export function mountOpenApplication(options: Options) {
   let refused: string | undefined = options.kept?.introduction;
   // A save which wrote nothing and can be prepared again with the same choices.
   let again = options.kept;
-  // The words in the form come from a save which wrote nothing.
-  let carried = false;
   // The last refusal was a shortage of file watches, and whether it ended the visit.
   let short = false, shortClosed = false;
   let cursor: number | null = null;
@@ -258,7 +256,6 @@ export function mountOpenApplication(options: Options) {
     frozen = undefined;
     refused = undefined;
     again = undefined;
-    carried = false;
     short = false;
     review = undefined;
     reviewedIntent = undefined;
@@ -332,7 +329,6 @@ export function mountOpenApplication(options: Options) {
     let target = visibleHeading('editing');
     say('');
     if (kept) {
-      carried = true;
       introduction.value = kept.introduction;
       select.value = kept.fileVersionId;
       target = button('review');
@@ -596,7 +592,8 @@ export function mountOpenApplication(options: Options) {
     // are never called unsaved.
     const unsettled = !!frozen;
     const words = frozen ? frozen.introduction
-      : refused ?? (carried && (stage === 'editing' || stage === 'review') ? introduction.value : undefined);
+      // Words in the form or under review were never sent to be saved.
+      : refused ?? (stage === 'editing' || stage === 'review' ? introduction.value : undefined);
     return words || shortClosed ? { introduction: words || undefined, short, unsettled } : undefined;
   }
   return { mayLeave, busy: () => busy, refreshAvailability: update, closing };
