@@ -2888,6 +2888,44 @@ it('says only what will be cleared once a retry is offered', async () => {
   expect(asked.querySelector('[data-company-unsaved-copy]')?.textContent).toBe('Your reason for following and the page address you typed will be cleared.');
 });
 
+it('no longer says that nothing was saved once a Check or a Retry goes unanswered', async () => {
+  const retried = deferred<unknown>();
+  let submissions = 0, checks = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review: id(22), goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow': return ++submissions === 1 ? { status: 'unconfirmed' } : retried.promise;
+      // The first and third Check prove that nothing was saved; the second gets no answer.
+      case 'check_company_follow':
+        return ++checks === 2 ? { status: 'unconfirmed' } : { status: 'not_saved', retry: id(60 + checks) };
+      case 'retire_company_review': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openUnconfirmedCompanyFollow(call, 'Rail opportunities');
+  const asked = root.querySelector<HTMLElement>('[data-company-unsaved]')!;
+  const copy = () => asked.querySelector('[data-company-unsaved-copy]')?.textContent;
+  const cleared = 'Your reason for following and the page address you typed will be cleared.';
+  companyButton('Check this follow').click();
+  await vi.waitFor(() => expect(companyButton('Retry follow')).toBeTruthy());
+  companyButton('Go back to the list').click();
+  expect(copy()).toBe(cleared);
+  companyButton('Check this follow').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('The follow is unconfirmed'));
+  expect(copy()).toContain('If the company was saved');
+  companyButton('Check this follow').click();
+  await vi.waitFor(() => expect(companyButton('Retry follow').getAttribute('aria-disabled')).not.toBe('true'));
+  expect(copy()).toBe(cleared);
+  companyButton('Retry follow').click();
+  await vi.waitFor(() => expect(submissions).toBe(2));
+  expect(copy()).toContain('If the company was saved');
+  retried.resolve({ status: 'unconfirmed' });
+  await vi.waitFor(() => expect(root.textContent).toContain('The follow is unconfirmed'));
+  expect(asked.hidden).toBe(false);
+  expect(copy()).toContain('If the company was saved');
+});
+
 it('still asks for a reason which an already followed company did not record', async () => {
   const answer = deferred<unknown>();
   const call = vi.fn<Invoke>(async command => {
