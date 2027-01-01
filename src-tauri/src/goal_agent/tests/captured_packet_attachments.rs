@@ -26,7 +26,7 @@ fn capture(f: &Fixture, goal: &str, excerpt: &str) -> String {
     attach_capture(f, goal, listing)
 }
 
-fn attach_capture(f: &Fixture, goal: &str, listing: listing_inbox::Listing) -> String {
+pub(super) fn attach_capture(f: &Fixture, goal: &str, listing: listing_inbox::Listing) -> String {
     let inbox = listing_inbox::Inbox::new(f.root());
     let digest = listing.digest().unwrap();
     let operation = new_id();
@@ -44,7 +44,7 @@ fn attach_capture(f: &Fixture, goal: &str, listing: listing_inbox::Listing) -> S
     format!("browser:{receipt}:{operation}:{digest}")
 }
 
-fn save(f: &Fixture, goal: &str, vacancy: &str, narrative: &str) -> PacketVersion {
+pub(super) fn save(f: &Fixture, goal: &str, vacancy: &str, narrative: &str) -> PacketVersion {
     let context = application_packet::context(
         f.root(),
         GetInput {
@@ -338,7 +338,7 @@ fn extracted_text(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
-fn stored_tree(root: &Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+pub(super) fn stored_tree(root: &Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
     fn collect(root: &Path, dir: &Path, files: &mut BTreeMap<std::path::PathBuf, Option<Vec<u8>>>) {
         for entry in fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();

@@ -212,6 +212,24 @@ impl VacancyStore {
         Ok(())
     }
 
+    /// Whether the saved record of this job can be read. It never sets up a
+    /// store: opening a file of 0 bytes would make an empty one of it.
+    pub(crate) fn can_read(&self, goal: &str, id: &str) -> bool {
+        let path = self.dir.join("goal-vacancies.sqlite3");
+        if !fs::metadata(path).is_ok_and(|file| file.len() > 0) {
+            return false;
+        }
+        let Ok(Some(db)) = self.connection(false) else {
+            return false;
+        };
+        db.query_row(
+            "SELECT record FROM vacancies WHERE goal_id=?1 AND vacancy_id=?2",
+            params![goal, id],
+            |row| row.get::<_, String>(0),
+        )
+        .is_ok_and(|record| decode(record, goal, id).is_ok())
+    }
+
     /// Retain the SELECT's shared rollback-mode lock until the local callback finishes.
     pub(crate) fn with_existing_adopted<T, E>(
         &self,

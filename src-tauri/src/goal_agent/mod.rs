@@ -1,3 +1,4 @@
+pub(crate) mod application_ways;
 #[cfg(target_os = "linux")]
 pub(crate) mod campaign_history;
 pub(crate) mod captured_export;
