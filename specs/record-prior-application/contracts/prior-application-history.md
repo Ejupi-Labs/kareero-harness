@@ -82,7 +82,13 @@ Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md). The stat
 
 The application report store has the same record, the same creation order and the same stops as [private notes](../../exclude-employer/contracts/keep-a-private-experience.md#set-up-private-notes-again). The action **completes the same creation** by the same table, with the same named exception; here the page says that Kareero *found no saved report*, and saving a report alone still refuses. As there, a cleared journal counts only when it is no longer than one header sector; a longer one beside an empty database is "cannot be used". **Finish the interrupted save** and "No storage" also follow the private note rules.
 
-Formatting a new report pair needs both files at zero length, the held goal and the exact posting, so the action runs from the open **Application history** entry. It is a new main-window command, on Linux only. It writes no report and does not send what was typed before the stop. The person records the report again. A posting lost during the action leaves the store to be completed later, and nothing else changes.
+Formatting a new report pair needs both files at zero length, the held goal and the exact posting, so the action runs from the open **Application history** entry. It is a new main-window command, on Linux only. It writes no report and does not send what was chosen before the stop. The person records the report again. A posting lost during the action leaves the store to be completed later, and nothing else changes.
+
+The personal report read of that entry answers with the state when the reports cannot be read, and the new command takes the entry and one of the two actions, set up or finish. It answers as that read does: with the reports, or with the state which is left. After a success the entry forgets the first-report offer which it held, so the person can record the report in the same visit.
+
+The page learns the state on opening, and on **Check this report** when the history cannot be read again. After a correction, a withdrawal or a recorded response whose answer was lost, it shows the state when it is opened again.
+
+The channel and application date of a report which was being saved stay readable beside the state and while the action runs. After the action they are back in the report form, unsaved, unless the posting lists that original save. They are two choices and not written text, so leaving the page does not ask about them, as leaving the report form does not.
 
 ### Acceptance
 

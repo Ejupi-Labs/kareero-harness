@@ -4,7 +4,7 @@ Followed companies, private notes and application reports are protected Linux st
 
 Opening a page, reading and **Check** write nothing in any state. An action is one deliberate press. It never carries words which were typed before the stop.
 
-A visit learns the state when it reads: on opening, and on **Check** or reading again after a save whose answer was lost. Words which are still on the page stay readable and selectable beside the state and while the action runs. After the action they are back in the editor, unsaved, and only the person's own save sends them. The store's current content is shown beside them whenever it holds any, because another window may have saved meanwhile. Kareero's explanation of the state comes before the typed words. In every state, closing asks before it discards them.
+A visit learns the state when it reads: on opening, and on **Check** or reading again after a save whose answer was lost. Words which are still on the page stay readable and selectable beside the state and while the action runs. After the action they are back in the editor, unsaved, and only the person's own save sends them. An application report has no written words: its report form's two choices follow [its own rule](../../record-prior-application/contracts/prior-application-history.md#set-up-application-reports-again). The store's current content is shown beside them whenever it holds any, because another window may have saved meanwhile. Kareero's explanation of the state comes before the typed words. In every state, closing asks before it discards typed words.
 
 ## The states
 
