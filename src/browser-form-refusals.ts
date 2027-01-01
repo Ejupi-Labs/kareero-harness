@@ -17,6 +17,8 @@ export type RefusalScreen = {
   email: boolean;
   /** Whether the last read of the browser status failed. */
   unread: boolean;
+  /** Where the earlier application of this job is listed, as this screen shows it. */
+  recorded?: string;
   /** The vacancy as read after this refusal. */
   since?: VacancyCheck;
   typed: boolean;
@@ -65,8 +67,8 @@ const words = {
   },
   duplicate_application: {
     cause: 'An application for this job is already recorded.',
-    next: () => 'Look for it under Applications, in this goal and in your other goals.',
-    byHand: 'Look at the earlier application under Applications before you do anything with this form.',
+    next: () => 'Kareero could not read where it is listed.',
+    byHand: 'Look at the earlier application before you do anything with this form.',
     noNewForm: true,
   },
   application_history_requires_review: {
@@ -106,7 +108,7 @@ const words = {
   },
   attached_tab_lost: {
     cause: 'Kareero lost the connection to the tab just after you attached it.',
-    next: button => 'The address in that tab must end in “apply”, with nothing after it, and Chrome must be open with Kareero Companion.' +
+    next: button => 'The address in that tab must end in “apply”, with nothing after it, that tab must stay in front while Kareero reads it, and Chrome must be open with Kareero Companion.' +
       (button ? ` Then choose ${button}.` : ''),
   },
   stale_packet: {
@@ -171,7 +173,11 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
   const { step } = refusal;
   // Null once a later check found the posting unchanged.
   const code = changedByCheck(refusal, screen.since);
-  const entry: Words | undefined = code && Object.hasOwn(words, code) ? words[code as keyof typeof words] : undefined;
+  let entry: Words | undefined = code && Object.hasOwn(words, code) ? words[code as keyof typeof words] : undefined;
+  if (entry && code === 'duplicate_application' && screen.recorded) {
+    const recorded = screen.recorded;
+    entry = { ...entry, next: () => recorded, byHand: 'Look at the earlier application before you do anything with this form. ' + recorded };
+  }
   const reservation = step === 'place' && screen.reserved
     ? 'This browser form stays reserved until it expires, within five minutes.' : '';
   const again = () => {

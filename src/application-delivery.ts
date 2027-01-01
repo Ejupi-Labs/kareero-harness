@@ -1,6 +1,7 @@
 import { asksAboutEmployer, createEmployerAnswer, createNeverApply } from './never-apply';
 import { endsBrowserForms, formRefusal, isFormRefusal, oldCheckNotice, type FormRefusal } from './browser-form-refusals';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
+import { earlierApplication, gmailNotice, mountApplicationWays, packetPageLinks, type Listed, type PacketPageLinks, type WaysAdapter } from './application-ways';
 import { revealWorkspaceControl } from './workspace-focus';
 import { holdOpenWording, holdTypedForm } from './unsaved-wording-departure';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
@@ -29,6 +30,7 @@ type Review = {
 export type AttemptDocument = { controlId: string; role: PacketRole; fileVersionId: string; filename: string; contentDigest: string };
 export type DeliveryState =
   | { kind: 'ready' | 'not_available' | 'unsupported' | 'needs_pairing' | 'awaiting_person' | 'permission_required' | 'wrong_document' }
+  | { kind: 'address_not_checkable' }
   | { kind: 'can_inspect'; origin: string }
   | ({ kind: 'form' } & Form)
   | ({ kind: 'review' | 'placed' } & Review)
@@ -60,6 +62,10 @@ type Options = {
   /** Where exits outside this screen find the entries typed here. */
   workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
   vacancyCheck?: VacancyCheckAdapter;
+  /** The ways to apply this job, shown beside the form. */
+  ways?: WaysAdapter;
+  /** Open the browser form page of other saved documents. */
+  openOtherForm?: (packet: PacketOperation) => void;
 };
 
 function matches(expected: DeliveryContext, actual: DeliveryContext) {
@@ -68,12 +74,14 @@ function matches(expected: DeliveryContext, actual: DeliveryContext) {
     && actual.packet.reviewDigest === expected.packet.reviewDigest;
 }
 
-function statusText(state: DeliveryState) {
+function statusText(state: DeliveryState, email = true) {
+  const onTheSite = email ? 'Apply on the site yourself, or choose Review with Gmail.' : 'Apply on the site yourself.';
   switch (state.kind) {
+    case 'address_not_checkable': return 'Kareero cannot check the address of this application page in the browser. Nothing was filled in or sent. ' + onTheSite;
     case 'can_inspect': return 'Inspect the official form in Chrome before selecting any data.';
     case 'ready': return 'Open the reviewed form and attach the tab from Kareero Companion in Chrome.';
     case 'not_available': return 'Kareero could not verify a supported browser form for this posting. A browser form also needs the plan that found the vacancy, neither renewed, paused nor revoked. You can apply on the site yourself.';
-    case 'unsupported': return 'Browser forms work only on Windows in this version of Kareero. Apply on the site yourself, or choose Review with Gmail.';
+    case 'unsupported': return 'Browser forms work only on Windows in this version of Kareero. ' + onTheSite;
     case 'needs_pairing': return 'Set up Kareero Companion in Chrome to use the browser form.';
     case 'awaiting_person': return 'This page needs your attention in Chrome. Kareero has paused the browser action.';
     case 'permission_required': return 'Chrome needs permission for this site. Use Open approved page in Kareero Companion to review the request.';
@@ -97,6 +105,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     return { dispose() { host.replaceChildren(); } };
   }
   const context = { goalId: binding.selection.goalId, campaignId: binding.campaignId, assessmentId: binding.assessmentId, packet: operation };
+  const thisPacket = { kind: 'documents' as const, operation };
   let state: DeliveryState | null = null;
   let working = false;
   let disposed = false;
@@ -184,6 +193,16 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId, label: binding.source.listingTitle,
   });
   section.append(heading, element('p', binding.source.listingTitle), source, browser, proof, saved, actions, neverApply);
+  // A browser form of other saved documents opens here; the other places are screens around this one.
+  const around = packetPageLinks(host);
+  const links: PacketPageLinks = {
+    canOpen: listed => listed.listed === 'form_page' ? !!options.openOtherForm : !!around?.canOpen(listed),
+    open(listed: Listed, opener) {
+      if (listed.listed !== 'form_page') around?.open(listed, opener);
+      else unsaved.requestLeave(() => options.openOtherForm?.(listed.packet));
+    },
+  };
+  let panel: ReturnType<typeof mountApplicationWays> | undefined;
   section.addEventListener('focusin', event => {
     const target = event.target;
     if (target instanceof HTMLElement && doc.activeElement === target) {
@@ -191,9 +210,15 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     }
   });
 
+  // The read of the ways only shows; every send checks for itself.
+  const gmailRefused = () => {
+    const answer = panel?.answer();
+    return !!answer && !gmailNotice(answer).usable;
+  };
+
   // Whether Gmail can follow from here once the step which is running has ended.
   function emailOpen() {
-    return !!state && !failed && !pending
+    return !!state && !failed && !pending && !gmailRefused()
       && state.kind !== 'uncertain' && state.kind !== 'confirmed' && state.kind !== 'placed';
   }
 
@@ -264,12 +289,25 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       ? ' What you typed is kept and is filled in again when a new form has the same fields.' : '';
   }
 
+  // The place where the earlier application really is listed, as the screen shows it.
+  function whereRecorded() {
+    const answer = panel?.answer();
+    const listed = answer?.earlier.applications[0];
+    if (!listed) {
+      return panel?.failed() ? 'Kareero could not read where it is listed. Choose Read the ways again.'
+        : 'Kareero could not read where it is listed.';
+    }
+    const words = earlierApplication(listed, context.goalId, thisPacket, links);
+    return words.sentence + (words.button ? ` Choose ${words.button}.` : '');
+  }
+
   function refusalText() {
     const current = refusal!;
     const sentence = formRefusal(current, {
       button: stepButton(), reserved: !!pending, since: current.since, typed: typedEntries(), email: emailOpen(),
       unread,
       checkButton: !!vacancyRead?.host && !vacancyRead.replaced,
+      recorded: current.code === 'duplicate_application' ? whereRecorded() : undefined,
     });
     return sentence + (current.step !== 'submit' && !endsBrowserForms(current, current.since) &&
       !sentence.includes('What you typed') ? keptNotice() : '');
@@ -351,7 +389,10 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
         throw new Error();
       }
       // Retain the original nodes and any selected text on a check of the same evidence.
-      if (!known || known.kind !== next.kind) showReceipt(next);
+      if (!known || known.kind !== next.kind) {
+        showReceipt(next);
+        void panel?.refresh();
+      }
     } else proof.hidden = true;
     state = next;
     failed = false;
@@ -417,10 +458,10 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       if (command.action === 'status') {
         const held = takeStatus(reply);
         if (held === null) refusal = null;
-        message = held ?? statusText(reply.state);
+        message = held ?? statusText(reply.state, !gmailRefused());
       } else {
         accept(command, reply.state);
-        message = statusText(reply.state);
+        message = statusText(reply.state, !gmailRefused());
         // The check may have grown old since this screen was opened.
         if (command.action === 'open') vacancy?.refresh();
       }
@@ -452,6 +493,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     refusal = { code, step, attemptId: pending?.review.attemptId,
       letterVersion: typeof letter === 'string' ? letter : undefined };
     if (code.startsWith('vacancy_')) vacancy?.refresh();
+    // The refusal names where the earlier application is listed now.
+    if (code === 'duplicate_application') await panel?.refresh();
     // The person's word cannot make Kareero submit a form it already filled in.
     if (step !== 'submit' && asksAboutEmployer(code)) {
       employerAnswer.replaceChildren(createEmployerAnswer(doc,
@@ -465,7 +508,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
         // A record which says more than the refusal is shown in its place.
         if (!disposed && takeStatus(reply) === null && 'phase' in reply.state) {
           refusal = null;
-          return statusText(reply.state);
+          return statusText(reply.state, !gmailRefused());
         }
       } catch {
         // A form which is still reserved has no newer record; the refusal stands.
@@ -474,7 +517,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     } else {
       failed = false;
       // Nothing was opened or recorded. The host keeps or ends its session with the refusal.
-      if (code === 'unsupported_form' || code === 'address_not_checkable') state = { kind: 'not_available' };
+      if (code === 'unsupported_form') state = { kind: 'not_available' };
+      else if (code === 'address_not_checkable') state = { kind: 'address_not_checkable' };
       else if (code === 'unsupported_platform') state = { kind: 'unsupported' };
       else if (step === 'review' && ['companion_session_unavailable', 'chrome_unreached', 'application_form_changed',
         'form_needs_person', 'companion_unavailable'].includes(code)) state = { kind: 'ready' };
@@ -482,10 +526,27 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     return refusalText();
   }
 
+  // The ways decide which buttons the words on screen may name.
+  function waysRead() {
+    const reason = panel?.element.querySelector('[data-gmail-reason]');
+    if (reason) email.setAttribute('aria-describedby', reason.id);
+    else email.removeAttribute('aria-describedby');
+    email.disabled = !canReviewEmail();
+    if (disposed || working || failed || pending || !state) return;
+    const message = refusal ? refusalText() : statusText(state, !gmailRefused());
+    if (feedback.textContent !== message) {
+      feedback.textContent = message;
+      options.announce(message);
+    }
+  }
+
   // A later check of the vacancy changes what the screen can say about it.
   function vacancyMoved(check: VacancyCheck) {
+    const before = vacancyRead;
     vacancyRead = check;
     if (disposed) return;
+    // What Gmail may do follows the last check.
+    if (before && (before.recent !== check.recent || before.found !== check.found)) void panel?.refresh();
     const notice = warnOfOldCheck();
     if (refusal?.code.startsWith('vacancy_')) {
       refusal.since = check;
@@ -507,6 +568,12 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   // Beside the other things to do with this application, before the employer's exclusion.
   if (vacancy) section.insertBefore(vacancy.element, neverApply);
   host.replaceChildren(section);
+  if (options.ways) {
+    panel = mountApplicationWays(doc, {
+      packet: thisPacket, adapter: options.ways, goalId: context.goalId, links, onAnswer: waysRead,
+    });
+    section.insertBefore(panel.element, proof);
+  }
   // Entries are at stake until they are placed in the form.
   const unsaved = holdTypedForm({
     host, panel: section, identity: 'application-entries', workspace: options.workspace,
@@ -518,5 +585,5 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const release = holdOpenWording(section, { requestLeave: unsaved.requestLeave, atStake: unsaved.atStake });
   heading.focus();
   void act({ action: 'status' });
-  return { dispose() { disposed = true; release(); unsaved.dispose(); section.remove(); } };
+  return { dispose() { disposed = true; release(); unsaved.dispose(); panel?.dispose(); section.remove(); } };
 }

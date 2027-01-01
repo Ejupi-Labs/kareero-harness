@@ -1,3 +1,4 @@
+import { createWaysAdapter } from './application-ways';
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { invoke } from '@tauri-apps/api/core';
 import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketReceipt } from './campaign-document-packet';
@@ -63,6 +64,7 @@ export function createNativeCampaignPacket(options: Options) {
   let press: ReturnType<typeof watchPantaEntryPress> | undefined;
   let material: ReturnType<typeof createNativeCampaignReviewedMaterial> | null = null;
   const packet = createCampaignPacket({ context: options.context, service, savedCv: createNativeSavedPacketCvService(call),
+    ways: createWaysAdapter(call),
     savedLetters: createNativeSavedPacketLetters((command, args) => call(command, args ?? {})), onBack: options.onBack,
     async onPrepareMaterial(refuse, currentEntry) {
       if (!host || disposed || material || preparing?.()) return;

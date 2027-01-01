@@ -2,6 +2,7 @@ import { enteredPacketRecovery } from './entered-packet-recovery';
 import { departureWording } from './departure-wording';
 import { manualPreparationEvidence } from './manual-preparation-evidence';
 import { mountApplicationSend } from './application-send';
+import { mountApplicationWays, packetPageLinks, type ApplicationWaysPanel } from './application-ways';
 import {
   packetAdapter,
   isPacketOperation,
@@ -111,6 +112,8 @@ export function mountApplicationPacket(
   const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
   let closeFact: (() => void) | null = null;
   let application: { visit: ReturnType<typeof mountApplicationSend>; saved: Saved } | null = null;
+  // Kept across redraws, so that a saved version is asked about once.
+  const waysToApply = new Map<string, ApplicationWaysPanel>();
   let visit: ReturnType<typeof followPacketVisit> | undefined;
   let alive = true, busy = false, choosing = false, changed = false;
   let context: PacketContext, draft: PacketDraft;
@@ -1290,6 +1293,11 @@ export function mountApplicationPacket(
     if (manual && !observedManualVersions.has(value.operation.operationId))
       observedManualVersions.set(value.operation.operationId, structuredClone(value));
     freshReviewReason = null;
+    // A version opened again is asked about again: what works for it may have changed.
+    if (destination === 'opened version') {
+      waysToApply.get(value.operation.operationId)?.dispose();
+      waysToApply.delete(value.operation.operationId);
+    }
     saved = value;
     if (entry?.origin === 'agent' && value.operation.operationId === entry.packet?.operationId)
       originalSelection = value;
@@ -1866,6 +1874,45 @@ export function mountApplicationPacket(
     return { heading, time, current };
   }
 
+  function testPortal(value: Saved) {
+    goalStateChanged();
+    const child = mountApplicationSend(host, { ...scope, operationId: value.operation.operationId }, () => {
+      if (application?.visit !== child) return;
+      application = null;
+      child();
+      // The visit may have recorded an attempt.
+      void waysToApply.get(value.operation.operationId)?.refresh();
+      draw(true);
+    }, undefined, goalOwner ? goalStateChanged : undefined);
+    application = { visit: child, saved: value };
+  }
+
+  /** The ways which work for this saved version. */
+  function ways(value: Saved) {
+    const { operationId } = value.operation;
+    let shown = waysToApply.get(operationId);
+    if (!shown) {
+      const links = packetPageLinks(host);
+      // The Agent session has its own button, and typed listings are never sent.
+      const gmail = useInSession || manual ? undefined
+        : continueToGmail ? () => reviewWordAttachments(value)
+        : links?.reviewWithGmail && ((opener: HTMLButtonElement) => {
+          goalStateChanged();
+          links.reviewWithGmail!({ ...scope, operationId }, opener);
+        });
+      shown = mountApplicationWays(doc, {
+        packet: { kind: 'version', version: { ...scope, operationId } },
+        adapter: api.ways,
+        goalId: scope.goalId,
+        links,
+        gmail: gmail && { label: 'Review with Gmail', open: gmail },
+        portal: manual ? undefined : { open: () => testPortal(value) },
+      });
+      waysToApply.set(operationId, shown);
+    }
+    return shown.element;
+  }
+
   function savedView(panel: HTMLElement, value: Saved) {
     const current = !manual && (!captured || (!!context && currentCapturedVersion(context, value)));
     const version = 'Version ' + value.version;
@@ -1935,20 +1982,10 @@ export function mountApplicationPacket(
         refreshAttachmentActions = undefined;
       };
     }
-    if (current) panel.append(useInSession
-      ? button('Use this version in agent session', () => {
-          if (isPacketOperation(value.operation, scope)) useInSession(value);
-        })
-      : button(captured ? 'Review application at test portal' : 'Review application', () => {
-          goalStateChanged();
-          const child = mountApplicationSend(host, { ...scope, operationId: value.operation.operationId }, () => {
-            if (application?.visit !== child) return;
-            application = null;
-            child();
-            draw(true);
-          }, undefined, goalOwner ? goalStateChanged : undefined);
-          application = { visit: child, saved: value };
-        }));
+    if (current && useInSession) panel.append(button('Use this version in agent session', () => {
+      if (isPacketOperation(value.operation, scope)) useInSession(value);
+    }));
+    if (current || manual) panel.append(ways(value));
     if (!captured && !retainedManualDraft) panel.append(reviseButton);
     return { heading, time };
   }
@@ -2651,6 +2688,8 @@ export function mountApplicationPacket(
     cancelGoalChoice?.();
     goalRegistration?.dispose();
     observedManualVersions.clear();
+    for (const shown of waysToApply.values()) shown.dispose();
+    waysToApply.clear();
     cancelManualSavedHeading?.();
     cancelManualSavedHeading = undefined;
     checkedAbsent = false;

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { waysToApply } from './application-ways.test-fixture';
 import { verifyUnsavedOmissionAndPlacement } from './campaign-cv-omission.test-fixture';
 import { verifySectionDrag } from './campaign-cv-section-drag-route.test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1888,6 +1889,56 @@ describe('goal agent session through the normal desktop shell', () => {
     }
     expect(call.mock.calls.filter(([name]) => name === 'manage_goal_gmail_mandate').map(([, args]) => args?.input))
       .toEqual(Array.from({ length: 2 }, () => ({ version: 1, action: 'list', goalId })));
+  });
+
+  it('opens the browser form of the saved documents which a job was applied with, and comes back', async () => {
+    const identity = { authority: 'greenhouse', tenant: 'example-bakery', postingId: '42' };
+    const selection = { goalId, vacancyId: 'campaign-vacancy', postingIndex: null, revision: 'b'.repeat(64) };
+    const observation = { verificationId: mandateId, responseSha256: 'c'.repeat(64),
+      contentSha256: 'd'.repeat(64), textSha256: 'e'.repeat(64) };
+    const saved = (packetVersionId: string, filename: string) => ({
+      operation: { packetVersionId, reviewDigest: 'f'.repeat(64) }, state: 'saved', binding: {
+        campaignId: requestId, assessmentId: applicationId, selection,
+        members: [{ role: 'cv', fileVersionId: laterId, filename, contentDigest: 'c'.repeat(64) }],
+        eligibility: { goalId, assessmentId: applicationId, selectedFacts: [], vacancySourceIdentity: identity,
+          observationRevision: { identity, ...observation } },
+        source: { goalId, vacancyId: selection.vacancyId, listingTitle: 'Bread production',
+          officialSource: { ...identity, ...observation } },
+      } });
+    const shown = saved(operationId, 'shown.pdf'), earlier = saved(mandateId, 'earlier.pdf');
+    const candidate = { campaignId: requestId, assessmentId: applicationId, candidateDigest: 'a'.repeat(64),
+      title: 'Bread production', organization: 'Example bakery', officialIdentity: identity };
+    const documents = vi.fn<Call>(async (name, args) => {
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'list_campaign_document_packets') return { packets: [shown], nextBefore: null };
+      if (name === 'present_campaign_document_packet') return shown;
+      if (name === 'check_campaign_document_packet') {
+        expect(args).toEqual({ input: { operation: earlier.operation } });
+        return { outcome: 'observed', receipt: earlier };
+      }
+      if (name === 'describe_application_ways') return waysToApply({ earlier: { complete: true, applications: [
+        { listed: 'form_page', goalId, goalTitle: null, confirmed: false, packet: earlier.operation }] } });
+      expect(name).toBe('manage_goal_packet_candidate');
+      const input = args?.input as { action: string };
+      if (input.action === 'list') return { version: 1, status: 'candidates', goalId, candidates: [candidate], nextBefore: null };
+      return { version: 1, status: 'adopted', goalId, ...candidate, vacancyId: selection.vacancyId, selection,
+        eligibility: shown.binding.eligibility };
+    });
+    const companionInvoke = vi.fn<Call>(async () =>
+      ({ revision: 0, attempt: null, channelReview: null, reference: null, inspectionId: null }));
+    const view = setup(async () => empty(), undefined, { careerDocumentsInvoke: documents, companionInvoke });
+    await view.open();
+    view.button('Review campaign documents').click(); await flush();
+    view.button('Bread production · Example bakery · Publication greenhouse / example-bakery / 42').click(); await flush();
+    view.root.querySelector<HTMLButtonElement>('[data-packet-focus^="open-"]')!.click(); await flush();
+    view.button('Review application channels').click(); await flush();
+    expect(view.root.textContent).toContain('shown.pdf');
+    view.button('Open that browser form').click(); await flush();
+    expect(view.root.textContent).toContain('earlier.pdf');
+    expect(view.root.textContent).not.toContain('shown.pdf');
+    view.button('Back to packet').click(); await flush();
+    expect(view.root.textContent).toContain('shown.pdf');
+    expect(view.root.textContent).not.toContain('earlier.pdf');
   });
 
   it.each([['campaign', false], ['Panta', false], ['campaign', true], ['campaign', 'vacancy']] as const)('moves an exact saved %s packet into the ordinary Gmail review without sending (refused: %s)', async (scope, refused) => {

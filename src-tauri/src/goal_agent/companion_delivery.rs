@@ -236,6 +236,8 @@ pub struct PacketContext {
     pub channel_review: Option<serde_json::Value>,
     #[serde(skip)]
     pub(crate) saved_address: Option<String>,
+    /// The browser host refuses this saved address, so no tab is asked for.
+    pub address_not_checkable: bool,
     #[serde(flatten)]
     pub status: Status,
 }
@@ -280,6 +282,10 @@ pub fn packet_context(root: &Path, input: PacketContextInput) -> Result<PacketCo
         reference: channel.as_ref().map(|item| item.reference),
         inspection_id: channel.as_ref().and_then(|item| item.inspection_id),
         saved_address: channel.as_ref().and_then(|item| item.address.clone()),
+        address_not_checkable: channel
+            .as_ref()
+            .and_then(|item| item.address.as_deref())
+            .is_some_and(|address| check_saved_address(address).is_err()),
         channel_review: channel.map(|item| item.review),
         status,
     })

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import type { ApplicationWays } from './application-ways';
+import { waysToApply } from './application-ways.test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { mountApp } from './main';
@@ -17,7 +19,8 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture(surface: 'Direct' | 'Agent', form: 'initial' | 'recovered', format: 1 | 2, saved: boolean) {
+function fixture(surface: 'Direct' | 'Agent', form: 'initial' | 'recovered', format: 1 | 2, saved: boolean,
+  ways?: ApplicationWays) {
   const review = structuredClone(version1);
   const original = structuredClone(listing);
   if (format === 2) {
@@ -61,8 +64,9 @@ function fixture(surface: 'Direct' | 'Agent', form: 'initial' | 'recovered', for
     goalId: goal.id, revision: 1, context: { note: 'Retain the original session.', selectedVacancy: null, selectedVacancyId: null },
     plan: [], events: [], vacancies: [], assessment: null, packet: null, applications: [], turns: [],
   };
-  const agentCall = vi.fn(async (command: string) => {
-    expect(command).toBe('get_goal_agent_session');
+  const agentCall = vi.fn(async (command: string, args?: unknown) => {
+    if (ways && command === 'update_goal_agent_session') return structuredClone({ ...agent, revision: 2 });
+    expect(command, JSON.stringify(args)).toBe('get_goal_agent_session');
     return structuredClone(agent);
   });
   const packets = vi.fn((command: string, args: unknown) => {
@@ -80,6 +84,9 @@ function fixture(surface: 'Direct' | 'Agent', form: 'initial' | 'recovered', for
     switch (command) {
       case 'get_packet_context':
       case 'get_application_packet': return packets(command, args);
+      case 'describe_application_ways':
+        if (!ways) throw new Error('No answer about the ways to apply in this journey');
+        return structuredClone(ways);
       case 'list_assessment_postings': return [];
       case 'list_vacancy_assessments':
       case 'list_goal_manual_listings': return [];
@@ -254,5 +261,66 @@ describe('preparing the exact Browser job immediately after assignment', () => {
     action.click();
     await tick();
     expect(view.packets).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the ways from a saved packet of the Agent inbox', () => {
+  async function savedPacket(ways: ApplicationWays) {
+    const view = fixture('Agent', 'recovered', 1, true, ways);
+    await view.link();
+    await view.click(prepare, view.root.querySelector<HTMLElement>('.browser-inbox')!);
+    await view.click('Open saved version 1', view.root.querySelector<HTMLElement>('.captured-packet')!);
+    await tick();
+    return view;
+  }
+
+  it('leads into the Agent session with this saved version chosen', async () => {
+    const view = await savedPacket(waysToApply({ testPortal: { state: 'not_paired', attempt: 'none' } }));
+    expect(view.root.textContent).not.toContain('test portal');
+    await view.click('Review with Gmail');
+    await tick();
+    expect(view.root.querySelector('.captured-packet')).toBeNull();
+    expect(view.agentCall.mock.calls.filter(([command]) => command === 'update_goal_agent_session')
+      .map(([, args]) => args)).toEqual([{ input: expect.objectContaining({ action: {
+      kind: 'use_reviewed_packet', vacancyId: view.review.operation.vacancyId,
+      packetOperationId: view.review.operation.operationId,
+    } }) }]);
+  });
+
+  it('opens Applications for an earlier test portal attempt', async () => {
+    const view = await savedPacket(waysToApply({ earlier: { complete: true, applications: [
+      { listed: 'test_portal_applications', goalId: goal.id, goalTitle: goal.title, confirmed: true }] } }));
+    await view.click('Open Applications');
+    await tick();
+    expect(view.root.querySelector('.captured-packet')).toBeNull();
+    expect(view.root.querySelector('h1')?.textContent).toBe('Applications');
+  });
+
+  it.each([
+    ['gmail_approvals', 'Open Manage Gmail approvals'], ['goal_applications', 'Open that goal’s applications'],
+  ] as const)('leads to the earlier application listed under %s', async (listed, label) => {
+    const view = await savedPacket(waysToApply({ earlier: { complete: true, applications: [
+      { listed, goalId: goal.id, goalTitle: goal.title, confirmed: false }] } }));
+    await view.click(label);
+    await tick();
+    expect(view.root.querySelector('.captured-packet')).toBeNull();
+    const shown = listed === 'gmail_approvals' ? 'Gmail approvals' : 'Manage Gmail approvals';
+    expect(view.root.textContent).toContain(shown);
+  });
+});
+
+describe('a saved packet whose ways cannot be read', () => {
+  it('keeps its export and its way back, and offers to read the ways again', async () => {
+    const view = fixture('Agent', 'recovered', 1, true);
+    await view.link();
+    await view.click(prepare, view.root.querySelector<HTMLElement>('.browser-inbox')!);
+    await view.click('Open saved version 1', view.root.querySelector<HTMLElement>('.captured-packet')!);
+    await tick();
+    const page = view.root.querySelector<HTMLElement>('.captured-packet')!;
+    expect(page.textContent).toContain('Kareero could not read the ways to apply for this job.');
+    expect(view.button('Read the ways again', page).disabled).toBe(false);
+    expect(view.button('Export Word documents', page).disabled).toBe(false);
+    expect(view.button('Review Word attachments', page).disabled).toBe(false);
+    expect(view.button('Back to listing', page).disabled).toBe(false);
   });
 });

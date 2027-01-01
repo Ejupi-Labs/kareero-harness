@@ -1,3 +1,4 @@
+import { createWaysAdapter } from './application-ways';
 import { invoke } from '@tauri-apps/api/core';
 import {
   validSelection,
@@ -204,6 +205,7 @@ export function packetAdapter(call: Caller = invoke, expected?: ManualEvidenceEx
   }
   return {
     ...(expected ? { enteredJob: expected } : {}),
+    ways: createWaysAdapter(call),
     attachments(value: Saved): Promise<CapturedAttachments> { return readCapturedAttachments(value, call); },
     exportAttachments(review: CapturedAttachments): Promise<string> { return exportCapturedAttachments(review, call); },
     async context(s: AssessmentScope): Promise<PacketContext> {

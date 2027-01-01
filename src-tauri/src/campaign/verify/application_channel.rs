@@ -890,6 +890,30 @@ mod tests {
         finish(root, *lease, Outcome::Observed, Some(form)).unwrap();
     }
 
+    /// What the status answer of the saved documents says about their address.
+    fn asks_for_no_tab(
+        root: &Path,
+        reference: Reference,
+        assessment_id: Uuid,
+        packet: &campaign_document_packet::Operation,
+    ) -> bool {
+        use crate::reviewed_application::{self as delivery, Packet, PacketContextInput};
+        delivery::packet_context(
+            root,
+            PacketContextInput {
+                goal_id: reference.goal_id,
+                campaign_id: reference.campaign_id,
+                assessment_id,
+                packet: Packet {
+                    packet_version_id: packet.packet_version_id,
+                    review_digest: packet.review_digest.clone(),
+                },
+            },
+        )
+        .unwrap()
+        .address_not_checkable
+    }
+
     const EVERY_BROWSER: [Browser; 3] = [Browser::Paired, Browser::NotPaired, Browser::Unknown];
 
     #[test]
@@ -908,6 +932,13 @@ mod tests {
                 let root = dir.path();
                 let (reference, assessment_id) = saved_job(root, job).await;
                 let packet = saved_documents(root, reference, assessment_id, "synthetic.pdf");
+                // The page hears of the query before it asks for a tab.
+                assert!(
+                    asks_for_no_tab(root, reference, assessment_id, &packet)
+                        == job.apply.contains('?'),
+                    "{}",
+                    job.host
+                );
                 for browser in EVERY_BROWSER {
                     assert!(
                         ways(root, &packet, browser).form == ways::Form::NoneSupported,
@@ -926,6 +957,7 @@ mod tests {
             let (reference, assessment_id) = saved_job(root, &job).await;
             let packet = saved_documents(root, reference, assessment_id, "synthetic.pdf");
             let form = |browser| ways(root, &packet, browser).form;
+            assert!(!asks_for_no_tab(root, reference, assessment_id, &packet));
             assert!(form(Browser::NotPaired) == ways::Form::NeedsSetup);
             assert!(form(Browser::Paired) == ways::Form::ToInspect);
             assert!(form(Browser::Unsupported) == ways::Form::UnsupportedHere);
