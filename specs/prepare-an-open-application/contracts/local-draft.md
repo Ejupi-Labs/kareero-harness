@@ -7,13 +7,29 @@ Use one Linux command, `visit_open_application`, allowed only for the existing m
 | Operation | Additional input | Authorized result |
 | --- | --- | --- |
 | prepare | None | A new request handle, expected head and a bounded choice of provided CV identities for these exact instructions, or a specific hold. No stored mutation. |
-| save | Request handle, selected offered version, literal introduction | One new confirmed revision for this review, a definite refusal or an unresolved outcome. Never replace, retry or synthesize success. |
+| save | Request handle, selected offered version, literal introduction | One new confirmed revision for this review, a definite refusal, nothing written or an unresolved outcome. Never replace, retry or synthesize success. |
 | check | Exact handle, selected version and frozen introduction | Passive confirmation of the original request and intent, a definitely absent result under intact custody, or unconfirmed. Never save again. |
 | history | Optional exclusive earlier revision cursor | At most five original drafts and a continuation when appropriate, or unavailable. Show no other association or private applicant. |
 
 The composer requires an invitation in the current confirmed, unchanged or positively changed observation. Use the same verified employer cue and the exact invitation shown on screen. Check both this-goal and all-goals exclusions under the active applicant before preparing and again at Save. On a stale review, ambiguous identity, unsupported channel, active exclusion, unavailable policy, no suitable documents or changed source or file, explain the reason without showing data from another scope. Hold a missing or unverifiable decision owner. No delivery authority is requested.
 
 Limit the introduction to 4,096 UTF-8 bytes and require substantive text. Allow line breaks, preserve spaces and display literal text. Reject unsafe control and direction overrides. Use existing file-name, identity, digest and evidence bounds. Do not silently drop a candidate because another page is required. Bound response sizes and return an explicit limit if a safe listing or append cannot be completed. Enforce a single original request and frozen intent, including on malformed or delayed replies. No automatic replay. Checking an absent or disputed result cannot turn it into a fresh Save.
+
+## A refused save, and a shortage of file watches
+
+Linux lets each person hold only a limited number of file watches, shared by every program. Review, preparation and saving need them.
+
+A save answers that nothing was written only when the database was never allowed to change its contents during that attempt, and the answer belongs to the request which the review offered. It then answers `not_saved`, or `watch_limit` when the system refused a file watch during the attempt or refuses one immediately afterwards. The same cause replaces `stale`, `policy_unavailable` and `document_changed`. Once the database has been allowed to change its contents, every failure stays `unconfirmed` and only Check settles it. A request which was already submitted, or which no review offered, keeps its former answer. This changes no check: nothing which was refused before is accepted.
+
+Preparation answers `watch_limit` instead of blaming the company source, the employer decision, the documents or the saved evidence when a file watch was refused. `watch_limit` is answered even when the refused check has closed the saved-goal visit, because it reveals nothing and the typed words must stay on the page. The closed visit stays closed.
+
+The watch which the database needs after a save is opened before the first change is allowed. One further watch is held during the write and released just before the saved draft is read back.
+
+After `not_saved` or `watch_limit` from a save, nothing is left submitted, so the same detail can prepare again. Every check of a new preparation applies.
+
+The page says for `not_saved`: "The draft was not saved. Nothing was changed. Your introduction is still here. Prepare it again to try once more." For `watch_limit` it says: "Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then try again." After a refused save it adds that the introduction is still on the page, keeps the typed words and the chosen version, and moves focus to **Prepare again**. **Prepare again** opens the form with both filled in. The other actions of the company, which Save had held, return.
+
+Verified by counting every file watch which a save and a preparation open, refusing them from each one in turn, and comparing the stored bytes, the answer and a later Check; by a save which has only the held watch free after the first change; and by the renderer tests of both messages.
 
 ## Presentation
 
