@@ -1,10 +1,11 @@
 //! The packet reader is one component of an existing History read. These
 //! controls supply a selected synthetic child and an empty report namespace.
-//! Neither can authorize an ordinary application response.
-use super::{FILE, Receipt};
+//! Neither can authorize an ordinary application response. Each test makes its
+//! own store of invented data with today's code.
+use super::{FILE, Operation, Receipt};
 use crate::{
     assessment_store::{PostingChoice, existing_adopted_choice},
-    campaign::prior_application_history::OwnedPosting,
+    campaign::prior_application_history::{OwnedPosting, ShortlistRow},
     goal_agent::{
         AgentError,
         campaign_history::{
@@ -19,7 +20,9 @@ use crate::{
     saved_goal_entries::{
         ApplicantSelection, HeldSavedGoal, Unavailable, with_fixture_history_child,
     },
+    vacancies::GetInput,
     vacancy_assessment::Selection,
+    vacancy_store::VacancyStore,
 };
 use private_sqlite::{PreparedPairCustody, PreparedPairUse};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
@@ -45,6 +48,131 @@ fn root() -> PathBuf {
 
 fn input(name: &str) -> Value {
     serde_json::from_slice(&fs::read(root().join("inputs").join(name)).unwrap()).unwrap()
+}
+
+/// A history never waits for the lock on the packet store, and the lock belongs
+/// to the whole test program, where other tests take it. Each of these tests
+/// therefore runs alone in a new process, on a store which it makes there.
+/// True means that it has passed in that process.
+fn ran_apart() -> bool {
+    if std::env::var_os(FIXTURE).is_some() {
+        make_saved_store(&root());
+        return false;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    // The test program names each test's thread after the test.
+    let name = std::thread::current().name().unwrap().to_owned();
+    let run = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+        .env(FIXTURE, folder.path())
+        .output()
+        .unwrap();
+    // Only the places where it stopped are repeated, never a value.
+    let stopped: Vec<_> = String::from_utf8_lossy(&run.stderr)
+        .lines()
+        .filter(|line| line.contains("panicked at"))
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+        "the test did not pass in its own process: {stopped:?}"
+    );
+    true
+}
+
+/// Each posting of a workspace as its saved vacancy and shortlist row give it.
+fn occurrences(profile: &Path, goal: Uuid, rows: &[ShortlistRow; 2]) -> Vec<Value> {
+    let goal = goal.to_string();
+    let vacancies = VacancyStore::new(profile);
+    let choices: Vec<_> = vacancies
+        .list(&goal)
+        .unwrap()
+        .into_iter()
+        .flat_map(|saved| {
+            let input = GetInput {
+                goal_id: goal.clone(),
+                vacancy_id: saved.vacancy_id,
+            };
+            crate::assessment_store::choices(profile, input).unwrap()
+        })
+        .collect();
+    rows.iter()
+        .zip(["42", "43"])
+        .map(|(row, posting)| {
+            let choice = choices
+                .iter()
+                .find(|choice| {
+                    let official = choice.source.official_source.as_ref();
+                    official.is_some_and(|source| source.posting_id == posting)
+                })
+                .unwrap();
+            let vacancy = vacancies
+                .get(&goal, &choice.selection.vacancy_id)
+                .unwrap()
+                .unwrap();
+            json!({
+                "candidate": {"assessmentId": row.assessment_id, "campaignId": row.campaign_id},
+                "selection": choice.selection,
+                "source": choice.source.official_source,
+                "sourceUrl": vacancy.lead.job_url,
+            })
+        })
+        .collect()
+}
+
+/// Two workspaces of invented people. The first holds two postings of the same
+/// title, a saved packet for the first of them and an email claimed but not
+/// confirmed. The second holds two postings and nothing was sent from it.
+fn make_saved_store(root: &Path) {
+    let folder = |path: &Path| {
+        fs::create_dir(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let profiles = root.join("profiles");
+    let (matched, unavailable) = (profiles.join("matched"), profiles.join("unavailable"));
+    folder(&profiles);
+    for profile in [&matched, &unavailable] {
+        folder(profile);
+        folder(&profile.join("writing"));
+    }
+    folder(&root.join("inputs"));
+    folder(&root.join("scratch"));
+    let (goal, rows, attempt) = crate::campaign::save_report_email_occurrences(&matched);
+    let (other_goal, other_rows) = crate::campaign::save_personal_report_occurrences(&unavailable);
+    copy_fixture_profile(&matched, &profiles.join("namesake"));
+
+    let applications =
+        crate::goal_agent::tests::saved_mail_applications(&matched, &goal.to_string());
+    let original = applications[0].clone();
+    assert!(original["attemptId"] == json!(attempt), "another attempt");
+    let operation: Operation =
+        serde_json::from_value(original["review"]["campaignMail"]["packet"]["operation"].clone())
+            .unwrap();
+    let receipt = super::check(&matched, &operation).unwrap().unwrap();
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    for (name, value) in [
+        (
+            "saved-official-occurrences.json",
+            json!({
+                "first": {"owner": first, "goal": goal,
+                          "occurrences": occurrences(&matched, goal, &rows)},
+                "second": {"owner": second, "goal": other_goal,
+                           "occurrences": occurrences(&unavailable, other_goal, &other_rows)},
+            }),
+        ),
+        (
+            "synthetic-workspace-owners.json",
+            json!({"first": first, "second": second}),
+        ),
+        ("terminal.json", original.clone()),
+        ("original-saved-packet.json", json!(receipt)),
+        (
+            "cold-original-readback.json",
+            json!({"packet": receipt, "applications": [original]}),
+        ),
+    ] {
+        fs::write(root.join("inputs").join(name), value.to_string()).unwrap();
+    }
 }
 
 fn prior_unavailable() -> AgentError {
@@ -554,20 +682,26 @@ fn read_fixture(case: Case, restored_profile: Option<&Path>) {
 }
 
 #[test]
-#[ignore = "requires a copy of the original controlled Campaign attempts"]
 fn keeps_both_originals_through_page_serialization() {
+    if ran_apart() {
+        return;
+    }
     probe(Case::CheckLocks)
 }
 
 #[test]
-#[ignore = "requires a copy of the original controlled Campaign attempts"]
 fn a_packet_replaced_after_serialization_withholds_the_prepared_page() {
+    if ran_apart() {
+        return;
+    }
     probe(Case::Replaced)
 }
 
 #[test]
-#[ignore = "requires a copy of the original controlled Campaign attempts"]
 fn restoring_the_original_name_does_not_revalidate_that_read() {
+    if ran_apart() {
+        return;
+    }
     for case in [Case::Restored, Case::HistoryMoved] {
         let scratch = tempfile::tempdir_in(root().join("scratch")).unwrap();
         let profile = scratch.path().join("subject");
@@ -599,8 +733,10 @@ fn restoring_the_original_name_does_not_revalidate_that_read() {
 }
 
 #[test]
-#[ignore = "requires a copy of the original controlled Campaign attempts"]
 fn only_the_exact_matched_posting_requires_a_saved_packet() {
+    if ran_apart() {
+        return;
+    }
     for case in [
         Case::Matched,
         Case::Namesake,
@@ -613,8 +749,10 @@ fn only_the_exact_matched_posting_requires_a_saved_packet() {
 }
 
 #[test]
-#[ignore = "requires a copy of the original controlled Campaign attempts"]
 fn refuses_inconsistent_selection_and_incomplete_originals() {
+    if ran_apart() {
+        return;
+    }
     for case in [
         Case::DifferentApplicant,
         Case::DifferentGoal,
@@ -635,8 +773,10 @@ fn refuses_inconsistent_selection_and_incomplete_originals() {
 }
 
 #[test]
-#[ignore = "requires a copy of the original controlled Campaign attempts"]
 fn incomplete_campaign_settlement_cannot_publish_an_accepted_receipt() {
+    if ran_apart() {
+        return;
+    }
     let source = input("saved-official-occurrences.json");
     let applicant = &source["first"];
     let original = input("terminal.json");
@@ -766,8 +906,10 @@ fn incomplete_campaign_settlement_cannot_publish_an_accepted_receipt() {
 }
 
 #[test]
-#[ignore = "requires a copy of the original controlled Campaign attempts"]
 fn the_packet_owner_cannot_make_history_wait() {
+    if ran_apart() {
+        return;
+    }
     // The test thread can never deadlock on the earlier blocking lock.
     // Success requires returning while the ordinary guard is still held.
     let (ready, started) = std::sync::mpsc::channel();
@@ -789,8 +931,10 @@ fn the_packet_owner_cannot_make_history_wait() {
 }
 
 #[test]
-#[ignore = "requires a copy of the original controlled Campaign attempts"]
 fn a_reviewed_packet_is_never_lent_as_saved() {
+    if ran_apart() {
+        return;
+    }
     probe(Case::Reviewed)
 }
 
@@ -953,7 +1097,7 @@ mod saved_vacancy {
                 } else if let Some(Earlier::Time(at)) = prior {
                     at
                 } else if visit == Visit::LaterPrevious {
-                    "2030-01-01T00:00:00Z"
+                    "2200-01-01T00:00:00Z"
                 } else {
                     "2024-01-01T00:00:00Z"
                 };
@@ -1035,6 +1179,7 @@ mod saved_vacancy {
         let scratch = tempfile::tempdir_in(root().join("scratch")).unwrap();
         let subject = scratch.path().join("profile");
         fs::create_dir(&subject).unwrap();
+        fs::set_permissions(&subject, fs::Permissions::from_mode(0o700)).unwrap();
         fs::create_dir(subject.join("writing")).unwrap();
         let original = root().join("profiles").join(profile);
         for name in [
@@ -1236,8 +1381,10 @@ mod saved_vacancy {
     }
 
     #[test]
-    #[ignore = "requires a copy of the original controlled Campaign attempts"]
     fn the_native_choice_matches_independent_observed_and_changed_evidence() {
+        if ran_apart() {
+            return;
+        }
         for visit in [
             Visit::Original,
             Visit::Sibling,
@@ -1265,8 +1412,10 @@ mod saved_vacancy {
     }
 
     #[test]
-    #[ignore = "requires a copy of the original controlled Campaign attempts"]
     fn held_selection_and_namesakes_keep_their_own_history() {
+        if ran_apart() {
+            return;
+        }
         for visit in [
             Visit::Original,
             Visit::Sibling,
@@ -1280,44 +1429,58 @@ mod saved_vacancy {
     }
 
     #[test]
-    #[ignore = "requires a copy of the original controlled Campaign attempts"]
     fn the_saved_vacancy_remains_held_during_the_actual_page() {
+        if ran_apart() {
+            return;
+        }
         check(Visit::DuringPage);
     }
 
     #[test]
-    #[ignore = "requires a copy of the original controlled Campaign attempts"]
     fn a_busy_vacancy_cannot_release_an_earlier_choice() {
+        if ran_apart() {
+            return;
+        }
         check(Visit::Locked);
     }
 
     #[test]
-    #[ignore = "requires a copy of the original controlled Campaign attempts"]
     fn a_missing_vacancy_cannot_release_an_earlier_choice() {
+        if ran_apart() {
+            return;
+        }
         check(Visit::Missing);
     }
 
     #[test]
-    #[ignore = "requires a copy of the original controlled Campaign attempts"]
     fn a_changed_reference_cannot_match_the_original_observed_packet() {
+        if ran_apart() {
+            return;
+        }
         check(Visit::Changed);
     }
 
     #[test]
-    #[ignore = "requires a copy of the original controlled Campaign attempts"]
     fn a_crossed_source_cannot_match_an_earlier_choice() {
+        if ran_apart() {
+            return;
+        }
         check(Visit::DifferentSource);
     }
 
     #[test]
-    #[ignore = "requires a copy of the original controlled Campaign attempts"]
     fn changing_and_restoring_the_vacancy_after_serialization_invalidates_that_read() {
+        if ran_apart() {
+            return;
+        }
         check(Visit::ReversedMove);
     }
 
     #[test]
-    #[ignore = "requires a copy of the original controlled Campaign attempts"]
     fn invalid_current_or_previous_observations_cannot_supply_a_selection() {
+        if ran_apart() {
+            return;
+        }
         for visit in [
             Visit::DifferentGoal,
             Visit::DifferentVacancy,
@@ -1337,8 +1500,10 @@ mod saved_vacancy {
     }
 
     #[test]
-    #[ignore = "requires a copy of the original controlled Campaign attempts"]
     fn the_saved_record_bound_applies_before_decoding() {
+        if ran_apart() {
+            return;
+        }
         check(Visit::AtLimit);
         check(Visit::TooLarge);
     }
@@ -1353,8 +1518,10 @@ mod saved_vacancy {
         }
 
         #[test]
-        #[ignore = "requires a copy of the original controlled Campaign attempts"]
         fn keep_untrimmed_details_and_absent_optional_fields() {
+            if ran_apart() {
+                return;
+            }
             sibling(Detail("employer", None), true);
             sibling(Detail("locationText", None), true);
             sibling(Detail("title", Some("  Earlier position  ")), true);
@@ -1364,8 +1531,10 @@ mod saved_vacancy {
         }
 
         #[test]
-        #[ignore = "requires a copy of the original controlled Campaign attempts"]
         fn present_details_must_be_nonblank_and_well_formed() {
+            if ran_apart() {
+                return;
+            }
             sibling(Detail("title", None), false);
             for name in ["title", "employer", "locationText"] {
                 for bad in ["", " \t\r\n", "\u{a0}", "A\u{b}B", "A\u{90}B"] {
@@ -1375,8 +1544,10 @@ mod saved_vacancy {
         }
 
         #[test]
-        #[ignore = "requires a copy of the original controlled Campaign attempts"]
         fn enforce_the_original_utf8_byte_limit_including_spaces() {
+            if ran_apart() {
+                return;
+            }
             for name in ["title", "employer", "locationText"] {
                 for mut value in ["a".repeat(1024), "é".repeat(512), "🪷".repeat(256)] {
                     sibling(Detail(name, Some(&value)), true);
@@ -1387,8 +1558,10 @@ mod saved_vacancy {
         }
 
         #[test]
-        #[ignore = "requires a copy of the original controlled Campaign attempts"]
         fn accept_only_a_whole_second_that_fits_the_saved_clock() {
+            if ran_apart() {
+                return;
+            }
             sibling(Time("1677-09-21T00:12:44Z"), true);
             sibling(Time("1677-09-21T00:12:43Z"), false);
             sibling(Time("1600-01-01T00:00:00Z"), false);
@@ -1398,8 +1571,10 @@ mod saved_vacancy {
         }
 
         #[test]
-        #[ignore = "requires a copy of the original controlled Campaign attempts"]
         fn require_the_same_instant_and_an_earlier_observation() {
+            if ran_apart() {
+                return;
+            }
             sibling(RelativeSeconds(-1), true);
             sibling(RelativeSeconds(0), false);
             sibling(RelativeSeconds(1), false);
@@ -1409,8 +1584,10 @@ mod saved_vacancy {
         }
 
         #[test]
-        #[ignore = "requires a copy of the original controlled Campaign attempts"]
         fn accept_an_alias_of_the_same_posting_only() {
+            if ran_apart() {
+                return;
+            }
             sibling(
                 Url("https://job-boards.greenhouse.io/synthetic/jobs/43"),
                 true,
