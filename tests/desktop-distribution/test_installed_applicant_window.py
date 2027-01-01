@@ -767,6 +767,22 @@ class ConfirmationPressTests(unittest.TestCase):
             self.assertEqual(window.confirmation_shown(), ("confirmed-writing-ready", True))
         self.assertEqual(read.call_args, call(4242))
 
+    def test_a_page_with_only_one_of_the_awaited_sentences_does_not_pass(self):
+        for shown in ("Applicant confirmed for this workspace. Writing preferences are unavailable.",
+                      "You can now set writing preferences in Settings."):
+            page = [{"name": shown, "text": "", "role": "paragraph", "states": {"VISIBLE", "SHOWING"},
+                     "rect": (15, 20, 400, 30)}]
+            window = driver.Window(Mock(pid=4242), "1", Path("/synthetic"), "a" * 64)
+            window.focus = window.key = window.identity = Mock()
+            window.client = Mock(return_value=CLIENT)
+            with self.subTest(shown=shown):
+                # One look inside the wait, then its time is over.
+                with patch.object(driver, "accessibility", return_value=page), \
+                        patch.object(driver.time, "monotonic", side_effect=[0.0, 1.0, 60.0]), \
+                        patch.object(driver.time, "sleep"), self.assertRaises(CheckFailure) as failure:
+                    window.confirm_applicant()
+                self.assertEqual(failure.exception.reason, "enrollment-unavailable")
+
 
 if __name__ == "__main__":
     unittest.main()

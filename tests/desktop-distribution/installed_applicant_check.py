@@ -172,9 +172,11 @@ def confirmation_record(app, config, workspace):
             sentence, in_view = app.confirmation_shown()
         except Exception:
             sentence, in_view = "page-not-readable", False
-        first = app.sentences_seen.get(sentence)
+        # What the wait saw stays when the window can no longer be read.
+        first_seen = {name: max(0, round((first - pressed) * 1000)) for name, first in app.sentences_seen.items()}
         record = {"sentence": sentence, "inView": in_view, "step": enrollment_step(config),
-                  "shownMs": None if first is None else max(0, round((first - pressed) * 1000)), "seenMs": seen, "writtenMs": last_write_ms(config, workspace, pressed)}
+                  "shownMs": first_seen.get(sentence), "firstSeenMs": first_seen, "seenMs": seen,
+                  "writtenMs": last_write_ms(config, workspace, pressed)}
         return record if valid_confirmation(record) else None
     except Exception:
         return None
@@ -185,11 +187,13 @@ def valid_confirmation(record):
         return type(value) is int and 0 <= value <= 600_000
 
     return record is None or (
-        isinstance(record, dict) and set(record) == {"sentence", "inView", "step", "shownMs", "seenMs", "writtenMs"}
+        isinstance(record, dict) and set(record) == {"sentence", "inView", "step", "shownMs", "firstSeenMs", "seenMs", "writtenMs"}
         and isinstance(record["sentence"], str) and record["sentence"] in SENTENCE_NAMES
         and type(record["inView"]) is bool
         and isinstance(record["step"], str) and record["step"] in ENROLLMENT_STEPS
         and (record["shownMs"] is None or milliseconds(record["shownMs"]))
+        and isinstance(record["firstSeenMs"], dict) and set(record["firstSeenMs"]) <= SENTENCE_NAMES
+        and all(map(milliseconds, record["firstSeenMs"].values()))
         and milliseconds(record["seenMs"])
         and (record["writtenMs"] is None or milliseconds(record["writtenMs"])))
 

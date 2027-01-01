@@ -383,6 +383,9 @@ class Starters:
             # `super::NAME` means the declaration this many modules around the use.
             targets = {user[:-above] for user in (
                 module + self.around[other][index] for module in self.modules[other])}
+            if not targets & self.modules_declaring(constant):
+                # The parent declares none: its file takes the constant in.
+                return self.imports(other, index, path, constant, declared, shared)
             return any(module + self.around[path][declared] in targets for module in self.modules[path])
         if written:
             # A module of that name right below the use hides those of the same name elsewhere.
@@ -444,7 +447,8 @@ class Starters:
             declarations = self.declarations(other, constant)
             for index, line in enumerate(self.sources[other]):
                 code = line.split("//")[0]
-                if index in declarations or not (shared or other == path or self.sees(other, index, path, declared)):
+                # Most lines lack the name, and the look at their module costs more than this one.
+                if constant not in code or index in declarations or not (shared or other == path or self.sees(other, index, path, declared)):
                     continue
                 if not any(
                         self.means(other, index, qualifier(code[:found.start()]), path, constant, declared, shared)
@@ -541,8 +545,9 @@ def single_test_problems(root, files):
                 unnamed[form] += 1
                 stopped.append(f"{path}::{form}" + (f" ({unnamed[form]})" if unnamed[form] > 1 else ""))
     entries = listed(root)
-    found = [f"{test}: it does not run by itself and {NOT_RUN} does not name it (list it only if nothing "
-             "starts it; specs/open-documents-of-earlier-versions/spec.md says under Limits which starts are missed)"
+    found = [f"{test}: it does not run by itself and {NOT_RUN} does not name it (list it there, also when a hosted "
+             "job runs it on some systems; if another test starts it, list it only if nothing does: "
+             "specs/open-documents-of-earlier-versions/spec.md says under Limits which starts are missed)"
              for test in sorted(set(stopped)) if test not in entries]
     found += [f"{test}: listed in {NOT_RUN} but it runs, or no longer exists"
               for test in entries if test not in stopped]

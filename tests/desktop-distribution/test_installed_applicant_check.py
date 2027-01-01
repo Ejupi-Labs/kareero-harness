@@ -180,14 +180,25 @@ class RouteReceiptTests(unittest.TestCase):
                 record = receipt["confirmation"]
                 self.assertEqual(None if record is None else record["sentence"], sentence)
 
+    def test_a_window_which_becomes_unreadable_keeps_what_was_seen_before(self):
+        app = Mock(confirm_pressed=check.time.time() - 20, sentences_seen={})
+        app.sentences_seen["still-confirming"] = app.confirm_pressed + 5
+        app.confirmation_shown.return_value = ("page-not-readable", False)
+        with tempfile.TemporaryDirectory() as temporary:
+            record = check.confirmation_record(app, Path(temporary) / "config", Path(temporary))
+        self.assertEqual((record["sentence"], record["shownMs"], record["firstSeenMs"]),
+                         ("page-not-readable", None, {"still-confirming": 5_000}))
+
     def test_a_confirmation_record_holds_only_listed_names_and_times(self):
         receipt = result("first-launch")
         record = {"sentence": "confirmed-writing-ready", "inView": True, "step": "writing-store-recorded",
-                  "shownMs": None, "seenMs": 900, "writtenMs": None}
+                  "shownMs": None, "firstSeenMs": {"still-confirming": 40}, "seenMs": 900, "writtenMs": None}
         receipt["confirmation"] = record
         self.assertEqual(check.valid_receipt(receipt, "first-launch", PINS, 0), receipt)
         for key, value in (("sentence", "Synthetic text"), ("step", "/synthetic/path"), ("inView", "yes"),
                            ("shownMs", -1), ("shownMs", "900"),
+                           ("firstSeenMs", None), ("firstSeenMs", {"Synthetic text": 1}),
+                           ("firstSeenMs", {"still-confirming": -1}),
                            ("seenMs", -1), ("seenMs", True), ("writtenMs", "900"), ("extra", 1)):
             with self.subTest(key=key, value=value):
                 changed = {**receipt, "confirmation": {**record, key: value}}
