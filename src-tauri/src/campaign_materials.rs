@@ -34,13 +34,13 @@ pub(crate) mod local_letter_preparation;
 pub(crate) mod packet_saved_cv;
 pub(crate) mod prepared_letter;
 // The dedicated Cover letter entry will expose this after native verification.
+#[cfg(test)]
+mod earlier_documents_tests;
 #[allow(dead_code)]
 pub(crate) mod local_letter_disclosure;
 #[cfg(test)]
 mod plain_cv_comparison_tests;
 mod storage_schema;
-#[cfg(test)]
-mod earlier_documents_tests;
 // The standalone letter entry will expose this after the scoped lookup is verified.
 #[allow(dead_code)]
 pub(crate) mod standalone_letter;

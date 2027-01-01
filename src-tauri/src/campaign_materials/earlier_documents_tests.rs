@@ -2,11 +2,8 @@
 //! the commands which wrote them are in tests/fixtures/earlier-documents.
 use super::*;
 use crate::{
-    application_packet as packet, campaign_document_packet,
-    career_documents::DocumentMember,
-    career_history_drafts::HistoryDraftStore,
-    goal_store::GoalStore,
-    packet_export,
+    application_packet as packet, campaign_document_packet, career_documents::DocumentMember,
+    career_history_drafts::HistoryDraftStore, goal_store::GoalStore, packet_export,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, io::Read};
@@ -270,7 +267,9 @@ fn read_reviewed(root: &Path) -> Value {
         ["original.pdf", "Cover letter.docx"]
     );
     assert!(
-        campaign_document_packet::check(root, &receipt.operation).unwrap().as_ref()
+        campaign_document_packet::check(root, &receipt.operation)
+            .unwrap()
+            .as_ref()
             == Some(receipt)
     );
     let facts = ProfileFactStore::new(root).list().unwrap();
