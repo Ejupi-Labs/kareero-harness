@@ -67,9 +67,9 @@ Career profile offers **Name and contact details**. The page says in one sentenc
 
 - Nothing is saved until the person presses the save button.
 - **Discard changes** stands beside it, as in the fact editor. It drops what was typed since the details were last saved and returns to Career profile, which says so. The next visit shows the saved details. It is not offered while the page waits for the answer to a save, nor while the page asks about details which were changed elsewhere, where the question has its own choice to drop what was typed.
-- A save which could not be confirmed may already have taken effect, or may still do so. Until a later save succeeds or the saved details are read again, **Discard changes** asks first when the typed words differ from the last known saved details: the last save may already have taken effect, and discarding does not undo saved details. **Keep what I typed** keeps every word. **Discard what I typed** drops them, and Career profile then says that the last save may still have taken effect and where to see what is saved. It does not say that nothing was saved.
-- What Career profile says about discarded changes leaves it when the page of details is opened again.
-- Changes which are not saved stay while Kareero is open, also after leaving the page, and Career profile says that they are not saved. They are lost when Kareero closes, which the page says.
+- A save which could not be confirmed may already have taken effect, or may still do so. Until a later save succeeds or the saved details are read again, **Discard changes** asks first when the typed words differ from the last known saved details: the last save may already have taken effect, and discarding does not undo saved details. **Keep what I typed** keeps every word. **Discard what I typed** drops them, and Career profile then says that the last save may still have taken effect and where to see what is saved. It does not say that nothing was saved. When the typed words are the last known saved details again, it returns without a question and says the same about the last save.
+- What Career profile says about discarding is also announced, and leaves the page when the page of details is opened again.
+- Changes which are not saved stay while Kareero is open, also after leaving the page, and Career profile says that they are not saved. After a save which could not be confirmed it says instead that Kareero could not confirm that the contact details were saved. They are lost when Kareero closes, which the page says.
 - A save which is refused, fails or cannot be confirmed keeps every typed word. After a lost reply the page reads the saved details to learn whether the save took effect.
 - A refusal says what happened and what the person can do. For a full disk: free some space. For a missing permission: give the account permission to read or write in Kareero's data folder. For something standing in a file's place: move away the folder or link named after the contact details. Without a known reason the page offers to try again.
 - When the details were changed elsewhere, the page shows the saved ones and asks whether to replace them or to drop what was typed.
@@ -159,13 +159,13 @@ One page function lists a document's lines in order, with the style and source o
 | Personal letter, at review, in history and in the letter editor | The details after the sign-off |
 | Letter editor and reviewed letter file | The details after the closing |
 | Saved CV draft and its file review | The details before the narrative and the fact sections |
-| Saved CV text, its comparisons and its required passages | The contact lines in their places, named as contact details. They can be marked as required passages, the name too |
+| Saved CV text, its comparisons, also with the current draft, its passages to check and its required passages | The contact lines in their places, named as contact details and not marked with the language of the document. They can be marked as required passages, the name too |
 | Saved packet: the CV and the letters saved separately | The same lines |
 
 - A block with an unknown member, an unknown version, no value, or a value which the rules above would not have written is refused: the page treats the record as one which it cannot confirm and shows nothing from it.
 - A document without the block looks and behaves as before.
 - A change of the block between an earlier saved Word file and the current draft shows as a change of the contact lines.
-- When a saved record holds something which only a later version reads, the page which asked says: **A newer version of Kareero saved this, so update Kareero to open it.** Nothing is changed and typed words stay. In a list of saved documents such a record is one held row with [history's own words](../../inspect-saved-campaign-cv/contracts/saved-cv-inspection.md), and the other rows stay readable.
+- When a saved record holds something which only a later version reads, the page which asked says: **A newer version of Kareero saved this, so update Kareero to open it.** Nothing is changed and typed words stay. This also holds when a saved CV draft is refreshed, when a save of it is checked and when earlier letters are read for their wording. A personal letter which is on screen is taken off it first. In a list of saved documents such a record is one held row with [history's own words](../../inspect-saved-campaign-cv/contracts/saved-cv-inspection.md), and the other rows stay readable.
 - The preview sheet of a CV draws the job title of the Plain layout as the smaller heading when the CV holds the block, and puts the contact lines on the same side as its other lines, each read in its own direction.
 - The [two-column pages](../../compose-graphical-cv-variant/contracts/save-two-column-cv.md#name-and-contact-details) list the same lines. A Plain file and a two-column file of one revision match only with the same contact lines.
 
@@ -173,9 +173,9 @@ One page function lists a document's lines in order, with the style and source o
 
 The pages of a saved CV draft read a revision with `contactDetailsFrom` and a recorded `use_details` request [below](#new-details-in-a-cv-which-was-already-edited) under the same rules as the native side: the draft opens, its saves are listed, it is reordered, reworded and laid out, and History returns to its editor. A record which breaks those rules is refused.
 
-- A save of this kind is named as a change of contact details, never as an order.
+- A save of this kind is named as a change of contact details, never as an order: also while it is checked, when its evidence cannot be confirmed and, once saved, in the list of CV saves and in History.
 - It is never offered again as a reorder. While the CV still is at its parent, it can be checked and continued.
-- Once the CV was saved again after its parent, it can no longer be saved. It holds no other change back, and checking it says so and shows the current CV.
+- Once the CV was saved again after its parent, it can no longer be saved. It holds no other change back, whether or not it can be checked. Checking it says so and shows the current CV, and when the check itself cannot be completed, says that.
 
 ## New details in a CV which was already edited
 
