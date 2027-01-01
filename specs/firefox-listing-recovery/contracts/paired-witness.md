@@ -111,6 +111,8 @@ approved test-only scope, artifact and method record.
 
 ## Installed file identity
 
+The directories which lead to an installed file may be writable by a group only under [A folder only I can change](../../career-campaign-documents/contracts/save-a-word-copy-for-the-employer-website.md#a-folder-only-i-can-change). The registration tool, the Mozilla launch checks and the current-user installer apply that rule. A shared directory is refused; the tool names it and says how to stop sharing it. Kareero's own data directory must still be writable by its owner alone, which Kareero restores when it starts.
+
 This applies to every browser the [managed registration](../../../tools/pair_listing_browser.py) pairs on Linux. The installation record keeps, for the host executable, the pairing file and the manifest, the device, inode and SHA-256 written at installation. A restart can change the device number of an unchanged file, so both the registration tool and the [Mozilla launch checks](../../../src-tauri/crates/listing-inbox/src/mozilla_registration.rs) ignore the recorded device and inode. A file is the installed one when its exact path, owner, mode and SHA-256 match, under the existing ancestor, link and size checks. The record format is unchanged.
 
 So a file replaced by identical bytes with the same owner and mode at the same path counts as the installed file, and unpairing removes it. A link, another path, owner, mode or content stays refused and is left untouched.
