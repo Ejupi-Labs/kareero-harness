@@ -41,12 +41,12 @@ Accept write permission for the group only when all of this is established. Othe
 - The directory is on a file system of this computer. A network or unknown file system is not established.
 - The directory's access control list gives write permission to no other account and no other group. A list which cannot be read or understood is not established.
 
-An ordinary account cannot see every way in which another account can join a group. Only an administrator can set up these, and none of them is checked:
+Kareero does not check every way in which another account can join a group. Only an administrator can set up these, and none of them is checked:
 
 - a group password, which lets an account join the group for one session;
 - another system, such as a container, which sees the same folder and has account lists of its own;
 - a user record of another account which makes this group its primary group, which only the record's contents tell;
-- records which a running service supplies, not a file;
+- the records which the user record service supplies, which Kareero does not check;
 - a user record folder which only the administrator may open. Some systems install `/etc/userdb` that way, so refusing it would refuse every private group folder on them.
 
 A shared folder is refused before any file changes. The page says that the folder is shared or that Kareero could not confirm that only I can change it or a folder above it, that no files were changed, and that I can choose another folder or remove other people's permission to change it. **Choose folder and save** and **Check saved copy** stay usable and focus stays on the action I used. The folder which Kareero creates for a copy stays private to me, as before.
