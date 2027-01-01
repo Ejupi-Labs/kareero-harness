@@ -32,6 +32,9 @@ const answered: Record<FormAnswer, string> = {
 const reserved = ' The job stays reserved until you stop the form.';
 export const unreadableKept = 'Kareero cannot read what you answered about this form, so it keeps this job reserved. ' +
   'Look at the employer’s site to see whether your application arrived.';
+export const unreadableUnchecked = 'Kareero cannot read what you answered about this form. Until it can read whether the ' +
+  'job is still reserved, it offers no new form and no Gmail. Look at the employer’s site to see whether your application arrived.';
+export const filledForGood = 'Kareero filled in this form and did not submit it. It can no longer submit it.' + reserved;
 
 /** What the record of a form says, or null where the ordinary words of its status do. */
 export function filledFormText(receipt: BrowserReceipt): string | null {
@@ -39,7 +42,7 @@ export function filledFormText(receipt: BrowserReceipt): string | null {
   if (receipt.phase === 'placement_uncertain') {
     return 'Kareero may have filled in this form in Chrome, wholly or in part. Kareero did not submit it.' + reserved;
   }
-  if (isFilled(receipt.phase)) return 'Kareero filled in this form and did not submit it. It can no longer submit it.' + reserved;
+  if (isFilled(receipt.phase)) return filledForGood;
   if (receipt.phase !== 'uncertain' || !receipt.report) return null;
   if (receipt.report === 'unreadable') {
     return `${unreadableKept} The answer cannot be changed.`;
@@ -59,8 +62,10 @@ export function filledFormEvidence(receipt: BrowserReceipt): { summary: string |
   if (isStopped(receipt.phase) && receipt.report !== 'unreadable') {
     lines.push('The job is no longer reserved for this form. An automatic approval which passed this job by does not come back to it.');
   }
-  const summary = receipt.phase === 'placement_uncertain' ? 'May be filled in, not submitted by Kareero'
-    : isFilled(receipt.phase) ? 'Filled in, not submitted by Kareero'
+  // A browser which may still be working may be submitting, so the heading does not say it did not.
+  const summary = receipt.working ? 'Kareero may still be working on this form'
+    : receipt.phase === 'placement_uncertain' ? 'May be filled in, not submitted by Kareero'
+      : isFilled(receipt.phase) ? 'Filled in, not submitted by Kareero'
       : receipt.phase === 'uncertain' && report ? 'Reported by you' : null;
   return { summary, lines };
 }

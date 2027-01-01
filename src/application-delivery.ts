@@ -1,8 +1,8 @@
 import { asksAboutEmployer, createEmployerAnswer, createNeverApply } from './never-apply';
 import { endsBrowserForms, formRefusal, isFormRefusal, oldCheckNotice, type FormRefusal } from './browser-form-refusals';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
-import { drawStop, filledFormEvidence, filledFormText, formStopped, isFilled, isStopped, sessionEnd, stopOf, stopRefusal,
-  unreadableKept, type Asking, type FilledForm, type FormAnswer } from './filled-form';
+import { drawStop, filledForGood, filledFormEvidence, filledFormText, formStopped, isFilled, isStopped, sessionEnd, stopOf,
+  stopRefusal, unreadableKept, unreadableUnchecked, type Asking, type FilledForm, type FormAnswer } from './filled-form';
 import { earlierApplication, mountApplicationWays, packetPageLinks, samePacket, type Listed, type PacketPageLinks, type WaysAdapter } from './application-ways';
 import { revealWorkspaceControl } from './workspace-focus';
 import { holdOpenWording, holdTypedForm } from './unsaved-wording-departure';
@@ -189,7 +189,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   // Said before anything is typed, while a form can still be opened or reviewed.
   function warnOfOldCheck() {
     const fillable = !working && !!state && (state.kind === 'can_inspect' || state.kind === 'ready' || state.kind === 'form');
-    const text = fillable && !recorded() && !unfillable(state!) && !failed && !pending && !refusal && vacancyRead ? oldCheckNotice(vacancyRead) : '';
+    const text = fillable && !recorded() && !unchecked() && !unfillable(state!) && !failed && !pending && !refusal && vacancyRead ? oldCheckNotice(vacancyRead) : '';
     oldCheck.textContent = text;
     oldCheck.hidden = !text;
     return text;
@@ -237,7 +237,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
 
   // Whether Gmail can follow from here once the step which is running has ended.
   function emailOpen() {
-    return !!state && !failed && !pending && !gmailRefused()
+    return !!state && !failed && !pending && !gmailRefused() && !unchecked()
       && state.kind !== 'uncertain' && state.kind !== 'confirmed' && state.kind !== 'placed';
   }
 
@@ -257,8 +257,11 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   // The browser host would refuse the application page of this job.
   const unfillable = (next: DeliveryState) =>
     newFormStates.includes(next.kind) && panel?.answer()?.form.state === 'no_supported_form';
+  const unreadableStop = () => !!record && isStopped(record.phase) && record.report === 'unreadable';
+  // Such a record may or may not keep the job, and only the ways say which.
+  const unchecked = () => unreadableStop() && !!panel && !panel.answer();
   // Native would refuse to place a new form.
-  const withheld = () => !!state && (unfillable(state) || newFormStates.includes(state.kind) && recorded());
+  const withheld = () => !!state && (unfillable(state) || newFormStates.includes(state.kind) && (recorded() || unchecked()));
   // A submission of these documents which was claimed, confirmed or not.
   const claimed = (next: DeliveryState | null) => !!next && ('phase' in next
     ? next.phase === 'uncertain' || next.phase === 'confirmed'
@@ -268,8 +271,12 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const applied = () => recorded() || claimed(state);
   // The states whose own words would say to apply on the site.
   const siteStates: DeliveryState['kind'][] = [...newFormStates, 'unsupported', 'not_available', 'address_not_checkable'];
-  const stateText = (next: DeliveryState) => record && isStopped(record.phase) && record.report === 'unreadable' && recorded()
+  const sessionOver = (next: DeliveryState) =>
+    next.kind === 'placed' && next.expiresAt !== undefined && next.expiresAt * 1000 <= Date.now();
+  const stateText = (next: DeliveryState) => unreadableStop() && recorded()
     ? unreadableKept
+    : unchecked() ? unreadableUnchecked
+    : sessionOver(next) ? filledForGood
     : recorded() && siteStates.includes(next.kind)
     ? 'Kareero will not open a browser form for this job while an application for it is recorded.'
     : unfillable(next)
@@ -278,6 +285,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   let stepsWithheld = false;
   // What the screen says of a refusal, so that a later read of the ways can correct it.
   let refusalShown = '';
+  // The same for what became of a stop or of a stopped form, which stays when the ways are read.
+  let told: { words: () => string; shown: string } | null = null;
 
   type Receipt = Extract<DeliveryState, BrowserReceipt>;
   function showReceipt(receipt: Receipt) {
@@ -371,6 +380,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       const held = !!submit && doc.activeElement === submit;
       submit?.remove();
       if (held) feedback.focus();
+      // The sentence on screen no longer asks for an approval.
+      if (filled && feedback.textContent === statusText(state!)) feedback.textContent = stateText(state!);
       options.announce(shown.line.textContent!);
     });
     session = shown;
@@ -503,9 +514,12 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     } else if (pending || state?.kind === 'placed') {
       // A locally echoed request ID alone cannot settle a lost browser reply.
       const review = pending?.review ?? state;
+      // A submission whose reply was lost, or which was refused before a save, leaves the record as it was.
+      const unchanged = (seen: Receipt) => command.action === 'status' && review?.kind === 'placed'
+        && seen.phase === 'placed' && seen.revision === review.revision;
       if (!review || !('attemptId' in review) || !('phase' in next) ||
           next.id !== review.attemptId || next.browserDigest !== review.digest || next.origin !== review.origin ||
-          (pending && (next.requestId !== pending.requestId || next.revision <= review.revision)) ||
+          (pending && (next.requestId !== pending.requestId || (next.revision <= review.revision && !unchanged(next)))) ||
           (command.action === 'place' && next.kind === 'confirmed')) throw new Error();
     }
     if ('phase' in next) {
@@ -514,7 +528,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
         throw new Error();
       }
       // Retain the original nodes and any selected text on a check of the same evidence.
-      if (!known || known.id !== next.id || known.phase !== next.phase
+      if (!known || known.id !== next.id || known.phase !== next.phase || !!known.working !== !!next.working
           || JSON.stringify(known.report) !== JSON.stringify(next.report)) {
         showReceipt(next);
         void panel?.refresh();
@@ -576,35 +590,44 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     return null;
   }
 
-  // What the screen says once a status answer was accepted.
-  const statusWords = (reply: DeliveryReply) =>
-    (reply.newForm ? 'This form was stopped. ' : '') + stateText(state!);
+  // What the screen says once a status answer was accepted, kept for a later read of the ways.
+  function statusWords(reply: DeliveryReply) {
+    const lead = reply.newForm ? 'This form was stopped. ' : '';
+    const words = () => lead + stateText(state!);
+    const shown = words();
+    if (lead) told = { words, shown };
+    return shown;
+  }
 
-  // The stop is asked for once. What follows is read, never guessed.
-  async function stop(command: Extract<DeliveryCommand, { action: 'stop' }>) {
+  // The stop is asked for once. What follows is read, never guessed. Returns the
+  // words for it, which follow what the ways say later.
+  async function stop(command: Extract<DeliveryCommand, { action: 'stop' }>): Promise<() => string> {
     const change = !!state && 'phase' in state && state.phase === 'uncertain';
     try {
       const reply = await ask(command);
-      if (disposed) return '';
+      if (disposed) return () => '';
       accept(command, reply.state);
     } catch (error) {
-      if (disposed) return '';
+      if (disposed) return () => '';
       const words = stopRefusal((error as { code?: unknown } | null)?.code, change);
       failed = words.failed;
-      if (!words.read) return words.text;
+      if (!words.read) return () => words.text;
       try {
         const reply = await ask({ action: 'status' });
-        if (!disposed && takeStatus(reply) === null) return words.text + ' ' + statusWords(reply);
+        if (!disposed && takeStatus(reply) === null) {
+          const said = words.text + ' ' + (reply.newForm ? 'This form was stopped. ' : '');
+          return () => said + stateText(state!);
+        }
       } catch {
         failed = true;
         unread = true;
-        return words.text + ' Choose Check browser status.';
+        return () => words.text + ' Choose Check browser status.';
       }
-      return words.text;
+      return () => words.text;
     }
     if (command.answer !== 'not_submitted') {
       void panel?.refresh();
-      return stateText(state!);
+      return () => stateText(state!);
     }
     panel?.formReleased();
     named = { applications: named.applications.filter(listed => !samePacket(listed, thisPacket)), filled: false };
@@ -612,14 +635,14 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     try {
       const reply = await ask({ action: 'status' });
       if (!disposed && takeStatus(reply) === null) {
-        return formStopped + (reply.newForm ? ' ' + stateText(state!) : '');
+        return () => formStopped + (reply.newForm ? ' ' + stateText(state!) : '');
       }
     } catch {
       failed = true;
       unread = true;
-      return formStopped + ' Choose Check browser status to see what can follow.';
+      return () => formStopped + ' Choose Check browser status to see what can follow.';
     }
-    return formStopped;
+    return () => formStopped;
   }
 
   async function act(command: DeliveryCommand) {
@@ -631,6 +654,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     }
     working = true;
     asking = false;
+    told = null;
     if (command.action !== 'status') {
       employerAnswer.replaceChildren();
       refusal = null;
@@ -646,10 +670,11 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     if (leavingStep) feedback.focus();
     let message: string;
     if (command.action === 'stop') {
-      message = await stop(command);
+      const words = await stop(command);
       if (disposed) return;
       working = false;
-      update(message);
+      told = { words, shown: words() };
+      update(told.shown);
       return;
     }
     try {
@@ -749,7 +774,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       if (within) feedback.focus();
     }
     warnOfOldCheck();
-    const message = refusal ? refusalText() : stateText(state);
+    const message = refusal ? refusalText()
+      : told && feedback.textContent === told.shown ? (told.shown = told.words())
+        : stateText(state);
     if (feedback.textContent !== message) {
       feedback.textContent = message;
       options.announce(message);

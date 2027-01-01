@@ -1483,21 +1483,21 @@ it.each(['a form which cannot be filled in', 'a job which a refusal calls record
 it.each(['vacancy_changed', 'vacancy_closed'])(
   'says not to submit the filled form by hand after %s while an application is recorded', async code => {
     let recorded = false;
-    waysDelivery(command => {
-      if (command.action === 'submit') { recorded = true; throw { code }; }
-      return refusedSubmission(code, () => ({ kind: 'ready' }))(command) as DeliveryState;
-    }, () => recorded ? withEarlier() : campaignWays());
+    rereadingDelivery(refusedSubmission(code, () => ({ kind: 'ready' })), () => recorded ? withEarlier() : campaignWays());
     await openLetter();
     click('review');
     await flush();
     click('place');
     await flush();
-    // The other application is recorded while this form is open.
     click('submit');
     await flush();
-    named('Check browser status').click();
+    expect(feedback()).not.toContain('do not submit it there');
+    // The other application is recorded meanwhile, and a later check of the posting reads the ways again.
+    recorded = true;
+    named('Check this vacancy again').click();
     await flush();
     expect(feedback()).toContain('Kareero did not submit the form and will not submit it.');
+    expect(feedback()).toContain('do not submit it there as well');
     expect(root.textContent).not.toMatch(noAdvice);
   });
 

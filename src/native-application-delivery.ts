@@ -243,13 +243,13 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
     }
     // A stop releases the channel choice only if the packet still selects this work.
     async function checkStop(receipt: Readback, review: NonNullable<LiveForm['review']>) {
-      if (receipt.kind !== 'stopped') return receipt;
+      if (receipt.kind !== 'stopped') return { receipt };
       const state = current(await resolve(context));
       if (state.kind !== 'attempt') throw new Error();
       const selected = { ...state.receipt, origin: receipt.origin, requestId: receipt.requestId };
       if (!sameOrLaterReceipt(receipt, selected)) throw new Error();
       review.receipt = selected;
-      return selected;
+      return { receipt: selected, newForm: state.newForm };
     }
     function resume(retained: RetainedApplication) {
       return retained.reference.goalId === context.goalId && retained.reference.campaignId === context.campaignId
@@ -268,7 +268,11 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
         const ended = !review.receipt && !review.running && form.expiresAt <= Date.now() / 1000;
         const result = current(await readAttempt(review.attemptId));
         if (!ended || !unrecorded(result, review.revision)) {
-          const receipt = current(await checkStop(liveReceipt(result, review, form.origin), review));
+          const { receipt, newForm } = current(await checkStop(liveReceipt(result, review, form.origin), review));
+          if (receipt.kind === 'stopped') {
+            const next = offered(newForm);
+            return next ? { context, state: receipt, newForm: next } : { context, state: receipt };
+          }
           if (isFilled(receipt.phase) && review.running) return { context, state: { ...receipt, working: true } };
           // Submit is offered again only while this window holds the summary, no submission was
           // asked for and the browser host says that it still holds this very form.
@@ -430,7 +434,7 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
         revision: review.revision, digest: review.digest, disclosures: review.disclosures,
         expiresAt: form.expiresAt } };
     }
-    return { context, state: current(await checkStop(receipt, review)) };
+    return { context, state: current(await checkStop(receipt, review)).receipt };
   };
   return execute;
 }

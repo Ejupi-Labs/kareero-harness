@@ -215,11 +215,120 @@ it('never offers a submission again after one was asked for and its reply was lo
   await click('submit');
   await click('check');
   expect(key('submit')).toBeNull();
+  expect(key('stop')).not.toBeNull();
   page(at, adapter);
   await flush();
   expect(key('submit')).toBeNull();
   expect(key('stop')).not.toBeNull();
   expect(count(at, 'submit')).toBe(1);
+});
+
+it.each(['a submission which saved nothing', 'a submission the page gave up on'])(
+  'offers Stop at the first check after %s', async how => {
+    vi.useFakeTimers();
+    const at = desktop();
+    page(at);
+    await fill();
+    let refuse!: (error: unknown) => void;
+    const gaveUp = how.endsWith('gave up on');
+    at.native.next.submit = () => gaveUp ? new Promise((_, reject) => { refuse = reject; })
+      : Promise.reject({ code: 'store_unavailable' });
+    key('submit')!.click();
+    await vi.advanceTimersByTimeAsync(gaveUp ? 95_000 : 0);
+    if (gaveUp) {
+      refuse({ code: 'store_unavailable' });
+      await flush();
+    }
+    await click('check');
+    expect(said()).toContain('Kareero filled in this form and did not submit it.');
+    expect(key('submit')).toBeNull();
+    expect(key('stop')).not.toBeNull();
+    expect(count(at, 'submit')).toBe(1);
+  });
+
+it.each(['sessionId', 'attemptId'] as const)(
+  'offers no Submit once the browser host names another %s', async named => {
+    const at = desktop();
+    page(at);
+    await fill();
+    at.native.host![named] = id(50);
+    await click('check');
+    expect(key('submit')).toBeNull();
+    expect(key('stop')).not.toBeNull();
+  });
+
+it('offers no Submit and no Stop while the browser runs a command for the form on screen', async () => {
+  const at = desktop();
+  page(at);
+  await fill();
+  at.native.busy = true;
+  await click('check');
+  expect(said()).toContain('Kareero may still be working in Chrome on this form.');
+  expect(key('submit')).toBeNull();
+  expect(key('stop')).toBeNull();
+});
+
+it('reads the record again after the browser, so that a submission which just ended is seen', async () => {
+  const at = desktop();
+  at.save('placed', id(20));
+  at.native.next.get_companion_application_session = () => {
+    at.save('uncertain');
+    return { busy: false, open: null };
+  };
+  page(at);
+  await flush();
+  expect(said()).toContain('could not confirm what happened');
+  expect(root.textContent).not.toContain('not submitted');
+  expect(key('stop')).toBeNull();
+});
+
+it.each(['a lost reply', 'leaving the page'])(
+  'offers the new form at the first check after No and %s', async how => {
+    const at = desktop();
+    const { adapter } = page(at);
+    await fill();
+    await click('stop');
+    await click('answer-not-submitted');
+    let reply!: () => void;
+    const saved = () => {
+      at.save('stopped');
+      at.native.host = null;
+      at.native.row!.report = { state: 'answered', answer: 'not_submitted', at: '2026-12-30T10:00:00Z' };
+    };
+    at.native.next.stop_companion_application = () => {
+      saved();
+      if (how === 'a lost reply') throw new Error('Synthetic lost reply');
+      return new Promise(resolve => { reply = () => resolve(null); });
+    };
+    await click('confirm-not-submitted');
+    if (how === 'a lost reply') await click('check');
+    else {
+      page(at, adapter);
+      reply();
+      await flush();
+    }
+    expect(said()).toContain('This form was stopped.');
+    expect(newForm()).toEqual(['open']);
+  });
+
+it.each([
+  ['a changed record', 'mandate_unavailable', 'Your answer was not saved, because the saved record of this form changed.'],
+  ['a busy browser', 'form_busy', 'your answer was not saved.'],
+  ['a saved No', null, 'The form is stopped and the job is no longer reserved for it.'],
+])('keeps what became of a stop after %s once the ways are read', async (_, code, words) => {
+  vi.useFakeTimers();
+  const at = desktop();
+  const read = at.ways;
+  at.ways = () => new Promise<ApplicationWays>(resolve => setTimeout(() => resolve(read()), 30)) as never;
+  page(at);
+  await vi.advanceTimersByTimeAsync(40);
+  await fill();
+  await vi.advanceTimersByTimeAsync(40);
+  await click('stop');
+  if (code) at.native.next.stop_companion_application = () => { at.native.revision += 1; throw { code }; };
+  await sayNo();
+  await vi.advanceTimersByTimeAsync(40);
+  expect(said()).toContain(words);
 });
 
 it('offers Submit once a placement whose reply was lost reads as placed', async () => {
@@ -250,6 +359,17 @@ it('takes Submit away when the connection ends and keeps Stop', async () => {
   await click('check');
   expect(key('submit')).toBeNull();
   expect(said()).toContain('did not submit it');
+});
+
+it('no longer asks for an approval once the connection has ended', async () => {
+  vi.useFakeTimers();
+  const at = desktop();
+  page(at);
+  await fill();
+  expect(said()).toContain('Approve submission');
+  await vi.advanceTimersByTimeAsync(86_000);
+  expect(said()).toBe('Kareero filled in this form and did not submit it. It can no longer submit it. ' +
+    'The job stays reserved until you stop the form.');
 });
 
 it('asks the question before a filled form is stopped, and changes nothing until it is answered', async () => {
@@ -347,9 +467,12 @@ it('says that the browser may still be working, and not that nothing was submitt
   await flush();
   expect(said()).toBe('Kareero may still be working in Chrome on this form. Wait a moment, then choose Check browser status.');
   expect(key('stop')).toBeNull();
+  expect(root.textContent).not.toContain('not submitted');
+  expect(root.textContent).toContain('Kareero may still be working on this form');
   at.native.busy = false;
   await click('check');
   expect(key('stop')).not.toBeNull();
+  expect(root.textContent).toContain('Filled in, not submitted by Kareero');
 });
 
 it.each([
@@ -500,3 +623,18 @@ it('keeps a stopped job reserved on screen while its answer cannot be read', asy
   expect(key('stop')).toBeNull();
   expect(key('email')!.disabled).toBe(true);
 });
+
+it.each(['have not answered', 'cannot be read'])(
+  'offers nothing for a stopped form with a damaged answer while the ways %s', async how => {
+    const at = desktop();
+    at.save('stopped', id(20));
+    at.native.row!.report = { state: 'unreadable' };
+    at.ways = () => (how === 'cannot be read' ? Promise.reject(new Error()) : new Promise(() => {})) as never;
+    page(at);
+    await flush();
+    expect(said()).toContain('it offers no new form and no Gmail');
+    expect(newForm()).toEqual([]);
+    expect(key('email')!.disabled).toBe(true);
+    expect(root.textContent).not.toMatch(advice);
+    expect(root.textContent!.includes('Read the ways again')).toBe(how === 'cannot be read');
+  });
