@@ -7,7 +7,7 @@ use crate::{
         Unconfirmed,
         anchor::{
             DraftWrite, HeldWritingOwner, ReviewedPageReader, WritingAccess,
-            exclusion_store::transaction as decisions,
+            exclusion_store::transaction as decisions, forget_watch_shortage, short_of_watches,
         },
         company_shelf::{
             CompanyReader,
@@ -26,6 +26,8 @@ use tauri::ipc::InvokeBody;
 use time::OffsetDateTime;
 
 mod compose;
+mod unwritten;
+use unwritten::Attempt;
 #[cfg(test)]
 mod tests;
 
@@ -248,10 +250,11 @@ impl Visit<'_> {
         &self,
         action: Action,
         review: Option<Arc<SavedEmployerReview>>,
+        attempt: &Attempt,
     ) -> Result<Value, Unavailable> {
         match action {
             Action::Prepare { .. } => self.prepare(review),
-            Action::Save(intent) => self.save(intent),
+            Action::Save(intent) => self.save(intent, attempt),
             Action::Check(intent) => self.check(intent),
             Action::History { before, .. } => self.history(before),
         }
@@ -259,6 +262,14 @@ impl Visit<'_> {
 }
 
 impl CompanyRecords {
+    /// The draft review of exactly this shown detail, whatever its owners say.
+    fn draft_session(&self, entry: Uuid, evidence: Uuid) -> Option<&Session> {
+        let SourceSelection::Ready(key, detail) = &self.source else {
+            return None;
+        };
+        (key.entry == entry && key.evidence == evidence).then_some(&detail.draft)
+    }
+
     /// Check and History use the original association even after a successful
     /// write retired the displayed file watch. Its owner must still be live.
     pub(super) fn current_detail_for_local_review(
@@ -289,6 +300,7 @@ impl Entries {
         issuer: &dyn ApplicantAuthority,
         action: Action,
         review: Option<Arc<SavedEmployerReview>>,
+        attempt: &Attempt,
     ) -> Result<Value, Unavailable> {
         let (handle, evidence) = action.target();
         let access = if matches!(action, Action::Save(_)) {
@@ -346,7 +358,7 @@ impl Entries {
                         owner,
                         live: &live,
                     };
-                    answer = Some(visit.perform(action, review)?);
+                    answer = Some(visit.perform(action, review, attempt)?);
                     (live.current() && owner.current())
                         .then_some(())
                         .ok_or(Unavailable)
@@ -368,6 +380,7 @@ pub(crate) fn visit_open_application<R: tauri::Runtime>(
     let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
     let action = decode(window.label(), request.body()).map_err(|_| Held)?;
     let (entry, evidence) = action.target();
+    forget_watch_shortage();
     let review = matches!(action, Action::Prepare { .. })
         .then(|| state.shared_review(&window, entry, evidence).ok())
         .flatten();
@@ -375,10 +388,17 @@ pub(crate) fn visit_open_application<R: tauri::Runtime>(
     if Caller::from_window(&window).map_err(|_| StaleParent)? != caller {
         return Err(StaleParent);
     }
-    let result = state.open_application_for(&caller, issuer.as_ref(), action, review);
-    if Caller::from_window(&window).map_err(|_| StaleParent)? != caller
-        || state.current_company_child(&caller, entry).is_err()
-    {
+    let subject = state.subject(&caller, &action);
+    let attempt = Attempt::default();
+    let result = state.open_application_for(&caller, issuer.as_ref(), action, review, &attempt);
+    let result = subject.name_unwritten(&attempt, result);
+    if Caller::from_window(&window).map_err(|_| StaleParent)? != caller {
+        return Err(StaleParent);
+    }
+    // A shortage can close the visit. Saying so shows nothing private, and
+    // the words which the person typed stay on the page.
+    let short = result.as_ref().is_ok_and(unwritten::is_shortage);
+    if !short && state.current_company_child(&caller, entry).is_err() {
         return Err(StaleParent);
     }
     result.map_err(|_| Held)

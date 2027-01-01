@@ -52,7 +52,7 @@ function setup(handler?: (request: Record<string, unknown>) => unknown, listed =
   });
   const port = createOpenApplicationNative(child, invoke);
   mountOpenApplication({ root, goal: 'Rail engineer', identity: 'Alder', evidence: id(2), source, port,
-    signal: abort.signal, current: () => true, canPrepare: () => true, onPrepare: () => true, onSave: () => true,
+    signal: abort.signal, current: () => true, canPrepare: () => true, onPrepare: () => true, onSave: () => true, onReadAgain: async () => false,
     focusLease: focusLease ?? (trigger => ({ owns: () => document.activeElement === trigger, release() {} })),
     protect: () => undefined, showSource: original => `<details open><summary>View application instructions</summary>
       <p>${escapeHtml(original.channel?.instructions ?? '')}</p></details>` });

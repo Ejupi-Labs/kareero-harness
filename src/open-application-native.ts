@@ -10,7 +10,7 @@ export type OpenApplicationReview = { status: 'ready'; requestId: string; head: 
 export type OpenApplicationHistory = { status: 'history'; drafts: OpenApplicationDraft[]; more: number | null };
 type SaveResult = { status: 'saved'; revision: number; savedAt: number } | { status: 'not_saved' | 'unconfirmed' };
 const holds = ['unavailable', 'no_channel', 'unverified', 'excluded', 'policy_unavailable', 'no_documents',
-  'document_changed', 'stale', 'limit'] as const;
+  'document_changed', 'stale', 'limit', 'watch_limit'] as const;
 export type OpenApplicationHold = { status: typeof holds[number] };
 type Action = 'prepare' | 'save' | 'check' | 'history';
 const encoder = new TextEncoder();

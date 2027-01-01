@@ -32,6 +32,35 @@ mod linux {
         },
     };
 
+    thread_local! {
+        static REFUSED_WATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Each store opens one file watch while it is registered. After a failed
+    /// registration, while its caller still holds its own watches, note whether
+    /// the system has one left. This changes no answer.
+    fn note_refused_watch() {
+        unsafe extern "C" {
+            fn inotify_init1(flags: c_int) -> c_int;
+        }
+        let queue = unsafe { inotify_init1(0) };
+        if queue < 0 {
+            REFUSED_WATCH.set(true);
+        } else {
+            drop(unsafe { OwnedFd::from_raw_fd(queue) });
+        }
+    }
+
+    /// Start to listen for a store which gets no file watch on this thread.
+    pub fn forget_refused_watch() {
+        REFUSED_WATCH.set(false);
+    }
+
+    /// Whether a store got no file watch on this thread since.
+    pub fn was_refused_a_watch() -> bool {
+        REFUSED_WATCH.get()
+    }
+
     mod assessment_receipts;
     pub use assessment_receipts::{AssessmentReceiptReader, AssessmentReceiptRow};
 
@@ -275,6 +304,7 @@ mod linux {
                 )
             };
             if rc != ffi::SQLITE_OK {
+                note_refused_watch();
                 return Err(PrivateStoreUnavailable);
             }
             NonNull::new(scope).map(Self).ok_or(PrivateStoreUnavailable)
@@ -1031,6 +1061,8 @@ pub use linux::{
     with_original_mail_catalog, with_original_mail_history, write_first_employer_pair,
     write_prepared_pair,
 };
+#[cfg(target_os = "linux")]
+pub use linux::{forget_refused_watch, was_refused_a_watch};
 
 #[cfg(all(feature = "asked-questions", target_os = "linux"))]
 pub use linux::asked_questions;

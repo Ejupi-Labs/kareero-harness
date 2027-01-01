@@ -2,6 +2,8 @@
 //! so a test can change the disk's device number between the two.
 use super::*;
 
+mod watch_shortage_visit;
+
 const NOTE: &str = "The workshop answered.";
 const SECOND_NOTE: &str = "And a second time.";
 const INTRODUCTION: &str = "I would like to contribute.";
@@ -551,10 +553,16 @@ impl Entries {
                     }
                     assert!(!allowed, "{change:?} was accepted {between:?} {waits:?}");
                     assert!(
-                        reply["status"] != "saved"
-                            && reply["status"] != "not_saved"
-                            && reply["kind"] != "saved",
+                        reply["status"] != "saved" && reply["kind"] != "saved",
                         "a save went on after {change:?}"
+                    );
+                    assert!(
+                        reply["status"] != "not_saved"
+                            || [database, &journal]
+                                .into_iter()
+                                .zip(&stored)
+                                .all(|(path, bytes)| std::fs::read(path).unwrap() == *bytes),
+                        "a save which wrote said that it had not, after {change:?}"
                     );
                     for (path, bytes) in [database, &journal].into_iter().zip(stored) {
                         std::fs::write(path, bytes).unwrap();

@@ -235,6 +235,24 @@ fn each_fact_of_a_company_page_save_refuses_in_its_own_answer() {
 }
 
 #[test]
+fn a_shortage_of_file_watches_says_what_was_written() {
+    let page = "https://alder.example/works";
+    let Some(fixture) =
+        OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"))
+    else {
+        return;
+    };
+    crate::saved_goal_entries::Entries::refuse_file_watches_to_a_draft(
+        &fixture.location,
+        &FirstApplicantAuthority::new(fixture.config.clone()),
+        fixture.original.goal(),
+        fixture.original.request(),
+        &fixture.pair.join(DATABASE),
+    );
+    println!("\nKAREERO_COMPANY_WRITE_CHECK a_shortage_of_file_watches_says_what_was_written");
+}
+
+#[test]
 fn each_fact_of_a_company_page_guard_refuses_in_its_own_answer() {
     // The page names its trade registration, which notes and drafts rely on.
     let page = "https://alder.example/works";
@@ -284,7 +302,12 @@ fn each_fact_of_a_company_page_guard_refuses_in_its_own_answer() {
                 request: &request,
                 saved_at: 1_700_000_000,
             }
-            .append(owner, &holds.shown(), &holds.reviewed());
+            .append(
+                owner,
+                &holds.shown(),
+                &holds.reviewed(),
+                &Default::default(),
+            );
             match outcome {
                 Ok(open_application::Append::Saved(_)) => Ok(()),
                 _ => Err(()),

@@ -5,7 +5,7 @@ import { focusWorkspaceControl } from './workspace-focus';
 import { mountCompanyPriorities } from './company-priorities';
 import type { createCompanyPrioritiesNative } from './company-priorities-native';
 import { mountOpenApplication } from './open-application';
-import type { OpenApplicationNative } from './open-application-native';
+import type { OpenApplicationIntent, OpenApplicationNative } from './open-application-native';
 import { mountSavedEmployerExclusion, type SavedEmployerExclusionPort } from './excluded-employers';
 import { mountPrivateExperience, type PrivateExperiencePort } from './private-experience';
 import {
@@ -640,7 +640,8 @@ export function mountFollowedCompanies(
       return result;
     }
 
-    function showDetail(value: CompanyDetails, historyOpen = false, priorityOpener?: HTMLButtonElement) {
+    function showDetail(value: CompanyDetails, historyOpen = false, priorityOpener?: HTMLButtonElement,
+      keptWords?: OpenApplicationIntent) {
       rendered?.abort();
       rendered = new AbortController();
       const detailSignal = rendered.signal;
@@ -776,8 +777,10 @@ export function mountFollowedCompanies(
       }
 
       async function reread(focus: ReturnType<typeof focusLease>, button: HTMLButtonElement,
-        attempted: CompanySourceCheck | 'website' | 'saved-draft', deliberate = false) {
-        if (!mayLeave()) { focus.release(); return; }
+        attempted: CompanySourceCheck | 'website' | 'saved-draft', deliberate = false,
+        keptWords?: OpenApplicationIntent): Promise<boolean> {
+        // Words which go to the next page are not left behind.
+        if (!keptWords && !mayLeave()) { focus.release(); return false; }
         refreshing = true;
         disable(button, true);
         if (attempted === 'saved-draft') note.textContent = 'Reading saved company evidence…';
@@ -788,7 +791,7 @@ export function mountFollowedCompanies(
         focus.release();
         if (!stillReading()) {
           if (latest) void native.retireEvidence(company.company, latest.evidence);
-          return;
+          return false;
         }
         refreshing = false;
         const matchingStatus = attempted === 'website' || attempted === 'saved-draft' || attempted.status === 'unconfirmed'
@@ -815,7 +818,7 @@ export function mountFollowedCompanies(
             offerRead(attempted);
           }
           if (canUpdate) button.focus({ preventScroll: true });
-          return;
+          return false;
         }
         if (attempted !== 'website' && attempted !== 'saved-draft') {
           sourceNotice.textContent = attempted.status === 'unconfirmed'
@@ -823,7 +826,9 @@ export function mountFollowedCompanies(
             : `${sourceCheckCopy[attempted.status]} ${identity}.`;
         }
         const wasHistoryOpen = history?.open ?? false;
-        showDetail(latest, wasHistoryOpen);
+        showDetail(latest, wasHistoryOpen, undefined, keptWords);
+        // The new page prepares these words and places the focus itself.
+        if (keptWords) return true;
         if (attempted === 'saved-draft') note.textContent = `Saved company evidence refreshed for ${identity}.`;
         if (attempted === 'website') {
           const destination = detail.querySelector<HTMLButtonElement>('[data-company-action="open-source"]')
@@ -842,6 +847,7 @@ export function mountFollowedCompanies(
         } else {
           control('check-official').focus({ preventScroll: true });
         }
+        return true;
       }
 
       function setSourceReadPending(pending: boolean) {
@@ -945,6 +951,11 @@ export function mountFollowedCompanies(
             if (priorities) disable(control('open-priorities'), true);
             refreshAfterSave.hidden = false;
             return true;
+          },
+          kept: keptWords,
+          async onReadAgain(kept, trigger) {
+            if (refreshing || sourceReadPending || privateNote?.mayLeave() === false) return 'held';
+            return reread(focusLease(trigger, detailSignal, true), trigger, 'saved-draft', true, kept);
           },
         });
         openApplication = opened;

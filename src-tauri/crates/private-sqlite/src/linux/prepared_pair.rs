@@ -198,6 +198,7 @@ fn open_pair<'a, C: PreparedPairCustody>(
         )
     };
     if rc != ffi::SQLITE_OK {
+        note_refused_watch();
         return Err(PrivateStoreUnavailable);
     }
     let scope = Registration(NonNull::new(raw).ok_or(PrivateStoreUnavailable)?);

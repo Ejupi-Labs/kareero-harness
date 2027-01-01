@@ -27,6 +27,8 @@ pub(crate) enum Waits {
     /// The first one which admits a change of content. The store answers it
     /// with code of its own.
     Admission,
+    /// The first one after a written database was closed again.
+    Written,
 }
 
 /// Nested guards once verified the route about 72 times for each answer.
@@ -47,6 +49,8 @@ thread_local! {
     static ASKED: Cell<usize> = const { Cell::new(0) };
     /// The present answer ran the waiting change.
     static CHANGED: Cell<bool> = const { Cell::new(false) };
+    /// A change of content was admitted since the count began.
+    static ADMITTED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// One question of SQLite and how often its answer verified the whole route.
@@ -75,6 +79,10 @@ pub(super) fn reach(point: Between) {
         && !ASKING.with(Cell::get).is_some_and(|question| match waits {
             Waits::After(earlier) => ASKED.with(Cell::get) > earlier,
             Waits::Admission => question == Question::ContentWrites,
+            Waits::Written => {
+                ADMITTED.with(Cell::get)
+                    && question == Question::Originals(PreparedPairUse::AfterClose)
+            }
         })
     {
         return;
@@ -270,6 +278,7 @@ fn answers<T>(run: impl FnOnce() -> T) -> (T, Vec<Answer>) {
     let kept = Rc::clone(&answers);
     let before = Cell::new(0);
     ASKED.with(|asked| asked.set(0));
+    ADMITTED.with(|admitted| admitted.set(false));
     let value = asked_questions::follow(
         move |progress| {
             let checks = CHECKS.with(Cell::get);
@@ -283,6 +292,9 @@ fn answers<T>(run: impl FnOnce() -> T) -> (T, Vec<Answer>) {
                 }
                 Progress::Answered(question, allowed) => {
                     ASKING.with(|asking| asking.set(None));
+                    if question == Question::ContentWrites {
+                        ADMITTED.with(|admitted| admitted.set(true));
+                    }
                     kept.borrow_mut().push(Answer {
                         question,
                         allowed,

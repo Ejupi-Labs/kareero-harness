@@ -31,6 +31,15 @@ it('rejects malformed or duplicate document choices and malformed Save replies',
   invoke.mockResolvedValue({ status: 'saved', revision: 1, savedAt: 1, path: '/private' });
   expect(await native.save(id(2), { requestId: id(3), fileVersionId: id(4), introduction: 'Hello' }, () => true))
     .toEqual({ status: 'unconfirmed' });
+  const intent = { requestId: id(3), fileVersionId: id(4), introduction: 'Hello' };
+  for (const status of ['not_saved', 'watch_limit']) {
+    invoke.mockResolvedValue({ status });
+    expect(await native.save(id(2), intent, () => true)).toEqual({ status });
+  }
+  invoke.mockResolvedValue({ status: 'watch_limit' });
+  expect(await native.prepare(id(2), () => true)).toEqual({ status: 'watch_limit' });
+  invoke.mockResolvedValue({ status: 'watch_limit', path: '/private' });
+  expect(await native.save(id(2), intent, () => true)).toEqual({ status: 'unconfirmed' });
   invoke.mockClear();
   expect(await native.check(id(2), { requestId: id(3), fileVersionId: id(4), introduction: 'Hi\tthere' }, () => true))
     .toEqual({ status: 'unconfirmed' });

@@ -5067,6 +5067,76 @@ it.each(['unavailable', 'unconfirmed'] as const)(
     expect(kept().textContent).toBe('');
   });
 
+it.each([
+  ['not_saved', 'The draft was not saved. Nothing was changed. Your introduction is still here. Prepare it again to try once more.'],
+  ['watch_limit', 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then try again. Your introduction is still here.'],
+] as const)('prepares the kept words and CV again after a save answers %s', async (status, message) => {
+  let reads = 0, readable = true, short = false;
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') {
+      return readable ? { ...beforeOfficialCheck, evidence: id(40 + ++reads) } : null;
+    }
+    return nativeCompanyRoute(command);
+  });
+  const visit = vi.fn<Invoke>(async (_, args) => {
+    const { operation } = args?.request as { operation: string };
+    if (operation !== 'prepare') return { status };
+    return short ? { status: 'watch_limit' }
+      : { status: 'ready', requestId: id(33), head: 0, documents: [provided(31), provided(32)] };
+  });
+  await openCompanyDetail(call, railCompany, true, true, visit);
+  await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
+  clickCompany('Prepare an open application');
+  const selected = () => root.querySelector<HTMLSelectElement>('[data-open-application] select')!;
+  await vi.waitFor(() => expect(selected().closest('[hidden]')).toBeNull());
+  selected().selectedIndex = 2;
+  // This DOM refreshes its selected options only after the tree changes.
+  selected().options[2].setAttribute('value', selected().options[2].value);
+  selected().dispatchEvent(new Event('change', { bubbles: true }));
+  const introduction = 'I would help with rail schedules.';
+  companyField<HTMLTextAreaElement>('Your introduction', introduction);
+  clickCompany('Review draft');
+  clickCompany('Save draft');
+  const panel = () => root.querySelector<HTMLElement>('[data-open-application]')!;
+  const said = () => panel().querySelector('[data-open-status]')!.textContent;
+  const kept = () => panel().querySelector('[data-open-refused-text]')!;
+  await vi.waitFor(() => expect(said()).toBe(message));
+  expect(kept().closest('[hidden]')).toBeNull();
+  expect(kept().textContent).toBe(introduction);
+  expect(document.activeElement).toBe(companyButton('Prepare again'));
+
+  // A company which cannot be read leaves the words where they are.
+  readable = false;
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(said()).toBe('Could not read the saved company evidence. Your introduction is still here. Try again.'));
+  expect(kept().textContent).toBe(introduction);
+  expect(companyButton('Prepare again').getAttribute('aria-disabled')).toBe('false');
+  // Leaving still asks, also when the company could not be read.
+  clickCompany('Back to company');
+  expect(panel().querySelector('[data-open-discard]:not([hidden])')?.textContent).toContain('was not saved and will be cleared');
+  clickCompany('Keep working');
+  expect(document.activeElement).toBe(companyButton('Prepare again'));
+
+  // A shortage which lasts keeps them on the new page too.
+  readable = true;
+  short = true;
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(said()).toContain('Close some programs, then try again.'));
+  await vi.waitFor(() => expect(companyButton('Prepare again').getAttribute('aria-disabled')).toBe('false'));
+  expect(kept().closest('[hidden]')).toBeNull();
+  expect(kept().textContent).toBe(introduction);
+  expect(document.activeElement).toBe(companyButton('Prepare again'));
+
+  short = false;
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Review draft'));
+  expect(panel().querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(introduction);
+  expect(selected().selectedOptions[0].textContent).toContain(id(32));
+  expect(visit.mock.calls.filter(([, args]) => (args?.request as { operation: string }).operation === 'save'))
+    .toHaveLength(1);
+});
+
 it.each(['changed', 'unavailable', 'wrong_publisher'] as const)(
   'explains why the private note is not offered at source %s', async checkStatus => {
     enableCompanyNotes();

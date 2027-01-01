@@ -160,6 +160,7 @@ SOURCE_PROCESS_CASES = (
 COMPANY_PAGE_FACTS = "each_fact_of_a_company_page_guard_refuses_in_its_own_answer"
 NOTE_EDITOR_FACTS = "each_fact_of_a_note_editor_refuses_in_its_own_answer"
 PAGE_SAVE_FACTS = "each_fact_of_a_company_page_save_refuses_in_its_own_answer"
+WATCH_SHORTAGE = "a_shortage_of_file_watches_says_what_was_written"
 SELECTED_EMPLOYER = "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal"
 COLD_EMPLOYER = "KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1"
 SOURCE_CHECKS = {
@@ -173,11 +174,12 @@ SOURCE_CHECKS = {
     COMPANY_PAGE_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + COMPANY_PAGE_FACTS,
     NOTE_EDITOR_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + NOTE_EDITOR_FACTS,
     PAGE_SAVE_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + PAGE_SAVE_FACTS,
+    WATCH_SHORTAGE: "KAREERO_COMPANY_WRITE_CHECK " + WATCH_SHORTAGE,
 }
 CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASES else "") + name
               for name in SOURCE_CHECKS})
 CASES.update({name: SOURCE_OWNER + "held_pair::" + name
-              for name in (COMPANY_PAGE_FACTS, NOTE_EDITOR_FACTS, PAGE_SAVE_FACTS)})
+              for name in (COMPANY_PAGE_FACTS, NOTE_EDITOR_FACTS, PAGE_SAVE_FACTS, WATCH_SHORTAGE)})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
 DISCOVERY_FEATURE = "protected-employer-discovery"
@@ -999,6 +1001,7 @@ def invoke(binary, directory, environment, arguments):
     renumbered = [CASES["recorded_applications_are_read_and_changed_after_the_disk_is_renumbered"],
                   "--exact", "--show-output", "--test-threads=1"]
     page_saves = [CASES[PAGE_SAVE_FACTS], "--exact", "--show-output", "--test-threads=1"]
+    shortage = [CASES[WATCH_SHORTAGE], "--exact", "--show-output", "--test-threads=1"]
     limit = 120
     if arguments == combined:
         limit = 360
@@ -1006,8 +1009,8 @@ def invoke(binary, directory, environment, arguments):
         limit = 240
     elif arguments == renumbered:
         limit = 360
-    elif arguments == page_saves:
-        # Every refused save opens its own visit, so this case runs long.
+    elif arguments in (page_saves, shortage):
+        # Every refused save opens its own visit, so these cases run long.
         limit = 240
     elif arguments[1:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"] and (
             arguments[0] in (CASES["restored-writer"], CASES["restored-reader"])):
