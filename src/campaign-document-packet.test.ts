@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { waysToApply } from './application-ways.test-fixture';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -132,6 +133,24 @@ describe('campaign document packet', () => {
     controller=createCampaignPacket({context:local,service,onBack:vi.fn()});controller.mount(root);await flush();choose();button('start').click();await flush();
     expect(service.review).toHaveBeenCalledWith(local,[member]);expect(root.textContent).toContain('Review the exact files');
     button('save').click();await flush();expect(root.textContent).toContain('Packet saved on this device');
+  });
+  it('disables Gmail on a saved Panta packet of a posting which publishes no address, and opens the posting', async () => {
+    const local:PacketContext={pantaContextId:id(20),assessmentId:context.assessmentId,selection:context.selection};
+    const saved=receipt('saved'); delete saved.binding.campaignId; saved.binding.pantaContextId=id(20);
+    const reviewed=structuredClone(saved); reviewed.state='reviewed';
+    const service:CampaignPacketService={documents:vi.fn().mockResolvedValue(available({documents:[file],nextBefore:null})),
+      list:vi.fn().mockResolvedValue(available({packets:[],nextBefore:null})),review:vi.fn().mockResolvedValue(available(reviewed)),
+      present:vi.fn().mockResolvedValue(available(reviewed)),save:vi.fn().mockResolvedValue(available(saved)),check:vi.fn().mockResolvedValue({outcome:'observed',value:saved})};
+    const ways={read:vi.fn(async()=>waysToApply({gmail:{state:'no_published_address'},testPortal:{state:'not_offered',attempt:'none'}})),openPosting:vi.fn(async()=>{})};
+    const onReviewEmail=vi.fn();
+    controller=createCampaignPacket({context:local,service,ways,onReviewEmail,onBack:vi.fn()});controller.mount(root);await flush();choose();button('start').click();await flush();
+    button('save').click();await flush();
+    expect(button('review-gmail').disabled).toBe(true);
+    expect(root.textContent).toContain('This posting publishes no application email address.');
+    expect(root.textContent).not.toContain('test portal');
+    [...root.querySelectorAll('button')].find(node=>node.textContent==='Open the posting')!.click();await flush();
+    expect(ways.openPosting).toHaveBeenCalledWith({kind:'documents',operation:saved.operation});
+    expect(ways.read).toHaveBeenCalledOnce();expect(onReviewEmail).not.toHaveBeenCalled();
   });
   it('reviews an exact original and saves only after the explicit action', async () => {
     const { service } = setup(); await flush(); choose(); button('start').click(); await flush();

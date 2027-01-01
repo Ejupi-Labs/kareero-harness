@@ -29,11 +29,12 @@ import { mountGoalMaterialHistory, type HistoryLetterEntry, type HistoryGraphica
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
 import { mountCampaignGmailMandate } from './campaign-gmail-mandate';
 import { createNeverApply } from './never-apply';
-import type { PacketReceipt } from './campaign-document-packet';
+import type { PacketOperation, PacketReceipt } from './campaign-document-packet';
 import { mountApplicationDelivery, type ApplicationDelivery } from './application-delivery';
 import { mountCompanionSetup, type CompanionSetup } from './companion-setup';
 import { createNativeCompanionSetup } from './native-companion-setup';
 import { createVacancyCheckAdapter, type VacancyCheckAdapter } from './vacancy-check';
+import { createWaysAdapter, providePacketPageLinks, type Listed } from './application-ways';
 import { createNativeApplicationDelivery, createNativeApplicationReadiness } from './native-application-delivery';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import type { PreviousReportSaves } from './previous-report-saves';
@@ -366,6 +367,71 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let vacancySourceTrial: Mounted | null = null;
   const companionSetup = options.companionSetup ?? createNativeCompanionSetup(options.companionInvoke);
   const vacancyCheck = options.vacancyCheck ?? createVacancyCheckAdapter();
+  const applicationWays = createWaysAdapter(options.careerDocumentsInvoke);
+  providePacketPageLinks(content, {
+    reviewWithGmail(version, opener) {
+      // Documents chosen for mail before would stand in place of this version.
+      openGoalAgent(version.goalId, { campaignMail: undefined, handback: {
+        kind: 'use_reviewed_packet', vacancyId: version.vacancyId, packetOperationId: version.operationId,
+      } }, opener);
+    },
+    canOpen: listed => listed.listed !== 'form_page' && listed.listed !== 'unlisted' && listed.listed !== 'imported_history',
+    open: openEarlierApplication,
+  });
+
+  function openEarlierApplication(listed: Listed, opener: HTMLButtonElement) {
+    if (listed.listed === 'test_portal_applications') {
+      leaveCurrentGoal(() => {
+        epoch++;
+        refreshAfterToday = false;
+        route = { kind: 'applications' };
+        render();
+      }, opener);
+    } else if (listed.listed === 'goal_applications') {
+      openGoalAgent(listed.goalId, { returnFocus: 'applications-heading' }, opener);
+    } else if (listed.listed === 'gmail_approvals') {
+      openGoalAgent(listed.goalId, {}, opener, session => openAgentTool(session, { kind: 'gmail-approvals' }));
+    }
+  }
+
+  /** Enter the Agent session of a goal from a packet page, asking like every other way out. */
+  function openGoalAgent(goalId: string, view: AgentView, opener: HTMLButtonElement, then?: (session: AgentRoute) => void) {
+    if (route.kind === 'agent-tool' && route.from.goal.id === goalId) {
+      const page = route;
+      leaveCurrentGoal(() => {
+        if (route !== page) return;
+        const session = page.from;
+        Object.assign(session.view, view);
+        session.entry = page.entry?.move('enter_person_agent');
+        epoch++;
+        route = session;
+        render();
+        then?.(session);
+      }, opener);
+      return;
+    }
+    if (route.kind === 'agent' && route.goal.id === goalId) {
+      const session = route;
+      // The applications of this goal are on this screen, so nothing is left.
+      if (then) leaveCurrentGoal(() => then(session), opener);
+      else content.querySelector<HTMLElement>('[data-agent-focus="applications-heading"]')?.focus();
+      return;
+    }
+    const enter = () => {
+      const from = route;
+      if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal || from.id !== goalId) return;
+      epoch++;
+      const session: AgentRoute = {
+        kind: 'agent', from: rememberOpenSources(from), goal: from.goal, view, entry: from.entry?.move('enter_person_agent'),
+      };
+      route = session;
+      render();
+      then?.(session);
+    };
+    if (route.kind === 'detail' && route.state === 'ready' && route.id === goalId) leaveCurrentGoal(enter, opener);
+    // An earlier application of another goal: that goal is opened first.
+    else leaveCurrentGoal(() => { void openGoal(goalId, 'earlier').then(enter); }, opener);
+  }
   const applicationDelivery = options.applicationDelivery
     ?? createNativeApplicationDelivery(createNativeApplicationReadiness(options.companionInvoke), options.companionInvoke);
   const portalScreen = createPortalCredentialSettings({
@@ -1064,7 +1130,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     cancelGoalDeparture();
     if (!mayLeavePrivateExperience()
-      || route.kind === 'agent' && agentSession?.canLeave() === false
+      || route.kind === 'agent' && agentSession?.canLeave(opener) === false
       || route.kind === 'personal-history-reply' && historyReply?.canLeave() === false) return;
     if (authority?.signal.aborted) return;
     const attempt = { route, opener, lifetime: new AbortController() };
@@ -1112,7 +1178,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const finish = (allowed: boolean) => {
       if (goalDeparture !== attempt) return;
       const canLeave = allowed && approvals.length === requests.length && wordingApprovals.length === wording.length && current()
-        && (route.kind !== 'agent' || agentSession?.canLeave() !== false)
+        && (route.kind !== 'agent' || agentSession?.canLeave(opener) !== false)
         && (route.kind !== 'personal-history-reply' || historyReply?.canLeave() !== false)
         && mayLeavePrivateExperience();
       cancelGoalDeparture();
@@ -1482,19 +1548,38 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       onReviewEmail: reviewCampaignEmail,
       mountDelivery: (panel, receipt, backToPacket) => {
         let view: Mounted;
-        const showDelivery = () => {
+        // The browser form page of these documents, or of other saved documents with the way back.
+        const showDelivery = (shown = receipt) => {
           view = mountApplicationDelivery(panel, {
-            packet: receipt, deliver: applicationDelivery, onBack: backToPacket, announce, makeId, workspace: cvDraftWorkspace,
-            vacancyCheck,
-            onReviewEmail: () => reviewCampaignEmail(receipt),
+            packet: shown, deliver: applicationDelivery, announce, makeId, workspace: cvDraftWorkspace,
+            vacancyCheck, ways: applicationWays,
+            onBack: shown === receipt ? backToPacket : () => { view.dispose(); showDelivery(); },
+            openOtherForm: showOtherForm,
+            onReviewEmail: () => reviewCampaignEmail(shown),
             onSetup: () => {
               view.dispose();
-              view = mountCompanionSetup(panel, companionSetup, () => { view.dispose(); showDelivery(); }, announce);
+              view = mountCompanionSetup(panel, companionSetup, () => { view.dispose(); showDelivery(shown); }, announce);
             },
           });
         };
+        let closed = false;
+        // False when those documents cannot be read, which this page then says.
+        async function showOtherForm(operation: PacketOperation) {
+          const current = view;
+          let other: PacketReceipt | undefined;
+          try {
+            const reply = await (options.careerDocumentsInvoke ?? invoke)('check_campaign_document_packet',
+              { input: { operation } }) as { outcome?: string; receipt?: PacketReceipt };
+            if (reply.outcome === 'observed') other = reply.receipt;
+          } catch { /* Said below. */ }
+          if (closed || view !== current) return true;
+          if (!other?.binding.campaignId) return false;
+          view.dispose();
+          showDelivery(other);
+          return true;
+        }
         showDelivery();
-        return { dispose() { view.dispose(); } };
+        return { dispose() { closed = true; view.dispose(); } };
       },
     });
   }

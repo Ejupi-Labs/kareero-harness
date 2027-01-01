@@ -51,8 +51,10 @@ const stoppedSubmissions: Record<ExclusionRefusal, string> = {
   employer_exclusions_unavailable: 'Kareero could not read your excluded employers',
 };
 /** A filled form cannot be submitted by Kareero a second time, so only the person can finish it. */
-export const submissionRefusal = (code: unknown): string | undefined =>
-  exclusionRefusal(code) && `${stoppedSubmissions[code as ExclusionRefusal]}, so Kareero did not submit the form and will not submit it. What it filled in is still in your browser. If you still want to apply, submit it there yourself.`;
+export const submissionRefusal = (code: unknown, applied = false): string | undefined =>
+  exclusionRefusal(code) && `${stoppedSubmissions[code as ExclusionRefusal]}, so Kareero did not submit the form and will not submit it. What it filled in is still in your browser. ` +
+  (applied ? 'An application for this job is already recorded, so do not submit it there as well.'
+    : 'If you still want to apply, submit it there yourself.');
 
 const problems: Record<string, string> = {
   validation: 'Enter the employer’s name.',

@@ -436,7 +436,7 @@ fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std:
     data_folder::prepare(&app.path().app_local_data_dir()?);
     // Before anything reads the history, which a save left unfinished keeps closed.
     recover_stopped_application_history(&app.path().app_local_data_dir()?);
-    // Likewise the saved connections.
+    // Likewise the saved connections, which the pages read without writing.
     provider_connections::end_stopped_saves(&app.path().app_local_data_dir()?);
     schedule_commands::start(app)?;
     // Before any page can read them, end saves which a stop interrupted.
@@ -877,6 +877,8 @@ pub fn run() {
             application_commands::fence_application_send,
             application_commands::retry_application_send,
             application_commands::list_application_history,
+            application_commands::describe_application_ways,
+            application_commands::open_application_posting,
             application_followup_commands::list_application_followup_history,
             application_followup_commands::get_application_followup,
             application_followup_commands::save_application_followup,

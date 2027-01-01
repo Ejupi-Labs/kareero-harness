@@ -1,5 +1,7 @@
+use super::application_ways::{Gmail, Listed};
 use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
+mod application_ways;
 mod captured_packet_attachments;
 mod employer_replies;
 mod employer_reply_journey;
@@ -2069,6 +2071,13 @@ pub(crate) fn assert_synthetic_approval_holds_equal_byte_authored_file(
     assert!(mail.sent.lock().unwrap().is_empty());
 }
 
+/// Every file of a data folder, to show that a read writes nothing.
+pub(crate) fn saved_files(
+    root: &Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+    captured_packet_attachments::stored_tree(root)
+}
+
 pub(crate) fn read_synthetic_campaign_consent(root: &Path, goal: &str) -> serde_json::Value {
     // The writer before this read may have held the whole folder.
     wait_for_lock_release(root);
@@ -2146,6 +2155,28 @@ async fn exercise_scoped_gmail(
         lost,
     };
     let live = LiveOperations::default();
+    // The ways the saved documents of this job have, read without sending.
+    let ways = || {
+        use super::application_ways::{Browser, Portal, Posting, SavedPacket, describe};
+        let operation = match &binding {
+            MailPacketBinding::Campaign(packet) => packet.operation.clone(),
+            MailPacketBinding::Panta(packet) => packet.operation.clone(),
+        };
+        let before = saved_files(root);
+        let ways = describe(root, &SavedPacket::Documents { operation }, || {
+            Browser::Unsupported
+        })
+        .unwrap();
+        assert!(saved_files(root) == before, "the read changed a saved file");
+        assert!(ways.test_portal.state == Portal::NotOffered);
+        assert!(matches!(ways.posting, Posting::Ready { .. }));
+        assert!(ways.earlier.complete);
+        ways
+    };
+    let ready = |gmail: &Gmail| match gmail {
+        Gmail::Ready { address } => address == "hiring@example.invalid",
+        _ => false,
+    };
     let apply = |action| {
         let input = UpdateInput {
             goal_id: goal.into(),
@@ -2212,8 +2243,11 @@ async fn exercise_scoped_gmail(
                 .code,
             "vacancy_check_needed"
         );
+        assert!(ways().gmail == Gmail::VacancyCheckNeeded);
         assert_eq!(check(true).await["result"], "unchanged");
     }
+    let open = ways();
+    assert!(ready(&open.gmail) && open.earlier.applications.is_empty());
     assert_eq!(
         review(binding.clone(), "other@example.invalid")
             .err()
@@ -2236,6 +2270,7 @@ async fn exercise_scoped_gmail(
             // The posting closes between the review and the approval. With the
             // employer excluded as well, that is the reason named.
             assert_eq!(check(false).await["result"], "closed");
+            assert!(ways().gmail == Gmail::VacancyClosed);
             let owner = uuid::Uuid::parse_str(goal).unwrap();
             let excluded = exclude_employer_of(root, owner, &source.vacancy_id);
             assert_eq!(approve(&app).err().unwrap().code, "employer_excluded");
@@ -2294,6 +2329,10 @@ async fn exercise_scoped_gmail(
     )
     .await
     .unwrap();
+    assert!(matches!(
+        ways().earlier.applications.as_slice(),
+        [Listed::GoalApplications(sent)] if sent.goal_id == goal && sent.confirmed != lost
+    ));
     let app = saved.applications.last().unwrap();
     assert_eq!(
         app.status,
@@ -2476,6 +2515,7 @@ pub(crate) fn exercise_companion_claim(
     binding: companion_application::Binding,
     posting_closed: &dyn Fn(bool),
 ) {
+    use super::application_ways::{Browser, Form};
     use super::companion_delivery::{ReviewedDocument, role_name};
     use companion_application::{ConfirmedEvidence, RequestBinding, State};
     use uuid::Uuid;
@@ -2562,6 +2602,13 @@ pub(crate) fn exercise_companion_claim(
     let stopped =
         companion_application::stop(root, &goal, &stop_request(placement.revision)).unwrap();
     assert_eq!(stopped.receipt.unwrap().state, State::PlacementStopped);
+    {
+        use super::application_ways::{SavedPacket, describe};
+        let operation = binding.packet.clone();
+        let packet = SavedPacket::Documents { operation };
+        let stopped = describe(root, &packet, || Browser::Paired).unwrap();
+        assert!(stopped.form == Form::AttemptRecorded);
+    }
     assert!(
         companion_application::complete_placement(
             root,
@@ -2690,6 +2737,12 @@ pub(crate) fn exercise_companion_claim(
     )
     .unwrap();
     assert_eq!(placed.receipt.unwrap().state, State::Placed);
+    let ways = |browser| {
+        use super::application_ways::{SavedPacket, describe};
+        let operation = binding.packet.clone();
+        describe(root, &SavedPacket::Documents { operation }, || browser).unwrap()
+    };
+    assert!(ways(Browser::Paired).form == Form::Filled);
     excluded(&|| {
         companion_application::approve(
             root,
@@ -2788,6 +2841,15 @@ pub(crate) fn exercise_companion_claim(
     assert_eq!(done.state, State::Confirmed);
     assert_eq!(done.confirmation, Some(evidence.clone()));
     assert_eq!(shared_claim(), (goal.clone(), "portal".into(), 1));
+    // The page of these documents shows the record and opens no new form.
+    let submitted = ways(Browser::Paired);
+    assert!(submitted.form == Form::AttemptRecorded);
+    assert!(ways(Browser::NotPaired).form == Form::AttemptRecorded);
+    assert!(ways(Browser::Unsupported).form == Form::UnsupportedHere);
+    assert!(matches!(
+        submitted.earlier.applications.as_slice(),
+        [Listed::FormPage { sent, packet }] if sent.confirmed && *packet == binding.packet
+    ));
     let verified = companion_application::status(root, &goal, attempt).unwrap();
     assert_eq!(verified.receipt.unwrap(), done);
     assert_eq!(
