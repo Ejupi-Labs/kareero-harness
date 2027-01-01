@@ -438,6 +438,9 @@ fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std:
     recover_stopped_application_history(&app.path().app_local_data_dir()?);
     // Likewise the saved connections, which the pages read without writing.
     provider_connections::end_stopped_saves(&app.path().app_local_data_dir()?);
+    // In the background, so that a slow password store does not hold the window.
+    let folder = app.path().app_local_data_dir()?;
+    std::thread::spawn(move || provider_connections::remove_unused_entries(&folder));
     schedule_commands::start(app)?;
     // Before any page can read them, end saves which a stop interrupted.
     #[cfg(target_os = "linux")]
@@ -708,6 +711,7 @@ pub fn run() {
             portal_credentials::portal_credentials_stage_registration,
             provider_connection_commands::list_provider_connections,
             provider_connection_commands::get_provider_catalog_state,
+            provider_connection_commands::has_unused_password_entry,
             provider_connection_actions::configure_provider_connection,
             provider_connection_actions::connect_gmail_account,
             provider_connection_actions::stop_gmail_sign_in,

@@ -8,9 +8,10 @@ use crate::{
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::{
     fs::{self, File},
+    hash::{BuildHasher, Hasher, RandomState},
     io::{ErrorKind, Read, Seek, SeekFrom},
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The first bytes of a journal that SQLite has synced.
@@ -129,14 +130,40 @@ pub fn end_stopped_save(root: &Path, leaf: &str, application_id: i64) -> Result<
     )
 }
 
+/// How long the tries to end a leftover go on after the first busy answer.
+const ENDING: Duration = Duration::from_millis(500);
+/// How long one try of them waits.
+const ONE_TRY: Duration = Duration::from_millis(100);
+
 pub(crate) fn end_by_rule(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Refusal> {
-    // Only this refusal can come from another process ending the same leftover.
-    judge_steadily(
-        root,
-        leaf,
-        |ended| *ended != Err(Refusal::Unrecognized),
-        || end_once(root, leaf, rule),
-    )
+    // Set by the first busy answer. A slow first try, such as one during which
+    // the other process is slow to end, takes nothing from the tries after it.
+    let mut deadline = None;
+    loop {
+        // Only this refusal can come from another process ending the same
+        // leftover while this one looks.
+        let ended = judge_steadily(
+            root,
+            leaf,
+            |ended| *ended != Err(Refusal::Unrecognized),
+            || {
+                let left = deadline.map_or(ONE_TRY, |deadline: Instant| {
+                    deadline.saturating_duration_since(Instant::now())
+                });
+                end_once(root, leaf, rule, left.min(ONE_TRY))
+            },
+        );
+        if ended != Err(Refusal::Busy)
+            || Instant::now() >= *deadline.get_or_insert_with(|| Instant::now() + ENDING)
+        {
+            return ended;
+        }
+        // Two processes which end the same leftover can each hold what the
+        // other needs. Waits of random length take them out of step.
+        std::thread::sleep(Duration::from_millis(
+            1 + RandomState::new().build_hasher().finish() % 50,
+        ));
+    }
 }
 
 /// How often the files of a store are judged while the answer does not hold.
@@ -175,7 +202,7 @@ pub(crate) fn judge_steadily<T>(
     }
 }
 
-fn end_once(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Refusal> {
+fn end_once(root: &Path, leaf: &str, rule: &Rule, wait: Duration) -> Result<(), Refusal> {
     let store = root.join(leaf);
     let journal_leaf = format!("{leaf}-journal");
     let journal = root.join(&journal_leaf);
@@ -226,8 +253,7 @@ fn end_once(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Refusal> {
         _ => return Err(Refusal::Unrecognized),
     }
     witness.recheck().map_err(|_| Refusal::Unrecognized)?;
-    db.busy_timeout(Duration::from_millis(500))
-        .map_err(refusal)?;
+    db.busy_timeout(wait).map_err(refusal)?;
     db.execute_batch("PRAGMA trusted_schema=OFF")
         .map_err(refusal)?;
     crate::save_durably(&db, "main").map_err(refusal)?;

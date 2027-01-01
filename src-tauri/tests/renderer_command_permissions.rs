@@ -851,6 +851,7 @@ fn provider_status_permission_exposes_only_local_catalog_reads() {
             "list_provider_connections",
             "get_provider_catalog_state",
             "get_secret_entry",
+            "has_unused_password_entry",
         ])
     );
     assert!(allowed.is_subset(&registered_main_commands()));
