@@ -34,13 +34,14 @@ After each press of **Confirm this applicant**, whether the route passes or fail
 - which sentence the page showed, as one name from a fixed list, and whether it was inside the window;
 - the furthest step which saving had reached on disk, as one name from a fixed list;
 - the milliseconds from the press until the check's wait first saw that sentence, or nothing when the wait never saw it;
+- every sentence which the wait saw, each with the milliseconds from the press until it was first seen, so that a window which becomes unreadable does not lose what was seen before;
 - the milliseconds from the press until the page was read, and until the last write below the two applicant record folders, or nothing when none was written or the folders could not be read.
 
 The page says not yet confirmed both for an early refusal and for its own ten second limit. The time at which the sentence was first seen tells them apart.
 
 The sentences are: confirmed with writing ready, confirmed with writing unavailable, confirmed without a restart check, confirmed alone, not yet confirmed, still confirming, not verified, not pressed, none of these and page not readable. The last one means that nothing could be read from the window, which is not the same as reading other text. The steps are: nothing written, preparation started, enrollment started, enrollment recorded, writing store started, writing store recorded and unreadable. No text from the page, name, workspace code, path or file content is recorded. Preparation started means that saving has made its folder but has not yet written the original request. A record which saving renames or removes while it is read does not hide the other writes. Recording never changes the route's outcome or reason.
 
-Verify with synthetic page trees and synthetic record folders: each sentence and step is named, the first sight of each sentence is kept, a result holding any other value is rejected, a passed and a failed confirmation both carry the record, and a page or record which cannot be read leaves the route's reason as it was.
+Verify with synthetic page trees and synthetic record folders: each sentence and step is named, the first sight of each sentence is kept and stays in the record when the window can no longer be read, a page which shows only one of the two awaited sentences does not pass, a result holding any other value is rejected, a passed and a failed confirmation both carry the record, and a page or record which cannot be read leaves the route's reason as it was.
 
 ## Keep the person and writing direction in view
 
