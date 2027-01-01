@@ -11,8 +11,9 @@ const info = (kind: ConnectionInfo['kind'], changes: Partial<ConnectionInfo> = {
   kind, status: 'not-connected', canConnect: true, canDisconnect: false, requestedScopes: [], grantedScopes: [], ...changes,
 });
 const windowEntry = {nativeEntry: true, terminalEntry: false};
-const withCatalog = (call: NonNullable<Parameters<typeof createNativeConnectionActions>[0]>, entry: () => unknown = () => windowEntry) => createNativeConnectionActions((name,args) =>
-  name === 'get_provider_catalog_state' ? Promise.resolve('currentOrAbsent') : name === 'get_secret_entry' ? Promise.resolve(entry()) : call(name,args));
+const withCatalog = (call: NonNullable<Parameters<typeof createNativeConnectionActions>[0]>, entry: () => unknown = () => windowEntry, unused: () => unknown = () => false) => createNativeConnectionActions((name,args) =>
+  name === 'get_provider_catalog_state' ? Promise.resolve('currentOrAbsent') : name === 'get_secret_entry' ? Promise.resolve(entry())
+    : name === 'has_unused_password_entry' ? Promise.resolve(unused()) : call(name,args));
 const nativeFor = (call: NonNullable<Parameters<typeof createNativeConnectionActions>[0]>) => withCatalog((name,args) => {
   if ((name === 'read_provider_connection_action' && (args!.input as {requestId:string|null}).requestId === null) || name === 'acknowledge_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
   return call(name,args);
@@ -1392,4 +1393,22 @@ describe('a secret which may remain beside a list which cannot be read', () => {
     expect(ui.message()).not.toContain('may remain');
     ui.controller.dispose();
   });
+});
+
+it('says that an entry may remain, and where, after a connection was stopped', async () => {
+  let remains = true;
+  const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(name => Promise.resolve(
+    {requestId:null,state:'none',result:null}));
+  const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), withCatalog(invoke, undefined, () => remains)));
+  const settle = async () => { for (let i = 0; i < 4; i++) await tick(); };
+  await settle();
+  const note = 'An unused entry may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections.';
+  expect(ui.host.textContent).toContain(note);
+  expect(ui.announce.mock.calls.flat().join()).toContain(note);
+  // The next refresh, once the entry is gone.
+  remains = false;
+  ui.click('refresh'); await settle();
+  expect(ui.host.textContent).not.toContain(note);
+  expect(ui.host.contains(document.activeElement)).toBe(true);
+  ui.controller.dispose();
 });

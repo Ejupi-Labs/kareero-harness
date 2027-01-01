@@ -16,6 +16,30 @@ pub(crate) fn unlock(prompt_seconds: u64) -> Result<(), StoreProblem> {
     unlocked(&service).map(drop)
 }
 
+/// Remove what was saved for `account`, unless that would need an unlock window.
+/// A locked keyring can answer that it has no such entry, so it is refused first.
+pub(crate) fn remove_unasked(owner: &str, account: &str) -> Result<(), StoreProblem> {
+    // No unlock is asked for. A store which asks all the same has one second.
+    let service = connect(1)?;
+    let keyring = service
+        .get_default_collection()
+        .map_err(|error| problem(&error))?;
+    if keyring.is_locked().map_err(|error| problem(&error))? {
+        return Err(StoreProblem::Locked);
+    }
+    let found = service
+        .search_items(HashMap::from([("service", owner), ("username", account)]))
+        .map_err(|error| problem(&error))?;
+    if !found.locked.is_empty() {
+        return Err(StoreProblem::Locked);
+    }
+    found
+        .unlocked
+        .iter()
+        .try_for_each(|item| item.delete())
+        .map_err(|error| problem(&error))
+}
+
 /// The test entry has one name, so one left behind can be found and removed.
 const CHECK_NAME: &str = "store-check";
 

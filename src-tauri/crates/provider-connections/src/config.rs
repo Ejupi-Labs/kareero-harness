@@ -302,11 +302,13 @@ impl ProviderStore {
 
     /// Called only by a user-initiated native settings command, with the key it
     /// asked for. The key never crosses the renderer boundary.
+    /// `naming` records the entry which is about to be saved.
     pub fn configure_openai<V: Vault>(
         &mut self,
         model: String,
         key: &str,
         vault: &V,
+        naming: impl FnOnce(&SecretRef) -> std::result::Result<(), ConnectFailure>,
     ) -> std::result::Result<ConnectionStatus, ConnectFailure> {
         let reference = SecretRef::fresh();
         let connection = ProviderConnection {
@@ -318,6 +320,9 @@ impl ProviderStore {
             },
         };
         connection.validate()?;
+        // A store which does not unlock has had nothing written to it.
+        vault.unlock().map_err(|_| ConnectFailure::NotStored)?;
+        naming(&reference)?;
         save_new(vault, &reference, key.as_bytes())?;
         match self.commit_save(&connection, None) {
             Ok(true) => (),
@@ -379,6 +384,25 @@ impl ProviderStore {
     #[cfg(test)]
     pub(crate) fn begin_unfinished_change(&self) {
         self.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    }
+    /// Every password store entry which a save of the list has given to a
+    /// connection, also to one which is no longer shown. An error while that
+    /// cannot be said.
+    pub(crate) fn entry_names(path: &Path) -> Result<std::collections::HashSet<String>> {
+        match Self::catalog_snapshot(path)? {
+            (_, None) => return Ok(Default::default()),
+            (_, Some(2)) => (),
+            _ => return Err(Failure::Unavailable),
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let db = Connection::open_with_flags(path, flags).map_err(|_| Failure::Unavailable)?;
+        let mut query = db
+            .prepare("SELECT generation FROM used_generations WHERE kind='secret'")
+            .map_err(|_| Failure::Unavailable)?;
+        query
+            .query_map([], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(|_| Failure::Unavailable)
     }
     /// Settings uses this read-only entry point: it never creates a database or
     /// opens the system vault simply because the user viewed the page.

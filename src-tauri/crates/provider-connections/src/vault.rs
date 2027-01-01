@@ -43,6 +43,12 @@ pub trait Vault: Send + Sync {
     fn get(&self, id: &SecretRef) -> Result<Zeroizing<Vec<u8>>>;
     fn remove(&self, id: &SecretRef) -> Result<()>;
 
+    /// Remove an entry only where the person has to be asked nothing.
+    fn remove_unasked(&self, id: &SecretRef) -> std::result::Result<(), StoreProblem> {
+        self.unlock()?;
+        self.remove(id).map_err(|_| StoreProblem::Locked)
+    }
+
     /// Make sure the store is unlocked before it is written to. Where the
     /// store has an unlock window, this waits for it for a fixed time only.
     fn unlock(&self) -> std::result::Result<(), StoreProblem> {
@@ -125,6 +131,11 @@ impl Vault for SystemVault {
 
     fn remove(&self, id: &SecretRef) -> Result<()> {
         self.device.remove(&id.id())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remove_unasked(&self, id: &SecretRef) -> std::result::Result<(), StoreProblem> {
+        crate::secret_service_check::remove_unasked(&self.device.service, &id.id())
     }
 
     #[cfg(target_os = "linux")]

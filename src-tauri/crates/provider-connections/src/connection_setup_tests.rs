@@ -31,7 +31,7 @@ struct Kept {
 }
 
 #[derive(Clone, Default)]
-struct FakeVault {
+pub(super) struct FakeVault {
     kept: Arc<Mutex<Kept>>,
     /// What the check before asking finds.
     problem: Option<StoreProblem>,
@@ -107,7 +107,7 @@ impl Vault for FakeVault {
     }
 }
 
-fn typed(value: &'static str) -> impl FnOnce(SecretPurpose) -> EnteredSecret + Send {
+pub(super) fn typed(value: &'static str) -> impl FnOnce(SecretPurpose) -> EnteredSecret + Send {
     move |_| Ok(Zeroizing::new(value.to_owned()))
 }
 
@@ -115,12 +115,12 @@ fn never(_: SecretPurpose) -> EnteredSecret {
     panic!("must not ask")
 }
 
-struct Profile {
-    _folder: tempfile::TempDir,
-    path: PathBuf,
+pub(super) struct Profile {
+    pub(super) _folder: tempfile::TempDir,
+    pub(super) path: PathBuf,
 }
 
-fn profile() -> Profile {
+pub(super) fn profile() -> Profile {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("provider-connections.sqlite3");
     Profile {
@@ -129,7 +129,7 @@ fn profile() -> Profile {
     }
 }
 
-async fn key(
+pub(super) async fn key(
     profile: &Profile,
     vault: &FakeVault,
     ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
@@ -152,7 +152,7 @@ fn read(profile: &Profile, request_id: Option<&str>) -> ActionStatus {
     read_action(&profile.path, input).unwrap()
 }
 
-fn acknowledge(profile: &Profile, request_id: &str) -> &'static str {
+pub(super) fn acknowledge(profile: &Profile, request_id: &str) -> &'static str {
     let input = ReadInput {
         request_id: Some(request_id.to_owned()),
     };
@@ -304,7 +304,7 @@ async fn a_worker_which_panics_still_ends_the_request() {
 
 /// What the stand-in browser does with the consent page.
 #[derive(Clone, Copy, PartialEq)]
-enum Answer {
+pub(super) enum Answer {
     Permission,
     Denial,
     /// A connection which sends nothing arrives before the real answer.
@@ -316,7 +316,7 @@ enum Answer {
 }
 
 #[derive(Clone, Copy)]
-struct Reply {
+pub(super) struct Reply {
     token: (u16, &'static str),
     identity: (u16, &'static str),
     revoke: (u16, &'static str),
@@ -379,7 +379,7 @@ fn serve(reply: Reply) -> String {
     address
 }
 
-fn google(answer: Answer, reply: Reply) -> (oauth::Google, Arc<AtomicUsize>) {
+pub(super) fn google(answer: Answer, reply: Reply) -> (oauth::Google, Arc<AtomicUsize>) {
     let server = serve(reply);
     let opened = Arc::new(AtomicUsize::new(0));
     let count = opened.clone();
@@ -431,7 +431,7 @@ fn google(answer: Answer, reply: Reply) -> (oauth::Google, Arc<AtomicUsize>) {
     (google, opened)
 }
 
-fn gmail_input(client_secret: bool) -> ConnectGmailInput {
+pub(super) fn gmail_input(client_secret: bool) -> ConnectGmailInput {
     ConnectGmailInput {
         request_id: Uuid::new_v4().to_string(),
         client_id: CLIENT.into(),
@@ -439,7 +439,7 @@ fn gmail_input(client_secret: bool) -> ConnectGmailInput {
     }
 }
 
-async fn gmail(
+pub(super) async fn gmail(
     profile: &Profile,
     vault: &FakeVault,
     google: oauth::Google,

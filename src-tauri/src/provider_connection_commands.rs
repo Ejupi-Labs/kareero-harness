@@ -36,3 +36,15 @@ pub(crate) async fn get_provider_catalog_state(
     .await
     .map_err(|_| UNAVAILABLE)?
 }
+
+/// Whether a connection which was stopped while it was saved may have left an
+/// entry in the password store. Opens no password store.
+#[tauri::command]
+pub(crate) async fn has_unused_password_entry(app: AppHandle) -> Result<bool, &'static str> {
+    let path = catalog_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        provider_connections::unlisted_entries::may_remain(&path)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)
+}

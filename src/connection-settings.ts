@@ -80,6 +80,7 @@ const secretKind = (action: ConnectionAction): SecretKind | null => action.kind 
 type Failures = Partial<Record<ActionResult['outcome'], string>> & Record<Exclude<NewConnectionFailure, 'no_browser' | 'client_refused' | 'google_unreachable'>, string>;
 const inStore = 'in your computer’s password store, under a name containing com.ejupilabs.kareero.connections';
 const keepOthers = 'Your other connections use similar names, so keep their entries.';
+const unusedEntryNote = `An unused entry may remain ${inStore}. Kareero was stopped, or could not remove it, while it saved a connection. It tries again when you next change a connection, so unlock your password store before you do. ${keepOthers}`;
 const noStore = 'On Linux this means your desktop’s password store is not running or has no default keyring. Set that up, then choose Set up to try again.';
 const connectionFailures: {'api-key': Failures; gmail: Failures & Record<NewConnectionFailure, string>} = {
   'api-key': {
@@ -257,6 +258,8 @@ export function createConnectionSettings(options: {
   // What a person chose for a connection which has not succeeded, so Set up can show it again.
   const drafts = new Map<ConnectionKind, {model: string; clientId: string; useNativeClientSecret: boolean}>();
   let secretEntry: SecretEntry | null = null, stopping = false;
+  // Whether a stopped connection may have left an entry in the password store.
+  let unusedEntry = false;
   let invalidField: 'model' | 'port' | 'clientId' | null = null;
   let nativeConfirm: {action: 'disconnect' | 'revoke'; entry: NativeConnectionStatus} | null = null;
   let nativePending: {requestId: string; action: ConnectionAction} | null = null;
@@ -357,7 +360,7 @@ export function createConnectionSettings(options: {
     const acknowledge = ((nativePending && resolvedNative) || recoveryId) && inventoryReviewed && !stillRunning() ? button(acknowledging ? 'Saving review…' : 'I reviewed the connections', 'native-ack', undefined, acknowledging) : '';
     const stop = stoppable() ? `<div class="actions form-actions">${button('Stop sign-in', 'native-stop', undefined, stopping)}</div>` : '';
     const legacy = catalogState === 'legacyReconnectionRequired' ? `<section class="feedback" aria-labelledby="connection-legacy-heading"><h2 id="connection-legacy-heading">Older connections need a new setup</h2><p>The old connection records and vault entries will be kept. Preparing reconnection disables old connections and requires new setup; it does not reuse credentials or revoke provider access.</p>${!legacyConfirmation ? button('Review reconnection', 'legacy-review', undefined, controlsBlocked) : `<div class="actions form-actions">${button('Prepare reconnection', 'legacy-confirm', undefined, controlsBlocked)}${button('Keep older connections', 'legacy-cancel', undefined, controlsBlocked)}</div>`}</section>` : '';
-    const markup = `<section class="connection-settings" aria-labelledby="connection-settings-heading"><h1 id="connection-settings-heading" tabindex="-1" data-focus="heading">AI and Gmail connections</h1><p class="intro">Manage the services you choose to connect. Opening this page does not connect or send anything.</p><div class="actions form-actions">${button('Back to Settings', 'back')}${button(loading ? 'Checking connections…' : 'Refresh status', 'refresh', undefined, loading || markerReading || (busy && !uncertain))}${check}${recover}${acknowledge}</div>${message ? `<div class="feedback" tabindex="-1" data-focus="feedback"><p>${message}</p>${message.startsWith(refusedInTerminal) ? commandLines(gmailAction, gmailReplace) : ''}${stop}</div>` : ''}${legacy}<div class="connection-list">${rows}</div></section>`;
+    const markup = `<section class="connection-settings" aria-labelledby="connection-settings-heading"><h1 id="connection-settings-heading" tabindex="-1" data-focus="heading">AI and Gmail connections</h1><p class="intro">Manage the services you choose to connect. Opening this page does not connect or send anything.</p><div class="actions form-actions">${button('Back to Settings', 'back')}${button(loading ? 'Checking connections…' : 'Refresh status', 'refresh', undefined, loading || markerReading || (busy && !uncertain))}${check}${recover}${acknowledge}</div>${message ? `<div class="feedback" tabindex="-1" data-focus="feedback"><p>${message}</p>${message.startsWith(refusedInTerminal) ? commandLines(gmailAction, gmailReplace) : ''}${stop}</div>` : ''}${unusedEntry ? `<p class="supporting">${unusedEntryNote}</p>` : ''}${legacy}<div class="connection-list">${rows}</div></section>`;
     renderConnections(host, markup, !!options.letterModelTest);
     savedModels?.render(host, data?.entries ?? []);
     options.letterModelTest?.render(host);
@@ -384,6 +387,13 @@ export function createConnectionSettings(options: {
     const kept = outcome?.endsWith('left_in_store')
       ? ` An entry may remain ${inStore}: Kareero could not remove it, or kept it on purpose. Delete nothing there until the connections are shown again.` : '';
     return kept + (outcome?.startsWith('revocation_unconfirmed') ? ' Google did not confirm the revocation, so remove Kareero’s access in your Google Account.' : '');
+  };
+  // Asked beside the list, so that it never holds the list back.
+  const readUnusedEntry = async (serial: number) => {
+    const found = await options.service.native?.unusedEntry?.();
+    if (disposed || serial !== readSerial || found === undefined || found === unusedEntry) return;
+    unusedEntry = found; render();
+    if (found) announce(unusedEntryNote);
   };
   const refresh = async (allowBusy = false, callerAnnounces = false) => {
     if (disposed || loading || (markerReading && !allowBusy) || (busy && !uncertain && !allowBusy)) return false;
@@ -415,6 +425,7 @@ export function createConnectionSettings(options: {
     finally { if (readTimer) clearTimeout(readTimer); }
     if (disposed || serial !== readSerial || owner !== epoch) return false;
     loading = false; catalogState = catalog;
+    void readUnusedEntry(serial);
     if (catalog === 'legacyReconnectionRequired') {
       olderInventory = true;
       data = result; inventoryReviewed = !!result && (!!recoveryId || resolvedNative) && agreesWithResult(result); uncertain = !result || actionUnconfirmed || busy || !markerReady;

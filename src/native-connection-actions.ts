@@ -110,6 +110,11 @@ export function createNativeConnectionActions(call: Invoke = (command, args) => 
         return answer.stopped ? 'stopping' : 'not_waiting';
       } catch { return 'unconfirmed'; }
     },
+    /** Whether a connection stopped while it was saved may have left an entry. False when unread. */
+    async unusedEntry(): Promise<boolean> {
+      try { return await call('has_unused_password_entry') === true; }
+      catch { return false; }
+    },
     async catalog(): Promise<'currentOrAbsent' | 'legacyReconnectionRequired' | 'unavailable'> {
       try { const result = await call('get_provider_catalog_state'); return result === 'currentOrAbsent' || result === 'legacyReconnectionRequired' ? result : 'unavailable'; }
       catch { return 'unavailable'; }

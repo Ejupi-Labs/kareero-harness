@@ -531,9 +531,12 @@ impl Folders {
     }
 }
 
-/// The two setups which save a secret. A test stands in for them, to see what
-/// the terminal hands to each without opening a password store.
+/// What this program asks of the password store. A test stands in for it, to see
+/// what the terminal hands to each setup without opening a password store.
 trait Setups {
+    /// Remove what a stopped connection left, before anything else.
+    fn remove_unused_entries(&self, folder: &Path);
+
     async fn add_openai(
         &self,
         path: PathBuf,
@@ -556,6 +559,10 @@ trait Setups {
 struct SystemStore;
 
 impl Setups for SystemStore {
+    fn remove_unused_entries(&self, folder: &Path) {
+        provider_connections::remove_unused_entries(folder);
+    }
+
     async fn add_openai(
         &self,
         path: PathBuf,
@@ -603,6 +610,7 @@ async fn run(program: String, args: Vec<OsString>, folders: Folders, setups: &im
     // Before anything reads the list or the marker.
     if let Some(folder) = path.parent() {
         provider_connections::end_stopped_saves(folder);
+        setups.remove_unused_entries(folder);
     }
     let invocation = Invocation {
         program,
@@ -802,7 +810,10 @@ mod tests {
     /// Stands in for both setups: it notes what it was handed, records a change
     /// under the same request and reports that the cause is unknown.
     #[derive(Default)]
-    struct Handed(std::sync::Mutex<Vec<&'static str>>);
+    struct Handed(
+        std::sync::Mutex<Vec<&'static str>>,
+        std::sync::Mutex<Vec<PathBuf>>,
+    );
 
     impl Handed {
         async fn end(
@@ -827,6 +838,10 @@ mod tests {
     }
 
     impl Setups for Handed {
+        fn remove_unused_entries(&self, folder: &Path) {
+            self.1.lock().unwrap().push(folder.to_owned());
+        }
+
         async fn add_openai(
             &self,
             path: PathBuf,
@@ -849,6 +864,24 @@ mod tests {
             let handed = [name(&ask), name(&interrupt), name(&open)];
             self.end(path, input.request_id, &handed).await
         }
+    }
+
+    #[tokio::test]
+    async fn every_start_compares_what_a_stopped_connection_left() {
+        let _gate = ONE_AT_A_TIME.lock().await;
+        let (folder, invocation) = profile();
+        let setups = Handed::default();
+        let mut args = words(&["status", "--store"]);
+        args.push(invocation.path.into());
+        let folders = Folders {
+            data: None,
+            data_home: None,
+        };
+        run("helper".into(), args, folders, &setups).await.unwrap();
+        assert!(
+            *setups.1.lock().unwrap() == [folder.path()],
+            "the folder of the list"
+        );
     }
 
     /// Which function a value is, told by its type and without running it.
