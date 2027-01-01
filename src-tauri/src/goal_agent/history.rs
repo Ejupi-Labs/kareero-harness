@@ -641,14 +641,25 @@ pub(super) fn claim_application(
         SubmissionChannel::Mail => "mail",
         SubmissionChannel::Portal => "portal",
     };
-    let inserted = tx.execute(
-        "INSERT INTO submission_sources VALUES (?1,?2,?3,?4,?5,0) ON CONFLICT DO NOTHING",
-        params![posting, url, attempt, source.goal_id, kind],
-    )?;
-    if inserted != 1 {
+    if !insert_reservation(tx, &posting, url.as_deref(), attempt, &source.goal_id, kind)? {
         return Err(AgentError::new("duplicate_application"));
     }
     Ok(SubmissionIdentity { posting, url })
+}
+
+/// Reserve a job for one attempt; false when another attempt holds it.
+fn insert_reservation(
+    tx: &Transaction<'_>,
+    posting: &str,
+    url: Option<&str>,
+    attempt: &str,
+    goal: &str,
+    channel: &str,
+) -> Result<bool> {
+    Ok(tx.execute(
+        "INSERT INTO submission_sources VALUES (?1,?2,?3,?4,?5,0) ON CONFLICT DO NOTHING",
+        params![posting, url, attempt, goal, channel],
+    )? == 1)
 }
 
 /// The claim of a browser form which was reserved when it was filled. Every check
@@ -684,9 +695,13 @@ pub(super) fn reserve_form(
     let posting = super::tools::posting_identity(source)?;
     let url = owned_publication(source).as_deref().and_then(url_key);
     store::ensure_history(tx)?;
-    tx.execute(
-        "INSERT INTO submission_sources VALUES (?1,?2,?3,?4,'portal',0) ON CONFLICT DO NOTHING",
-        params![posting, url, attempt, source.goal_id],
+    insert_reservation(
+        tx,
+        &posting,
+        url.as_deref(),
+        attempt,
+        &source.goal_id,
+        "portal",
     )?;
     Ok(())
 }
