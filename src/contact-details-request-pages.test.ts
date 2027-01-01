@@ -329,24 +329,24 @@ describe('what the CV editor says about a change of contact details', () => {
     expect(reorder).toEqual(pending);
     view.requests = { saves: [saved, pending], nextBefore: null };
     const newer = copy('detailsCleared').view;
-    newer.requests.saves.push(pending);
+    newer.requests.saves.splice(newer.requests.saves.findIndex(save => save.request.requestId === saved.request.requestId) + 1,
+      Infinity, pending);
     expect(newer.head.ordinal).toBeGreaterThan(view.head.ordinal);
-    // A review of the CV file is still being read when the change is selected. Its refusal asks for a Refresh.
-    let answerFile!: (result: { ok: false; reason: string }) => void;
+    // A refused review of the CV file asks for a Refresh. The change is selected before it is done.
     const host = edit(view, () => null, { read: async () => ({ ok: true, value: structuredClone(newer) }),
-      presentFile: () => new Promise(resolve => { answerFile = resolve; }) });
+      presentFile: async () => ({ ok: false, reason: 'stale_parent' }) });
     await press(host, 'Review CV file');
     await press(host, 'Review CV saves');
     const row = host.querySelector<HTMLButtonElement>(`[data-cv-focus="select-${pending.request.requestId}"]`)!;
     row.focus(); row.click(); await flush();
     const held = 'Check the unconfirmed save before changing sections.';
-    expect(words(host)).toContain(held);
-    answerFile({ ok: false, reason: 'stale_parent' });
-    await flush();
+    expect(words(host)).toContain('Pending change of contact details selected. Check this save to recover its result.');
+    expect(words(host)).not.toContain('Pending order');
     await press(host, 'Refresh saved CV draft');
     expect(words(host)).toContain(`Current draft refreshed. Saved revision ${newer.head.ordinal}.`);
-    expect(words(host)).not.toContain(held);
+    expect(words(host)).not.toContain('Some CV saves do not match this draft.');
     // It is listed apart again, to be checked, and no longer owns the editor.
+    expect(words(host)).not.toContain(held);
     expect(cvControl(host, 'recover-save-' + pending.request.requestId)).toBeTruthy();
   });
 

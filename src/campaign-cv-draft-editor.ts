@@ -1893,7 +1893,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (!pending) return;
       checkedReceipt = null;
       if (!readingOverLocalMoves) order = [...(exactOperation(view.head.operation, save.request.parent) ? save.request.order : view.head.order)];
-      sayCheck('Pending order selected. Check this save to recover its result.');
+      sayCheck(`Pending ${pending.request.intent.kind === 'use_details' ? 'change of contact details' : 'order'} selected. ` +
+        'Check this save to recover its result.');
     } else {
       pending = null;
       checkedReceipt = save;
