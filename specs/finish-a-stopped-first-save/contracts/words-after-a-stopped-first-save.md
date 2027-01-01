@@ -4,7 +4,7 @@ Followed companies, private notes and application reports are protected Linux st
 
 Opening a page, reading and **Check** write nothing in any state. An action is one deliberate press. It never carries words which were typed before the stop.
 
-A visit learns the state when it reads: on opening, and on **Check** or reading again after a save whose answer was lost. Words which are still on the page stay readable and selectable beside the state and while the action runs. After the action they are back in the editor, unsaved, and only the person's own save sends them. In every state, closing asks before it discards them.
+A visit learns the state when it reads: on opening, and on **Check** or reading again after a save whose answer was lost. Words which are still on the page stay readable and selectable beside the state and while the action runs. After the action they are back in the editor, unsaved, and only the person's own save sends them. The store's current content is shown beside them whenever it holds any, because another window may have saved meanwhile. Kareero's explanation of the state comes before the typed words. In every state, closing asks before it discards them.
 
 ## The states
 
@@ -24,7 +24,7 @@ Followed companies has no "No storage" state: its storage is made by the first f
 
 Followed companies adds one sentence beside its set up button when the action writes a [new log entry](../../follow-companies/contracts/company-shelf-reader.md#set-up-again-entry-version-2): "An earlier version of Kareero cannot open this Career profile afterwards."
 
-While an action runs, its button keeps its place, ignores further presses and reads "Setting up application reports again…", "Setting up private notes again…", "Setting up followed companies again…" or "Finishing the interrupted save…". After success the page reads the store again and shows its ordinary content, and the status line reads "{Records} are set up again.", after finishing the first company "The interrupted save is finished.", and after finishing a later save the sentence below. A later save is finished only by undoing it, so no page may say that it was saved. Focus moves to the button or to the page heading when the person has not moved it elsewhere.
+While an action runs, its button keeps its place, ignores further presses and reads "Setting up application reports again…", "Setting up private notes again…", "Setting up followed companies again…" or "Finishing the interrupted save…". After success the page reads the store again and shows its ordinary content, and the status line reads "{Records} are set up again.", after finishing the first company "The interrupted save is finished.", and after finishing a later save the sentence below. A later save is finished only by undoing it, so no page may say that it was saved. When a set up returns typed words which differ from the stored content, the status line adds "What you wrote is not saved yet." The running words are announced by a status line outside any region which is marked busy. Focus moves to the button or to the page heading when the person has not moved it elsewhere. A move to another control beside the button, while the action runs, is not a move elsewhere: focus stays on that control or lands on something useful.
 
 An action can succeed and its reply be lost, so the same button may be pressed again. A repeated set up or finish on a store which is already complete changes nothing, answers as a success and shows the store's content. It appends no second log entry and cuts no journal.
 
