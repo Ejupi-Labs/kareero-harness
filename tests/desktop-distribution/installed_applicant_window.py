@@ -13,7 +13,9 @@ from typing import NamedTuple
 import pyatspi
 from gi.repository import GLib
 
-from installed_applicant_check import CheckFailure, VISIBLE_TEXT_ROLES, confirmation_time, require, sha, visible_text
+from installed_applicant_check import (
+    CheckFailure, VISIBLE_TEXT_ROLES, confirmation_sentence, confirmation_time, require, sha, visible_text,
+)
 
 
 BUTTONS = ("push button", "button")
@@ -643,6 +645,7 @@ class Window:
         self.descendants = set()
         self.retirement = None
         self.closed = False
+        self.confirm_pressed = None
         self._reviewed_direction = None
 
     def identity(self):
@@ -795,8 +798,12 @@ class Window:
 
     def confirm_applicant(self):
         self.focus("Confirm this applicant")
+        self.confirm_pressed = time.time()
         self.key("Return")
         self.texts("Applicant confirmed for this workspace.", "You can now set writing preferences in Settings.", reason="enrollment-unavailable")
+
+    def confirmation_shown(self):
+        return confirmation_sentence(accessibility(self.process.pid), self.client())
 
     def open_preferences(self, applicant, state):
         self.click("Settings")

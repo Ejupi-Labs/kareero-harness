@@ -736,5 +736,19 @@ class AdoptedWindowChildTests(unittest.TestCase):
                 os.waitpid(supervisor, 0)
 
 
+class ConfirmationPressTests(unittest.TestCase):
+    def test_the_press_time_is_kept_when_the_confirmed_sentence_never_arrives(self):
+        window = driver.Window(Mock(), "1", Path("/synthetic"), "a" * 64)
+        order = []
+        window.focus = Mock()
+        window.key = Mock(side_effect=lambda _key: order.append(("key", window.confirm_pressed)))
+        window.texts = Mock(side_effect=CheckFailure("enrollment-unavailable"))
+        self.assertIsNone(window.confirm_pressed)
+        with self.assertRaises(CheckFailure):
+            window.confirm_applicant()
+        self.assertEqual(order, [("key", window.confirm_pressed)])
+        self.assertIs(type(window.confirm_pressed), float)
+
+
 if __name__ == "__main__":
     unittest.main()
