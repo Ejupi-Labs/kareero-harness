@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { waysToApply } from './application-ways.test-fixture';
+import { packetPageLinks } from './application-ways';
 import { verifyUnsavedOmissionAndPlacement } from './campaign-cv-omission.test-fixture';
 import { verifySectionDrag } from './campaign-cv-section-drag-route.test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1890,6 +1892,56 @@ describe('goal agent session through the normal desktop shell', () => {
       .toEqual(Array.from({ length: 2 }, () => ({ version: 1, action: 'list', goalId })));
   });
 
+  it('opens the browser form of the saved documents which a job was applied with, and comes back', async () => {
+    const identity = { authority: 'greenhouse', tenant: 'example-bakery', postingId: '42' };
+    const selection = { goalId, vacancyId: 'campaign-vacancy', postingIndex: null, revision: 'b'.repeat(64) };
+    const observation = { verificationId: mandateId, responseSha256: 'c'.repeat(64),
+      contentSha256: 'd'.repeat(64), textSha256: 'e'.repeat(64) };
+    const saved = (packetVersionId: string, filename: string) => ({
+      operation: { packetVersionId, reviewDigest: 'f'.repeat(64) }, state: 'saved', binding: {
+        campaignId: requestId, assessmentId: applicationId, selection,
+        members: [{ role: 'cv', fileVersionId: laterId, filename, contentDigest: 'c'.repeat(64) }],
+        eligibility: { goalId, assessmentId: applicationId, selectedFacts: [], vacancySourceIdentity: identity,
+          observationRevision: { identity, ...observation } },
+        source: { goalId, vacancyId: selection.vacancyId, listingTitle: 'Bread production',
+          officialSource: { ...identity, ...observation } },
+      } });
+    const shown = saved(operationId, 'shown.pdf'), earlier = saved(mandateId, 'earlier.pdf');
+    const candidate = { campaignId: requestId, assessmentId: applicationId, candidateDigest: 'a'.repeat(64),
+      title: 'Bread production', organization: 'Example bakery', officialIdentity: identity };
+    const documents = vi.fn<Call>(async (name, args) => {
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'list_campaign_document_packets') return { packets: [shown], nextBefore: null };
+      if (name === 'present_campaign_document_packet') return shown;
+      if (name === 'check_campaign_document_packet') {
+        expect(args).toEqual({ input: { operation: earlier.operation } });
+        return { outcome: 'observed', receipt: earlier };
+      }
+      if (name === 'describe_application_ways') return waysToApply({ earlier: { complete: true, applications: [
+        { listed: 'form_page', goalId, goalTitle: null, confirmed: false, packet: earlier.operation }] } });
+      expect(name).toBe('manage_goal_packet_candidate');
+      const input = args?.input as { action: string };
+      if (input.action === 'list') return { version: 1, status: 'candidates', goalId, candidates: [candidate], nextBefore: null };
+      return { version: 1, status: 'adopted', goalId, ...candidate, vacancyId: selection.vacancyId, selection,
+        eligibility: shown.binding.eligibility };
+    });
+    const companionInvoke = vi.fn<Call>(async () =>
+      ({ revision: 0, attempt: null, channelReview: null, reference: null, inspectionId: null }));
+    const view = setup(async () => empty(), undefined, { careerDocumentsInvoke: documents, companionInvoke });
+    await view.open();
+    view.button('Review campaign documents').click(); await flush();
+    view.button('Bread production · Example bakery · Publication greenhouse / example-bakery / 42').click(); await flush();
+    view.root.querySelector<HTMLButtonElement>('[data-packet-focus^="open-"]')!.click(); await flush();
+    view.button('Review application channels').click(); await flush();
+    expect(view.root.textContent).toContain('shown.pdf');
+    view.button('Open that browser form').click(); await flush();
+    expect(view.root.textContent).toContain('earlier.pdf');
+    expect(view.root.textContent).not.toContain('shown.pdf');
+    view.button('Back to packet').click(); await flush();
+    expect(view.root.textContent).toContain('shown.pdf');
+    expect(view.root.textContent).not.toContain('earlier.pdf');
+  });
+
   it.each([['campaign', false], ['Panta', false], ['campaign', true], ['campaign', 'vacancy']] as const)('moves an exact saved %s packet into the ordinary Gmail review without sending (refused: %s)', async (scope, refused) => {
     const campaign = scope === 'campaign';
     const localContextId = '123e4567-e89b-42d3-a456-426614174006';
@@ -2005,6 +2057,9 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(boxes.map(box => box.closest('.agent-record') !== null)).toEqual([true, true]);
     expect(boxes[0].querySelector('button')!.getAttribute('aria-label'))
       .toBe('Check this vacancy again · ' + candidate.title);
+    // Each record's exclusion button names its vacancy as well.
+    expect(boxes.map(box => box.closest('.agent-record')!.querySelector('.never-apply button')!
+      .getAttribute('aria-label'))).toEqual(Array(2).fill('Never apply to this employer · ' + candidate.title));
     await flush();
     const readsBeforeCheck = vacancyRead.mock.calls.length;
     boxes[0].querySelector('button')!.click(); await flush();
@@ -2344,6 +2399,8 @@ describe('goal agent session through the normal desktop shell', () => {
     })));
     await view.open();
     expect(view.button('Never apply to this employer').closest('.agent-selected-work')).toBeTruthy();
+    expect(view.button('Never apply to this employer').getAttribute('aria-label'))
+      .toBe('Never apply to this employer · ' + vacancy.title);
   });
 
   it('conserves a possibly dispatched approval even when the last saved state is still approved', async () => {
@@ -3216,6 +3273,37 @@ describe('inspecting local saved vacancies from the current session', () => {
     native.mockClear();
     return { ...view, native, state, forGoal, pending, assign };
   }
+
+  it('asks the packet page of a typed listing before a way to apply leaves it', async () => {
+    let allowed = false;
+    const ask = vi.fn(() => allowed ? { current: () => true } : false as const);
+    const install = vi.spyOn(applicationPacket, 'mountEnteredApplication')
+      .mockImplementation((host, _scope, _back, _expected, _profile, owner) => {
+        const registration = owner!.register(ask);
+        const way = document.createElement('button');
+        way.dataset.way = 'earlier-0';
+        way.textContent = 'Open Manage Gmail approvals';
+        way.onclick = () => packetPageLinks(host)!.open(
+          { listed: 'gmail_approvals', goalId, goalTitle: null, confirmed: false }, way);
+        host.append(way);
+        return { dispose: () => registration.dispose(), requestBack: vi.fn(), interruptGoalDeparture: vi.fn(),
+          takePersonalWording: () => [] };
+      });
+    try {
+      const view = await opened();
+      view.button('View saved listing').click();
+      await flush();
+      view.button('Prepare application packet').click();
+      view.button('Open Manage Gmail approvals').click();
+      await flush();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(view.root.textContent).not.toContain('Gmail application approvals');
+      allowed = true;
+      view.button('Open Manage Gmail approvals').click();
+      await flush();
+      expect(view.root.textContent).toContain('Gmail application approvals');
+    } finally { install.mockRestore(); }
+  });
 
   function acceptedHistory() {
     const first = { ...applicant('sent'), review: { ...applicant('sent').review,
@@ -6323,6 +6411,28 @@ it.each(Object.keys(deliveryRefusals))('gives a send refused with %s its words a
     expect(view.button('Send approved application')).toBeTruthy();
     expect((document.activeElement as HTMLElement).dataset.agentFocus).toBe('send-' + applicationId);
   }
+});
+
+it('names the two places of the screen which list sent email when the job is already applied for', async () => {
+  const { view } = await sendRefused(() => Promise.reject({ code: 'duplicate_application' }));
+  expect(view.root.textContent).toContain(
+    'Look for it under Applications and under Manage Gmail approvals, in this goal and in your other goals.');
+  expect(view.button('Manage Gmail approvals')).toBeTruthy();
+});
+
+it('keeps the send mark when a read during a send arrives before native holds that send', async () => {
+  const waiting = deferred();
+  const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? approvedNow() : waiting.promise);
+  const view = setup(native);
+  await view.open();
+  view.button('Send approved application').click();
+  await flush();
+  view.button('Check session').click();
+  await flush();
+  expect(sendMark()).not.toBeNull();
+  waiting.resolve({ ...withApplication('not_sent', 3), runningSends: [] });
+  await flush();
+  expect(sendMark()).toBeNull();
 });
 
 it.each(['vacancy_check_needed', 'vacancy_changed', 'vacancy_closed'])(

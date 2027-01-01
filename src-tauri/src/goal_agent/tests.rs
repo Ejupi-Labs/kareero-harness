@@ -1,5 +1,7 @@
+use super::application_ways::{Gmail, Listed};
 use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
+mod application_ways;
 mod captured_packet_attachments;
 mod employer_replies;
 mod employer_reply_journey;
@@ -543,6 +545,47 @@ fn combined_mandate_records_the_list_and_stops_before_the_next_uncertain_item() 
         );
     });
     assert_eq!(mail.sends.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_list_which_handed_one_application_over_never_answers_with_a_refusal() {
+    // Another operation holds one item of the list.
+    for (held, code, sends) in [
+        (0, "operation_in_progress", 0),
+        (1, "write_outcome_unknown", 1),
+    ] {
+        let f = Fixture::new();
+        f.fact(
+            None,
+            "Mapped coastal plants and documented the observations.",
+        );
+        let reviews = [
+            f.review(FIRST, "example/coast"),
+            f.review(FIRST, "example/river"),
+        ];
+        let mail = FakeMail::default();
+        let input = BatchInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: f.session(FIRST).revision,
+            applications: reviews
+                .iter()
+                .map(|app| BatchItem {
+                    application_id: app.id.clone(),
+                    review_digest: app.review_digest.clone(),
+                })
+                .collect(),
+            expires_at: (OffsetDateTime::now_utc() + time::Duration::minutes(2))
+                .format(&Rfc3339)
+                .unwrap(),
+        };
+        let live = LiveOperations::default();
+        let _other = live.claim(&reviews[held].id).unwrap();
+        let error = tauri::async_runtime::block_on(delivery::batch(f.root(), &live, &mail, input))
+            .unwrap_err();
+        assert_eq!(error.code, code, "item {held}");
+        assert_eq!(mail.sends.load(Ordering::SeqCst), sends, "item {held}");
+    }
 }
 
 struct FakeModel {
@@ -2028,6 +2071,13 @@ pub(crate) fn assert_synthetic_approval_holds_equal_byte_authored_file(
     assert!(mail.sent.lock().unwrap().is_empty());
 }
 
+/// Every file of a data folder, to show that a read writes nothing.
+pub(crate) fn saved_files(
+    root: &Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+    captured_packet_attachments::stored_tree(root)
+}
+
 pub(crate) fn read_synthetic_campaign_consent(root: &Path, goal: &str) -> serde_json::Value {
     // The writer before this read may have held the whole folder.
     wait_for_lock_release(root);
@@ -2105,6 +2155,28 @@ async fn exercise_scoped_gmail(
         lost,
     };
     let live = LiveOperations::default();
+    // The ways the saved documents of this job have, read without sending.
+    let ways = || {
+        use super::application_ways::{Browser, Portal, Posting, SavedPacket, describe};
+        let operation = match &binding {
+            MailPacketBinding::Campaign(packet) => packet.operation.clone(),
+            MailPacketBinding::Panta(packet) => packet.operation.clone(),
+        };
+        let before = saved_files(root);
+        let ways = describe(root, &SavedPacket::Documents { operation }, || {
+            Browser::Unsupported
+        })
+        .unwrap();
+        assert!(saved_files(root) == before, "the read changed a saved file");
+        assert!(ways.test_portal.state == Portal::NotOffered);
+        assert!(matches!(ways.posting, Posting::Ready { .. }));
+        assert!(ways.earlier.complete);
+        ways
+    };
+    let ready = |gmail: &Gmail| match gmail {
+        Gmail::Ready { address } => address == "hiring@example.invalid",
+        _ => false,
+    };
     let apply = |action| {
         let input = UpdateInput {
             goal_id: goal.into(),
@@ -2131,7 +2203,7 @@ async fn exercise_scoped_gmail(
             panta_packet,
         })
     };
-    let approval = || {
+    let reviewed_application = || {
         let session = review(binding.clone(), "hiring@example.invalid").unwrap();
         let app = session.applications.last().unwrap();
         let reviewed = app.review.campaign_mail.as_ref().unwrap();
@@ -2141,11 +2213,15 @@ async fn exercise_scoped_gmail(
         for (index, attachment) in app.review.attachments.iter().enumerate() {
             assert_eq!(attachment.sha256, store::sha_hex(documents[index]));
         }
-        let session = apply(UpdateAction::ApproveApplication {
+        app.clone()
+    };
+    let approve = |app: &Application| {
+        apply(UpdateAction::ApproveApplication {
             application_id: app.id.clone(),
             review_digest: app.review_digest.clone(),
         })
-        .unwrap();
+    };
+    let approved_send = |session: Session| {
         let approved = session.applications.last().unwrap();
         SendInput {
             goal_id: goal.into(),
@@ -2155,6 +2231,10 @@ async fn exercise_scoped_gmail(
             mandate_id: approved.mandate_id.clone().unwrap(),
         }
     };
+    let approval = || {
+        let app = reviewed_application();
+        approved_send(approve(&app).unwrap())
+    };
     if returning.is_some() {
         assert_eq!(
             review(binding.clone(), "hiring@example.invalid")
@@ -2163,8 +2243,11 @@ async fn exercise_scoped_gmail(
                 .code,
             "vacancy_check_needed"
         );
+        assert!(ways().gmail == Gmail::VacancyCheckNeeded);
         assert_eq!(check(true).await["result"], "unchanged");
     }
+    let open = ways();
+    assert!(ready(&open.gmail) && open.earlier.applications.is_empty());
     assert_eq!(
         review(binding.clone(), "other@example.invalid")
             .err()
@@ -2181,7 +2264,22 @@ async fn exercise_scoped_gmail(
         review(stale, "hiring@example.invalid").err().unwrap().code,
         "stale_packet"
     );
-    let send = approval();
+    let send = {
+        let app = reviewed_application();
+        if returning.is_some() {
+            // The posting closes between the review and the approval. With the
+            // employer excluded as well, that is the reason named.
+            assert_eq!(check(false).await["result"], "closed");
+            assert!(ways().gmail == Gmail::VacancyClosed);
+            let owner = uuid::Uuid::parse_str(goal).unwrap();
+            let excluded = exclude_employer_of(root, owner, &source.vacancy_id);
+            assert_eq!(approve(&app).err().unwrap().code, "employer_excluded");
+            allow_employer_again(root, owner, excluded);
+            assert_eq!(approve(&app).err().unwrap().code, "vacancy_closed");
+            assert_eq!(check(true).await["result"], "unchanged");
+        }
+        approved_send(approve(&app).unwrap())
+    };
     assert!(mail.sent.lock().unwrap().is_empty());
     let send_wire = serde_json::to_string(&send).unwrap();
     if returning.is_some() {
@@ -2231,6 +2329,10 @@ async fn exercise_scoped_gmail(
     )
     .await
     .unwrap();
+    assert!(matches!(
+        ways().earlier.applications.as_slice(),
+        [Listed::GoalApplications(sent)] if sent.goal_id == goal && sent.confirmed != lost
+    ));
     let app = saved.applications.last().unwrap();
     assert_eq!(
         app.status,
@@ -2406,7 +2508,14 @@ fn reviewed_campaign_gmail_readback_child() {
     }
 }
 
-pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_application::Binding) {
+/// `posting_closed` saves what a later vacancy check found: closed, or listed
+/// unchanged again.
+pub(crate) fn exercise_companion_claim(
+    root: &Path,
+    binding: companion_application::Binding,
+    posting_closed: &dyn Fn(bool),
+) {
+    use super::application_ways::{Browser, Form};
     use super::companion_delivery::{ReviewedDocument, role_name};
     use companion_application::{ConfirmedEvidence, RequestBinding, State};
     use uuid::Uuid;
@@ -2493,6 +2602,13 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
     let stopped =
         companion_application::stop(root, &goal, &stop_request(placement.revision)).unwrap();
     assert_eq!(stopped.receipt.unwrap().state, State::PlacementStopped);
+    {
+        use super::application_ways::{SavedPacket, describe};
+        let operation = binding.packet.clone();
+        let packet = SavedPacket::Documents { operation };
+        let stopped = describe(root, &packet, || Browser::Paired).unwrap();
+        assert!(stopped.form == Form::AttemptRecorded);
+    }
     assert!(
         companion_application::complete_placement(
             root,
@@ -2518,6 +2634,8 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
     let vacancy = reviewed_packet.source().vacancy_id.clone();
     let excluded = |run: &dyn Fn() -> Option<&'static str>| {
         use super::employer_exclusions::{Input, execute};
+        // The posting has closed too, and the excluded employer is named first.
+        posting_closed(true);
         let listed = execute(
             root,
             Input::Add {
@@ -2548,6 +2666,8 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
             },
         )
         .unwrap();
+        assert_eq!(run(), Some("vacancy_closed"));
+        posting_closed(false);
     };
     excluded(&|| {
         companion_application::reserve_placement(
@@ -2617,6 +2737,12 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
     )
     .unwrap();
     assert_eq!(placed.receipt.unwrap().state, State::Placed);
+    let ways = |browser| {
+        use super::application_ways::{SavedPacket, describe};
+        let operation = binding.packet.clone();
+        describe(root, &SavedPacket::Documents { operation }, || browser).unwrap()
+    };
+    assert!(ways(Browser::Paired).form == Form::Filled);
     excluded(&|| {
         companion_application::approve(
             root,
@@ -2715,6 +2841,15 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
     assert_eq!(done.state, State::Confirmed);
     assert_eq!(done.confirmation, Some(evidence.clone()));
     assert_eq!(shared_claim(), (goal.clone(), "portal".into(), 1));
+    // The page of these documents shows the record and opens no new form.
+    let submitted = ways(Browser::Paired);
+    assert!(submitted.form == Form::AttemptRecorded);
+    assert!(ways(Browser::NotPaired).form == Form::AttemptRecorded);
+    assert!(ways(Browser::Unsupported).form == Form::UnsupportedHere);
+    assert!(matches!(
+        submitted.earlier.applications.as_slice(),
+        [Listed::FormPage { sent, packet }] if sent.confirmed && *packet == binding.packet
+    ));
     let verified = companion_application::status(root, &goal, attempt).unwrap();
     assert_eq!(verified.receipt.unwrap(), done);
     assert_eq!(
@@ -2845,8 +2980,14 @@ fn a_reply_names_each_send_still_running_and_none_is_saved() {
             assert_eq!(reply().running_sends, Some(Vec::new()));
             assert_eq!(
                 with_earlier_sends(reply(), &before).running_sends,
-                Some(vec![id])
+                Some(vec![id.clone()])
             );
+            // So does the first session of the Agent page.
+            let first = |held: &[String]| {
+                let read = original_person_session(f.root(), FIRST).unwrap();
+                present_person_session(read, f.root(), &live, held).running_sends
+            };
+            assert_eq!(first(&before), Some(vec![id]));
         });
     }
 }

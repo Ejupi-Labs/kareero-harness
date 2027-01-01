@@ -15,6 +15,10 @@ export type RefusalScreen = {
   checkButton: boolean;
   /** Whether "Review with Gmail" can be used. */
   email: boolean;
+  /** Whether the last read of the browser status failed. */
+  unread: boolean;
+  /** Where the earlier application of this job is listed, as this screen shows it. */
+  recorded?: string;
   /** The vacancy as read after this refusal. */
   since?: VacancyCheck;
   typed: boolean;
@@ -63,8 +67,8 @@ const words = {
   },
   duplicate_application: {
     cause: 'An application for this job is already recorded.',
-    next: () => 'Look for it under Applications, in this goal and in your other goals.',
-    byHand: 'Look at the earlier application under Applications before you do anything with this form.',
+    next: () => 'Kareero could not read where it is listed.',
+    byHand: 'Look at the earlier application before you do anything with this form.',
     noNewForm: true,
   },
   application_history_requires_review: {
@@ -96,6 +100,16 @@ const words = {
   other_page_attached: {
     cause: 'The tab you attached shows a different page from the application.',
     next: button => button ? `Choose ${button}, then attach the tab with the application page.` : '',
+  },
+  address_not_checkable: {
+    cause: 'Kareero cannot check the address of this application page in the browser.',
+    next: onTheSite,
+    noNewForm: true,
+  },
+  attached_tab_lost: {
+    cause: 'Kareero lost the connection to the tab just after you attached it.',
+    next: button => 'The address in that tab must end in “apply”, with nothing after it, that tab must stay in front while Kareero reads it, and Chrome must be open with Kareero Companion.' +
+      (button ? ` Then choose ${button}.` : ''),
   },
   stale_packet: {
     cause: 'The saved documents, or the facts they were written from, changed since your review.',
@@ -159,7 +173,11 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
   const { step } = refusal;
   // Null once a later check found the posting unchanged.
   const code = changedByCheck(refusal, screen.since);
-  const entry: Words | undefined = code && Object.hasOwn(words, code) ? words[code as keyof typeof words] : undefined;
+  let entry: Words | undefined = code && Object.hasOwn(words, code) ? words[code as keyof typeof words] : undefined;
+  if (entry && code === 'duplicate_application' && screen.recorded) {
+    const recorded = screen.recorded;
+    entry = { ...entry, next: () => recorded, byHand: 'Look at the earlier application before you do anything with this form. ' + recorded };
+  }
   const reservation = step === 'place' && screen.reserved
     ? 'This browser form stays reserved until it expires, within five minutes.' : '';
   const again = () => {
@@ -176,6 +194,9 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
     return join(personalLetterRefusal(refusal.letterVersion), reservation, reopen, again());
   }
   const cause = code === null ? 'The posting was checked and is unchanged.' : entry!.cause;
+  // After the check, a status which could not be read leaves only one way on.
+  const readAgain = code === null && screen.unread && !(step === 'place' && screen.reserved)
+    ? 'Choose Check browser status.' : '';
   if (step === 'submit') {
     const stopped = 'Kareero did not submit the form and will not submit it.';
     // Nobody checked the page, so the person may already have submitted it.
@@ -183,14 +204,14 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
       return join(cause, stopped, 'Look at the page in Chrome first. Submit it there yourself only if it was not submitted already.');
     }
     return join(cause, stopped, 'What it filled in is still in your browser.',
-      entry?.byHand ?? 'If you still want to apply, submit it there yourself.');
+      entry?.byHand ?? 'If you still want to apply, submit it there yourself.', readAgain);
   }
   // A placement can also fail after the first fields were written.
   const outcome = beforeEffect(step) ? 'Nothing was filled in or sent.'
     : code === 'application_review_changed' || code === 'application_not_found'
       ? 'Nothing was submitted.' : 'Nothing was filled in.';
   const next = code === null
-    ? screen.button ? `Choose ${screen.button}.` : ''
+    ? readAgain || (screen.button ? `Choose ${screen.button}.` : '')
     : code === 'vacancy_check_needed'
       ? screen.checkButton
         ? 'Use Check this vacancy again' + (screen.button ? `, then choose ${screen.button}.` : '.')

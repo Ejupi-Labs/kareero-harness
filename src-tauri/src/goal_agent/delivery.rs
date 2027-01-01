@@ -1444,41 +1444,45 @@ pub(super) async fn batch(
     let Some(approved) = change.effect else {
         return Ok(change.session);
     };
-    let mut status = BatchStatus::Completed;
-    let mut held = None;
-    for (id, mandate) in approved {
-        if expiry <= OffsetDateTime::now_utc() {
-            status = BatchStatus::Expired;
-            break;
-        }
-        let lease = live.claim(&id)?;
-        let mut current = store.read(&input.goal_id)?;
-        let selected = current.application(&id)?;
-        if selected.status != DeliveryStatus::Approved
-            || selected.batch_id.as_deref() != Some(&batch_id)
-        {
-            status = BatchStatus::Stopped;
-            break;
-        }
-        let account = match validate_review_with_account(root, &input.goal_id, selected, |review| {
-            Ok(reviewed_account(review))
-        }) {
-            Ok((account, _)) => account,
-            Err(error) if matches!(error.code, "store_unavailable" | "write_outcome_unknown") => {
-                return Err(error);
+    let mut handed_over = false;
+    let outcome: Result<Session> = async {
+        let mut status = BatchStatus::Completed;
+        let mut held = None;
+        for (id, mandate) in approved {
+            if expiry <= OffsetDateTime::now_utc() {
+                status = BatchStatus::Expired;
+                break;
             }
-            Err(_) => {
+            let lease = live.claim(&id)?;
+            let mut current = store.read(&input.goal_id)?;
+            let selected = current.application(&id)?;
+            if selected.status != DeliveryStatus::Approved
+                || selected.batch_id.as_deref() != Some(&batch_id)
+            {
                 status = BatchStatus::Stopped;
                 break;
             }
-        };
-        let Ok(verified) = verify_expiring(mail, &account).await else {
-            status = BatchStatus::Stopped;
-            break;
-        };
-        let claimed_at = std::time::Instant::now();
-        let progress =
-            store
+            let account =
+                match validate_review_with_account(root, &input.goal_id, selected, |review| {
+                    Ok(reviewed_account(review))
+                }) {
+                    Ok((account, _)) => account,
+                    Err(error)
+                        if matches!(error.code, "store_unavailable" | "write_outcome_unknown") =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => {
+                        status = BatchStatus::Stopped;
+                        break;
+                    }
+                };
+            let Ok(verified) = verify_expiring(mail, &account).await else {
+                status = BatchStatus::Stopped;
+                break;
+            };
+            let claimed_at = std::time::Instant::now();
+            let progress = store
                 .checkpoint_with_commit(
                     &input.goal_id,
                     Some(&verified),
@@ -1550,53 +1554,66 @@ pub(super) async fn batch(
                     }
                     Ok(progress)
                 });
-        let message = match progress {
-            Ok((_, Some(message))) => message,
-            Ok((session, None)) => return Ok(session),
-            Err(error) if error.code == "mandate_expired" => {
+            let message = match progress {
+                Ok((_, Some(message))) => message,
+                Ok((session, None)) => return Ok(session),
+                Err(error) if error.code == "mandate_expired" => {
+                    status = BatchStatus::Expired;
+                    break;
+                }
+                Err(error)
+                    if error.code != "write_outcome_unknown"
+                        && error.code != "store_unavailable" =>
+                {
+                    status = BatchStatus::Stopped;
+                    held = employer_exclusions::stopped_list(error.code).map(|reason| (id, reason));
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
+            let attempt = message.attempt_id.clone();
+            lease.sending()?;
+            handed_over = true;
+            let reply = dispatch(mail, message, Operation::default()).await;
+            let expired = matches!(&reply, MailResult::ExpiredBeforeHandoff { .. });
+            let still_uncertain = save_until_limit(root, claimed_at, || {
+                settle(&store, &input.goal_id, &id, &attempt, &reply, true)
+            })
+            .await?
+            .applications
+            .iter()
+            .any(|app| app.id == id && app.status == DeliveryStatus::Uncertain);
+            if still_uncertain {
+                status = BatchStatus::Uncertain;
+                break;
+            }
+            if expired {
                 status = BatchStatus::Expired;
                 break;
             }
-            Err(error)
-                if error.code != "write_outcome_unknown" && error.code != "store_unavailable" =>
-            {
-                status = BatchStatus::Stopped;
-                held = employer_exclusions::stopped_list(error.code).map(|reason| (id, reason));
-                break;
-            }
-            Err(error) => return Err(error),
-        };
-        let attempt = message.attempt_id.clone();
-        lease.sending()?;
-        let reply = dispatch(mail, message, Operation::default()).await;
-        let expired = matches!(&reply, MailResult::ExpiredBeforeHandoff { .. });
-        let still_uncertain = save_until_limit(root, claimed_at, || {
-            settle(&store, &input.goal_id, &id, &attempt, &reply, true)
-        })
-        .await?
-        .applications
-        .iter()
-        .any(|app| app.id == id && app.status == DeliveryStatus::Uncertain);
-        if still_uncertain {
-            status = BatchStatus::Uncertain;
-            break;
         }
-        if expired {
-            status = BatchStatus::Expired;
-            break;
-        }
+        store
+            .checkpoint(&input.goal_id, |_, session| {
+                end_batch(session, &batch_id, status)?;
+                let Some((id, reason)) = held else {
+                    return Ok(());
+                };
+                let title = session.application(&id)?.review.vacancy_title.clone();
+                session.event(
+                    "application_batch_held",
+                    &format!("Kareero stopped the list before sending “{title}”: {reason}"),
+                )
+            })
+            .map(|(session, ())| session)
     }
-    store
-        .checkpoint(&input.goal_id, |_, session| {
-            end_batch(session, &batch_id, status)?;
-            let Some((id, reason)) = held else {
-                return Ok(());
-            };
-            let title = session.application(&id)?.review.vacancy_title.clone();
-            session.event(
-                "application_batch_held",
-                &format!("Kareero stopped the list before sending “{title}”: {reason}"),
-            )
-        })
-        .map(|(session, ())| session)
+    .await;
+    // Once a message of the list was handed over, no later failure may read as
+    // a refusal, which would say that nothing was sent.
+    outcome.map_err(|error| {
+        if handed_over {
+            AgentError::new("write_outcome_unknown")
+        } else {
+            error
+        }
+    })
 }

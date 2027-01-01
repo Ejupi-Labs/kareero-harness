@@ -37,7 +37,35 @@ Every event repeats and matches all earlier established fields; only the indicat
 | 6 `journal_created` | Establish inactive journal witness and derived store schema/scope | Registry may still be `provisioning` with null pair fields, or exactly `ready`, `chain_head=H6`, with matching all witnesses/schema/scope after actual close. Company held until 7. |
 | 7 `ready` | Appended only after actual supported company schema and initial native Follow/provision settlement plus original registry Ready commit and close | Registry must be exact `ready` with head H6, all repeated fields identical. Then and only then, and only if actual pair reads verify, project the authorized current-goal shelf. No additional event in v1. |
 
-EOF after a complete valid prefix of events is a recognized interrupted lifecycle, not absent. Any missing, contradictory or unsupported correlation is company unavailable. A base-only registry and no extension is unattested. A later successful joint transition that retains a prior exact matching lifecycle may complete only its own recorded intent through the independently reviewed T003B owner. T003A never appends frames, repairs, generates hashes for a new grant, advances an attempt or initializes the registry or pair.
+EOF after a complete valid prefix of events is a recognized interrupted lifecycle, not absent. What the person may then do is in [finish or set up again](followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow) (not built yet). Any missing, contradictory or unsupported correlation is company unavailable. A base-only registry and no extension is unattested. A later successful joint transition that retains a prior exact matching lifecycle may complete only its own recorded intent through the independently reviewed T003B owner. T003A never appends frames, repairs, generates hashes for a new grant, advances an attempt or initializes the registry or pair.
+
+## Set up again entry, version 2
+
+Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md). Until then this entry is an unknown event and the protected results are held.
+
+This entry amends the sequence above. It is appended only by the person's [set up again](followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow), after entry 3, 4, 5 or 6 of an attempt. It has the same framing, field order and canonical encoding as a version 1 entry.
+
+| Field | Value |
+| --- | --- |
+| `version` | `2` |
+| `seq` | The previous entry's `seq` plus one |
+| `previous` | The chain hash of the previous entry |
+| `event` | `set_up_again` |
+| `applicant`, `enrollment`, `selection`, `enrollment_operation`, `original_control_digest`, `settlement_digest`, `registry_scope`, `writing_child`, `writing_root` | As in the first entry |
+| `namespace`, `migration_operation` | New nonzero IDs, used by no earlier entry |
+| `migration_intent` | SHA-256 of the ASCII bytes `kareero-company-set-up-again-v1\0` (one NUL), the raw 32 bytes of `previous`, the 16 bytes of the new namespace and the 16 bytes of the new migration operation |
+| `provisioning_operation`, `provisioning_intent`, `directory`, `main`, `journal`, `store_schema`, `store_scope` | `null` |
+
+It takes the place of `migration_settled` for the new attempt. The events `provisioning_started`, `directory_created`, `main_created`, `journal_created` and `ready` follow it as version 1 entries which repeat its namespace, migration operation and intent. `seq` keeps counting.
+
+The rules for a version 1 reader change as follows:
+
+- The extension has no fixed number of entries. Its limit stays 65,536 bytes, and `seq` equals the entry's position. Nothing follows `ready`.
+- `set_up_again` is accepted only after `provisioning_started`, `directory_created`, `main_created` or `journal_created`. The fields it renews are exempt from the rule that every event repeats all earlier established fields; the original identity fields are not.
+- Every position counted above is taken within the latest attempt. The `never_used` head is its `migration_started` entry (`H1`) or its `set_up_again` entry, the `provisioning` head its `provisioning_started` entry and the `ready` head its `journal_created` entry.
+- A `set_up_again` entry whose registry row matches it is `never_used`: an authorized empty shelf. A row which still matches the abandoned attempt is incomplete, and only set up again completes it.
+- A request which began any earlier attempt is refused. It is compared with the intent of every `migration_started` and `provisioning_started` entry, each with the namespace and operations of its own attempt.
+- Under the writing folder, the allowed `followed-companies-` names are the namespaces of all attempts in this log. Only the latest one is opened.
 
 ## Exact additive registry variant and reconciliation
 
@@ -191,6 +219,17 @@ Register only the main-window passive `read_followed_companies_shelf` alongside 
 - `{"status":"available","companies":[{"name":"…","officialDomain":"…","qualifier":null}]}` for intact qualified Ready data on the current goal. `qualifier` may be a bounded string. At most 200 items. No other fields or renderer-provided record IDs.
 
 T002 implements the actual passive command as owner-only with storage unavailable, exercising the real root visit and rechecking before release. In `src/main.ts` the existing `child.useCurrent(async () => true)` placeholder becomes an actual invocation of this named command with the live child entry; preserve the approved held wording, later-view presentation guards and Back. T002 does not interpret lifecycle formats or mount a data list. T003A extends that same command with the canonical existing-only reader and typed results; controlled native positives test the same command owner and reader, not an alternate authorization seam. No ordinary Follow, detail, history, Check, source or extra capability is registered. Ordinary positive shelf UI and exact-record commands are deferred to their reviewed integration. Cross-goal tests use the current-goal native bounded query and direct refused unsupported commands, not invented detail/receipt API on this slice.
+
+### Statuses after a stopped first follow
+
+Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md). These statuses are added to the closed set above. No other field, identity or physical fact is returned.
+
+- `{"status":"set_up_again","newEntry":true}` when [set up again](followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow) is offered. `newEntry` is true when the action appends `set_up_again`, so that the page warns about earlier versions. It is false after entry 1, and when the entry is already there and the action only completes the row.
+- `{"status":"unfinished_first_follow"}` when the first company is saved and the list can be finished.
+- `{"status":"unfinished_save"}` when a ready store has an active journal which the start-up recovery did not end.
+- `{"status":"unusable"}` when Kareero positively finds storage which it cannot use.
+
+A busy account or store and an owner which cannot be verified stay `unavailable`. `stale_parent` keeps precedence.
 
 ## Later first-company review on an unextended owner
 

@@ -489,6 +489,14 @@ impl<'a> Store<'a> {
         .ok_or_else(unavailable)
     }
 
+    /// A read of the application history of any saved version.
+    pub(super) fn read_any_history<T>(
+        &self,
+        mut read: impl FnMut(&Connection) -> Result<T>,
+    ) -> Result<Option<T>> {
+        read_after_other_save(|| self.read_compatible(&mut read))
+    }
+
     pub fn read(&self, goal: &str) -> Result<Session> {
         uuid(goal)?;
         Ok(read_after_other_save(|| {

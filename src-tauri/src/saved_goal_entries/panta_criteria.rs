@@ -17,6 +17,12 @@ pub(crate) enum CriteriaError {
     Unavailable,
     #[cfg(target_os = "linux")]
     Unknown,
+    /// A later version of Kareero wrote the saved record.
+    #[cfg(target_os = "linux")]
+    Later,
+    /// The saved record is damaged, unsafe or another goal's, and stays as it is.
+    #[cfg(target_os = "linux")]
+    Unreadable,
 }
 
 #[cfg(target_os = "linux")]

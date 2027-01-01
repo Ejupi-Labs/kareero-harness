@@ -102,10 +102,7 @@ mod schedule_commands;
 mod search_schedule;
 mod search_schedule_store;
 mod secret_entry;
-mod sqlite_header;
 mod stopped_save;
-#[cfg_attr(unix, path = "store_file_unix.rs")]
-mod store_file;
 pub mod vacancies;
 mod vacancy_assessment;
 mod vacancy_commands;
@@ -115,6 +112,7 @@ mod vacancy_source_trial;
 #[path = "vacancy_source_trial/tests.rs"]
 mod vacancy_source_trial_tests;
 mod vacancy_store;
+use ordinary_store::{sqlite_header, store_file};
 
 // The native writers and the saved page reader share the original contract
 // and state engine. Only the installed worker and tests need the Word order checks.
@@ -437,12 +435,8 @@ fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std:
     data_folder::prepare(&app.path().app_local_data_dir()?);
     // Before anything reads the history, which a save left unfinished keeps closed.
     recover_stopped_application_history(&app.path().app_local_data_dir()?);
-    // And the saved connections, which the pages read without writing.
-    provider_connections::config::ProviderStore::end_stopped_save(
-        &app.path()
-            .app_local_data_dir()?
-            .join(provider_connection_commands::CATALOG),
-    );
+    // Likewise the saved connections, which the pages read without writing.
+    provider_connections::end_stopped_saves(&app.path().app_local_data_dir()?);
     schedule_commands::start(app)?;
     // Before any page can read them, end saves which a stop interrupted.
     #[cfg(target_os = "linux")]
@@ -880,6 +874,8 @@ pub fn run() {
             application_commands::fence_application_send,
             application_commands::retry_application_send,
             application_commands::list_application_history,
+            application_commands::describe_application_ways,
+            application_commands::open_application_posting,
             application_followup_commands::list_application_followup_history,
             application_followup_commands::get_application_followup,
             application_followup_commands::save_application_followup,

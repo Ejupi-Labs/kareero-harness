@@ -606,6 +606,10 @@ fn drive_reviewed_application(installed: &Installed) -> io::Result<()> {
         Err(refusal) => return super::application_delivery::refuse(&mut output, refusal),
     };
     let page = delivery::lever_page(&route.page_url).map_err(|_| invalid())?;
+    // No tab is asked for when its address could not be compared.
+    if let Err(stop) = delivery::check_saved_address(&route.page_url) {
+        return super::application_delivery::refuse(&mut output, stop);
+    }
     let origin = page.origin().ascii_serialization();
     let registration = installed.registration()?.ok_or_else(invalid)?;
     let mut pipe = Pipe::server(&pipe_name(&installed.data, &origin)?)?;

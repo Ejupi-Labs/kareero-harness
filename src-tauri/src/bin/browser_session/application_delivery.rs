@@ -229,7 +229,7 @@ pub(super) fn drive(
     );
     let form = match observed(inspected, route, expiry_ms) {
         Ok(form) => form,
-        Err(stop) => return refuse(output, stop),
+        Err(stop) => return refuse(output, stop.at_first_reading()),
     };
     let live = Live {
         route,

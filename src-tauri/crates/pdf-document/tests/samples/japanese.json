@@ -1,0 +1,31 @@
+{
+ "sample": "japanese",
+ "script": "Japanese",
+ "language": "ja",
+ "regional_form": "JP",
+ "direction": "ltr",
+ "fonts": ["Noto Sans CJK JP"],
+ "breaks_without_space": true,
+ "cv": [
+  {"style": "title", "text": "森下 美咲"},
+  {"style": "body", "text": "事務責任者、ベルモラ市"},
+  {"style": "heading", "text": "職歴"},
+  {"style": "body", "text": "2021 - 2026、事務責任者、タムサリ株式会社"},
+  {"style": "body", "text": "少人数のチームの日常業務を担当しています。"},
+  {"style": "body", "text": "注文を確認し、お客様に回答しています。"},
+  {"style": "heading", "text": "学歴"},
+  {"style": "body", "text": "2018、経営管理の修了証、オルベナ専門学校"},
+  {"style": "heading", "text": "語学"},
+  {"style": "body", "text": "日本語と英語を話せます。"}
+ ],
+ "letter": [
+  {"style": "title", "text": "森下 美咲"},
+  {"style": "body", "text": "ベルモラ市 タムサリ株式会社 御中"},
+  {"style": "body", "text": "採用ご担当者様"},
+  {"style": "body", "text": "貴社で働きたいと考えております。事務の経験が五年あります。三月から勤務できます。少人数のチームの日常業務を担当しています。注文を確認し、お客様に回答しています。", "may_wrap": true},
+  {"style": "body", "text": "お時間をいただきありがとうございます。"},
+  {"style": "body", "text": "よろしくお願いいたします。"},
+  {"style": "body", "text": "森下 美咲"}
+ ],
+ "hard_cases": []
+}

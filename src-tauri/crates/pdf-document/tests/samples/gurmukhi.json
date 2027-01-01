@@ -1,0 +1,33 @@
+{
+ "sample": "gurmukhi",
+ "script": "Gurmukhi",
+ "language": "pa",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Gurmukhi"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "ਹਰਲੀਨ ਵਣਜੋਤ"},
+  {"style": "body", "text": "ਦਫ਼ਤਰ ਪ੍ਰਬੰਧਕ, ਵੇਲਮੋਰਾ"},
+  {"style": "heading", "text": "ਤਜਰਬਾ"},
+  {"style": "body", "text": "2021 - 2026, ਦਫ਼ਤਰ ਪ੍ਰਬੰਧਕ, ਤਮਸਾਰੀ ਕੰਪਨੀ"},
+  {"style": "body", "text": "ਮੈਂ ਇੱਕ ਛੋਟੀ ਟੀਮ ਦਾ ਰੋਜ਼ ਦਾ ਕੰਮ ਸੰਭਾਲਦੀ ਹਾਂ।"},
+  {"style": "body", "text": "ਮੈਂ ਆਰਡਰ ਜਾਂਚਦੀ ਹਾਂ ਅਤੇ ਗਾਹਕਾਂ ਨੂੰ ਜਵਾਬ ਦਿੰਦੀ ਹਾਂ।"},
+  {"style": "heading", "text": "ਸਿੱਖਿਆ"},
+  {"style": "body", "text": "2018, ਕਾਰੋਬਾਰ ਪ੍ਰਬੰਧਨ ਵਿੱਚ ਡਿਪਲੋਮਾ, ਓਰਵੇਨਾ ਕਾਲਜ"},
+  {"style": "heading", "text": "ਭਾਸ਼ਾਵਾਂ"},
+  {"style": "body", "text": "ਮੈਂ ਪੰਜਾਬੀ ਅਤੇ ਅੰਗਰੇਜ਼ੀ ਬੋਲਦੀ ਹਾਂ।"}
+ ],
+ "letter": [
+  {"style": "title", "text": "ਹਰਲੀਨ ਵਣਜੋਤ"},
+  {"style": "body", "text": "ਸੇਵਾ ਵਿਖੇ ਤਮਸਾਰੀ ਕੰਪਨੀ, ਵੇਲਮੋਰਾ"},
+  {"style": "body", "text": "ਸਤਿਕਾਰਯੋਗ ਸ੍ਰੀਮਤੀ ਗਿੱਲ ਜੀ,"},
+  {"style": "body", "text": "ਮੈਂ ਤੁਹਾਡੀ ਕੰਪਨੀ ਵਿੱਚ ਕੰਮ ਕਰਨਾ ਚਾਹੁੰਦੀ ਹਾਂ। ਮੇਰੇ ਕੋਲ ਪੰਜ ਸਾਲ ਦਾ ਤਜਰਬਾ ਹੈ। ਮੈਂ ਮਾਰਚ ਤੋਂ ਕੰਮ ਸ਼ੁਰੂ ਕਰ ਸਕਦੀ ਹਾਂ। ਮੈਂ ਇੱਕ ਛੋਟੀ ਟੀਮ ਦਾ ਰੋਜ਼ ਦਾ ਕੰਮ ਸੰਭਾਲਦੀ ਹਾਂ। ਮੈਂ ਆਰਡਰ ਜਾਂਚਦੀ ਹਾਂ ਅਤੇ ਗਾਹਕਾਂ ਨੂੰ ਜਵਾਬ ਦਿੰਦੀ ਹਾਂ।", "may_wrap": true},
+  {"style": "body", "text": "ਤੁਹਾਡੇ ਸਮੇਂ ਲਈ ਧੰਨਵਾਦ।"},
+  {"style": "body", "text": "ਸਤਿਕਾਰ ਸਹਿਤ,"},
+  {"style": "body", "text": "ਹਰਲੀਨ ਵਣਜੋਤ"}
+ ],
+ "hard_cases": [
+    {"name": "addak before a consonant", "code_points": "U+0A71 U+0A15", "document": "cv", "line": 4}
+  ]
+}

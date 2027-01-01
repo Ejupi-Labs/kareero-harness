@@ -1,0 +1,34 @@
+{
+ "sample": "marathi",
+ "script": "Devanagari",
+ "language": "mr",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Devanagari"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "स्नेहल वनसकर"},
+  {"style": "body", "text": "कार्यालय व्यवस्थापक, वेलमोरा"},
+  {"style": "heading", "text": "अनुभव"},
+  {"style": "body", "text": "2021 - 2026, कार्यालय व्यवस्थापक, तमसारी कंपनी"},
+  {"style": "body", "text": "मी एका लहान संघाचे रोजचे काम सांभाळते."},
+  {"style": "body", "text": "मी ऑर्डर तपासते आणि ग्राहकांना उत्तर देते."},
+  {"style": "heading", "text": "शिक्षण"},
+  {"style": "body", "text": "2018, व्यवसाय व्यवस्थापन पदविका, ओर्वेना महाविद्यालय"},
+  {"style": "heading", "text": "भाषा"},
+  {"style": "body", "text": "मी मराठी आणि इंग्रजी बोलते."},
+  {"style": "body", "text": "मी काम करणार्\u200dया सहकाऱ्यांना मदत करते."}
+ ],
+ "letter": [
+  {"style": "title", "text": "स्नेहल वनसकर"},
+  {"style": "body", "text": "प्रति तमसारी कंपनी, वेलमोरा"},
+  {"style": "body", "text": "आदरणीय श्रीमती देशमुख,"},
+  {"style": "body", "text": "मला तुमच्या कंपनीत काम करायला आवडेल. मला पाच वर्षांचा अनुभव आहे. मी मार्चपासून काम सुरू करू शकते. मी एका लहान संघाचे रोजचे काम सांभाळते. मी ऑर्डर तपासते आणि ग्राहकांना उत्तर देते.", "may_wrap": true},
+  {"style": "body", "text": "तुमच्या वेळेबद्दल धन्यवाद."},
+  {"style": "body", "text": "आपली विश्वासू,"},
+  {"style": "body", "text": "स्नेहल वनसकर"}
+ ],
+ "hard_cases": [
+  {"name": "eyelash ra written with a zero width joiner", "code_points": "U+0930 U+094D U+200D U+092F", "document": "cv", "line": 10}
+ ]
+}

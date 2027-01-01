@@ -1,0 +1,33 @@
+{
+ "sample": "oriya",
+ "script": "Oriya",
+ "language": "or",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Oriya"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "ସସ୍ମିତା ବନମାଳୀ"},
+  {"style": "body", "text": "କାର୍ଯ୍ୟାଳୟ ପରିଚାଳିକା, ଭେଲମୋରା"},
+  {"style": "heading", "text": "ଅଭିଜ୍ଞତା"},
+  {"style": "body", "text": "2021 - 2026, କାର୍ଯ୍ୟାଳୟ ପରିଚାଳିକା, ତମସାରି କମ୍ପାନୀ"},
+  {"style": "body", "text": "ମୁଁ ଏକ ଛୋଟ ଦଳର ଦୈନିକ କାମ ଦେଖେ।"},
+  {"style": "body", "text": "ମୁଁ ଅର୍ଡର ଯାଞ୍ଚ କରେ ଏବଂ ଗ୍ରାହକଙ୍କୁ ଉତ୍ତର ଦିଏ।"},
+  {"style": "heading", "text": "ଶିକ୍ଷା"},
+  {"style": "body", "text": "2018, ବ୍ୟବସାୟ ପରିଚାଳନାରେ ଡିପ୍ଲୋମା, ଅରଭେନା କଲେଜ"},
+  {"style": "heading", "text": "ଭାଷା"},
+  {"style": "body", "text": "ମୁଁ ଓଡ଼ିଆ ଏବଂ ଇଂରାଜୀ କହେ।"}
+ ],
+ "letter": [
+  {"style": "title", "text": "ସସ୍ମିତା ବନମାଳୀ"},
+  {"style": "body", "text": "ପ୍ରତି ତମସାରି କମ୍ପାନୀ, ଭେଲମୋରା"},
+  {"style": "body", "text": "ମାନ୍ୟବର ଶ୍ରୀମତୀ ଦାସ,"},
+  {"style": "body", "text": "ମୁଁ ଆପଣଙ୍କ କମ୍ପାନୀରେ କାମ କରିବାକୁ ଚାହେଁ। ମୋର ପାଞ୍ଚ ବର୍ଷର ଅଭିଜ୍ଞତା ଅଛି। ମୁଁ ମାର୍ଚ୍ଚରୁ କାମ ଆରମ୍ଭ କରିପାରିବି। ମୁଁ ଏକ ଛୋଟ ଦଳର ଦୈନିକ କାମ ଦେଖେ। ମୁଁ ଅର୍ଡର ଯାଞ୍ଚ କରେ ଏବଂ ଗ୍ରାହକଙ୍କୁ ଉତ୍ତର ଦିଏ।", "may_wrap": true},
+  {"style": "body", "text": "ଆପଣଙ୍କ ସମୟ ପାଇଁ ଧନ୍ୟବାଦ।"},
+  {"style": "body", "text": "ବିନୀତ,"},
+  {"style": "body", "text": "ସସ୍ମିତା ବନମାଳୀ"}
+ ],
+ "hard_cases": [
+    {"name": "a conjunct with a virama", "code_points": "U+0B4D", "document": "cv", "line": 0}
+  ]
+}

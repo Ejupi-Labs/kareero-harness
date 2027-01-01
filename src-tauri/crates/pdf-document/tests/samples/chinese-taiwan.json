@@ -1,0 +1,31 @@
+{
+ "sample": "chinese-taiwan",
+ "script": "Han",
+ "language": "zh-Hant-TW",
+ "regional_form": "TW",
+ "direction": "ltr",
+ "fonts": ["Noto Sans CJK TC"],
+ "breaks_without_space": true,
+ "cv": [
+  {"style": "title", "text": "陳曉禾"},
+  {"style": "body", "text": "辦公室主管，維爾莫拉市"},
+  {"style": "heading", "text": "工作經歷"},
+  {"style": "body", "text": "2021 - 2026，辦公室主管，塔姆薩里公司"},
+  {"style": "body", "text": "我負責一個小團隊的日常工作。"},
+  {"style": "body", "text": "我核對訂單並回覆客戶。"},
+  {"style": "heading", "text": "學歷"},
+  {"style": "body", "text": "2018，企業管理文憑，奧文納學院"},
+  {"style": "heading", "text": "語言能力"},
+  {"style": "body", "text": "我會說中文和英語。"}
+ ],
+ "letter": [
+  {"style": "title", "text": "陳曉禾"},
+  {"style": "body", "text": "敬致：維爾莫拉市塔姆薩里公司"},
+  {"style": "body", "text": "王經理您好："},
+  {"style": "body", "text": "我希望能在貴公司服務。我有五年的行政工作經驗。我三月起可以上班。我負責一個小團隊的日常工作。我核對訂單並回覆客戶。", "may_wrap": true},
+  {"style": "body", "text": "感謝您撥冗閱讀。"},
+  {"style": "body", "text": "敬祝商祺"},
+  {"style": "body", "text": "陳曉禾"}
+ ],
+ "hard_cases": []
+}

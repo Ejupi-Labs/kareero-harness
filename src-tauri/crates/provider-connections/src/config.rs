@@ -6,6 +6,10 @@ use std::{
 #[cfg(not(target_os = "linux"))]
 use std::io::Read;
 
+use ordinary_store::{
+    first_save::{Found, OrdinaryStore},
+    save_durably,
+};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -132,6 +136,35 @@ pub struct ProviderStore {
     db: Connection,
 }
 
+const APPLICATION_ID: i64 = 1_263_551_566;
+
+/// The list of saved connections, as the application keeps it in its data folder.
+pub const CATALOG: OrdinaryStore<'static> = OrdinaryStore {
+    folder: "",
+    file_name: "provider-connections.sqlite3",
+    application_id: APPLICATION_ID,
+    versions: &[1, 2],
+    // Earlier versions created it readable by every user of the computer.
+    owner_only: false,
+};
+
+/// The folder of the list at `path` and the list as a store under that name.
+fn catalog_store(path: &Path) -> Result<(&Path, OrdinaryStore<'_>)> {
+    let folder = path.parent().ok_or(Failure::InvalidInput)?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(Failure::InvalidInput)?;
+    Ok((
+        folder,
+        OrdinaryStore {
+            file_name,
+            ..CATALOG
+        },
+    ))
+}
+
+const PROVIDER_CONNECTIONS_SCHEMA: &str = "CREATE TABLE provider_connections (id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), config TEXT NOT NULL) STRICT";
 const GMAIL_CONNECTIONS_SCHEMA: &str = "CREATE TABLE gmail_connections (id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), config TEXT NOT NULL, revocation TEXT NOT NULL DEFAULT 'none' CHECK(revocation IN ('none','unconfirmed','confirmed'))) STRICT";
 const USED_GENERATIONS_SCHEMA: &str = "CREATE TABLE used_generations (kind TEXT NOT NULL, id TEXT NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(kind,id,generation)) STRICT";
 
@@ -174,6 +207,7 @@ impl ProviderStore {
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let mut db = Connection::open_with_flags(path, flags).map_err(|_| Failure::Unavailable)?;
+        save_durably(&db, "main").map_err(|_| Failure::Unavailable)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Failure::Unavailable)?;
@@ -285,9 +319,24 @@ impl ProviderStore {
         };
         connection.validate()?;
         save_new(vault, &reference, key.as_bytes())?;
-        if let Err(error) = self.save(&connection, None) {
-            discard(vault, &reference)?;
-            return Err(error.into());
+        match self.commit_save(&connection, None) {
+            Ok(true) => (),
+            Ok(false) => {
+                let (id, generation) = (connection.id, connection.generation);
+                match self.lists_after_an_error("provider_connections", id, generation) {
+                    Some(true) => (),
+                    Some(false) => {
+                        discard(vault, &reference)?;
+                        return Err(Failure::Unavailable.into());
+                    }
+                    // The key stays, as the saved connection may need it.
+                    None => return Err(ConnectFailure::LeftInStore),
+                }
+            }
+            Err(error) => {
+                discard(vault, &reference)?;
+                return Err(error.into());
+            }
         }
         let ProviderRoute::OpenAiApi { model, .. } = connection.route else {
             unreachable!()
@@ -302,6 +351,29 @@ impl ProviderStore {
             credential_present: None,
             account_label: None,
         })
+    }
+    /// Whether the list names a connection whose commit reported an error. The
+    /// folder is synced after the change, so the save may be made all the same.
+    /// None when the list cannot be read.
+    pub(crate) fn lists_after_an_error(
+        &self,
+        table: &'static str,
+        id: Uuid,
+        generation: Uuid,
+    ) -> Option<bool> {
+        // A change which was not rolled back would be read back as if saved.
+        if !self.db.is_autocommit() {
+            return None;
+        }
+        self.db
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM {table} WHERE id=?1 AND generation=?2 AND active=1)"
+                ),
+                params![id.to_string(), generation.to_string()],
+                |row| row.get(0),
+            )
+            .ok()
     }
     /// Settings uses this read-only entry point: it never creates a database or
     /// opens the system vault simply because the user viewed the page.
@@ -358,6 +430,11 @@ impl ProviderStore {
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err(Failure::Unavailable);
         }
+        // A first save which did not finish holds no connection.
+        let (folder, store) = catalog_store(path)?;
+        if store.look(folder) != Found::Store {
+            return Ok((Vec::new(), None));
+        }
         // This catalog uses SQLite's default rollback journal. Refuse WAL and
         // its auxiliary files rather than creating or updating shared memory
         // while Settings is opened. Recheck the journal mode after opening.
@@ -391,7 +468,7 @@ impl ProviderStore {
         {
             // A second readable descriptor for this inode could drop the
             // process's held SQLite locks when Settings closes that file.
-            use crate::sqlite_header::{HeaderRead, read_header};
+            use ordinary_store::sqlite_header::{HeaderRead, read_header};
             if !matches!(
                 read_header(&db, c"main", &mut header),
                 Ok(HeaderRead::Present)
@@ -418,6 +495,8 @@ impl ProviderStore {
         Ok(Some((Self { db }, version)))
     }
 
+    /// Open the list to change it. A missing list, and one which a stopped first
+    /// save left unfinished, is created first.
     pub fn open(path: &Path) -> Result<Self> {
         if !path.is_absolute() || path.parent().is_none_or(|parent| !parent.is_dir()) {
             return Err(Failure::InvalidInput);
@@ -427,7 +506,18 @@ impl ProviderStore {
         {
             return Err(Failure::Unavailable);
         }
-        let db = Connection::open(path).map_err(|_| Failure::Unavailable)?;
+        let (folder, list) = catalog_store(path)?;
+        list.create(folder, |db| {
+            db.execute_batch(&format!(
+                "{PROVIDER_CONNECTIONS_SCHEMA};{GMAIL_CONNECTIONS_SCHEMA};{USED_GENERATIONS_SCHEMA}"
+            ))
+        })
+        .map_err(|_| Failure::Unavailable)?;
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|_| Failure::Unavailable)?;
         db.busy_timeout(Duration::from_millis(500))
             .map_err(|_| Failure::Unavailable)?;
         let version: i64 = db
@@ -436,23 +526,11 @@ impl ProviderStore {
         let app_id: i64 = db
             .pragma_query_value(None, "application_id", |r| r.get(0))
             .map_err(|_| Failure::Unavailable)?;
-        if version == 0 && app_id == 0 {
-            let count: i64 = db
-                .query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Failure::Unavailable)?;
-            if count != 0 {
-                return Err(Failure::Unavailable);
-            }
-            db.execute_batch("BEGIN IMMEDIATE;
-                CREATE TABLE provider_connections (id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), config TEXT NOT NULL) STRICT;
-                CREATE TABLE gmail_connections (id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), config TEXT NOT NULL, revocation TEXT NOT NULL DEFAULT 'none' CHECK(revocation IN ('none','unconfirmed','confirmed'))) STRICT;
-                CREATE TABLE used_generations (kind TEXT NOT NULL, id TEXT NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(kind,id,generation)) STRICT;
-                PRAGMA application_id=1263551566; PRAGMA user_version=2; COMMIT;").map_err(|_| Failure::Unavailable)?;
-        } else if (version, app_id) == (1, 1263551566) {
+        if app_id != APPLICATION_ID || !CATALOG.versions.contains(&version) {
+            return Err(Failure::Unavailable);
+        }
+        save_durably(&db, "main").map_err(|_| Failure::Unavailable)?;
+        if version == 1 {
             // A legacy populated catalog cannot prove which older revisions
             // were used. Preserve it and require explicit reconnection.
             let count: i64 = db.query_row("SELECT (SELECT count(*) FROM provider_connections) + (SELECT count(*) FROM gmail_connections)", [], |row| row.get(0)).map_err(|_| Failure::Unavailable)?;
@@ -460,14 +538,23 @@ impl ProviderStore {
                 return Err(Failure::Unavailable);
             }
             db.execute_batch("BEGIN IMMEDIATE; CREATE TABLE used_generations (kind TEXT NOT NULL, id TEXT NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(kind,id,generation)) STRICT; PRAGMA user_version=2; COMMIT;").map_err(|_| Failure::Unavailable)?;
-        } else if (version, app_id) != (2, 1263551566) {
-            return Err(Failure::Unavailable);
         }
         Ok(Self { db })
     }
 
     /// Create or replace with an expected revision. A stale writer is refused.
     pub fn save(&mut self, value: &ProviderConnection, previous: Option<Uuid>) -> Result<()> {
+        if self.commit_save(value, previous)? {
+            Ok(())
+        } else {
+            Err(Failure::Unavailable)
+        }
+    }
+
+    /// Save as [`Self::save`] does, telling an error of the commit apart: false
+    /// when the commit reported one, after which the save may be made all the
+    /// same. Every other error has changed nothing.
+    fn commit_save(&mut self, value: &ProviderConnection, previous: Option<Uuid>) -> Result<bool> {
         value.validate()?;
         let encoded = serde_json::to_string(value).map_err(|_| Failure::InvalidInput)?;
         let tx = self
@@ -502,7 +589,7 @@ impl ProviderStore {
         tx.execute("INSERT INTO provider_connections(id,generation,active,config) VALUES (?1,?2,1,?3)
             ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,active=1,config=excluded.config",
             params![value.id.to_string(), value.generation.to_string(), encoded]).map_err(|_| Failure::Unavailable)?;
-        tx.commit().map_err(|_| Failure::Unavailable)
+        Ok(tx.commit().is_ok())
     }
 
     pub fn resolve(&self, id: Uuid, generation: Uuid) -> Result<ProviderConnection> {
@@ -699,6 +786,19 @@ impl ProviderStore {
     }
 
     pub fn save_gmail(&mut self, account: &GmailAccount, previous: Option<Uuid>) -> Result<()> {
+        if self.commit_gmail_save(account, previous)? {
+            Ok(())
+        } else {
+            Err(Failure::Unavailable)
+        }
+    }
+
+    /// As [`Self::commit_save`], for a Gmail account.
+    pub(crate) fn commit_gmail_save(
+        &mut self,
+        account: &GmailAccount,
+        previous: Option<Uuid>,
+    ) -> Result<bool> {
         account.validate()?;
         let encoded = serde_json::to_string(account).map_err(|_| Failure::InvalidInput)?;
         let tx = self
@@ -739,7 +839,7 @@ impl ProviderStore {
         tx.execute("INSERT INTO gmail_connections(id,generation,active,config) VALUES (?1,?2,1,?3)
             ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,active=1,config=excluded.config,revocation='none'",
             params![account.id.to_string(), account.generation.to_string(), encoded]).map_err(|_| Failure::Unavailable)?;
-        tx.commit().map_err(|_| Failure::Unavailable)
+        Ok(tx.commit().is_ok())
     }
 
     /// Resolve only the same active revision that the native session reviewed.
@@ -913,6 +1013,23 @@ mod tests {
             .validate()
             .is_ok()
         );
+    }
+
+    #[test]
+    fn a_list_which_is_opened_to_change_it_saves_durably() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.sqlite3");
+        // The first opening creates the list, the second finds it.
+        for _ in 0..2 {
+            let store = ProviderStore::open(&path).unwrap();
+            let read = |pragma| {
+                store
+                    .db
+                    .pragma_query_value::<i64, _>(None, pragma, |row| row.get(0))
+                    .unwrap()
+            };
+            assert_eq!((read("synchronous"), read("fullfsync")), (3, 1));
+        }
     }
 
     #[test]

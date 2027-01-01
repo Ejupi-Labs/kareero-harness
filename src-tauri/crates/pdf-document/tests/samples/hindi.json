@@ -1,0 +1,34 @@
+{
+ "sample": "hindi",
+ "script": "Devanagari",
+ "language": "hi",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Devanagari"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "प्रियंका वनमाली"},
+  {"style": "body", "text": "कार्यालय प्रबंधक, वेलमोरा"},
+  {"style": "heading", "text": "अनुभव"},
+  {"style": "body", "text": "2021 - 2026, कार्यालय प्रबंधक, तमसारी कंपनी"},
+  {"style": "body", "text": "मैं एक छोटी टीम का रोज़ का काम संभालती हूँ।"},
+  {"style": "body", "text": "मैं ऑर्डर जाँचती हूँ और ग्राहकों को जवाब देती हूँ।"},
+  {"style": "heading", "text": "शिक्षा"},
+  {"style": "body", "text": "2018, व्यवसाय प्रबंधन में डिप्लोमा, ओर्वेना महाविद्यालय"},
+  {"style": "heading", "text": "भाषाएँ"},
+  {"style": "body", "text": "मैं हिन्दी और अंग्रेज़ी बोलती हूँ।"},
+  {"style": "body", "text": "मुझे अद्\u200cभुत टीम के साथ काम करना पसंद है।"}
+ ],
+ "letter": [
+  {"style": "title", "text": "प्रियंका वनमाली"},
+  {"style": "body", "text": "सेवा में तमसारी कंपनी, वेलमोरा"},
+  {"style": "body", "text": "आदरणीय श्रीमती शर्मा जी,"},
+  {"style": "body", "text": "मैं आपकी कंपनी में काम करना चाहती हूँ। मुझे पाँच साल का अनुभव है। मैं मार्च से काम शुरू कर सकती हूँ। मैं एक छोटी टीम का रोज़ का काम संभालती हूँ। मैं ऑर्डर जाँचती हूँ और ग्राहकों को जवाब देती हूँ।", "may_wrap": true},
+  {"style": "body", "text": "आपके समय के लिए धन्यवाद।"},
+  {"style": "body", "text": "सादर,"},
+  {"style": "body", "text": "प्रियंका वनमाली"}
+ ],
+ "hard_cases": [
+  {"name": "virama kept visible by a zero width non-joiner", "code_points": "U+0926 U+094D U+200C U+092D", "document": "cv", "line": 10}
+ ]
+}

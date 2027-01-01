@@ -329,6 +329,14 @@ describe('A Gmail approval reads active only when it can send', () => {
     expect(entries()[0].textContent).toContain('Night baker · Harbour Ovens · a name like one you excluded');
   });
 
+  it.each([19, 20])('says that only the latest twenty passed-by vacancies are listed (%i kept)', async kept => {
+    const { entries } = mountSaved([{ passedBy: Array.from({ length: kept }, (_, index) =>
+      ({ title: 'Baker ' + index, employer: 'North Mill', reason: 'employer_excluded', at: 1_700_000_000 })) }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(entries()[0].textContent!.includes('Only the latest twenty are listed here. The vacancies of this goal are in its Campaign shortlist.'))
+      .toBe(kept === 20);
+  });
+
   it('says which exclusion a passed-by vacancy resembled and what can be done with it', async () => {
     const at = 1_700_000_000;
     const { entries } = mountSaved([{ passedBy: [

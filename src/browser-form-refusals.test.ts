@@ -49,7 +49,7 @@ it('receives each code of a form step from the host under its own name', () => {
 });
 
 it('says at every step what did not happen, and never calls an unknown outcome refused', () => {
-  const screen = { button: null, reserved: false, checkButton: false, typed: false, email: false };
+  const screen = { button: null, reserved: false, checkButton: false, typed: false, email: false, unread: false };
   const steps: FormStep[] = ['inspect', 'open', 'review', 'place', 'submit'];
   for (const code of new Set([...stepCodes, ...desktopCodes])) {
     for (const step of steps) {
@@ -64,7 +64,7 @@ it('says at every step what did not happen, and never calls an unknown outcome r
   for (const step of ['place', 'submit'] as const) expect(isFormRefusal('companion_unavailable', step)).toBe(false);
 });
 
-const shown = { button: 'Review entries', reserved: false, checkButton: true, typed: false, email: true };
+const shown = { button: 'Review entries', reserved: false, checkButton: true, typed: false, email: true, unread: false };
 const since = { checkedAt: 1, recent: true, found: null, host: 'api.lever.co', sourceUrl: 'https://jobs.lever.co/synthetic' };
 
 it.each(['duplicate_application', 'application_history_requires_review'])(

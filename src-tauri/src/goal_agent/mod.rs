@@ -1,3 +1,4 @@
+pub(crate) mod application_ways;
 #[cfg(target_os = "linux")]
 pub(crate) mod campaign_history;
 pub(crate) mod captured_export;
@@ -90,7 +91,9 @@ impl LiveOperations {
         self.0.lock().map_or(true, |live| live.contains_key(key))
     }
 
-    fn keys(&self) -> Vec<String> {
+    /// What this process holds now. A reply takes it before it reads a session,
+    /// whose copy may be older than the claim of a send which ends meanwhile.
+    pub(crate) fn keys(&self) -> Vec<String> {
         self.0
             .lock()
             .map(|live| live.keys().cloned().collect())
@@ -562,8 +565,9 @@ pub(crate) fn present_person_session(
     session: PersonSession,
     root: &Path,
     live: &LiveOperations,
+    held_before_reading: &[String],
 ) -> PersonSession {
-    snapshot(session, root, live)
+    with_earlier_sends(snapshot(session, root, live), held_before_reading)
 }
 
 fn directory(app: &AppHandle) -> Result<PathBuf> {
@@ -682,15 +686,14 @@ pub(crate) async fn get_goal_agent_session(
 ) -> Result<Session> {
     let root = directory(&app)?;
     let work_root = root.clone();
-    // A send which ends while the session is read must still count as running:
-    // the copy read may be older than its claim.
+    // A send which ends while the session is read must still count as running.
     let held = live.keys();
     let session = local(move || {
         tools::goal(&work_root, &input.goal_id)?;
         original_person_session(&work_root, &input.goal_id)
     })
     .await?;
-    Ok(with_earlier_sends(snapshot(session, &root, &live), &held))
+    Ok(present_person_session(session, &root, &live, &held))
 }
 
 #[tauri::command]

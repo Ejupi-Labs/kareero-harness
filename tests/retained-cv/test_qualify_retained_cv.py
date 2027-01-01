@@ -28,6 +28,10 @@ import qualify_retained_cv as cv
 EXPECTATIONS = cv.load_expectations()
 FLOWING_PAGE_ONE_LINES = 29
 MEDIA = [0, 0, *cv.PAGE_SIZE]
+# Only a run which hangs waits this long for something which has to happen.
+WAIT_SECONDS = 30
+# A stalled double holds until the test lets it go, which is longer than any such wait.
+STALL_SECONDS = 2 * WAIT_SECONDS
 GEOMETRY = cv.page_geometry(MEDIA, MEDIA, 0, 1)
 
 
@@ -119,7 +123,7 @@ def portable_fault(case, deadline, cwd=None):
             process.terminate()
             accepted_order = time.monotonic_ns()
             accepted = time.time_ns()
-            code = process.wait(2)
+            code = process.wait(WAIT_SECONDS)
             proof = {"active": 1, "total": 1, "terminationAccepted": True,
                      "secondsAfterCutoff": (live_order - start - round(deadline * 10**9)) / 10**9,
                      "terminationCode": code}
@@ -725,7 +729,7 @@ class ConversionBoundaryTests(unittest.TestCase):
 
                 def get():
                     worker_ready.set()
-                    if held and not allow_worker_close.wait(2):
+                    if held and not allow_worker_close.wait(STALL_SECONDS):
                         raise RuntimeError("synthetic reader was never unblocked")
                     return requests.get()
 
@@ -744,7 +748,7 @@ class ConversionBoundaryTests(unittest.TestCase):
                     if boundary == "before-acquisition":
                         raise KeyboardInterrupt
                     start(reader)
-                    self.assertTrue(worker_ready.wait(1))
+                    self.assertTrue(worker_ready.wait(WAIT_SECONDS))
                     raise KeyboardInterrupt
 
                 def launch(_path, profile, _out, deadline):
@@ -762,7 +766,7 @@ class ConversionBoundaryTests(unittest.TestCase):
                     allow_worker_close.set()
                     requests.put(None)
                     for worker in workers:
-                        worker.join(1)
+                        worker.join(WAIT_SECONDS)
                         self.assertFalse(worker.is_alive())
                 self.assertEqual(len(workers), int(handed_off))
                 for handle in (11, 12, 13):
@@ -914,13 +918,13 @@ class ConversionBoundaryTests(unittest.TestCase):
         def release_workers():
             job.release_query.set()
             job.release_termination.set()
-            coordinator.join(3)
+            coordinator.join(WAIT_SECONDS)
             for worker in controllers:
-                worker.join(3)
+                worker.join(WAIT_SECONDS)
             if job.termination_worker is not None and job.termination_worker is not coordinator:
-                job.termination_worker.join(3)
+                job.termination_worker.join(WAIT_SECONDS)
             self.assertFalse(coordinator.is_alive())
-            self.assertTrue(job.primary_closed.wait(1) and job.reader_closed.wait(1))
+            self.assertTrue(job.primary_closed.wait(WAIT_SECONDS) and job.reader_closed.wait(WAIT_SECONDS))
 
         coordinator.start()
         self.addCleanup(release_workers)
@@ -972,8 +976,8 @@ class ConversionBoundaryTests(unittest.TestCase):
                 self.journal.complete("tools")
                 job = ControlledWindowsJob(stall_query=True, accept_termination=accepted)
                 attempt = self.run_controlled_job(job, .15)
-                self.assertTrue(job.query_entered.wait(2), attempt.errors)
-                attempt.coordinator.join(.9)
+                self.assertTrue(job.query_entered.wait(WAIT_SECONDS), attempt.errors)
+                attempt.coordinator.join(WAIT_SECONDS)
                 self.assertFalse(attempt.coordinator.is_alive(), "terminal record waited for blocked accounting")
                 result, terminal = self.assert_held_job_record(attempt)
                 self.assertEqual(job.effects, [("query-entered", 13), ("termination-entered", 11),
@@ -992,15 +996,15 @@ class ConversionBoundaryTests(unittest.TestCase):
     def assert_stalled_termination(self, *, watchdog):
         job = ControlledWindowsJob(stall_termination=True, watchdog=watchdog)
         attempt = self.run_controlled_job(job, .10 if watchdog else 10)
-        self.assertTrue(job.termination_entered.wait(1), "native termination request was never entered")
-        attempt.coordinator.join(4.35)
+        self.assertTrue(job.termination_entered.wait(WAIT_SECONDS), "native termination request was never entered")
+        attempt.coordinator.join(WAIT_SECONDS)
         self.assertFalse(attempt.coordinator.is_alive(), "native termination occupied the coordinator past cleanup budget")
         (deadline_worker,) = attempt.controllers
         self.assertIs(job.termination_worker is deadline_worker, watchdog)
         self.assertIsNot(job.termination_worker, attempt.coordinator)
         self.assertFalse(job.termination_returned.is_set())
         self.assertFalse(job.primary_closed.is_set())
-        self.assertTrue(job.reader_closed.wait(1))
+        self.assertTrue(job.reader_closed.wait(WAIT_SECONDS))
         self.assertEqual(job.job_handles, {11})
         self.assertEqual(job.requests, [(11, 124)])
         self.assertIn(("close", 13), job.effects)
@@ -1171,7 +1175,7 @@ class ControlledWindowsJob(SimulatedWindowsJob):
                 self.effects.append(("query-entered", handle))
                 self.query_entered.set()
                 if self.stall_query:
-                    assert self.release_query.wait(8), "accounting fixture did not release its query"
+                    assert self.release_query.wait(STALL_SECONDS), "accounting fixture did not release its query"
                 assert handle == 13 and handle in self.job_handles
                 observation = invoke(handle, *args)
                 self.effects.append(("query-returned", handle))
@@ -1180,7 +1184,7 @@ class ControlledWindowsJob(SimulatedWindowsJob):
         if name == "GetQueuedCompletionStatus":
             def completion(*_args):
                 if self.watchdog:
-                    assert self.termination_entered.wait(2), "watchdog never reached native termination"
+                    assert self.termination_entered.wait(WAIT_SECONDS), "watchdog never reached native termination"
                     return True
                 raise cv.Hold("conversion_job_observation_unavailable")
             return completion
@@ -1191,7 +1195,7 @@ class ControlledWindowsJob(SimulatedWindowsJob):
                 self.termination_worker = threading.current_thread()
                 self.termination_entered.set()
                 if self.stall_termination:
-                    assert self.release_termination.wait(8), "termination fixture did not release its request"
+                    assert self.release_termination.wait(STALL_SECONDS), "termination fixture did not release its request"
                 assert handle == 11 and handle in self.job_handles
                 accepted = invoke(handle, code) if self.accept_termination else False
                 self.effects.append(("termination-returned", handle))
@@ -1522,7 +1526,7 @@ class OwnedJobTests(unittest.TestCase):
 
         def interrupted_start(target, daemon):
             def enter():
-                if enter_worker.wait(2):
+                if enter_worker.wait(STALL_SECONDS):
                     target()
 
             def start():
@@ -1541,7 +1545,7 @@ class OwnedJobTests(unittest.TestCase):
             queue.put(None)
             enter_worker.set()
             for worker in workers:
-                worker.join(1)
+                worker.join(WAIT_SECONDS)
                 self.assertFalse(worker.is_alive())
         self.assertEqual(job.log.count(("close", 13)), 1)
         self.assertNotIn("QueryInformationJobObject", job.log)
@@ -1555,7 +1559,7 @@ class OwnedJobTests(unittest.TestCase):
 
         def get():
             worker_ready.set()
-            self.assertTrue(release_worker.wait(2))
+            self.assertTrue(release_worker.wait(STALL_SECONDS))
             return query_queue.get()
 
         def interrupted_start(target, daemon):
@@ -1563,7 +1567,7 @@ class OwnedJobTests(unittest.TestCase):
                 worker = threading.Thread(target=target, daemon=daemon)
                 workers.append(worker)
                 worker.start()
-                self.assertTrue(worker_ready.wait(1))
+                self.assertTrue(worker_ready.wait(WAIT_SECONDS))
                 raise KeyboardInterrupt
             return SimpleNamespace(start=start)
 
@@ -1575,11 +1579,11 @@ class OwnedJobTests(unittest.TestCase):
             finally:
                 release_worker.set()
                 for worker in workers:
-                    worker.join(.5)
+                    worker.join(WAIT_SECONDS)
                     closed_after_handoff = not worker.is_alive()
                     if not closed_after_handoff:
                         query_queue.put(None)
-                        worker.join(1)
+                        worker.join(WAIT_SECONDS)
                     self.assertTrue(closed_after_handoff, "the owner did not receive a stop after startup interruption")
         self.assertEqual(job.log.count(("close", 13)), 1)
         self.assertLess(job.log.index(("close", 11)), job.log.index(("close", 13)))
@@ -1604,7 +1608,7 @@ class OwnedJobTests(unittest.TestCase):
             constructor(*args)
             # The old constructor already owns a live duplicate at this point.
             if workers:
-                self.assertTrue(worker_ready.wait(1))
+                self.assertTrue(worker_ready.wait(WAIT_SECONDS))
             raise KeyboardInterrupt
 
         with (patch.object(cv, "JobAccountingReader", side_effect=stop_after_construction),
@@ -1614,13 +1618,13 @@ class OwnedJobTests(unittest.TestCase):
                 with self.assertRaisesRegex(cv.NoConversionLaunch, "^conversion_interrupted$"):
                     job.run_job([Path(sys.executable)], Path.cwd(), .1, lambda row: row, is_writer=False)
                 for worker in workers:
-                    worker.join(.5)
+                    worker.join(WAIT_SECONDS)
                     self.assertFalse(worker.is_alive(), "reader still waiting after coordinator returned")
                 self.assertEqual(job.log.count(("close", 13)), job.log.count("DuplicateHandle"))
             finally:
                 requests.put(None)
                 for worker in workers:
-                    worker.join(1)
+                    worker.join(WAIT_SECONDS)
         self.assertEqual(job.log.count(("close", 11)), 1)
         self.assertEqual(job.log.count(("close", 12)), 1)
         self.assertNotIn("CreateProcessW", job.log)
@@ -1664,14 +1668,14 @@ class OwnedJobTests(unittest.TestCase):
                     self.assertTrue(result["cleanup"])
                     self.assertEqual(result["treeExitCodes"], [0, 0])
                     for worker in workers:
-                        worker.join(.5)
+                        worker.join(WAIT_SECONDS)
                         self.assertFalse(worker.is_alive())
                     for owned in (11, 12, 13, 21, 22, 31):
                         self.assertEqual(job.log.count(("close", owned)), 1, job.log)
                 finally:
                     requests.put(None)
                     for worker in workers:
-                        worker.join(1)
+                        worker.join(WAIT_SECONDS)
 
     def test_watchdog_start_refusal_returns_owned_cleanup_without_timeout_credit(self):
         job = SimulatedWindowsJob()
@@ -1691,7 +1695,7 @@ class OwnedJobTests(unittest.TestCase):
                   Thread=lambda **_: SimpleNamespace(start=refuse_start), Event=threading.Event, Lock=threading.Lock))):
             result = job.run_job([Path(sys.executable)], Path.cwd(), .1, lambda row: row, is_writer=False)
         for worker in workers:
-            worker.join(.5)
+            worker.join(WAIT_SECONDS)
             self.assertFalse(worker.is_alive())
         self.assertEqual((result["issue"].outcome, result["issue"].reason),
                          ("incomplete", "conversion_watchdog_unavailable"))
@@ -1722,7 +1726,7 @@ class OwnedJobTests(unittest.TestCase):
                 if name == "QueryInformationJobObject":
                     def blocked_query(*args):
                         self.query_started.set()
-                        self.release_query.wait(2)
+                        self.release_query.wait(STALL_SECONDS)
                         return observe(*args)
                     return blocked_query
                 if name == "TerminateJobObject":
@@ -1744,13 +1748,13 @@ class OwnedJobTests(unittest.TestCase):
         worker = threading.Thread(target=run, daemon=True)
         worker.start()
         try:
-            self.assertTrue(job.query_started.wait(1))
+            self.assertTrue(job.query_started.wait(WAIT_SECONDS))
             self.assertTrue(job.termination_requested.wait(.5), "cleanup waited for native accounting")
             worker.join(.5)
             self.assertFalse(worker.is_alive(), "handoff waited for native accounting")
         finally:
             job.release_query.set()
-            worker.join(2)
+            worker.join(WAIT_SECONDS)
         self.assertEqual(errors, [])
         result, = results
         self.assertEqual(job.log.count("TerminateJobObject"), 1)

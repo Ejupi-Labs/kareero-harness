@@ -6,6 +6,8 @@ import { createNativeApplicationDelivery, createNativeApplicationReadiness } fro
 import type { Invoke } from './local-goals';
 import type { VacancyCheckAdapter } from './vacancy-check';
 import { mountCompanionSetup, type CompanionSetup } from './companion-setup';
+import { providePacketPageLinks, type ApplicationWays } from './application-ways';
+import { waysToApply } from './application-ways.test-fixture';
 
 const id = (n: number) => '123e4567-e89b-42d3-a456-' + n.toString(16).padStart(12, '0');
 const digest = 'a'.repeat(64);
@@ -144,6 +146,8 @@ it('opens an exact packet by a passive read and makes placement and submission s
     }
   });
   await reachReview();
+  expect(root.querySelector('.never-apply button')!.getAttribute('aria-label'))
+    .toBe('Never apply to this employer · Synthetic opportunity');
   expect(root.textContent).toContain(disclosures[0].value);
   expect(root.textContent).toContain(disclosures[1].value);
   expect(key('submit')).toBeNull();
@@ -944,4 +948,284 @@ it('reads the vacancy check again once the form is open', async () => {
   click('open');
   await flush();
   expect(root.textContent).toContain(notice);
+});
+
+it.each(['open', 'review'])('names Check browser status after the vacancy check of an old-check refusal at %s, while the status cannot be read', async step => {
+  let refused = false;
+  const screen = checkedDelivery(command => {
+    if (command.action === 'status') {
+      if (refused) throw new Error();
+      return { kind: 'ready' };
+    }
+    if (command.action === step) { screen.age(); refused = true; return Promise.reject({ code: 'vacancy_check_needed' }); }
+    return letter;
+  });
+  await flush();
+  click('open');
+  await flush();
+  if (step === 'review') {
+    fill();
+    click('review');
+    await flush();
+  }
+  click('check');
+  await flush();
+  expect(feedback()).toContain('Check browser status before choosing a channel.');
+  checkAgain().click();
+  await flush();
+  expect(feedback()).toContain('The posting was checked and is unchanged. Nothing was filled in or sent. Choose Check browser status.');
+});
+
+it('names the step again after the vacancy check once the status could be read', async () => {
+  let reads = 0;
+  const screen = checkedDelivery(command => {
+    if (command.action === 'status') {
+      if (!reads++) throw new Error();
+      return { kind: 'ready' };
+    }
+    screen.age();
+    return Promise.reject({ code: 'vacancy_check_needed' });
+  });
+  await flush();
+  click('check');
+  await flush();
+  click('open');
+  await flush();
+  checkAgain().click();
+  await flush();
+  expect(feedback()).toBe('The posting was checked and is unchanged. Nothing was filled in or sent. Choose Review browser form.');
+});
+
+it.each([
+  ['companion_session_active', 'An application form is still open in Chrome. Nothing was filled in or sent. Its session ends within two minutes. Then choose Review browser form.'],
+  ['other_page_attached', 'The tab you attached shows a different page from the application. Nothing was filled in or sent. Choose Review browser form, then attach the tab with the application page.'],
+  ['attached_tab_lost', 'Kareero lost the connection to the tab just after you attached it. Nothing was filled in or sent. The address in that tab must end in “apply”, with nothing after it, that tab must stay in front while Kareero reads it, and Chrome must be open with Kareero Companion. Then choose Review browser form.'],
+])('says why %s opened no form and offers the step again', async (code, sentence) => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : Promise.reject({ code }));
+  await flush();
+  click('open');
+  await flush();
+  expect(feedback()).toBe(sentence);
+  expect(key('open')).not.toBeNull();
+});
+
+it('offers no form for a saved address which Kareero cannot check, and names the other ways', async () => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : Promise.reject({ code: 'address_not_checkable' }));
+  await flush();
+  click('open');
+  await flush();
+  expect(feedback()).toBe('Kareero cannot check the address of this application page in the browser. Nothing was filled in or sent. Apply on the site yourself, or choose Review with Gmail.');
+  expect(key('open')).toBeNull();
+  expect(key('email')!.disabled).toBe(false);
+});
+
+it('promises no new form after the saved documents changed at placement', async () => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : command.action === 'open' ? letter
+    : command.action === 'review' ? { ...review, kind: 'review' } : Promise.reject({ code: 'stale_packet' }));
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(feedback()).toContain('Choose Back to packet and review your documents again.');
+  expect(feedback()).not.toContain('What you typed');
+  expect(feedback()).not.toContain('review the form again');
+});
+
+it('offers no form, setup or inspection for an address which cannot be checked, also after another check', async () => {
+  delivery(() => ({ kind: 'address_not_checkable' }));
+  await flush();
+  const sentence = 'Kareero cannot check the address of this application page in the browser. Nothing was filled in or sent. Apply on the site yourself, or choose Review with Gmail.';
+  for (let reading = 0; reading < 2; reading++) {
+    expect(feedback()).toBe(sentence);
+    expect([key('open'), key('inspect'), key('pair')]).toEqual([null, null, null]);
+    click('check');
+    await flush();
+  }
+});
+
+it('names Check browser status at the end of a refused submission whose record could not be read', async () => {
+  // The first read succeeds, so that only the read after the refusal fails.
+  let reads = 0;
+  const screen = checkedDelivery(refusedSubmission('vacancy_check_needed', () => {
+    if (reads++) throw new Error();
+    return { kind: 'ready' };
+  }, () => screen.age()));
+  await submit();
+  checkAgain().click();
+  await flush();
+  expect(feedback()).toBe('The posting was checked and is unchanged. Kareero did not submit the form and will not submit it. What it filled in is still in your browser. If you still want to apply, submit it there yourself. Choose Check browser status.');
+});
+
+it('promises no refilled entries after an address which cannot be checked', async () => {
+  delivery(command => command.action === 'status' ? { kind: 'ready' } : command.action === 'open' ? letter
+    : command.action === 'review' ? { ...review, kind: 'review' } : Promise.reject({ code: 'address_not_checkable' }));
+  await openLetter();
+  fill();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(feedback()).toContain('Kareero cannot check the address of this application page in the browser.');
+  expect(feedback()).not.toContain('filled in again');
+});
+
+function waysDelivery(respond: (command: DeliveryCommand) => DeliveryState, ways: () => ApplicationWays,
+  openOtherForm = vi.fn()) {
+  const adapter = { read: vi.fn(async () => ways()), openPosting: vi.fn(async () => {}) };
+  const around = { canOpen: vi.fn(() => true), open: vi.fn() };
+  providePacketPageLinks(root, around);
+  const deliver = vi.fn<ApplicationDelivery>(async (context, command) => ({ context, state: respond(command) }));
+  close = mountApplicationDelivery(root, { packet, deliver, ways: adapter, openOtherForm, onReviewEmail: vi.fn(),
+    onBack: vi.fn(), onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(40), deadlineMs: 100 }).dispose;
+  return { adapter, around, openOtherForm };
+}
+const named = (label: string) => [...root.querySelectorAll('button')].find(node => node.textContent === label)!;
+const campaignWays = (change: Partial<ApplicationWays> = {}) =>
+  waysToApply({ testPortal: { state: 'not_offered', attempt: 'none' }, gmail: { state: 'ready' }, ...change });
+
+it('shows the posting beside the form and disables Gmail with its reason', async () => {
+  const { adapter } = waysDelivery(() => ({ kind: 'unsupported' }), () => campaignWays({ gmail: { state: 'no_published_address' } }));
+  await flush();
+  expect(key('email')!.disabled).toBe(true);
+  expect(document.getElementById(key('email')!.getAttribute('aria-describedby')!)!.textContent)
+    .toBe('This posting publishes no application email address.');
+  expect(feedback()).toBe('Browser forms work only on Windows in this version of Kareero. Apply on the site yourself.');
+  expect(root.textContent).not.toContain('test portal');
+  named('Open the posting').click();
+  await flush();
+  expect(adapter.openPosting).toHaveBeenCalledWith({ kind: 'documents', operation: packet.operation });
+});
+
+it.each([
+  ['goal_applications', 'this goal', 'It is listed under Applications of this goal.', 'Open that goal’s applications'],
+  ['gmail_approvals', 'this goal', 'It is listed under Manage Gmail approvals of this goal.', 'Open Manage Gmail approvals'],
+  ['test_portal_applications', 'this goal', 'It is a test portal attempt, listed under Applications.', 'Open Applications'],
+] as const)('names where an earlier application is listed (%s) when it refuses to open a form', async (listed, _goal, where, label) => {
+  const earlier = { listed, goalId: id(3), goalTitle: 'Synthetic goal', confirmed: true };
+  let recorded = false;
+  const { around } = waysDelivery(command => {
+    if (command.action === 'status') return { kind: 'ready' };
+    recorded = true;
+    throw { code: 'duplicate_application' };
+  }, () => campaignWays(recorded ? { earlier: { applications: [earlier], complete: true } } : {}));
+  await flush();
+  click('open');
+  await flush();
+  expect(feedback()).toBe(`An application for this job is already recorded. Nothing was filled in or sent. ${where} It was confirmed as sent. Choose ${label}.`);
+  expect(key('email')!.disabled).toBe(true);
+  named(label).click();
+  expect(around.open).toHaveBeenCalledWith(earlier, named(label));
+});
+
+it('names the place of an earlier application when it refuses a submission', async () => {
+  const earlier = { listed: 'gmail_approvals' as const, goalId: id(90), goalTitle: 'Synthetic other goal', confirmed: false };
+  // The other application is recorded while this form is open.
+  let recorded = false;
+  waysDelivery(command => {
+    if (command.action === 'open') return letter;
+    if (command.action === 'review') return { ...review, kind: 'review' };
+    if (command.action === 'place') return { ...review, revision: 3, kind: 'placed' };
+    if (command.action === 'submit') { recorded = true; throw { code: 'duplicate_application' }; }
+    return { kind: 'ready' };
+  }, () => campaignWays(recorded ? { earlier: { applications: [earlier], complete: true } } : {}));
+  await flush();
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  click('submit');
+  await flush();
+  expect(feedback()).toContain('Look at the earlier application before you do anything with this form. It is listed under Manage Gmail approvals of your goal “Synthetic other goal”. It is not confirmed as sent. Choose Open Manage Gmail approvals.');
+  expect(named('Open Manage Gmail approvals')).toBeDefined();
+});
+
+it('opens the browser form of other saved documents from the earlier application', async () => {
+  const other = { packetVersionId: id(70), reviewDigest: digest };
+  const { openOtherForm, around } = waysDelivery(() => ({ kind: 'ready' }), () => campaignWays({ earlier: {
+    applications: [{ listed: 'form_page', goalId: id(3), goalTitle: null, confirmed: false, packet: other }], complete: true } }));
+  await flush();
+  named('Open that browser form').click();
+  expect(openOtherForm).toHaveBeenCalledWith(other);
+  expect(around.open).not.toHaveBeenCalled();
+});
+
+const otherEarlier = { listed: 'gmail_approvals' as const, goalId: id(3), goalTitle: 'Synthetic goal', confirmed: true };
+const withEarlier = () => campaignWays({ earlier: { applications: [otherEarlier], complete: true } });
+
+it.each(['ready', 'can_inspect', 'needs_pairing'] as const)(
+  'offers no new form from %s while an earlier application is recorded', async kind => {
+    waysDelivery(() => kind === 'can_inspect' ? { kind, origin } : { kind }, withEarlier);
+    await flush();
+    for (const name of ['open', 'inspect', 'pair']) expect(key(name)).toBeNull();
+    expect(feedback()).toBe('Kareero will not open a browser form for this job while an application for it is recorded.');
+    click('check');
+    await flush();
+    for (const name of ['open', 'inspect', 'pair']) expect(key(name)).toBeNull();
+    expect(named('Open Manage Gmail approvals')).toBeDefined();
+  });
+
+it('says beside the disabled Gmail button why it cannot be used', async () => {
+  waysDelivery(() => ({ kind: 'ready' }), () => campaignWays({ gmail: { state: 'no_published_address' } }));
+  await flush();
+  const reason = document.getElementById(key('email')!.getAttribute('aria-describedby')!)!;
+  expect(reason.textContent).toBe('This posting publishes no application email address.');
+  expect(reason.nextElementSibling).toBe(key('email')!.parentElement);
+  expect(root.textContent!.split(reason.textContent!)).toHaveLength(2);
+});
+
+it('says on the page that a browser form of other documents could not be opened', async () => {
+  const other = { packetVersionId: id(70), reviewDigest: digest };
+  waysDelivery(() => ({ kind: 'ready' }), () => campaignWays({ earlier: {
+    applications: [{ listed: 'form_page', goalId: id(3), goalTitle: null, confirmed: false, packet: other }], complete: true } }),
+  vi.fn(async () => false));
+  await flush();
+  named('Open that browser form').click();
+  await flush();
+  expect([...root.querySelectorAll('[role="status"]')].map(node => node.textContent))
+    .toContain('Kareero could not open that browser form.');
+});
+
+it('names the place once the ways are read after a refusal which could not read them', async () => {
+  let refused = false;
+  let broken = true;
+  waysDelivery(command => {
+    if (command.action === 'open') return letter;
+    if (command.action === 'review') return { ...review, kind: 'review' };
+    if (command.action === 'place') { refused = true; throw { code: 'duplicate_application' }; }
+    return { kind: 'ready' };
+  }, () => {
+    if (refused && broken) throw new Error('Synthetic unread ways');
+    return refused ? withEarlier() : campaignWays();
+  });
+  await flush();
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(feedback()).toContain('Choose Read the ways again.');
+  broken = false;
+  named('Read the ways again').click();
+  await flush();
+  expect(feedback()).not.toContain('Read the ways again');
+  expect(feedback()).toContain('It is listed under Manage Gmail approvals of this goal.');
+});
+
+it('reads the ways again after a later check of the vacancy', async () => {
+  let recent = false;
+  const answer = () => ({ campaignId: id(1), assessmentId: id(2), host: 'jobs.example', recent,
+    found: 'unchanged' as const, replaced: false, checkedAt: '2026-12-01T00:00:00.000Z' });
+  const vacancyCheck = { read: vi.fn(async () => answer()), check: vi.fn(async () => { recent = true; return answer(); }) };
+  const adapter = { read: vi.fn(async () => campaignWays({ gmail: { state: recent ? 'ready' : 'vacancy_check_needed' } })),
+    openPosting: vi.fn(async () => {}) };
+  close = mountApplicationDelivery(root, { packet, vacancyCheck: vacancyCheck as unknown as VacancyCheckAdapter, ways: adapter,
+    deliver: async context => ({ context, state: { kind: 'ready' } }), onReviewEmail: vi.fn(), onBack: vi.fn(),
+    onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(40), deadlineMs: 100 }).dispose;
+  await flush();
+  expect(key('email')!.disabled).toBe(true);
+  named('Check this vacancy again').click();
+  await flush();
+  expect(key('email')!.disabled).toBe(false);
 });
