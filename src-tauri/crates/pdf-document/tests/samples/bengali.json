@@ -1,0 +1,34 @@
+{
+ "sample": "bengali",
+ "script": "Bengali",
+ "language": "bn",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Bengali"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "তানিয়া বনরূপা"},
+  {"style": "body", "text": "অফিস ব্যবস্থাপক, ভেলমোরা"},
+  {"style": "heading", "text": "অভিজ্ঞতা"},
+  {"style": "body", "text": "2021 - 2026, অফিস ব্যবস্থাপক, তামসারি কোম্পানি"},
+  {"style": "body", "text": "আমি একটি ছোট দলের প্রতিদিনের কাজ দেখি।"},
+  {"style": "body", "text": "আমি অর্ডার পরীক্ষা করি এবং গ্রাহকদের উত্তর দিই।"},
+  {"style": "heading", "text": "শিক্ষা"},
+  {"style": "body", "text": "2018, ব্যবসায় প্রশাসনে ডিপ্লোমা, অরভেনা কলেজ"},
+  {"style": "heading", "text": "ভাষা"},
+  {"style": "body", "text": "আমি বাংলা ও ইংরেজি বলি।"},
+  {"style": "body", "text": "গত বছর আমি একটি র\u200d্যালি আয়োজন করেছি।"}
+ ],
+ "letter": [
+  {"style": "title", "text": "তানিয়া বনরূপা"},
+  {"style": "body", "text": "প্রতি তামসারি কোম্পানি, ভেলমোরা"},
+  {"style": "body", "text": "শ্রদ্ধেয় শর্মিলা সেন,"},
+  {"style": "body", "text": "আমি আপনাদের কোম্পানিতে কাজ করতে চাই। আমার পাঁচ বছরের অভিজ্ঞতা আছে। আমি মার্চ থেকে কাজ শুরু করতে পারি। আমি একটি ছোট দলের প্রতিদিনের কাজ দেখি। আমি অর্ডার পরীক্ষা করি এবং গ্রাহকদের উত্তর দিই।", "may_wrap": true},
+  {"style": "body", "text": "আপনার সময়ের জন্য ধন্যবাদ।"},
+  {"style": "body", "text": "বিনীত,"},
+  {"style": "body", "text": "তানিয়া বনরূপা"}
+ ],
+ "hard_cases": [
+  {"name": "ra with ya-phala written with a zero width joiner", "code_points": "U+09B0 U+200D U+09CD U+09AF", "document": "cv", "line": 10}
+ ]
+}

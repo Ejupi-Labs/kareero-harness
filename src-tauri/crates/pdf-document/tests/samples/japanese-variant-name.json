@@ -1,0 +1,33 @@
+{
+ "sample": "japanese-variant-name",
+ "script": "Japanese",
+ "language": "ja",
+ "regional_form": "JP",
+ "direction": "ltr",
+ "fonts": ["Noto Sans CJK JP"],
+ "breaks_without_space": true,
+ "cv": [
+  {"style": "title", "text": "葛\udb40\udd00城 結衣"},
+  {"style": "body", "text": "事務担当、ベルモラ市"},
+  {"style": "heading", "text": "職歴"},
+  {"style": "body", "text": "2021 - 2026、事務担当、タムサリ株式会社"},
+  {"style": "body", "text": "受付と書類の管理を担当しています。"},
+  {"style": "body", "text": "電話とメールに対応しています。"},
+  {"style": "heading", "text": "学歴"},
+  {"style": "body", "text": "2018、簿記の修了証、オルベナ専門学校"},
+  {"style": "heading", "text": "語学"},
+  {"style": "body", "text": "日本語を話せます。"}
+ ],
+ "letter": [
+  {"style": "title", "text": "葛\udb40\udd00城 結衣"},
+  {"style": "body", "text": "ベルモラ市 タムサリ株式会社 御中"},
+  {"style": "body", "text": "採用ご担当者様"},
+  {"style": "body", "text": "貴社で働きたいと考えております。事務の経験が三年あります。四月から勤務できます。受付と書類の管理を担当しています。電話とメールに対応しています。", "may_wrap": true},
+  {"style": "body", "text": "よろしくお願いいたします。"},
+  {"style": "body", "text": "よろしくお願いいたします。"},
+  {"style": "body", "text": "葛\udb40\udd00城 結衣"}
+ ],
+ "hard_cases": [
+  {"name": "ideographic variation selector in a name", "code_points": "U+845B U+E0100", "document": "cv", "line": 0}
+ ]
+}
