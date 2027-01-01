@@ -37,12 +37,15 @@ fn entry(account: &str) -> Entry {
 /// save for each format.
 fn earlier_first_save(profile: &Path) {
     let root = folder(profile);
-    let mut builder = fs::DirBuilder::new();
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
-    }
+        builder
+    };
     builder.create(&root).unwrap();
     let path = root.join(DATABASE);
     drop(new_file(&path).unwrap());
