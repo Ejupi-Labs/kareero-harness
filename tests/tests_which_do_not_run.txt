@@ -301,3 +301,7 @@ tests/application-delivery/test_controlled_receiver.py::KAREERO_TEST_PACKET_BINA
 tests/application-delivery/test_controlled_receiver.py::local TLS fixture requires OpenSSL
 tests/retained-cv/test_qualify_retained_cv.py::pdftotext
 tests/retained-cv/test_qualify_retained_cv.py::portable platform refusal applies outside Windows
+
+# Ignored on Windows only; the hosted Linux job runs it. The saved CV was made on Linux, and
+# the app accepts an edited CV only if the Word file it makes again is the same byte for byte.
+src-tauri/src/campaign_materials/earlier_documents_tests.rs::an_edited_cv_and_letter_open_with_the_same_words

@@ -372,7 +372,9 @@ fn read_edited(root: &Path) -> Value {
     })
 }
 
+// The edited CV is read only if its Word file can be made again byte for byte.
 #[test]
+#[cfg_attr(windows, ignore = "the saved edited CV was made on Linux")]
 fn an_edited_cv_and_letter_open_with_the_same_words() {
     let folder = copy(EDITED);
     let root = folder.path();
