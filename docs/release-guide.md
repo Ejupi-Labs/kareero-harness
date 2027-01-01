@@ -31,7 +31,9 @@ On every system, these do not carry over:
 
 The OpenAI API key, the Google client secret and the Gmail permission are not in the data folder. Kareero keeps them in your system's password store, so a copy on another computer or user account does not have them. Set those connections up again there in **Settings → Connections**.
 
-Portal passwords saved under **Settings → Portal passwords** are in the system's password store too, on Windows, Linux and macOS. The copy has the list of your sign-ins without their passwords, so enter each password again. On Windows, choose **Replace password** on that page. On Linux and macOS, run this in a terminal and follow its questions: `~/.local/bin/kareero-cli portal-passwords replace` on Linux, `/Applications/Kareero.app/Contents/MacOS/kareero-cli portal-passwords replace` on macOS.
+Portal passwords saved under **Settings → Portal passwords** are in the system's password store too, on Windows, Linux and macOS. A copy on another computer or user account has the list of your sign-ins without their passwords. Enter each password again there. On Windows, choose **Replace password** on that page. On Linux and macOS, run this in a terminal and follow its questions: `~/.local/bin/kareero-cli portal-passwords replace` on Linux, `/Applications/Kareero.app/Contents/MacOS/kareero-cli portal-passwords replace` on macOS.
+
+On Windows there is one exception: in such a copy, you cannot replace the password of a sign-in whose registration is prepared, pending or uncertain. Choose **Remove** for it. If it was prepared, you can then prepare the registration again. If it was pending or uncertain, make sure you have an account on the portal and know its password, then choose **Add sign-in**.
 
 ## Work from a saved goal
 
