@@ -1,9 +1,11 @@
 use crate::store_file::{StoreFile, directory_exists};
+use ordinary_store::{
+    first_save::{Found, OrdinaryStore},
+    save_durably,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
-    io::ErrorKind,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -14,6 +16,13 @@ use uuid::{Uuid, Version};
 
 const FILE: &str = "application-followup.sqlite3";
 const APPLICATION_ID: i64 = 0x4b464f4c;
+const STORE: OrdinaryStore<'static> = OrdinaryStore {
+    folder: "",
+    file_name: FILE,
+    application_id: APPLICATION_ID,
+    versions: &[1],
+    owner_only: true,
+};
 const OPERATIONS: &str = "CREATE TABLE followup_operations(
     sequence INTEGER PRIMARY KEY,
     operation_id TEXT NOT NULL UNIQUE,
@@ -305,7 +314,9 @@ impl FollowupStore {
         Self { dir: dir.into() }
     }
 
-    fn open(&self, write: bool) -> Result<Option<(Connection, StoreFile, bool)>> {
+    /// Open the follow-up. A reader finds nothing where nothing was saved, also
+    /// where the first save did not finish; a writer creates or fills it first.
+    fn open(&self, write: bool) -> Result<Option<(Connection, StoreFile)>> {
         let mut exists =
             directory_exists(&self.dir).map_err(|_| FollowupError::StoreUnavailable)?;
         if !exists && write {
@@ -315,50 +326,22 @@ impl FollowupStore {
         if !exists {
             return Ok(None);
         }
+        if write {
+            STORE
+                .create(&self.dir, |db| {
+                    db.execute_batch(OPERATIONS)?;
+                    db.execute_batch(BY_ATTEMPT)
+                })
+                .map_err(|_| FollowupError::StoreUnavailable)?;
+        } else if STORE.look(&self.dir) != Found::Store {
+            return Ok(None);
+        }
         let path = self.dir.join(FILE);
-        let empty = match fs::symlink_metadata(&path) {
-            Ok(m) => m.len() == 0,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                for suffix in ["-journal", "-wal", "-shm"] {
-                    if !fs::symlink_metadata(self.dir.join(format!("{FILE}{suffix}")))
-                        .is_err_and(|e| e.kind() == ErrorKind::NotFound)
-                    {
-                        return Err(FollowupError::StoreUnavailable);
-                    }
-                }
-                if !write {
-                    return Ok(None);
-                }
-                let mut options = OpenOptions::new();
-                options.create_new(true).write(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
-                }
-                match options.open(&path) {
-                    Ok(file) => drop(file),
-                    Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
-                    Err(_) => return Err(FollowupError::StoreUnavailable),
-                }
-                fs::symlink_metadata(&path)
-                    .map_err(|_| FollowupError::StoreUnavailable)?
-                    .len()
-                    == 0
-            }
-            Err(_) => return Err(FollowupError::StoreUnavailable),
-        };
         let bound =
             StoreFile::bind(&self.dir, FILE, true).map_err(|_| FollowupError::StoreUnavailable)?;
-        if empty
-            && !fs::symlink_metadata(self.dir.join(format!("{FILE}-journal")))
-                .is_err_and(|error| error.kind() == ErrorKind::NotFound)
-        {
-            return Err(FollowupError::StoreUnavailable);
-        }
         #[cfg(windows)]
         bound
-            .rollback_header(empty && write)
+            .rollback_header(false)
             .map_err(|_| FollowupError::StoreUnavailable)?;
         let flags = OpenFlags::SQLITE_OPEN_NOFOLLOW
             | if write {
@@ -370,14 +353,17 @@ impl FollowupStore {
         db.busy_timeout(Duration::from_millis(650))?;
         #[cfg(unix)]
         bound
-            .rollback_header(&db, empty && write)
+            .rollback_header(&db, false)
             .map_err(|_| FollowupError::StoreUnavailable)?;
-        Ok(Some((db, bound, empty)))
+        if write {
+            save_durably(&db, "main")?;
+        }
+        Ok(Some((db, bound)))
     }
 
     pub fn read(&self, owner: &OriginalApplication<'_>) -> Result<ApplicationFollowup> {
         owner.validate()?;
-        let Some((mut db, file, _)) = self.open(false)? else {
+        let Some((mut db, file)) = self.open(false)? else {
             return Ok(ApplicationFollowup::default());
         };
         let tx = db.transaction()?;
@@ -427,7 +413,7 @@ impl FollowupStore {
         owners: impl IntoIterator<Item = OriginalApplication<'a>>,
     ) -> Result<std::collections::BTreeMap<String, ApplicationReminder>> {
         let mut reminders = std::collections::BTreeMap::new();
-        let Some((mut db, file, _)) = self.open(false)? else {
+        let Some((mut db, file)) = self.open(false)? else {
             return Ok(reminders);
         };
         let tx = db.transaction()?;
@@ -457,7 +443,7 @@ impl FollowupStore {
         request: &FollowupRequest,
     ) -> Result<Option<FollowupReceipt>> {
         owner.request(request)?;
-        let Some((mut db, file, _)) = self.open(false)? else {
+        let Some((mut db, file)) = self.open(false)? else {
             return Ok(None);
         };
         let tx = db.transaction()?;
@@ -476,14 +462,8 @@ impl FollowupStore {
         request: &FollowupRequest,
     ) -> Result<FollowupReceipt> {
         owner.request(request)?;
-        let (mut db, file, empty) = self.open(true)?.ok_or(FollowupError::StoreUnavailable)?;
+        let (mut db, file) = self.open(true)?.ok_or(FollowupError::StoreUnavailable)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if empty && tx.pragma_query_value(None, "application_id", |r| r.get::<_, i64>(0))? == 0 {
-            tx.execute_batch(OPERATIONS)?;
-            tx.execute_batch(BY_ATTEMPT)?;
-            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            tx.pragma_update(None, "user_version", 1)?;
-        }
         table_schema(&tx)?;
         ensure_owner(&tx, owner)?;
         if let Some(recorded) = operation(&tx, owner, request)? {
@@ -530,6 +510,9 @@ impl FollowupStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    mod first_save;
 
     fn request(attempt_id: &str, change: FollowupChange) -> FollowupRequest {
         FollowupRequest {
