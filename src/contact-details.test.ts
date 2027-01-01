@@ -302,10 +302,12 @@ describe('discarding after a save which was not confirmed', () => {
       stored = { state: 'saved', revision: input.requestId, details: input.details };
       return result;
     });
+    const announce = vi.fn();
+    let next = 0;
     const profile = createCareerProfile({
       adapter: { list: async () => ({ ok: true, value: [] }), get: vi.fn(), confirm: vi.fn(), check: vi.fn() },
       contactDetails: { read: async () => stored, save }, applicantEnrollment: null, applicantReturn: null,
-      makeId: () => ids[0], deadlineMs: 50, onBack: vi.fn(),
+      makeId: () => ids[next++], deadlineMs: 50, onBack: vi.fn(), announce,
     });
     profile.mount(host);
     await flush();
@@ -315,7 +317,7 @@ describe('discarding after a save which was not confirmed', () => {
     await vi.advanceTimersByTimeAsync(60);
     expect(host.textContent).toContain('Kareero could not confirm that your contact details were saved.');
     const finish = async () => { reply.resolve({ outcome: 'refused', code: 'outcome_unknown' }); await flush(); };
-    return { profile, finish };
+    return { profile, finish, announce, save };
   }
 
   it('asks first, and keeps every word when the person says so', async () => {
@@ -342,6 +344,57 @@ describe('discarding after a save which was not confirmed', () => {
     expect(field('name').value).toBe('New Name');
     await press('Back to Career profile');
     expect(host.textContent).not.toContain('discarded');
+    v.profile.dispose();
+  });
+
+  const stillStands = 'The last save may still have taken effect.';
+
+  it('no longer asks after a later save is confirmed', async () => {
+    const v = await lateSave();
+    await v.finish();
+    v.save.mockImplementationOnce(async input => ({ outcome: 'saved', revision: input.requestId, details: input.details }));
+    await press('Save contact details');
+    expect(host.textContent).toContain('Contact details saved on this device.');
+    type('name', 'Third Name');
+    await press('Discard changes');
+    expect(host.textContent).not.toContain(question);
+    expect(host.textContent).not.toContain(stillStands);
+    expect(host.textContent).toContain('Your unsaved changes to the contact details were discarded.');
+    v.profile.dispose();
+  });
+
+  it('no longer asks once the saved details are read again', async () => {
+    const v = await lateSave();
+    await press('Discard changes');
+    await press('Discard what I typed');
+    await v.finish();
+    await press('Name and contact details');
+    type('name', 'Third Name');
+    await press('Discard changes');
+    expect(host.textContent).not.toContain(question);
+    expect(host.textContent).not.toContain(stillStands);
+    v.profile.dispose();
+  });
+
+  it('says on Career profile that the save could not be confirmed, not that it was not made', async () => {
+    const v = await lateSave();
+    await v.finish();
+    await press('Back to Career profile');
+    expect(host.textContent).toContain('Kareero could not confirm that your contact details were saved.');
+    expect(host.textContent).not.toContain('changes which are not saved yet');
+    v.profile.dispose();
+  });
+
+  it.each([false, true])('says and announces that the last save may stand when the old words are typed back (asked first: %s)', async asked => {
+    const v = await lateSave();
+    await v.finish();
+    if (asked) await press('Discard changes');
+    type('name', 'Old Name');
+    v.announce.mockClear();
+    await press(asked ? 'Discard what I typed' : 'Discard changes');
+    expect(host.textContent).toContain(stillStands);
+    expect(host.textContent).not.toContain('What you typed was discarded.');
+    expect(v.announce).toHaveBeenCalledWith(expect.stringContaining(stillStands));
     v.profile.dispose();
   });
 

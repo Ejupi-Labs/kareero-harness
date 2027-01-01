@@ -253,6 +253,26 @@ function openCatalog() {
     setObservation: (value: typeof observation) => { observation = value; } };
 }
 
+it.each([
+  ['pending', 'This change of contact details is pending.'],
+  ['committed', 'Saved revision 2 with changed contact details.'],
+  ['unchanged', 'Contact details unchanged at revision 1.'],
+  ['refused', 'The change of contact details was refused.'],
+] as const)('names a %s change of contact details as one in History', async (state, said) => {
+  const history = openCatalog();
+  history.save.request.intent = { kind: 'use_details', contactDetails: null };
+  const requestId = history.save.request.requestId;
+  history.save.outcome = state === 'pending' ? { state } : state === 'refused' ? { state, reason: 'invalid_order' }
+    : state === 'unchanged' ? { state, revision: history.view.head }
+    : { state, revision: { ...history.view.head, ordinal: 2, parent: history.view.root, contactDetailsFrom: requestId,
+      operation: { operationId: requestId, reviewDigest: 'e'.repeat(64) } } };
+  await flush();
+  history.open(); history.finishDetail(); await flush();
+  history.click(history.button('Recover CV save')); await flush();
+  expect(history.root.textContent).toContain(said);
+  expect(history.root.textContent).not.toContain('order');
+});
+
 it('gives each mounted History a separate visible label for its own editable Review ID', async () => {
   const histories = [openCatalog(), openCatalog()];
   await flush();

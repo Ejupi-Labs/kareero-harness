@@ -104,10 +104,10 @@ export function createCareerProfile(options: Options) {
     onBack: () => { changeView('list'); render('contact-details'); },
     onDiscard: (dropped, saveMayStand) => {
       changeView('list');
-      message = saveMayStand ? 'What you typed was discarded. The last save may still have taken effect. Open Name and contact details to see what is saved.'
+      message = saveMayStand ? `${dropped ? 'What you typed was discarded. ' : ''}The last save may still have taken effect. Open Name and contact details to see what is saved.`
         : dropped ? 'Your unsaved changes to the contact details were discarded.' : '';
       render('contact-details');
-      if (dropped) announce(message);
+      if (message) announce(message);
     },
     onChange: () => { if (view === 'list') render(); },
     announce: text => { if (!disposed && container?.isConnected && view === 'contact') options.announce?.(text); },
@@ -171,7 +171,7 @@ export function createCareerProfile(options: Options) {
       const importCv = offersImport ? button('Bring in a CV', 'import-cv', true) : '';
       const importNote = offersImport ? '<p class="supporting">A CV file which you bring in is kept in Career documents. Its text is not added to your confirmed facts.</p>' : '';
       const contactAction = contact ? button(contact.unsaved() ? 'Resume contact details' : 'Name and contact details', 'contact-details', true) : '';
-      const contactNote = contact?.unsaved() && !applicationReturn ? '<p class="supporting">Your contact details have changes which are not saved yet. They are kept while Kareero is open.</p>' : '';
+      const contactNote = contact?.unsaved() && !applicationReturn ? `<p class="supporting">${contact.unconfirmed() ? 'Kareero could not confirm that your contact details were saved. What you typed' : 'Your contact details have changes which are not saved yet. They'} ${contact.unconfirmed() ? 'is' : 'are'} kept while Kareero is open.</p>` : '';
       const navigation = applicationReturn ? applicationBack :
         `${contactAction}${setupOffered ? button(openApplicantSetupLabel,'applicant-setup',true) : ''}${returnAction}${chosenPageAction()}${button(backLabel,'back',true)}`;
       body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">${applicationReturn ? 'Choose what to include when you return.' : 'Keep what you have done alongside its source. You can start before choosing a goal.'}</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${returnAfterSave ? navigation + addFact : addFact + importCv + navigation}</div>${importNote}${contactNote}${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;

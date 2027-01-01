@@ -1,5 +1,6 @@
 import { exactOperation, sameValue, validOperation } from './campaign-cv-draft';
 import { sameIdentity } from './campaign-packet-row';
+import { isLaterVersion } from './document-lines';
 import { changedLetterSlots, validLetterRevision, type LetterDraftInput, type LetterRevision } from './campaign-letter-draft';
 import type { LetterRecovery } from './campaign-letter-recovery';
 import type { HistoryPage, MaterialOperation, MaterialReview, MaterialService } from './campaign-reviewed-material';
@@ -10,6 +11,8 @@ export type EarlierLetterReader = {
   list(before: string | null): Promise<{ letters: MaterialReview[]; nextBefore: string | null } | null>;
   revisions(source: MaterialReview, before: string | null): Promise<{ choices: EarlierLetterChoice[]; nextBefore: string | null } | null>;
   recheck(choice: EarlierLetterChoice): Promise<boolean>;
+  /** The last of the three calls above failed because only a newer version reads a record. */
+  needsLaterVersion?(): boolean;
 };
 
 type Reads = {
@@ -34,6 +37,8 @@ export function createEarlierLetterReader(goalId: string, target: MaterialReview
   let catalogueSequence = 0;
   let revisionSequence = 0;
   let revisionPage: RevisionPage | null = null;
+  let later = false;
+  const refused = (reason: boolean) => { later = reason; return null; };
 
   function standalone(review: MaterialReview) {
     return validOperation(review?.operation) && review.draft?.request?.kind === 'letter' &&
@@ -50,6 +55,7 @@ export function createEarlierLetterReader(goalId: string, target: MaterialReview
 
   async function exactSource(source: MaterialReview) {
     const reply = await reads.original(structuredClone(source.operation));
+    if (reply.outcome === 'unavailable' && reply.later) later = true;
     if (reply.outcome !== 'available' || reply.value.nextBefore !== null || reply.value.reviews.length !== 1) return false;
     const current = reply.value.reviews[0];
     // File custody can evolve independently of the original draft and its immutable attribution.
@@ -62,7 +68,10 @@ export function createEarlierLetterReader(goalId: string, target: MaterialReview
     // Retain the last presented cursor and ignore the outstanding reply.
     cancelPending() { catalogueSequence++; revisionSequence++; },
 
+    needsLaterVersion: () => later,
+
     async list(before) {
+      later = false;
       if (before !== null && nextBefore !== before) return null;
       const sequence = ++catalogueSequence;
       if (before === null) {
@@ -74,7 +83,8 @@ export function createEarlierLetterReader(goalId: string, target: MaterialReview
       try {
         if (!standalone(destination)) return null;
         const page = await reads.catalogue(before);
-        if (sequence !== catalogueSequence || page.outcome !== 'available') return null;
+        if (sequence !== catalogueSequence) return null;
+        if (page.outcome !== 'available') return refused(!!page.later);
         const { items, nextBefore: next } = page.value;
         if (!Array.isArray(items) || items.length > 20) return null;
 
@@ -96,12 +106,13 @@ export function createEarlierLetterReader(goalId: string, target: MaterialReview
         for (const letter of letters) sources.set(letter.operation.operationId, letter);
         nextBefore = next;
         return structuredClone({ letters, nextBefore });
-      } catch {
-        return null;
+      } catch (reason) {
+        return refused(isLaterVersion(reason));
       }
     },
 
     async revisions(source, before) {
+      later = false;
       try {
         const original = sources.get(source.operation.operationId);
         if (!original || !sameValue(original, source)) return null;
@@ -114,7 +125,8 @@ export function createEarlierLetterReader(goalId: string, target: MaterialReview
         if (!await exactSource(original) || sequence !== revisionSequence) return null;
         const recovery = reads.recovery(structuredClone(original.operation));
         const page = await recovery.history(before);
-        if (!page || page === 'later_version' || sequence !== revisionSequence) return null;
+        if (!page || sequence !== revisionSequence) return null;
+        if (page === 'later_version') return refused(true);
         const { saves, nextBefore: next } = page;
         if (saves.length > 10 || (next !== null && (saves.length !== 10 || next === before))) return null;
 
@@ -144,6 +156,7 @@ export function createEarlierLetterReader(goalId: string, target: MaterialReview
     },
 
     async recheck(choice) {
+      later = false;
       try {
         const state = revisionPage;
         const recorded = state?.choices.get(choice.input.requestId);
@@ -152,6 +165,7 @@ export function createEarlierLetterReader(goalId: string, target: MaterialReview
         if (!await exactSource(recorded.source) || sequence !== revisionSequence) return false;
         const recovery = reads.recovery(structuredClone(recorded.source.operation));
         const result = await recovery.check(structuredClone(recorded.input));
+        if (result.status === 'later_version') later = true;
         return sequence === revisionSequence && result.status === 'recorded' && !result.canContinue &&
           result.outcome.status === 'saved' && sameValue(result.outcome.revision, recorded.revision);
       } catch {

@@ -44,7 +44,7 @@ export function mountSavedCvPassageReview(doc: Document, options: Options) {
       label = 'Selected narrative';
       reference = 'Version ' + source.fileVersionId + ' · SHA-256 ' + source.contentDigest;
     }
-    return [{ number: index + 1, text,
+    return [{ number: index + 1, text, contact: source.kind === 'contact_details',
       origin: equivalent ? label + ' · Equivalent Unicode text' : label, reference }];
   });
   if (!passages.length) return null;
@@ -92,7 +92,6 @@ export function mountSavedCvPassageReview(doc: Document, options: Options) {
   const position = element('h5');
   const words = element('p');
   words.dataset.passageText = '';
-  words.lang = options.language;
   words.dir = 'auto';
   const origin = element('p');
   origin.dataset.passageSource = '';
@@ -187,6 +186,9 @@ export function mountSavedCvPassageReview(doc: Document, options: Options) {
     const passage = passages[at];
     position.textContent = 'Paragraph ' + passage.number + ' of ' + paragraphCount;
     words.textContent = passage.text;
+    // The person's contact details are not in the language of the document.
+    if (passage.contact) words.removeAttribute('lang');
+    else words.lang = options.language;
     origin.textContent = passage.origin;
     referenceText.textContent = passage.reference;
     reference.hidden = !passage.reference;

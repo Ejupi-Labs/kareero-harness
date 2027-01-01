@@ -303,11 +303,11 @@ export function createContactDetailsPage(options: Options) {
     event.preventDefault();
     void save();
   }
-  function discard(saveMayStand?: true) {
+  function discard() {
     const dropped = !same(draft, base);
     draft = editable(base);
     message = ''; problem = null; asking = false;
-    if (saveMayStand) options.onDiscard(dropped, saveMayStand);
+    if (unconfirmedSave) options.onDiscard(dropped, true);
     else options.onDiscard(dropped);
   }
 
@@ -324,7 +324,7 @@ export function createContactDetailsPage(options: Options) {
     } else if (chosen === 'keep') {
       asking = false;
       render('discard');
-    } else if (chosen === 'confirm-discard') discard(true);
+    } else if (chosen === 'confirm-discard') discard();
     else if (chosen === 'retry') { render('heading'); void load(); }
     else if (chosen === 'replace' && elsewhere) {
       replaces = elsewhere.replaces; damaged = !elsewhere.details; elsewhere = null;
@@ -340,6 +340,8 @@ export function createContactDetailsPage(options: Options) {
 
   return {
     unsaved,
+    /** No answer told whether the last save took effect. */
+    unconfirmed: () => unconfirmedSave,
     mount(element: HTMLElement) {
       container = element;
       element.addEventListener('input', onInput);

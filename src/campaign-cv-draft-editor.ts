@@ -410,8 +410,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     if (intent.kind === 'reorder') return sameGroups(parent.order, next) &&
       (!view.head.sectionMembershipDigest || !!parent.sectionMembershipDigest);
-    // This editor makes no such request, and one which can no longer be saved is not made again.
-    if (intent.kind === 'use_details') return false;
+    // Nothing here makes a change of contact details, and reapplying one asks for an order.
+    if (!changesMembership(intent)) return false;
     const target = intent.target;
     return parent.order.some(ref => sameSection(ref, target)) && sameOrder(withoutSection(parent.order, target), next)
       && (next.length > 0 || !!view.review.draft.request.narrative);
@@ -523,12 +523,24 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     recovery.heldOrders(view).length === 1 && !!sectionComparison?.proposal;
   const conflict = () => pending && advisory?.head && !exactOperation(advisory.head.operation, pending.request.parent) ? advisory.head : null;
   const selectedSave = () => pending?.request.requestId ?? checkedReceipt?.request.requestId;
+  const retainedWords = (request: OrderRequest) => request.intent.kind === 'use_details'
+    ? 'Your change of contact details is retained.' : 'Your intended order is retained.';
+  const checkingWords = (request: OrderRequest) => request.intent.kind === 'use_details'
+    ? 'Checking the change of contact details…' : 'Checking the saved order…';
+  const passedWords = 'The CV was saved again after this change of contact details, so it holds no other change back.';
+  // A change of contact details which the CV has passed can never be saved, so
+  // the page lets go of it as soon as it knows, whether or not a check answers.
+  function releasePassedChange(operation: PendingOrder | null) {
+    if (!operation || pending !== operation || !passedDetailsChange(operation.request, view)) return false;
+    pending = null; advisory = null; readingOverLocalMoves = false;
+    return true;
+  }
   const selectingHeld = () => busy || checkingRestoreSources || confirming || !!filePending || (pending ? !pending.digest && !changesMembership(pending.request.intent) : dirty());
 
   function saveStatus(save: OrderSave) {
     if (save.request.intent.kind === 'use_details') switch (save.outcome.state) {
       case 'pending': return 'Pending change of contact details';
-      case 'committed': return `Saved revision ${save.outcome.revision.ordinal}`;
+      case 'committed': return `Saved revision ${save.outcome.revision.ordinal} with changed contact details`;
       case 'unchanged': return `Contact details unchanged at revision ${save.outcome.revision.ordinal}`;
       case 'refused': return 'Change of contact details refused';
     }
@@ -1691,8 +1703,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return `edit-wording-${target.factId}-${target.factRevision}-${target.emittedOrdinal}`;
   }
 
+  /** The last read of the saved draft was refused because only a newer version reads it. */
+  let headNeedsLaterVersion = false;
   async function readHead(lastKnown: DraftView) {
     const result = await service.read(binding.scope.context, binding.draftId);
+    headNeedsLaterVersion = !result.ok && isLaterVersion(result.reason);
     if (disposed || !result.ok || !result.value || !validDraftView(result.value, binding.scope.context, options.reviewIsValid, binding)
         || !exactOperation(result.value.root, lastKnown.root) || result.value.requests.saves.some(save => !matchesConfirmedSave(save))) return null;
     const current = result.value;
@@ -1862,6 +1877,13 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     previewOmissionUndo = false;
     advisory = null; sectionComparison = undefined; orderComparison = undefined;
+    if (outstanding && passedDetailsChange(save.request, view)) {
+      pending = null; checkedReceipt = null;
+      if (!readingOverLocalMoves) order = [...view.head.order];
+      sayCheck(`${passedWords} Check this save to recover its result.`);
+      render('recover-save-' + save.request.requestId, `select-${save.request.requestId}`);
+      return;
+    }
     if (outstanding) {
       pending = recovery.pending.get(save.request.requestId) ?? null;
       if (!pending) return;
@@ -2226,7 +2248,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const loaded = await reload();
     if (disposed) return;
     busy = false; refreshRequired = !loaded;
-    say(loaded ? `Current draft refreshed. Saved revision ${view.head.ordinal}.` : 'The saved draft is unavailable. Try refreshing again.');
+    if (loaded) releasePassedChange(pending);
+    say(loaded ? `Current draft refreshed. Saved revision ${view.head.ordinal}.`
+      : headNeedsLaterVersion ? laterVersionWords : 'The saved draft is unavailable. Try refreshing again.');
     render(loaded ? 'result' : origin, origin);
   }
 
@@ -2361,8 +2385,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (!loaded) unsettledHeadReceipt = outcome.revision;
       pending = null;
       checkedReceipt = keepCheck ? result : null;
-      const receipt = outcome.state !== 'unchanged' ? `Saved revision ${outcome.revision.ordinal}.`
-        : result.request.intent.kind === 'use_details' ? 'Contact details unchanged.' : 'Order unchanged.';
+      const receipt = outcome.state === 'unchanged'
+        ? result.request.intent.kind === 'use_details' ? 'Contact details unchanged.' : 'Order unchanged.'
+        : `Saved revision ${outcome.revision.ordinal}${result.request.intent.kind === 'use_details' ? ' with changed contact details' : ''}.`;
       const newer = loaded && view.head.ordinal > outcome.revision.ordinal;
       steadyOrder = canKeepOrderPosition();
       if (steadyOrder && submission && !conflictingHistory &&
@@ -2403,7 +2428,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   async function checkTerminal(save: OrderSave) {
     if (busy) return;
     const publish = save.request.intent.kind === 'reorder' ? feedback.begin() : undefined;
-    busy = true; orderProgress = sayCheck('Checking the saved order…'); render();
+    busy = true; orderProgress = sayCheck(checkingWords(save.request)); render();
     watchSectionSave('order-check', save);
     const response = await service.check({ binding, requestId: save.request.requestId });
     if (disposed) return;
@@ -2428,6 +2453,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     sayCheck(sameValue(result?.save?.outcome, save.outcome) ? `${saveStatus(save)}.`
       : result?.observation === 'unobserved' ? 'No record was found for this exact save. Check again.'
+        : !response.ok && isLaterVersion(response.reason) ? laterVersionWords
         : 'The recorded result could not be read. Check this save again.', owned);
     render(undefined, undefined, false, owned ? undefined : 'preserve');
   }
@@ -2552,7 +2578,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const text = receipt ? `This ${named} is pending. Check this save before continuing.`
       : !result.ok && isLaterVersion(result.reason) ? laterVersionWords
       : !result.ok && result.reason === 'stale_evidence'
-        ? `Source evidence changed. Your ${request.intent.kind === 'use_details' ? 'request' : 'intended order'} is retained.`
+        ? `Source evidence changed. ${retainedWords(request)}`
         : `The ${named} is unconfirmed. Check this save before continuing.`;
     reportOrder(text, { outcome: receipt ? 'save_pending' : 'save_unconfirmed' }, () => renderOrderResult('order-check', origin, request, reapplyingOrder), publish);
   }
@@ -2773,7 +2799,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     // A stale parent continues the same order decision. Keep its progress
     // publication and the control that owns the reading checkpoint.
     if (origin !== 'order-save' && !reapplyingOrder && feedback.current() && orderProgress?.current() !== false) {
-      orderProgress = sayCheck('Checking the saved order…');
+      orderProgress = sayCheck(checkingWords(operation.request));
       if (source) {
         orderDecisionDestination = 'order-check';
         render('order-check', source, false, 'preserve', undefined, { waitingCheck: operation.request });
@@ -2843,12 +2869,18 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         ? 'This section save is unconfirmed. Refresh the saved CV draft or check again.'
         : 'This save is pending. Check the unconfirmed section change first.';
       else if (advisory?.head && advisory.evidence === 'current') message = 'This save is pending. You can continue it.';
-      else if (advisory?.evidence === 'stale_evidence') message = 'This save is pending. Source evidence changed. Your intended order is retained.';
-      else message = 'This save is pending. Current evidence is unavailable. Your intended order is retained.';
-    } else if (checked?.observation === 'unobserved') {
-      message = changesMembership(operation.request.intent) ? await noAdmission(operation)
-        : 'No record was found for this exact save. Your intended order is retained. Check again.';
-    } else message = 'This save could not be read. Your intended order is retained. Check again.';
+      else if (advisory?.evidence === 'stale_evidence') message = `This save is pending. Source evidence changed. ${retainedWords(request)}`;
+      else message = `This save is pending. Current evidence is unavailable. ${retainedWords(request)}`;
+    } else {
+      const unobserved = checked?.observation === 'unobserved';
+      const later = !result.ok && isLaterVersion(result.reason);
+      const found = later ? laterVersionWords
+        : unobserved ? 'No record was found for this exact save.' : 'This save could not be read.';
+      if (releasePassedChange(operation)) message = `${found} ${passedWords}`;
+      else if (later) message = laterVersionWords;
+      else if (unobserved && changesMembership(request.intent)) message = await noAdmission(operation);
+      else message = `${found} ${retainedWords(request)} Check again.`;
+    }
     await finishSectionRead();
     if (disposed) return;
     if (orderComparison?.ready && pending === operation) renew?.();

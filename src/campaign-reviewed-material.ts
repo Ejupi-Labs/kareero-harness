@@ -1759,7 +1759,12 @@ export function createCampaignReviewedMaterial(options: Options) {
     const exactOriginal = original?.draft?.request?.kind === 'letter' && validCurrentReview(original, null, undefined, true) &&
       sameMaterialReview(original, known);
     if (result && 'later' in result) {
-      if (requestedView === viewIntent) report(laterVersionWords, false);
+      if (known.localLetter || selectedReview.localLetter) {
+        // The letter leaves the screen first, then its line says why.
+        withholdLocalLetter(root, known, ownsView);
+        const line = root.querySelector(`[data-material-focus="open-${known.operation.operationId}"] ~ [data-letter-open-feedback], [data-local-read-unavailable]`);
+        if (line) line.textContent = laterVersionWords;
+      } else if (requestedView === viewIntent) report(laterVersionWords, false);
       return;
     }
     if ((known.localLetter || selectedReview.localLetter) && (!original || !exactOriginal ||

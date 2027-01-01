@@ -222,7 +222,8 @@ describe('each page reader', () => {
     newer.draft.contactDetails = { version: '1', name: 'Noa Example', lines: [] };
     const sections = compareSavedSections(approved, words(approved), documentLines(newer.draft));
     expect(sections.kind === 'compared' && sections.changes).toEqual([expect.objectContaining({
-      wording: true, earlier: { position: 1, paragraphs: contact }, current: { position: 1, paragraphs: ['Noa Example'] },
+      wording: true, earlier: { position: 1, paragraphs: contact, contact: true },
+      current: { position: 1, paragraphs: ['Noa Example'], contact: true },
     })]);
   });
 });

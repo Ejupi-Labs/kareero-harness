@@ -110,6 +110,14 @@ it('holds an unavailable destination before reading earlier letters and keeps ma
   expect(ui.button('Save letter draft')?.getAttribute('aria-disabled')).toBe('false');
 });
 
+it('says when only a newer version reads the earlier letters', async () => {
+  const ui = setup();
+  Object.assign(ui.reader, { needsLaterVersion: () => true });
+  ui.reader.list.mockResolvedValue(null as never);
+  await ui.click(opener);
+  expect(ui.host.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
+});
+
 it('does not disclose a late catalogue after typing or entering a different visit', async () => {
   const ui = setup();
   const pending = deferred<Awaited<ReturnType<EarlierLetterReader['list']>>>();

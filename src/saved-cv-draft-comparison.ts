@@ -1,5 +1,5 @@
 import { sameValue, type DraftView } from './campaign-cv-draft';
-import type { DocumentLine } from './document-lines';
+import { contactCaption, type DocumentLine } from './document-lines';
 import type { SavedBinding } from './saved-cv-inspection-contract';
 import type { SavedCvReceipts } from './saved-cv-receipt';
 import { compareSavedSections, type SectionComparison } from './saved-cv-section-changes';
@@ -59,13 +59,16 @@ export function presentDraftComparison(result: HTMLElement, summary: HTMLElement
   line(result, 'p', `Saved Word · ${file}`).className = 'supporting';
   line(result, 'p', 'Only saved text and order are compared. Unsaved edits and page layout are excluded.').className = 'supporting';
 
-  function side(pair: HTMLElement, name: string, data: { position: number; paragraphs: string[] } | null) {
+  // The first `contactLines` are the person's contact details, which are not in the document's language.
+  function side(pair: HTMLElement, name: string, data: { position: number; paragraphs: string[]; contact?: true } | null,
+    contactLines = data?.contact ? data.paragraphs.length : 0) {
     const column = doc.createElement('div'); pair.append(column);
-    line(column, 'strong', data ? `${name} · Paragraph ${data.position}` : name);
+    line(column, 'strong', !data ? name : `${name} · Paragraph ${data.position}${data.contact ? ' · Your contact details' : ''}`);
     if (!data) { line(column, 'p', 'Not included'); return; }
-    for (const text of data.paragraphs) {
+    if (contactLines && !data.contact) column.append(contactCaption(doc));
+    for (const [index, text] of data.paragraphs.entries()) {
       const row = line(column, 'p', text);
-      row.lang = language;
+      if (index >= contactLines) row.lang = language;
       row.dir = 'auto';
       row.dataset.savedCvParagraph = 'body';
     }
@@ -82,8 +85,8 @@ export function presentDraftComparison(result: HTMLElement, summary: HTMLElement
 
   if (sections.kind === 'unpaired') {
     const columns = pair('Complete text in reading order');
-    side(columns, 'Saved Word', { position: 1, paragraphs: sections.earlier });
-    side(columns, 'Current draft', { position: 1, paragraphs: sections.current });
+    side(columns, 'Saved Word', { position: 1, paragraphs: sections.earlier }, sections.earlierContact);
+    side(columns, 'Current draft', { position: 1, paragraphs: sections.current }, sections.currentContact);
     return;
   }
   for (const change of sections.changes) {
