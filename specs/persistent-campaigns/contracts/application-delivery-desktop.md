@@ -62,7 +62,7 @@ A packet page offers only ways which work for its job. It asks one native read w
 
 A second native command opens the official posting. It takes the same saved packet, never an address sent by the page, opens only the `https` address saved with that packet and sends nothing. A packet without such an address is refused as `source_unavailable`, a browser which does not open as `open_unavailable`.
 
-Each way is answered with a state. The page puts the state into words.
+Each way is answered with a state. The page puts the state into words. The read does not look at excluded employers or at the Gmail account: the review of a message and the opening of a form ask about those, each with its own question.
 
 **Gmail**
 
@@ -77,11 +77,30 @@ Each way is answered with a state. The page puts the state into words.
 | `vacancy_check_needed` | The last check of the posting is older than 24 hours, so it has to be checked again first | no |
 | `vacancy_unavailable` | Kareero can no longer confirm the vacancy from its saved assessment | no |
 | `documents_changed` | The saved documents or the facts behind them changed, or a newer version exists | no |
+| `unsupported_attachments` | Gmail sending cannot take these files. It takes at most 8 PDF or Word files, 10 MB together, whose names use only plain Latin letters, digits, spaces and common signs, without a semicolon or a quotation mark. The limit counts the message too, so files close to it can still be refused at the review | no |
 | `documents_local` | The packet holds an edited copy which stays on this computer | no |
 | `campaign_packet_needed` | An older packet of a vacancy from an official source, which is sent only with documents saved from a search for it | no |
 | `unreadable` | Kareero could not read what it needs to answer | no |
 
-**Browser form.** `not_offered` (every packet which is not of a Campaign job), `unsupported_here` (a system without browser forms), `needs_setup`, `to_inspect`, `ready`, `no_supported_form`, `filled` (a form for this job is filled in, or may be, and was neither submitted nor stopped), `documents_local`, `documents_changed`, `vacancy_closed`, `vacancy_changed` and `unreadable`. Opening a form sends nothing, so an old check does not hold it back.
+**Browser form.** The form runs the same check of the saved documents as Gmail, and asks what the browser host asks about the saved job before it requests a tab. A job which that host would refuse is never answered as needing setup or inspection, or as ready. Opening a form sends nothing, so an old check does not hold it back.
+
+| State | Meaning and sentence | Usable |
+|---|---|---|
+| `ready` | The form of this job was inspected and can be opened | yes |
+| `to_inspect` | The form has to be inspected first | yes |
+| `needs_setup` | Kareero Companion has to be set up in Chrome first | yes |
+| `filled` | A form for this job is filled in, or may be, and was neither submitted nor stopped | no new form |
+| `attempt_recorded` | A form of these saved documents was stopped or submitted. The page of the form shows that record and opens no new form | no new form |
+| `not_offered` | Every packet which is not of a Campaign job | no |
+| `unsupported_here` | A system without browser forms | no |
+| `no_supported_form` | Kareero cannot fill in the application page of this job. It fills in only Lever pages outside Lever's European service, whose address has no query and no fragment | no |
+| `search_plan_inactive` | The search plan which found this job allows no form now: it was paused, revoked or renewed | no |
+| `documents_local` | As for Gmail | no |
+| `documents_changed` | As for Gmail | no |
+| `vacancy_closed` | As for Gmail | no |
+| `vacancy_changed` | As for Gmail | no |
+| `vacancy_unavailable` | As for Gmail. A changed fact which the assessment used is one cause | no |
+| `unreadable` | As for Gmail: a store of documents or goals which cannot be read never reads as changed documents or as a lost vacancy | no |
 
 **Official posting.** `ready` with the saved address, or `no_address`.
 
