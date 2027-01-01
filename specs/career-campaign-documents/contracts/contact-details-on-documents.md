@@ -237,7 +237,7 @@ Among the prepared files which go out, each must have a name, and an email or a 
 
 ## Never in a request
 
-The details never enter a request to a model, a search or a provider which Kareero writes. Besides Career profile, the preparation of a document and the request for new details in a saved CV draft read the file, and the pages read it to say what changed. A test saves unusual marker text, prepares documents which carry it, captures every request and finds no marker.
+The details never enter a request to a model, a search or a provider which Kareero writes. Besides Career profile, the preparation of a document and the request for new details in a saved CV draft read the file, and the pages read it to say what changed. A test saves unusual marker text, captures the requests of an Agent turn, a role proposal, an online search, a model assessment and a local letter, and finds no marker. The addresses of job listings and of reply searches are built from reviewed addresses and IDs alone and have no such test.
 
 A document which the person sends, for example as an attachment by Gmail or in a browser form, does carry the details. That is the document and not a request which Kareero writes.
 
@@ -300,7 +300,7 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | A new CV, letter and personal letter carry the saved details once and as typed; none or cleared details give the same bytes as before; unreadable or too long details record nothing; a repeated request answers without reading them | Native tests with invented details |
 | The pages say what Kareero did not add, what changed and when the name appears twice, open the page of details and return, and say a refusal | Page tests with invented details |
 | A saved CV draft takes new details with one press, and a refusal says that the CV was not changed | Page tests |
-| No request to a model, a search or a provider holds marker text saved as details, and the check fails when the details are added to a captured request | Native test which captures each request |
-| An earlier version reads a record with the block or with a request for new details as one held row and changes nothing | Native test which forgets the new fields |
+| The requests of an Agent turn, a role proposal, an online search, a model assessment and a local letter hold no marker text saved as details, and the check fails when the details are added to a captured request | Native tests which capture each request |
+| An earlier version reads a record with the block or with a request for new details as one held row and changes nothing | Native test which forgets the names of the new fields |
 | The pages of CVs, letters, packets, document history and saved files say the sentence above when a read, a save or a check answers `later_version` | Page tests |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |
