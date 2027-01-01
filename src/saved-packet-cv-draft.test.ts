@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { fixtureId as id } from './campaign-cv-draft.test-fixture';
+import { documentLines } from './document-lines';
 import { createNativeSavedPacketCvService } from './native-saved-campaign-packet-cv';
 import { savedPacketCvDraftFixture as fixture } from './saved-campaign-packet-cv.test-fixture';
 
@@ -54,6 +55,18 @@ it('pins the exact packet and original operation around two checked draft reads 
     [draftRead, { input: { context, draftId: current.binding.draftId, review: original.review.operation } }],
     candidate,
   ]);
+});
+
+it('compares the contact details of the packet file with those of the current draft', async () => {
+  const { call: _, compare, original, current, matched } = scenario();
+  original.review.draft.contactDetails = { version: '1', name: 'נועה Example', lines: [] };
+  current.review.draft.contactDetails = { version: '1', name: 'Noa Example', lines: [] };
+  matched.paragraphs = documentLines(original.review.draft)
+    .map(({ style, text, provenance }) => ({ style, text, source: provenance, equivalent: false })) as typeof matched.paragraphs;
+  expect(await compare(original, () => true)).toMatchObject({ state: 'ready', sections: { kind: 'compared', changes: expect.arrayContaining([
+    expect.objectContaining({ wording: true, earlier: { position: 1, paragraphs: ['נועה Example'], contact: true },
+      current: { position: 1, paragraphs: ['Noa Example'], contact: true } }),
+  ]) } });
 });
 
 it('tells an unlinked file from the same original after its exact revision is taken over', async () => {

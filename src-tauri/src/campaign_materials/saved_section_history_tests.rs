@@ -159,7 +159,9 @@ fn historical_reordered_wording_rebuilds_only_the_rooted_second_occurrence() {
     assert_eq!(draft.to_string(), "822b7117-c4bb-49e6-9786-c0e59f660e34");
     assert_eq!(original, &root.operation);
     assert_eq!(
-        wording.rebuild(&root.draft, &reordered.draft).unwrap(),
+        wording
+            .rebuild(&root.draft, &reordered.draft, None)
+            .unwrap(),
         reordered.draft
     );
 }

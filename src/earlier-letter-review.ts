@@ -3,6 +3,7 @@ import type { MaterialReview } from './campaign-reviewed-material';
 import { changedLetterSlots, letterSlots, sameLetterOperation, validLetterRevision, validWording,
   type LetterSlot, type LetterWording } from './campaign-letter-draft';
 import type { EarlierLetterChoice, EarlierLetterReader } from './earlier-letter-wording';
+import { laterVersionWords } from './document-lines';
 
 type Editor = {
   available: () => boolean;
@@ -150,7 +151,7 @@ export function earlierLetterReview(doc: Document, target: MaterialReview, reade
       status.textContent = 'Reading earlier cover letters…';
       const response = await reader.list(letters.before).catch(() => null);
       if (!owns(ticket)) return;
-      if (!response) { failed('Earlier cover letters could not be confirmed.'); return; }
+      if (!response) { failed(reader.needsLaterVersion?.() ? laterVersionWords : 'Earlier cover letters could not be confirmed.'); return; }
       const focus = doc.activeElement === more || doc.activeElement === retry;
       busy = false; letters.started = true; letters.before = response.nextBefore;
       const first = rows.children.length;
@@ -200,7 +201,7 @@ export function earlierLetterReview(doc: Document, target: MaterialReview, reade
         const focus = doc.activeElement === more;
         busy = false; more.hidden = true; retry.hidden = false;
         more.removeAttribute('aria-disabled'); retry.removeAttribute('aria-disabled');
-        status.textContent = 'Saved wording revisions could not be confirmed.';
+        status.textContent = reader.needsLaterVersion?.() ? laterVersionWords : 'Saved wording revisions could not be confirmed.';
         if (focus) retry.focus();
         return;
       }
@@ -251,7 +252,10 @@ export function earlierLetterReview(doc: Document, target: MaterialReview, reade
       updateSelection(); status.textContent = 'Checking the selected earlier wording…';
       const sourceConfirmed = await reader.recheck(choice).catch(() => false);
       if (!owns(ticket)) return;
-      if (!sourceConfirmed) { failed('The selected earlier wording could not be confirmed.'); return; }
+      if (!sourceConfirmed) {
+        failed(reader.needsLaterVersion?.() ? laterVersionWords : 'The selected earlier wording could not be confirmed.');
+        return;
+      }
       status.textContent = 'Checking the empty destination…';
       const targetConfirmed = await editor.check().catch(() => false);
       if (!owns(ticket)) return;

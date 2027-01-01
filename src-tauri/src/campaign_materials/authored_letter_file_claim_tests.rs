@@ -849,3 +849,107 @@ mod guarded_admission {
         });
     }
 }
+
+/// The reviewed save of an edited letter whose original holds contact details.
+const DETAILED_SAVE: &str = "detailed-letter-save.json";
+
+/// Saves that letter, when the folder was prepared for one.
+pub(in crate::campaign_materials::draft_order::tests) fn save_detailed_letter(root: &Path) -> bool {
+    if !root.join(DETAILED_SAVE).is_file() {
+        return false;
+    }
+    crate::campaign_materials::letter_draft::file::save(root, load_fixture(root, DETAILED_SAVE))
+        .unwrap();
+    true
+}
+
+#[test]
+fn an_edited_letter_with_contact_details_survives_a_stop_at_each_point_of_its_save() {
+    use crate::campaign_materials::letter_draft::{
+        file,
+        tests::{
+            reviewed_file::{details, signed_lines},
+            wording,
+        },
+    };
+    for point in [
+        "after-file-insert",
+        "claimed-letter-reserved",
+        "claimed-letter-before-import",
+        "claimed-letter-after-import",
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path();
+        let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
+        let mut application = fixture.request.clone();
+        application.operation_id = Some(Uuid::new_v4());
+        let reviews = Reviews::default();
+        let original = reviews
+            .review_at_commit(root, application, Some(&details()), crate::campaign::now)
+            .unwrap()
+            .operation;
+        reviews.present(root, &original).unwrap();
+        reviews.save(root, &original).unwrap();
+        let anchor = letter_anchor(&fixture, original);
+        let edited = save_reply(
+            root,
+            letter_request(
+                anchor.clone(),
+                None,
+                wording("My own opening", "", "Yours,"),
+            ),
+        );
+        let selected = json!({"anchor": anchor, "revisionId": edited["outcome"]["revision"]["id"]});
+        let ready =
+            json!(file::review(root, serde_json::from_value(selected.clone()).unwrap()).unwrap());
+        let input = json!({"review": selected, "requestId": Uuid::new_v4(),
+            "reviewDigest": ready["file"]["reviewDigest"]});
+        let read = || serde_json::from_value::<file::FileSaveInput>(input.clone()).unwrap();
+        save_fixture(root, DETAILED_SAVE, &input);
+
+        if point == "after-file-insert" {
+            assert_eq!(child(root, point).status.code(), Some(91), "{point}");
+        } else {
+            let mut paused = PausedChild::start(root, "save-detailed-letter", point);
+            paused.process.kill().unwrap();
+            paused.process.wait().unwrap();
+        }
+
+        let found = json!(file::check(root, read()).unwrap());
+        assert_eq!(found["file"], ready["file"], "{point}");
+        let saved = match point {
+            "after-file-insert" => {
+                assert_eq!(found["status"], "not_observed", "{point}");
+                json!(file::save(root, read()).unwrap())
+            }
+            "claimed-letter-reserved" => {
+                assert_eq!(found["status"], "pending", "{point}");
+                json!(file::finish(root, read()).unwrap())
+            }
+            // The import had started, so nothing may start a second one.
+            "claimed-letter-before-import" => {
+                assert_eq!(found["status"], "uncertain", "{point}");
+                let documents = fs::read(root.join(crate::career_documents::FILE)).unwrap();
+                for again in [file::finish(root, read()), file::save(root, read())] {
+                    let again = json!(again.unwrap());
+                    assert_eq!(again["status"], "uncertain", "{point}");
+                    assert_eq!(again["file"], ready["file"], "{point}");
+                }
+                assert!(
+                    fs::read(root.join(crate::career_documents::FILE)).unwrap() == documents,
+                    "a second import changed Documents"
+                );
+                continue;
+            }
+            _ => {
+                assert_eq!(found["status"], "saved", "{point}");
+                json!(file::finish(root, read()).unwrap())
+            }
+        };
+        assert_eq!(saved["status"], "saved", "{point}");
+        assert_eq!(saved["file"], ready["file"], "{point}");
+        let lines = signed_lines(root, &saved["document"]);
+        assert_eq!(lines[1], "My own opening", "{point}");
+        assert_eq!(json!(file::check(root, read()).unwrap()), saved, "{point}");
+    }
+}

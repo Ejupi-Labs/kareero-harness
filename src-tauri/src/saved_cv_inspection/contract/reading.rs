@@ -475,7 +475,8 @@ impl Finding {
             && display_text(&self.check_name, 160)
             && display_text(&self.reason, 2048)
             && display_text(&self.recovery, 2048)
-            && self.expected_passages.len() <= 64
+            // A document with contact details holds 7 lines beside its 64.
+            && self.expected_passages.len() <= 71
             && self
                 .expected_passages
                 .iter()

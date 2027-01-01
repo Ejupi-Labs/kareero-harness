@@ -45,7 +45,7 @@ function exactSavedDocument(value: unknown, listed: ListedDocument): value is Sa
 
 function legacyReview(value: unknown): value is MaterialReview {
   if (!fields(value, ['operation', 'draft', 'contentDigest', 'state', 'document'], ['letterFileCustody']) ||
-      !fields(value.draft, ['request', 'eligibility', 'source', 'facts', 'paragraphs'], ['authoredWording', 'sectionMembership']) ||
+      !fields(value.draft, ['request', 'eligibility', 'source', 'facts', 'paragraphs'], ['authoredWording', 'sectionMembership', 'contactDetails']) ||
       !fields(value.operation, ['operationId', 'reviewDigest'])) return false;
   const review = value as unknown as MaterialReview;
   // The exact native origin read has already verified the retained legacy ancestry.

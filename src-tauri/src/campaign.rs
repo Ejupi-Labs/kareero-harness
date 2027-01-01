@@ -110,6 +110,15 @@ pub enum Error {
     HistoryConflict,
     WriteOutcomeUnknown,
     StoreUnavailable,
+    /// A saved record holds something which only a later version reads.
+    LaterVersion,
+    /// A document which fits its limits only without the person's contact details.
+    TooLongWithContactDetails,
+    /// The details named by a request are not the ones which are saved.
+    ContactDetailsChanged,
+    ContactDetailsUnreadable,
+    /// Two unequal columns for a document which has equal ones only.
+    EqualColumnsOnly,
 }
 
 type Result<T> = std::result::Result<T, Error>;

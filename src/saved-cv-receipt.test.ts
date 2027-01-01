@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi, type Mock } from 'vitest';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
 import { savedCvReceiptControl, watchCvFileReader, type ReadSavedCvPages } from './saved-cv-receipt-view';
 import { SavedCvReceipts } from './saved-cv-receipt';
+import { documentLines } from './document-lines';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { mountApp } from './main';
 import { occurrence, type WordingRequest } from './campaign-cv-wording';
@@ -4908,7 +4909,8 @@ it.each([false, true])('returns using the settled proof when Back interrupts sel
 const openCurrentDraft = 'Open current CV draft';
 const returnToHistory = 'Back to document review history';
 
-function historyDraftJourney(source: typeof contexts[number], shell = false, paged = false, readSavedPages?: ReadSavedCvPages) {
+function historyDraftJourney(source: typeof contexts[number], shell = false, paged = false, readSavedPages?: ReadSavedCvPages,
+  prepare?: (exported: DraftView, current: DraftView) => void) {
   const data = fixture(source), { context, publication } = data;
   const revision = (ordinal: number, order?: DraftView['head']['order'], parent: DraftView['head'] | null = null) => {
     const view = draftFixture(context, publication.identity, ordinal, order, parent);
@@ -4918,6 +4920,7 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
   };
   const first = revision(1), exported = revision(2, [...first.head.order].reverse(), first.head);
   const current = revision(3, first.head.order, exported.head);
+  prepare?.(exported, current);
   function saved(view: DraftView, version: number, duplicateOf: string | null = null): MaterialReview {
     return structuredClone({ ...view.review, state: 'saved', document: { fileVersionId: fixtureId(version),
       filename: 'CV variant.docx', interpretation: 'document', format: 'docx', byteLength: 3015,
@@ -5486,6 +5489,23 @@ it('keeps saved Word pages off without an explicit History reader', async () => 
   expect(button(view.host, viewSavedPages)).toBeUndefined();
   expect(button(view.host, compareToday)).toBeTruthy();
   expect(button(view.host, openCurrentDraft)).toBeTruthy();
+});
+
+it('names changed contact details in the comparison with the current draft from History', async () => {
+  const view = historyDraftJourney('Campaign', false, false, undefined, (exported, current) => {
+    exported.review.draft.contactDetails = { version: '1', name: 'נועה Example', lines: [] };
+    current.review.draft.contactDetails = { version: '1', name: 'Noa Example', lines: [] };
+  });
+  const { host, earlier, state } = view;
+  state.text = { ...matchingText(earlier, (state.binding as { binding: SavedBinding }).binding),
+    paragraphs: documentLines(earlier.draft).map(({ style, text, provenance }) => ({ style, text, source: provenance, equivalent: false })) };
+  await view.inspectEarlier();
+  await click(button(host, compareToday)); await flush();
+  const result = host.querySelector<HTMLElement>('[data-draft-comparison]')!;
+  expect(result.textContent).toContain('Saved Word · Paragraph 1 · Your contact details');
+  expect(result.textContent).toContain('Current draft · Paragraph 1 · Your contact details');
+  expect(result.textContent).toContain('נועה Example');
+  expect(result.textContent).toContain('Noa Example');
 });
 
 it.each(contexts)('compares the earlier Word text to the saved current %s CV before editing', async source => {

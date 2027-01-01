@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createNativeCareerDocuments } from './native-career-documents';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCareerDocuments, type DocumentService, type InspectedDocument } from './career-documents';
 
@@ -115,4 +116,20 @@ describe('career document import', () => {
     controller.unmount(); controller.mount(root); await flush(); button('more').click(); await flush();
     expect(api.list).toHaveBeenLastCalledWith(items[99].fileVersionId); expect(root.textContent).toContain('100.pdf');
   });
+});
+
+it('says when only a newer version reads the origin of a saved file', async () => {
+  const document = { fileVersionId: version, filename: 'CV variant.docx', format: 'docx' as const, contentDigest: sample.contentDigest,
+    byteLength: 10, interpretation: 'document' as const, parentVersionId: null, origin: 'generated' as const };
+  const call = vi.fn(async (command: string) => {
+    if (command === 'list_career_documents') return { documents: [document], nextBefore: null };
+    throw 'later_version';
+  });
+  const announce = vi.fn();
+  controller = createNativeCareerDocuments({ call, onBack: vi.fn(), announce });
+  controller.mount(root); await flush();
+  button(`origin-${version}`).click(); await flush();
+  const words = 'A newer version of Kareero saved this, so update Kareero to open it.';
+  expect(root.querySelector('.career-origin-panel')!.textContent).toContain(words);
+  expect(announce).toHaveBeenLastCalledWith(words);
 });

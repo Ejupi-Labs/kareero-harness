@@ -1736,3 +1736,166 @@ fn saved_packet_letter_lists_and_opens_after_a_later_materials_layout() {
         assert_eq!(store_bytes(root), before);
     }
 }
+
+/// Invented contact details, as a document holds them.
+pub(in crate::campaign_materials) fn details() -> crate::contact_details::DocumentDetails {
+    crate::contact_details::DocumentDetails::of(&crate::contact_details::Details {
+        name: Some("Zoë Placeholder-Åkesson".into()),
+        email: Some("zoe@example.invalid".into()),
+        phone: Some("+00 000 000 000".into()),
+        place: Some("دبي".into()),
+        lines: vec!["example.invalid/zoe".into()],
+    })
+    .unwrap()
+}
+
+/// What a letter with [`details`] ends with.
+pub(in crate::campaign_materials) const DETAIL_LINES: [&str; 5] = [
+    "Zoë Placeholder-Åkesson",
+    "zoe@example.invalid",
+    "+00 000 000 000",
+    "دبي",
+    "example.invalid/zoe",
+];
+
+/// The paragraphs of a saved Word file, which holds the name and the details
+/// once each and at its end.
+pub(in crate::campaign_materials) fn signed_lines(
+    root: &Path,
+    document: &serde_json::Value,
+) -> Vec<String> {
+    use std::io::Read;
+
+    let member = crate::career_documents::DocumentStore::new(root)
+        .read_verified_members(&[crate::career_documents::DocumentMember {
+            file_version_id: document["fileVersionId"].as_str().unwrap().into(),
+            filename: document["filename"].as_str().unwrap().into(),
+            content_digest: document["contentDigest"].as_str().unwrap().into(),
+        }])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let mut xml = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(member.bytes))
+        .unwrap()
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let lines: Vec<String> = xml
+        .split("<w:t xml:space=\"preserve\">")
+        .skip(1)
+        .map(|part| part.split_once("</w:t>").unwrap().0.to_owned())
+        .collect();
+    assert_eq!(lines[lines.len() - DETAIL_LINES.len()..], DETAIL_LINES);
+    for detail in DETAIL_LINES {
+        assert_eq!(lines.iter().filter(|line| *line == detail).count(), 1);
+    }
+    lines
+}
+
+#[test]
+fn an_edited_letter_keeps_the_details_of_its_original_through_save_check_finish_and_reopening() {
+    for panta in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path();
+        let fixture = tauri::async_runtime::block_on(letter_fixture(root, panta));
+        let mut application = fixture.request.clone();
+        application.operation_id = Some(Uuid::new_v4());
+        let reviews = Reviews::default();
+        let original = reviews
+            .review_at_commit(root, application, Some(&details()), crate::campaign::now)
+            .unwrap()
+            .operation;
+        reviews.present(root, &original).unwrap();
+        let first_file = json!(reviews.save(root, &original).unwrap());
+        let generated = signed_lines(root, &first_file);
+
+        let anchor = anchor(&fixture, original);
+        let revision = saved(
+            save(
+                root,
+                request(
+                    anchor.clone(),
+                    None,
+                    wording("My own opening", "", "Yours,"),
+                ),
+            )
+            .unwrap(),
+        );
+        let selected = json!({"anchor": anchor, "revisionId": revision.id});
+        let present = || {
+            serde_json::to_value(
+                file::review(root, serde_json::from_value(selected.clone()).unwrap()).unwrap(),
+            )
+            .unwrap()
+        };
+        let ready = present();
+        assert_eq!(ready["status"], "current");
+        assert_eq!(
+            ready["file"]["contents"]["contactDetails"],
+            json!(details())
+        );
+        let request_id = Uuid::new_v4();
+        let input = || -> file::FileSaveInput {
+            serde_json::from_value(json!({
+                "review": selected, "requestId": request_id,
+                "reviewDigest": ready["file"]["reviewDigest"],
+            }))
+            .unwrap()
+        };
+        let finished = std::cell::Cell::new(false);
+        let result = file::save_with_hooks(
+            root,
+            input(),
+            || {},
+            || {
+                let pending = json!(file::check(root, input()).unwrap());
+                assert_eq!(pending["status"], "pending");
+                assert_eq!(pending["canFinish"], true);
+                let done = json!(file::finish(root, input()).unwrap());
+                assert_eq!(done["status"], "saved");
+                finished.set(true);
+            },
+        )
+        .unwrap();
+        assert!(finished.get());
+        let result = json!(result);
+        assert_eq!(result["status"], "saved");
+        assert_eq!(result["file"], ready["file"]);
+
+        let lines = signed_lines(root, &result["document"]);
+        // The person's own closing still stands before the name.
+        assert_eq!(lines[lines.len() - DETAIL_LINES.len() - 1], "Yours,");
+        assert_eq!(lines[1], "My own opening");
+        assert_ne!(lines, generated);
+
+        let kept = store_bytes(root);
+        assert_eq!(json!(file::check(root, input()).unwrap()), result);
+        assert_eq!(json!(file::save(root, input()).unwrap()), result);
+        assert_eq!(present()["file"], ready["file"]);
+        assert_eq!(store_bytes(root), kept);
+
+        if let Scope::Campaign(campaign) = fixture.scope {
+            let reference = packet_letter_reference(
+                root,
+                campaign,
+                fixture.request.assessment_id,
+                &fixture.request.selection,
+                &fixture.cv,
+                None,
+            );
+            let pin = json!({
+                "original": anchor.original, "revisionId": revision.id,
+                "ordinal": revision.ordinal, "origin": result["origin"],
+                "document": result["document"]
+            });
+            let opened = packet_letter_read(
+                root,
+                "main",
+                &json!({"input":{"action":"open", "reference":reference, "pin":pin}}),
+            );
+            assert_eq!(opened["file"], ready["file"]);
+        }
+    }
+}

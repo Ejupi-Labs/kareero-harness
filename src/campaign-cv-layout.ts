@@ -1,4 +1,5 @@
 import { validDraftView, type DraftBinding, type DraftView, type FactReference } from './campaign-cv-draft';
+import { sameContactDetails, type DocumentContactDetails } from './document-lines';
 import { validHistoricalMaterial, type MaterialOperation, type Paragraph } from './campaign-reviewed-material';
 
 export type CvLayout = {
@@ -7,7 +8,8 @@ export type CvLayout = {
   startNext: FactReference | null;
 };
 type LayoutInput = { binding: DraftBinding; root: MaterialOperation; revision: MaterialOperation; layout: CvLayout };
-export type CvLayoutPreview = LayoutInput & { paragraphs: Paragraph[]; byteLength: number; contentDigest: string };
+export type CvLayoutPreview = LayoutInput & { paragraphs: Paragraph[]; contactDetails?: DocumentContactDetails;
+  byteLength: number; contentDigest: string };
 
 function dataRecord(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -97,7 +99,8 @@ export function layoutInput(view: DraftView, layout: CvLayout): LayoutInput {
 
 export function validLayoutPreview(value: unknown, view: DraftView, layout: CvLayout): value is CvLayoutPreview {
   try {
-    if (!validLayoutInput(view, layout) || !fields(value, ['binding', 'root', 'revision', 'layout', 'paragraphs', 'byteLength', 'contentDigest'])) return false;
+    if (!validLayoutInput(view, layout) || !fields(value, ['binding', 'root', 'revision', 'layout', 'paragraphs', 'byteLength', 'contentDigest'], ['contactDetails']) ||
+        !sameContactDetails(value, view.review.draft)) return false;
     const expected = layoutInput(view, layout);
     return matches(value.binding, expected.binding) && matches(value.root, expected.root) &&
       matches(value.revision, expected.revision) && matches(value.layout, expected.layout) &&

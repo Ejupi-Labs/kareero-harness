@@ -103,7 +103,8 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
 
   const factNumbers = new Map<string, number>();
   const originals = paragraphs.map(({ source }, index) => {
-    if (source.kind === 'opportunity') return 'Title · Opportunity';
+    if (source.kind === 'opportunity') return paragraphs[index].style === 'heading' ? 'Job title · Opportunity' : 'Title · Opportunity';
+    if (source.kind === 'contact_details') return 'Paragraph ' + (index + 1) + ' · Your contact details';
     if (source.kind === 'narrative') return 'Paragraph ' + (index + 1) + ' · Selected narrative · Version ' + source.fileVersionId;
     const key = source.id + '/' + source.revision;
     const number = factNumbers.get(key) ?? factNumbers.size + 1;
@@ -117,9 +118,9 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
     const words = element('p', row.text);
     words.dataset.passageText = '';
     words.dir = 'auto';
-    words.lang = selection.language;
+    if (row.source.kind !== 'contact_details') words.lang = selection.language;
     group.append(element('p', originals[index] + (row.equivalent ? ' · Saved Unicode spelling' : '')), words);
-    if (row.source.kind !== 'opportunity') {
+    if (row.source.kind === 'fact' || row.source.kind === 'narrative') {
       const details = element('details');
       details.dataset.passageReference = '';
       const reference = row.source.kind === 'fact'
