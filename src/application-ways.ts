@@ -103,13 +103,12 @@ export function packetPageLinks(from: Element) {
   return undefined;
 }
 
+const oneRecorded = { usable: false, text: 'Kareero will not send another application for this job while one is recorded.' };
+
 /** Why Gmail can or cannot be used for this packet. */
 export function gmailNotice(ways: ApplicationWays) {
   const state = ways.gmail.state;
-  const recorded = ways.earlier.applications.length > 0;
-  if (usableGmail(state) && recorded) {
-    return { usable: false, text: 'Kareero will not send another application for this job while one is recorded.' };
-  }
+  if (usableGmail(state) && ways.earlier.applications.length > 0) return oneRecorded;
   return { usable: usableGmail(state), text: gmailSentences[state] };
 }
 
@@ -168,6 +167,7 @@ export function mountApplicationWays(doc: Document, options: Options) {
   let failed = false;
   let reading = 0;
   let named: Listed[] = [];
+  let everRead = false;
   let disposed = false;
   let outcome = '';
   const status = doc.createElement('p');
@@ -206,6 +206,15 @@ export function mountApplicationWays(doc: Document, options: Options) {
 
   function drawEarlier(answer: ApplicationWays) {
     const { applications, complete } = answer.earlier;
+    const nodes = drawNamed(applications);
+    if (!complete) {
+      nodes.push(text('Kareero could not read every record, so there may be an earlier application it cannot show here.' +
+        (applications.length ? '' : ' First check whether you have applied for this job already.')));
+    }
+    return nodes;
+  }
+
+  function drawNamed(applications: Listed[]) {
     const nodes: HTMLElement[] = [];
     if (applications.length) {
       nodes.push(text('An application for this job is already recorded.'));
@@ -221,11 +230,19 @@ export function mountApplicationWays(doc: Document, options: Options) {
         }
       });
     }
-    if (!complete) {
-      nodes.push(text('Kareero could not read every record, so there may be an earlier application it cannot show here.' +
-        (applications.length ? '' : ' First check whether you have applied for this job already.')));
-    }
     return nodes;
+  }
+
+  /** Why Gmail cannot follow. What was named stays named while no read answers. */
+  function gmail() {
+    return ways ? gmailNotice(ways) : named.length ? oneRecorded : null;
+  }
+
+  function gmailReason(value: string) {
+    const reason = text(value);
+    reason.id = id + '-gmail';
+    reason.dataset.gmailReason = '';
+    return reason;
   }
 
   function drawPortal(answer: ApplicationWays) {
@@ -249,23 +266,22 @@ export function mountApplicationWays(doc: Document, options: Options) {
     const held = doc.activeElement instanceof HTMLElement && element.contains(doc.activeElement)
       ? doc.activeElement.dataset.way : undefined;
     const nodes: HTMLElement[] = [heading];
-    if (failed) {
-      nodes.push(text('Kareero could not read the ways to apply for this job.'),
+    if (!ways) {
+      nodes.push(...drawNamed(named));
+      if (named.length && !options.gmailReasonElsewhere) nodes.push(gmailReason(oneRecorded.text));
+      if (failed) {
+        nodes.push(text('Kareero could not read the ways to apply for this job.' +
+          (everRead ? '' : ' First check whether you have applied for this job already.')),
         button('Read the ways again', 'again', () => { void refresh(); }));
-    } else if (!ways) {
-      nodes.push(text('Reading the ways to apply…'));
+      } else nodes.push(text('Reading the ways to apply…'));
     } else {
       nodes.push(...drawEarlier(ways));
-      const gmail = gmailNotice(ways);
-      const reason = gmail.text && !options.gmailReasonElsewhere ? text(gmail.text) : null;
-      if (reason) {
-        reason.id = id + '-gmail';
-        reason.dataset.gmailReason = '';
-        nodes.push(reason);
-      }
+      const notice = gmailNotice(ways);
+      const reason = notice.text && !options.gmailReasonElsewhere ? gmailReason(notice.text) : null;
+      if (reason) nodes.push(reason);
       if (options.gmail) {
         const open = button(options.gmail.label, 'gmail', node => options.gmail!.open(node));
-        open.disabled = !gmail.usable;
+        open.disabled = !notice.usable;
         if (reason) open.setAttribute('aria-describedby', reason.id);
         nodes.push(open);
       }
@@ -291,7 +307,10 @@ export function mountApplicationWays(doc: Document, options: Options) {
     if (answer && !answer.earlier.complete && !answer.earlier.applications.length) {
       answer = { ...answer, earlier: { complete: false, applications: named } };
     }
-    if (answer) named = answer.earlier.applications;
+    if (answer) {
+      named = answer.earlier.applications;
+      everRead = true;
+    }
     ways = answer;
     failed = !answer;
     draw();
@@ -303,6 +322,9 @@ export function mountApplicationWays(doc: Document, options: Options) {
     element,
     answer: () => ways,
     failed: () => failed,
+    gmail,
+    /** The stopped form of these documents no longer keeps the job. */
+    formReleased() { named = named.filter(listed => !samePacket(listed, options.packet)); },
     refresh,
     /** Say below the ways what became of a button pressed among them. */
     say(message: string) { status.textContent = outcome = message; },

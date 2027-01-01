@@ -189,7 +189,7 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
   const reservation = step === 'place' && screen.reserved
     ? 'This browser form stays reserved until it expires, within five minutes.' : '';
   const again = () => {
-    if (step !== 'place' || entry?.noNewForm) return '';
+    if (step !== 'place' || entry?.noNewForm || applied) return '';
     const kept = screen.typed ? ' What you typed will be filled in again.' : '';
     if (screen.reserved) return 'Then choose Check browser status and review the form again.' + kept;
     return kept.trim();
@@ -213,7 +213,7 @@ export function formRefusal(refusal: FormRefusal, screen: RefusalScreen): string
         : 'Look at the page in Chrome first. Submit it there yourself only if it was not submitted already.');
     }
     return join(cause, stopped, 'What it filled in is still in your browser.',
-      entry?.byHand ?? (applied ? recordedByHand : 'If you still want to apply, submit it there yourself.'), readAgain);
+      entry?.byHand || (applied ? recordedByHand : entry?.byHand ?? 'If you still want to apply, submit it there yourself.'), readAgain);
   }
   // A placement can also fail after the first fields were written.
   const outcome = beforeEffect(step) ? 'Nothing was filled in or sent.'

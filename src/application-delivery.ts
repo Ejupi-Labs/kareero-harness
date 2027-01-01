@@ -1,7 +1,7 @@
 import { asksAboutEmployer, createEmployerAnswer, createNeverApply } from './never-apply';
 import { endsBrowserForms, formRefusal, isFormRefusal, oldCheckNotice, type FormRefusal } from './browser-form-refusals';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
-import { earlierApplication, gmailNotice, mountApplicationWays, packetPageLinks, samePacket, type Listed, type PacketPageLinks, type WaysAdapter } from './application-ways';
+import { earlierApplication, mountApplicationWays, packetPageLinks, samePacket, type Listed, type PacketPageLinks, type WaysAdapter } from './application-ways';
 import { revealWorkspaceControl } from './workspace-focus';
 import { holdOpenWording, holdTypedForm } from './unsaved-wording-departure';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
@@ -221,10 +221,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   });
 
   // The read of the ways only shows; every send checks for itself.
-  const gmailRefused = () => {
-    const answer = panel?.answer();
-    return !!answer && !gmailNotice(answer).usable;
-  };
+  const gmailRefused = () => panel?.gmail()?.usable === false;
 
   // Whether Gmail can follow from here once the step which is running has ended.
   function emailOpen() {
@@ -330,7 +327,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   function keptNotice() {
     const fieldsShown = state?.kind === 'form' && !failed;
     const spent = !!state && (state.kind === 'placed' || 'phase' in state);
-    return !fieldsShown && !spent && !pending && typedEntries()
+    return !fieldsShown && !spent && !pending && !applied() && typedEntries()
       ? ' What you typed is kept and is filled in again when a new form has the same fields.' : '';
   }
 
@@ -584,7 +581,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     if (answer) named = answer.earlier.applications.some(listed =>
       !(answer.form.state === 'filled' && samePacket(listed, thisPacket)));
     vacancy?.redraw();
-    const reason = answer ? gmailNotice(answer).text : '';
+    const reason = panel?.gmail()?.text ?? '';
     emailReason.textContent = reason;
     emailReason.hidden = !reason;
     if (reason) email.setAttribute('aria-describedby', emailReason.id);
