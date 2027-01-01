@@ -10,6 +10,8 @@ Use the existing inventory command with an optional `{search, cursor, pageSize}`
 
 Settings offers search, next and previous pages. Paging uses a live cursor. Each request reads the current catalog after the supplied cursor, so concurrent changes can empty a later page while earlier pages still contain matches. Changing search starts at the first page. Refresh re-reads the current cursor and ordinary entry mutations keep the page bounded. An empty first page for a search announces that no accounts match. An empty later page announces only that the current page is empty and keeps Previous page and Refresh available. Announce loading, retain exact account context, and discard late results from an unmounted Settings page.
 
+Every change takes the catalog's lock file first. When another process holds it, Kareero tries again for about 500 ms from the first busy answer, and then answers that the password manager is unavailable, having changed nothing. A process which starts holds a copy of the lock for a moment before its own program begins, so a single try would refuse at random.
+
 ## Installed Unix CLI
 
 On Linux and macOS, use the packaged `kareero-cli portal-passwords` entry. Supported commands are `list`, `add`, `replace`, `check`, `disable`, `enable` and `remove`. The process resolves the same local app profile as the desktop. It accepts only the command name in argv. Identity, search, page navigation and exact account selection occur in the controlling terminal. Choose an entry from the same paginated catalog and use its current revision. Removal requires an explicit confirmation of the displayed account.

@@ -67,7 +67,7 @@ The marker file is never changed in place: Kareero writes a complete new file be
 
 Before Kareero saves the first secret of a new connection, it writes into the record of changes the names of exactly the password store entries which this change may write: for OpenAI the entry of the key, and for Gmail the entry of Google's permission and, when a client secret was typed, its entry too. A name is a random identifier. Neither the secret nor anything derived from it is in the record. The names are written once the store is known to be unlocked, immediately before the first save: first into the list of saved connections, as the trace of this change, and then into the record of changes. When either cannot be written, nothing is saved and the outcome is `unavailable`.
 
-Only a list which has the trace of a change can say that its entries are unused. A list which is missing, which was moved or lost and begun again, or which is an older copy has no trace, although a connection in the real list may use the entry. A copy of the list which was made while a change was being saved, after the trace and before the connection, cannot be told from the list; Kareero does not guard against this.
+Only a list which has the trace of a change can say that its entries are unused. A list which is missing, which was moved or lost and begun again, or which is an older copy has no trace, although a connection in the real list may use the entry. A copy of the list which was made while a change was being saved, after the trace and before the connection, cannot be told from the list; Kareero does not guard against this. If Kareero is then stopped after the connection was listed and before its name was forgotten, and that copy is put in the list's place before the next comparison, Kareero removes the entry although the connection in the real list uses it, and that connection has to be set up again.
 
 Kareero compares the recorded names with the list of saved connections:
 
@@ -80,7 +80,7 @@ A comparison holds the lock of changes while it reads the record and the list. E
 | --- | --- |
 | Its change is still running | Nothing. The name and the entry stay |
 | The list cannot be read, or is in the older format | Nothing. The name and the entry stay |
-| The list is missing, or has neither given this name to a connection nor the trace of its change | Nothing. The name and the entry stay |
+| The list is missing, or has neither given this name to a connection nor the trace of its change, as a list which was lost or replaced by an older copy has | Nothing. The name and the entry stay, for as long as the list stays so, and the person is not told |
 | The list has ever given this name to a connection, also one which is no longer shown | The entry is not touched. The name is forgotten |
 | The list has the trace and never gave the name to a connection, and the password store removes the entry or has none | The entry is removed. The name is forgotten |
 | The list has the trace and never gave the name to a connection, and the store is locked, missing, does not answer, refuses or would show a window | The name stays and is tried again at the next comparison. Settings says that an entry may remain |
@@ -88,6 +88,8 @@ A comparison holds the lock of changes while it reads the record and the list. E
 A comparison never asks for an unlock and shows no window of its own. On Linux a removal which the store wants the person to confirm is not made, and no window for it appears. Windows Credential Manager asks for none. On macOS a locked keychain can show a dialog of the system, so the comparison at start reads and forgets names but removes nothing there; the comparison after a connection change removes.
 
 The names are a table of their own beside the marker in the marker's file. Every earlier version which reads that file looks only at the marker and at the request IDs: it treats a stopped change as the unfinished change it treats it as today, keeps the table when it writes the file again, and removes no entry. A record which an earlier version wrote has no names, and such a change is handled as before; an entry which it left stays unnamed.
+
+The trace is a row for each entry in the table of the list which holds used revisions, and it stays there. An earlier version reads from that table only rows of its own kinds, so it passes over these rows: it reads, adds and disconnects connections as before.
 
 A store which is still carrying out a save when the process which asked for it has ended, and which answers a later removal that it has no such entry before it has finished that save, would keep an entry which nothing names. Kareero does not guard against this.
 
@@ -118,7 +120,7 @@ The folder is synced after the change itself, so a save can report an error alth
 
 A setup without a secret, a disconnection, a revocation and the recovery of older connections record their marker before any work; a setup or sign-in which asks for a secret records it afterwards. When Kareero cannot write the marker before any work, or cannot take the lock of changes or read the marker before it starts one, no work runs: nothing reaches Google or the password store and the list is not changed. The request then ends as a settled result with the outcome `not_started`, also for a read of the same request ID, and the ID cannot be used again. Its acknowledgement follows the rule above, so the page clears it without a restart. A setup or sign-in whose marker cannot be written after it has asked for its secret stores nothing and ends as `unavailable`. An error after work has begun is never `not_started`.
 
-Settings says that the change was not made and what to check, also while the list cannot be read and beside connections in an older format. While the list cannot be read, it also still says that Google did not confirm a revocation. It acknowledges such a result by itself, as it does for every other result which leaves nothing to review.
+Settings says that the change was not made and what to check, also while the list cannot be read and beside connections in an older format. While the list cannot be read, it also still says that Google did not confirm a revocation. It keeps what it knows about a change until it has shown the list again, also after **Check previous action** finds no recorded request. It acknowledges such a result by itself, as it does for every other result which leaves nothing to review.
 
 A request which asks for a secret and ends at steps 2 or 3 has written no marker. Its result is read as `settled` while the process lives, its ID cannot be used again, and acknowledging it answers `none`.
 
