@@ -81,11 +81,6 @@ fn identity(file: &File, directory: bool, _private: bool) -> Result<Identity, Fi
         (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
     ))
 }
-/// Modes are not checked on Windows, so no folder is refused for them.
-pub fn others_can_write(_: &Path) -> bool {
-    false
-}
-
 pub fn directory_identity(path: &Path) -> Result<(u64, u64), FileError> {
     identity(&open_bound(path, true)?, true, false)
 }

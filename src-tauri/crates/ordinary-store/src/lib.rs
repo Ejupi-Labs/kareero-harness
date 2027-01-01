@@ -11,6 +11,24 @@ pub mod stopped_save;
 #[cfg_attr(unix, path = "store_file_unix.rs")]
 pub mod store_file;
 
+/// Whether `path` is this user's own folder and others can write to it, which
+/// keeps a new store from being published in it. Modes are not checked on
+/// Windows, so no folder is refused for them there.
+pub fn others_can_write(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).is_ok_and(|m| {
+            m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o022 != 0
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// The setting of every ordinary store which writes, so that a save is on disk
 /// when it returns as far as SQLite can ask for it. Call outside a transaction.
 pub fn save_durably(db: &rusqlite::Connection, schema: &str) -> rusqlite::Result<()> {

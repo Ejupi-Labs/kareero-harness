@@ -27,13 +27,6 @@ fn identity(path: &Path, directory: bool, private: bool) -> Result<Identity, Fil
     Ok((m.dev(), m.ino()))
 }
 
-/// Whether `path` is this user's own folder and others can write to it, which
-/// keeps a new store from being published in it.
-pub fn others_can_write(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|m| m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o022 != 0)
-}
-
 pub fn directory_identity(path: &Path) -> Result<Identity, FileError> {
     identity(path, true, false)
 }

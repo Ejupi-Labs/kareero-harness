@@ -1,6 +1,6 @@
 //! Interactive native setup. Secrets are read from the terminal without echo.
 //! Machine-readable results go to standard output, sentences to standard error.
-use ordinary_store::store_file::others_can_write;
+use ordinary_store::others_can_write;
 use provider_connections::actions::{
     self, ConfigureInput, ConfigureRoute, ConnectGmailInput, ConnectionAction, ConnectionKind,
     DisconnectInput, ReadInput,
