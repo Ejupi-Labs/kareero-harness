@@ -112,8 +112,8 @@ Each way is answered with a state. The page puts the state into words. The read 
 |---|---|
 | `goal_applications` | Applications of that goal: a reviewed Gmail application |
 | `gmail_approvals` | Manage Gmail approvals of that goal: an application an automatic approval sent |
-| `test_portal_applications` | Applications: a test portal attempt |
-| `form_page` | The page of the saved documents it was made from: a browser form, which no list shows |
+| `test_portal_applications` | Applications: a test portal attempt, while a test portal is paired |
+| `form_page` | Today, Applications, and the page of the saved documents it was made from: a browser form |
 | `imported_history` | The imported application history |
 | `unlisted` | Kareero keeps the job reserved and no list shows the attempt |
 
@@ -133,7 +133,7 @@ Every page which shows a saved packet asks the read above and leads only to ways
 
 - **Gmail:** the sentence of the state. A state which is not usable disables the button. While an earlier application keeps the job reserved, Gmail is disabled and the page says that Kareero will not send another application for this job.
 - **Official posting:** **Open the posting**, or the sentence that no address of the posting is saved. The page says when the browser did not open.
-- **Earlier applications:** each is named with where it is listed, its goal and whether it was confirmed, and with the button which opens that place. A form which was sent from other saved documents is opened from the browser form page only. The imported history and a reservation which no list shows are named without a button. When a record could not be read, the page says that there may be an earlier application it cannot show, and when it names none it asks the person first to check whether they have applied for this job already. Applications which the page named stay named, and keep Gmail disabled with the same sentence, when a later read fails, or cannot read every record and names none.
+- **Earlier applications:** each is named with where it is listed, its goal and whether it was confirmed, and with the button which opens that place. A form which was sent from other saved documents is opened from the browser form page and from [Today, Applications](../../goal-agent-session/contracts/list-sent-applications-under-today.md). The imported history and a reservation which no list shows are named without a button. When a record could not be read, the page says that there may be an earlier application it cannot show, and when it names none it asks the person first to check whether they have applied for this job already. Applications which the page named stay named, and keep Gmail disabled with the same sentence, when a later read fails, or cannot read every record and names none.
 - **Test portal:** nothing at all, unless the pairing is `paired` or `damaged`, or an attempt is `recorded`. A recorded attempt always has its button, so that it can be settled.
 
 **Leaving a packet page.** A button which opens another place asks like every other way out. Unsaved edits and a kept draft are asked about first, and an unfinished email holds the person, with the sentence the Agent session uses for its own buttons. This is the same for a packet page opened inside the Agent session, also under a saved listing. The applications of the goal whose session is open are on that screen already: the button moves the focus to the heading of Applications and nothing is left. The same heading takes the focus when the button opens another goal.

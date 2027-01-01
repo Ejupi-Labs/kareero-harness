@@ -33,11 +33,6 @@ impl DecisionViews {
         self.1.borrow_mut().release(shown);
     }
 
-    /// The review which the open company note editors already hold.
-    pub(super) fn note_review(&self) -> Option<Arc<SavedEmployerReview>> {
-        self.1.borrow().company_review()
-    }
-
     /// Let every open note editor reach the end of its time.
     #[cfg(test)]
     pub(super) fn lapse_note_editors(&self) {

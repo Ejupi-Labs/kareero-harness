@@ -1,5 +1,5 @@
 import type { CaptureEditorActivation } from './private-experience';
-import { escapeHtml } from './workspace-controls';
+import { escapeHtml, stillBusy } from './workspace-controls';
 import { revealWorkspaceControl } from './workspace-focus';
 import { openMyApplicationHistory } from './my-application-history';
 import type { CompanySource } from './native-followed-companies';
@@ -21,6 +21,16 @@ type Options = {
   canPrepare(): boolean;
   onPrepare(): boolean;
   onSave(reason?: 'personal-record'): boolean;
+  /** Whether nothing else on the page must be settled before a new read. */
+  mayReadAgain(): boolean;
+  /** Reads the company again after a save which wrote nothing, and mounts this
+   * page anew with the words which `kept` still gives then. False when no new
+   * page was mounted with them. */
+  onReadAgain(kept: () => OpenApplicationIntent | undefined, trigger: HTMLButtonElement): Promise<boolean>;
+  /** Moves to the control which reads the company, after this page lost it. */
+  focusRead(): void;
+  /** The words and CV of a save which wrote nothing, to prepare again. */
+  kept?: OpenApplicationIntent;
   focusLease(trigger: HTMLElement): FocusLease;
   protect(controls: ReadonlySet<EventTarget>): CaptureEditorActivation | void;
   showSource(source: CompanySource, historical?: boolean): string;
@@ -28,6 +38,7 @@ type Options = {
   onImportCv?: (returned: () => void) => void;
 };
 
+const shortage = 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows.';
 const holds: Record<OpenApplicationHold['status'], string> = {
   unavailable: 'The application draft is unavailable. Reopen this company to try again.',
   no_channel: 'The confirmed source does not invite open applications for this goal.',
@@ -38,7 +49,14 @@ const holds: Record<OpenApplicationHold['status'], string> = {
   document_changed: 'The selected CV could not be verified. Read the company evidence again and choose a CV for a new review.',
   stale: 'The company evidence or latest draft has changed. Read the saved company evidence before preparing a new draft.',
   limit: 'The draft or document list reached its safe limit. Earlier drafts are still available.',
+  watch_limit: shortage + ' Close some programs, then try again.',
+  watch_limit_closed: shortage + ' Close some programs, then open this goal again.',
+  busy: stillBusy,
 };
+// Only a refused save may say that nothing was saved: an earlier save which
+// stayed unconfirmed may have stored its draft.
+const unsavedShortage = shortage + ' Nothing was saved or changed. Close some programs, then try again. Your introduction is still here.';
+const notSaved = 'The draft was not saved. Nothing was changed. Your introduction is still here. Prepare it again to try once more.';
 
 const formatTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 const documentLabel = (file: OpenApplicationCv) => file.filename + ' · Version ' + file.fileVersionId;
@@ -59,12 +77,17 @@ export function mountOpenApplication(options: Options) {
   let review: OpenApplicationReview | undefined, reviewedIntent: OpenApplicationIntent | undefined;
   let frozen: OpenApplicationIntent | undefined;
   // Words from a save which was refused. Nothing else holds them.
-  let refused: string | undefined;
+  let refused: string | undefined = options.kept?.introduction;
+  // A save which wrote nothing and can be prepared again with the same choices.
+  let again = options.kept;
+  // The last refusal was a shortage of file watches, and whether it ended the visit.
+  let short = false, shortClosed = false;
   let cursor: number | null = null;
   // The last attempt to prepare found no CV to choose.
   let noCv = false;
   const initialHold = options.initiallyHeld;
-  const current = () => !signal.aborted && root.isConnected && options.current();
+  // Words which were not saved stay usable while their company is read again.
+  const current = () => !signal.aborted && root.isConnected && (!!again || options.current());
   const canAct = () => current() && !doc.hidden && doc.hasFocus() &&
     !root.closest('[hidden], [inert], [aria-hidden="true"]');
 
@@ -109,7 +132,7 @@ export function mountOpenApplication(options: Options) {
         <p class="supporting" data-open-refused-note></p>
         <p class="company-exact-text open-application-introduction" dir="auto" data-open-refused-text></p>
       </div>
-      <div class="actions">${buttonMarkup('check', 'Check saved draft', true)}${buttonMarkup('result-back', 'Back to company')}</div>
+      <div class="actions">${buttonMarkup('again', 'Prepare again', true)}${buttonMarkup('check', 'Check saved draft', true)}${buttonMarkup('result-back', 'Back to company')}</div>
     </section>
     <section data-open-stage="history" aria-labelledby="open-application-history" hidden>
       <h4 id="open-application-history" tabindex="-1">Saved drafts</h4>
@@ -172,6 +195,8 @@ export function mountOpenApplication(options: Options) {
       buttonAllowed('import', !busy);
     }
     buttonAllowed('review', !busy);
+    button('again').hidden = !again;
+    buttonAllowed('again', !busy && !discard);
     buttonAllowed('save', !busy && !frozen && !discard);
     buttonAllowed('check', !busy && !!frozen && !discard);
     buttonAllowed('more', !busy && cursor !== null);
@@ -230,6 +255,8 @@ export function mountOpenApplication(options: Options) {
     discard = false;
     frozen = undefined;
     refused = undefined;
+    again = undefined;
+    short = false;
     review = undefined;
     reviewedIntent = undefined;
     introduction.value = '';
@@ -243,12 +270,23 @@ export function mountOpenApplication(options: Options) {
   function visitHome(target: 'prepare' | 'history') {
     reset();
     noCv = false;
-    say(invalidated ? 'Read saved company evidence again before preparing another draft.' : initialHold ? holds[initialHold] : '');
+    // Without the shown company, nothing here can act until it is read again.
+    const unread = !options.current();
+    say(invalidated || unread ? 'Read saved company evidence again before preparing another draft.'
+      : initialHold ? holds[initialHold] : '');
     show('home', button(target));
+    if (unread) options.focusRead();
   }
 
-  command('prepare', async trigger => {
-    if (busy || initialHold || invalidated || stage !== 'home' || !options.canPrepare() || !options.onPrepare()) return;
+  /** The visit ended: the view which replaces this page takes the words. */
+  function closeVisit(lease: FocusLease) {
+    lease.release();
+    short = shortClosed = true;
+    port.visitClosed();
+  }
+
+  async function prepare(trigger: HTMLButtonElement, kept?: OpenApplicationIntent) {
+    if (!options.canPrepare() || !options.onPrepare()) return;
     trigger.focus({ preventScroll: true });
     const lease = options.focusLease(trigger);
     busy = true;
@@ -259,6 +297,13 @@ export function mountOpenApplication(options: Options) {
     const result = await port.prepare(evidence, () => visit === foreground && canAct() && options.canPrepare());
     if (!current()) { lease.release(); return; }
     busy = false;
+    if (result.status === 'watch_limit_closed') { closeVisit(lease); return; }
+    // The words were discarded while this ran.
+    if (kept && again !== kept) {
+      lease.release();
+      update();
+      return;
+    }
     if (visit !== foreground || !canAct() || !options.canPrepare()) {
       lease.release();
       say('Return to this company and choose Prepare again.');
@@ -266,12 +311,14 @@ export function mountOpenApplication(options: Options) {
       return;
     }
     if (result.status !== 'ready') {
+      short = result.status === 'watch_limit';
       noCv = result.status === 'no_documents';
       say(holds[result.status]);
       update();
       lease.release();
       return;
     }
+    reset();
     review = result;
     for (const file of result.documents) {
       const option = new Option(documentLabel(file), file.fileVersionId);
@@ -279,9 +326,41 @@ export function mountOpenApplication(options: Options) {
       select.add(option);
     }
     select.selectedIndex = 0;
-    showFileChoice();
+    let target = visibleHeading('editing');
     say('');
-    moveAfter(lease, 'editing', visibleHeading('editing'));
+    if (kept) {
+      introduction.value = kept.introduction;
+      select.value = kept.fileVersionId;
+      target = button('review');
+      if (select.value !== kept.fileVersionId) {
+        select.selectedIndex = 0;
+        target = select;
+        say('Choose the exact CV version for your draft.');
+      }
+    }
+    showFileChoice();
+    moveAfter(lease, 'editing', target);
+  }
+
+  command('prepare', trigger => {
+    if (!busy && !initialHold && !invalidated && stage === 'home') void prepare(trigger);
+  });
+  async function readAgain(trigger: HTMLButtonElement, kept: OpenApplicationIntent) {
+    if (!options.mayReadAgain()) {
+      say('Save or discard your private note first, then choose Prepare again. Your introduction is still here.');
+      return;
+    }
+    busy = true;
+    say('Reading saved company evidence…');
+    update();
+    const read = await options.onReadAgain(() => again === kept ? kept : undefined, trigger);
+    if (read || signal.aborted || !root.isConnected) return;
+    busy = false;
+    if (again === kept) say('Could not read the saved company evidence. Your introduction is still here. Try again.');
+    update();
+  }
+  command('again', trigger => {
+    if (!busy && !discard && again && stage === 'result') void readAgain(trigger, again);
   });
 
   if (options.onImportCv) command('import', () => {
@@ -343,7 +422,10 @@ export function mountOpenApplication(options: Options) {
     const reply = await port[action](evidence, original, () => visit === foreground && canAct() && frozen === original && review === offered);
     if (!current() || frozen !== original) { lease.release(); return; }
     busy = settling = false;
-    const result = visit === foreground && canAct() ? reply : { status: 'unconfirmed' } as const;
+    // A closed visit is honored also when this window lost the foreground:
+    // it only takes content away.
+    const closed = action === 'save' && reply.status === 'watch_limit_closed';
+    const result = closed || visit === foreground && canAct() ? reply : { status: 'unconfirmed' } as const;
     let message: string;
     if (result.status === 'saved' && result.revision === offered.head + 1) {
       message = 'Saved on this device. Nothing sent.';
@@ -352,13 +434,21 @@ export function mountOpenApplication(options: Options) {
     } else if (result.status === 'unconfirmed' || result.status === 'saved' || result.status === 'unavailable') {
       message = 'Could not confirm whether this draft was saved. Check the original draft before preparing another.';
     } else {
-      message = result.status === 'not_saved' ? 'This draft was not saved. Read the company evidence again before preparing a new draft.'
-        : holds[result.status];
+      // Only a save which wrote nothing can be prepared again here.
+      if (action === 'save' && (result.status === 'not_saved' || result.status === 'watch_limit')) {
+        again = original;
+        message = result.status === 'not_saved' ? notSaved : unsavedShortage;
+      } else {
+        message = result.status === 'not_saved' ? 'This draft was not saved. Read the company evidence again before preparing a new draft.'
+          : holds[result.status];
+      }
       refused = original.introduction;
+      short = result.status === 'watch_limit';
       frozen = undefined;
     }
+    if (closed) { closeVisit(lease); return; }
     say(message);
-    moveAfter(lease, 'result', frozen ? button('check') : visibleHeading('result'));
+    moveAfter(lease, 'result', frozen ? button('check') : again ? button('again') : visibleHeading('result'));
   }
 
   command('save', trigger => { void settle('save', trigger); });
@@ -384,6 +474,7 @@ export function mountOpenApplication(options: Options) {
       captureEditorActivation?.(trigger, event)?.(introduction);
     } else if (stage === 'review') button('save').focus();
     else if (frozen) button('check').focus();
+    else if (again) button('again').focus();
     else if (refused !== undefined) visibleHeading('result').focus();
   });
   command('discard', () => visitHome(invalidated ? 'history' : 'prepare'));
@@ -491,5 +582,19 @@ export function mountOpenApplication(options: Options) {
   const captureEditorActivation = options.protect(new Set<EventTarget>(root.querySelectorAll('button'))) || undefined;
   if (initialHold) say(holds[initialHold]);
   update();
-  return { mayLeave, busy: () => busy, refreshAvailability: update };
+  if (options.kept) {
+    show('result', button('again'));
+    void prepare(button('again'), options.kept);
+  }
+  /** What must outlive this page when its visit is closed. */
+  function closing() {
+    // A save which is not settled may have written its words: they stay, and
+    // are never called unsaved.
+    const unsettled = !!frozen;
+    const words = frozen ? frozen.introduction
+      // Words in the form or under review were never sent to be saved.
+      : refused ?? (stage === 'editing' || stage === 'review' ? introduction.value : undefined);
+    return words || shortClosed ? { introduction: words || undefined, short, unsettled } : undefined;
+  }
+  return { mayLeave, busy: () => busy, refreshAvailability: update, closing };
 }

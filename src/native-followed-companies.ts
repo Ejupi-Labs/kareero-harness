@@ -25,6 +25,8 @@ export type CompanyReview = { review: string; goal: string; firstUse: boolean; s
 export type CompanyFollowResult = { status: 'unconfirmed' }
   | { status: 'saved' | 'already_followed'; company: CompanySummary };
 export type CompanyFollowCheck = CompanyFollowResult | { status: 'not_saved'; retry: string | null };
+/** A submission which waited too long for its turn was not run. */
+export type CompanyFollowAttempt = CompanyFollowCheck | { status: 'busy' };
 export type CompanyHistory = { history: CompanySource[]; more: string | null };
 const sourceCheckStatuses = ['unchanged', 'changed', 'unavailable', 'wrong_publisher', 'unconfirmed'] as const;
 export type CompanySourceCheck = { status: typeof sourceCheckStatuses[number] };
@@ -203,6 +205,11 @@ export function createFollowedCompaniesNative(
     catch { return unconfirmed; }
   }
 
+  async function submitFollow(input: Record<string, unknown>): Promise<CompanyFollowAttempt> {
+    try { return await request('submit_company_follow', input, submission) ?? unconfirmed; }
+    catch (error) { return error === 'busy' ? { status: 'busy' } : unconfirmed; }
+  }
+
   return {
     officialCompanyChecks,
     officialCompanyWebsites,
@@ -212,11 +219,10 @@ export function createFollowedCompaniesNative(
       try { await request('retire_company_review', { review: reviewId }, (value): value is null => value === null); }
       catch { /* The owning Direct entry can already have retired the review. */ }
     },
-    submit: (reviewId: string, reason: string) =>
-      check('submit_company_follow', { review: reviewId, reason }, submission),
-    retry(reviewId: string, reason: string, retry: string): Promise<CompanyFollowCheck> {
+    submit: (reviewId: string, reason: string) => submitFollow({ review: reviewId, reason }),
+    retry(reviewId: string, reason: string, retry: string): Promise<CompanyFollowAttempt> {
       return canonicalCompanyHandle(retry)
-        ? check('submit_company_follow', { review: reviewId, reason, retry }, submission)
+        ? submitFollow({ review: reviewId, reason, retry })
         : Promise.resolve(unconfirmed);
     },
     checkReview: (reviewId: string) => check('check_company_follow', { review: reviewId }, followCheck),

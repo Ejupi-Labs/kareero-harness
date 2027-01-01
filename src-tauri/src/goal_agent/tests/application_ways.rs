@@ -3,7 +3,7 @@ use super::saved_manual_listings::{manual, manual_id};
 use super::*;
 use crate::{
     application_actions::{self, ApplicationForm},
-    application_commands,
+    application_commands, application_followup_commands,
     application_packet::{PacketVersion, VersionId},
     career_documents::{DocumentStore, inspect_history_document},
     career_history::inspect_history,
@@ -470,4 +470,156 @@ fn the_page_and_the_native_read_agree_on_the_names() {
                 "packet":{"packetVersionId":uuid::Uuid::nil(),"reviewDigest":"0".repeat(64)},
             })
     );
+}
+
+/// The list under Today, Applications. Reading leaves every saved file as it was.
+fn listed(f: &Fixture) -> serde_json::Value {
+    let before = stored_tree(f.root());
+    let history = application_followup_commands::history(f.root()).unwrap();
+    assert!(
+        stored_tree(f.root()) == before,
+        "the read changed a saved file"
+    );
+    serde_json::to_value(history).unwrap()
+}
+
+fn title_of(f: &Fixture, goal: &str) -> String {
+    GoalStore::new(f.root())
+        .get_existing_goal(goal)
+        .unwrap()
+        .title
+}
+
+#[test]
+fn sent_applications_of_every_goal_are_listed_with_their_state() {
+    let f = Fixture::new();
+    assert!(listed(&f)["sent"] == serde_json::json!({"applications":[],"unreadableGoals":[]}));
+    f.fact(None, "Independent synthetic research.");
+    let confirmed = f.review(FIRST, "fixture/sent-confirmed");
+    let unconfirmed = f.review(SECOND, "fixture/sent-unconfirmed");
+    let expected = |goal: &str, application: &Application, confirmed: bool| {
+        serde_json::json!({
+            "listed":"goal_applications","applicationId":application.id,"goalId":goal,
+            "goalTitle":title_of(&f, goal),"role":application.review.vacancy_title,
+            "confirmed":confirmed,
+        })
+    };
+    let rows = [
+        expected(FIRST, &confirmed, true),
+        expected(SECOND, &unconfirmed, false),
+    ];
+    send(&f, FIRST, confirmed, None);
+    send(&f, SECOND, unconfirmed, Some(MailResult::Uncertain));
+    // A review which was not sent is no application.
+    f.review(SECOND, "fixture/sent-drafted");
+    let read = listed(&f);
+    let applications = read["sent"]["applications"].as_array().unwrap();
+    assert!(applications.len() == 2 && rows.iter().all(|row| applications.contains(row)));
+    assert!(read["sent"]["unreadableGoals"] == serde_json::json!([]));
+
+    // One unreadable goal hides only its own rows.
+    rusqlite::Connection::open(f.root().join("goal-agent.sqlite3"))
+        .unwrap()
+        .execute("UPDATE sessions SET state='{' WHERE goal_id=?1", [SECOND])
+        .unwrap();
+    let partial = listed(&f);
+    assert!(partial["sent"]["applications"] == serde_json::json!([rows[0]]));
+    assert!(partial["sent"]["unreadableGoals"] == serde_json::json!([title_of(&f, SECOND)]));
+
+    fs::write(f.root().join("goal-agent.sqlite3"), "not a store").unwrap();
+    assert!(listed(&f)["sent"].is_null());
+}
+
+#[test]
+fn test_portal_attempts_are_listed_only_while_a_portal_is_paired() {
+    let f = Fixture::new();
+    f.fact(None, "Independent synthetic research.");
+    let application = f.review(FIRST, "fixture/sent-portal");
+    let packet = reviewed(&application, FIRST);
+    pair(&f);
+    let version = version_id(
+        FIRST,
+        &application.review.vacancy_id,
+        &application.review.packet_operation_id,
+    );
+    let review = application_commands::review_packet(
+        f.root(),
+        version,
+        ApplicationForm {
+            name: "Synthetic applicant".into(),
+            reply_address: "candidate@example.invalid".into(),
+            message: String::new(),
+        },
+    )
+    .unwrap();
+    let attempt = application_actions::approve(f.root(), &review)
+        .unwrap()
+        .attempt_id;
+    history::claim_portal(f.root(), &source_of(&f, &application), &attempt).unwrap();
+    let attempts = |read: &serde_json::Value| read["applications"].as_array().unwrap().len();
+
+    let paired = listed(&f);
+    assert!(attempts(&paired) == 1);
+    // A test portal attempt is no Gmail or browser application.
+    assert!(paired["sent"]["applications"] == serde_json::json!([]));
+
+    let pairing = f.root().join("controlled-portal.json");
+    fs::write(&pairing, "{}").unwrap();
+    assert!(attempts(&listed(&f)) == 1);
+    fs::remove_file(&pairing).unwrap();
+    assert!(attempts(&listed(&f)) == 0);
+    // The ways do not name a list which does not show it.
+    assert!(matches!(
+        ways(&f, &packet).earlier.applications.as_slice(),
+        [Listed::Unlisted(_)]
+    ));
+    pair(&f);
+    assert!(attempts(&listed(&f)) == 1);
+}
+
+#[test]
+fn an_unreadable_test_portal_history_hides_only_its_own_rows() {
+    let f = Fixture::new();
+    f.fact(None, "Independent synthetic research.");
+    let application = f.review(FIRST, "fixture/sent-beside-portal");
+    send(&f, FIRST, application, None);
+    pair(&f);
+    assert!(listed(&f)["testPortalUnreadable"].is_null());
+    fs::write(f.root().join("application-actions.sqlite3"), "not a store").unwrap();
+    let read = listed(&f);
+    assert!(read["testPortalUnreadable"] == true);
+    assert!(read["applications"] == serde_json::json!([]));
+    assert!(read["sent"]["applications"].as_array().unwrap().len() == 1);
+}
+
+#[test]
+fn the_records_which_the_list_leaves_out_are_named() {
+    let f = Fixture::new();
+    f.fact(None, "Independent synthetic research.");
+    let none = listed(&f);
+    assert!(none["sent"]["importedHistory"].is_null() && none["sent"]["ownReports"].is_null());
+    let add = |id: &str, state: &str| {
+        Store::new(f.root())
+            .write_history(|tx| {
+                tx.execute(
+                    "INSERT INTO history_rows VALUES ('synthetic',?1,?2,NULL,NULL)",
+                    [id, state],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    // A contact alone is no application.
+    add("first", "contact");
+    assert!(listed(&f)["sent"]["importedHistory"].is_null());
+    add("second", "review_required");
+    assert!(listed(&f)["sent"]["importedHistory"] == true);
+
+    let writing = f
+        .root()
+        .join("applicant-registry-synthetic/applicant-writing-synthetic");
+    fs::create_dir_all(&writing).unwrap();
+    assert!(listed(&f)["sent"]["ownReports"].is_null());
+    fs::write(writing.join("prior-application-reports.sqlite3"), "").unwrap();
+    assert!(listed(&f)["sent"]["ownReports"] == true);
 }

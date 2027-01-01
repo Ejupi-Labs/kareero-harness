@@ -74,6 +74,14 @@ it('retires the still-current owner only for the closed stale parent rejection',
   expect(retire).toHaveBeenCalledOnce();
 });
 
+it('says that a save which waited too long saved nothing, and nothing new about a check', async () => {
+  const call = vi.fn<Invoke>().mockRejectedValue('busy');
+  const api = createCompanyPrioritiesNative(child, call)(evidence, () => true);
+  await expect(api.save(requestId)).resolves.toEqual({ kind: 'absent' });
+  await expect(api.check(requestId)).rejects.toBe('unavailable');
+  await expect(api.read()).rejects.toBe('unavailable');
+});
+
 const citation = (url: string) => ({
   description: 'Recorded public account', sourceType: 'Interview', url, quote: 'Shifts start at six.',
   accessed: '2026-10-05', published: null, team: null,

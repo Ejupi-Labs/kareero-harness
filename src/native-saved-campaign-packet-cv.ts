@@ -47,7 +47,7 @@ export type WordCopyResult = WordCopyRefusal | {
 export type CampaignWordCopyService = {
   review(original: ConfirmedPacketCv): Promise<WordCopyRefusal | { state: 'ready'; letterIndex: number | null }>;
   choose(original: ConfirmedPacketCv, letterIndex: number | null, action: WordCopyAction): Promise<
-    WordCopyRefusal | { state: 'cancelled' } | { state: 'chosen'; ticket: string }
+    WordCopyRefusal | { state: 'cancelled' } | { state: 'shared' } | { state: 'chosen'; ticket: string }
   >;
   finish(original: ConfirmedPacketCv, letterIndex: number | null, action: WordCopyAction, ticket: string): Promise<WordCopyResult>;
 };
@@ -591,6 +591,7 @@ function nativeCampaignWordCopy(call: Call): CampaignWordCopyService {
         if (!input) return unavailable;
         const reply = await send('choose_campaign_word_copy_folder', input);
         if (keys(reply, 'state') && reply.state === 'cancelled') return { state: 'cancelled' };
+        if (keys(reply, 'state') && reply.state === 'shared') return { state: 'shared' };
         if (keys(reply, 'state', 'reference', 'letterIndex', 'action', 'ticket') && reply.state === 'chosen' &&
             wordCopyEcho(reply, input) && isGoalId(reply.ticket)) return { state: 'chosen', ticket: reply.ticket };
       } catch { return unavailable; }

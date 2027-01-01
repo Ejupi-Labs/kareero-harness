@@ -164,8 +164,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 275)
-        self.assertEqual(len(set(CASES.values())), 275)
+        self.assertEqual(len(CASES), 283)
+        self.assertEqual(len(set(CASES.values())), 283)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -687,7 +687,9 @@ class AssessmentChecks(unittest.TestCase):
         }
         self.assertEqual(set(CASES) - set(CHECKS), set())
         self.assertEqual({name for name, value in CASES.items() if value.startswith(owner)},
-                         set(expected) | set(driver.OPENING_CASES) | {"company-draft-follows"})
+                         set(expected) | set(driver.OPENING_CASES)
+                         | {"company-draft-follows", driver.COMPANY_PAGE_FACTS, driver.NOTE_EDITOR_FACTS,
+                            driver.PAGE_SAVE_FACTS, driver.WATCH_SHORTAGE, driver.TURNS})
         for case, marker in expected.items():
             with self.subTest(case=case):
                 process_case = case in (
@@ -749,6 +751,7 @@ class AssessmentChecks(unittest.TestCase):
                     inventory = ["--list", *flags, "--exact", selector]
                     visit = [selector, *flags, "--exact", "--show-output", "--test-threads=1"]
                     expected = {"company-existing": 360, "report-editor": 240,
+                                driver.PAGE_SAVE_FACTS: 240, driver.WATCH_SHORTAGE: 240,
                                 "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered": 360,
                                 }.get(case, 120)
                     for arguments, limit in (
@@ -1038,6 +1041,7 @@ class AssessmentChecks(unittest.TestCase):
             "original_account_reopens_the_pending_request_and_anchors_its_exact_successor": "tests",
             "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
             "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision": "transaction_tests",
+            "each_fact_of_a_decision_write_refuses_in_its_own_answer": "transaction_tests",
         }
         owner = "applicant_enrollment_bootstrap::linux::anchor::report_store::exclusion_store::"
         self.assertEqual(driver.EMPLOYER_STORAGE, (*names, *transactions))
@@ -1253,6 +1257,7 @@ class AssessmentChecks(unittest.TestCase):
             "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
             "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered",
             "a_change_between_two_checks_of_one_answer_is_refused_in_that_answer",
+            "each_fact_of_a_first_report_save_refuses_in_its_own_answer",
         )
         self.assertEqual(driver.REPORT_STORAGE, storage)
         self.assertEqual(driver.REPORT_RETURN, ("report-writer", "report-reader", "report-editor", "report-verifier",
