@@ -1161,10 +1161,10 @@ fn settled_values(value: &mut serde_json::Value, seen: &mut Vec<String>) {
                 *text = "a time".into();
             }
         }
-        serde_json::Value::Number(number) => {
-            if number.as_u64().is_some_and(|number| number > 1_000_000_000) {
-                *value = "a time".into();
-            }
+        serde_json::Value::Number(number)
+            if number.as_u64().is_some_and(|number| number > 1_000_000_000) =>
+        {
+            *value = "a time".into();
         }
         _ => {}
     }

@@ -145,7 +145,11 @@ describe('the pages which show a two-column CV with contact details', () => {
     const words = [...contact, ...view.review.draft.paragraphs.map(row => row.text)];
     expect(page.sheet().map(node => node.textContent)).toEqual(words);
     expect(page.panel().textContent).toContain(caption);
+    // The job title follows the details as the smaller heading of the Plain file.
+    expect(page.sheet().filter(node => 'headingLine' in node.dataset).map(node => node.textContent))
+      .toEqual([view.review.draft.paragraphs[0].text]);
     await page.generate();
+    expect(page.sheet().some(node => 'headingLine' in node.dataset)).toBe(false);
     expect(page.sheet().map(node => node.textContent)).toEqual(words);
     expect(page.sheet().slice(0, contact.length).every(node => node.dir === 'auto')).toBe(true);
     expect([...page.panel().querySelectorAll('ol li')].map(node => node.textContent)).toEqual(words);

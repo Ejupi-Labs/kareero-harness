@@ -158,6 +158,10 @@ describe('a request for other contact details in the CV editor', () => {
   it('is named as one once the CV has moved on, holds nothing back and is not offered again', async () => {
     const { view, pending, check } = pendingRequest(false);
     const host = edit(view, check);
+    // It can never be saved, so a section can be left out without settling it first.
+    const omit = host.querySelector<HTMLButtonElement>('[data-cv-focus^="omit-"]')!;
+    expect(omit.getAttribute('aria-disabled')).toBeNull();
+    expect(omit.disabled).toBe(false);
     expect(host.textContent).toContain('Unconfirmed \u00b7 Contact details \u00b7 Save ' + pending.request.requestId);
     expect(host.textContent).not.toContain('Section order \u00b7 Save');
     await press(host, 'Check this save');
