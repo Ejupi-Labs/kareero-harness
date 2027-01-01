@@ -14,7 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 
-pub(crate) mod pause;
+pub(crate) use ordinary_store::pause::{self, Cut};
 
 const DOCUMENTS: &str = "career-documents.sqlite3";
 const HISTORY: &str = "history-mapping-drafts.sqlite3";
@@ -28,23 +28,6 @@ const SIGNAL: &str = "KAREERO_STOPPED_SAVE_SIGNAL";
 const GOAL: &str = "KAREERO_STOPPED_SAVE_GOAL";
 
 const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Cut {
-    /// The journal has been written and not yet synced; the store is untouched.
-    Journal,
-    /// The journal is synced and the pages are in the store; the save is not finished.
-    Pages,
-}
-impl Cut {
-    pub(crate) const BOTH: [Self; 2] = [Self::Journal, Self::Pages];
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Journal => "journal",
-            Self::Pages => "pages",
-        }
-    }
-}
 
 fn application_id(leaf: &str) -> i64 {
     match leaf {

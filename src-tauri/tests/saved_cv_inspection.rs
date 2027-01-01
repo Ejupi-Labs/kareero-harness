@@ -26,7 +26,7 @@ mod saved_file;
 mod saved_file_tests;
 #[path = "../src/saved_cv_inspection/state.rs"]
 mod state;
-#[path = "../src/store_file.rs"]
+#[path = "../crates/ordinary-store/src/store_file.rs"]
 mod store_file;
 
 // Keep the standalone inspection harness on the same initial read policy

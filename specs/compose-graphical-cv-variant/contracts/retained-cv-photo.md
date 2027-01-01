@@ -20,6 +20,29 @@ Use a separately recognized, versioned Materials schema extension for immutable 
 
 **Remove photo** turns off a healthy image. Undo recovers its previous mode and crop. Deleting the original source file after capture has no effect. If retained pixels are unavailable or fail verification, show **Replace photo** and **Continue without photo** and hold new review and Save. Only an explicit recovery replaces or clears that choice. Unverifiable document ownership or state is never treated as a missing image. The document source, frozen files and prior receipts must remain unchanged.
 
+## Delete a replaced or removed photo
+
+Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
+
+Today every confirmed photo stays in the Materials store as raw pixels, up to 50 MB each, for as long as the store exists. Saved, exported and sent files, previews and system backups are separate copies.
+
+- **With each photo change**, in the same save and before the new edit is added, delete this CV's photo rows which are neither the new choice nor the new Undo photo. Compare by photo identity, because a new crop uses the same picture. Every writer of the store overwrites deleted data (`secure_delete`). The records of edits stay, so their chain still verifies.
+- **A replaced picture** stays for Undo until the next photo change, also after leaving.
+- **A removed picture** stays while the person compares layouts and goes when they leave that page. Changing appearance, widths or placement and **Preview layout** are not leaving. The layout page sends one `finish` request with the generation of the removal, only when it is closed, and only for a removal whose sentence it has shown. The native side deletes only if the latest edit is still that removal, and needs no open editor. If the request never arrives, or the disk is full, the picture stays, Undo works and the next visit shows the sentence again.
+- **Earlier leftovers** are deleted after the window opens, one photo for each save: rows which are neither the current nor the Undo photo of the latest edit. An Undo photo is never deleted here, because an earlier version offered it without an end. A CV whose editor is open, whose edit changed or whose record cannot be read is skipped.
+- Another process waits at most 500 ms for this store. One cleaning step may hold it for at most 300 ms with the largest photo. If it takes longer, overwrite the pixels in parts of 4 MB, one save each, and then delete the row. A partly overwritten unused picture is never read.
+
+| When | Words |
+| --- | --- |
+| After Remove | "Photo removed from this CV. Undo can bring it back while you compare layouts. When you leave this page, Kareero deletes the copy kept for this CV." |
+| On a later visit, if the removed photo is still kept | "A photo you removed is still kept for this CV. Undo can bring it back. When you leave this page, Kareero deletes this copy." |
+| After one picture replaces another | "Photo confirmed for this CV. Kareero keeps the earlier photo so you can undo. Your next photo change deletes it." |
+| Added after Remove and after a replacement | "Any preview or file you already made with the earlier photo still contains it." |
+
+A first picture and a new crop keep "Photo confirmed for this CV.", and Undo keeps "Previous photo choice restored." No text says that a photo is gone or erased. A change which removes pictures from unsaved previews changes "preview or file" to "saved file".
+
+Verify that after photos A, B and C only B and C remain, Undo shows B, a new crop of the same picture keeps it and another CV's photo is untouched. A search of the closed store finds no distinctive part of A's pixels, and a Word file saved with A opens byte for byte. A kill at either cut leaves the old photo with its Undo or the new one with its Undo. Remove, change the widths, preview, Undo: the photo is back. Remove and leave: no copy for this CV remains and Undo is no longer offered. Closing the window right after Remove keeps the photo, and the next visit says so. A removal made with an earlier version keeps its Undo until the sentence was shown and the person leaves. A save from another process during the clean-up succeeds. Record the time with the largest photo. An earlier Kareero shows the current photo of a cleaned store, and offers no Undo for a finished removal.
+
 ## Review, file and history
 
 Compute the selected rectangle, uniformly scaled RGB, effective resolution and drawing extent natively with the exact overlap and half-up rules in the image contract. Bind the latest confirmed generation, opaque asset identity, oriented dimensions and pixel digest, remembered crop, effective placement, flattened pixel digest, exact image bytes, text anchors and archive evidence to a distinct version of the review. The previous Photo-off representation stays readable. A draft with a later edit, including removal, cannot present an older review as current. A new confirmed Off choice produces the same absence of image parts as before. Do not change the original Plain or untouched Photo-off output.
