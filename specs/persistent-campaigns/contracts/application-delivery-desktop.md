@@ -56,9 +56,54 @@ A browser form step can be refused. A refusal says what happened and what the pe
 
 Typed entries are said to be kept for a new form only when a new form can follow: not after a submission, a changed or closed posting, an unsupported form or system, or an application already recorded.
 
+## Ways to apply a saved packet
+
+A packet page offers only ways which work for its job. It asks one native read which ways there are. The read takes the saved packet, either the saved documents of a Campaign or Panta job (`operation`) or a saved version of a captured, typed or older packet (`version`). It writes nothing and contacts nobody. Its answer is for showing only: no check before a send reads it, and an answer which reads ready never replaces the checks of the review and of the send.
+
+A second native command opens the official posting. It takes the same saved packet, never an address sent by the page, opens only the `https` address saved with that packet and sends nothing. A packet without such an address is refused as `source_unavailable`, a browser which does not open as `open_unavailable`.
+
+Each way is answered with a state. The page puts the state into words.
+
+**Gmail**
+
+| State | Meaning and sentence | Usable |
+|---|---|---|
+| `ready` | The checked posting publishes this application address | yes |
+| `unverified_address` | A captured or older packet. The person types the address. "Kareero has not verified an address for this job." | yes |
+| `no_published_address` | "This posting publishes no application email address." | no |
+| `typed_listing` | The person typed the listing in. Kareero sends nothing for it | no |
+| `vacancy_closed` | The posting is closed | no |
+| `vacancy_changed` | The posting changed since it was checked | no |
+| `vacancy_check_needed` | The last check of the posting is older than 24 hours, so it has to be checked again first | no |
+| `vacancy_unavailable` | Kareero can no longer confirm the vacancy from its saved assessment | no |
+| `documents_changed` | The saved documents or the facts behind them changed, or a newer version exists | no |
+| `documents_local` | The packet holds an edited copy which stays on this computer | no |
+| `campaign_packet_needed` | An older packet of a vacancy from an official source, which is sent only with documents saved from a search for it | no |
+| `unreadable` | Kareero could not read what it needs to answer | no |
+
+**Browser form.** `not_offered` (every packet which is not of a Campaign job), `unsupported_here` (a system without browser forms), `needs_setup`, `to_inspect`, `ready`, `no_supported_form`, `filled` (a form for this job is filled in, or may be, and was neither submitted nor stopped), `documents_local`, `documents_changed`, `vacancy_closed`, `vacancy_changed` and `unreadable`. Opening a form sends nothing, so an old check does not hold it back.
+
+**Official posting.** `ready` with the saved address, or `no_address`.
+
+**Test portal.** The pairing is answered as `not_paired`, `damaged` or `paired`, as `documents_changed` when it is paired and the saved version is no longer current, as `not_offered` for the documents of a Campaign or Panta job and as `typed_listing`. Beside it, the read says whether an attempt for this goal and vacancy is `recorded`, `none` or `unreadable`. A page mentions the test portal only when it is paired or damaged, or when an attempt is recorded.
+
+**Earlier applications.** Every application of the same job which keeps Kareero from sending another is named with where it is listed, the goal, and whether it was confirmed:
+
+| `listed` | Where the person finds it |
+|---|---|
+| `goal_applications` | Applications of that goal: a reviewed Gmail application |
+| `gmail_approvals` | Manage Gmail approvals of that goal: an application an automatic approval sent |
+| `test_portal_applications` | Applications: a test portal attempt |
+| `form_page` | The page of the saved documents it was sent from: a browser form, which no list shows |
+| `imported_history` | The imported application history |
+| `unlisted` | Kareero keeps the job reserved and no list shows the attempt |
+
+`complete` is false when a record could not be read. The page then never says that there is no earlier application.
+
 ## Implementation and verification
 
 1. Reuse the shortlist picker, review and saved-packet entry points. Keep the current Gmail account and mandate APIs. Mount delivery from an exact saved packet and add the Chrome setup entry.
 2. Connect passive reads, placement and final authorization to the native reviewed application session contract. Use its durable status for lost responses and process-cold recovery. Use the same native pairing ownership as the installed host.
 3. Exercise the normal app with a controlled browser and mail receiver, including changed identity/form, missing answers, explicit placement and approval, one permitted effect, loss of response and restart. Compare attachment digests to the reviewed originals. Exercise pairing, conflict and removal with a synthetic installation. Unit tests cover the renderer and never imply installed or provider acceptance.
 4. For refused forms, a test collects the native codes which can reach the form and fails when one has no words. The mounted view is driven through each refusal at review, placement and submission, the single read after it, a later vacancy check and the unsupported system. The host's refusals on Windows are checked with the Windows lint and need a run on Windows before they count as tried.
+5. For the ways to apply, native tests build saved packets of a Campaign, Panta, captured, typed and older job and compare each state, the earlier applications of a reviewed send and of an approval, a paired, damaged and missing portal pairing, and that the read leaves every saved file as it was. Opening the posting is tested with a stand-in for the browser. The answer on Windows, where the pairing of Kareero Companion is read through the installed program, needs a run on Windows before it counts as tried.
