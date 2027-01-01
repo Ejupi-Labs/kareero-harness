@@ -61,12 +61,18 @@ def is_test(path):
     return any(fnmatch(PurePosixPath(path).name, pattern) for pattern in TEST_NAMES)
 
 
+def jobs_which_can_run(workflow):
+    """Return the text before the jobs, and each job which is not switched off."""
+    head, jobs = workflow.read_text(encoding="utf-8").split("\njobs:\n", 1)
+    return head, [job for job in re.split(r"(?m)^(?=  [\w-]+:$)", jobs)
+                  if not re.search(r"(?m)^    if: *(?:false|\$\{\{ *false *\}\}) *$", job)]
+
+
 def commands(workflows):
     """Return the workflow lines that can run a test, without comments."""
     lines = []
     for workflow in sorted(workflows.glob("*.yml")):
-        jobs = workflow.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
-        for job in re.split(r"(?m)^(?=  [\w-]+:$)", jobs):
+        for job in jobs_which_can_run(workflow)[1]:
             # A job that checks out only an earlier revision does not test the current files.
             if re.search(r"ref: [0-9a-f]{40}", job) and not re.search(r"(?m)^ +path:", job):
                 continue
@@ -97,17 +103,33 @@ NOT_RUN = "tests/tests_which_do_not_run.txt"
 CHOOSERS = ("tests/desktop-distribution/applicant_assessment_check.py",
             "tests/application-delivery/check_windows_campaign_journeys.py",
             "tests/application-delivery/test_controlled_receiver.py")
-# An early return because a setting, a fixture, a system or a permission is missing.
+# An early return because a setting, a fixture, a system or a permission is missing. A message
+# may be printed before it.
+PRINTED = r"(?:\be?print(?:ln)?!\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*;\s*)*"
 RUST_SKIP = re.compile(
-    r"\belse\s*\{\s*return\s*(?:;|\}|Ok\(\(\)\))"
-    r"|\bif\b[^{};]*(?:env::var|is_none\(\)|_supported\(\)|geteuid\(\))[^{};]*\{\s*return\b")
+    rf"\belse\s*\{{\s*{PRINTED}return\s*(?:;|\}}|Ok\(\(\)\))"
+    rf"|\bif\b[^{{}};]*(?:env::var|is_none\(\)|_supported\(\)|geteuid\(\))[^{{}};]*\{{\s*{PRINTED}return\b"
+    rf"|\blet\s+(?:mut\s+)?(\w+)\s*=\s*(?:std::)?env::var(?:_os)?\b[^;]*;[\s\S]*?"
+    rf"\bif\s+\1\.is_(?:err|none)\(\)\s*\{{\s*{PRINTED}return\b")
 SCRIPT_SKIP = re.compile(
     r"(?:\bskipUnless|\bskipIf|\bskipTest|\bSkipTest|\bunittest\.skip)\s*\("
-    r"|\b(?:it|test|describe)(?:\.\w+)*\.(?:skip|skipIf|runIf|todo)\b")
+    r"|\braise\s+(?:\w+\.)*SkipTest\b(?!\s*\()"
+    r"|^[ \t]*@skip\b"
+    r"|\b(?:context|ctx|t)\.(?:skip|todo)\s*\("
+    r"|\b(?:it|test|describe)(?:\.\w+)*\.(?:skip|skipIf|runIf|todo|only)\b"
+    r"|\b(?:it|test|describe)(?:\.\w+)*\.each\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\.(?:skip|todo|only)\b",
+    re.MULTILINE)
 # The same as an option of a test, in the interface and Node tests.
-SKIP_OPTION = re.compile(r"\{[^{}]*?\bskip\s*:\s*(?!false\b)")
+SKIP_OPTION = re.compile(r"\{[^{}]*?\b(?:skip|todo|only)\s*:\s*(?!false\b)")
 TEST_ATTRIBUTE = re.compile(r"#\[(?:\w+::)*test\b")
 ACCOUNT_REASON = re.compile(r'\bignore = "needs an isolated account"')
+
+
+def returns_early(lines):
+    """Say whether these lines of a test can return before its checks."""
+    body = "\n".join(line.split("//")[0] for line in lines)
+    # The braces of an unsafe block are not those of the condition around it.
+    return RUST_SKIP.search(re.sub(r"\bunsafe\s*\{([^{}]*)\}", r"\1", body))
 
 
 def rust_tests_which_do_not_run(path, text):
@@ -124,7 +146,7 @@ def rust_tests_which_do_not_run(path, text):
             if name:
                 break
             # A macro writes this test. Its uses name it, not the function which follows.
-            if re.match(r"\s*fn\s+\$", lines[index]):
+            if re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+\$", lines[index]):
                 written_by_macro = True
                 break
             attributes.append(lines[index].strip())
@@ -134,20 +156,22 @@ def rust_tests_which_do_not_run(path, text):
         if not TEST_ATTRIBUTE.search(attributes) and not any(
                 TEST_ATTRIBUTE.search(before.strip()) for before in lines[max(0, start - 3):start]):
             continue
+        closing = lines[index][:len(lines[index]) - len(lines[index].lstrip())] + "}"
+        body = []
+        for following in lines[index + 1:]:
+            if following == closing:
+                break
+            body.append(following)
         if written_by_macro:
             # The list of account cases names each use of the macro. No other list does.
             macros = re.findall(r"macro_rules!\s+(\w+)", "\n".join(lines[:start]))
-            if macros and re.search(r"\bignore\b", attributes) and not ACCOUNT_REASON.search(attributes):
+            ignored = re.search(r"\bignore\b", attributes) and not ACCOUNT_REASON.search(attributes)
+            if macros and (ignored or returns_early(body)):
                 found.append(macros[-1] + "!")
             continue
         if not name:
             continue
-        body = []
-        for following in lines[index + 1:]:
-            if following == indent + "}":
-                break
-            body.append(following.split("//")[0])
-        if re.search(r"\bignore\b", attributes) or RUST_SKIP.search("\n".join(body)):
+        if re.search(r"\bignore\b", attributes) or returns_early(body):
             found.append(name[1])
     return found
 
@@ -172,12 +196,81 @@ def rust_functions(text):
     return found
 
 
+def inline_modules(lines):
+    """Return, for each line, the names of the modules written around it in its file."""
+    around, open_ones = [], []
+    for line in lines:
+        if open_ones and line == open_ones[-1][0] + "}":
+            open_ones.pop()
+        around.append(tuple(name for _, name in open_ones))
+        found = re.match(r"( *)(?:pub(?:\([^)]*\))? +)?mod +(\w+) *\{$", line)
+        if found:
+            open_ones.append((found[1], found[2]))
+    return around
+
+
+def module_paths(sources, around):
+    """Return the module paths under which each source is compiled, as its `mod` lines say."""
+    declared = {}
+    for path, text in sources.items():
+        for found in re.finditer(r"(?m)^ *((?:#\[[^\n]*\]\s*)*)(?:pub(?:\([^)]*\))? +)?mod +(\w+) *;", text):
+            index = text.count("\n", 0, found.end())
+            explicit = re.search(r'#\[path *= *"([^"]+)"\]', found[1])
+            declared.setdefault(path, []).append((around[path][index], found[2], explicit and explicit[1]))
+    # A file which a path names holds its own modules beside it, as mod.rs does.
+    by_path = set()
+
+    def target(parent, inline, name, explicit):
+        file = PurePosixPath(parent)
+        beside = file.name in ("mod.rs", "lib.rs", "main.rs") or parent in by_path
+        folder = file.parent if beside or (explicit and not inline) else file.parent / file.stem
+        folder = folder.joinpath(*inline)
+        if explicit:
+            parts = []
+            for part in (folder / explicit).parts:
+                parts = parts[:-1] if part == ".." else parts + [part]
+            return "/".join(parts)
+        return next((str(choice) for choice in (folder / f"{name}.rs", folder / name / "mod.rs")
+                     if str(choice) in sources), None)
+
+    children = {}
+    for parent, modules in declared.items():
+        for inline, name, explicit in modules:
+            if explicit:
+                by_path.add(target(parent, inline, name, explicit))
+    for parent, modules in declared.items():
+        for inline, name, explicit in modules:
+            child = target(parent, inline, name, explicit)
+            if child in sources:
+                children.setdefault(parent, []).append((child, inline + (name,)))
+    below = {child for found in children.values() for child, _ in found}
+    paths = {path: set() if path in below else {()} for path in sources}
+    waiting = [path for path in sources if path not in below]
+    while waiting:
+        parent = waiting.pop()
+        for child, added in children.get(parent, []):
+            new = {module + added for module in paths[parent]} - paths[child]
+            # A few levels of the same files are enough to end a loop of paths.
+            new = {module for module in new if len(module) < 32}
+            if new:
+                paths[child] |= new
+                waiting.append(child)
+    return paths
+
+
+def qualifier(text):
+    """Return the module names written before a test name, without those put in by code."""
+    written = re.search(r"[\w{}:]*$", text)[0]
+    return tuple(part for part in written.split("::") if part and "{" not in part)
+
+
 class Starters:
     """Say which tests that do not run by themselves are started by something which runs.
 
-    A quoted test name, or a literal which ends in it, starts the test if it stands outside that
-    test and outside every function which does not run. A function which is not a test runs if a
-    running function calls it.
+    A quoted test name, or a literal which ends in it, starts the test if it stands in a running
+    function other than that test. In a constant it starts the test if such a function uses the
+    constant. A name with a module path starts only the test of that module. A function which is
+    not a test runs if a running function calls it.
     """
 
     def __init__(self, sources, texts):
@@ -185,12 +278,14 @@ class Starters:
         self.functions = {path: rust_functions(text) for path, text in sources.items()}
         self.texts = texts
         self.stopped = {path: set(rust_tests_which_do_not_run(path, text)) for path, text in sources.items()}
+        self.around = {path: inline_modules(lines) for path, lines in self.sources.items()}
+        self.modules = module_paths(sources, self.around)
         self.literals = {}
         for path, lines in self.sources.items():
             for index, line in enumerate(lines):
                 for literal in re.findall(r'"([^"\\\n]*)"', line):
-                    self.literals.setdefault(literal.rsplit("::", 1)[-1], []).append(
-                        (path, index, "::" in literal))
+                    before, _, name = literal.rpartition("::")
+                    self.literals.setdefault(name, []).append((path, index, qualifier(before)))
         self.known = {}
 
     def enclosing(self, path, index):
@@ -201,18 +296,62 @@ class Starters:
         """Say whether something other than the test itself starts the test of this name."""
         return self.runs(path, name, True, set())
 
+    def names_the_module(self, written, path, name):
+        """Say whether these module names can stand before the test of this file and name."""
+        for _, index, _, _ in (function for function in self.functions[path] if function[0] == name):
+            for module in self.modules[path]:
+                full = module + self.around[path][index]
+                if full[-len(written):] == written or full and written[-len(full):] == full:
+                    return True
+        return False
+
     def chosen(self, name, path, seen):
-        if any(re.search(rf"[\"']{name}[\"']|::{name}\b", text) for text in self.texts):
-            return True
-        for other, index, qualified in self.literals.get(name, []):
+        for text in self.texts:
+            if re.search(rf"[\"']{name}[\"']", text):
+                return True
+            for found in re.finditer(rf"::{name}\b", text):
+                written = qualifier(text[max(0, found.start() - 300):found.start()])
+                if not written or self.names_the_module(written, path, name):
+                    return True
+        for other, index, written in self.literals.get(name, []):
             # A bare name means a test of the same file.
-            if not qualified and other != path:
+            if not (self.names_the_module(written, path, name) if written else other == path):
                 continue
             function = self.enclosing(other, index)
             if function is None:
+                constant = self.constant_of(other, index)
+                if constant is None or self.used_constant(*constant, (path, name), seen, set()):
+                    return True
+            elif (other, function[0]) != (path, name) and self.runs(other, function[0], function[3], seen):
                 return True
-            if (other, function[0]) != (path, name) and self.runs(other, function[0], function[3], seen):
-                return True
+        return False
+
+    def constant_of(self, path, index):
+        """Return the constant in whose value this line stands, with where it is declared."""
+        for start in range(index, -1, -1):
+            line = self.sources[path][start]
+            found = re.match(r" *(pub(?:\([^)]*\))? +)?(?:const|static) +(\w+) *:", line)
+            if found:
+                return path, found[2], start, bool(found[1])
+            if start < index and line.split("//")[0].rstrip().endswith(";"):
+                break
+        return None
+
+    def used_constant(self, path, constant, declared, shared, test, seen, followed):
+        """Say whether a running function other than the test itself uses the constant."""
+        followed.add((path, constant))
+        for other in self.sources if shared else [path]:
+            for index, line in enumerate(self.sources[other]):
+                if (other, index) == (path, declared) or not re.search(rf"\b{constant}\b", line.split("//")[0]):
+                    continue
+                function = self.enclosing(other, index)
+                if function is None:
+                    next_one = self.constant_of(other, index)
+                    if next_one and next_one[:2] not in followed and self.used_constant(
+                            *next_one, test, seen, followed):
+                        return True
+                elif (other, function[0]) != test and self.runs(other, function[0], function[3], seen):
+                    return True
         return False
 
     def runs(self, path, name, is_test, seen):
@@ -264,9 +403,11 @@ def listed(root):
 
 def single_test_problems(root, files):
     # A step or a job which is commented out starts nothing.
-    texts = ["\n".join(line for line in path.read_text(encoding="utf-8").splitlines()
-                       if not line.lstrip().startswith("#"))
-             for path in sorted((root / ".github" / "workflows").glob("*.yml"))]
+    texts = []
+    for workflow in sorted((root / ".github" / "workflows").glob("*.yml")):
+        head, jobs = jobs_which_can_run(workflow)
+        texts.append("\n".join(line for line in (head + "\n" + "".join(jobs)).splitlines()
+                               if not line.lstrip().startswith("#")))
     texts += [(root / path).read_text(encoding="utf-8") for path in CHOOSERS if (root / path).is_file()]
     sources = {path: (root / path).read_text(encoding="utf-8")
                for path in files if path.endswith(".rs") and "/vendor/" not in path}

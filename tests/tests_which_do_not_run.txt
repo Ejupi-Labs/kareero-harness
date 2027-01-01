@@ -14,11 +14,13 @@ src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/writing
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_inspection_actor.rs::first_reservation_actor
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_inspection_actor.rs::inspection_actor
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_tests.rs::ordinary_publication_actor
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::controlled_actor
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::fresh_workspace_authority_is_issued_to_the_creator_and_requires_a_writer
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::materials_callback_holds_both_parents_and_refuses_observed_loss
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::materials_callback_requires_complete_birth_and_unchanged_control_inventory
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::materials_creator_actor
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::prospective_birth_and_cold_verification
+src-tauri/src/campaign_materials/original_export_processes.rs::controlled_actor
 src-tauri/src/campaign_materials/original_export_processes.rs::campaign_and_panta_retain_each_original_across_new_processes
 src-tauri/src/campaign_materials/original_export_processes.rs::earlier_files_and_an_exclusive_create_winner_do_not_become_originals
 src-tauri/src/campaign_materials/original_export_processes.rs::interrupted_materials_do_not_publish_or_repair_their_own_evidence
@@ -28,8 +30,8 @@ src-tauri/src/campaign_materials/original_export_processes.rs::replacements_and_
 tests/linux-saved-cv/reorder_actor.rs::reorder_writer_actor
 
 # Need the same kind of account. No program starts these. Run one by name on such an account
-# with cargo test -- --ignored --exact <name>; what has to be set up stands beside its ignore
-# reason in the source.
+# with cargo test --manifest-path src-tauri/Cargo.toml -p kareero --lib -- --ignored <name>;
+# what has to be set up stands beside its ignore reason in the source.
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_preparation.rs::disposable_parent_review_decline_creation_and_competing_names
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_preparation.rs::disposable_parent_review_preserves_residue_after_withdrawal
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::controlled_sync_and_close_uncertainty_never_continue
@@ -52,6 +54,21 @@ src-tauri/src/saved_cv_inspection/native_custody/recorded_snapshot.rs::launch_wi
 # Needs the same kind of account on Fedora ARM64 with the inspection packages, and
 # KAREERO_VERIFY_INSTALLED_INSPECTION_COMPONENTS set. No program starts it.
 src-tauri/src/saved_cv_inspection/installed_toolchain/fedora.rs::recognizes_the_expected_installed_members_without_launching_a_process
+
+# Seed or read the data of an installed package on a closed disposable Linux account named
+# kareero-company-draft, whose home is /var/lib/kareero-draft.<ten characters>/home. No program
+# in this repository sets up that account or starts them. The built library test program is run
+# there with <module>::<name> --exact --ignored --show-output --test-threads=1, and with no
+# other argument, where <module> is the module of the file from the crate root.
+src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::bind_installed_open_application_drafts
+src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::seed_installed_open_application_companies
+src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::verify_installed_company_priorities
+src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::verify_installed_open_application_drafts
+src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::verify_installed_open_application_history
+
+# Returns at once for the root account, which may write anywhere. The hosted Linux job runs it
+# as an ordinary user.
+src-tauri/src/goal_search.rs::refused_pre_authorization_open_leaves_review_retirable
 
 # Prepares the installed program's data. Run by hand by
 # tests/desktop-distribution/installed_campaign_cv_visit.py on a disposable Linux account.
@@ -87,7 +104,8 @@ src-tauri/src/prior_application_history/tests.rs::a_new_skipped_assessment_retir
 src-tauri/src/prior_application_history/tests.rs::retain_public_postings_for_both_goals_before_comparing_application_history
 
 # Need the pinned offline Writer, Poppler and fonts on Linux ARM64. Run by hand on such a
-# computer with cargo test -- --ignored <name>. The two probes are started by other tests of
+# computer with cargo test --manifest-path src-tauri/Cargo.toml -p kareero --lib
+# -- --ignored <name>. The two probes are started by other tests of
 # this group.
 src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::refused_preflight_leaves_the_claimed_original_attempt_open
 src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::saved_cv_decoded_inventory_must_match_at_sealing_publication_and_cold_readback
@@ -105,8 +123,9 @@ src-tauri/src/campaign_materials/saved_binding_tests.rs::saved_cv_writer_and_pop
 src-tauri/src/campaign_materials/saved_binding_tests.rs::saved_cv_writer_and_poppler_publish_exact_pages_and_recover_them_from_history
 
 # Write invented entries to the real system password store. Run by hand with
-# cargo test -- --ignored <name> in a disposable desktop session with an unlocked store; the
-# portal tests are for Windows.
+# cargo test --manifest-path src-tauri/Cargo.toml -p <package> --lib -- --ignored <name>
+# in a disposable desktop session with an unlocked store, where <package> is the crate's folder
+# for a test under src-tauri/crates and kareero otherwise; the portal tests are for Windows.
 src-tauri/crates/controlled-portal/src/windows.rs::generated_owned_credential_round_trips_and_is_removed
 src-tauri/crates/provider-connections/src/vault.rs::disposable_locked_store_removes_nothing
 src-tauri/crates/provider-connections/src/vault.rs::disposable_password_store_check
@@ -120,7 +139,9 @@ src-tauri/src/portal_credentials/tests.rs::manual_save_can_add_a_129th_account_a
 src-tauri/src/portal_credentials/tests.rs::owned_system_store_lifecycle_and_recovery
 src-tauri/src/portal_credentials/tests.rs::owned_system_store_recovers_written_slot_without_replacing_it
 
-# Need the provider's official command program in a new empty profile (Windows). Run by hand.
+# Need the provider's official command program in a new empty profile (Windows). Run by hand
+# with cargo test --manifest-path src-tauri/Cargo.toml -p provider-connections --lib
+# -- --ignored <name>.
 src-tauri/crates/provider-connections/src/copilot.rs::official_cli_without_credentials_refuses_before_session
 
 # Runs only where the provider's program is supported; elsewhere it returns early.
@@ -133,7 +154,8 @@ src-tauri/src/model_proposal_tests.rs::installed_model_proposes_cited_terms_from
 # virtual display.
 src-tauri/src/secret_entry.rs::the_window_answers_once_and_keeps_an_unusable_value_open
 
-# Writes sample Word files for a person to look at. Run by hand with cargo test -- --ignored.
+# Writes sample Word files for a person to look at. Run by hand with
+# cargo test --manifest-path src-tauri/Cargo.toml -p kareero --lib -- --ignored <name>.
 src-tauri/src/packet_tests.rs::retain_synthetic_word_documents
 
 # Needs the native test program built on the same computer. Run by hand with
