@@ -1120,13 +1120,15 @@ it.each([
 
 it('names the place of an earlier application when it refuses a submission', async () => {
   const earlier = { listed: 'gmail_approvals' as const, goalId: id(90), goalTitle: 'Synthetic other goal', confirmed: false };
+  // The other application is recorded while this form is open.
+  let recorded = false;
   waysDelivery(command => {
     if (command.action === 'open') return letter;
     if (command.action === 'review') return { ...review, kind: 'review' };
     if (command.action === 'place') return { ...review, revision: 3, kind: 'placed' };
-    if (command.action === 'submit') throw { code: 'duplicate_application' };
+    if (command.action === 'submit') { recorded = true; throw { code: 'duplicate_application' }; }
     return { kind: 'ready' };
-  }, () => campaignWays({ earlier: { applications: [earlier], complete: true } }));
+  }, () => campaignWays(recorded ? { earlier: { applications: [earlier], complete: true } } : {}));
   await flush();
   await openLetter();
   click('review');
@@ -1147,4 +1149,83 @@ it('opens the browser form of other saved documents from the earlier application
   named('Open that browser form').click();
   expect(openOtherForm).toHaveBeenCalledWith(other);
   expect(around.open).not.toHaveBeenCalled();
+});
+
+const otherEarlier = { listed: 'gmail_approvals' as const, goalId: id(3), goalTitle: 'Synthetic goal', confirmed: true };
+const withEarlier = () => campaignWays({ earlier: { applications: [otherEarlier], complete: true } });
+
+it.each(['ready', 'can_inspect', 'needs_pairing'] as const)(
+  'offers no new form from %s while an earlier application is recorded', async kind => {
+    waysDelivery(() => kind === 'can_inspect' ? { kind, origin } : { kind }, withEarlier);
+    await flush();
+    for (const name of ['open', 'inspect', 'pair']) expect(key(name)).toBeNull();
+    expect(feedback()).toBe('Kareero will not open a browser form for this job while an application for it is recorded.');
+    click('check');
+    await flush();
+    for (const name of ['open', 'inspect', 'pair']) expect(key(name)).toBeNull();
+    expect(named('Open Manage Gmail approvals')).toBeDefined();
+  });
+
+it('says beside the disabled Gmail button why it cannot be used', async () => {
+  waysDelivery(() => ({ kind: 'ready' }), () => campaignWays({ gmail: { state: 'no_published_address' } }));
+  await flush();
+  const reason = document.getElementById(key('email')!.getAttribute('aria-describedby')!)!;
+  expect(reason.textContent).toBe('This posting publishes no application email address.');
+  expect(reason.nextElementSibling).toBe(key('email')!.parentElement);
+  expect(root.textContent!.split(reason.textContent!)).toHaveLength(2);
+});
+
+it('says on the page that a browser form of other documents could not be opened', async () => {
+  const other = { packetVersionId: id(70), reviewDigest: digest };
+  waysDelivery(() => ({ kind: 'ready' }), () => campaignWays({ earlier: {
+    applications: [{ listed: 'form_page', goalId: id(3), goalTitle: null, confirmed: false, packet: other }], complete: true } }),
+  vi.fn(async () => false));
+  await flush();
+  named('Open that browser form').click();
+  await flush();
+  expect([...root.querySelectorAll('[role="status"]')].map(node => node.textContent))
+    .toContain('Kareero could not open that browser form.');
+});
+
+it('names the place once the ways are read after a refusal which could not read them', async () => {
+  let refused = false;
+  let broken = true;
+  waysDelivery(command => {
+    if (command.action === 'open') return letter;
+    if (command.action === 'review') return { ...review, kind: 'review' };
+    if (command.action === 'place') { refused = true; throw { code: 'duplicate_application' }; }
+    return { kind: 'ready' };
+  }, () => {
+    if (refused && broken) throw new Error('Synthetic unread ways');
+    return refused ? withEarlier() : campaignWays();
+  });
+  await flush();
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(feedback()).toContain('Choose Read the ways again.');
+  broken = false;
+  named('Read the ways again').click();
+  await flush();
+  expect(feedback()).not.toContain('Read the ways again');
+  expect(feedback()).toContain('It is listed under Manage Gmail approvals of this goal.');
+});
+
+it('reads the ways again after a later check of the vacancy', async () => {
+  let recent = false;
+  const answer = () => ({ campaignId: id(1), assessmentId: id(2), host: 'jobs.example', recent,
+    found: 'unchanged' as const, replaced: false, checkedAt: '2026-12-01T00:00:00.000Z' });
+  const vacancyCheck = { read: vi.fn(async () => answer()), check: vi.fn(async () => { recent = true; return answer(); }) };
+  const adapter = { read: vi.fn(async () => campaignWays({ gmail: { state: recent ? 'ready' : 'vacancy_check_needed' } })),
+    openPosting: vi.fn(async () => {}) };
+  close = mountApplicationDelivery(root, { packet, vacancyCheck: vacancyCheck as unknown as VacancyCheckAdapter, ways: adapter,
+    deliver: async context => ({ context, state: { kind: 'ready' } }), onReviewEmail: vi.fn(), onBack: vi.fn(),
+    onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(40), deadlineMs: 100 }).dispose;
+  await flush();
+  expect(key('email')!.disabled).toBe(true);
+  named('Check this vacancy again').click();
+  await flush();
+  expect(key('email')!.disabled).toBe(false);
 });

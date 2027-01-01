@@ -1048,9 +1048,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     noteMailEdit();
     Object.assign(mailDraft, { binding: null, accountGeneration: '', recipient: '', subject: '', body: '' });
   }
-  function canLeave() {
+  function canLeave(from?: Element | null) {
+    // A way to apply, pressed on the packet page of a listing, leaves that page: it asks about its own edits.
+    const waysButton = !!from?.matches('[data-way]') && !!listingInspection?.preparation?.editor.contains(from);
     // An assessment with nothing entered, such as one still being read, can be left.
-    if (activePersonalPreparation() && !listingInspection!.preparation!.nothingEntered?.()) {
+    if (activePersonalPreparation() && !listingInspection!.preparation!.nothingEntered?.() && !waysButton) {
       const message = 'Return from the current application or assessment before leaving this session.';
       listingInspection!.message.textContent = message;
       setStatus(message, true);
@@ -2441,7 +2443,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           ? mountVacancyAssessment(editor, scope, back, undefined,
             options.registerPacket && { register: options.registerPacket })
           : mountApplicationPacket(editor, scope, back, undefined, undefined,
-            { origin: 'goal', listing: retained, goalTitle: goal.title }, (pair, stillHere) => void continueToMail(pair, stillHere), undefined, options.profile);
+            { origin: 'goal', listing: retained, goalTitle: goal.title }, (pair, stillHere) => void continueToMail(pair, stillHere), undefined, options.profile,
+            undefined, options.registerPacket && { register: options.registerPacket });
         if (!ownsPreparation()) {
           instance.dispose();
           return;
@@ -3526,7 +3529,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   if (view.returnFocus === 'connections') { focusKey('connections'); delete view.returnFocus; }
   void refresh(false);
   void loadChoices();
-  return { canLeave: () => canLeave(), dispose() {
+  return { canLeave: (from?: Element | null) => canLeave(from), dispose() {
     alive = false;
     referenceRegistration?.dispose();
     if (listingInspection) closeInspection();

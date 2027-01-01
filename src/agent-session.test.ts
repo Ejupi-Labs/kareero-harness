@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { waysToApply } from './application-ways.test-fixture';
+import { packetPageLinks } from './application-ways';
 import { verifyUnsavedOmissionAndPlacement } from './campaign-cv-omission.test-fixture';
 import { verifySectionDrag } from './campaign-cv-section-drag-route.test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -3272,6 +3273,37 @@ describe('inspecting local saved vacancies from the current session', () => {
     native.mockClear();
     return { ...view, native, state, forGoal, pending, assign };
   }
+
+  it('asks the packet page of a typed listing before a way to apply leaves it', async () => {
+    let allowed = false;
+    const ask = vi.fn(() => allowed ? { current: () => true } : false as const);
+    const install = vi.spyOn(applicationPacket, 'mountEnteredApplication')
+      .mockImplementation((host, _scope, _back, _expected, _profile, owner) => {
+        const registration = owner!.register(ask);
+        const way = document.createElement('button');
+        way.dataset.way = 'earlier-0';
+        way.textContent = 'Open Manage Gmail approvals';
+        way.onclick = () => packetPageLinks(host)!.open(
+          { listed: 'gmail_approvals', goalId, goalTitle: null, confirmed: false }, way);
+        host.append(way);
+        return { dispose: () => registration.dispose(), requestBack: vi.fn(), interruptGoalDeparture: vi.fn(),
+          takePersonalWording: () => [] };
+      });
+    try {
+      const view = await opened();
+      view.button('View saved listing').click();
+      await flush();
+      view.button('Prepare application packet').click();
+      view.button('Open Manage Gmail approvals').click();
+      await flush();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(view.root.textContent).not.toContain('Gmail application approvals');
+      allowed = true;
+      view.button('Open Manage Gmail approvals').click();
+      await flush();
+      expect(view.root.textContent).toContain('Gmail application approvals');
+    } finally { install.mockRestore(); }
+  });
 
   function acceptedHistory() {
     const first = { ...applicant('sent'), review: { ...applicant('sent').review,

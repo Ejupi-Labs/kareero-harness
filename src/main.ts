@@ -367,7 +367,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const applicationWays = createWaysAdapter(options.careerDocumentsInvoke);
   providePacketPageLinks(content, {
     reviewWithGmail(version, opener) {
-      openGoalAgent(version.goalId, { handback: {
+      // Documents chosen for mail before would stand in place of this version.
+      openGoalAgent(version.goalId, { campaignMail: undefined, handback: {
         kind: 'use_reviewed_packet', vacancyId: version.vacancyId, packetOperationId: version.operationId,
       } }, opener);
     },
@@ -408,8 +409,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'agent' && route.goal.id === goalId) {
-      then?.(route);
-      if (!then) content.querySelector<HTMLElement>('[data-focus="open-gmail-approvals"]')?.focus();
+      const session = route;
+      // The applications of this goal are on this screen, so nothing is left.
+      if (then) leaveCurrentGoal(() => then(session), opener);
+      else content.querySelector<HTMLElement>('[data-agent-focus="open-gmail-approvals"]')?.focus();
       return;
     }
     const enter = () => {
@@ -1125,7 +1128,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     cancelGoalDeparture();
     if (!mayLeavePrivateExperience()
-      || route.kind === 'agent' && agentSession?.canLeave() === false
+      || route.kind === 'agent' && agentSession?.canLeave(opener) === false
       || route.kind === 'personal-history-reply' && historyReply?.canLeave() === false) return;
     if (authority?.signal.aborted) return;
     const attempt = { route, opener, lifetime: new AbortController() };
@@ -1173,7 +1176,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const finish = (allowed: boolean) => {
       if (goalDeparture !== attempt) return;
       const canLeave = allowed && approvals.length === requests.length && wordingApprovals.length === wording.length && current()
-        && (route.kind !== 'agent' || agentSession?.canLeave() !== false)
+        && (route.kind !== 'agent' || agentSession?.canLeave(opener) !== false)
         && (route.kind !== 'personal-history-reply' || historyReply?.canLeave() !== false)
         && mayLeavePrivateExperience();
       cancelGoalDeparture();
@@ -1549,7 +1552,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
             packet: shown, deliver: applicationDelivery, announce, makeId, workspace: cvDraftWorkspace,
             vacancyCheck, ways: applicationWays,
             onBack: shown === receipt ? backToPacket : () => { view.dispose(); showDelivery(); },
-            openOtherForm: packet => { void showOtherForm(packet); },
+            openOtherForm: showOtherForm,
             onReviewEmail: () => reviewCampaignEmail(shown),
             onSetup: () => {
               view.dispose();
@@ -1558,6 +1561,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           });
         };
         let closed = false;
+        // False when those documents cannot be read, which this page then says.
         async function showOtherForm(operation: PacketOperation) {
           const current = view;
           let other: PacketReceipt | undefined;
@@ -1566,10 +1570,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
               { input: { operation } }) as { outcome?: string; receipt?: PacketReceipt };
             if (reply.outcome === 'observed') other = reply.receipt;
           } catch { /* Said below. */ }
-          if (closed || view !== current) return;
-          if (!other?.binding.campaignId) { announce('Kareero could not open that browser form.'); return; }
+          if (closed || view !== current) return true;
+          if (!other?.binding.campaignId) return false;
           view.dispose();
           showDelivery(other);
+          return true;
         }
         showDelivery();
         return { dispose() { closed = true; view.dispose(); } };

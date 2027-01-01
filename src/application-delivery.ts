@@ -65,7 +65,7 @@ type Options = {
   /** The ways to apply this job, shown beside the form. */
   ways?: WaysAdapter;
   /** Open the browser form page of other saved documents. */
-  openOtherForm?: (packet: PacketOperation) => void;
+  openOtherForm?: (packet: PacketOperation) => Promise<boolean>;
 };
 
 function matches(expected: DeliveryContext, actual: DeliveryContext) {
@@ -73,6 +73,8 @@ function matches(expected: DeliveryContext, actual: DeliveryContext) {
     && actual.assessmentId === expected.assessmentId && actual.packet.packetVersionId === expected.packet.packetVersionId
     && actual.packet.reviewDigest === expected.packet.reviewDigest;
 }
+
+let emailReasons = 0;
 
 function statusText(state: DeliveryState, email = true) {
   const onTheSite = email ? 'Apply on the site yourself, or choose Review with Gmail.' : 'Apply on the site yourself.';
@@ -172,7 +174,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   // Said before anything is typed, while a form can still be opened or reviewed.
   function warnOfOldCheck() {
     const fillable = !working && !!state && (state.kind === 'can_inspect' || state.kind === 'ready' || state.kind === 'form');
-    const text = fillable && !failed && !pending && !refusal && vacancyRead ? oldCheckNotice(vacancyRead) : '';
+    const text = fillable && !withheld() && !failed && !pending && !refusal && vacancyRead ? oldCheckNotice(vacancyRead) : '';
     oldCheck.textContent = text;
     oldCheck.hidden = !text;
     return text;
@@ -189,17 +191,22 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const actions = element('div');
   actions.className = 'actions';
   actions.append(back, email);
+  const emailReason = element('p');
+  emailReason.id = 'delivery-email-reason-' + ++emailReasons;
+  emailReason.hidden = true;
   const neverApply = createNeverApply(doc, {
     goalId: binding.selection.goalId, vacancyId: binding.selection.vacancyId, label: binding.source.listingTitle,
   });
-  section.append(heading, element('p', binding.source.listingTitle), source, browser, proof, saved, actions, neverApply);
+  section.append(heading, element('p', binding.source.listingTitle), source, browser, proof, saved, emailReason, actions, neverApply);
   // A browser form of other saved documents opens here; the other places are screens around this one.
   const around = packetPageLinks(host);
   const links: PacketPageLinks = {
     canOpen: listed => listed.listed === 'form_page' ? !!options.openOtherForm : !!around?.canOpen(listed),
     open(listed: Listed, opener) {
       if (listed.listed !== 'form_page') around?.open(listed, opener);
-      else unsaved.requestLeave(() => options.openOtherForm?.(listed.packet));
+      else unsaved.requestLeave(async () => {
+        if (await options.openOtherForm?.(listed.packet) === false) panel?.say('Kareero could not open that browser form.');
+      });
     },
   };
   let panel: ReturnType<typeof mountApplicationWays> | undefined;
@@ -226,6 +233,17 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     return !working && emailOpen();
   }
 
+  // The ways name an earlier application, so native would refuse to place a new form.
+  const recorded = () => !!panel?.answer()?.earlier.applications.length;
+  const newFormStates: DeliveryState['kind'][] = ['can_inspect', 'ready', 'needs_pairing'];
+  const withheld = () => !!state && newFormStates.includes(state.kind) && recorded();
+  const stateText = (next: DeliveryState) => recorded() && newFormStates.includes(next.kind)
+    ? 'Kareero will not open a browser form for this job while an application for it is recorded.'
+    : statusText(next, !gmailRefused());
+  let stepsWithheld = false;
+  // What the screen says of a refusal, so that a later read of the ways can correct it.
+  let refusalShown = '';
+
   type Receipt = Extract<DeliveryState, BrowserReceipt>;
   function showReceipt(receipt: Receipt) {
     const summary = receipt.kind === 'confirmed' ? 'Confirmed' : receipt.kind === 'stopped' ? 'Stopped' : 'Unconfirmed';
@@ -249,8 +267,14 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     check.className = 'button ' + (failed || pending ? 'button-primary' : 'button-secondary');
     email.disabled = !canReviewEmail();
     const notice = warnOfOldCheck();
+    drawSteps();
+    options.announce(notice ? message + ' ' + notice : message);
+  }
+
+  function drawSteps() {
     steps.replaceChildren();
-    if (!working && !failed && !pending && state) {
+    stepsWithheld = withheld();
+    if (!working && !failed && !pending && state && !stepsWithheld) {
       if (!('phase' in state) && 'origin' in state) steps.append(element('p', 'Destination: ' + state.origin));
       switch (state.kind) {
         case 'can_inspect':
@@ -271,12 +295,11 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
           break;
       }
     }
-    options.announce(notice ? message + ' ' + notice : message);
   }
 
   // The button, when one is shown, which takes a step from here.
   function stepButton() {
-    if (failed || pending) return null;
+    if (failed || pending || withheld()) return null;
     return state?.kind === 'form' ? 'Review entries' : state?.kind === 'ready' ? 'Review browser form'
       : state?.kind === 'can_inspect' ? 'Inspect official form' : null;
   }
@@ -309,8 +332,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       checkButton: !!vacancyRead?.host && !vacancyRead.replaced,
       recorded: current.code === 'duplicate_application' ? whereRecorded() : undefined,
     });
-    return sentence + (current.step !== 'submit' && !endsBrowserForms(current, current.since) &&
+    refusalShown = sentence + (current.step !== 'submit' && !endsBrowserForms(current, current.since) &&
       !sentence.includes('What you typed') ? keptNotice() : '');
+    return refusalShown;
   }
 
   function drawForm(section: HTMLElement, form: Form) {
@@ -458,10 +482,10 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       if (command.action === 'status') {
         const held = takeStatus(reply);
         if (held === null) refusal = null;
-        message = held ?? statusText(reply.state, !gmailRefused());
+        message = held ?? stateText(reply.state);
       } else {
         accept(command, reply.state);
-        message = statusText(reply.state, !gmailRefused());
+        message = stateText(reply.state);
         // The check may have grown old since this screen was opened.
         if (command.action === 'open') vacancy?.refresh();
       }
@@ -508,7 +532,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
         // A record which says more than the refusal is shown in its place.
         if (!disposed && takeStatus(reply) === null && 'phase' in reply.state) {
           refusal = null;
-          return statusText(reply.state, !gmailRefused());
+          return stateText(reply.state);
         }
       } catch {
         // A form which is still reserved has no newer record; the refusal stands.
@@ -528,12 +552,23 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
 
   // The ways decide which buttons the words on screen may name.
   function waysRead() {
-    const reason = panel?.element.querySelector('[data-gmail-reason]');
-    if (reason) email.setAttribute('aria-describedby', reason.id);
+    const answer = panel?.answer();
+    const reason = answer ? gmailNotice(answer).text : '';
+    emailReason.textContent = reason;
+    emailReason.hidden = !reason;
+    if (reason) email.setAttribute('aria-describedby', emailReason.id);
     else email.removeAttribute('aria-describedby');
     email.disabled = !canReviewEmail();
-    if (disposed || working || failed || pending || !state) return;
-    const message = refusal ? refusalText() : statusText(state, !gmailRefused());
+    if (disposed || working || !state) return;
+    // A refusal on screen follows what was read, also while its step stays held.
+    if ((failed || pending) && !(refusal && feedback.textContent === refusalShown)) return;
+    if (withheld() !== stepsWithheld) {
+      const within = steps.contains(doc.activeElement);
+      drawSteps();
+      warnOfOldCheck();
+      if (within) feedback.focus();
+    }
+    const message = refusal ? refusalText() : stateText(state);
     if (feedback.textContent !== message) {
       feedback.textContent = message;
       options.announce(message);
@@ -571,6 +606,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   if (options.ways) {
     panel = mountApplicationWays(doc, {
       packet: thisPacket, adapter: options.ways, goalId: context.goalId, links, onAnswer: waysRead,
+      gmailReasonElsewhere: true,
     });
     section.insertBefore(panel.element, proof);
   }

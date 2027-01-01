@@ -154,6 +154,8 @@ type Options = {
   /** Only a saved version can go to the test portal. */
   portal?: { open(opener: HTMLButtonElement): void };
   onAnswer?(): void;
+  /** The page says beside its own Gmail button why that cannot be used. */
+  gmailReasonElsewhere?: boolean;
 };
 
 let panels = 0;
@@ -251,7 +253,7 @@ export function mountApplicationWays(doc: Document, options: Options) {
     } else {
       nodes.push(...drawEarlier(ways));
       const gmail = gmailNotice(ways);
-      const reason = gmail.text ? text(gmail.text) : null;
+      const reason = gmail.text && !options.gmailReasonElsewhere ? text(gmail.text) : null;
       if (reason) {
         reason.id = id + '-gmail';
         reason.dataset.gmailReason = '';
@@ -293,6 +295,8 @@ export function mountApplicationWays(doc: Document, options: Options) {
     answer: () => ways,
     failed: () => failed,
     refresh,
+    /** Say below the ways what became of a button pressed among them. */
+    say(message: string) { status.textContent = outcome = message; },
     dispose() { disposed = true; },
   };
 }
