@@ -5,6 +5,8 @@ use super::*;
 const NOTE: &str = "The workshop answered.";
 const SECOND_NOTE: &str = "And a second time.";
 const INTRODUCTION: &str = "I would like to contribute.";
+/// The file watchers of one review of a company.
+const REVIEW_WATCHERS: usize = 20;
 
 struct Company<'a> {
     main: &'a WebviewWindow<MockRuntime>,
@@ -86,32 +88,75 @@ impl Company<'_> {
         assert_eq!(self.note()["text"], NOTE);
     }
 
-    // The system allows each person few file watchers, so note editors must
-    // not collect them while the person moves between companies.
-    fn note_editors_hold_one_review(&mut self) {
-        self.retire();
-        let left = watchers();
-        self.read_again();
-        let shown = watchers();
-        self.note();
-        let noted = watchers();
-        assert!(noted > shown);
-        self.note();
-        self.note();
-        assert_eq!(watchers(), noted);
-        self.read_again();
-        assert_eq!(watchers(), shown);
-        self.note();
-        self.retire();
-        assert_eq!(watchers(), left);
-        self.read_again();
-        let editor = self.note()["editor"].clone();
+    fn prepared(&self) -> Value {
+        let offer = self.visit(DRAFT_COMMAND, "prepare", json!({}));
+        assert_eq!(offer["status"], "ready");
+        offer
+    }
+
+    fn lapse_note_editors(&self) {
         self.entries
             .with_company_visit(self.caller, self.entry, |visit| {
                 visit.employer_decisions.lapse_note_editors();
                 Ok(())
             })
             .unwrap();
+    }
+
+    // The system allows each person few file watchers, so the note editors and
+    // the open application of a company hold one review, which nobody collects
+    // while the person moves between companies.
+    fn note_and_application_hold_one_review(&mut self, database: &std::path::Path) {
+        self.retire();
+        let left = watchers();
+        self.read_again();
+        let shown = watchers();
+        self.note();
+        let noted = watchers();
+        assert_eq!(noted - shown, REVIEW_WATCHERS);
+        self.note();
+        self.note();
+        assert_eq!(watchers(), noted);
+        self.prepared();
+        assert_eq!(watchers(), noted);
+        // A saved note changes none of the reviewed files.
+        self.save_note(NOTE);
+        self.prepared();
+        assert_eq!(watchers(), noted);
+        self.read_again();
+        assert_eq!(watchers(), shown);
+        self.prepared();
+        assert_eq!(watchers(), noted);
+        self.note();
+        assert_eq!(watchers(), noted);
+        self.retire();
+        assert_eq!(watchers(), left);
+
+        // A changed company file ends the review. It is released before
+        // another one is tried, and the offer is answered as stale.
+        self.read_again();
+        let offer = self.prepared();
+        self.note();
+        let journal = database.with_file_name("followed-companies.sqlite3-journal");
+        let away = journal.with_extension("away");
+        std::fs::rename(&journal, &away).unwrap();
+        std::fs::rename(&away, &journal).unwrap();
+        self.note();
+        // Only those of the detail remain, less any which saw the change.
+        assert!(watchers() <= shown);
+        let draft = json!({
+            "requestId":offer["requestId"],
+            "fileVersionId":offer["documents"][0]["fileVersionId"],
+            "introduction":INTRODUCTION,
+        });
+        assert_eq!(self.visit(DRAFT_COMMAND, "save", draft)["status"], "stale");
+        self.read_again();
+        self.prepared();
+        assert_eq!(watchers(), noted);
+
+        self.read_again();
+        let editor = self.note()["editor"].clone();
+        self.lapse_note_editors();
         let reply = self.call(
             COMPANY_NOTE,
             json!({"entry":self.entry,"action":"save","location":"company"}),
@@ -119,6 +164,36 @@ impl Company<'_> {
         );
         assert_eq!(reply, json!({"status":"expired"}));
         assert_eq!(watchers(), shown);
+        // An expired editor does not end the review which an offer holds.
+        self.prepared();
+        self.note();
+        self.lapse_note_editors();
+        self.prepared();
+        assert_eq!(watchers(), noted);
+    }
+
+    // A saved note changes none of the reviewed files, so the application is
+    // prepared with the same review, which reads the exclusions again.
+    fn excluded_meanwhile_refuses_the_application(&self) {
+        self.prepared();
+        self.save_note(SECOND_NOTE);
+        self.prepared();
+        let review = self.call(
+            "visit_employer_decisions",
+            json!({"action":"review-exclusion","entry":self.entry}),
+            json!({"evidence":self.evidence}),
+        );
+        assert_eq!(review["status"], "ready");
+        let confirmed = self.call(
+            "visit_employer_decisions",
+            json!({"action":"confirm-exclusion","entry":self.entry}),
+            json!({"review":review["review"],"scope":"all-goals"}),
+        );
+        assert_eq!(confirmed["status"], "excluded");
+        assert_eq!(
+            self.visit(DRAFT_COMMAND, "prepare", json!({}))["status"],
+            "excluded"
+        );
     }
 
     fn retire(&self) {
@@ -265,7 +340,10 @@ fn with_company<T>(
         evidence: Uuid::nil(),
     };
     selected.read_again();
-    visit(selected)
+    let result = visit(selected);
+    // A closed window gives up its file watchers, of which there are few.
+    entries.teardown("main");
+    result
 }
 
 fn save_priorities(company: &mut Company<'_>, criterion: &str) {
@@ -321,7 +399,8 @@ fn save_outcome(company: &mut Company<'_>, draft: &Value, kind: &str) {
 
 impl Entries {
     /// A note editor which lapses, and a company file which changes, refuse
-    /// the answer of the note store during which it happens.
+    /// the answer of the note store during which it happens. An application
+    /// which shares the note's review reads the exclusions again.
     pub(crate) fn refuse_each_fact_of_a_note_editor(
         profile: &std::path::Path,
         issuer: &dyn ApplicantAuthority,
@@ -332,6 +411,7 @@ impl Entries {
         use crate::applicant_enrollment_bootstrap::linux::anchor::route_checks::{self, Between};
         use crate::saved_goal_entries::feature::employer_decisions::experience::test_clock;
         use std::{io::Write as _, time::Duration};
+        import_cv(profile);
         with_company(profile, issuer, goal, follow, |mut company| {
             let open = |company: &Company<'_>| {
                 let input = json!({
@@ -394,6 +474,7 @@ impl Entries {
                     assert!(open(&company).is_ok() && open(&company).is_ok());
                 }
             }
+            company.excluded_meanwhile_refuses_the_application();
         });
     }
 
@@ -417,12 +498,10 @@ impl Entries {
         let goals = profile.join("goals.sqlite3-journal");
         let journal = database.with_file_name("followed-companies.sqlite3-journal");
         assert!(decisions.is_file() && documents.is_file());
-        // A refused save can end its visit, so each save opens its own and
-        // gives up its file watches afterwards.
+        // A refused save can end its visit, so each save opens its own.
         let opened = |run: &mut dyn FnMut(&mut Company<'_>)| {
             with_company(profile, issuer, goal, follow, |mut company| {
                 run(&mut company);
-                company.entries.teardown("main");
             });
         };
         let send = |company: &Company<'_>, (command, input): Call| match get_ipc_response(
@@ -432,7 +511,9 @@ impl Entries {
             Ok(body) => body.deserialize::<Value>().unwrap(),
             Err(_) => json!({"status":"refused"}),
         };
+        // The application is saved with the review which its note holds.
         let draft: Prepare = |company| {
+            company.note();
             let offer = company.visit(DRAFT_COMMAND, "prepare", json!({}));
             assert_eq!(offer["status"], "ready");
             company.input(
@@ -533,13 +614,14 @@ impl Entries {
         issuer: &dyn ApplicantAuthority,
         goal: Uuid,
         follow: Uuid,
+        database: &std::path::Path,
     ) {
         import_cv(profile);
         with_company(profile, issuer, goal, follow, |mut company| {
             company.save_note(NOTE);
             company.read_again();
             company.lapsed_editor_saves_nothing();
-            company.note_editors_hold_one_review();
+            company.note_and_application_hold_one_review(database);
             save_priorities(&mut company, "Remote work");
             save_draft(&mut company, INTRODUCTION);
             company.read_again();

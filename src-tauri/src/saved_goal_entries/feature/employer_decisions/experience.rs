@@ -95,7 +95,8 @@ impl NoteAction {
 }
 
 enum Target {
-    /// Editors of the same shown detail share one review and its file watchers.
+    /// Editors and the open application of the same shown detail share one
+    /// review and its file watchers.
     Company(Arc<SavedEmployerReview>),
     History(NoteRowKey),
 }
@@ -155,13 +156,6 @@ impl Editors {
                     Target::History(_) => true,
                 }
         });
-    }
-
-    pub(super) fn company_review(&self) -> Option<Arc<SavedEmployerReview>> {
-        self.0.iter().find_map(|held| match &held.target {
-            Target::Company(review) => Some(Arc::clone(review)),
-            Target::History(_) => None,
-        })
     }
 
     #[cfg(test)]
@@ -443,7 +437,7 @@ fn visit_note<R: tauri::Runtime>(
 ) -> Result<Value, Unavailable> {
     let review = match &action {
         NoteAction::OpenCompany { entry, evidence } => {
-            Some(state.note_review(window, *entry, *evidence)?)
+            Some(state.shared_review(window, *entry, *evidence)?)
         }
         _ => None,
     };

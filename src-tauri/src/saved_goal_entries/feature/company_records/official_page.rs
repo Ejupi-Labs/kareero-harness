@@ -12,6 +12,7 @@ use provider_connections::company_source::{self, ReadError};
 use std::{
     cell::Cell,
     future::{Future, poll_fn},
+    sync::Weak,
     task::Poll,
 };
 
@@ -128,6 +129,9 @@ pub(super) struct SourceDetail {
     pub(super) draft: super::open_application::Session,
     pub(super) personal_history: super::application_history::Session,
     pub(super) priorities: super::priorities::Session,
+    /// The review which the note editors or the open application of this
+    /// detail hold. The detail itself keeps none alive.
+    pub(super) review: Weak<SavedEmployerReview>,
     pub(super) expected: SourceEvidence,
     pub(super) witness: DetailWitness,
 }
@@ -171,6 +175,11 @@ pub(crate) struct SavedEmployerReview {
 }
 
 impl SavedEmployerReview {
+    /// A change which the review has seen stays seen.
+    pub(super) fn ended(&self) -> bool {
+        !self.witness.current()
+    }
+
     pub(crate) fn evidence(&self) -> &follow::VerifiedEmployerEvidence {
         &self.evidence
     }
@@ -210,6 +219,25 @@ impl CompanyRecords {
         }
         Ok(detail)
     }
+
+    fn held_review(&self, entry: Uuid, evidence: Uuid) -> Option<Arc<SavedEmployerReview>> {
+        match &self.source {
+            SourceSelection::Ready(key, detail)
+                if key.entry == entry && key.evidence == evidence =>
+            {
+                detail.review.upgrade().filter(|review| !review.ended())
+            }
+            _ => None,
+        }
+    }
+
+    fn keep_review(&mut self, review: &Arc<SavedEmployerReview>) {
+        if let SourceSelection::Ready(key, detail) = &mut self.source
+            && *key == review.key
+        {
+            detail.review = Arc::downgrade(review);
+        }
+    }
 }
 
 impl Entries {
@@ -231,9 +259,10 @@ impl Entries {
         self.review_saved_employer(window, entry, company, evidence)
     }
 
-    /// Editors which can no longer be used are dropped before the company is
-    /// read again, and a further editor of the same detail takes no new review.
-    pub(in crate::saved_goal_entries::feature) fn note_review<R: tauri::Runtime>(
+    /// The one review of the shown detail, for its note editors and its open
+    /// application. What can no longer be used is released before the company
+    /// is read again, and a live review is not taken a second time.
+    pub(in crate::saved_goal_entries::feature) fn shared_review<R: tauri::Runtime>(
         &self,
         window: &WebviewWindow<R>,
         entry: Uuid,
@@ -241,15 +270,18 @@ impl Entries {
     ) -> Result<Arc<SavedEmployerReview>, Unavailable> {
         let caller = Caller::from_window(window)?;
         let held = self.with_company_visit(&caller, entry, |visit| {
-            visit.release_note_editors();
-            Ok(visit.employer_decisions.note_review())
+            visit.release_ended_reviews();
+            Ok(visit.records.held_review(entry, evidence))
         })?;
-        match held.filter(|review| review.key.evidence == evidence) {
-            Some(review) => Ok(review),
-            None => self
-                .selected_employer(window, entry, evidence)
-                .map(Arc::new),
+        if let Some(review) = held.filter(|review| review.caller == caller) {
+            return Ok(review);
         }
+        let review = Arc::new(self.selected_employer(window, entry, evidence)?);
+        self.with_company_records(&caller, entry, |records| {
+            records.keep_review(&review);
+            Ok(())
+        })?;
+        Ok(review)
     }
 
     pub(crate) fn review_saved_employer<R: tauri::Runtime>(
@@ -297,13 +329,21 @@ impl Entries {
 }
 
 impl CompanyVisit {
+    /// Release every ended review and every editor whose time ran out.
+    fn release_ended_reviews(&self) {
+        self.release_note_editors();
+        if let SourceSelection::Ready(_, detail) = &self.records.source {
+            detail.draft.release_ended_review();
+        }
+    }
+
     /// A company note editor holds a review with file watchers, of which the
     /// system allows each person only a few. It is usable only while the detail
     /// it reviewed is shown, so it is not kept longer.
     fn release_note_editors(&self) {
         let shown = self.records.source.key();
         self.employer_decisions
-            .release_note_editors(|review| shown == Some(review.key) && review.witness.current());
+            .release_note_editors(|review| shown == Some(review.key) && !review.ended());
     }
 
     /// The caller already holds original applicant, navigation, goal and
