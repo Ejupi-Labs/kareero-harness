@@ -497,6 +497,8 @@ fn documents_form(
         row.binding.reference.campaign_id == campaign_id
             && row.binding.assessment_id == assessment
             && row.binding.packet == receipt.operation
+            // A stopped form was not sent, so a new one can follow.
+            && !matches!(row.state, FormState::Stopped | FormState::PlacementStopped)
     }) {
         return Form::AttemptRecorded;
     }

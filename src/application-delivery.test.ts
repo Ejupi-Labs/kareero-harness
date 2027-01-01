@@ -143,6 +143,7 @@ it('opens an exact packet by a passive read and makes placement and submission s
       case 'review': return { ...review, kind: 'review' };
       case 'place': return { ...review, revision: 3, kind: 'placed' };
       case 'submit': return { ...confirmed, requestId: command.requestId };
+      case 'stop': throw new Error('No stop was asked for');
     }
   });
   await reachReview();

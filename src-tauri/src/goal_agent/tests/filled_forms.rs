@@ -279,7 +279,9 @@ fn a_placement_which_was_not_confirmed(job: &Job<'_>) {
     );
     assert_eq!(job.rows(&filled), 0);
     assert!(!job.reserved());
-    ways(job, Form::AttemptRecorded, false);
+    // A stopped form was not sent, so the documents are answered like any others.
+    // The posting of this fixture is not one whose page Kareero fills in.
+    ways(job, Form::NoneSupported, false);
     job.submission_is_refused(&filled);
 }
 

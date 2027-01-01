@@ -230,6 +230,27 @@ mod tests {
     }
 
     #[test]
+    fn a_lookup_is_never_taken_for_a_running_command() {
+        let (sessions, _) = held(None);
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::SeqCst) {
+                        sessions.lookup();
+                    }
+                });
+            }
+            // Not asserted inside the loop, so that a failure still ends the threads.
+            let busy = (0..50_000)
+                .filter(|_| sessions.stopping(Uuid::new_v4(), || Ok(())).is_err())
+                .count();
+            done.store(true, Ordering::SeqCst);
+            assert_eq!(busy, 0);
+        });
+    }
+
+    #[test]
     fn an_ended_session_is_not_offered_again() {
         let (sessions, _) = held(None);
         assert!(sessions.lookup().open.is_some());

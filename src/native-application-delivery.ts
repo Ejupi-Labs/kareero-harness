@@ -5,16 +5,19 @@ import type {
 import { isGoalId, type Invoke } from './local-goals';
 import { createNativeCompanionSetup } from './native-companion-setup';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
+import { isFilled, type FormReport } from './filled-form';
 
 type Readback = BrowserReceipt & ({ kind: 'uncertain' | 'stopped' } | { kind: 'confirmed'; providerReceipt: string });
 type Reference = { goalId: string; campaignId: string; operationId: string; verificationId: string };
 type RetainedApplication = { reference: Reference; assessmentId: string; inspectionId: string };
 type Inspectable = { kind: 'can_inspect'; reference: Reference; assessmentId: string; origin: string; reviewDigest: string };
-type Readiness =
+type Channel =
   | { kind: 'ready'; retained: RetainedApplication }
   | { kind: 'not_available' | 'unsupported' | 'needs_pairing' | 'awaiting_person' | 'address_not_checkable' }
-  | Inspectable
-  | { kind: 'attempt'; receipt: Readback };
+  | Inspectable;
+// A stopped form was not sent, so the packet also says what a new form needs.
+type Readiness = Channel | { kind: 'attempt'; receipt: Readback; newForm?: Channel };
+type Session = { busy: boolean; open: { sessionId: unknown; attemptId: unknown } | null };
 export type ResolveApplication = (context: DeliveryContext) => Promise<Readiness>;
 
 const pdf = 'application/pdf';
@@ -77,11 +80,7 @@ function reference(value: unknown, context: DeliveryContext): value is Reference
 
 export function createNativeApplicationReadiness(call: Invoke = invoke): ResolveApplication {
   const pairing = createNativeCompanionSetup(call);
-  return async context => {
-    const result = await call('get_companion_application_context', { input: context });
-    if (!object(result) || !revision(result.revision)) throw new Error();
-    // The current channel can have changed or disappeared since this attempt.
-    if (result.attempt !== null) return { kind: 'attempt', receipt: readback(result, null, null) };
+  async function channelOf(context: DeliveryContext, result: Record<string, unknown>): Promise<Channel> {
     const channel = result.channelReview;
     if (result.reference === null && channel === null && result.inspectionId === null) {
       return { kind: 'not_available' };
@@ -108,6 +107,17 @@ export function createNativeApplicationReadiness(call: Invoke = invoke): Resolve
     const retained = { reference: result.reference, assessmentId: context.assessmentId };
     if (isGoalId(result.inspectionId)) return { kind: 'ready', retained: { ...retained, inspectionId: result.inspectionId } };
     return { kind: 'can_inspect', ...retained, origin, reviewDigest: channel.reviewDigest };
+  }
+  return async context => {
+    const result = await call('get_companion_application_context', { input: context });
+    if (!object(result) || !revision(result.revision)) throw new Error();
+    // The current channel can have changed or disappeared since this attempt.
+    if (result.attempt === null) return channelOf(context, result);
+    const receipt = readback(result, null, null);
+    if (receipt.kind !== 'stopped') return { kind: 'attempt', receipt };
+    // When it cannot be read, the stopped record is shown without a new form.
+    const newForm = await channelOf(context, result).catch(() => undefined);
+    return { kind: 'attempt', receipt, newForm };
   };
 }
 
@@ -127,7 +137,10 @@ type LiveForm = {
     documents?: AttemptDocument[];
     requestId: string | null;
     canSubmit: boolean;
-    placing?: boolean;
+    /** A placement or submission of this review has not returned yet. */
+    running?: boolean;
+    /** A submission was asked for, so it is never offered again. */
+    submitted?: boolean;
     receipt?: Readback;
   };
 };
@@ -159,8 +172,9 @@ function readback(record: unknown, origin: string | null, requestId: string | nu
   if (!object(record) || !counter(record.revision)) throw new Error();
   const row = record.attempt;
   if (!object(row) || !isGoalId(row.attemptId) || !digest(row.reviewDigest)) throw new Error();
+  const report = formReport(row.report);
   const base = { id: row.attemptId, browserDigest: row.reviewDigest, revision: record.revision,
-    origin, requestId, documents: selectedDocuments(row.documents) };
+    origin, requestId, documents: selectedDocuments(row.documents), ...(report ? { report } : {}) };
   const phase = row.state;
   if (phase === 'confirmed' && label(row.providerReference, 256)) {
     return { kind: 'confirmed', ...base, phase, providerReceipt: row.providerReference };
@@ -169,6 +183,16 @@ function readback(record: unknown, origin: string | null, requestId: string | nu
   if (phase === 'stopped' || phase === 'placement_stopped') return { kind: 'stopped', ...base, phase };
   if (phase === 'placement_uncertain' || phase === 'placed' || phase === 'approved' || phase === 'uncertain') {
     return { kind: 'uncertain', ...base, phase };
+  }
+  throw new Error();
+}
+
+function formReport(value: unknown): FormReport | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (object(value) && value.state === 'unreadable') return 'unreadable';
+  if (object(value) && value.state === 'answered' && label(value.at, 64)
+      && (value.answer === 'not_submitted' || value.answer === 'submitted' || value.answer === 'not_sure')) {
+    return { answer: value.answer, at: value.at };
   }
   throw new Error();
 }
@@ -191,6 +215,19 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
     const manage = (input: Record<string, unknown>) => call('manage_companion_application', { input });
     const readAttempt = (attemptId: string) =>
       call('get_companion_application_status', { input: { goalId: context.goalId, attemptId } });
+    // Null when the browser host could not say what it holds.
+    async function session(): Promise<Session | null> {
+      try {
+        const result = await call('get_companion_application_session');
+        return object(result) && typeof result.busy === 'boolean' && (result.open === null || object(result.open))
+          ? result as Session : null;
+      } catch { return null; }
+    }
+    // The form of a stopped attempt which the packet offers again.
+    function offered(channel?: Channel): DeliveryState | undefined {
+      if (!channel || (channel.kind === 'ready' && !resume(channel.retained))) return undefined;
+      return channel.kind === 'can_inspect' ? { kind: 'can_inspect', origin: channel.origin } : { kind: channel.kind };
+    }
     function liveReceipt(result: unknown, review: NonNullable<LiveForm['review']>, origin: string) {
       const { requestId } = review;
       if (!requestId) throw new Error();
@@ -228,19 +265,36 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
         review.canSubmit = false;
         // The browser side can refuse a placement without recording an attempt. Release it only when
         // the request has returned and its form session had expired before this read started.
-        const ended = !review.receipt && !review.placing && form.expiresAt <= Date.now() / 1000;
+        const ended = !review.receipt && !review.running && form.expiresAt <= Date.now() / 1000;
         const result = current(await readAttempt(review.attemptId));
         if (!ended || !unrecorded(result, review.revision)) {
-          const receipt = liveReceipt(result, review, form.origin);
-          return { context, state: current(await checkStop(receipt, review)) };
+          const receipt = current(await checkStop(liveReceipt(result, review, form.origin), review));
+          if (isFilled(receipt.phase) && review.running) return { context, state: { ...receipt, working: true } };
+          // Submit is offered again only while this window holds the summary, no submission was
+          // asked for and the browser host says that it still holds this very form.
+          if (receipt.phase !== 'placed' || review.submitted || form.expiresAt <= Date.now() / 1000) {
+            return { context, state: receipt };
+          }
+          const held = current(await session());
+          if (!held || held.busy) return { context, state: { ...receipt, working: true } };
+          if (held.open?.sessionId !== form.sessionId || held.open.attemptId !== review.attemptId) {
+            return { context, state: receipt };
+          }
+          review.revision = receipt.revision;
+          review.canSubmit = true;
+          return { context, state: { kind: 'placed', attemptId: review.attemptId, sessionId: form.sessionId,
+            origin: form.origin, revision: review.revision, digest: review.digest, disclosures: review.disclosures,
+            expiresAt: form.expiresAt } };
         }
         refused = { requestId: review.requestId, attemptId: review.attemptId };
       }
       // Keep the live review until the packet has been resolved and validated.
-      function settle(next: DeliveryState): DeliveryReply {
-        if (!refused) return { context, state: next };
+      function settle(next: DeliveryState, channel?: Channel): DeliveryReply {
+        const newForm = offered(channel);
+        const reply: DeliveryReply = newForm ? { context, state: next, newForm } : { context, state: next };
+        if (!refused) return reply;
         live = null;
-        return { context, state: next, unrecordedRequestId: refused.requestId };
+        return { ...reply, unrecordedRequestId: refused.requestId };
       }
       const state = current(await resolve(context));
       if (stopped && state.kind !== 'attempt') throw new Error();
@@ -252,19 +306,57 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
           selected = { ...selected, origin: stopped.origin, requestId: stopped.requestId };
           if (!sameOrLaterReceipt(stopped, selected)) throw new Error();
         } else if (stopped && selected.revision <= stopped.revision) throw new Error();
-        const receipt = readback(current(await readAttempt(selected.id)), selected.origin, selected.requestId);
+        const read = async () =>
+          readback(current(await readAttempt(selected.id)), selected.origin, selected.requestId);
+        let receipt = await read();
         if (!sameOrLaterReceipt(selected, receipt)) throw new Error();
+        if (isFilled(receipt.phase)) {
+          // This window holds no command for it, but the browser host may still run one.
+          const held = current(await session());
+          if (!held || (held.busy && (!held.open?.attemptId || held.open.attemptId === receipt.id))) {
+            receipt = { ...receipt, working: true };
+          } else {
+            // A command which has just ended may have changed the record.
+            const again = await read();
+            if (!sameOrLaterReceipt(receipt, again)) throw new Error();
+            receipt = again;
+          }
+        }
         if (sameStop && review) review.receipt = receipt;
         else if (stopped) live = null;
-        return settle(receipt);
+        return settle(receipt, receipt.kind === 'stopped' ? state.newForm : undefined);
       }
       if (state.kind === 'ready' && !resume(state.retained)) throw new Error();
       return settle(state.kind === 'can_inspect' ? { kind: 'can_inspect', origin: state.origin } : { kind: state.kind });
     }
 
-    if (command.action === 'inspect') {
+    const channel = async () => {
       const state = current(await resolve(context));
-      if (state.kind !== 'can_inspect' || !reference(state.reference, context) || state.assessmentId !== context.assessmentId
+      return state.kind === 'attempt' ? state.newForm : state;
+    };
+    if (command.action === 'stop') {
+      if (!isGoalId(command.requestId)) throw new Error();
+      const form = live?.scope === scope && live.review?.attemptId === command.attemptId ? live : null;
+      const result = current(await call('stop_companion_application', { input: { goalId: context.goalId, approval: {
+        attemptId: command.attemptId, expectedRevision: command.revision, reviewDigest: command.reviewDigest,
+        requestId: command.requestId,
+      }, answer: command.answer } }));
+      const receipt = readback(result, form?.origin ?? null, form?.review?.requestId ?? null);
+      const answered = command.answer === 'not_submitted' ? receipt.kind === 'stopped'
+        : receipt.phase === 'uncertain' && typeof receipt.report === 'object' && receipt.report.answer === command.answer;
+      if (!answered || receipt.id !== command.attemptId || receipt.browserDigest !== command.reviewDigest
+          || receipt.revision < command.revision) throw new Error();
+      if (form?.review) {
+        form.review.receipt = receipt;
+        form.review.canSubmit = false;
+        form.review.submitted = true;
+      }
+      return { context, state: receipt };
+    }
+
+    if (command.action === 'inspect') {
+      const state = await channel();
+      if (state?.kind !== 'can_inspect' || !reference(state.reference, context) || state.assessmentId !== context.assessmentId
           || !digest(state.reviewDigest) || !isGoalId(command.requestId)) throw new Error();
       const result = current(await manage({ action: 'inspect', reference: state.reference, assessmentId: state.assessmentId,
         reviewDigest: state.reviewDigest, requestId: command.requestId }));
@@ -281,15 +373,16 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
     }
 
     if (command.action === 'open') {
-      const state = current(await resolve(context));
-      if (state.kind !== 'ready' || !resume(state.retained)) throw new Error();
+      const state = await channel();
+      if (state?.kind !== 'ready' || !resume(state.retained)) throw new Error();
       const result = current(await manage({ action: 'open', selection: { ...state.retained, packet: context.packet } }));
       if (!object(result) || !isGoalId(result.sessionId) || !counter(result.expiresAt)) throw new Error();
       const origin = safeOrigin(result.destination);
       if (!origin) throw new Error();
       const observed = controls(result.controls);
       live = { scope, origin, sessionId: result.sessionId, expiresAt: result.expiresAt };
-      return { context, state: { kind: 'form', sessionId: result.sessionId, origin, revision: 1, controls: observed } };
+      return { context, state: { kind: 'form', sessionId: result.sessionId, origin, revision: 1, controls: observed,
+        expiresAt: result.expiresAt } };
     }
 
     const form = live;
@@ -310,7 +403,8 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
       form.review = { attemptId: result.attemptId, digest: result.reviewDigest, revision: result.expectedRevision, documents,
         disclosures: described, requestId: null, canSubmit: false };
       return { context, state: { kind: 'review', attemptId: result.attemptId, sessionId: form.sessionId, origin: form.origin,
-        revision: result.expectedRevision, digest: result.reviewDigest, disclosures: described } };
+        revision: result.expectedRevision, digest: result.reviewDigest, disclosures: described,
+        expiresAt: form.expiresAt } };
     }
 
     const review = form.review;
@@ -318,21 +412,23 @@ export function createNativeApplicationDelivery(resolve: ResolveApplication, cal
     if (command.action === 'place' ? review.requestId !== null : !review.canSubmit || command.requestId === review.requestId) throw new Error();
     review.canSubmit = false;
     review.requestId = command.requestId;
-    review.placing = command.action === 'place';
+    review.running = true;
+    if (command.action === 'submit') review.submitted = true;
     let result: unknown;
     try {
       result = await manage({ action: command.action, sessionId: form.sessionId, approval: {
         attemptId: review.attemptId, expectedRevision: review.revision, reviewDigest: review.digest, requestId: review.requestId,
       } });
     } finally {
-      review.placing = false;
+      review.running = false;
     }
     const receipt = liveReceipt(result, review, form.origin);
     if (command.action === 'place' && receipt.phase === 'placed') {
       review.revision = receipt.revision;
       review.canSubmit = true;
       return { context, state: { kind: 'placed', attemptId: review.attemptId, sessionId: form.sessionId, origin: form.origin,
-        revision: review.revision, digest: review.digest, disclosures: review.disclosures } };
+        revision: review.revision, digest: review.digest, disclosures: review.disclosures,
+        expiresAt: form.expiresAt } };
     }
     return { context, state: current(await checkStop(receipt, review)) };
   };
