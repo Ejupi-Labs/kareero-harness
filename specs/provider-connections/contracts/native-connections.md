@@ -92,7 +92,7 @@ Kareero saves a Google permission only when Google first gives it. A renewed acc
 
 `has_unused_password_entry` takes no arguments and returns a boolean. It is true when the record names an entry which the list never had and no change is running. It opens no password store, writes nothing and belongs to the permission which lets the main window read connection status. Settings asks it on every refresh of the list and, when it is true, says:
 
-> An unused entry may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Kareero was stopped, or could not remove it, while it saved a connection. It tries again when you next change a connection, so unlock your password store before you do. Your other connections use similar names, so leave those entries.
+> An unused entry may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Kareero was stopped, or could not remove it, while it saved a connection. It tries again when you next change a connection, so unlock your password store before you do. Your other connections use similar names, so keep their entries.
 
 ## After a stopped save
 
