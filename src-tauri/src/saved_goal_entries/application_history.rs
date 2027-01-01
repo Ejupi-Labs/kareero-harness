@@ -526,6 +526,7 @@ fn read_personal_report(
     })
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum RecoveryAction {
@@ -533,14 +534,12 @@ enum RecoveryAction {
     Finish,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReportRecoveryInput {
     entry: Uuid,
-    #[cfg(target_os = "linux")]
     action: RecoveryAction,
-    #[cfg(not(target_os = "linux"))]
-    action: serde_json::Value,
 }
 
 /// The person's one set up or finish. It records no report. The answer is what
@@ -570,29 +569,22 @@ fn recover_personal_reports(
     read_personal_report(held, posting, original, selected)
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub(crate) async fn recover_stopped_application_reports<R: tauri::Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, Arc<Entries>>,
     input: ReportRecoveryInput,
 ) -> Result<tauri::ipc::Response, Unavailable> {
-    #[cfg(target_os = "linux")]
-    {
-        from_current_history(
-            &window,
-            &state,
-            input.entry,
-            move |held, posting, original, selected| {
-                recover_personal_reports(held, posting, original, selected, input.action)
-            },
-        )
-        .await
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (window, state, input.entry, input.action);
-        Err(Unavailable)
-    }
+    from_current_history(
+        &window,
+        &state,
+        input.entry,
+        move |held, posting, original, selected| {
+            recover_personal_reports(held, posting, original, selected, input.action)
+        },
+    )
+    .await
 }
 
 #[cfg(target_os = "linux")]
