@@ -159,7 +159,10 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
         body.append(facts(snapshot.criteria));
         working = el('p', '', 'supporting'); body.append(working); describeWorking();
       } else if (snapshot.copiedCriteria) {
-        body.append(el('p', 'They were saved in another folder, for example before a copy, a restored backup or a change of disk. Save the current form in their place, or remove them.'),
+        // While an earlier change can still finish, neither saving nor removing is offered.
+        const next = inFlight ? 'Check saved criteria again before replacing or removing them.'
+          : 'Save the current form in their place, or remove them.';
+        body.append(el('p', 'They were saved in another folder, for example before a copy, a restored backup or a change of disk. ' + next),
           el('h4', copiedHeading), facts(snapshot.copiedCriteria));
       } else body.append(el('p', 'No saved criteria for this goal.'));
       if (!inFlight) {

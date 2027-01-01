@@ -920,6 +920,20 @@ it.each([['remove', null], ['save', second], ['save', first]] as const)('replace
   expect(panelOf(view).contains(document.activeElement)).toBe(true);
 });
 
+it('names no hidden action for copied criteria while an earlier change is still running', async () => {
+  const data = copiedFixture(); const view = mount(data); await view.open(); view.enter(second);
+  view.click('Saved criteria'); await flush(); view.click('Remove saved criteria');
+  const response = deferred();
+  data.retained.mockImplementationOnce(async () => { await response.promise; throw 'unavailable'; });
+  view.click('Confirm removal'); await flush(); view.click('Close'); view.click('Saved criteria'); await flush();
+  expect(panelOf(view).textContent).toContain('Check saved criteria again before replacing or removing them.');
+  expect(panelOf(view).textContent).not.toContain('Save the current form in their place');
+  expect(panelButtons(view)).toEqual(['Check saved criteria again', 'Close']);
+  response.resolve(null); await flush(); view.click('Check saved criteria again'); await flush();
+  expect(panelOf(view).textContent).toContain('Save the current form in their place, or remove them.');
+  expect(panelButtons(view)).toContain('Remove saved criteria');
+});
+
 it.each([
   ['later', 'A newer version of Kareero wrote the saved criteria for this goal. Update Kareero'],
   ['unreadable', 'cannot be used. Kareero has left it as it is. You can still fill in this form and search.'],

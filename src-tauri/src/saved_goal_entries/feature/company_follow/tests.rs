@@ -806,6 +806,33 @@ pub(crate) fn assert_direct_company_follow(
     assert_ne!(saved.observation, other.observation);
     assert_ne!(saved.request, other.request);
     assert_eq!(transports.get(), 4);
+
+    // The five minutes can end after the claim. The writer is entered, the
+    // company store is not called, and the refusal is certain.
+    let late = Entries::default();
+    let late_child = enter(&late, goal);
+    let late_token = review(&late, late_child).review;
+    let stored = (stored_files(config), stored_files(profile));
+    LAPSE_AFTER_CLAIM.set(true);
+    let submitted = late.submit_company_follow_for(
+        config,
+        &caller,
+        late_child,
+        issuer,
+        late_token,
+        REASON.into(),
+    );
+    assert!(submitted.is_err());
+    assert!(!LAPSE_AFTER_CLAIM.get());
+    assert!(matches!(
+        late.company_follow_submission(&caller, late_child, late_token, submitted),
+        Ok(FollowCheck::NotSaved(None))
+    ));
+    assert!(matches!(
+        late.deliberate_company_follow_check(&caller, late_child, issuer, late_token),
+        Ok(FollowCheck::NotSaved(None))
+    ));
+    assert!(stored == (stored_files(config), stored_files(profile)));
 }
 
 #[test]

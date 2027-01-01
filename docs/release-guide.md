@@ -14,7 +14,7 @@ Close the app before upgrading or rolling back. The program and its user data ha
 
 ## Copying, restoring or moving your data
 
-Some records name the folder where they were saved. They do not carry over when you copy Kareero's data folder, restore it from a backup or move it to another disk. The original folder stays as it is, and Kareero does not accept the copy in its place.
+Some records name the folder where they were saved. They do not carry over when you copy Kareero's data folder, restore it from a backup or move it to another disk. The original folder stays as it is. Kareero still opens your saved goals from the copy. Only the records listed below are not used there.
 
 On Linux, these do not carry over:
 
@@ -35,7 +35,7 @@ On every system, these do not carry over:
 2. Select a saved listing before assessing or drafting materials. For a live Swiss search, review the goal, source and search inputs before you authorize the request.
 3. For local role suggestions, use a compatible single-model llama.cpp server listening on `127.0.0.1`. Choose it from **Suggest role terms** for the goal, then review what will be sent to the model. Manual entry remains available.
 
-**Following a company.** In a saved goal, open **Followed companies** and choose **Follow a company**. A looked-up page can be followed for five minutes. If Kareero answers **Not saved**, your reason is still in the form: choose **Look up official source** again, then **Follow company**. If the follow is unconfirmed, choose **Check this follow** before you try anything else.
+**Following a company.** **Followed companies** opens on Linux only. In a saved goal, open it and choose **Follow a company**. A looked-up page can be followed for five minutes. If Kareero answers **Not saved**, your reason is still in the form: choose **Look up official source** again, then **Follow company**. If the follow is unconfirmed, choose **Check this follow** before you try anything else.
 
 ## Search and apply from a goal
 

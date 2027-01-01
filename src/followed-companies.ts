@@ -392,12 +392,17 @@ export function mountFollowedCompanies(
     function announce(text: string) { note.textContent = text; }
 
     const unsaved = find('unsaved');
+    function describeUnsaved() {
+      const typedReason = !!reason.value.trim();
+      find('unsaved-copy').textContent = frozenReason !== null
+        ? 'This ends Check for this attempt. If the company was saved, you’ll see it when you open Followed companies again.'
+        : typedReason ? 'Your reason for following will be cleared.' : 'The page address you typed will be cleared.';
+      control('discard').textContent = typedReason ? 'Discard reason' : 'Discard address';
+    }
     const visit = {
       mayLeave() {
-        if (!active() || committed || !reason.value.trim()) return true;
-        find('unsaved-copy').textContent = frozenReason === null
-          ? 'Your reason for following will be cleared.'
-          : 'This ends Check for this attempt. If the company was saved, you’ll see it when you open Followed companies again.';
+        if (!active() || committed || !reason.value.trim() && !url.value.trim()) return true;
+        describeUnsaved();
         unsaved.hidden = false;
         host.querySelector<HTMLElement>('#company-unsaved-heading')!.focus();
         return false;
@@ -427,6 +432,12 @@ export function mountFollowedCompanies(
       retry.hidden = retryChoice === null && doc.activeElement !== retry;
       disable(retry, busy !== null || retryChoice === null);
       showSaved.hidden = committed === null;
+      // An open question about leaving follows what the attempt has settled.
+      if (unsaved.hidden) return;
+      if (committed === null) { describeUnsaved(); return; }
+      const asked = unsaved.contains(doc.activeElement);
+      unsaved.hidden = true;
+      if (asked) focusWorkspaceControl(showSaved, confirmation);
     }
 
     function discardReview() {
@@ -514,7 +525,7 @@ export function mountFollowedCompanies(
         frozenReason = null;
         held = false;
         announce(action === 'check'
-          ? 'Not saved. Your reason is still here. Look up the official page again, then follow.'
+          ? 'Not saved. Your reason is still here. You can look up the official page again, then follow. If that does not save it either, return to the goal and open Followed companies again to see what is saved.'
           : 'Not saved. This review is more than five minutes old. Look up the official page again, then follow. Your reason is still here.');
         update();
         if (canMove) focusWorkspaceControl(lookup, note);
@@ -564,6 +575,7 @@ export function mountFollowedCompanies(
     listen('back', signal, () => { if (mayLeave()) leaveForm(); });
     const keep = listen('keep', signal, (trigger, event) => {
       unsaved.hidden = true;
+      if (!reason.value.trim()) { url.focus(); return; }
       reason.focus();
       captureFollowActivation(trigger, event)?.(reason);
     });
@@ -588,7 +600,7 @@ export function mountFollowedCompanies(
       if (reviewed && !committed) void native.retire(reviewed.review);
     }, { once: true });
 
-    const captureFollowActivation = protectActivationKeys(new Set([lookup, submit, check, retry, keep]), signal);
+    const captureFollowActivation = protectActivationKeys(new Set([submit, check, retry, keep]), signal);
     update();
     url.focus();
   }

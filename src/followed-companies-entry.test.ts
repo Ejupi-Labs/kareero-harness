@@ -2786,6 +2786,85 @@ it('asks before leaving an unconfirmed follow and keeps it unconfirmed when the 
   expect(document.activeElement).toBe(companyButton('Follow a company'));
 });
 
+it.each([
+  ['saved', { status: 'saved', company: railCompany }],
+  ['not saved', { status: 'not_saved', retry: null }],
+] as const)('keeps an open leaving question true when the follow settles as %s', async (settled, reply) => {
+  const answer = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review: id(22), goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow': return answer.promise;
+      case 'retire_company_review': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openUnconfirmedCompanyFollow(call, 'Rail opportunities', 'Follow company');
+  companyButton('Go back to the list').click();
+  const asked = root.querySelector<HTMLElement>('[data-company-unsaved]')!;
+  expect(document.activeElement?.textContent).toBe('Leave without saving?');
+  expect(asked.textContent).toContain('This ends Check for this attempt.');
+  answer.resolve(reply);
+  if (settled === 'saved') {
+    await vi.waitFor(() => expect(root.textContent).toContain('Company followed.'));
+    expect(asked.hidden).toBe(true);
+    expect(document.activeElement).toBe(companyButton('View saved company'));
+  } else {
+    await vi.waitFor(() => expect(root.textContent).toContain('Not saved.'));
+    expect(asked.hidden).toBe(false);
+    expect(asked.querySelector('[data-company-unsaved-copy]')?.textContent).toBe('Your reason for following will be cleared.');
+    expect(document.activeElement?.textContent).toBe('Leave without saving?');
+  }
+});
+
+it.each(['Go back to the list', 'Back to goal'] as const)('asks before %s clears a typed page address alone', async exit => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(companyButton('Follow a company')).toBeTruthy());
+  companyButton('Follow a company').click();
+  const url = companyField<HTMLInputElement>('Official company page', source.sourceUrl);
+  companyButton(exit).click();
+  expect(document.activeElement?.textContent).toBe('Leave without saving?');
+  expect(root.querySelector('[data-company-unsaved-copy]')?.textContent).toBe('The page address you typed will be cleared.');
+  companyButton('Keep writing').click();
+  expect(document.activeElement).toBe(url);
+  expect(url.value).toBe(source.sourceUrl);
+  companyButton('Go back to the list').click();
+  companyButton('Discard address').click();
+  expect(url.isConnected).toBe(false);
+  expect(document.activeElement).toBe(companyButton('Follow a company'));
+});
+
+it('moves focus to the lookup when the person scrolled while Check found nothing saved', async () => {
+  const answer = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review: id(22), goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow': return { status: 'unconfirmed' };
+      case 'check_company_follow': return answer.promise;
+      case 'retire_company_review': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openUnconfirmedCompanyFollow(call, 'Rail opportunities');
+  const check = companyButton('Check this follow');
+  check.focus();
+  check.click();
+  document.dispatchEvent(new Event('wheel'));
+  answer.resolve({ status: 'not_saved', retry: null });
+  await vi.waitFor(() => expect(root.textContent).toContain('open Followed companies again to see what is saved.'));
+  expect(document.activeElement).toBe(companyButton('Look up official source'));
+  expect(check.hidden).toBe(true);
+});
+
 it('blocks a held activation key when the exact Check moves focus to Retry', async () => {
   const call = vi.fn<Invoke>(async command => {
     switch (command) {

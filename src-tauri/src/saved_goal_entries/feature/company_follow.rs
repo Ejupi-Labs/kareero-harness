@@ -18,6 +18,12 @@ use std::{
 #[cfg(test)]
 pub(super) mod tests;
 
+#[cfg(test)]
+thread_local! {
+    /// Ends the review's five minutes after the claim and before the writer.
+    static LAPSE_AFTER_CLAIM: Cell<bool> = const { Cell::new(false) };
+}
+
 const REVIEW_LIFETIME: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
@@ -874,6 +880,14 @@ impl Entries {
         let Some((attempt, expected)) = claim else {
             return Ok(None);
         };
+        #[cfg(test)]
+        if LAPSE_AFTER_CLAIM.take() {
+            self.with_locked_entry(caller, child, |entry| {
+                let mut visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+                visit.record_mut(token)?.ticket.expires = Instant::now();
+                Ok(())
+            })?;
+        }
         let claim = WriterClaim {
             attempt,
             expected,
@@ -935,8 +949,16 @@ impl Entries {
                     let record = visit.record(token)?;
                     if record.attempt != claim.attempt
                         || record.disposition != AttemptDisposition::Running
-                        || !record.ticket.accepts(token, Instant::now())
-                        || !remained_current(&record.review_continuity)
+                    {
+                        return Err(Unavailable);
+                    }
+                    // The five minutes can end between the claim and here. The
+                    // company store has not been called for this attempt.
+                    if !record.ticket.accepts(token, Instant::now()) {
+                        claim.refused_before_effect.set(true);
+                        return Err(Unavailable);
+                    }
+                    if !remained_current(&record.review_continuity)
                         || record.follow.owner() != writer.owner()
                         || record.follow.goal() != goal
                     {
