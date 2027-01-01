@@ -778,9 +778,9 @@ export function mountFollowedCompanies(
 
       async function reread(focus: ReturnType<typeof focusLease>, button: HTMLButtonElement,
         attempted: CompanySourceCheck | 'website' | 'saved-draft', deliberate = false,
-        keptWords?: OpenApplicationIntent): Promise<boolean> {
+        kept?: () => OpenApplicationIntent | undefined): Promise<boolean> {
         // Words which go to the next page are not left behind.
-        if (!keptWords && !mayLeave()) { focus.release(); return false; }
+        if (!kept && !mayLeave()) { focus.release(); return false; }
         refreshing = true;
         disable(button, true);
         if (attempted === 'saved-draft') note.textContent = 'Reading saved company evidence…';
@@ -794,6 +794,7 @@ export function mountFollowedCompanies(
           return false;
         }
         refreshing = false;
+        const keptWords = kept?.();
         const matchingStatus = attempted === 'website' || attempted === 'saved-draft' || attempted.status === 'unconfirmed'
           || latest?.checkStatus === attempted.status;
         if (!latest || latest.evidence === value.evidence || !matchingStatus || !canUpdate) {
@@ -803,6 +804,8 @@ export function mountFollowedCompanies(
               ? 'The dated evidence is still shown. Read it again when you’re ready.'
               : 'Could not read the saved company evidence. You can try reading it again.';
             disable(button, false);
+            // The shown evidence is gone, so reading it again must be offered.
+            retireSource();
           } else if (attempted === 'website') {
             if (websiteNotice) websiteNotice.textContent = latest && latest.evidence !== value.evidence
               ? 'The dated evidence is still shown. Read it again when you’re ready.'
@@ -848,6 +851,19 @@ export function mountFollowedCompanies(
           control('check-official').focus({ preventScroll: true });
         }
         return true;
+      }
+
+      /** Nothing on this page may act on the shown evidence any more. */
+      function retireSource() {
+        sourceRetired = true;
+        retireExclusion();
+        privateNote?.dispose();
+        privateNote = undefined;
+        retainHistory();
+        disable(control('check-official'), true);
+        if (website) disable(website, true);
+        if (priorities) disable(control('open-priorities'), true);
+        if (openApplicationPort) control('read-after-draft').hidden = false;
       }
 
       function setSourceReadPending(pending: boolean) {
@@ -941,22 +957,16 @@ export function mountFollowedCompanies(
               return sameEvidence() && !refreshing && !sourceReadPending && !privateNote;
             }
             if (!admits() || sourceReadPending || privateNote?.mayLeave() === false) return false;
-            sourceRetired = true;
-            retireExclusion();
-            privateNote?.dispose();
-            privateNote = undefined;
-            retainHistory();
-            disable(checkOfficial, true);
-            if (website) disable(website, true);
-            if (priorities) disable(control('open-priorities'), true);
-            refreshAfterSave.hidden = false;
+            retireSource();
             return true;
           },
           kept: keptWords,
+          mayReadAgain: () => privateNote?.mayLeave() !== false,
           async onReadAgain(kept, trigger) {
-            if (refreshing || sourceReadPending || privateNote?.mayLeave() === false) return 'held';
+            if (refreshing || sourceReadPending) return false;
             return reread(focusLease(trigger, detailSignal, true), trigger, 'saved-draft', true, kept);
           },
+          focusRead() { refreshAfterSave.focus(); },
         });
         openApplication = opened;
         detailSignal.addEventListener('abort', () => {
@@ -1127,6 +1137,63 @@ export function mountFollowedCompanies(
     });
   }
 
+  /** Removes everything read from a closed visit. True when a view stays
+   * instead, which keeps the words that were not saved until the person leaves. */
+  function close(focus: boolean) {
+    const kept = openApplication?.closing();
+    if (!kept) return false;
+    let words = kept.introduction;
+    const message = words === undefined
+      ? 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then open this goal again.'
+      : 'Kareero can no longer show this company. Your introduction was not saved. Copy it now if you want to keep it. ' +
+        (kept.short ? 'Then close some programs and open this goal again.' : 'Then open this goal again.');
+    const { signal } = begin(`
+      <section class="company-pane" aria-label="Open application">
+        <p id="company-closed-note" tabindex="-1" data-company-closed-note role="status" aria-atomic="true">${message}</p>
+        ${words === undefined ? '' : `<div class="field" data-company-closed-words>
+          <label for="company-closed-introduction">Your introduction (not saved)</label>
+          <textarea id="company-closed-introduction" rows="8" readonly dir="auto" aria-describedby="company-closed-note"></textarea>
+        </div>`}
+        <section data-company-closed-discard aria-labelledby="company-closed-heading" hidden>
+          <h3 id="company-closed-heading" tabindex="-1">Leave this draft?</h3>
+          <p>Your introduction was not saved and will be cleared.</p>
+          <div class="actions">
+            ${companyButton('Keep working', 'keep')}
+            ${companyButton('Discard local changes', 'discard')}
+          </div>
+        </section>
+      </section>`);
+    const note = find('closed-note');
+    const field = host.querySelector<HTMLTextAreaElement>('textarea');
+    if (field) field.value = words!;
+    const selectWords = () => {
+      if (!field) { note.focus(); return; }
+      field.focus();
+      field.select();
+    };
+    const discard = find('closed-discard');
+    const visit = {
+      mayLeave() {
+        if (disposed || words === undefined) return true;
+        discard.hidden = false;
+        host.querySelector<HTMLElement>('#company-closed-heading')!.focus();
+        return false;
+      },
+    };
+    followForm = visit;
+    signal.addEventListener('abort', () => { if (followForm === visit) followForm = undefined; }, { once: true });
+    listen('keep', signal, () => { discard.hidden = true; selectWords(); });
+    listen('discard', signal, () => {
+      words = undefined;
+      discard.hidden = true;
+      find('closed-words').remove();
+      note.textContent = 'Your introduction was cleared. Open this goal again to continue.';
+      note.focus();
+    });
+    if (focus) selectWords();
+    return true;
+  }
+
   returnToList();
-  return { mayLeave, dispose() { disposed = true; pane?.abort(); host.replaceChildren(); } };
+  return { mayLeave, close, dispose() { disposed = true; pane?.abort(); host.replaceChildren(); } };
 }

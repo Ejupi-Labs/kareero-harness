@@ -395,10 +395,17 @@ pub(crate) fn visit_open_application<R: tauri::Runtime>(
     if Caller::from_window(&window).map_err(|_| StaleParent)? != caller {
         return Err(StaleParent);
     }
+    let closed = state.current_company_child(&caller, entry).is_err();
     // A shortage can close the visit. Saying so shows nothing private, and
     // the words which the person typed stay on the page.
-    let short = result.as_ref().is_ok_and(unwritten::is_shortage);
-    if !short && state.current_company_child(&caller, entry).is_err() {
+    if result.as_ref().is_ok_and(unwritten::is_shortage) {
+        return Ok(status(if closed {
+            "watch_limit_closed"
+        } else {
+            "watch_limit"
+        }));
+    }
+    if closed {
         return Err(StaleParent);
     }
     result.map_err(|_| Held)

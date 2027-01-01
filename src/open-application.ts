@@ -21,10 +21,14 @@ type Options = {
   canPrepare(): boolean;
   onPrepare(): boolean;
   onSave(reason?: 'personal-record'): boolean;
+  /** Whether nothing else on the page must be settled before a new read. */
+  mayReadAgain(): boolean;
   /** Reads the company again after a save which wrote nothing, and mounts this
-   * page anew with `kept`. False when the company could not be read, 'held'
-   * when something else on the page must be settled first. */
-  onReadAgain(kept: OpenApplicationIntent, trigger: HTMLButtonElement): Promise<boolean | 'held'>;
+   * page anew with the words which `kept` still gives then. False when no new
+   * page was mounted with them. */
+  onReadAgain(kept: () => OpenApplicationIntent | undefined, trigger: HTMLButtonElement): Promise<boolean>;
+  /** Moves to the control which reads the company, after this page lost it. */
+  focusRead(): void;
   /** The words and CV of a save which wrote nothing, to prepare again. */
   kept?: OpenApplicationIntent;
   focusLease(trigger: HTMLElement): FocusLease;
@@ -45,6 +49,7 @@ const holds: Record<OpenApplicationHold['status'], string> = {
   stale: 'The company evidence or latest draft has changed. Read the saved company evidence before preparing a new draft.',
   limit: 'The draft or document list reached its safe limit. Earlier drafts are still available.',
   watch_limit: 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then try again.',
+  watch_limit_closed: 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then open this goal again.',
 };
 const notSaved = 'The draft was not saved. Nothing was changed. Your introduction is still here. Prepare it again to try once more.';
 
@@ -70,6 +75,10 @@ export function mountOpenApplication(options: Options) {
   let refused: string | undefined = options.kept?.introduction;
   // A save which wrote nothing and can be prepared again with the same choices.
   let again = options.kept;
+  // The words in the form come from a save which wrote nothing.
+  let carried = false;
+  // The last refusal was a shortage of file watches, and whether it ended the visit.
+  let short = false, shortClosed = false;
   let cursor: number | null = null;
   // The last attempt to prepare found no CV to choose.
   let noCv = false;
@@ -244,6 +253,8 @@ export function mountOpenApplication(options: Options) {
     frozen = undefined;
     refused = undefined;
     again = undefined;
+    carried = false;
+    short = false;
     review = undefined;
     reviewedIntent = undefined;
     introduction.value = '';
@@ -257,8 +268,19 @@ export function mountOpenApplication(options: Options) {
   function visitHome(target: 'prepare' | 'history') {
     reset();
     noCv = false;
-    say(invalidated ? 'Read saved company evidence again before preparing another draft.' : initialHold ? holds[initialHold] : '');
+    // Without the shown company, nothing here can act until it is read again.
+    const unread = !options.current();
+    say(invalidated || unread ? 'Read saved company evidence again before preparing another draft.'
+      : initialHold ? holds[initialHold] : '');
     show('home', button(target));
+    if (unread) options.focusRead();
+  }
+
+  /** The visit ended: the view which replaces this page takes the words. */
+  function closeVisit(lease: FocusLease) {
+    lease.release();
+    short = shortClosed = true;
+    port.visitClosed();
   }
 
   async function prepare(trigger: HTMLButtonElement, kept?: OpenApplicationIntent) {
@@ -273,6 +295,13 @@ export function mountOpenApplication(options: Options) {
     const result = await port.prepare(evidence, () => visit === foreground && canAct() && options.canPrepare());
     if (!current()) { lease.release(); return; }
     busy = false;
+    if (result.status === 'watch_limit_closed') { closeVisit(lease); return; }
+    // The words were discarded while this ran.
+    if (kept && again !== kept) {
+      lease.release();
+      update();
+      return;
+    }
     if (visit !== foreground || !canAct() || !options.canPrepare()) {
       lease.release();
       say('Return to this company and choose Prepare again.');
@@ -280,6 +309,7 @@ export function mountOpenApplication(options: Options) {
       return;
     }
     if (result.status !== 'ready') {
+      short = result.status === 'watch_limit';
       noCv = result.status === 'no_documents';
       say(holds[result.status]);
       update();
@@ -297,6 +327,7 @@ export function mountOpenApplication(options: Options) {
     let target = visibleHeading('editing');
     say('');
     if (kept) {
+      carried = true;
       introduction.value = kept.introduction;
       select.value = kept.fileVersionId;
       target = button('review');
@@ -314,13 +345,17 @@ export function mountOpenApplication(options: Options) {
     if (!busy && !initialHold && !invalidated && stage === 'home') void prepare(trigger);
   });
   async function readAgain(trigger: HTMLButtonElement, kept: OpenApplicationIntent) {
+    if (!options.mayReadAgain()) {
+      say('Save or discard your private note first, then choose Prepare again. Your introduction is still here.');
+      return;
+    }
     busy = true;
     say('Reading saved company evidence…');
     update();
-    const read = await options.onReadAgain(kept, trigger);
-    if (read === true || signal.aborted || !root.isConnected) return;
+    const read = await options.onReadAgain(() => again === kept ? kept : undefined, trigger);
+    if (read || signal.aborted || !root.isConnected) return;
     busy = false;
-    if (read === false) say('Could not read the saved company evidence. Your introduction is still here. Try again.');
+    if (again === kept) say('Could not read the saved company evidence. Your introduction is still here. Try again.');
     update();
   }
   command('again', trigger => {
@@ -386,7 +421,10 @@ export function mountOpenApplication(options: Options) {
     const reply = await port[action](evidence, original, () => visit === foreground && canAct() && frozen === original && review === offered);
     if (!current() || frozen !== original) { lease.release(); return; }
     busy = settling = false;
-    const result = visit === foreground && canAct() ? reply : { status: 'unconfirmed' } as const;
+    // A closed visit is honored also when this window lost the foreground:
+    // it only takes content away.
+    const closed = action === 'save' && reply.status === 'watch_limit_closed';
+    const result = closed || visit === foreground && canAct() ? reply : { status: 'unconfirmed' } as const;
     let message: string;
     if (result.status === 'saved' && result.revision === offered.head + 1) {
       message = 'Saved on this device. Nothing sent.';
@@ -404,8 +442,10 @@ export function mountOpenApplication(options: Options) {
           : holds[result.status];
       }
       refused = original.introduction;
+      short = result.status === 'watch_limit';
       frozen = undefined;
     }
+    if (closed) { closeVisit(lease); return; }
     say(message);
     moveAfter(lease, 'result', frozen ? button('check') : again ? button('again') : visibleHeading('result'));
   }
@@ -545,5 +585,10 @@ export function mountOpenApplication(options: Options) {
     show('result', button('again'));
     void prepare(button('again'), options.kept);
   }
-  return { mayLeave, busy: () => busy, refreshAvailability: update };
+  /** What must outlive this page when its visit is closed. */
+  function closing() {
+    const words = refused ?? (carried && (stage === 'editing' || stage === 'review') ? introduction.value : undefined);
+    return words || shortClosed ? { introduction: words || undefined, short } : undefined;
+  }
+  return { mayLeave, busy: () => busy, refreshAvailability: update, closing };
 }

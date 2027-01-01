@@ -18,6 +18,23 @@ fn status_of(company: &Company<'_>, (command, input): Call) -> String {
     }
 }
 
+/// Whether the saved-goal visit still answers commands.
+fn open(company: &Company<'_>) -> bool {
+    company
+        .entries
+        .current_company_child(company.caller, company.entry)
+        .is_ok()
+}
+
+/// A shortage tells whether it ended the visit, and never names it otherwise.
+fn names_the_visit(company: &Company<'_>, answer: &str) {
+    match answer {
+        "watch_limit" => assert!(open(company), "a closed visit was not named"),
+        "watch_limit_closed" => assert!(!open(company), "an open visit was named closed"),
+        _ => {}
+    }
+}
+
 fn preparation(company: &Company<'_>) -> Call {
     company.input(DRAFT_COMMAND, "prepare", json!({}))
 }
@@ -46,6 +63,7 @@ fn check_of((command, mut input): Call) -> Call {
 struct Seen {
     unwritten: usize,
     prepared_again: usize,
+    closed: usize,
     unconfirmed: usize,
     saved: usize,
 }
@@ -96,12 +114,15 @@ impl Entries {
                 watch_shortage::refuse_after(allowed);
                 let answer = status_of(company, preparation(company));
                 watch_shortage::lift();
-                let expected = if allowed < counts[0] {
-                    "watch_limit"
+                names_the_visit(company, &answer);
+                if allowed < counts[0] {
+                    assert!(
+                        answer == "watch_limit" || answer == "watch_limit_closed",
+                        "preparation with {allowed} file watches answered {answer}"
+                    );
                 } else {
-                    "ready"
-                };
-                assert_eq!(answer, expected, "preparation with {allowed} file watches");
+                    assert_eq!(answer, "ready", "preparation with {allowed} file watches");
+                }
                 assert!(read() == original, "a preparation wrote");
             });
         }
@@ -114,11 +135,15 @@ impl Entries {
                 watch_shortage::hold_at_most(watch_shortage::held() + room);
                 let answer = status_of(company, preparation(company));
                 watch_shortage::lift();
+                names_the_visit(company, &answer);
                 assert!(
-                    matches!(answer.as_str(), "watch_limit" | "ready"),
+                    matches!(
+                        answer.as_str(),
+                        "watch_limit" | "watch_limit_closed" | "ready"
+                    ),
                     "preparation with room for {room} answered {answer}"
                 );
-                short += usize::from(answer == "watch_limit");
+                short += usize::from(answer != "ready");
             });
         }
         assert!(short > 1);
@@ -132,8 +157,9 @@ impl Entries {
                 let answer = status_of(company, save.clone());
                 watch_shortage::lift();
                 let unchanged = read() == original;
+                names_the_visit(company, &answer);
                 match answer.as_str() {
-                    "watch_limit" => {
+                    "watch_limit" | "watch_limit_closed" => {
                         assert!(unchanged, "nothing written, and the store changed");
                         seen.unwritten += 1;
                         // The request cannot be written. A visit which stayed open
@@ -141,14 +167,12 @@ impl Entries {
                         // prepares a new one.
                         assert_ne!(status_of(company, save), "saved");
                         assert!(read() == original);
-                        if company
-                            .entries
-                            .current_company_child(company.caller, company.entry)
-                            .is_ok()
-                        {
+                        if answer == "watch_limit" {
                             company.read_again();
                             assert_eq!(status_of(company, preparation(company)), "ready");
                             seen.prepared_again += 1;
+                        } else {
+                            seen.closed += 1;
                         }
                     }
                     "unconfirmed" => {
@@ -165,7 +189,7 @@ impl Entries {
             });
             restore(&original);
         }
-        assert!(seen.unwritten > 1 && seen.prepared_again > 0);
+        assert!(seen.unwritten > 1 && seen.prepared_again > 0 && seen.closed > 0);
         assert!(seen.unconfirmed > 0 && seen.saved > 0);
 
         // The change of a file before the first write says so too, and a
