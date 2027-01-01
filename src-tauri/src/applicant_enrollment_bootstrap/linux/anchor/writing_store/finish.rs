@@ -1,7 +1,9 @@
 //! A save that stopped between its history entries, finished at the current
 //! applicant's explicit request. Every step is taken only when the database is
 //! exactly what the last history entry, or the one change it started, leaves.
-use super::super::stopped_save::{end_stopped_transaction, journal_active};
+use super::super::stopped_save::{
+    end_stopped_transaction, interrupted_transaction, journal_active,
+};
 use super::{direction::OperationStep, *};
 
 /// What the last history entry and the database still lack.
@@ -82,7 +84,10 @@ struct Stopped {
 fn stopped(ready: &ReadyStore<'_>) -> Result<Stopped, Unconfirmed> {
     let last = ready.history.last_entry(&ready.identity.scope()?)?;
     let in_transaction = journal_active(&ready.journal)?;
-    if in_transaction && !matches!(last.phase, Phase::IntentStarted | Phase::SuccessorStarted) {
+    if in_transaction
+        && (!matches!(last.phase, Phase::IntentStarted | Phase::SuccessorStarted)
+            || !interrupted_transaction(&ready.main, &ready.journal)?)
+    {
         return Err(Unconfirmed);
     }
     Ok(Stopped {

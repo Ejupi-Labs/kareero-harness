@@ -22,10 +22,10 @@ pub(super) fn journal_active(journal: &File) -> Result<bool, Unconfirmed> {
     Ok(header != [0; JOURNAL_HEADER_BYTES])
 }
 
-/// Whether the start may end the transaction which `journal` records. Two
-/// active journals are left alone, because their store's record names them:
-/// SQLite would delete one beside an empty database, and rolling back one which
-/// records no pages would cut the database to nothing.
+/// Whether the start or an explicit finish may end the transaction which
+/// `journal` records. Two active journals are left alone, because their store's
+/// record names them: SQLite would delete one beside an empty database, and
+/// rolling back one which records no pages would cut the database to nothing.
 pub(super) fn interrupted_transaction(
     database: &File,
     journal: &File,
@@ -60,8 +60,9 @@ pub(super) fn end_stopped_transaction(
     restore_prepared_pair(pair, custody).map_err(|_| Unconfirmed)
 }
 
-/// What the start could do for each store. An error means that the store could
-/// not be established, and it was then left unchanged.
+/// What the start could do for each store. An error means that the result is not
+/// confirmed: the store then holds either its earlier state or the finished
+/// rollback, because custody is also checked after a change.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct StoreRecovery {
     pub(crate) follow_records: Result<(), Unconfirmed>,
@@ -73,8 +74,8 @@ pub(crate) struct StoreRecovery {
 
 /// Run once before the window opens, so no feature of this process holds these
 /// stores. Another process which is saving keeps the account lock, and every
-/// step is then refused. A step which cannot be established changes nothing and
-/// does not stop the next one.
+/// step is then refused. A step whose result is not confirmed does not stop the
+/// next one.
 pub(crate) fn restore_stopped_saves(config: &Path, profile: &Path) -> StoreRecovery {
     // The follow records come first: the other stores are reached through them.
     let follow_records = allocation::restore_stopped_follow_records(config, profile);

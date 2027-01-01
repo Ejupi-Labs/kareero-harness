@@ -448,6 +448,10 @@ test('sets up once, keeps the typed words beside the state and returns them unsa
   const explanation = document.querySelector('[aria-busy] p');
   expect(explanation?.textContent).toMatch(/^The first save did not finish/);
   const button = find('Set up private notes again');
+  // The explanation, then the buttons, then the words, however long they are.
+  const parts = [explanation!, button, find('Close private note'), document.querySelector('.private-experience-written')!];
+  parts.slice(1).forEach((part, index) =>
+    expect(parts[index]!.compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy());
   expect(document.activeElement).toBe(button);
   button.click();
   button.click();
@@ -517,8 +521,31 @@ test.each([['history', undefined], ['ordinary', ordinaryNote]] as const)(
     expect(document.querySelector('.private-experience-latest')?.textContent)
       .toContain('Synthetic note saved elsewhere');
     expect(document.querySelector('textarea')?.value).toBe(typed);
+    expect(announced()).toBe('Private notes are set up again. What you wrote is not saved yet. '
+      + 'A note is already saved and is shown above the field. Saving what you wrote replaces it.');
     expect(port.save).toHaveBeenCalledTimes(1);
   });
+
+test('does not call words unsaved when the stored note already holds them', async () => {
+  await stoppedWithWords('set-up-again', async () => ready('elsewhere', typed));
+  find('Set up private notes again').click();
+  await settle();
+  expect(announced()).toBe('Private notes are set up again.');
+  expect(document.querySelector('textarea')?.value).toBe(typed);
+});
+
+test('keeps the state and says it was busy when a set up was not started', async () => {
+  const recover = vi.fn<PrivateExperiencePort['recover']>(async () => ({ status: 'busy' }));
+  const { root } = await stoppedWithWords('set-up-again', recover);
+  find('Set up private notes again').click();
+  await settle();
+  expect(announced()).toBe(
+    'Kareero was still busy with your previous step, so this one was not started. Try again in a moment.');
+  expect(root.textContent).toContain('The first save did not finish, and Kareero found no saved private note');
+  expect(root.textContent).not.toContain('could not confirm');
+  expect(written()).toBe(typed);
+  expect(document.activeElement).toBe(find('Set up private notes again'));
+});
 
 test.each([['history', undefined], ['ordinary', ordinaryNote]] as const)(
   'keeps focus useful when the person moves to another note control while it runs, on the %s page',

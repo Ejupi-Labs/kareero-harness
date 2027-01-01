@@ -457,6 +457,7 @@ SAVE_ACCOUNT = {
         "revise_withdraw_and_replay_keep_original_outcomes_separate_from_current_head",
     ),
     WRITING + "store_initialization::direction_history::finish_interrupted::": (
+        "finishing_keeps_a_journal_beside_an_emptied_database",
         "finishing_refuses_a_database_that_the_history_does_not_describe",
         "finishing_that_stops_again_can_be_repeated",
         "history_entry_cut_short_by_a_failed_write_is_finished",

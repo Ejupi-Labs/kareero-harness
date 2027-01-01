@@ -44,8 +44,8 @@ struct Open {
 }
 
 impl Account {
-    fn enroll() -> Option<Self> {
-        let (profile, config) = local_letter_test_owner::isolated_location()?;
+    fn enroll() -> Self {
+        let (profile, config) = local_letter_test_owner::isolated_location();
         let reviews = ApplicantSetupReviews::default();
         let ReviewStatus::Generation { generation } =
             reviews.review(ReviewAction::ReadGeneration, None)
@@ -79,14 +79,14 @@ impl Account {
         let writing = report_store::writing_directory(&config, &profile);
         let (goal, [row, _], _) = crate::campaign::save_report_email_occurrences(&profile);
         let unused = fs::read(config.join("applicant-enrollment").join(RECORD)).unwrap();
-        Some(Self {
+        Self {
             profile,
             config,
             writing,
             goal,
             row,
             unused,
-        })
+        }
     }
 
     fn control(&self, leaf: &str) -> PathBuf {
@@ -434,10 +434,9 @@ fn complete(open: &Open, visit: &dyn Fn() -> bool) -> bool {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn report_set_up_completes_every_stop_of_a_first_save() {
-    let Some(account) = Account::enroll() else {
-        return;
-    };
+    let account = Account::enroll();
     let (_, view) = account.page();
     assert_empty(&view);
 
@@ -559,10 +558,9 @@ fn report_set_up_completes_every_stop_of_a_first_save() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn report_set_up_completes_a_stopped_first_transaction() {
-    let Some(account) = Account::enroll() else {
-        return;
-    };
+    let account = Account::enroll();
     // A process which is killed during the first save.
     account.forget();
     let open = account.open();
@@ -641,10 +639,9 @@ fn assert_empty_after_finish(account: &Account) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_stopped_later_report_save_is_finished_only_by_the_person() {
-    let Some(account) = Account::enroll() else {
-        return;
-    };
+    let account = Account::enroll();
     account.open().report_once();
     let (_, earlier) = account.page();
 
@@ -758,10 +755,9 @@ fn a_stopped_later_report_save_is_finished_only_by_the_person() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn report_set_up_is_never_offered_for_a_store_it_cannot_prove() {
-    let Some(account) = Account::enroll() else {
-        return;
-    };
+    let account = Account::enroll();
     // Neither action changes a byte, and the page says the same again.
     let refused = |expected: Option<&str>| {
         let (open, view) = account.page();

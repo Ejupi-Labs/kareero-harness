@@ -51,16 +51,76 @@ enum Step {
     Tables,
 }
 
-fn probe(parent: &File, name: &CStr) -> Result<Option<File>, Unconfirmed> {
-    match open_child(parent, name, libc::O_PATH) {
-        Ok(file) => Ok(Some(file)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(Unconfirmed),
+/// Why the files of a store could not be classified.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Failed {
+    /// The system was short of something for a moment: the next reading may
+    /// succeed, and nothing is known about the files.
+    Passing,
+    /// What is on disk is not what this store can hold.
+    Finding,
+}
+
+impl From<io::Error> for Failed {
+    fn from(error: io::Error) -> Self {
+        match error.raw_os_error() {
+            Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM | libc::EINTR | libc::EAGAIN) => {
+                Self::Passing
+            }
+            _ => Self::Finding,
+        }
     }
 }
 
-fn readable(parent: &File, name: &CStr) -> Result<File, Unconfirmed> {
-    Ok(open_child(parent, name, libc::O_RDONLY | libc::O_NONBLOCK)?)
+impl From<Unconfirmed> for Failed {
+    fn from(_: Unconfirmed) -> Self {
+        Self::Finding
+    }
+}
+
+fn opened(parent: &File, name: &CStr, flags: i32) -> io::Result<File> {
+    #[cfg(test)]
+    passing_failure::next_opening()?;
+    open_child(parent, name, flags)
+}
+
+fn probe(parent: &File, name: &CStr) -> Result<Option<File>, Failed> {
+    match opened(parent, name, libc::O_PATH) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn readable(parent: &File, name: &CStr) -> Result<File, Failed> {
+    Ok(opened(parent, name, libc::O_RDONLY | libc::O_NONBLOCK)?)
+}
+
+/// Lets a test refuse the next opening of a store's file, as a system which is
+/// short of file handles would.
+#[cfg(test)]
+pub(crate) mod passing_failure {
+    use std::{cell::Cell, io};
+
+    thread_local! {
+        static REFUSE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn refuse_the_next_opening() {
+        REFUSE.set(true);
+    }
+
+    pub(crate) fn waiting() -> bool {
+        REFUSE.get()
+    }
+
+    pub(super) fn next_opening() -> io::Result<()> {
+        if REFUSE.replace(false) {
+            Err(io::Error::from_raw_os_error(libc::EMFILE))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// The line which `written` is the beginning of. A device number may differ
@@ -110,20 +170,26 @@ fn inspect(owner: &HeldWritingOwner<'_>, store: &StoreNames) -> Result<Found, Un
     }
     // A file which is not this account's own, linked or replaced is a finding,
     // not a passing failure.
-    Ok(found.unwrap_or(Found::Unusable))
+    match found {
+        Ok(found) => Ok(found),
+        Err(Failed::Finding) => Ok(Found::Unusable),
+        Err(Failed::Passing) => Err(Unconfirmed),
+    }
 }
 
-fn classify(owner: &HeldWritingOwner<'_>, store: &StoreNames) -> Result<Found, Unconfirmed> {
+fn classify(owner: &HeldWritingOwner<'_>, store: &StoreNames) -> Result<Found, Failed> {
     // Only the report and private note stores have no request file.
     if store.requests.is_some() {
-        return Err(Unconfirmed);
+        return Err(Failed::Finding);
     }
     let control = owner.control_parent;
     let record = probe(control, store.record)?;
     let spent = probe(control, store.spent)?;
     let main = probe(owner.directory, store.files[0])?;
     let journal = probe(owner.directory, store.files[1])?;
-    if !absent(owner.directory, store.files[2]) || !absent(owner.directory, store.files[3]) {
+    if probe(owner.directory, store.files[2])?.is_some()
+        || probe(owner.directory, store.files[3])?.is_some()
+    {
         return Ok(Found::Unusable);
     }
     if record.is_none() {
@@ -232,7 +298,7 @@ fn classify(owner: &HeldWritingOwner<'_>, store: &StoreNames) -> Result<Found, U
     if !witness.is_same_object(recorded) || written != spent_line(&unused, recorded)? {
         return Ok(Found::Unusable);
     }
-    let size = |file: &Option<File>| -> Result<Option<u64>, Unconfirmed> {
+    let size = |file: &Option<File>| -> Result<Option<u64>, Failed> {
         file.as_ref()
             .map(|file| {
                 ObjectWitness::original(file, false)?;
@@ -465,9 +531,35 @@ pub(crate) mod interruption {
 
 #[cfg(test)]
 mod tests {
-    use super::continued;
+    use super::{Failed, continued, passing_failure, probe};
+    use std::{fs::File, io};
 
     const FREE: [&str; 1] = ["\"main\":{\"device\":"];
+
+    #[test]
+    fn only_a_passing_failure_of_the_system_is_not_a_finding() {
+        let failed = |code| Failed::from(io::Error::from_raw_os_error(code));
+        for code in [
+            libc::EMFILE,
+            libc::ENFILE,
+            libc::ENOMEM,
+            libc::EINTR,
+            libc::EAGAIN,
+        ] {
+            assert_eq!(failed(code), Failed::Passing);
+        }
+        for code in [libc::ELOOP, libc::EACCES, libc::EIO, libc::ENOTDIR] {
+            assert_eq!(failed(code), Failed::Finding);
+        }
+        let directory = File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
+        assert!(probe(&directory, c"no-such-store").unwrap().is_none());
+        passing_failure::refuse_the_next_opening();
+        assert_eq!(
+            probe(&directory, c"Cargo.toml").err(),
+            Some(Failed::Passing)
+        );
+        assert!(probe(&directory, c"Cargo.toml").unwrap().is_some());
+    }
 
     #[test]
     fn a_partly_written_line_is_completed_whatever_device_number_it_holds() {

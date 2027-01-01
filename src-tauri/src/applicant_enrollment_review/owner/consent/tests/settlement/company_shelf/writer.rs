@@ -1366,6 +1366,7 @@ fn stop_a_first_save(test: &str, database: &Path) {
         .args([
             &format!("{selector}::{test}"),
             "--exact",
+            "--ignored",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -1399,15 +1400,14 @@ fn write_pair_back(database: &Path, bytes: &(Option<Vec<u8>>, Option<Vec<u8>>)) 
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself() {
     use crate::applicant_enrollment_bootstrap::linux::anchor::{
         exclusion_store,
         report_store::{self, experience_store},
         restore_stopped_saves, route_checks,
     };
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     stop_here_when_asked();
     let test = "a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself";
     confirm_with_original_writing(&location, &config);

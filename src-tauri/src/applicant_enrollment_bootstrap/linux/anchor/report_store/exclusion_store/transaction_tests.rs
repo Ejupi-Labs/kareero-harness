@@ -660,12 +660,11 @@ fn journal_is_active(database: &Path) -> bool {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start() {
     use crate::applicant_enrollment_bootstrap::linux::anchor::restore_stopped_saves;
     stop_a_decision_save_when_asked();
-    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
-        return;
-    };
+    let fixture = local_letter_test_owner::enrolled_for_employer_decisions();
     let test = "a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start";
     let goal = Uuid::new_v4();
     let first = entry(goal);
@@ -731,6 +730,7 @@ fn a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_st
             .args([
                 &format!("{selector}::{test}"),
                 "--exact",
+                "--ignored",
                 "--nocapture",
                 "--test-threads=1",
             ])

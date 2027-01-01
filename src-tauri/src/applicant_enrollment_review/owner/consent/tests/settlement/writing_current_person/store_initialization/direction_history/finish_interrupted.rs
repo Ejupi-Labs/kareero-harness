@@ -378,6 +378,43 @@ fn save_stopped_inside_a_transaction_is_restored_and_finished() {
     assert_refused(&fixture);
 }
 
+/// SQLite would delete the journal of an emptied database, and rolling back one
+/// which records no pages would empty the database. Finishing leaves both.
+#[test]
+#[ignore = "needs an isolated account"]
+fn finishing_keeps_a_journal_beside_an_emptied_database() {
+    let fixture = DirectionFixture::new();
+    let current = committed(&fixture.candidate(), &initial_intent(Uuid::new_v4())).revision;
+    let intent = Intent::revise(
+        Uuid::new_v4(),
+        &current,
+        Content::new(REVISED_WORDING, &["it"]),
+    );
+    stop_at(&fixture, &intent, DirectionPoint::SuccessorStarted);
+    stop_inside_a_transaction(&fixture);
+    let pair = [&fixture.paths.main, &fixture.paths.journal].map(|path| fs::read(path).unwrap());
+
+    fs::write(&fixture.paths.main, []).unwrap();
+    assert_refused(&fixture);
+    assert!(
+        fs::read(&fixture.paths.journal).unwrap() == pair[1],
+        "the recorded journal changed"
+    );
+
+    let mut no_pages = pair[1].clone();
+    no_pages[16..20].fill(0);
+    fs::write(&fixture.paths.main, &pair[0]).unwrap();
+    fs::write(&fixture.paths.journal, &no_pages).unwrap();
+    assert_refused(&fixture);
+
+    // The journal as the stop left it is still finished.
+    fs::write(&fixture.paths.journal, &pair[1]).unwrap();
+    assert!(matches!(
+        finish(&fixture),
+        (true, DirectionOutcome::Current(_))
+    ));
+}
+
 #[test]
 #[ignore = "needs an isolated account"]
 fn finishing_refuses_a_database_that_the_history_does_not_describe() {

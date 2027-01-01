@@ -134,9 +134,19 @@ export function holdStoppedAction(
 
 /**
  * What to announce once an action has succeeded and the page shows the content again.
- * `unsaved` is set when typed words which are not stored return to the editor.
+ * `unsaved` is set when typed words which are not stored return to the editor, and
+ * `replaces` when a saved note stands above them which saving them would replace.
  */
-export function stoppedActionDone(record: StoppedRecord, state: StoppedState, unsaved?: boolean): string {
+export function stoppedActionDone(
+  record: StoppedRecord, state: StoppedState, unsaved?: boolean, replaces?: boolean,
+): string {
+  const done = contentBack(record, state, unsaved);
+  return replaces
+    ? done + ' A note is already saved and is shown above the field. Saving what you wrote replaces it.'
+    : done;
+}
+
+function contentBack(record: StoppedRecord, state: StoppedState, unsaved?: boolean): string {
   if (state === 'set-up-again') {
     return heading(record) + ' are set up again.' + (unsaved ? ' What you wrote is not saved yet.' : '');
   }

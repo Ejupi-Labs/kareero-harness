@@ -398,10 +398,9 @@ fn cuts(line: &[u8], added: &[&str]) -> Vec<usize> {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn private_note_set_up_completes_every_stop_of_a_first_save() {
-    let Some(fixture) = Fixture::enroll(true) else {
-        return;
-    };
+    let fixture = Fixture::enroll(true);
     let unused = std::fs::read(fixture.account(OWNER)).unwrap();
     assert!(fixture.condition().is_none());
 
@@ -575,6 +574,7 @@ fn kill_a_change(
         .args([
             &format!("{selector}::{test}"),
             "--exact",
+            "--ignored",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -596,11 +596,10 @@ fn kill_a_change(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn private_note_set_up_completes_a_stopped_first_transaction() {
     stop_a_note_database_when_asked();
-    let Some(fixture) = Fixture::enroll(true) else {
-        return;
-    };
+    let fixture = Fixture::enroll(true);
     let test = "private_note_set_up_completes_a_stopped_first_transaction";
     let unused = std::fs::read(fixture.account(OWNER)).unwrap();
     let main = fixture.writing.join(MAIN);
@@ -672,11 +671,10 @@ fn private_note_set_up_completes_a_stopped_first_transaction() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_stopped_later_note_save_is_finished_only_by_the_person() {
     stop_a_note_database_when_asked();
-    let Some(fixture) = Fixture::enroll(true) else {
-        return;
-    };
+    let fixture = Fixture::enroll(true);
     let test = "a_stopped_later_note_save_is_finished_only_by_the_person";
     let company = Uuid::new_v4();
     let note = Change::save(None, "Synthetic note".into()).unwrap();
@@ -714,10 +712,9 @@ fn a_stopped_later_note_save_is_finished_only_by_the_person() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn private_note_set_up_is_never_offered_for_a_store_it_cannot_prove() {
-    let Some(fixture) = Fixture::enroll(true) else {
-        return;
-    };
+    let fixture = Fixture::enroll(true);
     let unused = std::fs::read(fixture.account(OWNER)).unwrap();
     let main = fixture.writing.join(MAIN);
     let journal = fixture.writing.join(JOURNAL);
@@ -738,6 +735,22 @@ fn private_note_set_up_is_never_offered_for_a_store_it_cannot_prove() {
         complete == store_bytes(&fixture),
         "a complete store changed"
     );
+
+    // A passing failure to open a file says nothing about the store.
+    stopped_first_save::passing_failure::refuse_the_next_opening();
+    let unread = with_protected_writing(
+        &fixture.config,
+        &fixture.profile,
+        WritingAccess::Read,
+        |owner| stopped(owner),
+    );
+    assert!(unread.is_err());
+    assert!(!stopped_first_save::passing_failure::waiting());
+    assert!(
+        complete == store_bytes(&fixture),
+        "a failed reading changed the store"
+    );
+    assert!(fixture.condition().is_none());
 
     let refused = |state: Stopped| {
         assert!(fixture.condition() == Some(state));

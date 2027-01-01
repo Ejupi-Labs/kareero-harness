@@ -349,9 +349,9 @@ export function mountPrivateExperience(options: {
         press: (button, recovery) => { if (admitsControl(button)) void run(recovery, undefined, button); },
       });
       block.button?.setAttribute('data-note-focus', '');
-      // The explanation comes first, so typed words never read as part of it.
-      content.append(...block.elements.slice(0, block.button ? -1 : undefined));
-      showWritten();
+      // The explanation comes first and stays beside the buttons, however long
+      // the typed words below them are.
+      content.append(...block.elements.slice(0, block.button ? -1 : undefined), actions);
       if (block.button) actions.append(block.button);
       const close = action('Close private note', () => {
         if (draft !== null) askToDiscard();
@@ -363,6 +363,7 @@ export function mountPrivateExperience(options: {
         }
       });
       if (!block.button) close.setAttribute('data-note-focus', '');
+      showWritten();
     } else if (view === 'reload') {
       showWritten();
       const read = action('Read current note',
@@ -377,7 +378,7 @@ export function mountPrivateExperience(options: {
         }
       });
     }
-    if (actions.childElementCount && !actions.parentElement && !discard) content.append(actions);
+    if (actions.childElementCount && !actions.parentNode && !discard) content.append(actions);
 
     let preferred: HTMLButtonElement | undefined;
     activationControls.clear();
@@ -487,6 +488,9 @@ export function mountPrivateExperience(options: {
       stopped = { state: reply.status, unanswered: recovery && reply.status === before };
       view = 'stopped';
       outcome = stoppedSaveBlock(doc, { record: 'private note', ...stopped, press: () => {} }).status;
+    } else if (recovery && reply.status === 'busy') {
+      // The action was not run, so its state and button stay as they were.
+      outcome = stillBusy;
     } else if (recovery && reply.status !== 'ready') {
       stopped = before ? { state: before, unanswered: true } : null;
       outcome = stopped
@@ -494,7 +498,10 @@ export function mountPrivateExperience(options: {
         : noteUnavailable;
     } else if (recovery && reply.status === 'ready' && before) {
       note = reply;
-      outcome = stoppedActionDone('private note', before, draft !== null && dirty());
+      const unsaved = draft !== null && dirty();
+      // A finished save shows the earlier note, which was there before it.
+      outcome = stoppedActionDone(
+        'private note', before, unsaved, before === 'set-up-again' && unsaved && reply.text !== null);
       if (draft === null) readView();
       else {
         // Unsaved words return to the editor; only the person's own save sends them.
