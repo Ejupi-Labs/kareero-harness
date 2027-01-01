@@ -5276,6 +5276,97 @@ it.each(['preparation', 'read'] as const)(
     leaveClosedView();
   });
 
+const closedUnsettled = 'Kareero can no longer show this company and could not confirm whether your draft was saved. Copy your introduction now if you want to keep it. Then open this goal again. If the draft was saved, Saved drafts lists it.';
+
+/** A refused first save, then the same words prepared again up to the form. */
+async function prepareRefusedAgain(afterRefusal: DraftReply, other?: (command: string) => unknown) {
+  let refused = false;
+  await openDraftPage(operation => {
+    if (operation === 'prepare') return ready();
+    if (!refused) { refused = true; return { status: 'watch_limit' }; }
+    return afterRefusal(operation);
+  }, undefined, other);
+  await saveIntroduction();
+  await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Prepare again')));
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Review draft'));
+}
+
+it.each(['save', 'check'] as const)(
+  'does not call prepared-again words unsaved when the %s of them closes the visit', async moment => {
+    await prepareRefusedAgain(operation => {
+      if (operation === moment) throw 'stale_parent';
+      return { status: 'unconfirmed' };
+    });
+    clickCompany('Review draft');
+    clickCompany('Save draft');
+    if (moment === 'check') {
+      await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Check saved draft'));
+      clickCompany('Check saved draft');
+    }
+    await vi.waitFor(() => expect(closedNote()).toBeTruthy());
+    expectClosedView(closedUnsettled);
+    expectKeptWords();
+    expect(root.querySelector('label[for="company-closed-introduction"]')!.textContent).toBe('Your introduction');
+    action('back-from-followed-companies').click();
+    expect(root.querySelector('[data-company-closed-discard]:not([hidden])')?.textContent)
+      .toContain('This clears your introduction from this page. Any draft already saved stays in Saved drafts.');
+    expect(root.textContent).not.toContain('not saved');
+  });
+
+it('claims nothing when the first save of words closes the visit', async () => {
+  await openDraftPage(operation => {
+    if (operation === 'save') throw 'stale_parent';
+    return ready();
+  });
+  await saveIntroduction();
+  await vi.waitFor(() => expect(root.querySelector('[data-open-application]')).toBeNull());
+  expect(closedNote()).toBeUndefined();
+  expect(closedWords()).toBeNull();
+});
+
+it.each(['form', 'review'] as const)(
+  'keeps prepared-again words as unsaved when the visit closes at the %s', async stage => {
+    enableCompanyNotes();
+    await prepareRefusedAgain(() => ready(), command => {
+      if (command === 'visit_company_note') throw 'stale_parent';
+      return undefined;
+    });
+    if (stage === 'review') clickCompany('Review draft');
+    await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+    pressPrivateNote('Open private note');
+    await vi.waitFor(() => expect(closedNote()).toBeTruthy());
+    expectClosedView(closedAfterShortage.replace('Then close some programs and open', 'Then open'));
+    expect(closedWords()!.value).toBe(keptIntroduction);
+  });
+
+it('offers the read at once when words are discarded while a later page reads the company', async () => {
+  const held = deferred<unknown>();
+  let saved = false;
+  await openDraftPage(operation => {
+    if (operation === 'save') { saved = true; return { status: 'watch_limit' }; }
+    return saved ? { status: 'watch_limit' } : ready();
+  }, count => count === 3 ? held.promise : undefined);
+  await saveIntroduction();
+  await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Prepare again')));
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(draftSaid()?.endsWith('Close some programs, then try again.')).toBe(true));
+  await vi.waitFor(() => expect(companyButton('Prepare again').getAttribute('aria-disabled')).toBe('false'));
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(draftSaid()).toBe('Reading saved company evidence…'));
+  clickCompany('Go back to the list');
+  clickCompany('Discard local changes');
+  expect(draftSaid()).toBe('Read saved company evidence again before preparing another draft.');
+  const read = companyButton('Read saved company evidence');
+  expect(read.hidden).toBe(false);
+  expect(document.activeElement).toBe(read);
+  held.resolve({ ...beforeOfficialCheck, evidence: id(60) });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(read.isConnected).toBe(true);
+  clickCompany('Read saved company evidence');
+  await vi.waitFor(() => expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('false'));
+});
+
 it('says that a private note comes first and reads nothing', async () => {
   enableCompanyNotes();
   let saved = false;

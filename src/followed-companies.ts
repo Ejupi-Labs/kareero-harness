@@ -966,7 +966,11 @@ export function mountFollowedCompanies(
             if (refreshing || sourceReadPending) return false;
             return reread(focusLease(trigger, detailSignal, true), trigger, 'saved-draft', true, kept);
           },
-          focusRead() { refreshAfterSave.focus(); },
+          focusRead() {
+            // A read which is still running has not offered this yet.
+            refreshAfterSave.hidden = false;
+            refreshAfterSave.focus();
+          },
         });
         openApplication = opened;
         detailSignal.addEventListener('abort', () => {
@@ -1138,25 +1142,32 @@ export function mountFollowedCompanies(
   }
 
   /** Removes everything read from a closed visit. True when a view stays
-   * instead, which keeps the words that were not saved until the person leaves. */
+   * instead, which keeps the words that were not saved, or not confirmed as
+   * saved, until the person leaves. */
   function close(focus: boolean) {
     const kept = openApplication?.closing();
     if (!kept) return false;
     let words = kept.introduction;
     const message = words === undefined
       ? 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then open this goal again.'
-      : 'Kareero can no longer show this company. Your introduction was not saved. Copy it now if you want to keep it. ' +
-        (kept.short ? 'Then close some programs and open this goal again.' : 'Then open this goal again.');
+      : kept.unsettled
+        ? 'Kareero can no longer show this company and could not confirm whether your draft was saved. Copy your introduction now if you want to keep it. Then open this goal again. If the draft was saved, Saved drafts lists it.'
+        : 'Kareero can no longer show this company. Your introduction was not saved. Copy it now if you want to keep it. ' +
+          (kept.short ? 'Then close some programs and open this goal again.' : 'Then open this goal again.');
+    const label = kept.unsettled ? 'Your introduction' : 'Your introduction (not saved)';
+    const leaving = kept.unsettled
+      ? 'This clears your introduction from this page. Any draft already saved stays in Saved drafts.'
+      : 'Your introduction was not saved and will be cleared.';
     const { signal } = begin(`
       <section class="company-pane" aria-label="Open application">
         <p id="company-closed-note" tabindex="-1" data-company-closed-note role="status" aria-atomic="true">${message}</p>
         ${words === undefined ? '' : `<div class="field" data-company-closed-words>
-          <label for="company-closed-introduction">Your introduction (not saved)</label>
+          <label for="company-closed-introduction">${label}</label>
           <textarea id="company-closed-introduction" rows="8" readonly dir="auto" aria-describedby="company-closed-note"></textarea>
         </div>`}
         <section data-company-closed-discard aria-labelledby="company-closed-heading" hidden>
           <h3 id="company-closed-heading" tabindex="-1">Leave this draft?</h3>
-          <p>Your introduction was not saved and will be cleared.</p>
+          <p>${leaving}</p>
           <div class="actions">
             ${companyButton('Keep working', 'keep')}
             ${companyButton('Discard local changes', 'discard')}

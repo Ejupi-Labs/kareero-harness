@@ -587,8 +587,12 @@ export function mountOpenApplication(options: Options) {
   }
   /** What must outlive this page when its visit is closed. */
   function closing() {
-    const words = refused ?? (carried && (stage === 'editing' || stage === 'review') ? introduction.value : undefined);
-    return words || shortClosed ? { introduction: words || undefined, short } : undefined;
+    // A save which is not settled may have written its words: they are never
+    // called unsaved, and are kept only where an earlier refusal kept them.
+    const unsettled = carried && !!frozen;
+    const words = frozen ? (unsettled ? frozen.introduction : undefined)
+      : refused ?? (carried && (stage === 'editing' || stage === 'review') ? introduction.value : undefined);
+    return words || shortClosed ? { introduction: words || undefined, short, unsettled } : undefined;
   }
   return { mayLeave, busy: () => busy, refreshAvailability: update, closing };
 }
