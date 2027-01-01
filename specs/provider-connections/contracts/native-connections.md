@@ -75,9 +75,9 @@ The list of saved connections and the action marker are ordinary stores, as [Fin
 
 ## After a save which reports an error
 
-The folder is synced after the change itself, so a save can report an error although the change is made and stays.
+The folder is synced after the change itself, so a save can report an error although the change is made and stays. An error before the change is committed has changed nothing.
 
-- After a setup or sign-in whose save of the list reports an error, Kareero reads the list before it removes any secret. When the list names the new connection, the connection is saved and the outcome is `configured` or `connected`. When it does not, the secret is removed as for any failed save. When the list cannot be read, the secret is kept and the outcome is `left_in_store`.
+- After a setup or sign-in whose commit of the list reports an error, Kareero reads the list before it removes any secret. When the list names the new connection, the connection is saved and the outcome is `configured` or `connected`. When it does not, the secret is removed as for any failed save. When the list cannot be read, the secret is kept and the outcome is `left_in_store`.
 - A rename of the marker, or the sync of its folder, which reports an error can leave the new marker in place. The request then ends as not done, and an acknowledgement decides from what the marker file holds: it clears a marker which is there, and answers `none` when the file no longer holds the request.
 
 A request which ends at steps 2 or 3 has written no marker. Its result is read as `settled` while the process lives, its ID cannot be used again, and acknowledging it answers `none`.
