@@ -27,7 +27,7 @@ A browser form step can be refused. A refusal says what happened and what the pe
 |---|---|---|
 | A form is still open | An application form is still open in Chrome | Wait until it ends, then the same button again |
 | An application is already recorded | An application for this job is already recorded. Nothing was sent now, and where that application is listed | The button which opens that place, and Back to packet |
-| Imported history lists the job | Your imported application history lists this job. Nothing was sent | Look it up there; apply on the site only after that |
+| Imported history lists the job | Your imported application history lists this job. Nothing was sent | Look it up there |
 | The session ended | The connection to Chrome ended | Review browser form again |
 | Page, posting or files changed | Something changed. Nothing was submitted | Review browser form again; Back to packet |
 | The form is not supported | Kareero cannot fill in this form | Apply on the site; Review with Gmail |
@@ -58,7 +58,7 @@ Typed entries are said to be kept for a new form only when a new form can follow
 
 ## Ways to apply a saved packet
 
-A packet page offers only ways which work for its job. It asks one native read which ways there are. The read takes the saved packet, either the saved documents of a Campaign or Panta job (`operation`) or a saved version of a captured, typed or older packet (`version`). It writes nothing and contacts nobody. Its answer is for showing only: no check before a send reads it, and an answer which reads ready never replaces the checks of the review and of the send.
+A packet page offers only ways which work for its job. It asks one native read which ways there are. The read takes the saved packet, either the saved documents of a Campaign or Panta job (`operation`) or a saved version of a captured, typed or older packet (`version`). It writes nothing, also not into a saved store which was cut to nothing, and contacts nobody. Its answer is for showing only: no check before a send reads it, and an answer which reads ready never replaces the checks of the review and of the send.
 
 A second native command opens the official posting. It takes the same saved packet, never an address sent by the page, opens only the `https` address saved with that packet and sends nothing. A packet without such an address is refused as `source_unavailable`, a browser which does not open as `open_unavailable`.
 
@@ -80,9 +80,9 @@ Each way is answered with a state. The page puts the state into words. The read 
 | `unsupported_attachments` | Gmail sending cannot take these files. It takes at most 8 PDF or Word files, 10 MB together, whose names use only plain Latin letters, digits, spaces and common signs, without a semicolon or a quotation mark. The limit counts the message too, so files close to it can still be refused at the review | no |
 | `documents_local` | The packet holds an edited copy which stays on this computer | no |
 | `campaign_packet_needed` | An older packet of a vacancy from an official source, which is sent only with documents saved from a search for it | no |
-| `unreadable` | Kareero could not read what it needs to answer | no |
+| `unreadable` | "Kareero could not read the saved job or its documents, so it cannot offer Gmail." A store of saved jobs which is damaged, emptied or missing, or which no longer holds this job, reads like this and never as changed documents | no |
 
-**Browser form.** The form runs the same check of the saved documents as Gmail, and asks what the browser host asks about the saved job before it requests a tab. A job which that host would refuse is never answered as needing setup or inspection, or as ready. Opening a form sends nothing, so an old check does not hold it back.
+**Browser form.** The form runs the same check of the saved documents as Gmail, and asks what the browser host asks about the saved job before it requests a tab. A job which that host would refuse is never answered as needing setup or inspection, or as ready. When the form was inspected already, the read asks the host's own question with that inspection. Opening a form sends nothing, so an old check does not hold it back.
 
 | State | Meaning and sentence | Usable |
 |---|---|---|
@@ -90,7 +90,7 @@ Each way is answered with a state. The page puts the state into words. The read 
 | `to_inspect` | The form has to be inspected first | yes |
 | `needs_setup` | Kareero Companion has to be set up in Chrome first | yes |
 | `filled` | A form for this job is filled in, or may be, and was neither submitted nor stopped | no new form |
-| `attempt_recorded` | A form of these saved documents was stopped or submitted. The page of the form shows that record and opens no new form | no new form |
+| `attempt_recorded` | A form of these saved documents was stopped, or Kareero claimed its submission, which is then confirmed or unconfirmed: Kareero could not confirm that it arrived. The page of the form shows that record and opens no new form. No words call an unconfirmed submission submitted or confirmed | no new form |
 | `not_offered` | Every packet which is not of a Campaign job | no |
 | `unsupported_here` | A system without browser forms | no |
 | `no_supported_form` | Kareero cannot fill in the application page of this job. It fills in only Lever pages outside Lever's European service, whose address has no query and no fragment | no |
@@ -100,7 +100,7 @@ Each way is answered with a state. The page puts the state into words. The read 
 | `vacancy_closed` | As for Gmail | no |
 | `vacancy_changed` | As for Gmail | no |
 | `vacancy_unavailable` | As for Gmail. A changed fact which the assessment used is one cause | no |
-| `unreadable` | As for Gmail: a store of documents or goals which cannot be read never reads as changed documents or as a lost vacancy | no |
+| `unreadable` | As for Gmail: a store of saved jobs, documents or goals which cannot be read never reads as changed documents or as a lost vacancy | no |
 
 **Official posting.** `ready` with the saved address, or `no_address`.
 
@@ -113,7 +113,7 @@ Each way is answered with a state. The page puts the state into words. The read 
 | `goal_applications` | Applications of that goal: a reviewed Gmail application |
 | `gmail_approvals` | Manage Gmail approvals of that goal: an application an automatic approval sent |
 | `test_portal_applications` | Applications: a test portal attempt |
-| `form_page` | The page of the saved documents it was sent from: a browser form, which no list shows |
+| `form_page` | The page of the saved documents it was made from: a browser form, which no list shows |
 | `imported_history` | The imported application history |
 | `unlisted` | Kareero keeps the job reserved and no list shows the attempt |
 
@@ -136,9 +136,11 @@ Every page which shows a saved packet asks the read above and leads only to ways
 - **Earlier applications:** each is named with where it is listed, its goal and whether it was confirmed, and with the button which opens that place. A form which was sent from other saved documents is opened from the browser form page only. The imported history and a reservation which no list shows are named without a button. When a record could not be read, the page says that there may be an earlier application it cannot show.
 - **Test portal:** nothing at all, unless the pairing is `paired` or `damaged`, or an attempt is `recorded`. A recorded attempt always has its button, so that it can be settled.
 
-**Leaving a packet page.** A button which opens another place asks like every other way out. Unsaved edits and a kept draft are asked about first, and an unfinished email holds the person, with the sentence the Agent session uses for its own buttons. This is the same for a packet page opened inside the Agent session, also under a saved listing. The applications of the goal whose session is open are on that screen already: the button moves to them and nothing is left.
+**Leaving a packet page.** A button which opens another place asks like every other way out. Unsaved edits and a kept draft are asked about first, and an unfinished email holds the person, with the sentence the Agent session uses for its own buttons. This is the same for a packet page opened inside the Agent session, also under a saved listing. The applications of the goal whose session is open are on that screen already: the button moves the focus to the heading of Applications and nothing is left. The same heading takes the focus when the button opens another goal.
 
 **An earlier application on the browser form page.** While the ways name an earlier application, a new form cannot be placed. The page then offers no inspection, setup or form, and does not ask for a tab. It says that Kareero will not open a browser form for this job while an application for it is recorded.
+
+**No advice to apply a second time.** While an application of this job is recorded, confirmed or not, no sentence of the browser form page or of its ways advises applying on the site, submitting the filled form by hand or copying the documents into another application. This holds from the moment the ways name it, also when a later read of them fails, and when the page's own record is a claimed submission or a refusal which says that the job is recorded. In the states which otherwise say to apply on the site (no form on this system, no supported form, an address which cannot be checked) the page says that Kareero will not open a browser form for this job while an application for it is recorded. A filled form which Kareero will not submit is not to be submitted by hand either: the page says so. The block of the vacancy check keeps what it found and drops its advice.
 
 **Beside the disabled button.** On the browser form page the sentence which disables **Review with Gmail** stands beside that button. A browser form of other saved documents which cannot be opened is said on the page, where it can be read.
 
