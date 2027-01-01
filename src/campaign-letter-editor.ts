@@ -1,7 +1,8 @@
-import { appendLocalLetterBody, localDirectionSource } from './campaign-local-letter';
+import { appendLocalLetterBody, localDirectionSource, localLetterTexts } from './campaign-local-letter';
 import { campaignLetterDirection } from './campaign-letter-direction';
 import { letterFilePanel } from './campaign-letter-file-panel';
 import { appendSignature, laterVersionWords } from './document-lines';
+import { createContactNotices, type ContactAccess } from './document-contact-notices';
 import type { LetterFileService } from './campaign-letter-file';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import type { LetterRecovery } from './campaign-letter-recovery';
@@ -38,6 +39,7 @@ type Options = {
   earlierLetters?: EarlierLetterReader;
   checkEmptyLetter?: () => Promise<boolean>;
   writingPreferences?: WritingPreferenceAdapter;
+  contactDetails?: ContactAccess;
   /** Where exits outside this editor find its unsaved wording. */
   workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
   onBack: () => void;
@@ -79,6 +81,15 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
   pane.append(title, button('Back to document preparation', () => requestBack()),
     text('p', `Goal ${options.goalTitle ?? source.goalId} · ${source.listingTitle}`, true),
     text('p', `Verified opportunity · ${authority} / ${tenant} / ${postingId}`, true));
+  const contactNotices = createContactNotices({
+    access: options.contactDetails,
+    mark: () => {}, active: isMounted,
+  });
+  pane.append(contactNotices.node(doc, {
+    key: original.operation.operationId, draft: original.draft,
+    text: [...original.localLetter ? localLetterTexts(original.localLetter) : [], ...Object.values(options.revision?.wording ?? {})],
+    remedy: 'To use them, go back to document preparation and prepare the letter again.',
+  }));
   let recoverSubmitted: ((input: LetterDraftInput, outcome: LetterDraftOutcome) => void) | undefined;
   const recovery = options.recovery && letterRecoveryPanel(doc, options.recovery, (input, outcome) => recoverSubmitted?.(input, outcome),
     selectionEvents.signal);
@@ -691,5 +702,5 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
   if (leavePanel) pane.append(leavePanel);
   host.replaceChildren(pane);
   title.focus();
-  return { dispose() { releaseWording?.(); direction?.dispose(); originalDirection?.dispose(); options.file?.dispose(); selectionEvents.abort(); pane.remove(); } };
+  return { dispose() { releaseWording?.(); direction?.dispose(); originalDirection?.dispose(); contactNotices.dispose(); options.file?.dispose(); selectionEvents.abort(); pane.remove(); } };
 }

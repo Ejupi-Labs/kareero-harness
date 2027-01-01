@@ -127,7 +127,10 @@ function mount(peer: ReturnType<typeof capturedApplicationPeer>, options: boolea
     inboxAdapter: createBrowserInbox(peer.native), agentAdapter: createAgentAdapter(peer.native),
     readAgentChoices: async () => ({ models: [], accounts: connected
       ? [{ id: 'local-gmail', generation: 'current-account', label: 'Synthetic Gmail account' }] : [] }),
-    readCampaignShortlist: peer.readCampaignShortlist, careerDocumentsInvoke: peer.careerDocumentsInvoke, ...overrides,
+    readCampaignShortlist: peer.readCampaignShortlist, careerDocumentsInvoke: peer.careerDocumentsInvoke,
+    // These tests count the calls of the desktop; no details are saved or read through them.
+    contactDetailsAdapter: { read: async () => null, save: async () => { throw new Error('Unexpected contact details write'); } },
+    ...overrides,
   });
   function close() { app.dispose(); root.remove(); lives.delete(close); }
   lives.add(close);

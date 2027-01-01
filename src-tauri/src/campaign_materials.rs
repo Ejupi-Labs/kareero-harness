@@ -1260,6 +1260,46 @@ fn recorded_review_with_applicant(
     })
 }
 
+/// The answer of a preparation which is already recorded under this operation.
+fn replayed(root: &Path, request: &Request) -> Result<Option<Review>, Error> {
+    let Some(id) = request.operation_id else {
+        return Ok(None);
+    };
+    let goal = Uuid::parse_str(&request.selection.goal_id).map_err(|_| Error::ReviewUnavailable)?;
+    let Some(review) = recorded_review(root, goal, id)? else {
+        return Ok(None);
+    };
+    (review.draft.request == *request)
+        .then_some(Some(review))
+        .ok_or(Error::ReviewUnavailable)
+}
+
+/// The block which a document prepared now holds. Details which cannot be read
+/// are never left out silently.
+fn saved_contact_details(root: &Path) -> Result<Option<DocumentDetails>, Error> {
+    match contact_details::read(root) {
+        contact_details::Stored::None => Ok(None),
+        contact_details::Stored::Saved { record } => Ok(DocumentDetails::of(&record.details)),
+        contact_details::Stored::Unreadable { .. } => Err(Error::ContactDetailsUnreadable),
+    }
+}
+
+/// Writes something of a new draft. A draft which keeps within its limits only
+/// without its contact details is told apart, because shorter details then help.
+fn within_limits<T>(draft: &Draft, write: impl Fn(&Draft) -> Result<T, Error>) -> Result<T, Error> {
+    write(draft).map_err(|refusal| {
+        if draft.contact_details.is_none() {
+            return refusal;
+        }
+        let mut without = draft.clone();
+        without.contact_details = None;
+        match write(&without) {
+            Ok(_) => Error::TooLongWithContactDetails,
+            Err(_) => refusal,
+        }
+    })
+}
+
 impl Reviews {
     fn remember(&self, root: &Path, operation: &Operation) -> Result<(), Error> {
         let mut queue = self.presented.lock().map_err(|_| Error::StoreUnavailable)?;
@@ -1272,9 +1312,14 @@ impl Reviews {
         }
         Ok(())
     }
+    /// Prepares a document with the contact details which are saved now.
     pub(crate) fn review(&self, root: &Path, request: Request) -> Result<Review, Error> {
-        // No preparation puts contact details on a document yet.
-        self.review_at_commit(root, request, None, crate::campaign::now)
+        // A recorded preparation answers without reading the details again.
+        if let Some(review) = replayed(root, &request)? {
+            return Ok(review);
+        }
+        let details = saved_contact_details(root)?;
+        self.review_at_commit(root, request, details.as_ref(), crate::campaign::now)
     }
 
     fn review_at_commit(
@@ -1284,14 +1329,8 @@ impl Reviews {
         contact_details: Option<&DocumentDetails>,
         clock: impl FnOnce() -> i64,
     ) -> Result<Review, Error> {
-        if let Some(id) = request.operation_id {
-            let goal = Uuid::parse_str(&request.selection.goal_id)
-                .map_err(|_| Error::ReviewUnavailable)?;
-            if let Some(review) = recorded_review(root, goal, id)? {
-                return (review.draft.request == request)
-                    .then_some(review)
-                    .ok_or(Error::ReviewUnavailable);
-            }
+        if let Some(review) = replayed(root, &request)? {
+            return Ok(review);
         }
         let result = with_fresh_material(
             root,
@@ -1299,7 +1338,7 @@ impl Reviews {
             contact_details,
             false,
             |draft, expires_at| {
-                let record = stored_review_record(&draft)?;
+                let record = within_limits(&draft, stored_review_record)?;
                 let draft_digest = evidence_digest(&draft).map_err(|_| Error::StoreUnavailable)?;
                 let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
                 let tx = bound
@@ -1339,7 +1378,7 @@ impl Reviews {
                         content_digest,
                     )
                 } else {
-                    let bytes = docx(&draft)?;
+                    let bytes = within_limits(&draft, docx)?;
                     let inspected =
                         career_documents::inspect(filename(&request.kind), bytes.clone())
                             .map_err(|_| Error::StoreUnavailable)?;

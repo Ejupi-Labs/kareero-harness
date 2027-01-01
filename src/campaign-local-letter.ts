@@ -150,6 +150,12 @@ export function validFinishedFileParagraphs(projection: LocalLetterProjection, w
     count + ('slot' in part ? part.text : part.segment.text).split('\n').length, 0) <= 64;
 }
 
+/** The words of a letter's body, one entry for each of its parts. */
+export function localLetterTexts(projection: LocalLetterProjection): string[] {
+  if (projection.letter.version === 'v1') return projection.letter.passages.flatMap(passage => passage.segments.map(segment => segment.text));
+  return finishedLocalBody(projection.letter).map(part => 'slot' in part ? part.text : part.segment.text);
+}
+
 export function appendLocalLetterBody(area: HTMLElement, projection: LocalLetterProjection, wording?: LetterWording) {
   const doc = area.ownerDocument;
   const note = doc.createElement('p');

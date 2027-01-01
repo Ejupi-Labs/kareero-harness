@@ -1,3 +1,4 @@
+import type { ContactAccess } from './document-contact-notices';
 import { isLaterVersion } from './document-lines';
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { invoke } from '@tauri-apps/api/core';
@@ -14,7 +15,7 @@ import type { CvDraftWorkspace } from './campaign-cv-draft';
 import type { WritingPreferenceAccess } from './writing-preference-view-contract';
 
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
-type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; onImportCv?: (returned: () => void) => void; announce?: (message: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; publication?: PacketPublication; letterPublication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
+type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; onImportCv?: (returned: () => void) => void; contactDetails?: ContactAccess; announce?: (message: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; publication?: PacketPublication; letterPublication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const receipt = (value: unknown): value is PacketReceipt => object(value) && object(value.operation) && object(value.binding);
 
@@ -85,6 +86,7 @@ export function createNativeCampaignPacket(options: Options) {
       const next = createNativeCampaignReviewedMaterial({
         context: options.context, goalTitle: options.goalTitle, publication: options.publication, letterPublication: options.letterPublication,
         writingPreferences: options.writingPreferences, onWritingCareerProfile: options.onWritingCareerProfile,
+        contactDetails: options.contactDetails,
         checkDraftEntry: options.checkPrepareMaterial, onLetterHistory: options.onLetterHistory,
         onGraphicalHistory: options.onGraphicalHistory && (file => {
           if (!disposed && host && material === next && file.goalId === options.context.selection.goalId) options.onGraphicalHistory?.(file);

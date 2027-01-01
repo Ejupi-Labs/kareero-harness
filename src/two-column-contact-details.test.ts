@@ -180,6 +180,28 @@ describe('the pages which show a two-column CV with contact details', () => {
     expect(other.panel().textContent).toContain(why);
   });
 
+  it('draws the columns of a CV which stands on the right from the right, as its file shows them', async () => {
+    const drawn = async (right: boolean) => {
+      document.body.replaceChildren();
+      const view = signedView();
+      if (right) view.equalColumnsOnly = true;
+      const page = openLayout(view);
+      await page.generate();
+      const grouping = page.panel().querySelector<HTMLElement>('.cv-layout-columns')!;
+      return { dir: grouping.dir, names: [...grouping.querySelectorAll('h4')].map(node => node.textContent),
+        entries: [...grouping.querySelectorAll<HTMLElement>('[data-layout-paragraph]')].map(node => node.dir),
+        read: page.sheet().map(node => node.textContent) };
+    };
+    const left = await drawn(false), right = await drawn(true);
+    expect(left.dir).toBe('');
+    expect(left.names).toEqual(['Left column', 'Right column']);
+    expect(right.dir).toBe('rtl');
+    expect(right.names).toEqual(['Right column', 'Left column']);
+    expect(right.entries.every(dir => dir === 'auto')).toBe(true);
+    // The order in which the lines are read stays.
+    expect(right.read).toEqual(left.read);
+  });
+
   it('looks as before without them and says when only a newer version reads the CV', async () => {
     const view = structuredClone(draftFixture());
     const page = openLayout(view, async () => ({ ok: false, reason: 'later_version' }));

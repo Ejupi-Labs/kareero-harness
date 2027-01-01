@@ -274,13 +274,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   type WritingProfileDestination = 'writing-settings' | 'writing-letter';
   let writingProfileReturn: { from: Route; destination: WritingProfileDestination; panel: HTMLElement;
     position: ReturnType<typeof captureDocumentScroll>; opener: HTMLElement | null; returnPreparation?: (restoreFocus: boolean) => void } | undefined;
+  const contactDetailsAdapter = options.contactDetailsAdapter ?? createContactDetailsAdapter();
+  // What pages of documents need to say what a document lacks and to fill it in.
+  const documentContact = { read: () => contactDetailsAdapter.read(), open: openContactDetails };
   const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: returnFromCareerProfile,
     returnTo: () => writingProfileReturn?.destination ?? (profileGoalReturn ? 'goal' : undefined),
     applicantSetup: applicantRecords || !!writingInvoke,
     chosenPage: () => profileGoalReturn?.page,
     onChosenPage: () => { void reopenChosenPage(); },
     onImportCv: openCvImport,
-    contactDetails: options.contactDetailsAdapter ?? createContactDetailsAdapter(),
+    contactDetails: contactDetailsAdapter,
     ...(writingInvoke ? {
       reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
       applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),
@@ -388,7 +391,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   });
   let careerDocumentsMounted = false;
   // The import opens over the page which asked for it, so that page keeps what was typed or chosen there.
-  let cvImport: { route: Route; page: HTMLElement; panel: HTMLElement; returned: () => void;
+  // The page of contact details opens over a page in the same way.
+  let cvImport: { route: Route; page: HTMLElement; panel: HTMLElement; returned: () => void; leave: () => void;
     position: ReturnType<typeof captureDocumentScroll> } | undefined;
   let goalListings: ReturnType<typeof mountGoalBrowserListings> | null = null;
 
@@ -676,7 +680,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         route = { ...from, entry: retained };
         render('open-material-history');
       }, options.careerDocumentsInvoke, page.letter, page.graphical, {
-        workspace: cvDraftWorkspace, makeId, announce, writingPreferences, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
+        workspace: cvDraftWorkspace, makeId, announce, writingPreferences, contactDetails: documentContact, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
         correctSource(panel, onReturn) {
           const source = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: onReturn, returnTo: 'cv-wording', announce });
           source.mount(panel);
@@ -812,7 +816,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
               !('campaignId' in target) || target.goalId !== goal.id) throw new Error('Review unavailable');
           const origin = route;
           return mountCampaignPacketPicker(host, {
-            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, onImportCv: openCvImport, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
+            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, onImportCv: openCvImport, contactDetails: documentContact, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
             call: options.careerDocumentsInvoke, cvDraftWorkspace, writingPreferences,
             onWritingCareerProfile(current, holdPreparation) {
               if (route === origin && host.isConnected && current()) {
@@ -1441,7 +1445,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       leaveCurrentGoal(handback);
     }
     return mountCampaignPacketPicker(host, {
-      goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, onImportCv: openCvImport, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,
+      goalId: from.goal.id, goalTitle: from.goal.title, target, onBack, announce, onImportCv: openCvImport, contactDetails: documentContact, appStatus: live, appStatusPublication: () => lastAppStatusPublication, call: options.careerDocumentsInvoke, cvDraftWorkspace,
       writingPreferences,
       onWritingCareerProfile(current, holdPreparation) {
         if (route === origin && host.isConnected && current()) {
@@ -1716,21 +1720,32 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function openCvImport(returned: () => void) {
+    openOver(returned, panel => {
+      careerDocumentsScreen.mount(panel);
+      return () => careerDocumentsScreen.unmount();
+    });
+  }
+
+  function openContactDetails(returned: () => void) {
+    openOver(returned, panel => profile.mountContactDetails(panel, returnFromCvImport));
+  }
+
+  function openOver(returned: () => void, mount: (panel: HTMLElement) => () => void) {
     if (disposed || cvImport) return;
     cancelGoalDeparture();
     const page = writingProfileReturn?.panel ?? content;
     const panel = doc.createElement('main'); panel.className = content.className; panel.id = 'main-content';
-    cvImport = { route, page, panel, returned, position: captureDocumentScroll(doc) };
+    const position = captureDocumentScroll(doc);
     page.hidden = true; page.setAttribute('inert', ''); page.removeAttribute('id');
     page.after(panel);
-    careerDocumentsScreen.mount(panel);
+    cvImport = { route, page, panel, returned, position, leave: mount(panel) };
   }
 
   function closeCvImport() {
     const held = cvImport;
     if (!held) return;
     cvImport = undefined;
-    careerDocumentsScreen.unmount();
+    held.leave();
     held.panel.remove();
     held.page.id = 'main-content'; held.page.hidden = false; held.page.removeAttribute('inert');
     return held;

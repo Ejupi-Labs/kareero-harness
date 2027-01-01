@@ -110,6 +110,8 @@ export async function openSectionRestoreRoute(entry: 'Direct' | 'Agent', root: M
     plan: [], events: [], vacancies: [], assessment: null, packet: null, applications: [], turns: [] };
   const agentCall = vi.fn<Invoke>(async () => agent);
   const app = mountApp(host, { entrance: false, careerDocumentsInvoke: call, readCampaignShortlist: async () => shortlist,
+    // These tests count the calls of the desktop; no details are saved or read through them.
+    contactDetailsAdapter: { read: async () => null, save: async () => { throw new Error('Unexpected contact details write'); } },
     agentAdapter: createAgentAdapter(agentCall), readAgentChoices: async () => ({ models: [], accounts: [] }),
     adapter: { today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
       listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }), create: async () => { throw new Error('Unexpected goal write'); } } });

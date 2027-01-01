@@ -98,6 +98,8 @@ export function createCareerProfile(options: Options) {
   const applicantView = () => view === 'applicant-setup' || view === 'applicant-return';
   // Pages of this profile which a change in the facts must leave alone.
   const otherPage = () => applicantView() || view === 'contact';
+  /** The page of contact details stands over a document, outside this profile. */
+  let contactAway = false;
   const announce = (text: string) => { if (!disposed && container?.isConnected && !otherPage()) options.announce?.(text); };
   const contact = options.contactDetails ? createContactDetailsPage({
     adapter: options.contactDetails, makeId, deadlineMs,
@@ -110,7 +112,7 @@ export function createCareerProfile(options: Options) {
       if (message) announce(message);
     },
     onChange: () => { if (view === 'list') render(); },
-    announce: text => { if (!disposed && container?.isConnected && view === 'contact') options.announce?.(text); },
+    announce: text => { if (!disposed && (contactAway || container?.isConnected && view === 'contact')) options.announce?.(text); },
   }) : null;
 
   function retireReturn() {
@@ -910,6 +912,13 @@ export function createCareerProfile(options: Options) {
       return () => {
         if (container === el && applicationReturn === back) this.unmount();
       };
+    },
+    /** The same page of contact details, with what was typed there, opened over a document. */
+    mountContactDetails(el: HTMLElement, back: () => void) {
+      if (!contact || container || disposed) return () => {};
+      contactAway = true;
+      contact.mount(el, back);
+      return () => { contact.unmount(); contactAway = false; };
     },
     mount(el: HTMLElement) {
       container = el;

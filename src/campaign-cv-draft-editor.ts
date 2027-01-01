@@ -25,6 +25,7 @@ import {
   type DraftView, type CvDraftService, type CvDraftWorkspace, type ExportReceipt, type ExportReference, type FactReference, type OrderAdvisory, type OrderCheck,
   type LocalMove, type LocalOrderIntent, type OrderIntent, type OrderRequest, type OrderRevision, type OrderSave,
 } from './campaign-cv-draft';
+import { createContactNotices, type ContactAccess } from './document-contact-notices';
 
 type Options = {
   initial: DraftView;
@@ -32,6 +33,7 @@ type Options = {
   service: CvDraftService;
   receipts?: SavedCvReceipts;
   onGraphicalHistory?: (file: GraphicalFileReference) => void;
+  contactDetails?: ContactAccess;
   onBack: () => void;
   backLabel?: string;
   earlierFile?: SavedDocument;
@@ -47,6 +49,12 @@ type Options = {
   documentIsValid: (value: SavedDocument, review: MaterialReview) => boolean;
 };
 
+/** Why a change of contact details was refused before it was recorded. */
+const contactStageRefusals: Record<string, string> = {
+  contact_details_changed: 'Your saved contact details changed again, so the CV was not changed. Check them and choose Use my new contact details again.',
+  contact_details_unreadable: 'Kareero could not read your contact details, so the CV was not changed.',
+  too_long_with_contact_details: 'This CV is too long with your new contact details, so it was not changed. Shorten your contact details in Career profile, or leave out a section, then try again.',
+};
 type ReadReflow = { keepVisible?: boolean; waitingCheck?: OrderRequest };
 type SaveControlIdentity = Pick<OrderRequest, 'binding' | 'parent' | 'order'> & { generation: number };
 type OrdinarySaveEntry = { trigger: HTMLButtonElement; section: HTMLElement; request: OrderRequest; parent: OrderRevision; generation: number };
@@ -410,7 +418,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     if (intent.kind === 'reorder') return sameGroups(parent.order, next) &&
       (!view.head.sectionMembershipDigest || !!parent.sectionMembershipDigest);
-    // Nothing here makes a change of contact details, and reapplying one asks for an order.
+    // New contact details keep the saved order.
+    if (intent.kind === 'use_details') return exactOperation(parent.operation, view.head.operation) &&
+      sameOrder(parent.order, next);
     if (!changesMembership(intent)) return false;
     const target = intent.target;
     return parent.order.some(ref => sameSection(ref, target)) && sameOrder(withoutSection(parent.order, target), next)
@@ -499,6 +509,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return !!neighbor && (!restoration || sameSection(order[index], restoration) || sameSection(neighbor, restoration));
   }
   const dirty = () => !sameOrder(order, view.head.order);
+  const contactNotices = createContactNotices({
+    access: options.contactDetails,
+    mark: (control, name) => { control.dataset.cvFocus = name; },
+    active: () => !disposed,
+  });
   const workingOnCv = () => busy || checkingRestoreSources ||
     confirming || refreshRequired || !!filePending || !!wordingEditor || !!layoutVisit;
   const editsHeld = () => workingOnCv() || !!pending || recovery.holdsEdits();
@@ -816,6 +831,15 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       section.append(fixed);
     });
     if (documentContact.length) section.append(text('small', 'Your contact details', 'source-contact'));
+    section.append(contactNotices.node(doc, {
+      key: view.head.operation.operationId, draft: view.review.draft,
+      remedy: 'Save or undo your unfinished change to use them.',
+      useNew: {
+        held: () => editsHeld() || dirty() || !!omission || !!restoration,
+        unfinished: () => dirty() || !!omission || !!restoration,
+        run: block => void start(view.head.order, view.head, { kind: 'use_details', contactDetails: block }, 'contact-use'),
+      },
+    }));
     let narrativeOccurrence = 0;
     for (const paragraph of view.review.draft.paragraphs) {
       if (paragraph.provenance.kind !== 'narrative') continue;
@@ -2498,7 +2522,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     advisory = null; orderComparison = undefined; order = [...next]; checkedReceipt = null; busy = true;
     const recoveryFocus = intent.kind === 'omit_section' || intent.kind === 'restore_section' || origin === 'confirm-restore' || origin === 'reapply' ? 'order-check' : origin;
     const publish = feedback.begin();
-    orderProgress = sayCheck(intent.kind === 'restore_section' ? 'Saving restoration…' : intent.kind === 'omit_section' ? 'Saving omission…' : 'Saving order…');
+    orderProgress = sayCheck(intent.kind === 'restore_section' ? 'Saving restoration…' : intent.kind === 'omit_section' ? 'Saving omission…'
+      : intent.kind === 'use_details' ? 'Saving your contact details to the CV…' : 'Saving order…');
     if (origin === 'order-save' && intent.kind === 'reorder') {
       ordinaryOrderCue = { state: 'saving', request: structuredClone(request), root: structuredClone(view.root),
         parent: structuredClone(parent), operation: pending };
@@ -2508,6 +2533,19 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     watchSectionSave(recoveryFocus, undefined, reapplyingOrder);
     const result = await service.stage(request);
     if (disposed) return;
+    const contactRefusal = !result.ok && intent.kind === 'use_details' && Object.hasOwn(contactStageRefusals, result.reason)
+      ? contactStageRefusals[result.reason] : undefined;
+    if (contactRefusal) {
+      // Refused before anything was recorded, so there is no save to check.
+      recovery.pending.delete(request.requestId);
+      await finishSectionRead();
+      if (disposed) return;
+      pending = null; advisory = null; busy = false;
+      contactNotices.refresh();
+      reportOrder(contactRefusal, { outcome: 'save_refused' },
+        () => renderOrderResult('result', recoveryFocus, request), publish);
+      return;
+    }
     if (!result.ok || !validOrderSave(result.value, binding, request) || !matchesOrderParent(result.value)) {
       if (!result.ok && result.reason === 'stale_evidence' && changesMembership(intent)) pending.declined = true;
       await finishSectionRead();

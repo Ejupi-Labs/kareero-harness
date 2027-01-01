@@ -218,15 +218,20 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       grouping.style.setProperty('--first-column', left + 'fr');
       grouping.style.setProperty('--second-column', right + 'fr');
       const start = columnStart(body, layout);
+      // The file of a CV which stands on the right starts its columns there.
+      // Only such a CV has equal columns alone.
+      const fromRight = !!source.equalColumnsOnly;
+      if (fromRight) grouping.dir = 'rtl';
       const column = (side: 'Left' | 'Right', rows: DocumentLine[]) => {
         const part = element('div', undefined, 'cv-layout-' + side.toLowerCase());
         part.append(element('h4', side + ' column', 'cv-layout-marker'));
         paragraphs(part, rows);
+        if (fromRight) for (const entry of part.querySelectorAll<HTMLElement>('[data-layout-paragraph]')) entry.dir = 'auto';
         if (!rows.length) part.append(element('span', 'No text starts here in this estimate.', 'hint'));
         grouping.append(part);
       };
-      column('Left', body.slice(0, start));
-      column('Right', body.slice(start));
+      column(fromRight ? 'Right' : 'Left', body.slice(0, start));
+      column(fromRight ? 'Left' : 'Right', body.slice(start));
       sheet.append(grouping);
     }
     const facts = element('details');

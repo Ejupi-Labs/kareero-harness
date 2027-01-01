@@ -148,6 +148,8 @@ type Options = { adapter: ContactDetailsAdapter; makeId: () => string; deadlineM
 /** One page of fields. What is typed outlives the page, until it is saved or dropped by the person. */
 export function createContactDetailsPage(options: Options) {
   let container: HTMLElement | null = null;
+  /** The way back while the page stands over a document instead of in Career profile. */
+  let away: (() => void) | undefined;
   let read: 'loading' | 'ready' | 'failed' = 'loading';
   let draft = empty();
   let base = empty();
@@ -196,7 +198,7 @@ export function createContactDetailsPage(options: Options) {
     const active = container.ownerDocument.activeElement;
     const owned = active instanceof HTMLElement && container.contains(active) ? active.dataset.contactFocus : undefined;
     const selection = active instanceof HTMLInputElement && owned ? [active.selectionStart, active.selectionEnd] as const : null;
-    const back = action('Back to Career profile', 'back');
+    const back = action(away ? 'Back to the document' : 'Back to Career profile', 'back');
     const outcome = message ? `<div class="feedback" tabindex="-1" data-contact-focus="outcome"><p>${escape(message)}</p></div>` : '';
     let body: string;
     if (read === 'loading') body = `<p class="supporting" role="status">Reading your contact details…</p><div class="actions form-actions">${back}</div>`;
@@ -324,13 +326,14 @@ export function createContactDetailsPage(options: Options) {
     message = ''; problem = null; asking = false;
     if (unconfirmedSave) options.onDiscard(dropped, true);
     else options.onDiscard(dropped);
+    away?.();
   }
 
   function onClick(event: Event) {
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-contact-action]') : null;
     if (!target || !container?.contains(target)) return;
     const chosen = target.dataset.contactAction;
-    if (chosen === 'back') options.onBack();
+    if (chosen === 'back') (away ?? options.onBack)();
     else if (chosen === 'discard') {
       if (!unconfirmedSave || same(draft, base)) { discard(); return; }
       asking = true;
@@ -357,8 +360,9 @@ export function createContactDetailsPage(options: Options) {
     unsaved,
     /** No answer told whether the last save took effect. */
     unconfirmed: () => unconfirmedSave,
-    mount(element: HTMLElement) {
+    mount(element: HTMLElement, back?: () => void) {
       container = element;
+      away = back;
       element.addEventListener('input', onInput);
       element.addEventListener('submit', onSubmit);
       element.addEventListener('click', onClick);
