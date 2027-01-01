@@ -409,6 +409,31 @@ fn actual_current_company_entry_binds_the_original_goal_and_discards_late_eviden
             .begin_company_lookup_for(&caller, child, &authority, URL.into())
             .is_err()
     );
+    // A lookup whose page was read but which gets no second turn is withdrawn.
+    let waiting = entries
+        .begin_company_lookup_for(&caller, newer, &authority, URL.into())
+        .unwrap();
+    let token = waiting.token;
+    let looking_up = || {
+        entries
+            .with_locked_entry(&caller, newer, |entry| {
+                let visit = entry.company_visit.lock().unwrap();
+                Ok(visit.looking_up(token, Instant::now()))
+            })
+            .unwrap()
+    };
+    assert!(looking_up());
+    tauri::async_runtime::block_on(async {
+        let _held = entries.company_turn().await.unwrap();
+        entries.wait_for_the_turn_at_most(std::time::Duration::from_millis(20));
+        let ended = entries
+            .end_company_lookup(&caller, newer, token, Ok((observation(), None)), |_| {
+                panic!("published without a turn")
+            })
+            .await;
+        assert!(ended.is_err());
+    });
+    assert!(!looking_up());
     let next = entries
         .begin_company_lookup_for(&caller, newer, &authority, URL.into())
         .unwrap();

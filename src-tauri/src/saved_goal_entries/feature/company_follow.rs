@@ -715,43 +715,61 @@ impl Entries {
         let value = self
             .observe_company_source(&pending, read_selected_page(&pending.url))
             .await;
+        let publish = {
+            let entries = Arc::clone(self);
+            let window = (*window).clone();
+            let worker_caller = caller.clone();
+            move |page| {
+                if Caller::from_window(&window)? != worker_caller {
+                    return Err(Unavailable);
+                }
+                let issuer = entries.company_follow_issuer(
+                    &window,
+                    &worker_caller,
+                    child,
+                    ApplicantPurpose::CompanyReview,
+                )?;
+                entries.finish_company_lookup_for(
+                    &worker_caller,
+                    child,
+                    issuer.as_ref(),
+                    pending,
+                    page,
+                )
+            }
+        };
+        self.end_company_lookup(&caller, child, token, value, publish)
+            .await
+    }
+
+    /// End a lookup after the website answered. The request held no turn, so
+    /// the review is published only under a new one. A lookup which ends
+    /// without a review is withdrawn.
+    async fn end_company_lookup(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        token: Uuid,
+        value: Result<OfficialSourceRead, Unavailable>,
+        publish: impl FnOnce(OfficialSourceRead) -> Result<CompanyReviewPreview, Unavailable>
+        + Send
+        + 'static,
+    ) -> Result<CompanyReviewPreview, Unavailable> {
         let result = match value {
-            Ok(value) => 'publish: {
-                let entries = Arc::clone(self);
-                let worker_caller = caller.clone();
-                let window = (*window).clone();
-                // The request to the website held no turn.
-                let turn = match self.company_turn().await {
-                    Ok(turn) => turn,
-                    Err(error) => break 'publish Err(error),
-                };
-                tauri::async_runtime::spawn_blocking(move || {
+            Ok(page) => match self.company_turn().await {
+                Ok(turn) => tauri::async_runtime::spawn_blocking(move || {
                     let _turn = turn;
-                    if Caller::from_window(&window)? != worker_caller {
-                        return Err(Unavailable);
-                    }
-                    let issuer = entries.company_follow_issuer(
-                        &window,
-                        &worker_caller,
-                        child,
-                        ApplicantPurpose::CompanyReview,
-                    )?;
-                    entries.finish_company_lookup_for(
-                        &worker_caller,
-                        child,
-                        issuer.as_ref(),
-                        pending,
-                        value,
-                    )
+                    publish(page)
                 })
                 .await
                 .map_err(|_| Unavailable)
-                .and_then(|result| result)
-            }
+                .and_then(|result| result),
+                Err(error) => Err(error),
+            },
             Err(error) => Err(error),
         };
         if result.is_err() {
-            let _ = self.retire_company_review(&caller, child, token);
+            let _ = self.retire_company_review(caller, child, token);
         }
         result
     }
