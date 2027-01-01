@@ -49,6 +49,13 @@ pub(crate) struct SentApplications {
     pub applications: Vec<SentApplication>,
     /// The goals whose history cannot be read, named where that is possible.
     pub unreadable_goals: Vec<Option<String>>,
+    /// An imported application history names at least one application.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub imported_history: bool,
+    /// The person has reported applications of their own, which stay with their
+    /// owner and are not read here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_reports: bool,
 }
 
 struct Row {
@@ -67,8 +74,10 @@ struct GoalRows {
 
 pub(crate) fn read(root: &Path) -> Result<SentApplications> {
     let mut found = Vec::new();
+    let mut imported = false;
     Store::new(root).read_any_history(|db| {
         found = Vec::new();
+        imported = imports_applications(db)?;
         read_history(db, &mut found)
     })?;
     let goals = GoalStore::new(root);
@@ -85,6 +94,8 @@ pub(crate) fn read(root: &Path) -> Result<SentApplications> {
     let mut read = SentApplications {
         applications: Vec::new(),
         unreadable_goals: Vec::new(),
+        imported_history: imported,
+        own_reports: has_own_reports(root),
     };
     for (goal, id, rows) in found {
         let title = goal.map(|goal| goal.title);
@@ -121,6 +132,40 @@ pub(crate) fn read(root: &Path) -> Result<SentApplications> {
         );
     }
     Ok(read)
+}
+
+/// A contact alone is no application.
+fn imports_applications(db: &Connection) -> Result<bool> {
+    let kept: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='history_rows')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(kept
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM history_rows WHERE state!='contact')",
+            [],
+            |row| row.get(0),
+        )?)
+}
+
+/// Whether a report file of the person's own applications is there. Only the
+/// names are asked: what it holds is read by its owner alone.
+fn has_own_reports(root: &Path) -> bool {
+    let named = |folder: &Path, prefix: &str| {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>()
+    };
+    named(root, "applicant-registry-").iter().any(|registry| {
+        named(registry, "applicant-writing-")
+            .iter()
+            .any(|writing| writing.join("prior-application-reports.sqlite3").is_file())
+    })
 }
 
 fn rows_of<'a>(found: &'a mut Vec<(String, GoalRows)>, goal: &str) -> &'a mut GoalRows {

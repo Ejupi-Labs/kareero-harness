@@ -2945,6 +2945,7 @@ impl Mail for HeldMail<'_> {
 
 #[test]
 fn a_reply_names_each_send_still_running_and_none_is_saved() {
+    use super::sent_applications;
     use std::{
         future::Future,
         task::{Context, Waker},
@@ -2990,6 +2991,15 @@ fn a_reply_names_each_send_still_running_and_none_is_saved() {
                 )
                 .unwrap();
             assert!(!saved.contains("runningSends"));
+            // An email which is being sent is listed as not confirmed.
+            let listed: Vec<_> = sent_applications::read(f.root())
+                .unwrap()
+                .applications
+                .into_iter()
+                .map(|row| row.confirmed)
+                .collect();
+            let being_sent = status == DeliveryStatus::Sending;
+            assert_eq!(listed, [false][..usize::from(being_sent)]);
             // A read which began while the send ran still names it.
             let before = live.keys();
             drop(operation);

@@ -576,3 +576,50 @@ fn test_portal_attempts_are_listed_only_while_a_portal_is_paired() {
     pair(&f);
     assert!(attempts(&listed(&f)) == 1);
 }
+
+#[test]
+fn an_unreadable_test_portal_history_hides_only_its_own_rows() {
+    let f = Fixture::new();
+    f.fact(None, "Independent synthetic research.");
+    let application = f.review(FIRST, "fixture/sent-beside-portal");
+    send(&f, FIRST, application, None);
+    pair(&f);
+    assert!(listed(&f)["testPortalUnreadable"].is_null());
+    fs::write(f.root().join("application-actions.sqlite3"), "not a store").unwrap();
+    let read = listed(&f);
+    assert!(read["testPortalUnreadable"] == true);
+    assert!(read["applications"] == serde_json::json!([]));
+    assert!(read["sent"]["applications"].as_array().unwrap().len() == 1);
+}
+
+#[test]
+fn the_records_which_the_list_leaves_out_are_named() {
+    let f = Fixture::new();
+    f.fact(None, "Independent synthetic research.");
+    let none = listed(&f);
+    assert!(none["sent"]["importedHistory"].is_null() && none["sent"]["ownReports"].is_null());
+    let add = |id: &str, state: &str| {
+        Store::new(f.root())
+            .write_history(|tx| {
+                tx.execute(
+                    "INSERT INTO history_rows VALUES ('synthetic',?1,?2,NULL,NULL)",
+                    [id, state],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    // A contact alone is no application.
+    add("first", "contact");
+    assert!(listed(&f)["sent"]["importedHistory"].is_null());
+    add("second", "review_required");
+    assert!(listed(&f)["sent"]["importedHistory"] == true);
+
+    let writing = f
+        .root()
+        .join("applicant-registry-synthetic/applicant-writing-synthetic");
+    fs::create_dir_all(&writing).unwrap();
+    assert!(listed(&f)["sent"]["ownReports"].is_null());
+    fs::write(writing.join("prior-application-reports.sqlite3"), "").unwrap();
+    assert!(listed(&f)["sent"]["ownReports"] == true);
+}

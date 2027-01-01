@@ -44,6 +44,12 @@ struct HistoryApplication {
 pub(crate) struct History {
     /// Attempts at the test portal.
     applications: Vec<HistoryApplication>,
+    /// Their history cannot be read, so none of them is in the list above.
+    #[serde(
+        rename = "testPortalUnreadable",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    test_portal_unreadable: bool,
     reminders: Option<BTreeMap<String, ApplicationReminder>>,
     /// Gmail and browser applications, or nothing when they cannot be read.
     sent: Option<SentApplications>,
@@ -86,11 +92,13 @@ async fn local<T: Send + 'static>(
 }
 
 pub(crate) fn history(dir: &Path) -> Result<History> {
-    let rows = if controlled_portal::lists_attempts(dir) {
-        application_history(dir).map_err(|_| FollowupError::StoreUnavailable)?
+    let listed = if controlled_portal::lists_attempts(dir) {
+        application_history(dir).ok()
     } else {
-        Vec::new()
+        Some(Vec::new())
     };
+    let test_portal_unreadable = listed.is_none();
+    let rows = listed.unwrap_or_default();
     let store = FollowupStore::new(dir);
     let reminders = store.reminders(rows.iter().map(original_binding)).ok();
     let goals = GoalStore::new(dir);
@@ -115,6 +123,7 @@ pub(crate) fn history(dir: &Path) -> Result<History> {
         .collect();
     Ok(History {
         applications,
+        test_portal_unreadable,
         reminders,
         sent: sent_applications::read(dir).ok(),
     })
