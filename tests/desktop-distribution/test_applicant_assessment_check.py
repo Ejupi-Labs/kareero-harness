@@ -164,8 +164,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 107)
-        self.assertEqual(len(set(CASES.values())), 107)
+        self.assertEqual(len(CASES), 111)
+        self.assertEqual(len(set(CASES.values())), 111)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -705,6 +705,7 @@ class AssessmentChecks(unittest.TestCase):
                     expected = {"company-existing": 360, "report-editor": 240,
                                 driver.PAGE_SAVE_FACTS: 240,
                                 "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered": 360,
+                                "private_note_set_up_completes_every_stop_of_a_first_save": 360,
                                 }.get(case, 120)
                     for arguments, limit in (
                             (inventory, 120), (visit, expected), (visit + ["--ignored"], 120),
@@ -723,7 +724,7 @@ class AssessmentChecks(unittest.TestCase):
                         if case in driver.RETIRED_VISITS and arguments == visit:
                             run.assert_not_called()
                             employer.assert_called_once_with(["test-binary", *visit], "case", {},
-                                                             540 if case in compound_employer_cases else 120)
+                                                             540 if case in compound_employer_cases else expected)
                             continue
                         employer.assert_not_called()
                         run.assert_called_once()
@@ -1020,6 +1021,10 @@ class AssessmentChecks(unittest.TestCase):
             "private_experience_first_save_and_editor_revisions_are_independent",
             "private_experience_missing_or_substituted_witness_never_provisions",
             "private_experience_is_read_and_saved_after_the_disk_is_renumbered",
+            "private_note_set_up_completes_every_stop_of_a_first_save",
+            "private_note_set_up_completes_a_stopped_first_transaction",
+            "a_stopped_later_note_save_is_finished_only_by_the_person",
+            "private_note_set_up_is_never_offered_for_a_store_it_cannot_prove",
         )
         self.assertEqual(driver.OPENING_CASES, opening_cases)
         self.assertEqual(driver.PRIVATE_EXPERIENCE_CASES, note_cases)

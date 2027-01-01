@@ -211,6 +211,10 @@ PRIVATE_EXPERIENCE_CASES = (
     "private_experience_first_save_and_editor_revisions_are_independent",
     "private_experience_missing_or_substituted_witness_never_provisions",
     "private_experience_is_read_and_saved_after_the_disk_is_renumbered",
+    "private_note_set_up_completes_every_stop_of_a_first_save",
+    "private_note_set_up_completes_a_stopped_first_transaction",
+    "a_stopped_later_note_save_is_finished_only_by_the_person",
+    "private_note_set_up_is_never_offered_for_a_store_it_cannot_prove",
 )
 EXPERIENCE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_store::experience_store::tests::"
 CASES.update({name: EXPERIENCE_OWNER + name for name in PRIVATE_EXPERIENCE_CASES})
@@ -1027,6 +1031,9 @@ def invoke(binary, directory, environment, arguments):
             finally:
                 print(f"Applicant proof elapsed {case} {time.monotonic() - started:.3f}s", flush=True)
         if case is not None:
+            if case == "private_note_set_up_completes_every_stop_of_a_first_save":
+                # Every stop is completed, used and read again.
+                limit = 360
             return employer_visit([str(binary), *arguments], directory, environment, limit)
     return subprocess.run(
         [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=limit,

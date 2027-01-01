@@ -27,6 +27,7 @@ function mount(
     save: vi.fn(async () => ready('second', 'Synthetic experience')),
     remove: vi.fn(async () => ready('third', null)),
     check: vi.fn(async () => ready('second', 'Synthetic experience')),
+    recover: vi.fn(async () => ready('recovered', null)),
     ...overrides,
   };
   const editor = mountPrivateExperience({
@@ -359,4 +360,113 @@ test('says an expired editor saved nothing and keeps the draft for a new editor'
   find('Save note').click();
   await settle();
   expect(port.save).toHaveBeenLastCalledWith('fresh', 'Synthetic experience', expect.any(AbortSignal));
+});
+
+const typed = 'Synthetic experience';
+
+/** A first save whose answer is lost and whose store then reads as stopped. */
+async function stoppedWithWords(state: 'set-up-again' | 'finish-save', recover: PrivateExperiencePort['recover']) {
+  const mounted = mount({
+    save: vi.fn(async (): Promise<NoteResult> => ({ status: 'not-confirmed' })),
+    check: vi.fn(async (): Promise<NoteResult> => ({ status: state })),
+    recover,
+  });
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  typeNote(typed);
+  find('Save note').click();
+  await settle();
+  find('Check').click();
+  await settle();
+  return mounted;
+}
+const announced = () => document.querySelector('.private-experience-status')?.textContent;
+const written = () => document.querySelector('.private-experience-written')?.textContent;
+
+test('sets up once, keeps the typed words beside the state and returns them unsaved', async () => {
+  let reply!: (result: NoteResult) => void;
+  const recover = vi.fn<PrivateExperiencePort['recover']>(() => new Promise(done => { reply = done; }));
+  const { port, editor } = await stoppedWithWords('set-up-again', recover);
+  expect(announced()).toBe('The first save did not finish.');
+  expect(written()).toBe(typed);
+  const button = find('Set up private notes again');
+  expect(document.activeElement).toBe(button);
+  button.click();
+  button.click();
+  expect(recover).toHaveBeenCalledTimes(1);
+  expect(recover.mock.calls[0]?.slice(0, 2)).toEqual(['set-up', { kind: 'company', evidence: 'opaque' }]);
+  expect(button.isConnected).toBe(true);
+  expect(button.textContent).toBe('Setting up private notes again…');
+  expect(button.disabled).toBe(false);
+  expect(document.activeElement).toBe(button);
+  expect(written()).toBe(typed);
+  expect(editor.mayLeave()).toBe(false);
+  reply(ready('empty', null));
+  await settle();
+  expect(announced()).toBe('Private notes are set up again.');
+  expect(document.querySelector('textarea')?.value).toBe(typed);
+  expect(document.activeElement).toBe(document.querySelector('textarea'));
+  expect(port.save).toHaveBeenCalledTimes(1);
+  expect(editor.mayLeave()).toBe(false);
+});
+
+test('finishes a later save and shows the earlier note beside the words which were not saved', async () => {
+  const recover = vi.fn<PrivateExperiencePort['recover']>(async () => ready('earlier', 'Synthetic earlier note'));
+  const { root } = await stoppedWithWords('finish-save', recover);
+  expect(announced()).toBe('A save did not finish.');
+  find('Finish the interrupted save').click();
+  await settle();
+  expect(recover.mock.calls[0]?.[0]).toBe('finish');
+  expect(announced()).toBe(
+    'Your earlier records are available again. The change you were saving was not saved. Enter it again.');
+  expect(root.querySelector('.private-experience-latest')?.textContent).toContain('Synthetic earlier note');
+  expect(document.querySelector('textarea')?.value).toBe(typed);
+});
+
+test('offers the same action again after no answer and then shows what is stored', async () => {
+  const recover = vi.fn<PrivateExperiencePort['recover']>()
+    .mockRejectedValueOnce(new Error('lost'))
+    .mockResolvedValueOnce({ status: 'set-up-again' })
+    .mockResolvedValueOnce(ready('empty', null));
+  const { root } = await stoppedWithWords('set-up-again', recover);
+  for (const attempt of [1, 2]) {
+    find('Set up private notes again').click();
+    await settle();
+    expect(recover).toHaveBeenCalledTimes(attempt);
+    expect(root.textContent).toContain('Kareero could not confirm the setup. You can try again.');
+    expect(announced()).toBe('Setup is not confirmed.');
+    expect(written()).toBe(typed);
+    expect(document.activeElement).toBe(find('Set up private notes again'));
+  }
+  find('Set up private notes again').click();
+  await settle();
+  expect(announced()).toBe('Private notes are set up again.');
+});
+
+test('leaves focus with the person who moved it while the action ran', async () => {
+  let reply!: (result: NoteResult) => void;
+  const recover = vi.fn<PrivateExperiencePort['recover']>(() => new Promise(done => { reply = done; }));
+  await stoppedWithWords('set-up-again', recover);
+  const elsewhere = document.createElement('button');
+  document.body.append(elsewhere);
+  find('Set up private notes again').click();
+  elsewhere.focus();
+  reply(ready('empty', null));
+  await settle();
+  expect(document.activeElement).toBe(elsewhere);
+});
+
+test.each([
+  ['no-storage', 'This Career profile has no storage for private notes.'],
+  ['cannot-use', 'Kareero found storage for this record that it cannot use. It was left unchanged.'],
+] as const)('offers no action for %s and returns to the closed note', async (status, words) => {
+  const { root, port } = mount({ open: vi.fn(async (): Promise<NoteResult> => ({ status })) });
+  find('Open private note').click();
+  await settle();
+  expect(root.textContent).toContain(words);
+  expect([...root.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Close private note']);
+  expect(port.recover).not.toHaveBeenCalled();
+  find('Close private note').click();
+  expect(document.activeElement).toBe(find('Open private note'));
 });

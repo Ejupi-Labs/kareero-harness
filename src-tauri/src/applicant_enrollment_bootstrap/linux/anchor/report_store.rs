@@ -16,6 +16,7 @@ use writing_store::{absent, append_owner, create_empty, matches, named, read_rec
 #[allow(dead_code)]
 pub(crate) mod exclusion_store;
 pub(crate) mod experience_store;
+pub(crate) mod stopped_first_save;
 struct StoreNames {
     purpose: StorePurpose,
     record: &'static CStr,
@@ -393,18 +394,7 @@ impl<'a> RecordView<'a> {
             .split(|byte| *byte == b'\n')
             .next()
             .ok_or(Unconfirmed)?;
-        let previous: OwnerRecord = serde_json::from_slice(first).map_err(|_| Unconfirmed)?;
-        let (exclusions, experience) = match store.purpose {
-            StorePurpose::Reports => (None, None),
-            StorePurpose::Exclusions => (Some(previous.exclusions.ok_or(Unconfirmed)?), None),
-            StorePurpose::Experiences => {
-                (None, Some(previous.private_experience.ok_or(Unconfirmed)?))
-            }
-        };
-        let mut unused = OwnerRecord::unused(owner, &file, exclusions, experience)?;
-        // Later comparisons and the store's scope use the recorded witnesses.
-        unused.record = previous.record.rejoin(&file, false)?.clone();
-        unused.profile = previous.profile.rejoin(owner.profile, true)?.clone();
+        let unused = recorded_unused(owner, store, &file, first)?;
         let mut expected = unused.line()?;
         let identity = if expected == bytes {
             unused
@@ -555,6 +545,27 @@ impl<'a> RecordView<'a> {
             .then_some(())
             .ok_or(Unconfirmed)
     }
+}
+
+/// The unused line which this account and store must have recorded, as `first`
+/// gives it for the durable identifiers and the recorded witnesses.
+fn recorded_unused(
+    owner: &HeldWritingOwner<'_>,
+    store: &StoreNames,
+    file: &File,
+    first: &[u8],
+) -> Result<OwnerRecord, Unconfirmed> {
+    let previous: OwnerRecord = serde_json::from_slice(first).map_err(|_| Unconfirmed)?;
+    let (exclusions, experience) = match store.purpose {
+        StorePurpose::Reports => (None, None),
+        StorePurpose::Exclusions => (Some(previous.exclusions.ok_or(Unconfirmed)?), None),
+        StorePurpose::Experiences => (None, Some(previous.private_experience.ok_or(Unconfirmed)?)),
+    };
+    let mut unused = OwnerRecord::unused(owner, file, exclusions, experience)?;
+    // Later comparisons and the store's scope use the recorded witnesses.
+    unused.record = previous.record.rejoin(file, false)?.clone();
+    unused.profile = previous.profile.rejoin(owner.profile, true)?.clone();
+    Ok(unused)
 }
 
 impl StoreNames {
@@ -1028,24 +1039,34 @@ fn with_store<T>(
 pub(super) fn restore_stopped(config: &Path, profile: &Path) -> [Result<(), Unconfirmed>; 3] {
     [&REPORTS, &EXCLUSIONS, &EXPERIENCES].map(|store| {
         with_protected_writing(config, profile, WritingAccess::Write, |owner| {
-            with_store(owner, store, &|| true, |pair, custody| {
-                let Some(pair) = pair else {
-                    return Ok(());
-                };
-                if !stopped_save::interrupted_transaction(pair.main, pair.journal)? {
-                    return Ok(());
-                }
-                if !custody.admit_content_writes() {
-                    return Err(Unconfirmed);
-                }
-                stopped_save::end_stopped_transaction(
-                    pair.journal,
-                    pair.write_journal.ok_or(Unconfirmed)?,
-                    pair.write()?,
-                    custody,
-                )
-            })
+            end_stopped(owner, store, &|| true)
         })
+    })
+}
+
+/// SQLite's own rollback of the transaction which a stopped save left in a
+/// store whose creation is complete.
+fn end_stopped(
+    owner: &HeldWritingOwner<'_>,
+    store: &'static StoreNames,
+    live: &dyn VisitCheck,
+) -> Result<(), Unconfirmed> {
+    with_store(owner, store, live, |pair, custody| {
+        let Some(pair) = pair else {
+            return Ok(());
+        };
+        if !stopped_save::interrupted_transaction(pair.main, pair.journal)? {
+            return Ok(());
+        }
+        if !custody.admit_content_writes() {
+            return Err(Unconfirmed);
+        }
+        stopped_save::end_stopped_transaction(
+            pair.journal,
+            pair.write_journal.ok_or(Unconfirmed)?,
+            pair.write()?,
+            custody,
+        )
     })
 }
 
