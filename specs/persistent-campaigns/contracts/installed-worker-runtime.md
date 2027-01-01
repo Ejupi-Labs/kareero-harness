@@ -74,7 +74,7 @@ During a long wait the gate is checked at every ordinary interval, so a **Start*
 **Run settings** reads the report through the campaign controls. Under **Worker on this device** it shows:
 
 - for each hold of the campaign, that its search or the check of the jobs it found could not be done, when, when the worker tries again and that pausing and resuming the campaign tries at once. A time which has passed is never given as the next try;
-- a shared store which the running worker cannot read: nothing is searched or sent while this lasts;
+- a shared store which the running worker cannot read: the worker searches and sends nothing while this lasts;
 - mail which waits, and for an unreadable application history that no approval sends and what to do;
 - the number of saved search plans and of saved records of searches which cannot be read, and that nothing is searched or sent from them;
 - why the worker stopped and when. After an unreadable store it says that this worker sent nothing after that, to close and open Kareero and to start the worker again. On Windows, a worker which is not running and saved no reason is said to have ended without a recorded reason.
