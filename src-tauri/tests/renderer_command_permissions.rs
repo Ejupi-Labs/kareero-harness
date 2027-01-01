@@ -853,6 +853,7 @@ fn provider_status_permission_exposes_only_local_catalog_reads() {
             "list_provider_connections",
             "get_provider_catalog_state",
             "get_secret_entry",
+            "has_unused_password_entry",
         ])
     );
     assert!(allowed.is_subset(&registered_main_commands()));
@@ -929,6 +930,36 @@ fn assert_local_presentation_command(permission: &str, command: &str) {
         .keys()
         .filter(|id| *id != permission && allow(&manifests, id).any(|name| name == command));
     assert_eq!(others.collect::<Vec<_>>(), Vec::<&String>::new());
+}
+
+#[test]
+fn contact_details_have_one_local_main_permission_for_reading_and_saving() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-contact-details";
+    let commands = ["read_contact_details", "save_contact_details"];
+    assert!(permission_ids(&capabilities).contains(permission));
+    assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), commands);
+    for command in commands {
+        assert!(registered_main_commands().contains(command));
+        let grants = manifests["__app-acl__"]["permissions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|id| allow(&manifests, id).any(|name| name == command))
+            .collect::<Vec<_>>();
+        assert_eq!(grants, [permission]);
+    }
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            assert!(
+                cap["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| item != permission && item["identifier"] != permission)
+            );
+        }
+    }
 }
 
 #[test]

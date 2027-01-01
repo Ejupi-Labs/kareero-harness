@@ -5,6 +5,7 @@ import { matches, type CvLayoutPreview } from './campaign-cv-layout';
 import type { PhotoDecision } from './native-cv-photo';
 import type { SavedDocument } from './career-documents';
 import { distinctGeneratedVersion } from './campaign-material-document';
+import { isLaterVersion, laterVersionWords } from './document-lines';
 
 export type GraphicalFileReference = { goalId: string; requestId: string; reviewDigest: string | null };
 type Options = {
@@ -237,6 +238,8 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
         return;
       }
       unresolved(writing);
+      // The same controls stay: a newer version finds this request.
+      if (!result.ok && isLaterVersion(result.reason)) notice.textContent = laterVersionWords;
     } catch {
       // Keep native details and local paths outside the workspace.
       if (owns()) unresolved(writing);

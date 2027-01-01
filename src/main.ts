@@ -59,6 +59,7 @@ import { mountEntrance } from './entrance';
 import { mountGoalDraftReview } from './goal-draft-review';
 import { createDraftAdapter, type DraftAdapter } from './local-goal-drafts';
 import { createCareerProfile } from './career-profile';
+import { createContactDetailsAdapter, type ContactDetailsAdapter } from './contact-details';
 import { applicantProfileNotice, applicantProfileProblem, applicantSetupAction } from './applicant-profile-notice';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview } from './native-applicant-review';
 import { mountWritingPreferences } from './writing-preferences';
@@ -131,6 +132,7 @@ type Options = {
     forSavedCompany(entry: SavedGoalFeatureEntry<'followed_companies'>): SavedEmployerExclusionPort | undefined;
   };
   profileAdapter?: ProfileAdapter;
+  contactDetailsAdapter?: ContactDetailsAdapter;
   writingPreferences?: WritingPreferenceAdapter;
   writingPreferenceInvoke?: Invoke;
   directionAdapter?: DirectionAdapter;
@@ -279,6 +281,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     chosenPage: () => profileGoalReturn?.page,
     onChosenPage: () => { void reopenChosenPage(); },
     onImportCv: openCvImport,
+    contactDetails: options.contactDetailsAdapter ?? createContactDetailsAdapter(),
     ...(writingInvoke ? {
       reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
       applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),

@@ -117,6 +117,12 @@ pub fn arm_stop(leaf: &str, stop: Stop, signal: &Path) {
     }
 }
 
+/// As [`arm_stop`], but hold the save which follows the first `skip` of them,
+/// for [`Stop::JournalSynced`] and [`Stop::PagesWritten`].
+pub fn arm_stop_after(skip: usize, leaf: &str, stop: Stop, signal: &Path) {
+    hold(skip, leaf, false, stop, signal);
+}
+
 fn hold(skip: usize, leaf: &str, prefix: bool, stop: Stop, signal: &Path) {
     let name = if stop == Stop::JournalUnsynced && !prefix {
         format!("{leaf}-journal")
@@ -203,17 +209,30 @@ pub(crate) fn folder_sync_after_renaming(path: &Path) -> std::io::Result<()> {
 
 type Then = Box<dyn FnOnce() + Send>;
 /// The journals whose removal is reported as failed once, and what then happens.
-static FAILING_REMOVALS: Mutex<Vec<(PathBuf, Then)>> = Mutex::new(Vec::new());
+/// Nothing to do then lets that removal through.
+static FAILING_REMOVALS: Mutex<Vec<(PathBuf, Option<Then>)>> = Mutex::new(Vec::new());
 static REMOVING_BASE: AtomicUsize = AtomicUsize::new(0);
 
 /// The next removal of the journal at `journal` by a connection opened after
 /// this call removes it, runs `then` and reports that the folder could not be
 /// synced, as a save does whose last sync fails.
 pub fn fail_the_folder_sync_after_removing(journal: &Path, then: impl FnOnce() + Send + 'static) {
-    FAILING_REMOVALS
-        .lock()
-        .unwrap()
-        .push((last_two_names(journal), Box::new(then)));
+    fail_a_later_folder_sync_after_removing(0, journal, then);
+}
+
+/// As [`fail_the_folder_sync_after_removing`], after `skip` removals which
+/// succeed.
+pub fn fail_a_later_folder_sync_after_removing(
+    skip: usize,
+    journal: &Path,
+    then: impl FnOnce() + Send + 'static,
+) {
+    let mut failing = FAILING_REMOVALS.lock().unwrap();
+    for _ in 0..skip {
+        failing.push((last_two_names(journal), None));
+    }
+    failing.push((last_two_names(journal), Some(Box::new(then))));
+    drop(failing);
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         // SAFETY: as in `install` below; the other calls stay those of the default.
@@ -257,7 +276,7 @@ unsafe extern "C" fn failing_delete(
         let then = {
             let mut failing = FAILING_REMOVALS.lock().unwrap();
             let at = failing.iter().position(|(journal, _)| *journal == removed);
-            at.map(|at| failing.remove(at).1)
+            at.and_then(|at| failing.remove(at).1)
         };
         match then {
             Some(then) => {
@@ -287,6 +306,14 @@ type XOpen = unsafe extern "C" fn(
     *mut c_int,
 ) -> c_int;
 type XDelete = unsafe extern "C" fn(*mut ffi::sqlite3_vfs, *const c_char, c_int) -> c_int;
+type XWrite = unsafe extern "C" fn(
+    *mut ffi::sqlite3_file,
+    *const std::ffi::c_void,
+    c_int,
+    ffi::sqlite3_int64,
+) -> c_int;
+/// The write of the default VFS, for the saves which are let through.
+static BASE_WRITE: OnceLock<XWrite> = OnceLock::new();
 type XSync = unsafe extern "C" fn(*mut ffi::sqlite3_file, c_int) -> c_int;
 
 /// Make a copy of the default VFS with these calls the default one.
@@ -340,8 +367,13 @@ unsafe extern "C" fn open(
             }
             let mut methods = Box::new(*(*file).pMethods);
             if target.stop == Stop::JournalSynced {
-                // SQLite syncs the journal before the first page of the store.
+                // SQLite syncs the journal before the first page of the store,
+                // and the store once at the end of each save.
+                BASE_WRITE.get_or_init(|| methods.xWrite.unwrap());
                 methods.xWrite = Some(write);
+                if target.skip.load(Ordering::SeqCst) > 0 {
+                    methods.xSync = Some(sync);
+                }
             } else {
                 methods.xSync = Some(sync);
             }
@@ -352,11 +384,15 @@ unsafe extern "C" fn open(
 }
 
 unsafe extern "C" fn write(
-    _file: *mut ffi::sqlite3_file,
-    _buffer: *const std::ffi::c_void,
-    _length: c_int,
-    _offset: ffi::sqlite3_int64,
+    file: *mut ffi::sqlite3_file,
+    buffer: *const std::ffi::c_void,
+    length: c_int,
+    offset: ffi::sqlite3_int64,
 ) -> c_int {
+    if TARGET.get().unwrap().skip.load(Ordering::SeqCst) > 0 {
+        // SAFETY: the arguments SQLite passed, to the write they were meant for.
+        return unsafe { BASE_WRITE.get().unwrap()(file, buffer, length, offset) };
+    }
     wait_to_be_killed()
 }
 

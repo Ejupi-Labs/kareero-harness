@@ -1,7 +1,7 @@
 import type { CvDraftService, DraftView, FactReference } from './campaign-cv-draft';
 import { validLayoutPreview, type CvLayout, type CvLayoutPreview } from './campaign-cv-layout';
 import type { SavedDocument } from './career-documents';
-import type { Paragraph } from './campaign-reviewed-material';
+import { contactCaption, isLaterVersion, laterVersionWords, markContactLine, twoColumnLines, type DocumentLine } from './document-lines';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl } from './workspace-focus';
 import { mountGraphicalFileDecision, type GraphicalFileReference } from './campaign-cv-graphical-action';
 import { mountCvPhotoEditor, type CvPhotoState } from './campaign-cv-photo-editor';
@@ -21,19 +21,24 @@ type Options = {
 };
 const widths = { equal: [4333, 4333], wider_left: [5070, 3596], wider_right: [3596, 5070] } as const;
 
-function fromSection(paragraph: Paragraph, section: FactReference) {
+/** Said where a CV with contact details, which reads from right to left, has no other widths. */
+export const equalColumnsWords = 'This CV reads from right to left, so with your contact details Kareero offers equal columns only.';
+
+type Line = Pick<DocumentLine, 'text' | 'provenance'>;
+
+function fromSection(paragraph: Line, section: FactReference) {
   const source = paragraph.provenance;
   return source.kind === 'fact' && source.id === section.id && source.revision === section.revision;
 }
 
 // Keep paragraph occurrences in their original order. This estimate balances
 // whole paragraphs, without claiming to measure Word's line or page breaks.
-function columnStart(rows: Paragraph[], layout: CvLayout) {
+function columnStart(rows: Line[], layout: CvLayout) {
   const start = layout.startNext;
   if (start) return rows.findIndex(line => fromSection(line, start));
   if (rows.length < 2) return rows.length;
   const [left, right] = widths[layout.widths];
-  const height = (line: Paragraph, width: number) => 1 + Math.ceil(Array.from(line.text).length / (width / 120));
+  const height = (line: Line, width: number) => 1 + Math.ceil(Array.from(line.text).length / (width / 120));
   let before = 0, after = rows.reduce((total, row) => total + height(row, right), 0);
   let split = 1, difference = Infinity;
   for (let i = 0; i + 1 < rows.length; i++) {
@@ -122,7 +127,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     parameters.append(group);
     return control;
   }
-  const width = select('Column widths', 'widths', [
+  const width = select('Column widths', 'widths', source.equalColumnsOnly ? [['equal', 'Equal']] : [
     ['equal', 'Equal'], ['wider_left', 'Wider left'], ['wider_right', 'Wider right'],
   ]);
   const starts: [string, string][] = [['auto', 'Automatic flow']];
@@ -141,6 +146,12 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   const generate = button('Preview layout', () => void preview(), true);
   const controls = element('div', undefined, 'cv-layout-tools');
   controls.append(parameters, position, generate);
+  if (source.equalColumnsOnly) {
+    const reason = element('p', equalColumnsWords, 'hint');
+    reason.id = visit + '-widths-note';
+    width.setAttribute('aria-describedby', reason.id);
+    parameters.after(reason);
+  }
   const status = element('p', '', 'cv-layout-status');
   status.setAttribute('role', 'status');
   status.setAttribute('aria-atomic', 'true');
@@ -161,26 +172,36 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     releaseDecision?.setBlocked(photoBusy);
   }
 
-  function paragraphs(parent: HTMLElement, lines: Paragraph[]) {
+  function paragraphs(parent: HTMLElement, lines: DocumentLine[], plainLayout = false) {
     for (const line of lines) {
       const entry = element('p', line.text);
       entry.dataset.layoutParagraph = '';
+      markContactLine(entry, line);
+      if (line.provenance.kind === 'contact_details' && line.style === 'body') entry.dataset.bodyLine = '';
+      // The Plain file writes it as the smaller heading, the two-column file in bold.
+      if (line.style === 'heading') entry.dataset[plainLayout ? 'headingLine' : 'jobTitleLine'] = '';
       parent.append(entry);
     }
   }
-  function readingOrder(lines: Paragraph[]) {
+  function readingOrder(lines: DocumentLine[], signed: boolean) {
     const disclosure = element('details');
     const list = element('ol');
-    for (const line of lines) list.append(element('li', line.text));
-    disclosure.append(element('summary', 'Reading order'), list);
+    for (const line of lines) {
+      const item = element('li', line.text);
+      markContactLine(item, line);
+      list.append(item);
+    }
+    disclosure.append(element('summary', 'Reading order'), ...signed ? [contactCaption(doc)] : [], list);
     return disclosure;
   }
   function showDocument(data?: CvLayoutPreview) {
-    const lines = data?.paragraphs ?? review.paragraphs;
+    const shown = data ?? review;
+    const lines = twoColumnLines(shown), signed = !!shown.contactDetails;
     const sheet = element('div', undefined, 'cv-layout-sheet');
+    const caption = signed ? [contactCaption(doc)] : [];
     if (!data) {
-      paragraphs(sheet, lines);
-      content.replaceChildren(element('h3', 'Plain · Single column'), sheet);
+      paragraphs(sheet, lines, true);
+      content.replaceChildren(element('h3', 'Plain · Single column'), ...caption, sheet);
       return;
     }
     const { layout } = data;
@@ -197,7 +218,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       grouping.style.setProperty('--first-column', left + 'fr');
       grouping.style.setProperty('--second-column', right + 'fr');
       const start = columnStart(body, layout);
-      const column = (side: 'Left' | 'Right', rows: Paragraph[]) => {
+      const column = (side: 'Left' | 'Right', rows: DocumentLine[]) => {
         const part = element('div', undefined, 'cv-layout-' + side.toLowerCase());
         part.append(element('h4', side + ' column', 'cv-layout-marker'));
         paragraphs(part, rows);
@@ -246,7 +267,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       ? 'Estimated columns. Word can wrap text and move it between pages differently.'
       : 'This revision has no fact sections. Its opening text uses the full width.';
     content.replaceChildren(element('h3', 'Graphical · Estimated layout'), element('p', estimate, 'hint'),
-      sheet, readingOrder(lines), facts);
+      ...caption, sheet, readingOrder(lines, signed), facts);
     const service = options.graphicalFile, makeId = options.makeId;
     if (!service || !makeId) { fileDetails(data); return; }
     if (!body.length) {
@@ -358,6 +379,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     progress(true);
     status.textContent = 'Checking the saved revision and preparing the DOCX…';
     content.replaceChildren();
+    let later = false, equalOnly = false;
     try {
       const result = await options.preview(structuredClone(source), structuredClone(layout));
       if (!current() || request !== generation) return;
@@ -367,11 +389,15 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
           (releaseDecision ? '. The actual pages have not been inspected.' : '. No file was saved or inspected.');
         return;
       }
+      later = !result.ok && isLaterVersion(result.reason);
+      equalOnly = !result.ok && result.reason === 'equal_columns_only';
     } catch { /* Do not display native error strings or paths. */ }
     finally { if (current() && request === generation) progress(false); }
     if (!current() || request !== generation) return;
     content.replaceChildren();
-    status.textContent = 'Could not verify this layout. Return to the CV and refresh the saved draft, or try again.';
+    status.textContent = later ? laterVersionWords
+      : equalOnly ? equalColumnsWords
+      : 'Could not verify this layout. Return to the CV and refresh the saved draft, or try again.';
   }
   for (const control of [plain, graphical, width, placement]) {
     control.addEventListener('change', () => { if (current()) changed(); });

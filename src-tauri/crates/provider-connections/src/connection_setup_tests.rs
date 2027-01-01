@@ -31,7 +31,7 @@ struct Kept {
 }
 
 #[derive(Clone, Default)]
-struct FakeVault {
+pub(super) struct FakeVault {
     kept: Arc<Mutex<Kept>>,
     /// What the check before asking finds.
     problem: Option<StoreProblem>,
@@ -107,7 +107,7 @@ impl Vault for FakeVault {
     }
 }
 
-fn typed(value: &'static str) -> impl FnOnce(SecretPurpose) -> EnteredSecret + Send {
+pub(super) fn typed(value: &'static str) -> impl FnOnce(SecretPurpose) -> EnteredSecret + Send {
     move |_| Ok(Zeroizing::new(value.to_owned()))
 }
 
@@ -115,12 +115,12 @@ fn never(_: SecretPurpose) -> EnteredSecret {
     panic!("must not ask")
 }
 
-struct Profile {
-    _folder: tempfile::TempDir,
-    path: PathBuf,
+pub(super) struct Profile {
+    pub(super) _folder: tempfile::TempDir,
+    pub(super) path: PathBuf,
 }
 
-fn profile() -> Profile {
+pub(super) fn profile() -> Profile {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("provider-connections.sqlite3");
     Profile {
@@ -129,7 +129,7 @@ fn profile() -> Profile {
     }
 }
 
-async fn key(
+pub(super) async fn key(
     profile: &Profile,
     vault: &FakeVault,
     ask: impl FnOnce(SecretPurpose) -> EnteredSecret + Send + 'static,
@@ -152,7 +152,7 @@ fn read(profile: &Profile, request_id: Option<&str>) -> ActionStatus {
     read_action(&profile.path, input).unwrap()
 }
 
-fn acknowledge(profile: &Profile, request_id: &str) -> &'static str {
+pub(super) fn acknowledge(profile: &Profile, request_id: &str) -> &'static str {
     let input = ReadInput {
         request_id: Some(request_id.to_owned()),
     };
@@ -304,7 +304,7 @@ async fn a_worker_which_panics_still_ends_the_request() {
 
 /// What the stand-in browser does with the consent page.
 #[derive(Clone, Copy, PartialEq)]
-enum Answer {
+pub(super) enum Answer {
     Permission,
     Denial,
     /// A connection which sends nothing arrives before the real answer.
@@ -316,7 +316,7 @@ enum Answer {
 }
 
 #[derive(Clone, Copy)]
-struct Reply {
+pub(super) struct Reply {
     token: (u16, &'static str),
     identity: (u16, &'static str),
     revoke: (u16, &'static str),
@@ -379,7 +379,7 @@ fn serve(reply: Reply) -> String {
     address
 }
 
-fn google(answer: Answer, reply: Reply) -> (oauth::Google, Arc<AtomicUsize>) {
+pub(super) fn google(answer: Answer, reply: Reply) -> (oauth::Google, Arc<AtomicUsize>) {
     let server = serve(reply);
     let opened = Arc::new(AtomicUsize::new(0));
     let count = opened.clone();
@@ -431,7 +431,7 @@ fn google(answer: Answer, reply: Reply) -> (oauth::Google, Arc<AtomicUsize>) {
     (google, opened)
 }
 
-fn gmail_input(client_secret: bool) -> ConnectGmailInput {
+pub(super) fn gmail_input(client_secret: bool) -> ConnectGmailInput {
     ConnectGmailInput {
         request_id: Uuid::new_v4().to_string(),
         client_id: CLIENT.into(),
@@ -439,7 +439,7 @@ fn gmail_input(client_secret: bool) -> ConnectGmailInput {
     }
 }
 
-async fn gmail(
+pub(super) async fn gmail(
     profile: &Profile,
     vault: &FakeVault,
     google: oauth::Google,
@@ -1257,6 +1257,19 @@ fn fail_the_save(
     move || ordinary_store::pause::fail_the_folder_sync_after_removing(Path::new(&journal), then)
 }
 
+/// As [`fail_the_save`], for the save which lists a new connection with a
+/// secret. The one before it, the trace of the change, succeeds.
+fn fail_the_listing(
+    profile: &Profile,
+    then: impl FnOnce() + Send + 'static,
+) -> impl FnOnce() + Send + 'static {
+    let mut journal = profile.path.clone().into_os_string();
+    journal.push("-journal");
+    move || {
+        ordinary_store::pause::fail_a_later_folder_sync_after_removing(1, Path::new(&journal), then)
+    }
+}
+
 /// A list which cannot be read any more.
 fn spoil(profile: &Profile) -> impl FnOnce() + Send + 'static {
     let path = profile.path.clone();
@@ -1270,7 +1283,7 @@ async fn connect_while_the_save_fails(
     service: &str,
     then: impl FnOnce() + Send + 'static,
 ) -> ConnectionAction {
-    let fail = fail_the_save(profile, then);
+    let fail = fail_the_listing(profile, then);
     if service == "openai" {
         let input = ConfigureInput {
             request_id: Uuid::new_v4().to_string(),
@@ -1395,4 +1408,224 @@ async fn a_marker_which_is_replaced_despite_an_error_can_be_cleared() {
     assert!(marker_read(&profile.path).unwrap().is_none());
     let next = key(&profile, &vault, typed("another-synthetic-key")).await;
     assert_eq!(next.outcome, "configured");
+}
+
+/// Every change which records its marker before any work.
+const RECORDED_FIRST: [&str; 5] = ["local", "copilot", "disconnect", "revoke", "legacy"];
+
+/// A catalog with what `change` works on, and a run of it under a new request.
+struct Change {
+    profile: Profile,
+    vault: FakeVault,
+    change: &'static str,
+    row: Option<ConnectionStatus>,
+}
+
+impl Change {
+    async fn prepared(change: &'static str) -> Self {
+        let (profile, vault) = (profile(), FakeVault::default());
+        let saved = match change {
+            "disconnect" => Some(key(&profile, &vault, typed("synthetic-key")).await),
+            "revoke" => {
+                let (google, _) = google(Answer::Permission, Reply::default());
+                Some(gmail(&profile, &vault, google, true, typed("synthetic-secret")).await)
+            }
+            "legacy" => {
+                drop(ProviderStore::open(&profile.path).unwrap());
+                rusqlite::Connection::open(&profile.path)
+                    .unwrap()
+                    .execute_batch("DROP TABLE used_generations; PRAGMA user_version=1;")
+                    .unwrap();
+                None
+            }
+            _ => None,
+        };
+        let row = saved.map(|saved| {
+            assert_eq!(acknowledge(&profile, &saved.request_id), "none");
+            saved.connection.unwrap()
+        });
+        Self {
+            profile,
+            vault,
+            change,
+            row,
+        }
+    }
+
+    async fn run(&self) -> ConnectionAction {
+        let path = self.profile.path.clone();
+        let request_id = Uuid::new_v4().to_string();
+        let vault = self.vault.clone();
+        let configure = |route| {
+            let input = ConfigureInput {
+                request_id: request_id.clone(),
+                route,
+            };
+            configure_with(path.clone(), input, vault.clone(), never, || ())
+        };
+        let row = || self.row.as_ref().unwrap();
+        match self.change {
+            "local" => {
+                configure(ConfigureRoute::LocalServer {
+                    port: 4321,
+                    model: "synthetic-model".into(),
+                })
+                .await
+            }
+            "copilot" => {
+                configure(ConfigureRoute::CopilotSubscription {
+                    model: "synthetic-model".into(),
+                })
+                .await
+            }
+            "disconnect" => {
+                let input = DisconnectInput {
+                    request_id,
+                    id: row().id.to_string(),
+                    generation: row().generation.to_string(),
+                    kind: ConnectionKind::Provider,
+                };
+                disconnect_with(path, input, vault).await
+            }
+            "revoke" => {
+                let input = RevokeInput {
+                    request_id,
+                    id: row().id.to_string(),
+                    generation: row().generation.to_string(),
+                };
+                let server = serve(Reply::default());
+                revoke_google_with(path, input, vault, format!("{server}/revoke")).await
+            }
+            _ => prepare_legacy_reconnection(path, LegacyRecoveryInput { request_id }).await,
+        }
+        .unwrap()
+    }
+
+    /// Nothing of the change reached the list or the password store, and it is
+    /// cleared without a restart.
+    async fn was_not_made(&self, how: &str, obstruct: impl FnOnce(), clear: impl FnOnce()) {
+        let case = format!("{}, {how}", self.change);
+        let list = std::fs::read(&self.profile.path).ok();
+        let values = self.vault.values();
+        obstruct();
+        let result = self.run().await;
+        assert_eq!(result.outcome, "not_started", "{case}");
+        let shown = read(&self.profile, Some(&result.request_id));
+        assert_eq!(shown.state, "settled", "{case}");
+        assert!(
+            std::fs::read(&self.profile.path).ok() == list,
+            "the list changed: {case}"
+        );
+        assert!(self.vault.values() == values, "the store changed: {case}");
+        assert_eq!(
+            acknowledge(&self.profile, &result.request_id),
+            "none",
+            "{case}"
+        );
+        clear();
+        assert!(marker_read(&self.profile.path).unwrap().is_none(), "{case}");
+        assert_eq!(read(&self.profile, None).state, "none", "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_change_whose_marker_cannot_be_recorded_is_not_made_and_can_be_cleared() {
+    let _gate = TEST_GATE.lock().await;
+    for change in RECORDED_FIRST {
+        let change = Change::prepared(change).await;
+        let marker = marker_path(&change.profile.path).unwrap();
+
+        // The marker has its new name, and the sync of its folder reports an error.
+        change
+            .was_not_made("renamed", fail_the_marker(&change.profile), || ())
+            .await;
+
+        // The marker cannot be written at all.
+        let in_the_way = marker.with_extension("sqlite3.new");
+        change
+            .was_not_made(
+                "not written",
+                || std::fs::create_dir(&in_the_way).unwrap(),
+                || std::fs::remove_dir(&in_the_way).unwrap(),
+            )
+            .await;
+
+        // The marker cannot be read.
+        let kept = std::fs::read(&marker).unwrap_or_default();
+        change
+            .was_not_made(
+                "unreadable",
+                || std::fs::write(&marker, [b'x'; 8192]).unwrap(),
+                || std::fs::write(&marker, &kept).unwrap(),
+            )
+            .await;
+
+        // Afterwards the change is accepted.
+        let result = change.run().await;
+        assert_ne!(result.outcome, "not_started", "{}", change.change);
+        assert_ne!(result.outcome, "busy", "{}", change.change);
+    }
+}
+
+#[tokio::test]
+async fn a_local_model_or_copilot_saved_despite_an_error_is_saved() {
+    let _gate = TEST_GATE.lock().await;
+    let first = profile();
+    fail_the_save(&first, || ())();
+    let input = ConfigureInput {
+        request_id: Uuid::new_v4().to_string(),
+        route: ConfigureRoute::LocalServer {
+            port: 4321,
+            model: "synthetic-model".into(),
+        },
+    };
+    let result = configure(first.path.clone(), input, never).await.unwrap();
+    assert_eq!(result.outcome, "configured");
+    assert_eq!(listed(&first), 1);
+
+    // Copilot is saved by the same call; this computer need not have it.
+    let connection = || ProviderConnection {
+        id: Uuid::new_v4(),
+        generation: Uuid::new_v4(),
+        route: ProviderRoute::CopilotSubscription {
+            executable: if cfg!(windows) {
+                PathBuf::from(r"C:\copilot.exe")
+            } else {
+                PathBuf::from("/copilot")
+            },
+            model: "synthetic-model".into(),
+        },
+    };
+    let second = profile();
+    fail_the_save(&second, || ())();
+    let mut store = ProviderStore::open(&second.path).unwrap();
+    assert_eq!(store.save(&connection(), None), Ok(()));
+    assert_eq!(listed(&second), 1);
+
+    // A list which cannot be read afterwards leaves the save in doubt.
+    let third = profile();
+    fail_the_save(&third, spoil(&third))();
+    let mut store = ProviderStore::open(&third.path).unwrap();
+    assert_eq!(store.save(&connection(), None), Err(Failure::Unavailable));
+}
+
+#[tokio::test]
+async fn a_change_which_is_still_open_is_not_taken_for_a_saved_one() {
+    let profile = profile();
+    let mut store = ProviderStore::open(&profile.path).unwrap();
+    let connection = ProviderConnection {
+        id: Uuid::new_v4(),
+        generation: Uuid::new_v4(),
+        route: ProviderRoute::LocalServer {
+            port: 4321,
+            model: "synthetic-model".into(),
+        },
+    };
+    store.save(&connection, None).unwrap();
+    let listed = |store: &ProviderStore| {
+        store.lists_after_an_error("provider_connections", connection.id, connection.generation)
+    };
+    assert_eq!(listed(&store), Some(true));
+    store.begin_unfinished_change();
+    assert_eq!(listed(&store), None);
 }

@@ -155,6 +155,10 @@ fn stopped_history_child() {
         save_slowly(&root);
         return;
     }
+    if step == "told" {
+        save_when_told(&root);
+        return;
+    }
     if step == "rhythm" || step == "nonstop" {
         keep_saving(&root, step == "rhythm");
         return;
@@ -621,10 +625,17 @@ const SLOW_NOTE: &str = "A slow save ended by itself.";
 fn save_slowly(root: &Path) {
     Store::new(root)
         .checkpoint(FIRST, |tx, session| {
-            // The journal exists from the first change on.
-            tx.execute("UPDATE sessions SET state=state WHERE goal_id=?1", [FIRST])?;
+            // The journal exists from the first change on. SQLite writes nothing for a
+            // value which stays the same, so the state gets a space at its end.
+            tx.execute(
+                "UPDATE sessions SET state=state||' ' WHERE goal_id=?1",
+                [FIRST],
+            )?;
+            assert!(root.join(JOURNAL).exists());
             fs::write(work("paused").unwrap(), b"saving").unwrap();
             std::thread::sleep(SLOW_SAVE);
+            // Nobody ended this save while it was being made.
+            assert!(root.join(JOURNAL).exists());
             session.event("note", SLOW_NOTE)
         })
         .unwrap();
@@ -658,6 +669,80 @@ fn keep_saving(root: &Path, with_pauses: bool) {
             std::thread::sleep(Duration::from_millis(300));
         }
     }
+}
+
+/// A save of another goal which another process makes while the history is read: it meets the
+/// first reading and ends once that reading has been refused.
+fn save_when_told(root: &Path) {
+    Store::new(root)
+        .checkpoint(SECOND, |tx, session| {
+            tx.execute(
+                "UPDATE sessions SET state=state||' ' WHERE goal_id=?1",
+                [SECOND],
+            )?;
+            fs::write(work("paused").unwrap(), b"saving").unwrap();
+            let until = Instant::now() + Duration::from_secs(120);
+            while !work("release").unwrap().exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            session.event("note", SLOW_NOTE)
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_reading_which_a_save_interrupts_is_made_again_and_the_send_goes_through() {
+    let work = tempfile::tempdir().unwrap();
+    let f = Fixture::new();
+    let (first, _) = two_approvals(&f);
+    let saver = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let refused = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (held, root, files) = (saver.clone(), f.root().to_owned(), work.path().to_owned());
+    store::WHERE_A_SAVE_MEETS_A_READING.set(Some(Box::new(move || {
+        if held.borrow().is_none() {
+            let child = start(CHILD, "told", &files, &root, Cut::Pages);
+            *held.borrow_mut() = Some(child);
+        }
+    })));
+    let (seen, release) = (refused.clone(), work.path().join("release"));
+    store::AFTER_A_REFUSED_READING.set(Some(Box::new(move || {
+        seen.set(true);
+        fs::write(&release, b"release").unwrap();
+    })));
+    let mail = FakeMail::default();
+    let outcome = send(f.root(), &mail, &first);
+    store::WHERE_A_SAVE_MEETS_A_READING.set(None);
+    store::AFTER_A_REFUSED_READING.set(None);
+    assert!(refused.get());
+    assert_eq!(
+        outcome.unwrap().applications[0].status,
+        DeliveryStatus::Sent
+    );
+    assert_eq!(mail.sends.load(Ordering::SeqCst), 1);
+    let mut child = saver.borrow_mut().take().unwrap();
+    assert!(child.0.wait().unwrap().success());
+}
+
+#[test]
+fn no_save_of_an_answer_begins_after_its_limit() {
+    let f = Fixture::new();
+    save_note(f.root(), "Keep this note.").unwrap();
+    // A save of this history stays in progress, so each recovery waits for it.
+    let saving = rusqlite::Connection::open(f.root().join(HISTORY)).unwrap();
+    saving
+        .execute_batch("BEGIN IMMEDIATE; UPDATE sessions SET state=state||' ';")
+        .unwrap();
+    // The third failure comes just before the limit and its recovery ends after it.
+    let claimed = Instant::now() - Duration::from_secs(59);
+    let mut began = Vec::new();
+    let outcome: Result<()> =
+        tauri::async_runtime::block_on(delivery::save_until_limit(f.root(), claimed, || {
+            began.push(claimed.elapsed());
+            Err(AgentError::new("store_unavailable"))
+        }));
+    assert_eq!(outcome.unwrap_err().code, "store_unavailable");
+    assert!(began.iter().all(|at| *at < Duration::from_secs(60)));
+    drop(saving);
 }
 
 /// Another process stops in the middle of a save and leaves its journal.

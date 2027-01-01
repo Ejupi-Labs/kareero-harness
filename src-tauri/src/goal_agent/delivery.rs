@@ -284,6 +284,14 @@ pub(crate) enum MailResult {
 
 pub(crate) trait Mail: Sync {
     fn account(&self, id: &str, generation: &str) -> Result<Account>;
+    /// Whether the saved connections still hold this account as approved,
+    /// without the network, the password store or a write.
+    fn saved_account(&self, approved: &Account) -> Result<()> {
+        if self.account(&approved.id, &approved.generation)? != *approved {
+            return Err(AgentError::new("account_changed"));
+        }
+        Ok(())
+    }
     fn expiring_ready(&self) -> bool {
         true
     }
@@ -922,6 +930,10 @@ pub(super) async fn save_until_limit<T>(
                     super::store::end_stopped_save(root);
                 }
                 tokio::time::sleep(pause).await;
+                // The recovery and the pause take time of their own.
+                if claimed.elapsed() >= ANSWER_SAVE_LIMIT {
+                    return Err(error);
+                }
             }
             result => return result,
         }

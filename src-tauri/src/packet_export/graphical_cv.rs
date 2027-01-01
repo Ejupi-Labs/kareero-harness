@@ -1,9 +1,15 @@
 //! Editable two-column output. All text comes from the materialized
 //! CV. The caller supplies explicit presentation choices for that same ledger.
-use super::{DOC_RELS, ROOT_RELS, TYPES};
+use super::{
+    DOC_RELS, ROOT_RELS, TYPES,
+    with_contact_details::{self, Document},
+};
 #[cfg(test)]
 use crate::campaign_materials::NarrativeChoice;
-use crate::campaign_materials::{Draft, DraftParagraph, FactChoice, Kind, Provenance};
+use crate::{
+    application_packet::{Paragraph, ParagraphStyle},
+    campaign_materials::{Draft, DraftParagraph, FactChoice, Kind, Provenance},
+};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
@@ -170,6 +176,7 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
         layout.widths,
         column_break,
         None,
+        None,
     )?;
     Ok(Composition {
         bytes,
@@ -222,6 +229,15 @@ pub(crate) fn compose_retained(
     if photo.is_some() && (body_start == 0 || body_start >= paragraphs.len()) {
         return Err(invalid());
     }
+    let header = header_with_details(draft);
+    // Such a document has two equal columns, whatever was asked for.
+    if header
+        .as_ref()
+        .is_some_and(|document| document.right_to_left)
+        && widths != ColumnWidths::Equal
+    {
+        return Err(invalid());
+    }
     write_columns(
         paragraphs,
         body_start,
@@ -230,7 +246,24 @@ pub(crate) fn compose_retained(
         widths,
         column_break,
         photo,
+        header.as_ref(),
     )
+}
+
+/// The lines of a CV which holds contact details: the details, then every saved
+/// paragraph, and the side on which they stand. This layout writes the job title
+/// in the size of the body text, so all saved paragraphs stay body text.
+pub(crate) fn header_with_details(draft: &Draft) -> Option<Document> {
+    let block = draft.contact_details()?;
+    let text: Vec<_> = draft
+        .paragraphs
+        .iter()
+        .map(|paragraph| Paragraph {
+            style: ParagraphStyle::Body,
+            text: paragraph.text.clone(),
+        })
+        .collect();
+    Some(with_contact_details::cv_lines(block.details(), &text))
 }
 
 /// The optional image is a run on the last existing full-width paragraph.
@@ -253,6 +286,36 @@ fn inline_picture(width: u32, height: u32) -> String {
     )
 }
 
+/// One paragraph with its text. `open` is what stands between its style and
+/// its run, and `picture` what follows the run.
+fn push_paragraph(
+    xml: &mut String,
+    style: &str,
+    marks: (String, String),
+    open: (&str, &str),
+    text: &str,
+    picture: &str,
+) -> io::Result<()> {
+    if text
+        .chars()
+        .any(|c| c < ' ' || matches!(c, '\u{fffe}' | '\u{ffff}'))
+    {
+        return Err(invalid());
+    }
+    let text = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let ((direction, run), (section, column)) = (marks, open);
+    xml.push_str(&format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>{direction}{section}</w:pPr>{column}<w:r>{run}<w:t xml:space="preserve">{text}</w:t></w:r>{picture}</w:p>"#
+    ));
+    Ok(())
+}
+
+/// `details` adds its contact lines above the paragraphs and marks every line.
+/// Every index counts the paragraphs alone.
+#[allow(clippy::too_many_arguments)]
 fn write_columns(
     paragraphs: &[DraftParagraph],
     body_start: usize,
@@ -261,8 +324,26 @@ fn write_columns(
     widths: ColumnWidths,
     column_break: Option<usize>,
     photo: Option<&cv_photo::RenderedPhoto>,
+    details: Option<&Document>,
 ) -> io::Result<Vec<u8>> {
     let mut xml = format!(r#"<w:document xmlns:w="{WORD}"><w:body>"#);
+    let marks = |style: &ParagraphStyle, text: &str| {
+        details.map_or_else(Default::default, |document| {
+            with_contact_details::marks(style, text, document.right_to_left)
+        })
+    };
+    let added = details.map_or(0, |document| document.lines.len() - paragraphs.len());
+    for line in details.iter().flat_map(|document| &document.lines[..added]) {
+        let style = if line.style == ParagraphStyle::Title {
+            "Title"
+        } else {
+            "Normal"
+        };
+        let marks = marks(&line.style, &line.text);
+        push_paragraph(&mut xml, style, marks, ("", ""), &line.text, "")?;
+    }
+    // Attach the section boundary to the last real header paragraph.
+    let section = format!(r#"<w:sectPr>{PAGE}<w:cols w:num="1"/></w:sectPr>"#);
     for (index, line) in paragraphs.iter().enumerate() {
         let style = if identity_applied && index == 1 {
             "Title"
@@ -271,46 +352,40 @@ fn write_columns(
         } else {
             "Normal"
         };
-        xml.push_str(&format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>"#));
-        // Attach the section boundary to the last real header paragraph.
-        if index + 1 == body_start {
-            xml.push_str(&format!(
-                r#"<w:sectPr>{PAGE}<w:cols w:num="1"/></w:sectPr>"#
-            ));
-        }
-        xml.push_str("</w:pPr>");
-        if column_break == Some(index) {
-            xml.push_str(r#"<w:r><w:br w:type="column"/></w:r>"#);
-        }
-        if line
-            .text
-            .chars()
-            .any(|c| c < ' ' || matches!(c, '\u{fffe}' | '\u{ffff}'))
-        {
-            return Err(invalid());
-        }
-        let text = line
-            .text
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        xml.push_str(&format!(
-            r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#
-        ));
-        if let Some(picture) = photo.filter(|_| index + 1 == body_start) {
-            xml.push_str(&inline_picture(
-                picture.metrics.width_emu,
-                picture.metrics.height_emu,
-            ));
-        }
-        xml.push_str("</w:p>");
+        let last_of_header = index + 1 == body_start;
+        let open = (
+            if last_of_header { section.as_str() } else { "" },
+            if column_break == Some(index) {
+                r#"<w:r><w:br w:type="column"/></w:r>"#
+            } else {
+                ""
+            },
+        );
+        let picture = photo
+            .filter(|_| last_of_header)
+            .map(|picture| inline_picture(picture.metrics.width_emu, picture.metrics.height_emu))
+            .unwrap_or_default();
+        let marks = match details {
+            Some(document) if line.provenance == Provenance::Opportunity => {
+                with_contact_details::job_title_marks(&line.text, document.right_to_left)
+            }
+            _ => marks(&ParagraphStyle::Body, &line.text),
+        };
+        push_paragraph(&mut xml, style, marks, open, &line.text, &picture)?;
     }
     let (left, right) = match widths {
         ColumnWidths::Equal => (4333, 4333),
         ColumnWidths::WiderLeft => (5070, 3596),
         ColumnWidths::WiderRight => (3596, 5070),
     };
-    xml.push_str(&format!(r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{left}" w:space="360"/><w:col w:w="{right}" w:space="0"/></w:cols></w:sectPr></w:body></w:document>"#));
+    // A document with details which stands on the right runs its columns from
+    // right to left. Its two widths are equal.
+    let direction = if details.is_some_and(|document| document.right_to_left) {
+        "<w:bidi/>"
+    } else {
+        ""
+    };
+    xml.push_str(&format!(r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{left}" w:space="360"/><w:col w:w="{right}" w:space="0"/></w:cols>{direction}</w:sectPr></w:body></w:document>"#));
 
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
     let mut types = TYPES.to_owned();

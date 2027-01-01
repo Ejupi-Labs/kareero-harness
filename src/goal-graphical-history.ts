@@ -5,6 +5,7 @@ import { frozenPhotoAppearance } from './career-document-origin';
 import type { HistoryItem } from './campaign-reviewed-material';
 import type { DocumentHistoryItem } from './native-campaign-reviewed-material';
 import { paintHistoryChoice, shortJobTitle, type referenceCues } from './history-choice';
+import { contactCaption, markContactLine, twoColumnLines } from './document-lines';
 import { laterVersionWords } from './unreadable-review';
 
 export type GraphicalItem = Exclude<DocumentHistoryItem, HistoryItem>;
@@ -21,7 +22,7 @@ export function historyPosition(item: DocumentHistoryItem) {
 export function sameGraphicalVersion(earlier: GraphicalReview, next: GraphicalReview) {
   return sameValue(earlier.operation, next.operation) && sameValue(earlier.composition, next.composition) &&
     sameValue(earlier.photo, next.photo) && earlier.byteLength === next.byteLength && earlier.contentDigest === next.contentDigest &&
-    sameValue(earlier.paragraphs, next.paragraphs) &&
+    sameValue(earlier.paragraphs, next.paragraphs) && sameValue(earlier.contactDetails, next.contactDetails) &&
     (earlier.state !== 'saved' || next.state === 'saved' && sameValue(earlier.document, next.document)) &&
     (earlier.state !== 'save_pending' || next.state !== 'reviewed');
 }
@@ -109,8 +110,12 @@ export function graphicalHistoryDetail(doc: Document, review: GraphicalReview) {
   notice.setAttribute('role', 'status');
   const reviewed = doc.createElement('div');
   const order = doc.createElement('ol');
-  for (const row of review.paragraphs) order.append(text('li', row.text));
-  reviewed.append(text('h3', 'Reading order'), order);
+  for (const row of twoColumnLines(review)) {
+    const item = text('li', row.text);
+    markContactLine(item, row);
+    order.append(item);
+  }
+  reviewed.append(text('h3', 'Reading order'), ...review.contactDetails ? [contactCaption(doc)] : [], order);
   panel.append(proof, actions, text('p', 'Return checks the latest saved CV locally. This earlier review stays in History.'),
     notice, reviewed);
   return { panel, title, status, edit, check, notice, reviewed, actions };

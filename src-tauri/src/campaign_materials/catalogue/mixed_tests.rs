@@ -270,13 +270,17 @@ fn mixed_history_holds_letters_and_two_column_records_from_a_later_version() {
             ),
             (
                 6,
-                r#"{"localLetterRecord":"v1","sourceDraft":{"request":{"kind":"letter"},"contactDetails":{"version":"1"}},"proof":{}}"#,
+                r#"{"localLetterRecord":"v1","sourceDraft":{"request":{"kind":"letter"},"contactDetails":{"version":"2"}},"proof":{}}"#,
             ),
             (
                 5,
+                r#"{"request":{"kind":"letter"},"contactDetails":{"version":"2"}}"#,
+            ),
+            // A block of this version is no sign of a later one.
+            (
+                4,
                 r#"{"request":{"kind":"letter"},"contactDetails":{"version":"1"}}"#,
             ),
-            (4, r#"{"request":{"kind":"letter"}}"#),
         ] {
             legacy_row(&bound.db, goal, position(ordinal));
             bound
@@ -289,7 +293,10 @@ fn mixed_history_holds_letters_and_two_column_records_from_a_later_version() {
                 .unwrap();
         }
         for (ordinal, record) in [
-            (3, r#"{"version":2,"draft":{"contactDetails":{}}}"#),
+            (
+                3,
+                r#"{"version":2,"draft":{"contactDetails":{"version":"2"}}}"#,
+            ),
             (2, r#"{"version":2,"later":1,"draft":{}}"#),
             (1, r#"{"version":2,"draft":{"facts":[]}}"#),
         ] {

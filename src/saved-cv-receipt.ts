@@ -6,6 +6,7 @@ import { isGoalId, newGoalId, type Invoke } from './local-goals';
 import { createRecordedSavedPages, type RecordedSavedPagesQuery } from './recorded-saved-pages';
 import type { SavedPageReader } from './saved-cv-inspection-view';
 import type { SavedBinding, SavedOpportunity } from './saved-cv-inspection-contract';
+import { contactLineLimit, documentLines, type DocumentLine, type LineSource, type LineStyle } from './document-lines';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 
 type DocumentProof = SavedDocument & { duplicateOf: string | null };
@@ -18,8 +19,8 @@ type Original<Document extends SavedDocument = DocumentProof> = {
   source: { root: MaterialOperation; draftId: string } | null;
 };
 type RecordOfSave = Original & { held: boolean; revision: number; lineage?: SavedBinding['lineage'] };
-type RetainedText = { language: string; paragraphs: Paragraph[] };
-type ComparedParagraph = { style: 'title' | 'body'; text: string; source: Paragraph['provenance']; equivalent: boolean };
+type RetainedText = { language: string; lines: DocumentLine[] };
+type ComparedParagraph = { style: LineStyle; text: string; source: LineSource; equivalent: boolean };
 type Difference = 'missing' | 'unexpected' | 'changed';
 export type TextComparison =
   | { state: 'matches'; paragraphs: ComparedParagraph[] }
@@ -156,7 +157,7 @@ function originalFile<Document extends SavedDocument>(review: MaterialReview, go
   const draftSource = sectionMembership ?? authoredWording;
   const source = draftSource ? { root: draftSource.root, draftId: draftSource.draftId } : null;
   return { operation, opportunity, publication, document, source,
-    retained: { language: request.language, paragraphs: draft.paragraphs } };
+    retained: { language: request.language, lines: documentLines(draft) } };
 }
 
 function validPublication(value: unknown) {
@@ -227,11 +228,14 @@ function comparisonResult(response: unknown, binding: SavedBinding, retained: Re
     return { state: 'unavailable', reason: response.reason };
   }
   if (!object(response) || !exact(response.binding, binding)) return textUnavailable;
-  const count = retained.paragraphs.length;
-  if (count < 1 || count > paragraphLimit) return textUnavailable;
+  const count = retained.lines.length;
+  const contact = retained.lines.filter(line => line.provenance.kind === 'contact_details').length;
+  if (count - contact < 1 || count - contact > paragraphLimit || contact > contactLineLimit) return textUnavailable;
+  // A difference can also name the one line past a longest document.
+  const lastLine = paragraphLimit + contactLineLimit;
   if (keys(response, 'state', 'binding', 'issue', 'paragraph') && response.state === 'different') {
     const { issue, paragraph } = response;
-    if (typeof paragraph === 'number' && Number.isInteger(paragraph) && paragraph >= 1 && paragraph <= paragraphLimit &&
+    if (typeof paragraph === 'number' && Number.isInteger(paragraph) && paragraph >= 1 && paragraph <= lastLine &&
         ((issue === 'unexpected' && paragraph === count + 1) ||
           ((issue === 'changed' || (issue === 'missing' && paragraph > 1)) && paragraph <= count))) {
       return { state: 'different', issue, paragraph };
@@ -241,9 +245,9 @@ function comparisonResult(response: unknown, binding: SavedBinding, retained: Re
       !Array.isArray(response.paragraphs) || response.paragraphs.length !== count ||
       Object.keys(response.paragraphs).length !== count) return textUnavailable;
   const paragraphs: ComparedParagraph[] = [];
-  for (const [index, expected] of retained.paragraphs.entries()) {
+  for (const [index, expected] of retained.lines.entries()) {
     const actual: unknown = response.paragraphs[index];
-    const style = expected.provenance.kind === 'opportunity' ? 'title' : 'body';
+    const style = expected.style;
     if (!Object.hasOwn(response.paragraphs, index) || !keys(actual, 'style', 'source', 'equivalent', 'text') ||
         actual.style !== style || !exact(actual.source, expected.provenance) ||
         typeof actual.text !== 'string' || actual.text.length > paragraphBytes ||
@@ -263,7 +267,9 @@ const passageCommand = 'saved_campaign_cv_passages';
 const passageOffers = new WeakMap<Window, () => void>();
 
 export function eligiblePassage(row: ComparedParagraph | undefined): boolean {
-  return !!row && row.style === 'body' && (row.source.kind === 'fact' || row.source.kind === 'narrative') &&
+  // The person can mark their own words in the body, and their contact details, the name too.
+  return !!row && (row.source.kind === 'contact_details' ||
+      row.style === 'body' && (row.source.kind === 'fact' || row.source.kind === 'narrative')) &&
     !!trimUnicodeWhitespace(row.text);
 }
 
