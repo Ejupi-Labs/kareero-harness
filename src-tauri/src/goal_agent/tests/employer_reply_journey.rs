@@ -109,6 +109,7 @@ fn reopen(root: &Path, goal: &str) -> Session {
         original_person_session(root, goal).unwrap(),
         root,
         &LiveOperations::default(),
+        &[],
     )
 }
 

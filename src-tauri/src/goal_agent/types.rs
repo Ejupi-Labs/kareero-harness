@@ -594,6 +594,10 @@ pub(crate) struct Session {
     pub companion_applications: Vec<super::companion_application::Receipt>,
     pub batches: Vec<Batch>,
     pub turns: Vec<Turn>,
+    /// The applications whose send this process still holds. It is set for each
+    /// reply and never saved.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub running_sends: Option<Vec<String>>,
 }
 
 impl Session {
@@ -613,6 +617,7 @@ impl Session {
             companion_applications: Vec::new(),
             batches: Vec::new(),
             turns: Vec::new(),
+            running_sends: None,
         }
     }
 

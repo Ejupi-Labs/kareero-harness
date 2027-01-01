@@ -65,6 +65,8 @@ impl Operation {
             (true, RequestObservation::IdentityHandoff) => "dispatch_identity",
             (_, RequestObservation::SendHandoff) => "send",
             (_, RequestObservation::FinalExpiryRefused) => "final_expiry_refused",
+            // The record counts requests, and none was made.
+            (_, RequestObservation::ConnectionNeverOpened) => return,
         };
         self.record(name);
     }

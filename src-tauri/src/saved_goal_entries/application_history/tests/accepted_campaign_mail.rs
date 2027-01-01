@@ -152,6 +152,7 @@ impl MailVisit {
             snapshot,
             &self.caller.profile,
             &crate::goal_agent::LiveOperations::default(),
+            &[],
         );
         assert!(self.entries.get(&self.caller, direct).is_err());
         assert!(

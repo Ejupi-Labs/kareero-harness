@@ -8,6 +8,7 @@ mod excluded_employers;
 mod expiring_batch_transport;
 #[path = "network_mail_journey.rs"]
 mod network_mail_journey;
+mod saved_answers;
 mod saved_manual_listings;
 mod stopped_history;
 use crate::{
@@ -26,11 +27,13 @@ pub(crate) use employer_reply_journey::{
 };
 pub(crate) use network_mail_journey::submit_mail as network_mail_attempt;
 pub(crate) use network_mail_journey::{saved_mail_applications, submit_observed_mail};
+pub(crate) use saved_answers::save_elsewhere;
 use serde_json::value::to_raw_value;
 use std::{
     collections::VecDeque,
     sync::atomic::{AtomicUsize, Ordering},
 };
+pub(crate) use stopped_history::leave_a_stopped_save;
 pub(crate) use stopped_history::{before_submission, provider_reached};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -216,6 +219,8 @@ struct FakeMail {
     response: Mutex<Option<MailResult>>,
     checked: Mutex<Option<MailResult>>,
     envelopes: Mutex<Vec<Envelope>>,
+    /// Another process starts to save this profile as Gmail answers.
+    saved_elsewhere_at_answer: Option<std::path::PathBuf>,
 }
 impl Mail for FakeMail {
     fn account(&self, id: &str, generation: &str) -> Result<Account> {
@@ -255,6 +260,9 @@ impl Mail for FakeMail {
         );
         self.envelopes.lock().unwrap().push(message);
         self.sends.fetch_add(1, Ordering::SeqCst);
+        if let Some(root) = &self.saved_elsewhere_at_answer {
+            save_elsewhere(root);
+        }
         self.response
             .lock()
             .unwrap()
@@ -535,6 +543,47 @@ fn combined_mandate_records_the_list_and_stops_before_the_next_uncertain_item() 
         );
     });
     assert_eq!(mail.sends.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_list_which_handed_one_application_over_never_answers_with_a_refusal() {
+    // Another operation holds one item of the list.
+    for (held, code, sends) in [
+        (0, "operation_in_progress", 0),
+        (1, "write_outcome_unknown", 1),
+    ] {
+        let f = Fixture::new();
+        f.fact(
+            None,
+            "Mapped coastal plants and documented the observations.",
+        );
+        let reviews = [
+            f.review(FIRST, "example/coast"),
+            f.review(FIRST, "example/river"),
+        ];
+        let mail = FakeMail::default();
+        let input = BatchInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: f.session(FIRST).revision,
+            applications: reviews
+                .iter()
+                .map(|app| BatchItem {
+                    application_id: app.id.clone(),
+                    review_digest: app.review_digest.clone(),
+                })
+                .collect(),
+            expires_at: (OffsetDateTime::now_utc() + time::Duration::minutes(2))
+                .format(&Rfc3339)
+                .unwrap(),
+        };
+        let live = LiveOperations::default();
+        let _other = live.claim(&reviews[held].id).unwrap();
+        let error = tauri::async_runtime::block_on(delivery::batch(f.root(), &live, &mail, input))
+            .unwrap_err();
+        assert_eq!(error.code, code, "item {held}");
+        assert_eq!(mail.sends.load(Ordering::SeqCst), sends, "item {held}");
+    }
 }
 
 struct FakeModel {
@@ -2123,7 +2172,7 @@ async fn exercise_scoped_gmail(
             panta_packet,
         })
     };
-    let approval = || {
+    let reviewed_application = || {
         let session = review(binding.clone(), "hiring@example.invalid").unwrap();
         let app = session.applications.last().unwrap();
         let reviewed = app.review.campaign_mail.as_ref().unwrap();
@@ -2133,11 +2182,15 @@ async fn exercise_scoped_gmail(
         for (index, attachment) in app.review.attachments.iter().enumerate() {
             assert_eq!(attachment.sha256, store::sha_hex(documents[index]));
         }
-        let session = apply(UpdateAction::ApproveApplication {
+        app.clone()
+    };
+    let approve = |app: &Application| {
+        apply(UpdateAction::ApproveApplication {
             application_id: app.id.clone(),
             review_digest: app.review_digest.clone(),
         })
-        .unwrap();
+    };
+    let approved_send = |session: Session| {
         let approved = session.applications.last().unwrap();
         SendInput {
             goal_id: goal.into(),
@@ -2146,6 +2199,10 @@ async fn exercise_scoped_gmail(
             application_id: approved.id.clone(),
             mandate_id: approved.mandate_id.clone().unwrap(),
         }
+    };
+    let approval = || {
+        let app = reviewed_application();
+        approved_send(approve(&app).unwrap())
     };
     if returning.is_some() {
         assert_eq!(
@@ -2173,7 +2230,21 @@ async fn exercise_scoped_gmail(
         review(stale, "hiring@example.invalid").err().unwrap().code,
         "stale_packet"
     );
-    let send = approval();
+    let send = {
+        let app = reviewed_application();
+        if returning.is_some() {
+            // The posting closes between the review and the approval. With the
+            // employer excluded as well, that is the reason named.
+            assert_eq!(check(false).await["result"], "closed");
+            let owner = uuid::Uuid::parse_str(goal).unwrap();
+            let excluded = exclude_employer_of(root, owner, &source.vacancy_id);
+            assert_eq!(approve(&app).err().unwrap().code, "employer_excluded");
+            allow_employer_again(root, owner, excluded);
+            assert_eq!(approve(&app).err().unwrap().code, "vacancy_closed");
+            assert_eq!(check(true).await["result"], "unchanged");
+        }
+        approved_send(approve(&app).unwrap())
+    };
     assert!(mail.sent.lock().unwrap().is_empty());
     let send_wire = serde_json::to_string(&send).unwrap();
     if returning.is_some() {
@@ -2398,7 +2469,13 @@ fn reviewed_campaign_gmail_readback_child() {
     }
 }
 
-pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_application::Binding) {
+/// `posting_closed` saves what a later vacancy check found: closed, or listed
+/// unchanged again.
+pub(crate) fn exercise_companion_claim(
+    root: &Path,
+    binding: companion_application::Binding,
+    posting_closed: &dyn Fn(bool),
+) {
     use super::companion_delivery::{ReviewedDocument, role_name};
     use companion_application::{ConfirmedEvidence, RequestBinding, State};
     use uuid::Uuid;
@@ -2510,6 +2587,8 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
     let vacancy = reviewed_packet.source().vacancy_id.clone();
     let excluded = |run: &dyn Fn() -> Option<&'static str>| {
         use super::employer_exclusions::{Input, execute};
+        // The posting has closed too, and the excluded employer is named first.
+        posting_closed(true);
         let listed = execute(
             root,
             Input::Add {
@@ -2540,6 +2619,8 @@ pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_applicati
             },
         )
         .unwrap();
+        assert_eq!(run(), Some("vacancy_closed"));
+        posting_closed(false);
     };
     excluded(&|| {
         companion_application::reserve_placement(
@@ -2747,4 +2828,128 @@ pub(crate) fn allow_employer_again(root: &Path, goal: uuid::Uuid, id: String) {
         },
     )
     .unwrap();
+}
+
+/// A sender whose account check or hand-over never ends, or which leaves a
+/// history that can no longer take its answer.
+struct HeldMail<'a> {
+    fixture: FakeMail,
+    checking: bool,
+    lose_application_in: Option<&'a Path>,
+}
+impl Mail for HeldMail<'_> {
+    fn account(&self, id: &str, generation: &str) -> Result<Account> {
+        self.fixture.account(id, generation)
+    }
+    async fn verify(&self, _: &Account) -> Result<()> {
+        if self.checking {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+    async fn send(&self, _: Envelope) -> MailResult {
+        let Some(root) = self.lose_application_in else {
+            return std::future::pending().await;
+        };
+        rusqlite::Connection::open(root.join("goal-agent.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET state=json_set(state,'$.applications',json('[]'))",
+                [],
+            )
+            .unwrap();
+        MailResult::Sent("synthetic-provider-receipt".into())
+    }
+    async fn reconcile(&self, _: Lookup) -> MailResult {
+        MailResult::Uncertain
+    }
+}
+
+#[test]
+fn a_reply_names_each_send_still_running_and_none_is_saved() {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    for (checking, status) in [
+        (true, DeliveryStatus::Approved),
+        (false, DeliveryStatus::Sending),
+    ] {
+        let f = Fixture::new();
+        f.fact(
+            None,
+            "Mapped coastal plants and documented the observations.",
+        );
+        let app = f.review(FIRST, "example/coast");
+        let id = app.id.clone();
+        let input = f.approve(FIRST, app);
+        let mail = HeldMail {
+            fixture: FakeMail::default(),
+            checking,
+            lose_application_in: None,
+        };
+        let live = LiveOperations::default();
+        let reply = || snapshot(f.session(FIRST), f.root(), &live);
+        // The send keeps its time limits, which need the runtime.
+        tauri::async_runtime::block_on(async {
+            let mut operation = Box::pin(delivery::send(f.root(), &live, &mail, input));
+            assert!(
+                operation
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            let held = reply();
+            assert_eq!(held.running_sends, Some(vec![id.clone()]));
+            assert_eq!(held.applications[0].status, status);
+            assert!(f.session(FIRST).running_sends.is_none());
+            let saved: String = rusqlite::Connection::open(f.root().join("goal-agent.sqlite3"))
+                .unwrap()
+                .query_row(
+                    "SELECT state FROM sessions WHERE goal_id=?1",
+                    [FIRST],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!saved.contains("runningSends"));
+            // A read which began while the send ran still names it.
+            let before = live.keys();
+            drop(operation);
+            assert_eq!(reply().running_sends, Some(Vec::new()));
+            assert_eq!(
+                with_earlier_sends(reply(), &before).running_sends,
+                Some(vec![id.clone()])
+            );
+            // So does the first session of the Agent page.
+            let first = |held: &[String]| {
+                let read = original_person_session(f.root(), FIRST).unwrap();
+                present_person_session(read, f.root(), &live, held).running_sends
+            };
+            assert_eq!(first(&before), Some(vec![id]));
+        });
+    }
+}
+
+#[test]
+fn a_failure_to_save_after_the_hand_over_is_never_a_refusal() {
+    let f = Fixture::new();
+    f.fact(
+        None,
+        "Mapped coastal plants and documented the observations.",
+    );
+    let app = f.review(FIRST, "example/coast");
+    let input = f.approve(FIRST, app);
+    let mail = HeldMail {
+        fixture: FakeMail::default(),
+        checking: false,
+        lose_application_in: Some(f.root()),
+    };
+    let error = tauri::async_runtime::block_on(delivery::send(
+        f.root(),
+        &LiveOperations::default(),
+        &mail,
+        input,
+    ))
+    .unwrap_err();
+    assert_eq!(error.code, "write_outcome_unknown");
 }

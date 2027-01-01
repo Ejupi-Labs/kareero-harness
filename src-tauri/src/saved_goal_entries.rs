@@ -593,6 +593,8 @@ pub(crate) async fn enter_person_agent(
     let issuer = applicant_issuer(&window, ApplicantPurpose::Capture);
     let worker_caller = caller.clone();
     let entries = Arc::clone(&state);
+    // A send which ends while the session is read must still count as running.
+    let held = live.keys();
     let (entry, session) = tauri::async_runtime::spawn_blocking(move || {
         entries.open_person_agent(&worker_caller, handle, issuer.as_deref(), |root, goal| {
             crate::goal_agent::original_person_session(root, &goal.to_string())
@@ -601,7 +603,7 @@ pub(crate) async fn enter_person_agent(
     })
     .await
     .map_err(|_| Unavailable)??;
-    let session = crate::goal_agent::present_person_session(session, &caller.profile, &live);
+    let session = crate::goal_agent::present_person_session(session, &caller.profile, &live, &held);
     state.get(&caller, Uuid::parse_str(&entry).map_err(|_| Unavailable)?)?;
     Ok(OpenedPersonAgent { entry, session })
 }

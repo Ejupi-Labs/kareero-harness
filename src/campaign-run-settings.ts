@@ -335,6 +335,7 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
       const command = deviceAvailable ? campaignState?.workerCommand : undefined;
       worker.append(element('p', command
         ? 'This system does not start the worker by itself. Start it in a terminal with this command and keep the terminal open. Press Ctrl+C there to stop it.'
+          + (command.includes('.app/') ? ' Change the path if Kareero is installed somewhere else.' : '')
         : deviceAvailable ? 'Automatic start is available on an installed Windows release.' : 'Worker status unavailable.'));
       if (command) {
         const code = element('code', command);
