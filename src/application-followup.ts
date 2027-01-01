@@ -115,17 +115,27 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
     const sentKey = (item: SentApplication, index: number) => item.goalId + ':' + (item.listed === 'goal_applications'
       ? item.applicationId : item.listed === 'form_page' ? item.packet.packetVersionId : index);
     const lookFirst = 'look in the sent mail of your Gmail account and, for an application made in the browser, on the site of the employer.';
+    const notInList = 'Your imported application history is not part of this list.';
+    function importedHistory() {
+      const nodes: HTMLElement[] = [make('p', notInList)];
+      if (records) {
+        const control = button('Open imported application history', () => records.openImportedHistory(control));
+        nodes.push(actions(control));
+      }
+      return nodes;
+    }
+    /** The records which a list does not hold, in one short line each below it. */
+    function leftOut(sent: SentApplications) {
+      return [
+        ...(sent.importedHistory ? importedHistory() : []),
+        ...(sent.ownReports ? [make('p', 'Applications which you reported yourself are not part of this list.')] : []),
+      ];
+    }
     /** That nothing was recorded, said only of what was read, and what the list leaves out. */
     function emptyList(sent: SentApplications) {
       const area = make('section');
       area.append(make('p', 'Kareero has recorded no application sent by Gmail or in the browser.'));
-      if (sent.importedHistory) {
-        area.append(make('p', 'Your imported application history is not part of this list.'));
-        if (records) {
-          const control = button('Open imported application history', () => records.openImportedHistory(control));
-          area.append(actions(control));
-        }
-      }
+      if (sent.importedHistory) area.append(...importedHistory());
       if (sent.ownReports) area.append(make('p', 'Applications which you reported yourself are not part of this list. To read a report, go back to Today, open its goal and choose Application history beside the listing.'));
       return area;
     }
@@ -245,12 +255,13 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
             rows.append(row);
           });
           const footer = actions(button('Back to Today', backToToday));
+          const below = sent && (withSent || applications.length) ? leftOut(sent) : [];
           if (shown < applications.length) footer.prepend(button('Show earlier applications', () => {
             const first = shown;
             shown += 20;
             renderPage(first);
           }));
-          body.replaceChildren(...parts, footer);
+          body.replaceChildren(...parts, ...below, footer);
           const target = refocus ? controls.get(refocus) : start > 0 ? controls.get(applications[start]?.attemptId) : undefined;
           if (start > 0 || shownMore) target?.focus();
           else focusAfter(previous, target || heading);
