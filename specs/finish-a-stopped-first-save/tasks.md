@@ -12,7 +12,7 @@ Each task names the specification it is built from. A task is ticked when its ac
 - [ ] T006 End interrupted saves of every ordinary store at start-up, from one table. (FR-09 to FR-13)
 - [ ] T007 Open Panta after a stopped first use. ([Panta first use](contracts/panta-first-use.md))
 - [x] T008 Follow-up and portal passwords after a stopped first save, with the full setting. The desktop and `kareero-cli` end a stopped save of either when they start. New password files are published at format 2 in one step, and a format 1 file still upgrades. (FR-03 to FR-07, FR-14, and FR-09 for these two stores)
-- [ ] T009 Browser inbox after a stopped first save, with the full setting. The browser is told "saved" only after the commit. (FR-03 to FR-05, FR-14)
+- [x] T009 Browser inbox after a stopped first save, with the full setting. The browser is told "saved" only after the commit. The desktop and `kareero-cli` end a stopped save of it when they start. (FR-03 to FR-05, FR-14, and FR-09 for this store)
 
 ## Protected stores
 
