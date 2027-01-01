@@ -26,20 +26,20 @@ A browser form step can be refused. A refusal says what happened and what the pe
 | Reason | What the page says | What the person can use |
 |---|---|---|
 | A form is still open | An application form is still open in Chrome | Wait until it ends, then the same button again |
-| An application is already recorded | An application for this job is already recorded. Nothing was sent now | Back to packet; the applications of the goal and of the other goals |
+| An application is already recorded | An application for this job is already recorded. Nothing was sent now, and where that application is listed | The button which opens that place, and Back to packet |
 | Imported history lists the job | Your imported application history lists this job. Nothing was sent | Look it up there; apply on the site only after that |
 | The session ended | The connection to Chrome ended | Review browser form again |
 | Page, posting or files changed | Something changed. Nothing was submitted | Review browser form again; Back to packet |
 | The form is not supported | Kareero cannot fill in this form | Apply on the site; Review with Gmail |
 | The page asks the person | The page asks for something only you can answer, such as a captcha, a sign-in, a list or a tick box | Apply on the site; Review with Gmail; Review browser form once the page no longer asks |
 | Another page is attached | The attached tab shows a different page from the application | Review browser form, then attach the application tab |
-| The saved address has a query or a fragment | Kareero cannot check the address of this application page in the browser. Nothing was filled in or sent | Apply on the site; Review with Gmail |
-| The tab is lost just after it is attached | Kareero lost the connection to the tab just after you attached it. Nothing was filled in or sent | Review browser form, with a tab whose address ends in “apply” |
+| The saved address has a query or a fragment | Kareero cannot check the address of this application page in the browser. Nothing was filled in or sent | Apply on the site, with Open the posting; Review with Gmail. No button asks for a tab |
+| The tab is lost just after it is attached | Kareero lost the connection to the tab just after you attached it. Nothing was filled in or sent | Review browser form, with a tab whose address ends in “apply” and which stays in front while Kareero reads it |
 | Documents or their facts changed | The saved documents, or the facts they were written from, changed since your review | Back to packet |
 | The system is not supported | Browser forms work only on Windows in this version. No setup is offered | Apply on the site; Review with Gmail |
 | Chrome does not answer before anything was filled in | Kareero could not reach Chrome. Nothing was filled in | The same step again |
 
-**The address of the tab.** The Companion reports the address of the attached tab without its query and its fragment. Two addresses which differ in their query are never treated as the same page, because the query often names the job. A saved application address which has a query or a fragment can therefore not be compared, so Kareero says so before it asks for a tab, and offers no form for it. A tab which has something after the saved address is reported as the saved one, and the Companion then ends the session. So when the session is lost at the first reading of the page, just after the attachment, the page does not blame Chrome alone: it says that the address of the tab must end in “apply”, with nothing after it. This screen has no button which opens that address, so none is named.
+**The address of the tab.** The Companion reports the address of the attached tab without its query and its fragment. Two addresses which differ in their query are never treated as the same page, because the query often names the job. A saved application address which has a query or a fragment can therefore not be compared. The status answer of the saved documents says so, so the page says it once, before it asks for a tab. While the saved address is like this, the page asks for no tab and offers no inspection, setup or form: not while the browser host starts, not after a refusal and not after **Check browser status**. A tab which has something after the saved address is reported as the saved one, and the Companion then ends the session. So when the session is lost at the first reading of the page, just after the attachment, the page does not blame Chrome alone: it says that the address of the tab must end in “apply”, with nothing after it, and that the tab must stay in front while Kareero reads it. This screen has no button which opens that address, so none is named.
 
 **Review with Gmail** is named only while that button can be used. It cannot while a refused placement keeps its form reserved.
 
@@ -119,6 +119,27 @@ Each way is answered with a state. The page puts the state into words. The read 
 
 `complete` is false when a record could not be read. The page then never says that there is no earlier application.
 
+## Packet pages
+
+Every page which shows a saved packet asks the read above and leads only to ways which work.
+
+**Where the ways are shown.**
+
+- The browser form page of a Campaign job shows them beside the form. **Review with Gmail** is disabled, with the sentence of the table, while Gmail cannot be used.
+- The packet page of a Panta job shows them beside **Use packet for Gmail review**, which is disabled in the same way.
+- The page of a saved captured, typed or older packet shows them in the place of the former button which always opened the test portal. **Review with Gmail** leads into the Agent session of the goal with that saved version chosen. From a saved browser listing it first shows the Word attachments, which lead on to the Agent session. Inside the Agent session the button stays **Use this version in agent session**.
+
+**What each page shows.**
+
+- **Gmail:** the sentence of the state. A state which is not usable disables the button. While an earlier application keeps the job reserved, Gmail is disabled and the page says that Kareero will not send another application for this job.
+- **Official posting:** **Open the posting**, or the sentence that no address of the posting is saved. The page says when the browser did not open.
+- **Earlier applications:** each is named with where it is listed, its goal and whether it was confirmed, and with the button which opens that place. A form which was sent from other saved documents is opened from the browser form page only. The imported history and a reservation which no list shows are named without a button. When a record could not be read, the page says that there may be an earlier application it cannot show.
+- **Test portal:** nothing at all, unless the pairing is `paired` or `damaged`, or an attempt is `recorded`. A recorded attempt always has its button, so that it can be settled.
+
+A refusal which says that an application is already recorded reads the ways again and names the place where that application is listed, for opening, placement and submission.
+
+If the ways cannot be read, the packet page of a captured, typed or older job keeps its copies and its way back, says that the ways could not be read and offers to read them again. The browser form page and the Panta packet page keep their own buttons, whose reviews check everything themselves.
+
 ## Implementation and verification
 
 1. Reuse the shortlist picker, review and saved-packet entry points. Keep the current Gmail account and mandate APIs. Mount delivery from an exact saved packet and add the Chrome setup entry.
@@ -126,3 +147,4 @@ Each way is answered with a state. The page puts the state into words. The read 
 3. Exercise the normal app with a controlled browser and mail receiver, including changed identity/form, missing answers, explicit placement and approval, one permitted effect, loss of response and restart. Compare attachment digests to the reviewed originals. Exercise pairing, conflict and removal with a synthetic installation. Unit tests cover the renderer and never imply installed or provider acceptance.
 4. For refused forms, a test collects the native codes which can reach the form and fails when one has no words. The mounted view is driven through each refusal at review, placement and submission, the single read after it, a later vacancy check and the unsupported system. The host's refusals on Windows are checked with the Windows lint and need a run on Windows before they count as tried.
 5. For the ways to apply, native tests build saved packets of a Campaign, Panta, captured, typed and older job and compare each state, the earlier applications of a reviewed send and of an approval, a paired, damaged and missing portal pairing, and that the read leaves every saved file as it was. Opening the posting is tested with a stand-in for the browser. The answer on Windows, where the pairing of Kareero Companion is read through the installed program, needs a run on Windows before it counts as tried.
+6. For the packet pages, interface tests drive each page with each answer: no mention of the test portal without one, each offered button, each disabled Gmail reason, each place of an earlier application, a failed read, and the way from a packet page into the Agent session.
