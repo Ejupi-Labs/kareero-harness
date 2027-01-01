@@ -255,7 +255,7 @@ const application = { attemptId: fixtureId(1), previewId: fixtureId(2), goalId: 
   destinationId: fixtureId(4), payloadSha256: 'a'.repeat(64), approvedAt: '2026-12-01T10:00:00Z',
   observedAt: '2026-12-01T10:00:00Z', state: 'unconfirmed' as const, receipt: null };
 function followupAdapter(save: () => Promise<void> = async () => {}): ApplicationFollowupAdapter {
-  return { list: async () => ({ applications: [application], reminders: {} }),
+  return { list: async () => ({ applications: [application], reminders: {}, sent: { applications: [], unreadableGoals: [] } }),
     read: async () => ({ responses: [], reminder: null, reminderRevision: null }),
     readOriginal: async () => { throw Error('Unavailable'); }, save, check: async () => false };
 }

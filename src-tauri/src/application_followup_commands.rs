@@ -4,6 +4,8 @@ use crate::{
         ApplicationFollowup, ApplicationReminder, FollowupError, FollowupReceipt, FollowupRequest,
         FollowupStore, OriginalApplication,
     },
+    controlled_portal,
+    goal_agent::sent_applications::{self, SentApplications},
     goal_store::GoalStore,
 };
 use serde::{Deserialize, Serialize};
@@ -40,8 +42,11 @@ struct HistoryApplication {
 
 #[derive(Serialize)]
 pub(crate) struct History {
+    /// Attempts at the test portal.
     applications: Vec<HistoryApplication>,
     reminders: Option<BTreeMap<String, ApplicationReminder>>,
+    /// Gmail and browser applications, or nothing when they cannot be read.
+    sent: Option<SentApplications>,
 }
 
 #[derive(Serialize)]
@@ -80,38 +85,44 @@ async fn local<T: Send + 'static>(
         .map_err(|_| FollowupError::StoreUnavailable)?
 }
 
+pub(crate) fn history(dir: &Path) -> Result<History> {
+    let rows = if controlled_portal::lists_attempts(dir) {
+        application_history(dir).map_err(|_| FollowupError::StoreUnavailable)?
+    } else {
+        Vec::new()
+    };
+    let store = FollowupStore::new(dir);
+    let reminders = store.reminders(rows.iter().map(original_binding)).ok();
+    let goals = GoalStore::new(dir);
+    let mut titles = HashMap::new();
+    let applications = rows
+        .into_iter()
+        .map(|original| {
+            let goal_title = titles
+                .entry(original.goal_id.clone())
+                .or_insert_with(|| {
+                    goals
+                        .get_existing_goal(&original.goal_id)
+                        .ok()
+                        .map(|goal| goal.title)
+                })
+                .clone();
+            HistoryApplication {
+                original,
+                goal_title,
+            }
+        })
+        .collect();
+    Ok(History {
+        applications,
+        reminders,
+        sent: sent_applications::read(dir).ok(),
+    })
+}
+
 #[tauri::command]
 pub(crate) async fn list_application_followup_history(app: AppHandle) -> Result<History> {
-    local(app, |dir| {
-        let rows = application_history(dir).map_err(|_| FollowupError::StoreUnavailable)?;
-        let store = FollowupStore::new(dir);
-        let reminders = store.reminders(rows.iter().map(original_binding)).ok();
-        let goals = GoalStore::new(dir);
-        let mut titles = HashMap::new();
-        let applications = rows
-            .into_iter()
-            .map(|original| {
-                let goal_title = titles
-                    .entry(original.goal_id.clone())
-                    .or_insert_with(|| {
-                        goals
-                            .get_existing_goal(&original.goal_id)
-                            .ok()
-                            .map(|goal| goal.title)
-                    })
-                    .clone();
-                HistoryApplication {
-                    original,
-                    goal_title,
-                }
-            })
-            .collect();
-        Ok(History {
-            applications,
-            reminders,
-        })
-    })
-    .await
+    local(app, history).await
 }
 
 #[tauri::command]

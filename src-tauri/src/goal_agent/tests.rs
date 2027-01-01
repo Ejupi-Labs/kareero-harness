@@ -2804,11 +2804,26 @@ pub(crate) fn exercise_companion_claim(
             .unwrap()
             .unwrap()
     };
+    // The browser forms under Today, Applications: state, documents and title.
+    let listed_forms = || {
+        use super::sent_applications::{self, Record};
+        sent_applications::read(root)
+            .unwrap()
+            .applications
+            .into_iter()
+            .filter_map(|row| match row.record {
+                Record::FormPage { packet } => Some((row.confirmed, packet, row.role.is_some())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
     let claimed = companion_application::claim(root, &goal, &submission, || Ok(binding.clone()))
         .unwrap()
         .unwrap();
     assert_eq!(claimed.state, State::Uncertain);
     assert_eq!(shared_claim(), (goal.clone(), "portal".into(), 0));
+    // The stopped placement before it is not listed.
+    assert_eq!(listed_forms(), [(false, binding.packet.clone(), true)]);
     assert!(
         companion_application::claim(root, &goal, &submission, || {
             panic!("exact replay cannot rebind the browser")
@@ -2841,6 +2856,7 @@ pub(crate) fn exercise_companion_claim(
     assert_eq!(done.state, State::Confirmed);
     assert_eq!(done.confirmation, Some(evidence.clone()));
     assert_eq!(shared_claim(), (goal.clone(), "portal".into(), 1));
+    assert_eq!(listed_forms(), [(true, binding.packet.clone(), true)]);
     // The page of these documents shows the record and opens no new form.
     let submitted = ways(Browser::Paired);
     assert!(submitted.form == Form::AttemptRecorded);

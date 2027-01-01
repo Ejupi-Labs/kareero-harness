@@ -2,7 +2,9 @@ import { newGoalId } from './local-goals';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
 import { holdTypedForm } from './unsaved-wording-departure';
 import { revealWorkspaceControl } from './workspace-focus';
-import type { ApplicationFollowupAdapter, ApplicationSummary, Followup, FollowupChange, FollowupRequest } from './local-application-followup';
+import { buttonLabels } from './application-ways';
+import type { PacketOperation } from './campaign-document-packet';
+import type { ApplicationFollowupAdapter, ApplicationSummary, Followup, FollowupChange, FollowupRequest, SentApplication, SentApplications } from './local-application-followup';
 import './application-followup.css';
 
 const delivery = {
@@ -11,6 +13,18 @@ const delivery = {
   stopped: 'Stopped. No confirmed delivery.',
   unconfirmed: 'Delivery is unconfirmed.',
   sent: 'Sent. The destination confirmed this application.',
+};
+const sentBy: Record<SentApplication['listed'], string> = {
+  goal_applications: 'Sent through Gmail after your review.',
+  gmail_approvals: 'Sent through Gmail by an automatic approval.',
+  form_page: 'Submitted with a browser form.',
+};
+/** The screens which hold the records of Gmail and browser applications. */
+export type SentApplicationRecords = {
+  /** Open the goal which holds the record of a Gmail application. */
+  open(record: SentApplication, opener: HTMLButtonElement): void;
+  /** The browser form page of these saved documents, or null when they cannot be read. */
+  readForm(packet: PacketOperation): Promise<null | ((host: HTMLElement, back: () => void) => { dispose(): void })>;
 };
 const utc = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC'});
 /** The fields of the two forms which differ from what is saved. */
@@ -22,7 +36,8 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
   let observing: { attemptId: string; refresh: () => void } | null = null;
   // The words of a refused save, until a form shows them again.
   const refused = new Map<string, Typed>();
-  return function mount(host: HTMLElement, backToToday: () => void, workspace?: Pick<CvDraftWorkspace, 'holdLeave'>) {
+  return function mount(host: HTMLElement, backToToday: () => void, workspace?: Pick<CvDraftWorkspace, 'holdLeave'>,
+    records?: SentApplicationRecords) {
     const doc = host.ownerDocument;
     function make<K extends keyof HTMLElementTagNameMap>(tag: K, copy = '') {
       const node = doc.createElement(tag);
@@ -86,23 +101,111 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
       revealWorkspaceControl(target, label instanceof HTMLLabelElement && label.control === target ? label : row ?? feedback);
     }
     body.addEventListener('focusin', revealEntry);
-    let shown = 20;
+    let shown = 20, sentShown = 20;
+    // The browser form page opened from a row, which stands in the place of the list.
+    let formPage: { view: { dispose(): void }; place: HTMLElement } | null = null;
+    function closeForm() {
+      formPage?.view.dispose();
+      formPage?.place.remove();
+      formPage = null;
+    }
+    // Rows of automatic approvals have no identity of their own here, so their place stands for one.
+    const sentKey = (item: SentApplication, index: number) => item.goalId + ':' + (item.listed === 'goal_applications'
+      ? item.applicationId : item.listed === 'form_page' ? item.packet.packetVersionId : index);
+    /** The rows of the Gmail and browser applications and what could not be read of them. */
+    function sentSection(sent: SentApplications | null, returnTo: string | undefined, controls: Map<string, HTMLButtonElement>,
+      redraw: (refocus?: string) => void, headed: boolean) {
+      const area = make('section');
+      if (headed) area.append(make('h2', 'Gmail and browser applications'));
+      if (!sent) {
+        area.append(make('p', 'Kareero could not read your Gmail and browser applications. Try reading them again. Before you apply to a job again, check the sent mail of your Gmail account.'));
+      } else {
+        for (const goal of sent.unreadableGoals) {
+          area.append(make('p', 'Kareero could not read the applications of ' + (goal === null ? 'one of your goals' : 'your goal “' + goal + '”')
+            + ', so they are not shown here. Before you apply to one of its jobs again, check the sent mail of your Gmail account.'));
+        }
+      }
+      if (!sent || sent.unreadableGoals.length) {
+        area.append(actions(button('Try reading applications again', () => void list(returnTo))));
+      }
+      if (!sent?.applications.length) return area;
+      const rows = make('ul');
+      rows.className = 'application-list';
+      sent.applications.slice(0, sentShown).forEach((item, index) => {
+        const row = make('li');
+        const name = make('p', (item.role ?? 'Saved job') + ' · ' + (item.goalTitle || 'Saved goal'));
+        name.id = 'sent-application-' + index;
+        const state = make('p', sentBy[item.listed] + (item.confirmed ? ' Confirmed as sent.' : ' Not confirmed as sent.'));
+        state.id = name.id + '-state';
+        row.append(name, state);
+        if (records) {
+          const key = sentKey(item, index);
+          const control = button(buttonLabels[item.listed], () => {
+            if (item.listed === 'form_page') void openForm(item.packet, key);
+            else records.open(item, control);
+          });
+          control.setAttribute('aria-describedby', name.id + ' ' + state.id);
+          controls.set(key, control);
+          row.append(control);
+        }
+        rows.append(row);
+      });
+      area.append(rows);
+      if (sentShown < sent.applications.length) {
+        area.append(actions(button('Show more Gmail and browser applications', () => {
+          const first = sentShown;
+          sentShown += 20;
+          redraw(sentKey(sent.applications[first], first));
+        })));
+      }
+      return area;
+    }
+    let openingForm = false;
+    async function openForm(packet: PacketOperation, key: string) {
+      if (openingForm || !records) return;
+      openingForm = true;
+      const owner = generation;
+      status.textContent = 'Opening that browser form…';
+      let mountForm: Awaited<ReturnType<SentApplicationRecords['readForm']>> = null;
+      try { mountForm = await records.readForm(packet); }
+      catch { /* Said below. */ }
+      openingForm = false;
+      if (!current(owner)) return;
+      if (!mountForm) {
+        status.textContent = 'Kareero could not open that browser form, because it could not read its saved documents. Try again.';
+        return;
+      }
+      generation++;
+      status.textContent = '';
+      body.replaceChildren();
+      const place = make('div');
+      host.append(place);
+      formPage = { place, view: mountForm(place, () => void list(key)) };
+    }
     async function list(returnTo?: string) {
       const owner = ++generation;
       observing = null;
       forms = null;
       const previous = doc.activeElement;
+      closeForm();
       heading.textContent = 'Applications';
       status.textContent = 'Reading applications on this device…';
       body.replaceChildren(actions(button('Back to Today', backToToday)));
       try {
-        const {applications, reminders} = await api.list();
+        const {applications, reminders, sent} = await api.list();
         if (!current(owner)) return;
         status.textContent = reminders === null ? 'Reminders are unavailable.' : '';
-        function renderPage(start: number, refocus?: string) {
+        function renderPage(start: number, refocus?: string, shownMore = false) {
           const rows = make('ul');
           const controls = new Map<string, HTMLButtonElement>();
           rows.className = 'application-list';
+          const withSent = !sent || sent.applications.length > 0 || sent.unreadableGoals.length > 0;
+          const parts: HTMLElement[] = [];
+          if (withSent) parts.push(sentSection(sent, returnTo, controls, key => renderPage(0, key, true), applications.length > 0));
+          if (applications.length) {
+            if (withSent) parts.push(make('h2', 'Test portal attempts'));
+            parts.push(rows);
+          } else if (!withSent) parts.push(make('p', 'No applications recorded yet.'));
           applications.slice(0, shown).forEach((attempt, index) => {
             const row = make('li');
             const control = button(attempt.role + ' · ' + (attempt.goalTitle || 'Saved goal') + ' · attempt ' + (index + 1),
@@ -123,9 +226,9 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
             shown += 20;
             renderPage(first);
           }));
-          body.replaceChildren(applications.length ? rows : make('p', 'No applications recorded yet.'), footer);
+          body.replaceChildren(...parts, footer);
           const target = refocus ? controls.get(refocus) : start > 0 ? controls.get(applications[start]?.attemptId) : undefined;
-          if (start > 0) target?.focus();
+          if (start > 0 || shownMore) target?.focus();
           else focusAfter(previous, target || heading);
         }
         renderPage(0, returnTo);
@@ -443,6 +546,7 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
     }
     void list();
     return {dispose() {
+      closeForm();
       unsaved.dispose();
       active = false;
       generation++;

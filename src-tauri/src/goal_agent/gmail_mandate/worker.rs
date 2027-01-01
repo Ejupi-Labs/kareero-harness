@@ -1083,6 +1083,16 @@ pub(crate) mod tests {
     /// Whether the ways to apply name this application under the approvals.
     fn listed_under_approvals(root: &Path, goal: Uuid, posting: &str, confirmed: bool) -> bool {
         use crate::goal_agent::application_ways::{Job, Listed, earlier};
+        use crate::goal_agent::sent_applications::{self, Record};
+        // Applications under Today lists it with the same state.
+        let sent = sent_applications::read(root).unwrap();
+        assert!(sent.unreadable_goals.is_empty());
+        assert!(sent.applications.iter().any(|row| {
+            row.record == Record::GmailApprovals
+                && row.goal_id == goal.to_string()
+                && row.confirmed == confirmed
+                && row.role.is_some()
+        }));
         let job = Job::posting(history::posting_key("greenhouse:synthetic", posting).unwrap());
         matches!(
             earlier(root, &job).applications.as_slice(),

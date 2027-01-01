@@ -6,6 +6,7 @@ import type { GoalAdapter } from './local-goals';
 
 const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const timestamp = '2026-12-01T22:00:00Z';
+const noneSent = {applications: [], unreadableGoals: []};
 const approved = {
   attemptId: id(1), previewId: id(2), goalId: id(3), goalTitle: 'Campus internship',
   vacancyId: 'original-campus-listing', packetVersion: id(4), role: 'Data intern',
@@ -49,7 +50,7 @@ function mount(call: (command: string, args?: unknown) => Promise<unknown>) {
 
 test('normal Today route distinguishes original packet versions, receipt, and an unavailable reminder read', async () => {
   const call = vi.fn(async (command: string, args?: unknown) => {
-    if (command === 'list_application_followup_history') return {applications: [approved, uncertainty], reminders: null};
+    if (command === 'list_application_followup_history') return {applications: [approved, uncertainty], reminders: null, sent: noneSent};
     if (command === 'get_application_followup') {
       const expected = (args as {input: {attemptId: string; previewId: string}}).input;
       return {...expected, followup: blank};
@@ -79,7 +80,7 @@ test('one ambiguous response save keeps the note and checks the exact original o
   let reads = 0;
   let original: unknown;
   const call = vi.fn(async (command: string, args?: unknown) => {
-    if (command === 'list_application_followup_history') return {applications: [approved], reminders: {}};
+    if (command === 'list_application_followup_history') return {applications: [approved], reminders: {}, sent: noneSent};
     if (command === 'get_application_followup') {
       reads++;
       return {attemptId: id(1), previewId: id(2), followup: reads === 1 ? blank
@@ -108,7 +109,7 @@ test('one ambiguous response save keeps the note and checks the exact original o
 
 test('a later or foreign attempt reply cannot render in the currently selected application', async () => {
   const call = vi.fn(async (command: string) => {
-    if (command === 'list_application_followup_history') return {applications: [approved], reminders: {}};
+    if (command === 'list_application_followup_history') return {applications: [approved], reminders: {}, sent: noneSent};
     if (command === 'get_application_followup') return {attemptId: id(8), previewId: id(2),
       followup: {...blank, reminder: {dueOn: '2026-12-20', nextStep: 'Other application'}, reminderRevision: id(30)}};
     throw new Error(command);
@@ -125,7 +126,7 @@ test('an original receipt with a foreign payload or version cannot be shown as s
   const call = vi.fn(async (command: string) => {
     if (command === 'list_application_followup_history') return {applications: [
       {...approved, receipt: {...approved.receipt, payloadSha256: 'b'.repeat(64)}},
-    ], reminders: {}};
+    ], reminders: {}, sent: noneSent};
     throw new Error(command);
   });
   mount(call);
@@ -155,7 +156,7 @@ const original = {
 
 function readerCommands(review: () => Promise<unknown>, followupAvailable = true) {
   return vi.fn(async (command: string, args?: unknown) => {
-    if (command === 'list_application_followup_history') return {applications: [laterAttempt, earlierAttempt], reminders: {}};
+    if (command === 'list_application_followup_history') return {applications: [laterAttempt, earlierAttempt], reminders: {}, sent: noneSent};
     if (command === 'get_application_followup' && followupAvailable) {
       return {...(args as {input: object}).input, followup: blank};
     }
@@ -389,7 +390,7 @@ test('one pending response can settle without retiring an open review or causing
   const recorded = {operationId: id(30), response: 'reply', note, recordedAt: timestamp};
   const call = vi.fn(async (command: string, args?: unknown) => {
     const selection = {attemptId: id(8), previewId: id(9)};
-    if (command === 'list_application_followup_history') return {applications: [laterAttempt, earlierAttempt], reminders: {}};
+    if (command === 'list_application_followup_history') return {applications: [laterAttempt, earlierAttempt], reminders: {}, sent: noneSent};
     if (command === 'get_application_followup') {
       return {...selection, followup: {...blank, responses: saved ? [recorded] : []}};
     }
@@ -465,7 +466,7 @@ test.each(['close', 'back', 'dispose'])('a late approval cannot cross a %s bound
 test('a refused save puts its words back after the application was left and reopened', async () => {
   let refuse: (reason: string) => void = () => {};
   const call = vi.fn(async (command: string) => {
-    if (command === 'list_application_followup_history') return {applications: [approved], reminders: {}};
+    if (command === 'list_application_followup_history') return {applications: [approved], reminders: {}, sent: noneSent};
     if (command === 'get_application_followup') return {attemptId: id(1), previewId: id(2), followup: blank};
     if (command === 'save_application_followup') return new Promise((_, reject) => { refuse = reject; });
     throw new Error(command);
