@@ -20,6 +20,7 @@ Built:
 
 - The `ordinary-store` crate: the file checks, the header reader, the end of a stopped save, the publication of a new store, the three answers about one store, its creator and the one function for the save setting (FR-01 to FR-03, FR-05 except the choice of each caller in way 3, FR-07).
 - The list of saved connections and the action marker: FR-04, FR-06, their part of FR-11 and of FR-14, and the durable rename of the marker. The desktop and `kareero-connection-secret` end their leftovers when they start.
+- The application follow-up and the portal passwords: FR-04, FR-05 and FR-14 for both. A new file is published complete, the passwords at format 2, a format 1 file still upgrades, and a removed password is still overwritten. The follow-up appears and saves, and the passwords are an empty list which takes a new one. A later save of either which was stopped is ended by the next save to that store, and until then a read beside its journal fails. That includes the second of the two saves with which earlier versions set up a password file. The table of FR-09 is what will end it at start.
 
 Not built: every other store of the table below behaves as described under [without the rule](#without-the-rule). There is no `recover_stopped_saves` and no table at start: `kareero-cli` and the campaign worker end only the Agent history, and the desktop ends the Agent history and the two connection files, then starts the scheduler, then recovers the protected stores. The document stores keep their recovery on every opening and the Agent history its own. FR-08, FR-09, FR-10, FR-12, FR-13, FR-15 and FR-16 are not built, and FR-14 only for the stores named above. The [protected stores](#rules-which-stay) and [Panta](contracts/panta-first-use.md) keep their present behaviour.
 
@@ -44,14 +45,12 @@ An ordinary store is a SQLite file in the application's data folder which Kareer
 
 ### Without the rule
 
-The connections now follow the rule, so their row describes earlier versions. Every other row still holds.
+The connections now follow the rule, so their row describes earlier versions. Every other row still holds. The [follow-up and the portal passwords](#what-is-built) follow it too and have no row here.
 
 | Store | Without the rule, after a stopped first save |
 | --- | --- |
 | `career-documents` | An empty file cannot be read. The document list and letter files fail until a plain import. A two-column save records the empty file as an existing store, so its one attempt ends unknown. |
 | `history-mapping-drafts`, `campaign-document-packets`, `campaign-reviewed-materials` | Reads fail until the next save. |
-| `application-followup` | The follow-up cannot be read and, with a journal, cannot be written. The form never appears. |
-| Portal passwords (`portal-credentials/credentials`) | Reads fail, so the page offers no **Add sign-in**. A save from the Linux or macOS terminal repairs it. On Windows nothing does. |
 | `browser-listings` | A file under 100 bytes is refused for reading and writing. |
 | `provider-connections` | An empty file is refused. The page offers no **Set up**. Adding a connection with `kareero-connection-secret` fills it. |
 | `goal-search` | A bare empty file works. With a journal, or partly written tables, a new search answers "unavailable". |
@@ -178,7 +177,7 @@ No macOS job runs these tests. No text may promise anything for macOS about inte
 
 ## What a person sees
 
-These are the words once each part is built; today only the connections behave so. Ordinary stores need no new words for a first save. On Linux and Windows, after a stopped first save the list, form or button is the one of a first use. Nothing is promised here for macOS.
+These are the words once each part is built; today only the connections, the follow-up and the portal passwords behave so. Ordinary stores need no new words for a first save. On Linux and Windows, after a stopped first save the list, form or button is the one of a first use. Nothing is promised here for macOS.
 
 | Store | What the person sees |
 | --- | --- |

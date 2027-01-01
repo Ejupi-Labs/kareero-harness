@@ -18,7 +18,7 @@ Reuse protected terminal input with echo disabled for add and replace. Require a
 
 ## After a stopped first save
 
-A stop during the first save can leave an empty catalog file. Today reading it fails, so the Windows page offers no **Add sign-in** and only a save from the Linux or macOS terminal repairs it. [Finish a stopped first save](../../finish-a-stopped-first-save/spec.md) requires that it reads as an empty list, that the Windows page offers **Add sign-in** and that the Linux terminal adds one (nothing is promised here for macOS), that a new catalog is published complete at format 2, and that a format 1 catalog still upgrades. A removed password must not return after a power cut, so the catalog keeps overwriting deleted data and saves with `synchronous=EXTRA` and `fullfsync`. Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
+A stop during the first save of an earlier version can leave an empty catalog file, or a few tables beside a journal which leads back to nothing. [Finish a stopped first save](../../finish-a-stopped-first-save/spec.md) requires that it reads as an empty list, that the Windows page offers **Add sign-in** and that the Linux terminal adds one (nothing is promised here for macOS), that a new catalog is published complete at format 2, and that a format 1 catalog still upgrades. A removed password must not return after a power cut, so the catalog keeps overwriting deleted data and saves with `synchronous=EXTRA` and `fullfsync`. A catalog with another format number, also 0, is refused and left unchanged. Reading waits for nothing and writes nothing; the next save fills what a stop left. A later save which was stopped is ended by the next save, and until then the list is unavailable.
 
 ## Verification
 
