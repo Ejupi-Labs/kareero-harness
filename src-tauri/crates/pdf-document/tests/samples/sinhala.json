@@ -1,0 +1,33 @@
+{
+ "sample": "sinhala",
+ "script": "Sinhala",
+ "language": "si",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Sinhala"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "නිලූකා වනසිංහ"},
+  {"style": "body", "text": "කාර්යාල කළමනාකාරිනිය, වෙල්මෝරා"},
+  {"style": "heading", "text": "පළපුරුද්ද"},
+  {"style": "body", "text": "2021 - 2026, කාර්යාල කළමනාකාරිනිය, තම්සාරි සමාගම"},
+  {"style": "body", "text": "මම කුඩා කණ්ඩායමක දෛනික වැඩ බලා ගනිමි."},
+  {"style": "body", "text": "මම ඇණවුම් පරීක්ෂා කර පාරිභෝගිකයින්ට පිළිතුරු දෙමි."},
+  {"style": "heading", "text": "අධ්\u200dයාපනය"},
+  {"style": "body", "text": "2018, ව්\u200dයාපාර කළමනාකරණ ඩිප්ලෝමාව, ඕර්වේනා විද්\u200dයාලය"},
+  {"style": "heading", "text": "භාෂා"},
+  {"style": "body", "text": "මට සිංහල සහ ඉංග්\u200dරීසි කතා කළ හැකිය."}
+ ],
+ "letter": [
+  {"style": "title", "text": "නිලූකා වනසිංහ"},
+  {"style": "body", "text": "වෙත: තම්සාරි සමාගම, වෙල්මෝරා"},
+  {"style": "body", "text": "ගරු ශ්\u200dරීමති පෙරේරා මහත්මියනි,"},
+  {"style": "body", "text": "මම ඔබේ සමාගමේ වැඩ කිරීමට කැමැත්තෙමි. මට වසර පහක පළපුරුද්දක් ඇත. මට මාර්තු මාසයේ සිට වැඩ ආරම්භ කළ හැකිය. මම කුඩා කණ්ඩායමක දෛනික වැඩ බලා ගනිමි. මම ඇණවුම් පරීක්ෂා කර පාරිභෝගිකයින්ට පිළිතුරු දෙමි.", "may_wrap": true},
+  {"style": "body", "text": "ඔබේ කාලයට ස්තූතියි."},
+  {"style": "body", "text": "මෙයට විශ්වාසී,"},
+  {"style": "body", "text": "නිලූකා වනසිංහ"}
+ ],
+ "hard_cases": [
+  {"name": "conjunct written with a zero width joiner", "code_points": "U+0DCA U+200D U+0DBB", "document": "cv", "line": 9}
+ ]
+}

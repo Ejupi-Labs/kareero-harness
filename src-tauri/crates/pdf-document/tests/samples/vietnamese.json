@@ -1,0 +1,34 @@
+{
+ "sample": "vietnamese",
+ "script": "Latin",
+ "language": "vi",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "Đặng Thị Mỹ Hạnh"},
+  {"style": "body", "text": "Trưởng phòng hành chính, Velmora"},
+  {"style": "heading", "text": "Kinh nghiệm"},
+  {"style": "body", "text": "2021 - 2026, Trưởng phòng hành chính, Công ty Tamsari"},
+  {"style": "body", "text": "Tôi quản lý công việc hằng ngày của một nhóm nhỏ."},
+  {"style": "body", "text": "Tôi kiểm tra đơn hàng và trả lời khách hàng."},
+  {"style": "heading", "text": "Học vấn"},
+  {"style": "body", "text": "2018, Bằng quản trị kinh doanh, Trường Orvenna"},
+  {"style": "heading", "text": "Ngôn ngữ"},
+  {"style": "body", "text": "Tôi nói tiếng Việt và tiếng Anh."}
+ ],
+ "letter": [
+  {"style": "title", "text": "Đặng Thị Mỹ Hạnh"},
+  {"style": "body", "text": "Gửi Công ty Tamsari, Velmora"},
+  {"style": "body", "text": "Kính gửi bà Lâm,"},
+  {"style": "body", "text": "Tôi muốn làm việc tại công ty của bà. Tôi có năm năm kinh nghiệm. Tôi có thể bắt đầu từ tháng Ba. Tôi quản lý công việc hằng ngày của một nhóm nhỏ. Tôi kiểm tra đơn hàng và trả lời khách hàng.", "may_wrap": true},
+  {"style": "body", "text": "Cảm ơn bà đã dành thời gian."},
+  {"style": "body", "text": "Trân trọng,"},
+  {"style": "body", "text": "Đặng Thị Mỹ Hạnh"}
+ ],
+ "hard_cases": [
+    {"name": "a letter with two marks", "code_points": "U+1ECB", "document": "cv", "line": 0},
+    {"name": "a letter with a horn", "code_points": "U+01B0", "document": "cv", "line": 1}
+  ]
+}

@@ -1,0 +1,34 @@
+[package]
+# The code. The font files under `fonts/` are under the licence in `fonts/OFL.txt`.
+license = "AGPL-3.0-only"
+name = "pdf-document"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+krilla = { version = "=0.8.2", default-features = false }
+parley = { version = "=0.14.0", default-features = false, features = ["std", "complex-scripts"] }
+# The part of parley which says where letters start and which way they run.
+parley_engine = { version = "=0.14.0", default-features = false, features = ["std", "complex-scripts"] }
+skrifa = "=0.42.1"
+icu_properties = "=2.4.0"
+write-fonts = "=0.48.1"
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+miniz_oxide = "0.9"
+serde_json = "1"
+# The pages as images. Without its features it holds no font and no character
+# table of its own.
+hayro-svg = { version = "=0.10.0", default-features = false }
+# The version with which the images are drawn, to try the outlines before.
+drawing-skrifa = { package = "skrifa", version = "=0.50.0" }
+
+[build-dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+sha2 = "0.10"
+hayro-cmap = { version = "=0.1.2", default-features = false }
+hayro-syntax = { version = "=0.10.0", default-features = false, features = ["std"] }
+
+[workspace]

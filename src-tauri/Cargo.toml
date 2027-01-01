@@ -16,7 +16,7 @@ protected-employer-discovery = ["verified-employer-openings"]
 
 [workspace]
 members = ["crates/ordinary-store", "crates/listing-inbox", "crates/controlled-portal", "crates/windows-distribution", "crates/provider-connections", "crates/campaign-launcher", "crates/cv-photo"]
-exclude = ["crates/panta-source", "crates/private-sqlite"]
+exclude = ["crates/panta-source", "crates/private-sqlite", "crates/pdf-document"]
 default-members = ["."]
 resolver = "3"
 

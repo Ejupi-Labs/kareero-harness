@@ -1,0 +1,33 @@
+{
+ "sample": "armenian",
+ "script": "Armenian",
+ "language": "hy",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Armenian"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "Անահիտ Անտառյան"},
+  {"style": "body", "text": "Գրասենյակի կառավարիչ, Վելմորա"},
+  {"style": "heading", "text": "Աշխատանքային փորձ"},
+  {"style": "body", "text": "2021 - 2026, Գրասենյակի կառավարիչ, Թամսարի ընկերություն"},
+  {"style": "body", "text": "Ես ղեկավարում եմ փոքր թիմի ամենօրյա աշխատանքը։"},
+  {"style": "body", "text": "Ես ստուգում եմ պատվերները և պատասխանում հաճախորդներին։"},
+  {"style": "heading", "text": "Կրթություն"},
+  {"style": "body", "text": "2018, Բիզնեսի կառավարման դիպլոմ, Օրվենա քոլեջ"},
+  {"style": "heading", "text": "Լեզուներ"},
+  {"style": "body", "text": "Ես խոսում եմ հայերեն և անգլերեն։"}
+ ],
+ "letter": [
+  {"style": "title", "text": "Անահիտ Անտառյան"},
+  {"style": "body", "text": "Ում՝ Թամսարի ընկերություն, Վելմորա"},
+  {"style": "body", "text": "Հարգելի տիկին Մարիամ,"},
+  {"style": "body", "text": "Ես ցանկանում եմ աշխատել ձեր ընկերությունում։ Ես ունեմ հինգ տարվա փորձ։ Ես կարող եմ աշխատանքը սկսել մարտից։ Ես ղեկավարում եմ փոքր թիմի ամենօրյա աշխատանքը։ Ես ստուգում եմ պատվերները և պատասխանում հաճախորդներին։", "may_wrap": true},
+  {"style": "body", "text": "Շնորհակալություն ձեր ժամանակի համար։"},
+  {"style": "body", "text": "Հարգանքով՝"},
+  {"style": "body", "text": "Անահիտ Անտառյան"}
+ ],
+ "hard_cases": [
+    {"name": "the ligature of ech and yiwn", "code_points": "U+0587", "document": "cv", "line": 5}
+  ]
+}
