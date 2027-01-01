@@ -231,6 +231,16 @@ impl Receipt {
     pub(crate) fn members(&self) -> &[Member] {
         &self.binding.members
     }
+    pub(crate) fn scope(&self) -> Result<Scope, Error> {
+        self.binding.scope()
+    }
+    pub(crate) fn assessment_id(&self) -> Uuid {
+        self.binding.assessment_id
+    }
+    /// The address of the posting as it was checked for these documents.
+    pub(crate) fn posting_address(&self) -> Option<&str> {
+        self.binding.eligibility["observationRevision"]["sourceUrl"].as_str()
+    }
 
     pub(crate) fn allows_channel_context(&self, root: &Path) -> Result<bool, Error> {
         if self.binding.local_preparation.is_some() {

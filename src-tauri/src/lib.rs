@@ -874,6 +874,8 @@ pub fn run() {
             application_commands::fence_application_send,
             application_commands::retry_application_send,
             application_commands::list_application_history,
+            application_commands::describe_application_ways,
+            application_commands::open_application_posting,
             application_followup_commands::list_application_followup_history,
             application_followup_commands::get_application_followup,
             application_followup_commands::save_application_followup,

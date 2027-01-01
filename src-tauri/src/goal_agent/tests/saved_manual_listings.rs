@@ -9,7 +9,12 @@ const POSTING_URL: &str =
     "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1";
 const EXCERPT: &str = "SYNTHETIC_MANUAL_EXCERPT <b>Retained as written</b>";
 
-fn manual(f: &Fixture, goal: Option<&str>, title: &str, employer: Option<String>) -> ManualListing {
+pub(super) fn manual(
+    f: &Fixture,
+    goal: Option<&str>,
+    title: &str,
+    employer: Option<String>,
+) -> ManualListing {
     let store = ListingStore::new(f.root());
     let listing = store
         .save(ReviewedListing {
@@ -31,7 +36,7 @@ fn manual(f: &Fixture, goal: Option<&str>, title: &str, employer: Option<String>
     }
 }
 
-fn manual_id(listing: &ManualListing) -> String {
+pub(super) fn manual_id(listing: &ManualListing) -> String {
     format!("manual:{}", listing.listing_id)
 }
 

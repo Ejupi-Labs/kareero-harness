@@ -1080,6 +1080,17 @@ pub(crate) mod tests {
         assert_eq!(state["status"], "idle");
     }
 
+    /// Whether the ways to apply name this application under the approvals.
+    fn listed_under_approvals(root: &Path, goal: Uuid, posting: &str, confirmed: bool) -> bool {
+        use crate::goal_agent::application_ways::{Job, Listed, earlier};
+        let job = Job::posting(history::posting_key("greenhouse:synthetic", posting).unwrap());
+        matches!(
+            earlier(root, &job).applications.as_slice(),
+            [Listed::GmailApprovals(sent)]
+                if sent.goal_id == goal.to_string() && sent.confirmed == confirmed
+        )
+    }
+
     struct SyntheticMail {
         id: String,
         generation: String,
@@ -2879,6 +2890,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(unknown["status"], "uncertain");
+        assert!(listed_under_approvals(root, goal, "42", false));
         assert!(next_ready(root, at + 900).unwrap().is_none());
         assert!(
             run(root, &second, &mail, clock, |claim| Some(claim()))
@@ -2892,6 +2904,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(accepted["status"], "connector_accepted");
+        assert!(listed_under_approvals(root, goal, "43", true));
         assert!(next_ready(root, at + 2000).unwrap().is_none());
         let capped = Store::new(root)
             .read_history(|conn| load(conn, &id))
