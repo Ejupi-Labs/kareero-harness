@@ -130,13 +130,15 @@ pub fn end_stopped_save(root: &Path, leaf: &str, application_id: i64) -> Result<
     )
 }
 
-/// How long all tries to end a leftover wait for busy files.
+/// How long the tries to end a leftover go on after the first busy answer.
 const ENDING: Duration = Duration::from_millis(500);
 /// How long one try of them waits.
 const ONE_TRY: Duration = Duration::from_millis(100);
 
 pub(crate) fn end_by_rule(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Refusal> {
-    let deadline = Instant::now() + ENDING;
+    // Set by the first busy answer. A slow first try, such as one during which
+    // the other process is slow to end, takes nothing from the tries after it.
+    let mut deadline = None;
     loop {
         // Only this refusal can come from another process ending the same
         // leftover while this one looks.
@@ -145,11 +147,15 @@ pub(crate) fn end_by_rule(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Re
             leaf,
             |ended| *ended != Err(Refusal::Unrecognized),
             || {
-                let left = deadline.saturating_duration_since(Instant::now());
+                let left = deadline.map_or(ONE_TRY, |deadline: Instant| {
+                    deadline.saturating_duration_since(Instant::now())
+                });
                 end_once(root, leaf, rule, left.min(ONE_TRY))
             },
         );
-        if ended != Err(Refusal::Busy) || Instant::now() >= deadline {
+        if ended != Err(Refusal::Busy)
+            || Instant::now() >= *deadline.get_or_insert_with(|| Instant::now() + ENDING)
+        {
             return ended;
         }
         // Two processes which end the same leftover can each hold what the

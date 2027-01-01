@@ -1285,6 +1285,32 @@ describe('a change which could not be recorded', () => {
     expect(ui.element('native-edit','api-key')?.getAttribute('aria-disabled')).toBeNull();
     ui.controller.dispose();
   });
+
+  it('keeps saying it of older connections whose review could not be saved', async () => {
+    let sent = '', acknowledged = false;
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name, args) => {
+      const input = args?.input as {requestId:string|null};
+      if (name === 'get_provider_catalog_state') return Promise.resolve('legacyReconnectionRequired');
+      if (name === 'get_secret_entry') return Promise.resolve(windowEntry);
+      const result = () => ({requestId: sent, outcome:'not_started', connection:null});
+      // The first clearing of the marker fails.
+      if (name === 'acknowledge_provider_connection_action') { const cleared = acknowledged; acknowledged = true; return Promise.resolve(cleared ? {requestId:null,state:'none',result:null} : {requestId:sent,state:'unknown',result:null}); }
+      if (name === 'read_provider_connection_action') return Promise.resolve(sent ? {requestId:sent,state:'settled',result: result()} : {requestId:null,state:'none',result:null});
+      sent = input.requestId!;
+      return Promise.resolve(result());
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), createNativeConnectionActions(invoke)));
+    const settle = async () => { for (let i = 0; i < 4; i++) await tick(); };
+    const message = () => ui.host.querySelector('.feedback p')?.textContent ?? '';
+    await settle();
+    ui.click('legacy-review'); ui.click('legacy-confirm'); await settle();
+    expect(message()).toContain('The review could not be confirmed.');
+    ui.click('native-recover'); await settle();
+    expect(message()).toContain(sentence);
+    ui.click('native-ack'); await settle();
+    expect(message()).toContain(sentence); expect(message()).toContain('You can make another change.');
+    ui.controller.dispose();
+  });
 });
 
 describe('a secret which may remain beside a list which cannot be read', () => {
@@ -1340,6 +1366,23 @@ describe('a secret which may remain beside a list which cannot be read', () => {
     const ui = await unreadable(() => settled('revocation_unconfirmed_left_in_store'));
     expect(ui.message()).toContain(remains);
     expect(ui.message()).toContain('Google did not confirm the revocation, so remove Kareero’s access in your Google Account.');
+    ui.controller.dispose();
+  });
+
+  it('says that a change was not made, with the result and after a refresh', async () => {
+    const ui = await unreadable();
+    await ui.answer('not_started');
+    const sentence = 'Kareero could not use its own record of connection changes, so it did not make this change.';
+    expect(ui.message()).toContain(sentence);
+    ui.click('refresh'); await ui.settle();
+    expect(ui.message()).toContain('Connection status is unavailable.'); expect(ui.message()).toContain(sentence);
+    ui.controller.dispose();
+  });
+
+  it('says that Google did not confirm a revocation which left nothing', async () => {
+    const ui = await unreadable(() => settled('revocation_unconfirmed'));
+    expect(ui.message()).toContain('Google did not confirm the revocation, so remove Kareero’s access in your Google Account.');
+    expect(ui.message()).not.toContain('may remain');
     ui.controller.dispose();
   });
 

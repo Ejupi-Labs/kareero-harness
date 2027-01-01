@@ -377,12 +377,13 @@ export function createConnectionSettings(options: {
     if ((resolvedResult.outcome === 'disconnected' || resolvedResult.outcome === 'revoked') && (nativePending.action.kind === 'disconnect' || nativePending.action.kind === 'revoke')) { const id = nativePending.action.id; return !value.entries.some(row => row.id === id); }
     return true;
   };
-  // What is said of the password store while the list cannot show what is saved.
-  const mayRemain = () => {
+  // What is certain of a result while the list cannot show what is saved.
+  const knownWithoutList = () => {
     const outcome = (resolvedResult ?? recoveredResult)?.outcome;
-    if (!outcome?.endsWith('left_in_store')) return '';
-    return ` An entry may remain ${inStore}: Kareero could not remove it, or kept it on purpose. Delete nothing there until the connections are shown again.` +
-      (outcome === 'revocation_unconfirmed_left_in_store' ? ' Google did not confirm the revocation, so remove Kareero’s access in your Google Account.' : '');
+    if (outcome === 'not_started') return ` ${resultMessages.not_started}`;
+    const kept = outcome?.endsWith('left_in_store')
+      ? ` An entry may remain ${inStore}: Kareero could not remove it, or kept it on purpose. Delete nothing there until the connections are shown again.` : '';
+    return kept + (outcome?.startsWith('revocation_unconfirmed') ? ' Google did not confirm the revocation, so remove Kareero’s access in your Google Account.' : '');
   };
   const refresh = async (allowBusy = false, callerAnnounces = false) => {
     if (disposed || loading || (markerReading && !allowBusy) || (busy && !uncertain && !allowBusy)) return false;
@@ -417,7 +418,12 @@ export function createConnectionSettings(options: {
     if (catalog === 'legacyReconnectionRequired') {
       olderInventory = true;
       data = result; inventoryReviewed = !!result && (!!recoveryId || resolvedNative) && agreesWithResult(result); uncertain = !result || actionUnconfirmed || busy || !markerReady;
-      message = !result ? 'Older connection status is unavailable. Try again.' + mayRemain() : uncertain ? 'A previous action needs review. Older connections require new setup.' : 'Older connections need a new setup.';
+      // A known result is said here too, as beside the current list.
+      const known = resolvedNative ? notice : recoveryState === 'settled' ? recoveredNotice : '';
+      message = !result ? 'Older connection status is unavailable. Try again.' + knownWithoutList()
+        : resolvedNative && !inventoryReviewed ? 'Current connection status does not match the action result. Refresh it before continuing.'
+        : known ? known + ' Review the current connections before continuing.'
+        : uncertain ? 'A previous action needs review. Older connections require new setup.' : 'Older connections need a new setup.';
       render(); announce(message); return !!result;
     }
     if (result) {
@@ -430,7 +436,7 @@ export function createConnectionSettings(options: {
         : recoveredNotice && recoveryState === 'settled' ? recoveredNotice + ' Review the current connections before continuing.'
         : uncertain ? 'Status refreshed. The previous action remains unconfirmed.' : 'Connection status updated.';
     }
-    else { uncertain = true; message = 'Connection status is unavailable. Try again.' + mayRemain(); }
+    else { uncertain = true; message = 'Connection status is unavailable. Try again.' + knownWithoutList(); }
     render();
     // The page which shows a known result announces it once, after this read.
     if (!callerAnnounces) announce(message);
@@ -593,7 +599,7 @@ export function createConnectionSettings(options: {
     ++readSerial; loading = false;
     const read = await refresh(true, true);
     if (disposed || nativePending !== pending || owner !== epoch) return;
-    message = !read ? 'The action returned a result, but connection status could not be refreshed.' + mayRemain() : !inventoryReviewed ? 'Current connection status does not match the action result. Refresh it before continuing.' : notice + (reviewNeeded ? ' Review the current connections before continuing.' : ''); render(); announce(message);
+    message = !read ? 'The action returned a result, but connection status could not be refreshed.' + knownWithoutList() : !inventoryReviewed ? 'Current connection status does not match the action result. Refresh it before continuing.' : notice + (reviewNeeded ? ' Review the current connections before continuing.' : ''); render(); announce(message);
     if (read && inventoryReviewed && !reviewNeeded && host) await acknowledgeMarker(pending.requestId, true);
   };
   const startNative = (action: ConnectionAction) => {

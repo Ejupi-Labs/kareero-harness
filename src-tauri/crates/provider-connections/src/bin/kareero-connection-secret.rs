@@ -1149,6 +1149,20 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_change_which_was_not_started_says_so_and_is_cleared() {
+        let _gate = ONE_AT_A_TIME.lock().await;
+        let (_folder, invocation) = profile();
+        for success in ["configured", "disconnected"] {
+            let mut result = local(&invocation.path).await;
+            result.outcome = "not_started";
+            result.connection = None;
+            let said = conclude(&invocation, result, success, None, Service::OpenAi).unwrap_err();
+            assert!(said.contains("so it did not make this change"), "{said}");
+            assert_eq!(marked(&invocation.path), None);
+        }
+    }
+
     #[test]
     fn a_printed_command_names_the_program_and_store_as_they_were_given() {
         let invocation = Invocation {

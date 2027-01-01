@@ -864,6 +864,27 @@ fn a_busy_end_of_a_stopped_save_is_tried_again() {
     assert_eq!(files(root).len(), 1);
 }
 
+/// The time which the first try takes, such as for a slow process to end, is not
+/// taken from the tries after it.
+#[test]
+fn a_busy_end_is_tried_again_after_a_slow_first_try() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = store(KINDS[0]);
+    assert_eq!(store.create(root, tables), Ok(Created::New));
+    if !store.owner_only {
+        mode(&root.join(LEAF), 0o644);
+    }
+    let second = Second::start(root, KINDS[0], "save", Some(Stop::PagesWritten), false);
+    ordinary_store::pause::after_the_next_look(move || {
+        second.kill();
+        // Longer than all the tries after it take together.
+        std::thread::sleep(Duration::from_millis(700));
+    });
+    assert_eq!(store.end_stopped_save(root), Ok(()));
+    assert_eq!(files(root).len(), 1);
+}
+
 #[test]
 fn the_save_setting_is_extra_with_a_full_sync() {
     let dir = tempfile::tempdir().unwrap();
