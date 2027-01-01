@@ -25,6 +25,20 @@ Launch under the same account and open Settings, then **Writing preferences**. R
 
 Start another ordinary process with the same account and roots. Open Settings and Writing preferences and discover the current direction. Activate **View source**, verify the original wording, language and attribution, then return to its opener. Activate **Check last change** and compare the original result. Close normally without another Save or enrollment.
 
+## Say what a confirmation showed
+
+A hosted run once did not see the confirmed applicant after **Confirm this applicant**, and the same source passed on another run. Its result could not tell a slow save from a refusal, so the cause is not known. The page waits ten seconds for the save. After that it says that setup could not yet be confirmed, offers **Check applicant setup** and ignores the late reply, so a longer wait in the check cannot turn that page into a confirmed one. The check keeps its wait.
+
+After each press of **Confirm this applicant**, whether the route passes or fails, its result records:
+
+- which sentence the page showed, as one name from a fixed list, and whether it was inside the window;
+- the furthest step which saving had reached on disk, as one name from a fixed list;
+- the milliseconds from the press until the page was read, and until the last write below the two applicant record folders, or nothing when none was written.
+
+The sentences are: confirmed with writing ready, confirmed with writing unavailable, confirmed without a restart check, confirmed alone, not yet confirmed, still confirming, not verified, not pressed and none of these. The steps are: nothing written, enrollment started, enrollment recorded, writing store started, writing store recorded and unreadable. No text from the page, name, workspace code, path or file content is recorded. Recording never changes the route's outcome or reason.
+
+Verify with synthetic page trees and synthetic record folders: each sentence and step is named, a result holding any other value is rejected, and a failed confirmation keeps its reason and carries the record.
+
 ## Keep the person and writing direction in view
 
 The installed profile reached the empty writing state with both a new applicant and one with an existing fact. It stopped before confirming review in both cases. Continue to require every original positive observation, including the complete approved wording, applicant, scope, language and later cold source. A writing direction is independent from a draft to a followed company.
