@@ -37,11 +37,14 @@ function editor(initial: CvPhotoState = off) {
     check: vi.fn<CvPhotoService['check']>().mockRejectedValue(new Error('Unexpected check')),
     cancel: vi.fn<CvPhotoService['cancel']>().mockResolvedValue(undefined),
     retire: vi.fn<CvPhotoService['retire']>(),
+    finish: vi.fn<CvPhotoService['finish']>(),
   } satisfies CvPhotoService;
   const onChange = vi.fn<(state: CvPhotoState | null) => void>();
   const onBusy = vi.fn<(busy: boolean) => void>();
+  const onRemovalSaid = vi.fn<(generation: string) => void>();
   let active = true;
-  const close = mountCvPhotoEditor(host, { service, active: () => active, makeId: () => requestId, onChange, onBusy });
+  const close = mountCvPhotoEditor(host, { service, active: () => active, makeId: () => requestId, onChange, onBusy,
+    onRemovalSaid });
   closers.add(close);
   function button(label: string) {
     return [...host.querySelectorAll('button')].find(item => !item.closest('[hidden]') && item.textContent === label);
@@ -58,7 +61,7 @@ function editor(initial: CvPhotoState = off) {
   function frame() {
     return [...host.querySelectorAll('svg[viewBox]')].find(item => !item.closest('[hidden]'))?.getAttribute('viewBox');
   }
-  return { host, service, onChange, onBusy, button, click, mode, frame,
+  return { host, service, onChange, onBusy, onRemovalSaid, button, click, mode, frame,
     retire() { active = false; close(); closers.delete(close); } };
 }
 
@@ -168,8 +171,10 @@ it('blocks review during an unknown mutation while Check uses the exact original
 const stillContained = ' Any preview or file you already made with the earlier photo still contains it.';
 const replacedWords = 'Photo confirmed for this CV. Kareero keeps the earlier photo so you can undo. ' +
   'Your next photo change deletes it.' + stillContained;
-const removedWords = 'Photo removed from this CV. Undo can bring it back. ' +
-  'Choosing another photo deletes the copy kept for this CV.' + stillContained;
+const removedWords = 'Photo removed from this CV. Undo can bring it back while you compare layouts. ' +
+  'When you leave this page, Kareero deletes the copy kept for this CV.' + stillContained;
+const keptWords = 'A photo you removed is still kept for this CV. Undo can bring it back. ' +
+  'When you leave this page, Kareero deletes this copy.';
 
 it('names Undo and the earlier previews after a replacement or a removal, and after neither otherwise', async () => {
   const other: CvPhoto = { ...photo, assetId: '5f0b3a52-9f0b-4a52-bb0f-61a0f6a9d2c4' };
@@ -194,6 +199,33 @@ it('names Undo and the earlier previews after a replacement or a removal, and af
   f.service.change.mockResolvedValueOnce(included(other));
   f.click('Undo photo change'); await settle();
   expect(said()).toBe('Previous photo choice restored.');
+});
+
+it('says on a later visit that a removed photo is still kept, and reports only what it has said', async () => {
+  const removed: CvPhotoState = { ...off, generation, canUndo: true };
+  const f = editor(removed); await settle();
+  expect(f.host.querySelector('[role=status]')!.textContent).toBe(keptWords);
+  expect(f.button('Undo photo change')).toBeTruthy();
+  expect(f.onRemovalSaid).toHaveBeenCalledExactlyOnceWith(generation);
+});
+
+it('reports no removal for a photo which is off, shown or no longer kept', async () => {
+  for (const state of [off, { ...off, generation }, included()]) {
+    const f = editor(state); await settle();
+    expect(f.host.querySelector('[role=status]')!.textContent).toBe('');
+    expect(f.onRemovalSaid).not.toHaveBeenCalled();
+  }
+});
+
+it('reports a removal after its sentence, also when a lost reply was checked', async () => {
+  const f = editor(included()); await settle();
+  f.service.change.mockRejectedValueOnce(new Error('Interrupted'));
+  f.click('Remove photo'); await settle();
+  expect(f.onRemovalSaid).not.toHaveBeenCalled();
+  f.service.check.mockResolvedValueOnce({ ...off, generation: nextGeneration, canUndo: true });
+  f.click('Check photo change'); await settle();
+  expect(f.host.querySelector('[role=status]')!.textContent).toBe(removedWords);
+  expect(f.onRemovalSaid).toHaveBeenCalledExactlyOnceWith(nextGeneration);
 });
 
 it('says after a checked replacement what the lost reply would have said', async () => {

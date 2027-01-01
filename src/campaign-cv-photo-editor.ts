@@ -19,9 +19,12 @@ export type CvPhotoService = {
   check(generation: string | null, requestId: string): Promise<CvPhotoState | null>;
   cancel(token: string): Promise<void>;
   retire(): void;
+  /** Delete what is kept for this removal. Sent after the page which said so was left. */
+  finish(generation: string): void;
 };
 type Options = { service: CvPhotoService; active(): boolean; makeId(): string;
-  onChange(value: CvPhotoState | null): void; onBusy(busy: boolean): void };
+  onChange(value: CvPhotoState | null): void; onBusy(busy: boolean): void;
+  onRemovalSaid(generation: string): void };
 type PendingChange = { generation: string | null; requestId: string; change: CvPhotoChange;
   initiator: HTMLButtonElement };
 
@@ -64,12 +67,18 @@ export function photoMetrics(photo: CvPhoto) {
 
 // The words follow what the save kept: a replaced or removed picture stays for
 // Undo, and a new crop uses the same picture.
+const stillKept = 'A photo you removed is still kept for this CV. Undo can bring it back. ' +
+  'When you leave this page, Kareero deletes this copy.';
+/** The generation of a removal whose picture is still kept, which Undo can bring back. */
+export function keptRemoval(value: CvPhotoState | null) {
+  return value?.outcome === 'ready' && !value.photo && value.canUndo ? value.generation : null;
+}
 const madeEarlier = ' Any preview or file you already made with the earlier photo still contains it.';
 function changeSaid(kind: CvPhotoChange['kind'], earlier: CvPhoto | null, now: CvPhoto | null) {
   if (kind === 'undo') return 'Previous photo choice restored.';
   if (kind === 'clear') return 'Photo removed from this CV.';
-  if (kind === 'remove') return 'Photo removed from this CV. Undo can bring it back. ' +
-    'Choosing another photo deletes the copy kept for this CV.' + madeEarlier;
+  if (kind === 'remove') return 'Photo removed from this CV. Undo can bring it back while you compare layouts. ' +
+    'When you leave this page, Kareero deletes the copy kept for this CV.' + madeEarlier;
   if (earlier && now && earlier.assetId !== now.assetId) return 'Photo confirmed for this CV. ' +
     'Kareero keeps the earlier photo so you can undo. Your next photo change deletes it.' + madeEarlier;
   return 'Photo confirmed for this CV.';
@@ -284,6 +293,11 @@ export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => v
     updateEffective();
     options.onChange(structuredClone(state));
   }
+  /** The page may delete a removed picture only after it has said what is kept. */
+  function removalSaid(value: CvPhotoState) {
+    const generation = keptRemoval(value);
+    if (generation !== null) options.onRemovalSaid(generation);
+  }
   function clearStage() {
     staged = null;
     choice = null;
@@ -304,8 +318,10 @@ export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => v
       pending = false;
       const focused = hasFocus(initiator);
       publish(value);
-      status.textContent = value.outcome === 'missing' ? 'Replace the missing photo or continue without one before reviewing.' : '';
+      status.textContent = value.outcome === 'missing' ? 'Replace the missing photo or continue without one before reviewing.' :
+        keptRemoval(value) !== null ? stillKept : '';
       render();
+      removalSaid(value);
       focusAfter(initiator, focused, logicalControl());
       return;
     } catch { /* Local paths and native diagnostics stay outside the workspace. */ }
@@ -441,6 +457,7 @@ export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => v
     status.textContent = value.outcome === 'missing' ? 'The retained photo is unavailable. Recover the choice before reviewing.' :
       changeSaid(request.change.kind, earlier, value.photo);
     render();
+    if (request.change.kind === 'remove') removalSaid(value);
     focusAfter(initiator, focused, logicalControl());
   }
   async function change(proposal: CvPhotoChange, initiator: HTMLButtonElement) {

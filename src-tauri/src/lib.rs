@@ -525,6 +525,14 @@ fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std:
             bundled || development
         })
         .build()?;
+    // Beside the open window, delete the CV photos which earlier versions left behind.
+    if let Some(reviews) = app.try_state::<Arc<campaign_materials::Reviews>>() {
+        let reviews = reviews.inner().clone();
+        let folder = app.path().app_local_data_dir()?;
+        std::thread::spawn(move || {
+            campaign_materials::draft_order::retained_photo::clear_leftovers(&reviews, &folder)
+        });
+    }
     Ok(())
 }
 

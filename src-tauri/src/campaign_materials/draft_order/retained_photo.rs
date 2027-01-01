@@ -16,6 +16,7 @@ use std::{
         Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -74,6 +75,10 @@ enum Action {
         token: Uuid,
     },
     Retire,
+    /// The page which said what is still kept after this removal was left.
+    Finish {
+        generation: Uuid,
+    },
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -102,6 +107,7 @@ impl Input {
         let valid = match input.action {
             Action::Open | Action::Retire => true,
             Action::Cancel { token } => valid_id(token),
+            Action::Finish { generation } => valid_id(generation),
             Action::Stage { generation, .. } => generation.is_none_or(valid_id),
             Action::Check {
                 generation,
@@ -458,6 +464,69 @@ fn change(
     Ok(result)
 }
 
+/// Each kept picture leaves in a save of its own. Another process waits for this
+/// store for a limited time only, so it gets a turn between two of them.
+const BETWEEN_DELETIONS: Duration = Duration::from_millis(150);
+
+/// One save which deletes one picture, or finds nothing to delete.
+fn delete_in_one_save(
+    root: &Path,
+    delete: impl FnOnce(&Connection) -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    graphical_file::write(root, |db, _| Ok((delete(db)?, None)))
+}
+
+/// Delete what is kept for a removal. Without this, Undo keeps working and the
+/// next visit says again what is kept.
+fn finish_removal(
+    root: &Path,
+    input: &layout_preview::Input,
+    generation: Uuid,
+) -> Result<(), Error> {
+    // A visit without a removal or a picture to delete writes nothing.
+    let removal = read_with_store(root, |db, _| {
+        Ok(journal::load(db, input)?.is_removal(generation))
+    })?;
+    if removal != Some(true) {
+        return Ok(());
+    }
+    while delete_in_one_save(root, |db| journal::delete_removed(db, input, generation))? {
+        std::thread::sleep(BETWEEN_DELETIONS);
+    }
+    Ok(())
+}
+
+/// Delete the pictures which earlier versions left and nothing can read again.
+/// Whatever cannot be read or saved now is tried again at a later start.
+pub(crate) fn clear_leftovers(reviews: &Reviews, root: &Path) {
+    let Ok(Some(found)) = read_with_store(root, |db, _| journal::leftovers(db)) else {
+        return;
+    };
+    for leftover in found {
+        loop {
+            let deleted = {
+                let Ok(desk) = reviews.photo_editor.desk.lock() else {
+                    return;
+                };
+                if desk
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.input.draft_id() == leftover.draft)
+                {
+                    false
+                } else {
+                    delete_in_one_save(root, |db| journal::delete_leftover(db, &leftover))
+                        .unwrap_or(false)
+                }
+            };
+            if !deleted {
+                break;
+            }
+            std::thread::sleep(BETWEEN_DELETIONS);
+        }
+    }
+}
+
 pub(crate) fn handle(
     reviews: &Reviews,
     root: &Path,
@@ -499,6 +568,16 @@ pub(crate) fn handle(
                 return Err(Error::StaleParent);
             }
             desk.retire(input.editor_id);
+            Ok(Value::Null)
+        }
+        Action::Finish { generation } => {
+            // Someone who has already come back keeps the picture for now.
+            let returned = desk.editor.as_ref().is_some_and(|e| {
+                e.id != input.editor_id && e.input.draft_id() == composition.draft_id()
+            });
+            if !returned {
+                finish_removal(root, composition, generation)?;
+            }
             Ok(Value::Null)
         }
         action => {

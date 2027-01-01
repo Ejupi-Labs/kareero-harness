@@ -1282,3 +1282,270 @@ fn a_killed_photo_change_leaves_one_choice_with_its_undo() {
         }
     });
 }
+
+fn finish(editor: &Editor<'_>, removed: &Value) -> Result<Value, Error> {
+    editor.send(json!({"kind":"finish","generation":removed["generation"]}))
+}
+
+fn remove(editor: &Editor<'_>, current: &Value) -> Value {
+    editor
+        .change(current, Uuid::new_v4(), json!({"kind":"remove"}))
+        .unwrap()
+}
+
+/// A picture of the same CV as `beside` which no edit can read again, as
+/// earlier versions kept every confirmed picture.
+fn leave_behind(root: &Path, beside: &Value, marker: &[u8]) {
+    let bound = store(root, true).unwrap().unwrap();
+    let pixels = marked_asset(marker, 512);
+    let added = bound
+        .db
+        .execute(
+            "INSERT INTO cv_photo_assets(asset,draft,rgb)
+             SELECT ?1,draft,?2 FROM cv_photo_assets WHERE asset=?3",
+            rusqlite::params![
+                Uuid::new_v4().to_string(),
+                pixels.rgb(),
+                beside["photo"]["assetId"].as_str().unwrap()
+            ],
+        )
+        .unwrap();
+    assert_eq!(added, 1);
+}
+
+/// SQLite counts each save which changed the file in its header.
+fn saves(root: &Path) -> u32 {
+    let file = fs::read(root.join(crate::campaign_materials::FILE)).unwrap();
+    u32::from_be_bytes(file[24..28].try_into().unwrap())
+}
+
+#[test]
+fn leaving_after_a_removal_deletes_what_was_kept_for_it() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let other_adoption = draft_order_fixture::current_campaign(root, goal(root), "43").await;
+        let other_reviews = Reviews::default();
+        let other_draft = selected(
+            root,
+            &reviewed_synthetic_cv(root, &other_adoption, &other_reviews),
+        );
+        let other_input = composition(&other_draft, "equal");
+        let other = Editor {
+            reviews: &other_reviews,
+            root,
+            document: &other_input,
+            id: Uuid::new_v4(),
+        };
+        let untouched = remove(&other, &confirm(&other, &other.open(), b"another CV. "));
+
+        let first = confirm(&editor, &editor.open(), FIRST_PICTURE);
+        let reviewed = editor.review(&first).unwrap();
+        let saved = apply(&reviews, root, &save_request(goal_id, &reviewed.operation)).unwrap();
+        let file = saved.document.as_ref().unwrap();
+        let bytes = stored_bytes(root, file);
+        let removed = remove(&editor, &first);
+        let all = kept_pictures(root);
+        assert_eq!(all.len(), 2);
+
+        // Undo answers a removal: nothing is left to finish for it.
+        let back = editor
+            .change(&removed, Uuid::new_v4(), json!({"kind":"undo"}))
+            .unwrap();
+        finish(&editor, &removed).unwrap();
+        finish(&editor, &back).unwrap();
+        assert_eq!(editor.open(), back);
+        assert_eq!(kept_pictures(root), all);
+
+        // Someone who has come back to the CV keeps the picture.
+        let removed = remove(&editor, &back);
+        let returned = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        assert_eq!(returned.open(), removed);
+        finish(&editor, &removed).unwrap();
+        assert_eq!(kept_pictures(root), all);
+
+        // The next start keeps what Undo returns to, without a time limit.
+        let before = fs::read(root.join(crate::campaign_materials::FILE)).unwrap();
+        retained_photo::clear_leftovers(&Reviews::default(), root);
+        assert_eq!(
+            fs::read(root.join(crate::campaign_materials::FILE)).unwrap(),
+            before
+        );
+
+        // No editor is needed, as the page has closed it.
+        let cold = Reviews::default();
+        let left = Editor {
+            reviews: &cold,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        finish(&left, &removed).unwrap();
+        assert_eq!(kept_pictures(root).len(), 1);
+        assert!(!holds_pixels(root, FIRST_PICTURE));
+        assert!(holds_pixels(root, b"another CV. "));
+        let found = returned.open();
+        assert_eq!(found["canUndo"], false);
+        assert!(found["photo"].is_null());
+        assert_eq!(found["generation"], removed["generation"]);
+        assert!(
+            returned
+                .change(&found, Uuid::new_v4(), json!({"kind":"undo"}))
+                .is_err()
+        );
+        assert_eq!(other.open(), untouched);
+        assert_eq!(stored_bytes(root, file), bytes);
+        let after = fs::read(root.join(crate::campaign_materials::FILE)).unwrap();
+        finish(&left, &removed).unwrap();
+        assert_eq!(
+            fs::read(root.join(crate::campaign_materials::FILE)).unwrap(),
+            after
+        );
+        // The store takes the next choice.
+        let chosen = confirm(&returned, &found, SECOND_PICTURE);
+        assert_eq!(returned.open(), chosen);
+    });
+}
+
+#[test]
+fn pictures_which_earlier_versions_left_are_deleted_one_for_each_save() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let other_adoption = draft_order_fixture::current_campaign(root, goal(root), "43").await;
+        let other_reviews = Reviews::default();
+        let other_draft = selected(
+            root,
+            &reviewed_synthetic_cv(root, &other_adoption, &other_reviews),
+        );
+        let other_input = composition(&other_draft, "equal");
+        let other = Editor {
+            reviews: &other_reviews,
+            root,
+            document: &other_input,
+            id: Uuid::new_v4(),
+        };
+        // One CV shows a picture with its Undo, the other has removed one.
+        let first = confirm(&editor, &editor.open(), FIRST_PICTURE);
+        let second = confirm(&editor, &first, SECOND_PICTURE);
+        let chosen = confirm(&other, &other.open(), THIRD_PICTURE);
+        let removed = remove(&other, &chosen);
+        let readable = kept_pictures(root);
+        assert_eq!(readable.len(), 3);
+        leave_behind(root, &second, b"an older picture. ");
+        leave_behind(root, &second, b"the oldest picture. ");
+        leave_behind(root, &chosen, b"an older picture of another CV. ");
+
+        // The first CV is open, so only the other one is cleared.
+        let before = saves(root);
+        retained_photo::clear_leftovers(&reviews, root);
+        assert_eq!(saves(root), before + 1);
+        assert_eq!(kept_pictures(root).len(), 5);
+        assert!(!holds_pixels(root, b"an older picture of another CV. "));
+        assert!(holds_pixels(root, b"an older picture. "));
+
+        // A later start deletes the rest, each picture in a save of its own.
+        retained_photo::clear_leftovers(&Reviews::default(), root);
+        assert_eq!(saves(root), before + 3);
+        assert_eq!(kept_pictures(root), readable);
+        assert!(!holds_pixels(root, b"an older picture. "));
+        assert!(!holds_pixels(root, b"the oldest picture. "));
+        assert_eq!(editor.open(), second);
+        assert_eq!(other.open(), removed);
+        assert_eq!(removed["canUndo"], true);
+        retained_photo::clear_leftovers(&Reviews::default(), root);
+        assert_eq!(saves(root), before + 3);
+
+        // A CV whose record cannot be read keeps everything.
+        leave_behind(root, &second, b"an older picture. ");
+        let damaged = {
+            let bound = store(root, true).unwrap().unwrap();
+            bound
+                .db
+                .execute(
+                    "UPDATE cv_photo_heads SET digest=?1 WHERE draft=
+                     (SELECT draft FROM cv_photo_assets WHERE asset=?2)",
+                    rusqlite::params!["0".repeat(64), second["photo"]["assetId"].as_str()],
+                )
+                .unwrap()
+        };
+        assert_eq!(damaged, 1);
+        let before = fs::read(root.join(crate::campaign_materials::FILE)).unwrap();
+        retained_photo::clear_leftovers(&Reviews::default(), root);
+        assert_eq!(
+            fs::read(root.join(crate::campaign_materials::FILE)).unwrap(),
+            before
+        );
+    });
+}
+
+#[test]
+fn another_connection_can_save_while_leftover_pictures_are_deleted() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let current = confirm(&editor, &editor.open(), FIRST_PICTURE);
+        for _ in 0..4 {
+            leave_behind(root, &current, b"an older picture. ");
+        }
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let path = root.join(crate::campaign_materials::FILE);
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                let db = rusqlite::Connection::open(&path).unwrap();
+                db.busy_timeout(Duration::from_millis(500)).unwrap();
+                let mut saved = 0;
+                while !done.load(std::sync::atomic::Ordering::Acquire) {
+                    db.execute("UPDATE cv_photo_heads SET ordinal=ordinal", [])
+                        .unwrap();
+                    saved += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                saved
+            });
+            retained_photo::clear_leftovers(&Reviews::default(), root);
+            done.store(true, std::sync::atomic::Ordering::Release);
+            assert!(other.join().unwrap() > 1);
+        });
+        assert_eq!(kept_pictures(root).len(), 1);
+        assert_eq!(editor.open(), current);
+    });
+}

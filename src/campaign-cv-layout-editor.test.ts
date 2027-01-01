@@ -94,7 +94,7 @@ function fileSequence(source = draftFixture(), makeId?: () => string, receipts?:
   const photoCall = vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(async (_command, args) => {
     const input = args?.input as { action: { kind: string } };
     if (input.action.kind === 'open') return { ...input, result: off };
-    if (input.action.kind === 'retire') return { ...input, result: null };
+    if (input.action.kind === 'retire' || input.action.kind === 'finish') return { ...input, result: null };
     throw Error('A photo change must be explicitly expected');
   });
   const photoReply = (result: unknown) => photoCall.mockImplementationOnce(async (_command, args) => ({
@@ -588,6 +588,43 @@ it('keeps the previous file decision during staging and replaces it only with a 
   expect(f.call.mock.calls[2][1]?.input).toMatchObject({ photo: { generation: cleared.generation, choice: null },
     contentDigest: f.review.contentDigest });
   expect(f.action('Save this document')).toBeTruthy();
+});
+
+function finished(f: ReturnType<typeof fileSequence>) {
+  return f.photoCall.mock.calls.map(([, args]) => (args?.input as { action: { kind: string; generation?: string } }).action)
+    .filter(action => action.kind === 'finish').map(action => action.generation);
+}
+
+it('keeps a removed photo through another layout and deletes it only when the comparison is left', async () => {
+  const f = fileSequence();
+  const removed = { ...f.off, generation: fixtureId(964), canUndo: true };
+  f.photoCall.mockImplementation(async (_command, args) => {
+    const input = args?.input as { action: { kind: string } };
+    return { ...input, result: input.action.kind === 'open' ? removed : null };
+  });
+  f.start(); await flushRestore();
+  expect(f.panel().textContent).toContain('A photo you removed is still kept for this CV.');
+  f.choose(f.widths(), 'equal'); f.generate(); await flushRestore();
+  f.show('Plain'); await flushRestore();
+  expect(finished(f)).toEqual([]);
+  f.back();
+  expect(finished(f)).toEqual([fixtureId(964)]);
+  f.dispose();
+  expect(finished(f)).toEqual([fixtureId(964)]);
+});
+
+it('deletes nothing on leaving after Undo brought the removed photo back', async () => {
+  const f = fileSequence();
+  const photo: CvPhoto = { assetId: fixtureId(960), width: 96, height: 64, format: 'png', orientation: 1,
+    mode: 'fit', crop: { x: 16, y: 0, side: 64 } };
+  const removed = { ...f.off, generation: fixtureId(964), canUndo: true };
+  const restored: CvPhotoState = { outcome: 'ready', generation: fixtureId(965), photo, previewPng: syntheticPhotoPng(),
+    canUndo: false, byteLength: 4880, contentDigest: 'c'.repeat(64) };
+  f.photoReply(removed);
+  f.start(); await flushRestore();
+  f.photoReply(restored); f.click('Undo photo change'); await flushRestore();
+  f.back();
+  expect(finished(f)).toEqual([]);
 });
 
 it('withholds baseline bytes and graphical review while a native photo read is unconfirmed or missing', async () => {
