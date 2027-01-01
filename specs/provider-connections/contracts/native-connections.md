@@ -63,6 +63,23 @@ Asking for a secret and storing it are separate native steps. A request runs in 
 
 The marker file is never changed in place: Kareero writes a complete new file beside it and renames it over the old one. An interruption leaves the old file or the new one. An empty marker file records nothing.
 
+## After a stopped save
+
+The list of saved connections and the action marker are ordinary stores, as [Finish a stopped first save](../../finish-a-stopped-first-save/spec.md) defines them.
+
+- A list which a stopped first save left unfinished reads as no connections. The read writes nothing, Settings offers **Set up** and the next setup or sign-in fills the file. A list with another id or an unknown version is refused and left unchanged. So is an empty file or a leftover which is a link, has two names, belongs to another user or can be written by others (modes are not checked on Windows). A complete list or marker which others can write is still opened and changed, as before.
+- The desktop and `kareero-connection-secret`, each when it starts and before it reads either file, end a save which a stopped process left beside the list or the marker. A journal which an earlier version left beside the marker is ended only this way. A busy file, or one which Kareero cannot prove to be its own, stays unchanged and is read as before.
+- A new list is built complete under a temporary name and is readable only by its owner, and so is every marker which replaces another.
+- Both are saved with `synchronous=EXTRA` and `fullfsync=ON`. After the marker is renamed into place its folder is synced on Linux and macOS, and on Windows the rename is written through. Nothing is promised for macOS about interrupted saves.
+- The desktop makes its own data folder private when it starts; `kareero-connection-secret` changes no folder. A new list cannot be made in a folder which others on this computer can write to. When such a folder belongs to this user, on Linux and macOS, the tool finds this before it asks for anything and names the folder. For Kareero's own data folder it says that opening Kareero once makes the folder private; for any other folder it says to take away the others' right to write there.
+
+## After a save which reports an error
+
+The folder is synced after the change itself, so a save can report an error although the change is made and stays. An error before the change is committed has changed nothing.
+
+- After a setup or sign-in whose commit of the list reports an error, Kareero reads the list before it removes any secret. When the list names the new connection, the connection is saved and the outcome is `configured` or `connected`. When it does not, the secret is removed as for any failed save. When the list cannot be read, the secret is kept and the outcome is `left_in_store`.
+- A rename of the marker, or the sync of its folder, which reports an error can leave the new marker in place. The request then ends as not done, and an acknowledgement decides from what the marker file holds: it clears a marker which is there, and answers `none` when the file no longer holds the request.
+
 A request which ends at steps 2 or 3 has written no marker. Its result is read as `settled` while the process lives, its ID cannot be used again, and acknowledging it answers `none`.
 
 One shared check serves the window and the helper. It removes spaces at both ends and refuses an empty value, one over 4096 bytes, one with a space or a character outside printable ASCII, and a Google client ID given as the client secret.
@@ -92,7 +109,7 @@ Consent has five minutes. Each connection to the loopback callback gets a few se
 | `store_locked` | The store stayed locked or refused before anything was asked |
 | `store_timeout` | The store did not answer in time before anything was asked |
 | `not_stored` | A later save could not be confirmed, and nothing of it remains |
-| `left_in_store` | A secret was saved, or may have been, for a connection which was not made, and Kareero could not remove it. After a disconnection the connection stays saved, so it can be tried again |
+| `left_in_store` | A secret was saved, or may have been, for a connection which was not made, and Kareero could not remove it; or a save of the list reported an error and the list could not be read afterwards, so the secret was kept. After a disconnection the connection stays saved, so it can be tried again |
 | `entry_unavailable` | The window could not be shown |
 | `no_browser` | No web browser could be started. A browser which starts and then fails is not detected |
 | `expired` | Consent was not finished in time |
@@ -102,7 +119,7 @@ Consent has five minutes. Each connection to the loopback callback gets a few se
 | `unsupported` | This build cannot make this connection on this system |
 | `unavailable` | Any other cause, also an identity which Google has not verified or an address which Kareero cannot read |
 
-Only the status of Google's reply is read for these outcomes. Its text is neither shown nor logged. None of the outcomes of a new connection changes the catalog. A failed sign-in leaves no secret behind, except where `left_in_store` says so. Only `unavailable` and `connection_changed` ask the person to review the connections. Model requests, campaigns and portal passwords keep their present errors.
+Only the status of Google's reply is read for these outcomes. Its text is neither shown nor logged. A failed setup or sign-in leaves the catalog unchanged; only after `left_in_store` from a list which could not be read is it not known whether the connection is in it. A failed sign-in leaves no secret behind, except where `left_in_store` says so. Only `unavailable` and `connection_changed` ask the person to review the connections. Model requests, campaigns and portal passwords keep their present errors.
 
 ## Removing a secret
 
