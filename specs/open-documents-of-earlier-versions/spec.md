@@ -18,7 +18,7 @@ Tests which upgrade saved documents needed files that no program here writes, so
 
 | Criterion | Verification |
 | --- | --- |
-| Earlier documents open with the same words and bytes. | The library tests for earlier documents, on Linux and Windows in the hosted checks. The edited CV is left out on Windows, see below. |
+| Earlier documents open with the same words and bytes. | The library tests for earlier documents, on Linux and Windows in the hosted checks. |
 | A broken upgrade step is noticed. | In a scratch copy, make one step delete the rows of one table and run those tests and the tests of the store's layouts. |
 | A changed byte of a recorded request body is noticed. | Change a byte and run its test without any setting. |
 | An ignored or skipping test which nothing names fails the guard. | Add one to a copy and run `python3 tests/check_every_test_is_run.py`. Try also a test which names itself, an ignored test written by a macro, `it.concurrent.skip`, `{ skip: true }`, a second `it.skipIf` in one file and a step of a workflow which is commented out. |
@@ -37,4 +37,4 @@ The guard reads the text of the sources and does not parse them. It sees the ign
 
 It takes a quoted test name in a running test, or in a function which a running test uses, as that test being started, whatever the text is used for.
 
-A CV whose wording was edited is read only after the app has made its Word file again and found every byte the same. The Word file names the kind of system which wrote it, Windows or another, so the saved edited CV used here, made on Linux, cannot be opened on Windows. Nothing here checks an edited CV which an earlier version saved on Windows.
+A CV whose wording was edited, and a personal letter, are read only after the app has written their Word file again and found that the saved file [holds the same parts](contracts/check-saved-word-files-by-their-parts.md). The saved files here were made on Linux. Nothing here checks a file which an earlier version saved on Windows.
