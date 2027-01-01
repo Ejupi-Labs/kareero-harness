@@ -157,13 +157,13 @@ fn start_up_ends_a_stopped_save_of_the_saved_connections() {
 }
 
 #[test]
-fn start_up_ends_a_stopped_save_of_the_follow_up_and_the_passwords() {
+fn start_up_ends_stopped_page_saves() {
     let (home, folder) = home();
     visit(home.path(), "create");
     let passwords = folder.join("portal-credentials");
     fs::create_dir(&passwords).unwrap();
     set_mode(&passwords, 0o700);
-    // A journal which was never synced, beside each of the two files.
+    // A journal which was never synced, beside each of the three files.
     let journals = [
         (
             folder.join("application-followup.sqlite3"),
@@ -172,6 +172,10 @@ fn start_up_ends_a_stopped_save_of_the_follow_up_and_the_passwords() {
         (
             passwords.join("credentials.sqlite3"),
             "PRAGMA user_version=2;",
+        ),
+        (
+            folder.join("browser-listings.sqlite3"),
+            "PRAGMA application_id=1263095384;PRAGMA user_version=1;",
         ),
     ]
     .map(|(store, header)| {

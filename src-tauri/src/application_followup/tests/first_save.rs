@@ -129,7 +129,7 @@ fn a_stop_while_the_first_reply_is_saved_is_ended_when_kareero_starts() {
             "{way:?} {stop:?}: before the start"
         );
 
-        crate::recover_stopped_follow_up_and_password_saves(root);
+        crate::recover_stopped_page_saves(root);
         assert!(
             store.read(&owner()) == Ok(ApplicationFollowup::default()),
             "{way:?} {stop:?}: not empty"

@@ -154,7 +154,7 @@ fn a_stop_while_the_first_sign_in_is_added_is_ended_when_kareero_starts() {
             "{way:?} {stop:?}: before the start"
         );
 
-        crate::recover_stopped_follow_up_and_password_saves(profile);
+        crate::recover_stopped_page_saves(profile);
         // The entry which waits for its password stays once it was saved.
         let kept = usize::from(way == Way::Record(2));
         assert!(
@@ -183,7 +183,7 @@ fn an_upgrade_which_an_earlier_version_left_unfinished_is_ended_when_kareero_sta
         Stop::PagesWritten,
     );
     assert!(listed(profile).is_err());
-    crate::recover_stopped_follow_up_and_password_saves(profile);
+    crate::recover_stopped_page_saves(profile);
     assert!(listed(profile) == Ok(0));
     assert!(add(profile, "Candidate").is_ok());
     assert!(listed(profile) == Ok(1));

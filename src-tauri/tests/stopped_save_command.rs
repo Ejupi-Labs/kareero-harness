@@ -42,7 +42,7 @@ fn the_command_ends_a_stopped_history_save_when_it_starts() {
 }
 
 #[test]
-fn the_command_ends_stopped_follow_up_and_password_saves_when_it_starts() {
+fn the_command_ends_stopped_page_saves_when_it_starts() {
     let home = tempfile::tempdir().unwrap();
     let data = home.path().join("data");
     let profile = data.join("com.ejupilabs.kareero");
@@ -52,7 +52,7 @@ fn the_command_ends_stopped_follow_up_and_password_saves_when_it_starts() {
         .mode(0o700)
         .create(&passwords)
         .unwrap();
-    // A journal which was never synced, beside each of the two files.
+    // A journal which was never synced, beside each of the three files.
     let journals = [
         (
             profile.join("application-followup.sqlite3"),
@@ -61,6 +61,10 @@ fn the_command_ends_stopped_follow_up_and_password_saves_when_it_starts() {
         (
             passwords.join("credentials.sqlite3"),
             "PRAGMA user_version=2;",
+        ),
+        (
+            profile.join("browser-listings.sqlite3"),
+            "PRAGMA application_id=1263095384;PRAGMA user_version=1;",
         ),
     ]
     .map(|(store, header)| {
