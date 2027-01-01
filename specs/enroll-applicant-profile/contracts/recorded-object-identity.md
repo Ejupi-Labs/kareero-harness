@@ -22,7 +22,7 @@ Random identifiers, tokens, content digests, control and settlement digests, own
 
 ## Limits
 
-A restored or moved profile has new inodes and handles and stays refused. Records without a handle, such as a saved letter file claim, rely on the inode together with their random token and content digest. A filesystem that keeps inode numbers in a snapshot can therefore let a whole-profile snapshot, put in the original's place, read its own claims. For the same reason, a snapshot put in place while a search worker is still running holds an unlocked copy of its lock file, so Check can mark that attempt interrupted in the copy.
+A restored or moved profile has new inodes and handles and stays refused. Saved search criteria are the one setting the person can replace or remove there; the copy is still not accepted as the original. Records without a handle, such as a saved letter file claim, rely on the inode together with their random token and content digest. A filesystem that keeps inode numbers in a snapshot can therefore let a whole-profile snapshot, put in the original's place, read its own claims. For the same reason, a snapshot put in place while a search worker is still running holds an unlocked copy of its lock file, so Check can mark that attempt interrupted in the copy.
 
 ## Applicant enrollment
 
@@ -50,7 +50,7 @@ The protected campaign history, which only test builds create, names its origina
 
 ## Saved search criteria
 
-Each goal's saved criteria record names the original profile folder. The folder is compared by this rule, so the person can still read, replace and remove the criteria. Reading changes no record. A deliberate change writes a new record with the numbers of that moment.
+Each goal's saved criteria record names the original profile folder. The folder is compared by this rule, so the person can still read, replace and remove the criteria. Reading changes no record. A deliberate change writes a new record with the numbers of that moment. A record naming another folder [came with a copy](../../configurable-sources-and-mail/contracts/panta-criteria.md#a-setting-which-came-with-a-copy): it is not used, and the person can replace or remove it.
 
 ## Interrupted goal searches
 
@@ -65,7 +65,7 @@ Tests run the writer, then read with other device numbers. A seam that exists on
 1. The original applicant is verified on a deliberate Check in a new owner, and an interrupted preparation can be checked and continued. No record changes on Check.
 2. The same reads refuse another inode, handle type or handle, a copied or swapped file or folder, another profile's publication, and a changed owner, operation or intent digest.
 3. A recorded workspace witness that is its control folder apart from the device number is refused.
-4. Saved criteria recorded under another device number are read without a change to the record, then replaced and removed. Another inode in the record and a copy of the profile folder are refused.
+4. Saved criteria recorded under another device number are read without a change to the record, then replaced and removed. With another inode in the record, or in a copy of the profile folder, the values are not used, and the person can replace or remove them.
 5. An attempt recorded under another device number stays unresolved while its worker holds the lock. After the worker is gone it is marked interrupted and Retry is allowed. A copied lock file, another attempt's lock file and a copied store folder are refused.
 6. Writing storage set up under other device numbers opens, and a repeated setup opens the same store, without a change to any byte. An interrupted creation from before the renumbering is finished.
 7. Saved writing directions are read, changed and withdrawn after a renumbering, and a save stopped at each step is finished. Copied storage and another applicant's storage are refused without a change to any byte.
