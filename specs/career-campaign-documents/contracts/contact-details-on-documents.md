@@ -164,7 +164,16 @@ One page function lists a document's lines in order, with the style and source o
 - A document without the block looks and behaves as before.
 - A change of the block between an earlier saved Word file and the current draft shows as a change of the contact lines.
 - When a saved record holds something which only a later version reads, the page which asked says: **A newer version of Kareero saved this, so update Kareero to open it.** Nothing is changed and typed words stay. In a list of saved documents such a record is one held row with [history's own words](../../inspect-saved-campaign-cv/contracts/saved-cv-inspection.md), and the other rows stay readable.
+- The preview sheet of a CV draws the job title of the Plain layout as the smaller heading when the CV holds the block, and puts the contact lines on the same side as its other lines, each read in its own direction.
 - The [two-column pages](../../compose-graphical-cv-variant/contracts/save-two-column-cv.md#name-and-contact-details) list the same lines. A Plain file and a two-column file of one revision match only with the same contact lines.
+
+### A saved CV draft whose details a request set
+
+The pages of a saved CV draft read a revision with `contactDetailsFrom` and a recorded `use_details` request [below](#new-details-in-a-cv-which-was-already-edited) under the same rules as the native side: the draft opens, its saves are listed, it is reordered, reworded and laid out, and History returns to its editor. A record which breaks those rules is refused.
+
+- A save of this kind is named as a change of contact details, never as an order.
+- It is never offered again as a reorder. While the CV still is at its parent, it can be checked and continued.
+- Once the CV was saved again after its parent, it can no longer be saved. It holds no other change back, and checking it says so and shows the current CV.
 
 ## New details in a CV which was already edited
 
@@ -265,6 +274,8 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | Each page reader accepts a draft with a block, lists the lines in order and shows them in place | Page tests with invented details |
 | A malformed or later block is refused, and a document without one looks as before | Page tests which change one thing at a time |
 | The two-column preview, review, saved file, history detail and comparison require the block of their revision and list it first | Page tests with invented details which change one thing at a time |
+| The pages accept what the native commands answer about a CV whose details a request set or cleared: draft, saves, preview, two-column review and return from History | Page tests with replies kept in the repository; a native test compares their members and values, apart from new identifiers, with what the commands answer today |
+| A change of contact details which is pending, can be continued or can no longer be saved is named as such and holds no other change back | Page tests |
 | A record with a later block version is one held row in history which says so, for a CV, a letter, a personal letter and a two-column CV | Native tests which alter a kept store |
 | Each page which receives `later_version` says the sentence above | Page tests |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |
