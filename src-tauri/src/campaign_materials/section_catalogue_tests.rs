@@ -1070,7 +1070,7 @@ fn one_unreadable_record_keeps_its_place_and_the_rest_of_history_open() {
                 (
                     // A later version adds a part and computes its digests over it.
                     r#"UPDATE material_reviews SET draft_digest=lower(hex(zeroblob(32))),
-                       record=json_set(record,'$.contactDetails',json('{"version":"1"}'))
+                       record=json_set(record,'$.contactDetails',json('{"version":"2"}'))
                        WHERE operation=?"#,
                     json!("cv"),
                     "newer",

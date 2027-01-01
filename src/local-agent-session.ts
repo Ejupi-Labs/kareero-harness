@@ -188,8 +188,9 @@ export function isAgentSnapshot(v: unknown, goalId: string): v is AgentSnapshot 
 }
 
 export const agentReadTimeoutMs = 10_000;
-/** Kareero may need 12 seconds to check the account and 30 to send. */
-export const gmailSendTimeoutMs = 75_000;
+/** Kareero may need 2 seconds to begin, 12 to check the account, and until 60 seconds
+ * after the claim to send and to save the answer, then the time of the last save. */
+export const gmailSendTimeoutMs = 90_000;
 
 /** Whether an action reviews, approves or sends a Gmail application. */
 export function isDelivery(mutation: AgentMutation): boolean {

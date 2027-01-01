@@ -113,3 +113,43 @@ it('rejects unsolicited or nonadvancing catalogue and history cursors', async ()
   call.mockResolvedValueOnce({ goal, original: source.operation, saves: [], nextBefore: '10' });
   expect(await reader.revisions(source, null)).toBeNull();
 });
+
+it('says that only a newer version reads a record, whichever read met it, until a good read', async () => {
+  const { reader, source, catalogue, original, call } = fixture();
+  const later = () => reader.needsLaterVersion!();
+  const held = { outcome: 'unavailable' as const, later: true as const };
+  const listed = async () => {
+    expect(await reader.list(null)).not.toBeNull();
+    expect(later()).toBe(false);
+    return (await reader.revisions(source, null))!.choices[0];
+  };
+
+  catalogue.mockResolvedValueOnce(held);
+  expect(await reader.list(null)).toBeNull();
+  expect(later()).toBe(true);
+  catalogue.mockRejectedValueOnce('later_version');
+  expect(await reader.list(null)).toBeNull();
+  expect(later()).toBe(true);
+
+  let choice = await listed();
+  original.mockResolvedValueOnce(held as never);
+  expect(await reader.revisions(source, null)).toBeNull();
+  expect(later()).toBe(true);
+
+  choice = await listed();
+  call.mockRejectedValueOnce('later_version');
+  expect(await reader.revisions(source, null)).toBeNull();
+  expect(later()).toBe(true);
+
+  choice = await listed();
+  original.mockResolvedValueOnce(held as never);
+  expect(await reader.recheck(choice)).toBe(false);
+  expect(later()).toBe(true);
+
+  choice = await listed();
+  call.mockRejectedValueOnce('later_version');
+  expect(await reader.recheck(choice)).toBe(false);
+  expect(later()).toBe(true);
+  expect(await reader.recheck(choice)).toBe(true);
+  expect(later()).toBe(false);
+});

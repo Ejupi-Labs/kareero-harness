@@ -6,6 +6,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import type { Fact, ProfileAdapter } from './local-profile-facts';
 import { observeReviewText } from './review-text-interaction';
 import { focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
+import { isLaterVersion, laterVersionWords } from './document-lines';
 import {
   occurrence, validProposedParagraph, validWordingReceipt, validWordingReview, wordingKey,
   type ParagraphTarget, type WordingReceipt, type WordingReview, type WordingService,
@@ -889,6 +890,7 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
   }
 
   function refusalReason(reason: string) {
+    if (isLaterVersion(reason)) return laterVersionWords;
     if (reason === 'stale_evidence') return 'The current confirmed source could not be verified.';
     if (reason === 'stale_occurrence') return 'The confirmed source changed.';
     if (reason === 'stale_parent') return 'The saved CV changed.';

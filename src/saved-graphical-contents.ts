@@ -1,5 +1,6 @@
 import type { GraphicalFileService, SavedFileContents, SavedGraphicalReview } from './campaign-cv-graphical-file';
 import type { graphicalHistoryDetail } from './goal-graphical-history';
+import { contactCaption, isLaterVersion, laterVersionWords } from './document-lines';
 import { revealWorkspaceControl } from './workspace-focus';
 
 type FileVisit = {
@@ -83,8 +84,13 @@ export function attachSavedFileReader(
     for (const paragraph of contents.paragraphs) {
       const item = doc.createElement('li');
       item.textContent = paragraph;
+      if (file.contactDetails) {
+        item.dir = 'auto';
+        item.style.overflowWrap = 'anywhere';
+      }
       list.append(item);
     }
+    if (file.contactDetails) section.append(contactCaption(doc));
     section.append(list);
     section.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
@@ -105,9 +111,9 @@ export function attachSavedFileReader(
     }
   }
 
-  function fail() {
+  function fail(reason?: unknown) {
     clear();
-    notice.textContent = 'Could not read this saved file. Try again or check the saved version.';
+    notice.textContent = isLaterVersion(reason) ? laterVersionWords : 'Could not read this saved file. Try again or check the saved version.';
   }
 
   async function open() {
@@ -133,7 +139,7 @@ export function attachSavedFileReader(
       const goalId = file.composition.binding.scope.context.selection.goalId;
       const result = await read(goalId, file);
       if (!live()) return;
-      if (!result.ok) { fail(); return; }
+      if (!result.ok) { fail(result.reason); return; }
       const contents = result.value;
       if (!contents.previewPng) { show(contents, owner === trigger); return; }
       const photo = doc.createElement('img');

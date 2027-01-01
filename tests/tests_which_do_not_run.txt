@@ -209,3 +209,8 @@ tests/retained-cv/test_qualify_retained_cv.py::portable platform refusal applies
 # Ignored on Windows only; the hosted Linux job runs it. The saved CV was made on Linux, and
 # the app accepts an edited CV only if the Word file it makes again is the same byte for byte.
 src-tauri/src/campaign_materials/earlier_documents_tests.rs::an_edited_cv_and_letter_open_with_the_same_words
+
+# Ignored on Windows only; the hosted Linux job runs them. The kept stores were made on Linux and
+# hold Word files as Linux writes them, which name the kind of system which wrote them.
+src-tauri/src/campaign_materials/saved_record_tests.rs::saved_cvs_and_letters_keep_their_record_bytes_digests_and_text
+src-tauri/src/campaign_materials/saved_record_tests.rs::saved_personal_letters_keep_their_record_bytes_and_digests

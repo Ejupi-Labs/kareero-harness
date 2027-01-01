@@ -13,6 +13,7 @@ use crate::{
     career_documents::{
         ClaimDestination, DocumentStore, GeneratedFileBinding, GeneratedFileCustody, StoredDocument,
     },
+    contact_details::DocumentDetails,
     store_file::Witness,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -256,6 +257,8 @@ pub(crate) struct GraphicalReview {
     composition: layout_preview::Input,
     photo: Photo,
     paragraphs: Vec<DraftParagraph>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contact_details: Option<DocumentDetails>,
     byte_length: u32,
     pub(crate) content_digest: String,
     state: State,
@@ -272,6 +275,8 @@ pub(crate) struct SavedFileRead {
     content_digest: String,
     byte_length: u32,
     paragraphs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contact_details: Option<DocumentDetails>,
     preview_png: Option<String>,
 }
 
@@ -279,7 +284,7 @@ pub(crate) struct SavedFileRead {
 #[serde(untagged)]
 pub(crate) enum Response {
     Review(Box<GraphicalReview>),
-    ReadSavedFile(SavedFileRead),
+    ReadSavedFile(Box<SavedFileRead>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -417,7 +422,13 @@ fn read_record(db: &Connection, id: Uuid) -> Result<Option<Record>, Error> {
     let Some((goal, digest, record, bytes, claim, receipt)) = row else {
         return Ok(None);
     };
-    let frozen: Frozen = decode(&record, RECORD_LIMIT)?;
+    let frozen: Frozen = decode(&record, RECORD_LIMIT).map_err(|error| {
+        if crate::contact_details::from_later_version(&record, "/draft") {
+            Error::LaterVersion
+        } else {
+            error
+        }
+    })?;
     let operation = frozen.operation()?;
     frozen
         .composition
@@ -574,6 +585,7 @@ impl Record {
             composition: self.frozen.composition.clone(),
             photo: self.frozen.photo,
             paragraphs: self.frozen.draft.paragraphs.clone(),
+            contact_details: self.frozen.draft.contact_details.clone(),
             byte_length: self.frozen.byte_length,
             content_digest: self.frozen.content_digest.clone(),
             state,
@@ -583,6 +595,90 @@ impl Record {
             document: saved,
         })
     }
+}
+
+/// Reads a saved two-column review with every check of its record and file, and
+/// writes its Word file again when it has no photo, which needs no saved image.
+#[cfg(test)]
+pub(in crate::campaign_materials) fn reread_saved_record(
+    db: &Connection,
+    id: Uuid,
+) -> Result<(String, Option<Vec<u8>>), Error> {
+    let record = read_record(db, id)?.ok_or(Error::StoreUnavailable)?;
+    let frozen = &record.frozen;
+    let start = frozen.composition.start_next().and_then(|source| {
+        frozen
+            .draft
+            .request
+            .facts
+            .iter()
+            .find(|fact| fact.id == source.id && fact.revision == source.revision)
+    });
+    let written = frozen
+        .picture
+        .is_none()
+        .then(|| {
+            crate::packet_export::graphical_cv::compose_retained(
+                &frozen.draft,
+                frozen.composition.widths(),
+                start,
+                None,
+            )
+        })
+        .transpose()
+        .map_err(|_| Error::StoreUnavailable)?;
+    Ok((record.operation.review_digest, written))
+}
+
+/// Keeps a review of a saved revision as Review does, with the file which
+/// `file` makes of the one this layout writes. Every digest agrees with it.
+#[cfg(test)]
+pub(in crate::campaign_materials) fn keep_review_of_file(
+    root: &Path,
+    composition: layout_preview::Input,
+    file: impl FnOnce(&Draft, Vec<u8>) -> Vec<u8>,
+) -> Result<Uuid, Error> {
+    let request_id = Uuid::new_v4();
+    let goal = composition.goal_id()?.to_string();
+    write(root, |db, materials| {
+        let (draft, parent) = layout_preview::historical_source(db, &composition)?;
+        let start = composition.start_next().and_then(|source| {
+            draft
+                .request
+                .facts
+                .iter()
+                .find(|fact| fact.id == source.id && fact.revision == source.revision)
+        });
+        let written = crate::packet_export::graphical_cv::compose_retained(
+            &draft,
+            composition.widths(),
+            start,
+            None,
+        )
+        .map_err(|_| Error::StoreUnavailable)?;
+        let bytes = file(&draft, written);
+        let photo: Photo = serde_json::from_str(r#""off""#).map_err(|_| Error::StoreUnavailable)?;
+        let frozen = Frozen {
+            version: photo.version(),
+            picture: None,
+            request_id,
+            composition: composition.clone(),
+            photo,
+            draft,
+            parent,
+            materials,
+            token: Uuid::new_v4(),
+            filename: FILENAME.into(),
+            byte_length: bytes.len() as u32,
+            content_digest: format!("{:x}", Sha256::digest(&bytes)),
+        };
+        storage_schema::enable_graphical_cvs(db)?;
+        db.execute("INSERT INTO graphical_cv_reviews(operation,goal,review_digest,record,docx,claim,receipt) VALUES(?,?,?,?,?,NULL,NULL)",
+            params![request_id.to_string(), goal, frozen.operation()?.review_digest, encode(&frozen, RECORD_LIMIT)?, bytes])
+            .map_err(|_| Error::StoreUnavailable)?;
+        Ok(((), None))
+    })?;
+    Ok(request_id)
 }
 
 fn load<T>(
@@ -643,6 +739,7 @@ fn read_saved_file(
             content_digest: saved.document.content_digest,
             byte_length: saved.document.byte_length,
             paragraphs: contents.paragraphs,
+            contact_details: record.frozen.draft.contact_details.clone(),
             preview_png: contents.preview_png.map(|png| STANDARD.encode(png)),
         })
     })?
@@ -1087,7 +1184,7 @@ pub(crate) fn handle_on_page(
             content_digest,
             byte_length,
         )
-        .map(|read| Some(Response::ReadSavedFile(read))),
+        .map(|read| Some(Response::ReadSavedFile(Box::new(read)))),
     }
 }
 

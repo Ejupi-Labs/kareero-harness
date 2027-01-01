@@ -27,6 +27,7 @@ pub mod career_history_drafts;
 mod companion_delivery_commands;
 #[cfg(target_os = "linux")]
 mod company_priorities;
+mod contact_details;
 mod controlled_portal;
 mod cv_order_feedback;
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
@@ -435,7 +436,7 @@ fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std:
     data_folder::prepare(&app.path().app_local_data_dir()?);
     // Before anything reads the history, which a save left unfinished keeps closed.
     recover_stopped_application_history(&app.path().app_local_data_dir()?);
-    // Likewise the saved connections.
+    // Likewise the saved connections, which the pages read without writing.
     provider_connections::end_stopped_saves(&app.path().app_local_data_dir()?);
     schedule_commands::start(app)?;
     // Before any page can read them, end saves which a stop interrupted.
@@ -839,6 +840,8 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             applicant_enrollment_review::manage_writing_preference,
             applicant_enrollment_bootstrap::prepare_applicant_registry,
+            contact_details::read_contact_details,
+            contact_details::save_contact_details,
             list_profile_facts,
             get_profile_fact,
             confirm_profile_fact,
