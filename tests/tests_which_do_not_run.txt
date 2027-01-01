@@ -7,33 +7,39 @@
 # program in this repository sends them.
 src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/writing_current_person/writing_command.rs::exchange_writing_commands_in_child
 
-# Need a disposable ordinary Linux account and real filesystem handles. The programs in
-# tests/linux-saved-cv and tests/desktop-distribution select them; no hosted job runs these
-# ones. Who runs it: whoever has such a throwaway account, never their own.
+# Need a disposable ordinary Linux account, never one's own, and real filesystem handles. No
+# hosted job runs these. tests/linux-saved-cv/qualify.sh and qualify_bound.sh start them through
+# observe.py, first_reservation.py and ordinary_publication.py. No workflow starts those two
+# scripts, which are written for a manual start of the checks on one branch.
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_inspection_actor.rs::first_reservation_actor
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_inspection_actor.rs::inspection_actor
-src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_preparation.rs::disposable_parent_review_decline_creation_and_competing_names
-src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_preparation.rs::disposable_parent_review_preserves_residue_after_withdrawal
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_tests.rs::ordinary_publication_actor
-src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::controlled_sync_and_close_uncertainty_never_continue
-src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::damaged_publications_and_reserved_prefix_stay_unconfirmed
-src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::earlier_workspace_and_exclusive_race_refuse
-src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::expired_or_withdrawn_lease_cannot_be_reused
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::fresh_workspace_authority_is_issued_to_the_creator_and_requires_a_writer
-src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::interrupted_birth_and_same_object_prefix_are_not_completed
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::materials_callback_holds_both_parents_and_refuses_observed_loss
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::materials_callback_requires_complete_birth_and_unchanged_control_inventory
-src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::original_publication_and_pending_path_substitution
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::materials_creator_actor
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::prospective_birth_and_cold_verification
-src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::refused_and_competing_creators_preserve_originals
-src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::unsafe_leaf_and_permissions_never_become_authority
 src-tauri/src/campaign_materials/original_export_processes.rs::campaign_and_panta_retain_each_original_across_new_processes
 src-tauri/src/campaign_materials/original_export_processes.rs::earlier_files_and_an_exclusive_create_winner_do_not_become_originals
 src-tauri/src/campaign_materials/original_export_processes.rs::interrupted_materials_do_not_publish_or_repair_their_own_evidence
 src-tauri/src/campaign_materials/original_export_processes.rs::published_reservation_writer_actor
 src-tauri/src/campaign_materials/original_export_processes.rs::published_save_actor
 src-tauri/src/campaign_materials/original_export_processes.rs::replacements_and_incomplete_records_stay_unconfirmed_after_restart
-src-tauri/src/saved_cv_inspection/installed_toolchain/fedora.rs::recognizes_the_expected_installed_members_without_launching_a_process
+tests/linux-saved-cv/reorder_actor.rs::reorder_writer_actor
+
+# Need the same kind of account. No program starts these. Run one by name on such an account
+# with cargo test -- --ignored --exact <name>; what has to be set up stands beside its ignore
+# reason in the source.
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_preparation.rs::disposable_parent_review_decline_creation_and_competing_names
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_preparation.rs::disposable_parent_review_preserves_residue_after_withdrawal
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::controlled_sync_and_close_uncertainty_never_continue
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::damaged_publications_and_reserved_prefix_stay_unconfirmed
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::earlier_workspace_and_exclusive_race_refuse
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::expired_or_withdrawn_lease_cannot_be_reused
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::interrupted_birth_and_same_object_prefix_are_not_completed
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::original_publication_and_pending_path_substitution
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::refused_and_competing_creators_preserve_originals
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::unsafe_leaf_and_permissions_never_become_authority
 src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::an_original_unpublished_reservation_is_a_read_only_exact_child_result
 src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::first_snapshot_publication_is_exclusive_and_readback_binds_both_actual_objects
 src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::fixed_child_creation_cold_check_and_replacement
@@ -42,7 +48,10 @@ src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::interrupted_
 src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::primed_passage_ledger_is_read_only_without_an_inspection_start
 src-tauri/src/saved_cv_inspection/native_custody/recorded_result_tests.rs::result_move_is_non_replacing_and_never_uses_an_alternate_name
 src-tauri/src/saved_cv_inspection/native_custody/recorded_snapshot.rs::launch_witness_refuses_a_second_writer_and_an_identical_substitute
-tests/linux-saved-cv/reorder_actor.rs::reorder_writer_actor
+
+# Needs the same kind of account on Fedora ARM64 with the inspection packages, and
+# KAREERO_VERIFY_INSTALLED_INSPECTION_COMPONENTS set. No program starts it.
+src-tauri/src/saved_cv_inspection/installed_toolchain/fedora.rs::recognizes_the_expected_installed_members_without_launching_a_process
 
 # Prepares the installed program's data. Run by hand by
 # tests/desktop-distribution/installed_campaign_cv_visit.py on a disposable Linux account.
@@ -54,23 +63,28 @@ src-tauri/src/campaign/network_journey.rs::delegated_cold
 src-tauri/src/campaign/network_journey.rs::submit
 src-tauri/src/goal_agent/network_mail_journey.rs::cold
 
-# Need the work folder of an earlier application attempt. Run by hand with
-# tests/application-delivery/verify_prior_application_history.py --binary <test program>
-# --work <empty folder>.
+# Run by hand with tests/application-delivery/verify_prior_application_history.py --binary
+# <test program> --work <new owner-only folder>, on a loopback-only network, which starts them.
+src-tauri/src/prior_application_history/tests.rs::calibration_connection_reaches_independent_receiver
+src-tauri/src/prior_application_history/tests.rs::calibration_connection_refused_without_receiver_arrival
+src-tauri/src/prior_application_history/tests.rs::cold_read_original_attempt_and_distinguish_sibling_and_foreign_occurrences
+src-tauri/src/prior_application_history/tests.rs::produce_same_title_official_occurrences_and_original_uncertain_attempt
+
+# Need the saved files of an earlier application attempt, in the folder which
+# KAREERO_PRIOR_APPLICATION_FIXTURE names. No program starts them or sets it: run one by name.
 src-tauri/src/prior_application_history/aggregate_tests.rs::current_history_pages_require_the_issuing_child_and_original_pair_through_publication
 src-tauri/src/prior_application_history/storage_tests.rs::deliberate_reports_preserve_original_requests_dates_and_each_namesake_after_campaign_expiry
 src-tauri/src/prior_application_history/storage_tests.rs::navigation_and_selection_withdrawal_at_report_settlement_preserve_the_exact_original_outcome
 src-tauri/src/prior_application_history/storage_tests.rs::only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry
 src-tauri/src/prior_application_history/storage_tests.rs::original_report_pair_reads_absent_empty_and_existing_history_without_changing_original_application_records
 src-tauri/src/prior_application_history/storage_tests.rs::previous_saves_hold_when_an_earlier_recorded_operation_has_no_admission
-src-tauri/src/prior_application_history/tests.rs::a_new_skipped_assessment_retires_open_and_new_history_for_only_its_goal_below_the_read_limit
-src-tauri/src/prior_application_history/tests.rs::calibration_connection_reaches_independent_receiver
-src-tauri/src/prior_application_history/tests.rs::calibration_connection_refused_without_receiver_arrival
-src-tauri/src/prior_application_history/tests.rs::cold_read_original_attempt_and_distinguish_sibling_and_foreign_occurrences
-src-tauri/src/prior_application_history/tests.rs::produce_same_title_official_occurrences_and_original_uncertain_attempt
-src-tauri/src/prior_application_history/tests.rs::retain_public_postings_for_both_goals_before_comparing_application_history
 src-tauri/src/saved_goal_entries/application_history/tests.rs::a_skipped_newer_assessment_replaces_only_the_same_goal_and_official_posting
 src-tauri/src/saved_goal_entries/application_history/tests.rs::selected_namesakes_and_foreign_workspaces_keep_separate_history_after_campaign_expiry
+
+# Need a disposable copy of such files in KAREERO_QA_NETWORK_WORK and a receiver on the port in
+# KAREERO_QA_NETWORK_PORT. No program starts them.
+src-tauri/src/prior_application_history/tests.rs::a_new_skipped_assessment_retires_open_and_new_history_for_only_its_goal_below_the_read_limit
+src-tauri/src/prior_application_history/tests.rs::retain_public_postings_for_both_goals_before_comparing_application_history
 
 # Need a hand-arranged copy of controlled application attempts (matched profiles and their
 # inputs). No program in this repository writes that arrangement, so only the holder of such a
@@ -101,7 +115,8 @@ src-tauri/src/campaign_document_packet/original_history/tests.rs::the_saved_reco
 src-tauri/src/campaign_document_packet/original_history/tests.rs::the_saved_vacancy_remains_held_during_the_actual_page
 
 # Need the pinned offline Writer, Poppler and fonts on Linux ARM64. Run by hand on such a
-# computer with cargo test -- --ignored <name>.
+# computer with cargo test -- --ignored <name>. The two probes are started by other tests of
+# this group.
 src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::refused_preflight_leaves_the_claimed_original_attempt_open
 src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::saved_cv_decoded_inventory_must_match_at_sealing_publication_and_cold_readback
 src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::saved_cv_final_records_enforce_both_sides_of_the_real_output_limit
@@ -112,7 +127,10 @@ src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::saved_cv
 src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::saved_cv_worker_binds_decoder_input_and_fences_active_and_late_results
 src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::unavailable_worker_isolation_refuses_before_writer_execution
 src-tauri/src/campaign_materials/saved_binding_tests.rs::changed_controlled_render_configuration_keeps_the_native_saved_file_readable
+src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::saved_cv_correction_cold_history_probe
+src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::saved_cv_provenance_cold_lookup_probe
 src-tauri/src/campaign_materials/saved_binding_tests.rs::saved_cv_writer_and_poppler_hold_changed_interrupted_expired_and_late_results
+src-tauri/src/campaign_materials/saved_binding_tests.rs::saved_cv_writer_and_poppler_publish_exact_pages_and_recover_them_from_history
 
 # Write invented entries to the real system password store. Run by hand with
 # cargo test -- --ignored <name> in a disposable desktop session with an unlocked store; the
@@ -148,6 +166,8 @@ src-tauri/src/packet_tests.rs::retain_synthetic_word_documents
 
 # Needs the native test program built on the same computer. Run by hand with
 # INSPECTION_POSITION_NATIVE naming it, then npx vitest run src/saved-cv-inspection-view.test.ts.
+# The interface test starts the native one.
+src-tauri/src/saved_cv_inspection/state.rs::reading_position_process_bridge
 src/saved-cv-inspection-view.test.ts::it.skipIf
 
 # Skipped on Windows and macOS only; the hosted Linux jobs run them.
