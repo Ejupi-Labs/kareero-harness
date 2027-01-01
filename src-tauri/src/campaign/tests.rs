@@ -741,7 +741,7 @@ fn damage_beside_an_adopted_result(
     own_records: [&str; 3],
     at: i64,
 ) {
-    let unreadable = || gmail_candidates::unreadable(root, class, assessment_id, true);
+    let unreadable = || gmail_candidates::unreadable(root, class, assessment_id, true).unwrap();
     let change = |sql: &str, values: &[&str]| {
         let db = open(root, false).unwrap().unwrap();
         db.execute(sql, rusqlite::params_from_iter(values)).unwrap();

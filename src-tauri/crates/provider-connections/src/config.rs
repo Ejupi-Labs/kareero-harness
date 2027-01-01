@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 use std::io::Read;
 
 use ordinary_store::{
@@ -440,7 +440,7 @@ impl ProviderStore {
         let is_rollback = |header: &[u8; 20]| {
             &header[..16] == b"SQLite format 3\0" && header[18] == 1 && header[19] == 1
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         {
             std::fs::File::open(path)
                 .and_then(|mut file| file.read_exact(&mut header))
@@ -453,7 +453,7 @@ impl ProviderStore {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let db = Connection::open_with_flags(path, flags).map_err(|_| Failure::Unavailable)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             // A second readable descriptor for this inode could drop the
             // process's held SQLite locks when Settings closes that file.
@@ -1318,7 +1318,7 @@ mod tests {
         assert_eq!(tables, 0);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     #[ignore = "spawned by the same-process catalog lock regression"]
     fn competing_catalog_writer_reports_its_actual_lock_result() {
@@ -1339,7 +1339,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn settings_header_probe_preserves_the_original_process_catalog_read_lock() {
         let root = tempfile::tempdir().unwrap();

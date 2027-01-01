@@ -453,12 +453,15 @@ impl Ready {
                 error,
                 campaign::Error::StoreUnavailable | campaign::Error::GoalUnavailable
             );
-            if gmail_candidates::unreadable(root, &review.class, self.assessment_id, store_failed) {
-                AgentError::new(VACANCY_UNREADABLE)
-            } else if store_failed {
-                unavailable()
-            } else {
-                AgentError::new("candidate_outside_class")
+            match gmail_candidates::unreadable(
+                root,
+                &review.class,
+                self.assessment_id,
+                store_failed,
+            ) {
+                Ok(true) => AgentError::new(VACANCY_UNREADABLE),
+                Ok(false) if !store_failed => AgentError::new("candidate_outside_class"),
+                _ => unavailable(),
             }
         })
     }
@@ -502,10 +505,9 @@ impl Ready {
         let adopted = matching::adopt_for_packet(root, class.campaign_id, self.assessment_id)
             .map_err(|error| match error {
                 campaign::Error::StoreUnavailable | campaign::Error::GoalUnavailable => {
-                    if gmail_candidates::unreadable(root, class, self.assessment_id, true) {
-                        AgentError::new(VACANCY_UNREADABLE)
-                    } else {
-                        unavailable()
+                    match gmail_candidates::unreadable(root, class, self.assessment_id, true) {
+                        Ok(true) => AgentError::new(VACANCY_UNREADABLE),
+                        _ => unavailable(),
                     }
                 }
                 _ => AgentError::new("stale_evidence"),
@@ -2227,6 +2229,39 @@ pub(crate) mod tests {
         bytes.write_all(&vec![0xff; size as usize]).unwrap();
     }
 
+    /// Change the last character of one saved identifier in an index, so that the
+    /// record looks absent although reading its page succeeds.
+    fn hide_from_index(file: &Path, index: &str, id: &str) {
+        use std::io::{Seek, SeekFrom, Write};
+        let db = Connection::open(file).unwrap();
+        let (size, page): (i64, i64) = db
+            .query_row(
+                "SELECT page_size,rootpage FROM pragma_page_size,sqlite_schema WHERE name=?1",
+                [index],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let size = usize::try_from(size).unwrap();
+        let start = (usize::try_from(page).unwrap() - 1) * size;
+        drop(db);
+        let bytes = std::fs::read(file).unwrap();
+        let found = bytes[start..start + size]
+            .windows(id.len())
+            .position(|window| window == id.as_bytes())
+            .unwrap();
+        let last = start + found + id.len() - 1;
+        let mut out = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+        out.seek(SeekFrom::Start(last as u64)).unwrap();
+        out.write_all(if bytes[last] == b'0' { b"1" } else { b"0" })
+            .unwrap();
+        drop(out);
+        let sound: String = Connection::open(file)
+            .unwrap()
+            .query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))
+            .unwrap();
+        assert!(sound != "ok");
+    }
+
     /// Whatever cannot be checked holds its own approval, says so and leaves the
     /// other one sending.
     async fn a_failed_check_holds_only_its_approval(
@@ -2439,6 +2474,84 @@ pub(crate) mod tests {
                 &root.join("campaigns.sqlite3"),
                 "sqlite_autoindex_attempts_1",
             );
+            let mut now = at;
+            for _ in 0..=VACANCY_TRIES {
+                let outcome = check_once(root, first, &sent, now).await;
+                assert_eq!(outcome["reason"], "store_unavailable");
+                let held = saved_approval(root, first);
+                assert_eq!((held.cursor, held.used), (before.cursor, before.used));
+                now = held.next_at;
+            }
+            assert!(recipients(&sent).is_empty());
+        }
+
+        for index in ["sqlite_autoindex_attempts_1", "sqlite_autoindex_requests_1"] {
+            // A record which its damaged index makes look absent passes nothing by.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            reach_own_vacancy(root, first, &sent, at).await;
+            let Next::Ready(ready) =
+                select_ready(root, at, |mandate| mandate.id == first, |_| true).unwrap()
+            else {
+                panic!("the approval has no vacancy");
+            };
+            let file = root.join("campaigns.sqlite3");
+            let mut id = ready.assessment_id.to_string();
+            if index == "sqlite_autoindex_attempts_1" {
+                id = Connection::open(&file)
+                    .unwrap()
+                    .query_row(
+                        "SELECT json_extract(receipt,'$.assessment.binding.operationId')
+                         FROM requests WHERE id=?1",
+                        [&id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+            }
+            hide_from_index(&file, index, &id);
+            let before = saved_approval(root, first);
+            let mut now = at;
+            for _ in 0..=VACANCY_TRIES {
+                let outcome = check_once(root, first, &sent, now).await;
+                assert_eq!(outcome["reason"], "store_unavailable");
+                let held = saved_approval(root, first);
+                assert_eq!((held.cursor, held.used), (before.cursor, before.used));
+                now = held.next_at;
+            }
+            assert!(recipients(&sent).is_empty());
+        }
+
+        {
+            // A record of this vacancy which does not decode counts for nothing while
+            // another part of the file is damaged.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            reach_own_vacancy(root, first, &sent, at).await;
+            let Next::Ready(ready) =
+                select_ready(root, at, |mandate| mandate.id == first, |_| true).unwrap()
+            else {
+                panic!("the approval has no vacancy");
+            };
+            let file = root.join("campaigns.sqlite3");
+            damage(
+                root,
+                "campaigns.sqlite3",
+                "UPDATE requests SET receipt=json_set(receipt,'$.unread',1) WHERE id=?1",
+                &ready.assessment_id.to_string(),
+            );
+            Connection::open(&file)
+                .unwrap()
+                .execute_batch(
+                    "INSERT INTO attempts SELECT 'elsewhere',campaign,revision,due+3,started,
+                       status,json_object('postings',json_array(),'filler',
+                       printf('%.*c',40000,'#'))
+                       FROM attempts WHERE status='completed' LIMIT 1;",
+                )
+                .unwrap();
+            damage_filler_page(&file);
+            let before = saved_approval(root, first);
             let mut now = at;
             for _ in 0..=VACANCY_TRIES {
                 let outcome = check_once(root, first, &sent, now).await;
