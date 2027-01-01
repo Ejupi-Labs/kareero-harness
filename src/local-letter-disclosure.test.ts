@@ -887,11 +887,13 @@ it.each([
   expect(fixture.root.textContent).not.toContain('excluded');
 });
 
-const nativeCollisions = process.env.KAREERO_LETTER_COLLISION_OUTPUT;
+// Answers as the native code gives them. Its own tests fail when these are no longer what it answers.
+const recordedAnswers = (name: string): string =>
+  readFileSync(`${process.cwd()}/src-tauri/tests/fixtures/local-letter-answers/${name}`, 'utf8');
 
-it.skipIf(!nativeCollisions)('holds each crossed native title and employer in either direction of a joined-label collision', async () => {
+it('holds each crossed native title and employer in either direction of a joined-label collision', async () => {
   const cases: Record<string, { answer: string; request: string }> =
-    JSON.parse(readFileSync(nativeCollisions!, 'utf8'));
+    JSON.parse(recordedAnswers('collisions.json'));
   expect(Object.keys(cases)).toHaveLength(8);
   for (const route of ['Campaign', 'Panta']) {
     for (const pair of [1, 2]) {
@@ -949,11 +951,9 @@ it.skipIf(!nativeCollisions)('holds each crossed native title and employer in ei
   }
 });
 
-const nativeComparison = process.env.KAREERO_LETTER_COMPARISON_OUTPUT;
-
-it.skipIf(!nativeComparison)('renders the original serialized native answers and exact ordered request units', async () => {
+it('renders the original serialized native answers and exact ordered request units', async () => {
   const cases: Record<string, { answer: string; request?: string }> =
-    JSON.parse(readFileSync(nativeComparison!, 'utf8'));
+    JSON.parse(recordedAnswers('answers.json'));
   for (const [route, fixtureCase] of Object.entries(cases)) {
     const fixture = setup('ready');
     // Decode the original native result directly. Build the expectation separately from the request.
