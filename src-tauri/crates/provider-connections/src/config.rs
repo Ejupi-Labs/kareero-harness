@@ -375,6 +375,11 @@ impl ProviderStore {
             )
             .ok()
     }
+    /// Leave a change open, as a commit does which could not be rolled back.
+    #[cfg(test)]
+    pub(crate) fn begin_unfinished_change(&self) {
+        self.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    }
     /// Settings uses this read-only entry point: it never creates a database or
     /// opens the system vault simply because the user viewed the page.
     pub fn read_snapshot(path: &Path) -> Result<Vec<ConnectionStatus>> {
@@ -515,7 +520,10 @@ impl ProviderStore {
 
     /// Create or replace with an expected revision. A stale writer is refused.
     pub fn save(&mut self, value: &ProviderConnection, previous: Option<Uuid>) -> Result<()> {
-        if self.commit_save(value, previous)? {
+        if self.commit_save(value, previous)?
+            || self.lists_after_an_error("provider_connections", value.id, value.generation)
+                == Some(true)
+        {
             Ok(())
         } else {
             Err(Failure::Unavailable)

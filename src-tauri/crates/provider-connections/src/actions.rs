@@ -302,11 +302,8 @@ fn replace_marker(
     db.close().map_err(|_| FAILED)?;
     // Windows does not rename over a file which a reader has open for a moment.
     for _ in 0..50 {
-        match rename_durably(&new, &path) {
-            Ok(()) => return Ok(()),
-            // Renamed, and the folder could not be synced.
-            Err(_) if !new.exists() => break,
-            Err(_) => (),
+        if rename_durably(&new, &path).is_ok() {
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -538,29 +535,53 @@ fn admit<T: Serialize>(
     if ledger.running.is_some() || ledger.entries.len() >= 512 {
         return Ok(Admission::Busy);
     }
-    let Some(process_lock) = acquire_process_lock(catalog)? else {
-        return Ok(Admission::Busy);
+    let stop = SignInStop::default();
+    let mut entry = Entry {
+        fingerprint,
+        result: None,
+        process_lock: None,
+        catalog: catalog.to_owned(),
+        recorded: false,
+        stop: stop.clone(),
+    };
+    match claim(catalog, id, record_now) {
+        Ok(Some(lock)) => {
+            entry.process_lock = Some(lock);
+            entry.recorded = record_now;
+        }
+        Ok(None) => return Ok(Admission::Busy),
+        Err("invalid_input") => return Err("invalid_input"),
+        // No work has run. The result is kept, because the marker may be in
+        // its file all the same, and only this request's ID can clear it.
+        Err(_) => {
+            let result = ConnectionAction {
+                request_id: request_id.to_owned(),
+                outcome: "not_started",
+                connection: None,
+            };
+            entry.result = Some(result.clone());
+            ledger.entries.insert(id, entry);
+            return Ok(Admission::Cached(result));
+        }
+    }
+    ledger.entries.insert(id, entry);
+    ledger.running = Some(id);
+    Ok(Admission::Start(id, stop))
+}
+
+/// Take the lock of changes and, for a request which asks for nothing, write its
+/// marker. None while another change is open or waits for review.
+fn claim(catalog: &Path, id: Uuid, record_now: bool) -> Result<Option<Connection>, &'static str> {
+    let Some(lock) = acquire_process_lock(catalog)? else {
+        return Ok(None);
     };
     if marker_read(catalog)?.is_some() {
-        return Ok(Admission::Busy);
+        return Ok(None);
     }
     if record_now {
         marker_write(catalog, id)?;
     }
-    let stop = SignInStop::default();
-    ledger.entries.insert(
-        id,
-        Entry {
-            fingerprint,
-            result: None,
-            process_lock: Some(process_lock),
-            catalog: catalog.to_owned(),
-            recorded: record_now,
-            stop: stop.clone(),
-        },
-    );
-    ledger.running = Some(id);
-    Ok(Admission::Start(id, stop))
+    Ok(Some(lock))
 }
 
 /// Write the durable marker of a request which has finished asking.

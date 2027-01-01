@@ -863,7 +863,7 @@ const both: Outcome[] = [
   ['not_stored', 'could not confirm that your computer’s password store saved'],
   ['entry_unavailable', 'Kareero could not open its window'],
   ['unsupported', 'Kareero cannot make this connection on this computer'],
-  ['left_in_store', 'could not remove what it had just saved'],
+  ['left_in_store', 'It could not remove what it had just saved, or it kept it on purpose.'],
   ['unavailable', 'could not find out why'],
 ];
 const apiKeyOutcomes: Outcome[] = [...both,
@@ -1234,4 +1234,119 @@ it('states the same minutes for consent as the native side allows', async () => 
   ui.submit('gmail'); await ui.google();
   expect(ui.message()).toContain(`within ${Number(lifetime![1]) / 60} minutes.`);
   ui.controller.dispose(); vi.useRealTimers();
+});
+
+describe('a change which could not be recorded', () => {
+  const sentence = 'Kareero could not use its own record of connection changes, so it did not make this change.';
+  const localModel = {...saved('apiKey'), kind:'localServer', state:'ready', endpoint:'http://127.0.0.1:11434'};
+  const changes: [change: string, rows: unknown[], start: (ui: Awaited<ReturnType<typeof connecting>>) => void, next: string][] = [
+    ['a local model', [], ui => { ui.click('native-edit','local-model'); ui.type('model', 'synthetic-model'); ui.click('native-submit','local-model'); }, '[data-connection-action="native-edit"][data-kind="local-model"]'],
+    ['a Copilot model', [], ui => { ui.click('native-edit','provider-account'); ui.type('model', 'synthetic-model'); ui.click('native-submit','provider-account'); }, '[data-connection-action="native-edit"][data-kind="provider-account"]'],
+    ['a key', [], ui => ui.submit('api-key'), '[data-connection-action="native-edit"][data-kind="api-key"]'],
+    ['a Gmail sign-in', [], ui => ui.submit('gmail'), '[data-connection-action="native-edit"][data-kind="gmail"]'],
+    ['a disconnection', [localModel], ui => { ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-disconnect"]')!.click(); ui.click('native-confirm','local-model'); }, '[data-connection-action="native-disconnect"]'],
+    ['a revocation', [saved('gmailSend')], ui => { ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-revoke"]')!.click(); ui.click('native-confirm','gmail'); }, '[data-connection-action="native-revoke"]'],
+  ];
+
+  it.each(changes)('says that %s was not made and accepts the next change at once', async (_change, rows, start, next) => {
+    const ui = await connecting({rows});
+    start(ui); await ui.answer('not_started');
+    expect(ui.message()).toContain(sentence);
+    expect(ui.message()).toContain('then try again');
+    expect(ui.element('native-check')).toBeNull(); expect(ui.element('native-ack')).toBeNull();
+    expect(ui.invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action')).toHaveLength(1);
+    expect(ui.host.querySelector(next)?.getAttribute('aria-disabled')).toBeNull();
+    expect(ui.focused()).toBe('feedback');
+    ui.controller.dispose();
+  });
+
+  it('says the same of older connections which were not prepared', async () => {
+    let sent = '';
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name, args) => {
+      if (name === 'get_provider_catalog_state') return Promise.resolve('legacyReconnectionRequired');
+      if (name === 'get_secret_entry') return Promise.resolve(windowEntry);
+      if (name === 'acknowledge_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
+      if (name === 'read_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
+      sent = (args!.input as {requestId:string}).requestId;
+      return Promise.resolve({requestId: sent, outcome:'not_started', connection:null});
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), createNativeConnectionActions(invoke))); await tick(); await tick();
+    ui.click('legacy-review'); ui.click('legacy-confirm'); for (let i = 0; i < 4; i++) await tick();
+    expect(ui.host.textContent).toContain(sentence);
+    expect(ui.element('native-check')).toBeNull(); expect(ui.element('native-ack')).toBeNull();
+    expect(ui.element('legacy-review')?.getAttribute('aria-disabled')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('says it of a change which the page did not start', async () => {
+    const ui = await connecting({latest: () => settled('not_started')});
+    expect(ui.message()).toContain(sentence);
+    ui.click('native-ack'); await ui.settle();
+    expect(ui.element('native-edit','api-key')?.getAttribute('aria-disabled')).toBeNull();
+    ui.controller.dispose();
+  });
+});
+
+describe('a secret which may remain beside a list which cannot be read', () => {
+  const remains = 'An entry may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections';
+  const causes = 'Kareero could not remove it, or kept it on purpose.';
+  /** A page whose list stops being readable while the change runs. */
+  const unreadable = async (latest?: () => unknown) => {
+    let broken = !!latest; let sent = '';
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name, args) => {
+      const input = args!.input as {requestId:string|null};
+      if (name === 'read_provider_connection_action') return Promise.resolve(latest?.() ?? {requestId:null,state:'none',result:null});
+      if (name === 'acknowledge_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
+      sent = input.requestId!; broken = true;
+      return pending.promise;
+    });
+    const pending = deferred<unknown>();
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => { if (broken) throw new Error('unavailable'); return []; }), withCatalog(invoke)));
+    const settle = async () => { for (let i = 0; i < 4; i++) await tick(); };
+    await settle();
+    const answer = async (outcome: string) => {
+      ui.click('native-edit','api-key');
+      const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+      field.value = 'synthetic-model'; field.dispatchEvent(new Event('input',{bubbles:true}));
+      ui.click('native-submit','api-key');
+      pending.resolve({requestId:sent, outcome, connection:null}); await settle();
+    };
+    const message = () => ui.host.querySelector('.feedback p')?.textContent ?? '';
+    return {...ui, settle, answer, message, readable: () => { broken = false; }};
+  };
+
+  it('names the password store with the result, after a refresh, and until the list is read', async () => {
+    const ui = await unreadable();
+    await ui.answer('left_in_store');
+    expect(ui.message()).toContain(remains); expect(ui.message()).toContain(causes);
+    expect(ui.message()).toContain('Delete nothing there until the connections are shown again.');
+    expect(ui.announce.mock.calls.flat().at(-1)).toBe(ui.message());
+    ui.click('refresh'); await ui.settle();
+    expect(ui.message()).toContain('Connection status is unavailable.'); expect(ui.message()).toContain(remains);
+    ui.readable(); ui.click('refresh'); await ui.settle();
+    expect(ui.message()).toContain('could not confirm that OpenAI was connected');
+    ui.click('native-ack'); await ui.settle();
+    expect(ui.element('native-edit','api-key')?.getAttribute('aria-disabled')).toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('names it when the page did not start the change', async () => {
+    const ui = await unreadable(() => settled('left_in_store'));
+    expect(ui.message()).toContain(remains); expect(ui.message()).toContain(causes);
+    ui.controller.dispose();
+  });
+
+  it('adds that Google did not confirm a revocation', async () => {
+    const ui = await unreadable(() => settled('revocation_unconfirmed_left_in_store'));
+    expect(ui.message()).toContain(remains);
+    expect(ui.message()).toContain('Google did not confirm the revocation, so remove Kareero’s access in your Google Account.');
+    ui.controller.dispose();
+  });
+
+  it('says nothing of it for a result which left nothing', async () => {
+    const ui = await unreadable();
+    await ui.answer('store_locked');
+    expect(ui.message()).not.toContain('may remain');
+    ui.controller.dispose();
+  });
 });
