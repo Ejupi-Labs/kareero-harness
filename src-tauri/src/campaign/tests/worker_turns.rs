@@ -774,3 +774,53 @@ fn a_damaged_result_of_another_goal_leaves_a_saved_job_readable() {
     let binding = &saved.assessment.binding;
     assert!(verify::load_for_draft(&tx, binding).unwrap().is_some());
 }
+
+#[test]
+fn a_search_whose_answer_cannot_be_saved_is_noted_as_that() {
+    let profile = Profile::new();
+    let (goal, campaign) = profile.goal(1, 5);
+    let root = profile.root();
+    let searched = tokio::sync::Notify::new();
+    let steps = Steps {
+        clock: || 20,
+        check_binding: accept,
+        // The claim is damaged while the provider answers, so that no save can read it.
+        discover: |work: Discovery| {
+            assert_eq!(work.plan.goal_id, goal);
+            profile.change(
+                "UPDATE attempts SET evidence='{' WHERE campaign=?1 AND status='claimed'",
+                campaign,
+            );
+            searched.notify_one();
+            std::future::ready(completed(Vec::new()))
+        },
+        reader: |request: verify::RouteRequest| {
+            let verify::RouteRequest::Greenhouse(request) = request else {
+                panic!("unexpected route")
+            };
+            std::future::ready(verify::RouteOutcome::Greenhouse(posting(
+                request.source_url,
+            )))
+        },
+        mail: || std::future::ready(Ok(json!({"status":"idle"}))),
+    };
+    tauri::async_runtime::block_on(async {
+        let stop = async {
+            searched.notified().await;
+            // Heard once the turn with its tries to save has ended.
+            Ok(())
+        };
+        let pace = Pace {
+            cadence: Duration::from_millis(20),
+            minute: Duration::from_millis(20),
+        };
+        worker::work(root, &DeviceGate::default(), pace, stop, &steps).await
+    })
+    .unwrap();
+    let holds = profile.report().holds;
+    assert!(
+        holds
+            .iter()
+            .any(|hold| hold.subject.operation.is_none() && hold.answer_unsaved)
+    );
+}
