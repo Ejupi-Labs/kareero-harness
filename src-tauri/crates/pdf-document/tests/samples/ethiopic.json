@@ -1,0 +1,31 @@
+{
+ "sample": "ethiopic",
+ "script": "Ethiopic",
+ "language": "am",
+ "regional_form": null,
+ "direction": "ltr",
+ "fonts": ["Noto Sans Ethiopic"],
+ "breaks_without_space": false,
+ "cv": [
+  {"style": "title", "text": "ሰላማዊት ዘሪሁን"},
+  {"style": "body", "text": "የቢሮ ኃላፊ፣ ቬልሞራ"},
+  {"style": "heading", "text": "የሥራ ልምድ"},
+  {"style": "body", "text": "2021 - 2026፣ የቢሮ ኃላፊ፣ ታምሳሪ ኩባንያ"},
+  {"style": "body", "text": "የአንድ ትንሽ ቡድን የዕለት ተዕለት ሥራ እመራለሁ።"},
+  {"style": "body", "text": "ትዕዛዞችን አረጋግጣለሁ ለደንበኞችም መልስ እሰጣለሁ።"},
+  {"style": "heading", "text": "ትምህርት"},
+  {"style": "body", "text": "2018፣ የንግድ ሥራ አመራር ዲፕሎማ፣ ኦርቬና ኮሌጅ"},
+  {"style": "heading", "text": "ቋንቋዎች"},
+  {"style": "body", "text": "አማርኛ እና እንግሊዝኛ እናገራለሁ።"}
+ ],
+ "letter": [
+  {"style": "title", "text": "ሰላማዊት ዘሪሁን"},
+  {"style": "body", "text": "ለ ታምሳሪ ኩባንያ፣ ቬልሞራ"},
+  {"style": "body", "text": "ለተከበሩ ወይዘሮ አልማዝ፣"},
+  {"style": "body", "text": "በኩባንያዎ ውስጥ መሥራት እፈልጋለሁ። የአምስት ዓመት ልምድ አለኝ። ከመጋቢት ጀምሮ ሥራ መጀመር እችላለሁ። የአንድ ትንሽ ቡድን የዕለት ተዕለት ሥራ እመራለሁ። ትዕዛዞችን አረጋግጣለሁ ለደንበኞችም መልስ እሰጣለሁ።", "may_wrap": true},
+  {"style": "body", "text": "ስለ ጊዜዎ አመሰግናለሁ።"},
+  {"style": "body", "text": "ከሰላምታ ጋር፣"},
+  {"style": "body", "text": "ሰላማዊት ዘሪሁን"}
+ ],
+ "hard_cases": []
+}
