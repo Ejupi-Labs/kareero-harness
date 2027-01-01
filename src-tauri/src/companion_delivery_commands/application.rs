@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 const LIMIT: usize = 16 * 1024;
 const UNAVAILABLE: &str = "companion_unavailable";
 
-pub(super) struct Host {
+pub(crate) struct Host {
     child: Child,
     input: ChildStdin,
     output: ChildStdout,
