@@ -238,12 +238,14 @@ pub(super) fn decision_for(
     binding: &AssessmentBinding,
 ) -> Result<Option<Decision>> {
     let id:Option<String>=tx.query_row(
-        "SELECT id FROM requests WHERE json_extract(receipt,'$.kind')='vacancy_assessment'
+        "SELECT id FROM (SELECT rowid AS position,id,
+             CASE WHEN json_valid(receipt) THEN receipt END AS receipt FROM requests)
+         WHERE json_extract(receipt,'$.kind')='vacancy_assessment'
          AND json_extract(receipt,'$.assessment.binding.campaignId')=?1
          AND json_extract(receipt,'$.assessment.binding.goalId')=?2
          AND json_extract(receipt,'$.assessment.binding.revision')=?3
          AND json_extract(receipt,'$.assessment.binding.operationId')=?4
-         AND json_extract(receipt,'$.assessment.binding.verificationId')=?5 ORDER BY rowid DESC LIMIT 1",
+         AND json_extract(receipt,'$.assessment.binding.verificationId')=?5 ORDER BY position DESC LIMIT 1",
         params![binding.campaign_id.to_string(),binding.goal_id.to_string(),binding.revision,binding.operation_id.to_string(),binding.verification_id.to_string()],
         |r|r.get(0)).optional().map_err(database_error)?;
     id.map(|id| {
@@ -372,7 +374,8 @@ pub(super) fn check_model(root: &Path, plan: &Plan) -> Result<()> {
 fn debit_available(tx: &Transaction<'_>, input: &Assess, quota: u8) -> Result<()> {
     let (total, already): (i64, i64) = tx.query_row(
         "SELECT count(*), coalesce(sum(json_extract(receipt, '$.assessment.binding.verificationId')=?3),0)
-         FROM requests WHERE json_extract(receipt, '$.semanticState') IS NOT NULL
+         FROM (SELECT CASE WHEN json_valid(receipt) THEN receipt END AS receipt FROM requests)
+         WHERE json_extract(receipt, '$.semanticState') IS NOT NULL
           AND json_extract(receipt, '$.assessment.binding.campaignId')=?1
           AND json_extract(receipt, '$.assessment.binding.revision')=?2",
         params![input.campaign_id.to_string(), input.expected_revision, input.verification_id.to_string()],

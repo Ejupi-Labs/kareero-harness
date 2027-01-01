@@ -1,6 +1,7 @@
 import {
   type CampaignAction, type CampaignSettingsService, type RunSettings,
   type WorkerState, type WorkerReview, type WorkerAction, lostRepliesPauseText, workerRecoveryMessage,
+  workerHoldMessage, workerEndMessage, workerTroubleMessages,
 } from './local-campaign-run-settings';
 import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
@@ -301,6 +302,7 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
           plan.append(element('p', 'Resuming the plan does not settle that search.'), unconfirmed);
         }
       }
+      for (const hold of current.holds ?? []) plan.append(element('p', workerHoldMessage(hold)));
       if (!current.revoked) {
         campaignToggle = button(current.paused ? 'Resume campaign' : 'Pause campaign',
           control => change(current.paused ? 'resume' : 'pause', control));
@@ -367,6 +369,10 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
       if (current.registration === 'owned' || current.registration === 'owned_disabled' || current.intent === 'preparing') {
         worker.append(button('Remove start at sign-in', () => workerAction('disable')));
       }
+    }
+    const end = workerEndMessage(campaignState?.report, device);
+    for (const message of [...(end ? [end] : []), ...workerTroubleMessages(campaignState?.report)]) {
+      worker.append(element('p', message));
     }
     body.append(worker);
   }

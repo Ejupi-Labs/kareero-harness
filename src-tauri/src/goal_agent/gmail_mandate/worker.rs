@@ -330,7 +330,7 @@ fn hold_delay(reason: &str, failures: u64) -> i64 {
     if EVERY_MINUTE.contains(&reason) {
         return 60;
     }
-    (60_i64 << failures.clamp(1, 7).saturating_sub(1)).min(3600)
+    campaign::growing_delay(failures)
 }
 
 /// Record a check which failed on the approval it selected. Nothing is written once
