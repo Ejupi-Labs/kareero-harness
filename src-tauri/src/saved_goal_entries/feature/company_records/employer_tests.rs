@@ -966,6 +966,7 @@ fn employer_context() -> tauri::Context<MockRuntime> {
         has_app_acl: true,
         allowed_commands: [
             "read_followed_companies_shelf",
+            "read_followed_company",
             "visit_employer_decisions",
             PRIVATE_COMMAND,
             DRAFT_COMMAND,
