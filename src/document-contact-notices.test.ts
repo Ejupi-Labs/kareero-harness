@@ -323,6 +323,10 @@ it('names no button for a saved CV draft which already holds the saved details',
 
 it('says that the draft holds the new details also on the return from saving its file', async () => {
   const before = structuredClone(draftFixture());
+  // A receipt for a saved file is accepted only for a complete publication.
+  Object.assign(before.binding.scope.publication, { sourceUrl: 'https://example.invalid/42',
+    apiUrl: 'https://example.invalid/api/42', observedAt: 1_765_000_000, title: 'Warehouse role',
+    organization: null, location: null });
   let head = before;
   let request: OrderRequest | undefined;
   const document_ = { fileVersionId: id(740), filename: 'CV variant.docx', format: 'docx' as const,
@@ -380,6 +384,8 @@ it('says that the draft holds the new details also on the return from saving its
   expect(saveFile).toHaveBeenCalledTimes(1);
   button(root, 'Back to document preparation').click();
   await flush();
+  // The page kept after a file save, and not a new drawing of it.
+  expect(root.textContent).toContain(document_.filename);
   expect(root.textContent).toContain('The saved CV draft already holds them.');
   expect(root.textContent).not.toContain('Use my new contact details');
 });
