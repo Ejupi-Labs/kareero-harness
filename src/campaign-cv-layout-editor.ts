@@ -163,12 +163,14 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     releaseDecision?.setBlocked(photoBusy);
   }
 
-  function paragraphs(parent: HTMLElement, lines: DocumentLine[]) {
+  function paragraphs(parent: HTMLElement, lines: DocumentLine[], plainLayout = false) {
     for (const line of lines) {
       const entry = element('p', line.text);
       entry.dataset.layoutParagraph = '';
       markContactLine(entry, line);
       if (line.provenance.kind === 'contact_details' && line.style === 'body') entry.dataset.bodyLine = '';
+      // The Plain file writes the job title below a name or details as the smaller heading.
+      if (plainLayout && line.style === 'heading') entry.dataset.headingLine = '';
       parent.append(entry);
     }
   }
@@ -189,7 +191,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     const sheet = element('div', undefined, 'cv-layout-sheet');
     const caption = signed ? [contactCaption(doc)] : [];
     if (!data) {
-      paragraphs(sheet, lines);
+      paragraphs(sheet, lines, true);
       content.replaceChildren(element('h3', 'Plain · Single column'), ...caption, sheet);
       return;
     }

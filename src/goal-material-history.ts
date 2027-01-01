@@ -1523,6 +1523,12 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   function recoveryStatus(save: OrderSave): string {
+    if (save.request.intent.kind === 'use_details') switch (save.outcome.state) {
+      case 'pending': return 'This change of contact details is pending.';
+      case 'committed': return `Saved revision ${save.outcome.revision.ordinal}.`;
+      case 'unchanged': return `Contact details unchanged at revision ${save.outcome.revision.ordinal}.`;
+      case 'refused': return 'The change of contact details was refused.';
+    }
     switch (save.outcome.state) {
       case 'pending': return 'This save is pending. The intended order is retained.';
       case 'committed': return `Saved revision ${save.outcome.revision.ordinal}.`;

@@ -2,7 +2,7 @@ import { mountCvLayoutComparison } from './campaign-cv-layout-editor';
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { markCvWordingOpener, watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { isSectionInsertion, restoredPosition, sameSection, sectionParagraphs, withoutSection, type LocalOmission } from './campaign-cv-section-membership';
-import { changesMembership, fitOrderCheck, keepSectionReaderVisible, revealSectionSaveHint, sectionRecovery, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
+import { changesMembership, fitOrderCheck, keepSectionReaderVisible, revealSectionSaveHint, sectionRecovery, passedDetailsChange, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
 import { compareSections, type SectionComparison } from './campaign-cv-section-comparison';
 import { provesReapplication, supersededOrder } from './campaign-cv-order-choice';
 import type { MaterialOperation, MaterialReview } from './campaign-reviewed-material';
@@ -133,7 +133,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
   const first = retainedSaves[0];
   const firstPending = first && recovery.pending.get(first.request.requestId);
-  let pending: PendingOrder | null = inconsistent ? null : (firstPending && !recovery.choseOrder(firstPending, view) ? firstPending : null) ??
+  let pending: PendingOrder | null = inconsistent ? null
+    : (firstPending && !recovery.choseOrder(firstPending, view) && !passedDetailsChange(firstPending.request, view) ? firstPending : null) ??
     Array.from(recovery.pending.values()).find(item => changesMembership(item.request.intent)) ?? null;
   if (pending && exactOperation(view.head.operation, pending.request.parent)) order = [...pending.request.order];
   function localPendingOmission(request: OrderRequest): LocalOmission | undefined {
@@ -245,6 +246,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   // older request changes the question but cannot erase that observation.
   const observedHeads = new Map<number, OrderRevision>();
   let message = pending ? changesMembership(pending.request.intent) ? 'Section save unconfirmed.'
+    : pending.request.intent.kind === 'use_details' ? 'A change of contact details is unconfirmed. Check this save to recover its result.'
     : 'An order save is unconfirmed. Check this save to recover its result.' : filePending ? fileFeedback : '';
   let summaryMessage: string | undefined;
   let wordingResult: { target: ParagraphTarget; alreadyAnnounced: boolean } | undefined;
@@ -408,6 +410,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     if (intent.kind === 'reorder') return sameGroups(parent.order, next) &&
       (!view.head.sectionMembershipDigest || !!parent.sectionMembershipDigest);
+    // This editor makes no such request, and one which can no longer be saved is not made again.
+    if (intent.kind === 'use_details') return false;
     const target = intent.target;
     return parent.order.some(ref => sameSection(ref, target)) && sameOrder(withoutSection(parent.order, target), next)
       && (next.length > 0 || !!view.review.draft.request.narrative);
@@ -522,6 +526,12 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const selectingHeld = () => busy || checkingRestoreSources || confirming || !!filePending || (pending ? !pending.digest && !changesMembership(pending.request.intent) : dirty());
 
   function saveStatus(save: OrderSave) {
+    if (save.request.intent.kind === 'use_details') switch (save.outcome.state) {
+      case 'pending': return 'Pending change of contact details';
+      case 'committed': return `Saved revision ${save.outcome.revision.ordinal}`;
+      case 'unchanged': return `Contact details unchanged at revision ${save.outcome.revision.ordinal}`;
+      case 'refused': return 'Change of contact details refused';
+    }
     switch (save.outcome.state) {
       case 'pending': return recovery.kept(save, view) ? 'Earlier proposal · kept saved CV' : 'Pending order';
       case 'committed': return `Saved revision ${save.outcome.revision.ordinal}`;
@@ -1084,7 +1094,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const recoveryLabel = ({ intent, requestId }: OrderRequest) => {
       const name = changesMembership(intent)
         ? (intent.kind === 'omit_section' ? 'Omission' : 'Restoration') + ' · ' + sourceCue(intent.target)
-        : intent.kind === 'restore' ? 'Previous order' : 'Section order';
+        : intent.kind === 'restore' ? 'Previous order' : intent.kind === 'use_details' ? 'Contact details' : 'Section order';
       return name + ' · Save ' + requestId;
     };
     const saveActions = doc.createElement('div'); saveActions.className = 'campaign-cv-actions';
@@ -2324,6 +2334,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       pending = null; advisory = null; busy = false;
       checkedReceipt = keepCheck ? result : null;
       reportOrder(refreshRequired ? 'The save was refused. Refresh the saved CV draft to review your change.'
+        : result.request.intent.kind === 'use_details' ? 'The change of contact details was refused. Review the saved draft and try again.'
         : 'The order was refused. Review the saved draft and try again.', { outcome: 'save_refused' },
         paint, publish);
       return;
@@ -2350,7 +2361,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (!loaded) unsettledHeadReceipt = outcome.revision;
       pending = null;
       checkedReceipt = keepCheck ? result : null;
-      const receipt = outcome.state === 'unchanged' ? 'Order unchanged.' : `Saved revision ${outcome.revision.ordinal}.`;
+      const receipt = outcome.state !== 'unchanged' ? `Saved revision ${outcome.revision.ordinal}.`
+        : result.request.intent.kind === 'use_details' ? 'Contact details unchanged.' : 'Order unchanged.';
       const newer = loaded && view.head.ordinal > outcome.revision.ordinal;
       steadyOrder = canKeepOrderPosition();
       if (steadyOrder && submission && !conflictingHistory &&
@@ -2536,10 +2548,12 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     await finishSectionRead();
     if (disposed) return;
     busy = false; advisory = null;
-    const text = receipt ? 'This order save is pending. Check this save before continuing.'
+    const named = request.intent.kind === 'use_details' ? 'change of contact details' : 'order save';
+    const text = receipt ? `This ${named} is pending. Check this save before continuing.`
       : !result.ok && isLaterVersion(result.reason) ? laterVersionWords
       : !result.ok && result.reason === 'stale_evidence'
-        ? 'Source evidence changed. Your intended order is retained.' : 'The order save is unconfirmed. Check this save before continuing.';
+        ? `Source evidence changed. Your ${request.intent.kind === 'use_details' ? 'request' : 'intended order'} is retained.`
+        : `The ${named} is unconfirmed. Check this save before continuing.`;
     reportOrder(text, { outcome: receipt ? 'save_pending' : 'save_unconfirmed' }, () => renderOrderResult('order-check', origin, request, reapplyingOrder), publish);
   }
 
@@ -2788,7 +2802,15 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       }
       const winner = conflict();
       outcome = winner ? 'save_superseded' : 'save_pending';
-      if (winner) {
+      if (winner && request.intent.kind === 'use_details') {
+        // It can never be saved now, so it stops holding this editor and the current CV takes its place.
+        const loaded = await reload(winner);
+        if (disposed) return;
+        refreshRequired = !loaded;
+        pending = null; advisory = null;
+        message = 'The CV was saved again before this change of contact details, so the change can no longer be saved.' +
+          (loaded ? '' : ' Refresh the saved CV draft to go on.');
+      } else if (winner) {
         if (changesMembership(request.intent) && advisory) {
           sectionComparison = await compareWinner(operation, advisory, measured);
           if (disposed) return;

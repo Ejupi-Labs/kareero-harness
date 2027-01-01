@@ -10,6 +10,7 @@ import { matchesGraphicalPreview, type SavedGraphicalReview } from './campaign-c
 import type { CvDraftService } from './campaign-cv-draft';
 import { laterVersionWords, type DocumentContactDetails } from './document-lines';
 import { mountGoalMaterialHistory } from './goal-material-history';
+import { sameGraphicalVersion } from './goal-graphical-history';
 import { savedLayoutFiles } from './saved-cv-pair.test-fixture';
 import { createSavedCvPairs } from './saved-cv-pair';
 import { SavedCvReceipts } from './saved-cv-receipt';
@@ -205,5 +206,147 @@ describe('the pages which show a two-column CV with contact details', () => {
     const review = { ...files.graphical, contactDetails: { ...block, name: ' Noa' } };
     const call = async () => ({ reviews: [{ state: 'graphical_cv', review }], nextBefore: null });
     expect((await readDocumentHistoryPage(call, goalId, null)).outcome).toBe('unavailable');
+  });
+});
+
+/** History with one saved two-column CV, opened. `answer` stands in for any command it wants. */
+async function openSaved(files: ReturnType<typeof signedFiles>, answer: (command: string, kind?: string) => unknown = () => undefined) {
+  const call: Invoke = async (command, args) => {
+    const input = args?.input as { view?: string; kind?: string };
+    const own = answer(command, input?.kind);
+    if (own !== undefined) {
+      if (typeof own === 'string') throw own;
+      return own;
+    }
+    if (command === 'list_campaign_materials' && input.view === 'document_history') {
+      return { reviews: [{ state: 'graphical_cv', review: structuredClone(files.graphical) }], nextBefore: null };
+    }
+    if (input?.kind === 'check') return structuredClone(files.graphical);
+    if (input?.kind === 'read_saved_file') return structuredClone(files.replies.campaign_graphical_cv_file);
+    if (command in files.replies) return structuredClone(files.replies[command]);
+    throw 'unused';
+  };
+  const host = document.body.appendChild(document.createElement('main'));
+  cleanup.push(mountGoalMaterialHistory(host, goalId, vi.fn(), call).dispose);
+  await flush();
+  host.querySelector<HTMLButtonElement>('.document-history > ul > li > button')!.click();
+  await flush();
+  const press = async (label: string) => {
+    const control = [...host.querySelectorAll('button')].find(node => node.textContent === label)!;
+    control.focus();
+    control.click();
+    await flush();
+  };
+  return { host, press };
+}
+
+describe('a saved two-column CV which only a newer version reads', () => {
+  it('is reported by the comparison of both files', async () => {
+    const files = signedFiles();
+    const call: Invoke = async name => structuredClone(files.replies[name]);
+    const pairs = createSavedCvPairs(call, goalId, new SavedCvReceipts(goalId, call),
+      async () => ({ ok: false, reason: 'later_version' }));
+    expect(await pairs.read(files.graphical, new AbortController().signal)).toEqual({ state: 'later' });
+  });
+
+  it('is said when it is checked again and when History returns to its editor', async () => {
+    const files = signedFiles();
+    let later = false;
+    const page = await openSaved(files, (command, kind) =>
+      later && (kind === 'check' || command === 'read_campaign_cv_draft') ? 'later_version' : undefined);
+    later = true;
+    await page.press('Return to editor');
+    expect(page.host.querySelector('[data-graphical-review]')!.textContent).toContain(laterVersionWords);
+    await page.press('Check saved file');
+    // The check replaces the notice of the review and speaks above it.
+    expect(page.host.querySelector('[data-graphical-review]')!.textContent).not.toContain(laterVersionWords);
+    expect(page.host.textContent).toContain(laterVersionWords);
+  });
+
+  it('is said by the save controls of the layout preview', async () => {
+    const view = signedView();
+    const host = document.body.appendChild(document.createElement('main'));
+    const unused = async () => ({ ok: false as const, reason: 'unused' });
+    const later = async () => ({ ok: false as const, reason: 'later_version' });
+    const editor = mountCampaignCvDraft(host, { initial: view, makeId: () => fixtureId(912), onBack: vi.fn(),
+      reviewIsValid: value => validHistoricalMaterial(value, goalId), documentIsValid: () => false,
+      service: { read: unused, takeover: unused, stage: unused, save: unused, check: unused, history: unused,
+        presentFile: unused, saveFile: unused, checkFile: unused,
+        previewLayout: async () => ({ ok: true, value: previewOf(view) }),
+        graphicalFile: { readContents: unused, review: later, save: later, check: later, retire: () => {} } } });
+    cleanup.push(editor.dispose);
+    cvControl(host, 'compare-layouts').click();
+    const press = async (label: string) => {
+      [...host.querySelectorAll('button')].find(node => node.textContent === label)!.click();
+      await flush();
+    };
+    [...host.querySelectorAll('input')].find(node => node.labels?.[0]?.textContent?.trim() === 'Graphical')!.click();
+    await press('Preview layout');
+    await press('Review graphical CV');
+    expect(host.textContent).toContain(laterVersionWords);
+  });
+
+  it.each([['its record', 'check'], ['the saved reviews', 'page']])(
+    'is said when a review is found by its ID and %s needs it', async (_, which) => {
+      const id = fixtureId(950);
+      const call: Invoke = async (command, args) => {
+        const input = args?.input as { view?: string; kind?: string; operationId?: string };
+        if (command === 'list_campaign_materials') {
+          if (input.operationId && which === 'page') throw 'later_version';
+          return { reviews: [], nextBefore: null };
+        }
+        if (input?.kind === 'check') {
+          if (which === 'check') throw 'later_version';
+          return null;
+        }
+        throw 'unused';
+      };
+      const host = document.body.appendChild(document.createElement('main'));
+      cleanup.push(mountGoalMaterialHistory(host, goalId, vi.fn(), call).dispose);
+      await flush();
+      host.querySelector('input')!.value = id;
+      [...host.querySelectorAll('button')].find(node => node.textContent === 'Find review')!.click();
+      await flush();
+      expect(host.textContent).toContain(laterVersionWords);
+    });
+
+  it.each([['fails', 'unused'], ['needs a newer version', 'later_version']])(
+    'gives way to the words of a held row on an older page when the exact read %s', async (_, failure) => {
+      const unreadable = (n: number) => ({ state: 'unreadable_review', goalId, operationId: fixtureId(n),
+        kind: 'cv', reason: 'damaged' });
+      const call: Invoke = async (command, args) => {
+        const input = args?.input as { before?: string | null; kind?: string; operationId?: string };
+        if (command === 'list_campaign_materials') {
+          if (input.operationId) throw failure;
+          return input.before ? { reviews: [unreadable(950)], nextBefore: null }
+            : { reviews: Array.from({ length: 20 }, (_, index) => unreadable(980 - index)), nextBefore: fixtureId(961) };
+        }
+        if (input?.kind === 'check') return null;
+        throw 'unused';
+      };
+      const host = document.body.appendChild(document.createElement('main'));
+      cleanup.push(mountGoalMaterialHistory(host, goalId, vi.fn(), call).dispose);
+      await flush();
+      host.querySelector('input')!.value = fixtureId(950);
+      [...host.querySelectorAll('button')].find(node => node.textContent === 'Find review')!.click();
+      await flush();
+      expect(host.textContent!.split('Kareero cannot read this saved review.')).toHaveLength(22);
+      expect(host.textContent).not.toContain(laterVersionWords);
+    });
+});
+
+describe('the comparison of two saved files with contact details', () => {
+  it('says that the contact details come first', async () => {
+    const page = await openSaved(signedFiles());
+    await page.press('Compare saved CV files');
+    const comparison = [...page.host.querySelectorAll('ol')].find(list => list.getAttribute('aria-label')?.startsWith('Text in the saved'))!;
+    expect(comparison.parentElement!.textContent).toContain(caption);
+  });
+
+  it('is not the same saved version with another block', () => {
+    const { graphical } = signedFiles();
+    const review = graphical as SavedGraphicalReview;
+    expect(sameGraphicalVersion(review, structuredClone(review))).toBe(true);
+    expect(sameGraphicalVersion(review, { ...review, contactDetails: other })).toBe(false);
   });
 });

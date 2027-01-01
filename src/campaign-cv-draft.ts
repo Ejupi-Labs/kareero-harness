@@ -3,6 +3,7 @@ import type { PacketContext } from './campaign-document-packet';
 import { validPacketScope } from './campaign-document-packet';
 import type { MaterialOperation, MaterialReview } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
+import { sameContactDetails, validContactDetails, type DocumentContactDetails } from './document-lines';
 import type { WordingReceipt, WordingService } from './campaign-cv-wording';
 import type { CvLayout, CvLayoutPreview } from './campaign-cv-layout';
 import type { GraphicalFileService } from './campaign-cv-graphical-file';
@@ -32,8 +33,12 @@ export type CvDraftWorkspace = {
 export type OrderRevision = {
   operation: MaterialOperation; parent: MaterialOperation | null; ordinal: number;
   author: string; savedAt: string; order: FactReference[]; authoredWordingDigest?: string; sectionMembershipDigest?: string;
+  /** The request which last set the contact details of this draft. */
+  contactDetailsFrom?: string;
 };
-export type OrderIntent = { kind: 'reorder' } | { kind: 'restore'; revision: MaterialOperation } | { kind: 'omit_section' | 'restore_section'; target: FactReference };
+export type OrderIntent = { kind: 'reorder' } | { kind: 'restore'; revision: MaterialOperation } | { kind: 'omit_section' | 'restore_section'; target: FactReference }
+  /** Gives the CV these contact details, or none for `null`, and keeps the rest. */
+  | { kind: 'use_details'; contactDetails: DocumentContactDetails | null };
 export type OrderRequest = {
   binding: DraftBinding; requestId: string; parent: MaterialOperation; order: FactReference[]; intent: OrderIntent;
 };
@@ -98,13 +103,27 @@ export function bindingForReview(review: MaterialReview): DraftScope {
 function validRevision(value: OrderRevision): boolean {
   return !!value && validOperation(value.operation) && Number.isSafeInteger(value.ordinal) && value.ordinal > 0 && value.ordinal <= 0xffff_ffff &&
     Object.keys(value).every(key => ['operation', 'parent', 'ordinal', 'order', 'author', 'savedAt',
-      'authoredWordingDigest', 'sectionMembershipDigest'].includes(key)) &&
+      'authoredWordingDigest', 'sectionMembershipDigest', 'contactDetailsFrom'].includes(key)) &&
+    (value.contactDetailsFrom === undefined || (value.ordinal > 1 && uuid(value.contactDetailsFrom))) &&
     (value.ordinal === 1 ? value.parent === null : validOperation(value.parent)) &&
     (value.authoredWordingDigest === undefined || (value.ordinal > 1 && digest(value.authoredWordingDigest))) &&
     (value.sectionMembershipDigest === undefined || (value.ordinal > 1 && digest(value.sectionMembershipDigest))) &&
     value.author === 'Local editor' && typeof value.savedAt === 'string' && value.savedAt.length <= 36 &&
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/iu.test(value.savedAt) &&
     Number.isFinite(Date.parse(value.savedAt)) && validOrder(value.order);
+}
+
+// A revision keeps the contact details of its parent unless its own request set them.
+const inheritsDetails = (parent: OrderRevision, row: OrderRevision) =>
+  row.contactDetailsFrom === parent.contactDetailsFrom || row.contactDetailsFrom === row.operation.operationId;
+
+// Where the request which set the details of the head is at hand, the draft holds what it asked for.
+function holdsRecordedDetails(view: DraftView) {
+  const set = view.requests.saves.find(save => save.request.requestId === view.head.contactDetailsFrom);
+  if (!set) return true;
+  const { intent } = set.request;
+  return intent.kind === 'use_details' &&
+    sameContactDetails(view.review.draft, { contactDetails: intent.contactDetails ?? undefined });
 }
 
 export function validDraftContext(context: PacketContext): boolean {
@@ -134,7 +153,9 @@ export function validOrderSave(save: OrderSave, binding: DraftBinding, request?:
       (request !== undefined && !sameValue(request, input)) ||
       (payloadDigest !== undefined && save.payloadDigest !== payloadDigest) ||
       (input.intent.kind !== 'reorder' && !(input.intent.kind === 'restore' && validOperation(input.intent.revision))
-        && !((input.intent.kind === 'omit_section' || input.intent.kind === 'restore_section') && validOrder([input.intent.target])))) return false;
+        && !((input.intent.kind === 'omit_section' || input.intent.kind === 'restore_section') && validOrder([input.intent.target]))
+        && !(input.intent.kind === 'use_details' && Object.hasOwn(input.intent, 'contactDetails') &&
+          (input.intent.contactDetails === null || validContactDetails(input.intent.contactDetails))))) return false;
   if ((input.intent.kind === 'omit_section' || input.intent.kind === 'restore_section') && outcome.state !== 'refused') {
     const target = input.intent.target;
     if (input.order.some(ref => sameSection(ref, target)) !== (input.intent.kind === 'restore_section') ||
@@ -143,8 +164,13 @@ export function validOrderSave(save: OrderSave, binding: DraftBinding, request?:
   switch (outcome.state) {
     case 'pending': return true;
     case 'committed': return validRevision(outcome.revision) && exactOperation(outcome.revision.parent, input.parent) &&
-      outcome.revision.operation.operationId !== input.parent.operationId && sameOrder(outcome.revision.order, input.order);
-    case 'unchanged': return input.intent.kind === 'reorder' && validRevision(outcome.revision) && exactOperation(outcome.revision.operation, input.parent) &&
+      outcome.revision.operation.operationId !== input.parent.operationId && sameOrder(outcome.revision.order, input.order) &&
+      // The revision which sets contact details takes the ID of its request, and no other one names itself.
+      (input.intent.kind === 'use_details'
+        ? outcome.revision.operation.operationId === input.requestId && outcome.revision.contactDetailsFrom === input.requestId
+        : outcome.revision.contactDetailsFrom !== outcome.revision.operation.operationId);
+    case 'unchanged': return (input.intent.kind === 'reorder' || input.intent.kind === 'use_details') &&
+      validRevision(outcome.revision) && exactOperation(outcome.revision.operation, input.parent) &&
       sameOrder(outcome.revision.order, input.order);
     case 'refused': return outcome.reason === 'invalid_order' || outcome.reason === 'invalid_restore' ||
       (input.intent.kind === 'restore_section' && outcome.reason === 'invalid_section_restore') ||
@@ -161,7 +187,8 @@ export function validOrderPage(page: OrderPage, scope: DraftScope, expected?: Dr
     (page.nextBefore === null || (uuid(page.nextBefore) && page.saves.length === 12 && page.saves.at(-1)?.request.requestId === page.nextBefore));
 }
 
-type KnownOrder = Pick<OrderRevision, 'ordinal' | 'order' | 'authoredWordingDigest' | 'sectionMembershipDigest'>;
+type KnownOrder = Pick<OrderRevision, 'ordinal' | 'order' | 'authoredWordingDigest' | 'sectionMembershipDigest' |
+  'contactDetailsFrom'>;
 
 const survivors = (order: FactReference[], retained: FactReference[]) =>
   order.filter(source => retained.some(item => sameSection(source, item)));
@@ -176,12 +203,14 @@ function orderChanges(before: FactReference[], after: FactReference[], preserveO
 
 function possibleSuccessor(earlier: KnownOrder, later: KnownOrder) {
   if ((earlier.sectionMembershipDigest && !later.sectionMembershipDigest) ||
-      (earlier.authoredWordingDigest && !later.authoredWordingDigest)) return false;
+      (earlier.authoredWordingDigest && !later.authoredWordingDigest) ||
+      (earlier.contactDetailsFrom && !later.contactDetailsFrom)) return false;
+  const details = Number(earlier.contactDetailsFrom !== later.contactDetailsFrom);
   const wording = Number(earlier.authoredWordingDigest !== later.authoredWordingDigest);
   const order = orderChanges(earlier.order, later.order, true);
   // A changed membership proof with the same order requires leaving it and returning.
   const minimum = order === 0 && earlier.sectionMembershipDigest !== later.sectionMembershipDigest ? 2 : order;
-  return wording + minimum <= later.ordinal - earlier.ordinal;
+  return wording + details + minimum <= later.ordinal - earlier.ordinal;
 }
 
 function validProposedOrder(parent: FactReference[], order: FactReference[], intent: OrderIntent) {
@@ -190,6 +219,7 @@ function validProposedOrder(parent: FactReference[], order: FactReference[], int
     case 'restore_section': return isSectionInsertion(parent, order, intent.target);
     case 'restore':
     case 'reorder': return sameGroups(parent, order);
+    case 'use_details': return sameOrder(parent, order);
   }
 }
 
@@ -197,7 +227,9 @@ function possibleOrderSave(earlier: KnownOrder, saved: OrderRevision, intent: Or
   if (intent.kind === 'reorder' && saved.order.length < 2) return false;
   const gap = saved.ordinal - earlier.ordinal - 1;
   const wording = Number(earlier.authoredWordingDigest !== saved.authoredWordingDigest);
-  if (gap < wording) return false;
+  // Changes of wording and of contact details before this save each took a revision of their own.
+  const apart = wording + Number(intent.kind !== 'use_details' && earlier.contactDetailsFrom !== saved.contactDetailsFrom);
+  if (gap < apart) return false;
   if (gap === 0) {
     if (intent.kind === 'restore_section') return !!earlier.sectionMembershipDigest;
     if (intent.kind === 'omit_section') return true;
@@ -206,13 +238,13 @@ function possibleOrderSave(earlier: KnownOrder, saved: OrderRevision, intent: Or
   if (intent.kind === 'omit_section') {
     const retained = withoutSection(earlier.order, intent.target);
     const added = Number(retained.length === earlier.order.length);
-    return added + orderChanges(retained, saved.order, true) + wording <= gap;
+    return added + orderChanges(retained, saved.order, true) + apart <= gap;
   }
   if (intent.kind === 'restore_section') {
-    return orderChanges(earlier.order, withoutSection(saved.order, intent.target), true) + wording <= gap;
+    return orderChanges(earlier.order, withoutSection(saved.order, intent.target), true) + apart <= gap;
   }
-  if (intent.kind === 'reorder' && gap === wording && orderKnown && sameOrder(earlier.order, saved.order)) return false;
-  return orderChanges(earlier.order, saved.order, false) + wording <= gap;
+  if (intent.kind === 'reorder' && gap === apart && orderKnown && sameOrder(earlier.order, saved.order)) return false;
+  return orderChanges(earlier.order, saved.order, false) + apart <= gap;
 }
 
 type OperationEvidence = { operation: MaterialOperation; ordinal?: number; order?: FactReference[] };
@@ -409,7 +441,8 @@ export function validDraftView(view: DraftView, context: PacketContext, reviewIs
     (!expected || sameValue(binding, expected)) && validOperation(view.root) && validRevision(view.head) &&
     (view.head.ordinal === 1 ? view.previous === null && exactOperation(view.root, view.head.operation)
       : !!view.previous && validRevision(view.previous) && view.previous.ordinal + 1 === view.head.ordinal &&
-        exactOperation(view.head.parent, view.previous.operation) && (view.head.sectionMembershipDigest !== undefined ||
+        exactOperation(view.head.parent, view.previous.operation) && inheritsDetails(view.previous, view.head) &&
+        (view.head.sectionMembershipDigest !== undefined ||
           (view.previous.sectionMembershipDigest === undefined && sameGroups(view.head.order, view.previous.order)))) &&
     !!view.review?.draft && (view.head.sectionMembershipDigest !== undefined
       ? validSectionMembership(view, reviewIsValid) : view.membershipRoot === undefined && view.review.draft.sectionMembership === undefined && reviewIsValid(view.review)) && view.review.draft.request.kind === 'cv' &&
@@ -418,7 +451,7 @@ export function validDraftView(view: DraftView, context: PacketContext, reviewIs
         && exactOperation(view.review.draft.authoredWording.root, view.root)) &&
     exactOperation(view.review.operation, view.head.operation) && sameValue(binding.scope, bindingForReview(view.review)) &&
     sameOrder(view.head.order, view.review.draft.request.facts.map(({ id, revision }) => ({ id, revision }))) &&
-    validOrderPage(view.requests, binding.scope, binding) &&
+    validOrderPage(view.requests, binding.scope, binding) && holdsRecordedDetails(view) &&
     (view.head.sectionMembershipDigest === undefined || validDraftReceipts(view));
 }
 
@@ -445,7 +478,7 @@ function confirmsReturnedSibling(head: OrderRevision, request: OrderRequest, pay
       !sameValue(current.binding, request.binding)) return false;
   const original = current.review.draft.sectionMembership.original;
   if (![...head.order, ...request.order].every(ref => original.some(source => sameSection(source, ref)))) return false;
-  if (request.intent.kind === 'reorder') {
+  if (request.intent.kind === 'reorder' || request.intent.kind === 'use_details') {
     // Additional members can only explain why this order no longer fits.
     // The full read cannot authorize Continue or a projected permutation.
     const row = current.requests.saves.find(save => save.request.requestId === request.requestId);

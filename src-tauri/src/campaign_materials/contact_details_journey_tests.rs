@@ -1091,3 +1091,158 @@ fn details_which_do_not_fit_the_record_are_refused_before_anything_is_recorded()
         give(root, &view, &short);
     });
 }
+
+/// What the draft pages read about one CV: the draft, its two-column preview,
+/// and that file at review and once saved.
+fn page_replies(root: &Path, view: &DraftView) -> serde_json::Value {
+    let view = reopen(root, view);
+    let goal_id = view.review.draft.request.selection.goal_id.clone();
+    let composition = serde_json::json!({"binding": view.binding, "root": view.root,
+        "revision": view.head.operation,
+        "layout": {"profile":"two_columns_v1","widths":"equal","startNext":null}});
+    let preview =
+        layout_preview::preview(root, layout_preview::Input::parse(&composition).unwrap()).unwrap();
+    let preview = serde_json::json!(preview);
+    let reviews = Reviews::default();
+    let answer = |input: serde_json::Value| {
+        let input = graphical_file::Input::parse(&input).unwrap();
+        serde_json::to_value(graphical_file::handle(&reviews, root, input).unwrap()).unwrap()
+    };
+    let reviewed = answer(
+        serde_json::json!({"kind":"review","requestId":Uuid::new_v4(),
+        "composition":composition,"photo":"off","contentDigest":preview["contentDigest"],
+        "byteLength":preview["byteLength"]}),
+    );
+    let saved = answer(
+        serde_json::json!({"kind":"save","goalId":goal_id,"operation":reviewed["operation"]}),
+    );
+    // A page reads the original of a CV with left-out sections by itself.
+    let original: crate::campaign_materials::CataloguePage = reviews
+        .list_goal_with_applicant(
+            None,
+            root,
+            Uuid::parse_str(&goal_id).unwrap(),
+            None,
+            Some(view.root.operation_id),
+        )
+        .unwrap()
+        .into();
+    serde_json::json!({"view":view,"preview":preview,"reviewed":reviewed,"saved":saved,
+        "original":original})
+}
+
+/// Replaces what differs from run to run, keeping which values are equal.
+fn settled_values(value: &mut serde_json::Value, seen: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Array(items) => {
+            items.iter_mut().for_each(|item| settled_values(item, seen))
+        }
+        serde_json::Value::Object(members) => members
+            .values_mut()
+            .for_each(|item| settled_values(item, seen)),
+        serde_json::Value::String(text) => {
+            let id = text.len() == 36 && Uuid::parse_str(text).is_ok();
+            let digest = text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+            if id || digest {
+                let place = seen
+                    .iter()
+                    .position(|known| known == text)
+                    .unwrap_or_else(|| {
+                        seen.push(text.clone());
+                        seen.len() - 1
+                    });
+                *text = format!("{} {place}", if id { "id" } else { "digest" });
+            } else if time::OffsetDateTime::parse(
+                text,
+                &time::format_description::well_known::Rfc3339,
+            )
+            .is_ok()
+            {
+                *text = "a time".into();
+            }
+        }
+        serde_json::Value::Number(number) => {
+            if number.as_u64().is_some_and(|number| number > 1_000_000_000) {
+                *value = "a time".into();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The page tests read these replies. They must stay what the commands answer.
+#[test]
+fn the_kept_page_replies_are_what_the_commands_answer() {
+    tauri::async_runtime::block_on(async {
+        let mut all = serde_json::Map::new();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+        let facts = vec![
+            fact(root, "Counted test cartons.\nRecorded the total."),
+            fact(root, "Printed destination labels."),
+            fact(root, "Checked package weights."),
+        ];
+        let request_of = material(&adoption, Kind::Cv, facts);
+        let original = selected(
+            root,
+            &prepared(&Reviews::default(), root, request_of).unwrap(),
+        );
+        let reversed = original.head.order.iter().rev().cloned().collect();
+        let admitted = stage(root, super::super::request(&original, reversed)).unwrap();
+        settle(root, &admitted).unwrap();
+        let reordered = reopen(root, &original);
+        let target = reordered.head.order[2].clone();
+        let worded = author_occurrence(root, &reordered, &target, 1, "Counted cartons.");
+        let labels = worded.head.order[1].clone();
+        let hidden = membership_save(root, &worded, omit(&worded, &labels));
+        let mut order = hidden.head.order.clone();
+        order.push(labels.clone());
+        let restored = membership_save(root, &hidden, restore(&hidden, &labels, order));
+        let renamed = give(root, &restored, &named("Second Placeholder"));
+        all.insert(
+            "newDetailsAfterSectionChanges".into(),
+            page_replies(root, &renamed),
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+        let facts = vec![
+            fact(root, "Counted test cartons."),
+            fact(root, "Printed destination labels."),
+        ];
+        let request_of = material(&adoption, Kind::Cv, facts);
+        let original = selected(
+            root,
+            &prepared(&Reviews::default(), root, request_of).unwrap(),
+        );
+        let renamed = give(root, &original, &named("Second Placeholder"));
+        let reversed = renamed.head.order.iter().rev().cloned().collect();
+        let admitted = stage(root, super::super::request(&renamed, reversed)).unwrap();
+        settle(root, &admitted).unwrap();
+        let moved = reopen(root, &renamed);
+        all.insert(
+            "reorderedAfterNewDetails".into(),
+            page_replies(root, &moved),
+        );
+        let cleared = give(root, &moved, &Details::default());
+        all.insert("detailsCleared".into(), page_replies(root, &cleared));
+
+        let mut answered = serde_json::Value::Object(all);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/campaign_materials/contact-details-page-replies.json");
+        if !path.exists() {
+            std::fs::write(&path, serde_json::to_vec(&answered).unwrap()).unwrap();
+            panic!("wrote the replies which the page tests read; run the test again");
+        }
+        let mut kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        settled_values(&mut answered, &mut Vec::new());
+        settled_values(&mut kept, &mut Vec::new());
+        assert_eq!(
+            answered, kept,
+            "the replies changed: delete {path:?} and run again, then run the page tests"
+        );
+    });
+}
