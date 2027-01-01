@@ -227,6 +227,19 @@ impl CompanyVisit {
         Ok(())
     }
 
+    /// The review is past its deadline and no attempt for it can have
+    /// written: it was never claimed, or every claim stopped before any effect.
+    fn lapsed_without_writing(&self, token: Uuid, now: Instant) -> bool {
+        let ticket = match &self.state {
+            VisitState::Reviewed(review) => review.ticket,
+            VisitState::Submitted(record) if record.disposition == AttemptDisposition::Stopped => {
+                record.ticket
+            }
+            _ => return false,
+        };
+        ticket.token == token && now >= ticket.expires
+    }
+
     fn retire_review(&mut self, token: Uuid) -> Result<(), Unavailable> {
         let current = match &self.state {
             VisitState::LookingUp(ticket) => ticket.token,
@@ -1011,6 +1024,26 @@ impl Entries {
             return Err(Unavailable);
         }
         Ok(receipt)
+    }
+
+    /// Answer a submission. A refusal is "not saved" only when that is
+    /// certain, and otherwise stays an error which the caller cannot settle.
+    pub(super) fn company_follow_submission(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        token: Uuid,
+        submitted: Result<follow::FollowReceipt, Unavailable>,
+    ) -> Result<FollowCheck, Unavailable> {
+        submitted.map(FollowCheck::Receipt).or_else(|error| {
+            self.with_locked_entry(caller, child, |entry| {
+                let visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+                visit
+                    .lapsed_without_writing(token, Instant::now())
+                    .then_some(FollowCheck::NotSaved(None))
+                    .ok_or(error)
+            })
+        })
     }
 
     fn check_company_follow_for(

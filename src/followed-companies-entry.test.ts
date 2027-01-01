@@ -2551,7 +2551,7 @@ it.each(['displaced valid reread', 'failed reread'] as const)(
   },
 );
 
-async function openUnconfirmedCompanyFollow(call: Invoke, reason: string) {
+async function openUnconfirmedCompanyFollow(call: Invoke, reason: string, settled = 'Check this follow') {
   await openSavedGoal(call);
   action('open-followed-companies').click();
   await vi.waitFor(() => expect(companyButton('Follow a company')).toBeTruthy());
@@ -2563,7 +2563,7 @@ async function openUnconfirmedCompanyFollow(call: Invoke, reason: string) {
   const submit = companyButton('Follow company');
   submit.focus();
   submit.click();
-  await vi.waitFor(() => expect(companyButton('Check this follow')).toBeTruthy());
+  await vi.waitFor(() => expect(companyButton(settled)).toBeTruthy());
   return { url, reasonField };
 }
 
@@ -2673,7 +2673,6 @@ it('withdraws a retry choice when Check supersedes it and preserves the later re
 });
 
 it.each([
-  { status: 'not_saved', retry: null },
   { status: 'not_saved', retry: '00000000-0000-0000-0000-000000000000' },
   { status: 'not_saved', retry: id(61).replaceAll('-', '') },
   { status: 'not_saved', retry: id(61), reason: 'Extra field' },
@@ -2694,11 +2693,97 @@ it.each([
   check.click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith('check_company_follow', { input: { entry: id(3), review: id(22) } }));
   await vi.waitFor(() => expect(check.getAttribute('aria-disabled')).not.toBe('true'));
-  expect(root.textContent).toContain(reply.retry === null
-    ? 'Return to the goal and reopen Followed companies to see what’s saved.'
-    : 'The follow is unconfirmed');
+  expect(root.textContent).toContain('The follow is unconfirmed');
   expect(root.textContent).not.toContain('Retry with the same page and reason.');
   expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow')).toHaveLength(1);
+});
+
+it.each(['Follow company', 'Check this follow'] as const)(
+  'returns the words after %s answers that nothing was saved and saves one company from a new lookup', async answeredBy => {
+    const first = id(22), second = id(23);
+    let lookups = 0;
+    const call = vi.fn<Invoke>(async (command, args) => {
+      const review = (args?.input as { review?: string } | undefined)?.review;
+      switch (command) {
+        case 'read_followed_companies_shelf': return { status: 'empty' };
+        case 'review_company_source':
+          return { review: ++lookups === 1 ? first : second, goal: goal.title, firstUse: false, source };
+        case 'retire_company_review': return null;
+        case 'submit_company_follow':
+          if (review === second) return { status: 'saved', company: railCompany };
+          return answeredBy === 'Follow company' ? { status: 'not_saved', retry: null } : { status: 'unconfirmed' };
+        case 'check_company_follow': return { status: 'not_saved', retry: null };
+        case 'read_followed_company': return detail;
+        default: return nativeCompanyRoute(command);
+      }
+    });
+    const { url, reasonField } = await openUnconfirmedCompanyFollow(call, 'Rail opportunities',
+      answeredBy === 'Check this follow' ? answeredBy : 'Look up official source');
+    // The activation which asked is still held when focus arrives at the lookup.
+    const asked = companyButton(answeredBy === 'Check this follow' ? answeredBy : 'Look up official source');
+    if (answeredBy === 'Check this follow') {
+      asked.focus();
+      asked.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      asked.click();
+    }
+    await vi.waitFor(() => expect(root.textContent).toContain('Not saved.'));
+    expect(root.textContent).not.toContain('unconfirmed');
+    const lookup = companyButton('Look up official source');
+    expect(document.activeElement).toBe(lookup);
+    expect(lookup.getAttribute('aria-disabled')).toBeNull();
+    if (answeredBy === 'Check this follow') {
+      const repeated = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+      expect(lookup.dispatchEvent(repeated)).toBe(false);
+      lookup.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }));
+    }
+    expect(url.readOnly || reasonField.readOnly).toBe(false);
+    expect(url.value).toBe(source.sourceUrl);
+    expect(reasonField.value).toBe('Rail opportunities');
+    expect(root.querySelector('[data-company-review] blockquote')).toBeNull();
+    expect(call).toHaveBeenCalledWith('retire_company_review', { input: { entry: id(3), review: first } });
+    reasonField.value = 'Their workshop trains people.';
+    reasonField.dispatchEvent(new Event('input', { bubbles: true }));
+    companyButton('Go back to the list').click();
+    expect(document.activeElement?.textContent).toBe('Leave without saving?');
+    expect(root.querySelector('[data-company-unsaved-copy]')?.textContent).toBe('Your reason for following will be cleared.');
+    companyButton('Keep writing').click();
+    expect(document.activeElement).toBe(reasonField);
+    lookup.click();
+    await vi.waitFor(() => expect(companyButton('Follow company').getAttribute('aria-disabled')).toBeNull());
+    companyButton('Follow company').focus();
+    companyButton('Follow company').click();
+    await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason));
+    expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow').map(([, args]) => args)).toEqual([
+      { input: { entry: id(3), review: first, reason: 'Rail opportunities' } },
+      { input: { entry: id(3), review: second, reason: 'Their workshop trains people.' } },
+    ]);
+  });
+
+it('asks before leaving an unconfirmed follow and keeps it unconfirmed when the person stays', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review: id(22), goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow': throw new Error('No response');
+      case 'retire_company_review': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  const { reasonField } = await openUnconfirmedCompanyFollow(call, 'Rail opportunities');
+  const back = companyButton('Go back to the list');
+  expect(back.getAttribute('aria-disabled')).toBeNull();
+  back.click();
+  expect(document.activeElement?.textContent).toBe('Leave without saving?');
+  expect(root.querySelector('[data-company-unsaved-copy]')?.textContent).toContain('If the company was saved');
+  companyButton('Keep writing').click();
+  expect(document.activeElement).toBe(reasonField);
+  expect(reasonField.readOnly).toBe(true);
+  expect(root.textContent).toContain('The follow is unconfirmed');
+  expect(root.textContent).not.toContain('Not saved.');
+  back.click();
+  companyButton('Discard reason').click();
+  expect(reasonField.isConnected).toBe(false);
+  expect(document.activeElement).toBe(companyButton('Follow a company'));
 });
 
 it('blocks a held activation key when the exact Check moves focus to Retry', async () => {

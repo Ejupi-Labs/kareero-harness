@@ -35,6 +35,8 @@ On every system, these do not carry over:
 2. Select a saved listing before assessing or drafting materials. For a live Swiss search, review the goal, source and search inputs before you authorize the request.
 3. For local role suggestions, use a compatible single-model llama.cpp server listening on `127.0.0.1`. Choose it from **Suggest role terms** for the goal, then review what will be sent to the model. Manual entry remains available.
 
+**Following a company.** In a saved goal, open **Followed companies** and choose **Follow a company**. A looked-up page can be followed for five minutes. If Kareero answers **Not saved**, your reason is still in the form: choose **Look up official source** again, then **Follow company**. If the follow is unconfirmed, choose **Check this follow** before you try anything else.
+
 ## Search and apply from a goal
 
 1. In **Career profile**, confirm the facts you want to use. Open **Settings → Career documents → Choose a file**, select your CV or letter, check its filename and version, then choose **Import this file**. Importing keeps a copy on your device. For **Search online**, set up **Settings → Connections → AI API key** with an OpenAI project key and a model that supports web search through the Responses API. You can search, assess vacancies and prepare a local application packet before connecting Gmail.

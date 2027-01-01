@@ -10,7 +10,7 @@ After an unconfirmed **Follow company**, keep the reviewed evidence, goal, full 
 | --- | --- |
 | Exact saved or original duplicate receipt | Keep the existing named result and access to the winning reason and evidence. |
 | No write proved and the same review can still save | “This attempt didn’t save the company. Retry with the same page and reason.” Offer **Retry follow** for the named company. |
-| **Check this follow** proves no write but retry is unavailable, including another winner or an expired review | “Not saved. Your reason is still here. Look up the official page again, then follow. You can also go back to the list to see what’s saved.” [Return the form to the person](#return-the-form-when-nothing-can-be-retried). Never call another request this attempt’s result. |
+| **Check this follow** proves no write but retry is unavailable, including another winner or an expired review | “Not saved. Your reason is still here. Look up the official page again, then follow.” [Return the form to the person](#return-the-form-when-nothing-can-be-retried). Never call another request this attempt’s result. |
 | A submission is refused before any write because its review is older than five minutes | “Not saved. This review is more than five minutes old. Look up the official page again, then follow. Your reason is still here.” Return the form to the person in the same way. |
 | Still uncertain | Keep a usable **Check this follow** and **Go back to the list**. Show no retry. Loss of the actual owner closes the private view. |
 
