@@ -15,7 +15,7 @@ A restored or moved profile has new inodes and stays refused.
 
 ## Contact details in a saved letter
 
-A letter can hold the person's [contact details](../../career-campaign-documents/contracts/contact-details-on-documents.md). Nothing prepares one yet.
+A letter can hold the person's [contact details](../../career-campaign-documents/contracts/contact-details-on-documents.md).
 
 - An edited letter takes the block of its original, and a personal letter the block of its frozen source draft. Changing the saved details afterwards changes neither: the person prepares a new letter.
 - The Word file of such a letter is the letter as it is and then, after the closing, the name, email, phone, place and each free line, once each. A letter without the block is written as before, byte for byte.

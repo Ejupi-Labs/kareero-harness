@@ -9,17 +9,15 @@ This contract holds for any job in any country. No field, format or order belong
 | Part | State |
 |---|---|
 | Saving, changing and clearing the details in Career profile, kept on this device | Built |
-| Writing the details into a Word file and reading them back | Built, not used yet |
-| Checking saved CVs and ordinary letters which hold the details | Built, not used yet |
-| The details in edited and personal letters | Built, not used yet |
-| New details in a CV which was already edited | Built in the application's native part, offered on no page yet |
-| The details on the two-column CV | Built, not used yet |
-| Showing the details on the pages which show a CV or a letter | Built, not used yet |
-| Showing the details on the two-column CV pages | Built, not used yet |
-| Preparing new documents with the details, and saying what was not added | Not built yet |
+| Writing the details into a Word file and reading them back | Built |
+| Checking saved CVs and ordinary letters which hold the details | Built |
+| The details in edited and personal letters | Built |
+| New details in a CV which was already edited | Built |
+| The details on the two-column CV | Built |
+| Showing the details on the pages which show a CV or a letter | Built |
+| Showing the details on the two-column CV pages | Built |
+| Preparing new documents with the details, and saying what was not added | Built |
 | Asking before an application goes out without name or contact details | Not built yet |
-
-Until new documents are prepared with the details, no page says that documents carry them.
 
 ## The details
 
@@ -80,8 +78,6 @@ After **Discard changes** the focus is on the button of Career profile which ope
 
 ## The details in a document
 
-Read and checked, not used yet: nothing prepares a document with the block.
-
 A draft gets one optional last field, `contactDetails`:
 
 ```json
@@ -91,8 +87,6 @@ A draft gets one optional last field, `contactDetails`:
 It is a closed, versioned type with the rules of the details above. It is absent when skipped. No saved details gives no block, and then the record and the file are the same bytes as without this feature. An empty block is refused. The block is not part of the preparation request, which comes from the page, and not part of the document's paragraphs, because positions there anchor the photo, the column break and history titles. A record which holds the block must equal its decoded form. A block with another version than the ones which this Kareero writes is refused with an error of its own, `later_version`, and not as damage, and the record stays as it is.
 
 ## The Word file
-
-Built, not used yet: nothing prepares a document with the block.
 
 The way of writing files without details stays byte for byte and is used for every draft without the block. Word files made before this work are kept in the repository and checked against it. A second way is used only when the block is present.
 
@@ -137,11 +131,19 @@ A Word file records which system wrote it, in one byte of each entry of its cent
 
 One native function returns a draft's lines in order with style and source, and both the writer and the retained text use it. One page function does the same for every page which counts or compares lines.
 
+## Preparing a new document
+
+A CV, a cover letter and a personal cover letter are prepared with the saved details of that moment. Every other document takes the block of the document it comes from, as [below](#checking-saved-documents) says.
+
+- No saved details, and details saved with every field cleared, give no block.
+- Details which cannot be read stop the preparation as `contact_details_unreadable`. Nothing is recorded, and Kareero never leaves them out silently.
+- A document which keeps within its limits only without its details is refused as `too_long_with_contact_details`, and nothing is recorded.
+- A repeated request which is already recorded answers with its record. It does not read the saved details again, so it answers also after they changed or became unreadable.
+- The details are read once for one preparation. A change of them afterwards does not change the prepared document.
+
 ## Checking saved documents
 
-Built for CVs and ordinary letters, not used yet.
-
-- The block is a required argument of every function which rebuilds a draft. New preparations will pass the saved details of that moment, and pass none today. A check of a saved draft passes that draft's own block, through review, reopening, reorder, wording, sections, the saved Word file, packets and claims.
+- The block is a required argument of every function which rebuilds a draft. A new preparation passes the [saved details of that moment](#preparing-a-new-document). A check of a saved draft passes that draft's own block, through review, reopening, reorder, wording, sections, the saved Word file, packets and claims.
 - Comparing two drafts for damage ignores the block, because new details saved between staging and saving are not damage.
 - A personal letter takes the block of its frozen source draft, and an edited letter the block of its original. [Saved letter files](../../prepare-local-letter-draft/contracts/saved-letter-file.md#contact-details-in-a-saved-letter) says how.
 - Documents, packets, histories and approvals saved earlier open with the same bytes, digests and meaning.
@@ -149,8 +151,6 @@ Built for CVs and ordinary letters, not used yet.
 - A revision of a CV keeps the block of the revision before it, unless a recorded request of its own [set another](#new-details-in-a-cv-which-was-already-edited).
 
 ## Showing the details on the pages
-
-Built, not used yet: nothing prepares a document with the block.
 
 One page function lists a document's lines in order, with the style and source of each, as the native function does. Every page which counts or compares lines uses it. A page which builds a letter from its parts puts the name and the details after them, one line each.
 
@@ -180,8 +180,6 @@ The pages of a saved CV draft read a revision with `contactDetailsFrom` and a re
 
 ## New details in a CV which was already edited
 
-Built, offered on no page yet.
-
 The person can give an edited CV the new details, or none, and keep its order, wording and left-out sections. The request is an order request of the [saved draft](../../005-reorder-campaign-cv-sections/spec.md) with the intent `use_details`:
 
 ```json
@@ -197,21 +195,32 @@ The person can give an edited CV the new details, or none, and keep its order, w
 
 A letter is prepared again from a new original.
 
+A saved CV draft offers **Use my new contact details** when the saved details give another block than its current revision holds, also when they give none. The button is held back while the draft has an unsaved or unconfirmed change, so the order it sends is the one of the current revision. When Kareero refuses the request as `contact_details_changed`, `contact_details_unreadable` or `too_long_with_contact_details`, nothing was recorded and the page says what happened and that the CV was not changed.
+
 ## What the person reads
 
-Not built yet.
+Where a CV or letter is reviewed, in the saved CV draft and in the letter editor:
 
 | Situation | Words | Way forward |
 |---|---|---|
-| No block | Kareero did not add your name or contact details to this document. | Add contact details |
-| No name | Kareero did not add your name to this document. | Add contact details |
-| No email and no phone | Kareero did not add an email or phone to this document. | Add contact details |
-| Details changed since | Your contact details changed after this document was prepared. | Prepare again, or for an edited CV: Use my new contact details |
-| A text line is exactly the saved name | Your name is also in the text, so it appears twice. | Change the text |
-| Imported file | Kareero does not check what this file contains. | none |
-| Details unreadable | Kareero could not read your contact details. | Open Career profile |
+| No block | Kareero did not add your name or contact details to this document. | **Add contact details** |
+| No name | Kareero did not add your name to this document. | **Add contact details** |
+| No email and no phone | Kareero did not add an email or phone to this document. | **Add contact details** |
+| The saved details give another block | Your contact details changed after this document was prepared. | Prepare the document again, or for a saved CV draft **Use my new contact details** |
+| A line of the text is exactly the name of the block | Your name is also in the text, so it appears twice. | Change the text |
+| Imported file | Kareero does not check what this file contains. | none, said [where files go out](#sending-without-details) |
+| The saved details cannot be read | Kareero could not read your contact details. | **Open Career profile** |
 
-The words say what Kareero did, because a name may already stand in the person's own text. Add contact details returns to the same review. An unsaved review with older details can still be saved. When the details cannot be read, preparing stops with that reason. When the details do not fit in a long CV, the page says so.
+- The words say what Kareero did, because a name may already stand in the person's own text. The first row stands alone. The next two can stand together.
+- The first three rows and the name in the text come from the document itself. The two rows about the saved details appear once they are read. When the desktop gives no answer, neither is said.
+- A line of the text is a line of one of its paragraphs, or of a personal letter's body, without the white space at its ends.
+- **Add contact details** and **Open Career profile** open the page of details over the document. Its way back is **Back to the document**. The person returns to the same review, typed and chosen things stay, the saved details are read again and the focus returns to what these words say. A page which cannot open it says to add the details in Career profile, under **Name and contact details**.
+- An unsaved review with older details can still be saved.
+
+When a preparation is refused, the page says that nothing was prepared:
+
+- Unreadable details: **Kareero could not read your contact details, so nothing was prepared.** It offers **Open Career profile**.
+- Too long: **This document is too long with your contact details, so nothing was prepared.** It says to choose fewer or shorter facts or a shorter passage, or to shorten the contact details in Career profile, and to prepare it again.
 
 ## Sending without details
 
@@ -228,11 +237,13 @@ Among the prepared files which go out, each must have a name, and an email or a 
 
 ## Never in a request
 
-The details never enter a request to a model, a search or a provider. Besides Career profile, only the staging of a [request for new details](#new-details-in-a-cv-which-was-already-edited) reads the file, and no page offers that request. When documents carry the block, a test with unusual marker text captures every request and finds no marker.
+The details never enter a request to a model, a search or a provider which Kareero writes. Besides Career profile, the preparation of a document and the request for new details in a saved CV draft read the file, and the pages read it to say what changed. A test saves unusual marker text, prepares documents which carry it, captures every request and finds no marker.
+
+A document which the person sends, for example as an attachment by Gmail or in a browser form, does carry the details. That is the document and not a request which Kareero writes.
 
 ## Older versions
 
-The details file is ignored by earlier versions. A document which holds the block cannot be read by an earlier version, which leaves the record unchanged; returning to the newer version makes it readable again. The same holds for a draft whose contact details a request changed, also to none. Before new documents carry the block, one unreadable record must not close the whole document history.
+The details file is ignored by earlier versions. A document which holds the block cannot be read by an earlier version, which leaves the record unchanged; returning to the newer version makes it readable again. The same holds for a draft whose contact details a request changed, also to none. In the document history such a record is one held row, and the other rows stay readable.
 
 ## Verification of what is built
 
@@ -286,5 +297,10 @@ The details file is ignored by earlier versions. A document which holds the bloc
 | The pages accept what the native commands answer about a CV whose details a request set or cleared: draft, saves, preview, two-column review and return from History | Page tests with replies kept in the repository; a native test compares their members and values, apart from new identifiers, with what the commands answer today |
 | A change of contact details which is pending, can be continued or can no longer be saved is named as such and holds no other change back | Page tests |
 | A record with a later block version is one held row in history which says so, for a CV, a letter, a personal letter and a two-column CV | Native tests which alter a kept store |
+| A new CV, letter and personal letter carry the saved details once and as typed; none or cleared details give the same bytes as before; unreadable or too long details record nothing; a repeated request answers without reading them | Native tests with invented details |
+| The pages say what Kareero did not add, what changed and when the name appears twice, open the page of details and return, and say a refusal | Page tests with invented details |
+| A saved CV draft takes new details with one press, and a refusal says that the CV was not changed | Page tests |
+| No request to a model, a search or a provider holds marker text saved as details, and the check fails when the details are added to a captured request | Native test which captures each request |
+| An earlier version reads a record with the block or with a request for new details as one held row and changes nothing | Native test which forgets the new fields |
 | The pages of CVs, letters, packets, document history and saved files say the sentence above when a read, a save or a check answers `later_version` | Page tests |
 | Nothing is cut and no line is on the wrong side | A person looks at rendered pages, and at the same files in Word |

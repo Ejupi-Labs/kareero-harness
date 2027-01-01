@@ -62,7 +62,7 @@ For FR-002 through FR-005 require [a fresh decision](../revise-sourced-cv-paragr
   - The new revision takes the request ID as its own operation ID and records it as `contactDetailsFrom`. Later revisions inherit that member. A repeated request returns the recorded one and adds no second revision. A request whose block the parent already holds settles as unchanged.
   - Every read of a revision requires: without `contactDetailsFrom`, the block of the original review; with it, exactly the block of that committed request in the same draft; and the same `contactDetailsFrom` as the parent unless the revision's own request set it. A revision which holds another block is refused. Where the original review's material is missing, history keeps its unavailable root answer. An original which cannot be read counts here as a missing one, so a revision whose own records are sound still opens, can be reordered again and can go into a packet, and its block cannot be compared with the original then; a block which disagrees with a readable original stays refused. The rows read for each revision stay a fixed number.
   - A block which would not fit the record is refused at staging, and nothing is recorded.
-  - No page offers this request yet, and the application prepares no document with contact details.
+  - The saved CV draft offers it as **Use my new contact details**, as the [contact details contract](../career-campaign-documents/contracts/contact-details-on-documents.md#new-details-in-a-cv-which-was-already-edited) says.
 
 ### Key Entities
 
