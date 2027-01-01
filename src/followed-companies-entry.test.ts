@@ -5346,6 +5346,7 @@ it.each(['unavailable', 'unconfirmed'] as const)(
 it.each([
   ['not_saved', 'The draft was not saved. Nothing was changed. Your introduction is still here. Prepare it again to try once more.'],
   ['watch_limit', 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then try again. Your introduction is still here.'],
+  ['busy', 'The draft was not saved. Nothing was changed. Your introduction is still here. Prepare it again to try once more.'],
 ] as const)('prepares the kept words and CV again after a save answers %s', async (status, message) => {
   let reads = 0, readable = true, short = false;
   const call = vi.fn<Invoke>(async command => {
@@ -5357,6 +5358,8 @@ it.each([
   });
   const visit = vi.fn<Invoke>(async (_, args) => {
     const { operation } = args?.request as { operation: string };
+    // The native command which never got its turn is rejected with this word.
+    if (operation !== 'prepare' && status === 'busy') throw 'busy';
     if (operation !== 'prepare') return { status };
     return short ? { status: 'watch_limit' }
       : { status: 'ready', requestId: id(33), head: 0, documents: [provided(31), provided(32)] };
@@ -5452,7 +5455,7 @@ const closedWords = () => root.querySelector<HTMLTextAreaElement>('[data-company
 const ready = () => ({ status: 'ready', requestId: id(33), head: 0, documents: [provided(31)] });
 const keptIntroduction = 'I would help with rail schedules.';
 const closedAfterShortage = 'Kareero can no longer show this company. Your introduction was not saved. Copy it now if you want to keep it. Then close some programs and open this goal again.';
-const closedWithoutWords = 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then open this goal again.';
+const closedWithoutWords = 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Close some programs, then open this goal again.';
 
 /** Open a company whose reads and drafts answer as the test decides. */
 async function openDraftPage(draft: DraftReply, read: (count: number) => unknown = () => undefined,
@@ -5590,15 +5593,29 @@ it.each(['save', 'check'] as const)(
     expect(root.textContent).not.toContain('not saved');
   });
 
-it('claims nothing when the first save of words closes the visit', async () => {
-  await openDraftPage(operation => {
-    if (operation === 'save') throw 'stale_parent';
-    return ready();
+it.each(['save', 'check'] as const)(
+  'keeps first-saved words and does not call them unsaved when the %s of them closes the visit', async moment => {
+    await openDraftPage(operation => {
+      if (operation === 'prepare') return ready();
+      if (operation === moment) throw 'stale_parent';
+      return { status: 'unconfirmed' };
+    });
+    await saveIntroduction();
+    if (moment === 'check') {
+      await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Check saved draft'));
+      clickCompany('Check saved draft');
+    }
+    await vi.waitFor(() => expect(closedNote()).toBeTruthy());
+    expectClosedView(closedUnsettled);
+    expectKeptWords();
+    expect(root.textContent).not.toContain('not saved');
   });
-  await saveIntroduction();
-  await vi.waitFor(() => expect(root.querySelector('[data-open-application]')).toBeNull());
-  expect(closedNote()).toBeUndefined();
-  expect(closedWords()).toBeNull();
+
+it('says that a preparation which waited too long was not started', async () => {
+  await openDraftPage(() => { throw 'busy'; });
+  clickCompany('Prepare an open application');
+  await vi.waitFor(() => expect(draftSaid()).toBe('Kareero was still busy with your previous step, so this one was not started. Nothing was changed. Try again in a moment.'));
+  expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('false');
 });
 
 it.each(['form', 'review'] as const)(

@@ -82,6 +82,50 @@ fn company_note_dispatch_probe() -> bool {
 
 const DISTINCT_EXPERIENCE: &str = "Ask the other workshop about evening shifts.";
 
+/// The shipping commands answer on a worker, where a test can neither count
+/// nor change anything. These run their work on the thread of the test, under
+/// the same names. The turn and the worker have cases of their own. A command
+/// can only be registered beside its definition, so the others are here too.
+mod on_this_thread {
+    use super::*;
+
+    #[tauri::command]
+    fn visit_open_application(
+        window: WebviewWindow<MockRuntime>,
+        state: tauri::State<'_, Arc<Entries>>,
+        request: tauri::ipc::Request<'_>,
+    ) -> Result<Value, FollowedCompanyShelfError> {
+        use super::super::open_application as draft;
+        let (caller, action) = draft::accept_draft_command(&window, request.body())?;
+        draft::answer_draft_command(&window, &state, &caller, action)
+    }
+
+    #[tauri::command]
+    fn visit_company_priorities(
+        window: WebviewWindow<MockRuntime>,
+        state: tauri::State<'_, Arc<Entries>>,
+        request: tauri::ipc::Request<'_>,
+    ) -> Result<Value, FollowedCompanyShelfError> {
+        use super::super::priorities;
+        let (caller, action) = priorities::accept_priorities_command(&window, request.body())?;
+        priorities::answer_priorities_command(&window, &state, &caller, action)
+    }
+
+    pub(super) fn commands()
+    -> impl Fn(tauri::ipc::Invoke<MockRuntime>) -> bool + Send + Sync + 'static {
+        tauri::generate_handler![
+            read_followed_companies_shelf,
+            super::super::super::employer_decisions::visit_employer_decisions,
+            super::super::super::employer_decisions::experience::visit_private_experience,
+            visit_open_application,
+            super::super::application_history::visit_my_application_history,
+            visit_company_priorities,
+            super::super::super::employer_decisions::experience::visit_company_note,
+            super::company_note_dispatch_probe
+        ]
+    }
+}
+
 fn employer_window(
     profile: &std::path::Path,
 ) -> (
@@ -93,16 +137,7 @@ fn employer_window(
     let entries = Arc::new(Entries::default());
     let app = mock_builder()
         .manage(Arc::clone(&entries))
-        .invoke_handler(tauri::generate_handler![
-            read_followed_companies_shelf,
-            super::super::employer_decisions::visit_employer_decisions,
-            super::super::employer_decisions::experience::visit_private_experience,
-            super::open_application::visit_open_application,
-            super::application_history::visit_my_application_history,
-            super::priorities::visit_company_priorities,
-            super::super::employer_decisions::experience::visit_company_note,
-            company_note_dispatch_probe
-        ])
+        .invoke_handler(on_this_thread::commands())
         .build(employer_context())
         .unwrap();
     let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))

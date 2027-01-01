@@ -10,7 +10,7 @@ export type OpenApplicationReview = { status: 'ready'; requestId: string; head: 
 export type OpenApplicationHistory = { status: 'history'; drafts: OpenApplicationDraft[]; more: number | null };
 type SaveResult = { status: 'saved'; revision: number; savedAt: number } | { status: 'not_saved' | 'unconfirmed' };
 const holds = ['unavailable', 'no_channel', 'unverified', 'excluded', 'policy_unavailable', 'no_documents',
-  'document_changed', 'stale', 'limit', 'watch_limit', 'watch_limit_closed'] as const;
+  'document_changed', 'stale', 'limit', 'watch_limit', 'watch_limit_closed', 'busy'] as const;
 export type OpenApplicationHold = { status: typeof holds[number] };
 type Action = 'prepare' | 'save' | 'check' | 'history';
 const encoder = new TextEncoder();
@@ -104,14 +104,18 @@ export function createOpenApplicationNative(child: SavedGoalFeatureEntry<'follow
       });
     } catch (error) {
       if (error === 'stale_parent') onOwnerLoss?.();
-      return null;
+      // The command waited too long for its turn and was not run.
+      return error === 'busy' ? { status: 'busy' } : null;
     }
   }
 
   async function settle(operation: 'save' | 'check', evidence: string, intent: OpenApplicationIntent, admits: () => boolean) {
     if (!legalIntent(intent)) return unconfirmed;
     const input = { requestId: intent.requestId, fileVersionId: intent.fileVersionId, introduction: intent.introduction };
-    return await send<SaveResult>(operation, evidence, input, admits, saveResult) ?? unconfirmed;
+    const reply = await send<SaveResult>(operation, evidence, input, admits, saveResult) ?? unconfirmed;
+    if (reply.status !== 'busy') return reply;
+    // A save which was never started wrote nothing. A check says nothing new.
+    return operation === 'save' ? { status: 'not_saved' as const } : unconfirmed;
   }
 
   return {

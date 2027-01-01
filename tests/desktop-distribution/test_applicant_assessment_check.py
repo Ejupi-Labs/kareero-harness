@@ -164,8 +164,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 280)
-        self.assertEqual(len(set(CASES.values())), 280)
+        self.assertEqual(len(CASES), 281)
+        self.assertEqual(len(set(CASES.values())), 281)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -689,7 +689,7 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual({name for name, value in CASES.items() if value.startswith(owner)},
                          set(expected) | set(driver.OPENING_CASES)
                          | {"company-draft-follows", driver.COMPANY_PAGE_FACTS, driver.NOTE_EDITOR_FACTS,
-                            driver.PAGE_SAVE_FACTS, driver.WATCH_SHORTAGE})
+                            driver.PAGE_SAVE_FACTS, driver.WATCH_SHORTAGE, driver.TURNS})
         for case, marker in expected.items():
             with self.subTest(case=case):
                 process_case = case in (

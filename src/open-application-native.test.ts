@@ -72,3 +72,12 @@ it('keeps bounded historical revisions in descending cursor order without a writ
   expect(invoke.mock.calls.map(([, args]) => (args?.request as { operation: string }).operation))
     .toEqual(Array(6).fill('history'));
 });
+
+it('treats a save which never got its turn as not saved and claims nothing for its check', async () => {
+  const invoke = vi.fn<Invoke>().mockRejectedValue('busy');
+  const native = createOpenApplicationNative(child, invoke);
+  const intent = { requestId: id(3), fileVersionId: id(4), introduction: 'Hello' };
+  expect(await native.prepare(id(2), () => true)).toEqual({ status: 'busy' });
+  expect(await native.save(id(2), intent, () => true)).toEqual({ status: 'not_saved' });
+  expect(await native.check(id(2), intent, () => true)).toEqual({ status: 'unconfirmed' });
+});

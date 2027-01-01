@@ -194,6 +194,8 @@ pub(crate) struct CompanyLabel {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FollowedCompanyShelfError {
     StaleParent,
+    /// The turn of this command did not come, so it was not run.
+    Busy,
     #[cfg(target_os = "linux")]
     Unavailable,
 }
@@ -244,8 +246,13 @@ pub(crate) async fn read_followed_companies_shelf<R: tauri::Runtime>(
     {
         let stale = || FollowedCompanyShelfError::StaleParent;
         let caller = Caller::from_window(&window).map_err(|_| stale())?;
+        let turn = state
+            .company_turn()
+            .await
+            .map_err(|_| FollowedCompanyShelfError::Busy)?;
         let entries = Arc::clone(&state);
         tauri::async_runtime::spawn_blocking(move || {
+            let _turn = turn;
             entries
                 .current_company_child(&caller, child)
                 .map_err(|_| stale())?;

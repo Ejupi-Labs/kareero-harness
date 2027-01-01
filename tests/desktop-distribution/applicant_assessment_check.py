@@ -160,6 +160,7 @@ COMPANY_PAGE_FACTS = "each_fact_of_a_company_page_guard_refuses_in_its_own_answe
 NOTE_EDITOR_FACTS = "each_fact_of_a_note_editor_refuses_in_its_own_answer"
 PAGE_SAVE_FACTS = "each_fact_of_a_company_page_save_refuses_in_its_own_answer"
 WATCH_SHORTAGE = "a_shortage_of_file_watches_says_what_was_written"
+TURNS = "a_company_command_which_arrives_during_another_waits_its_turn"
 SELECTED_EMPLOYER = "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal"
 COLD_EMPLOYER = "KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1"
 SOURCE_CHECKS = {
@@ -174,11 +175,12 @@ SOURCE_CHECKS = {
     NOTE_EDITOR_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + NOTE_EDITOR_FACTS,
     PAGE_SAVE_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + PAGE_SAVE_FACTS,
     WATCH_SHORTAGE: "KAREERO_COMPANY_WRITE_CHECK " + WATCH_SHORTAGE,
+    TURNS: "KAREERO_COMPANY_WRITE_CHECK " + TURNS,
 }
 CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASES else "") + name
               for name in SOURCE_CHECKS})
 CASES.update({name: SOURCE_OWNER + "held_pair::" + name
-              for name in (COMPANY_PAGE_FACTS, NOTE_EDITOR_FACTS, PAGE_SAVE_FACTS, WATCH_SHORTAGE)})
+              for name in (COMPANY_PAGE_FACTS, NOTE_EDITOR_FACTS, PAGE_SAVE_FACTS, WATCH_SHORTAGE, TURNS)})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
 DISCOVERY_FEATURE = "protected-employer-discovery"

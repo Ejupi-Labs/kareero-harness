@@ -837,16 +837,22 @@ impl Entries {
     ) -> Result<SourceDecision, Unavailable> {
         let entries = Arc::clone(self);
         let start = (*window).clone();
-        let pending =
-            tauri::async_runtime::spawn_blocking(move || entries.begin_official_check(&start, key))
-                .await
-                .map_err(|_| Unavailable)??;
+        let turn = self.company_turn().await?;
+        let pending = tauri::async_runtime::spawn_blocking(move || {
+            let _turn = turn;
+            entries.begin_official_check(&start, key)
+        })
+        .await
+        .map_err(|_| Unavailable)??;
         let reply = self
             .observe_official_page(&pending, read_selected_page(pending.source_url()))
             .await?;
         let entries = Arc::clone(self);
         let current = (*window).clone();
+        // The request to the website held no turn.
+        let turn = self.company_turn().await?;
         tauri::async_runtime::spawn_blocking(move || {
+            let _turn = turn;
             entries.finish_official_check(&current, pending, reply)
         })
         .await

@@ -336,6 +336,34 @@ test.each(['not-confirmed', 'unavailable'] as const)(
     expect(root.textContent).not.toContain('Synthetic experience');
   });
 
+test.each(['open', 'save'] as const)(
+  'keeps the page as it was when a %s waited too long for its turn', async moment => {
+    const open = vi.fn<PrivateExperiencePort['open']>().mockResolvedValue(ready('first', null));
+    if (moment === 'open') open.mockResolvedValueOnce({ status: 'busy' });
+    const save = vi.fn<PrivateExperiencePort['save']>().mockResolvedValue({ status: 'busy' });
+    const { root } = mount({ open, save });
+    const sentence = 'Kareero was still busy with your previous step, so this one was not started. Nothing was changed. Try again in a moment.';
+    find('Open private note').click();
+    await settle();
+    if (moment === 'open') {
+      expect(root.textContent).toContain(sentence);
+      find('Open private note').click();
+      await settle();
+      expect(find('Add note')).toBeTruthy();
+      return;
+    }
+    find('Add note').click();
+    typeNote('Synthetic experience');
+    find('Save note').click();
+    await settle();
+    expect(root.textContent).toContain(sentence);
+    expect(root.querySelector('textarea')!.value).toBe('Synthetic experience');
+    find('Save note').click();
+    await settle();
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1]!.slice(0, 2)).toEqual(save.mock.calls[0]!.slice(0, 2));
+  });
+
 test('says an expired editor saved nothing and keeps the draft for a new editor', async () => {
   const save = vi.fn<PrivateExperiencePort['save']>().mockResolvedValue({ status: 'expired' });
   const { root, port } = mount({

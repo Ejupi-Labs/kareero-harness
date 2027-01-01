@@ -1189,7 +1189,8 @@ export function mountFollowedCompanies(
     if (!kept) return false;
     let words = kept.introduction;
     const message = words === undefined
-      ? 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then open this goal again.'
+      // Without words, only a preparation was refused.
+      ? 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Close some programs, then open this goal again.'
       : kept.unsettled
         ? 'Kareero can no longer show this company and could not confirm whether your draft was saved. Copy your introduction now if you want to keep it. Then open this goal again. If the draft was saved, Saved drafts lists it.'
         : 'Kareero can no longer show this company. Your introduction was not saved. Copy it now if you want to keep it. ' +

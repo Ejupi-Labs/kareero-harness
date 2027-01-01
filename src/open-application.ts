@@ -1,5 +1,5 @@
 import type { CaptureEditorActivation } from './private-experience';
-import { escapeHtml } from './workspace-controls';
+import { escapeHtml, stillBusy } from './workspace-controls';
 import { revealWorkspaceControl } from './workspace-focus';
 import { openMyApplicationHistory } from './my-application-history';
 import type { CompanySource } from './native-followed-companies';
@@ -38,6 +38,7 @@ type Options = {
   onImportCv?: (returned: () => void) => void;
 };
 
+const shortage = 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows.';
 const holds: Record<OpenApplicationHold['status'], string> = {
   unavailable: 'The application draft is unavailable. Reopen this company to try again.',
   no_channel: 'The confirmed source does not invite open applications for this goal.',
@@ -48,9 +49,13 @@ const holds: Record<OpenApplicationHold['status'], string> = {
   document_changed: 'The selected CV could not be verified. Read the company evidence again and choose a CV for a new review.',
   stale: 'The company evidence or latest draft has changed. Read the saved company evidence before preparing a new draft.',
   limit: 'The draft or document list reached its safe limit. Earlier drafts are still available.',
-  watch_limit: 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then try again.',
-  watch_limit_closed: 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then open this goal again.',
+  watch_limit: shortage + ' Close some programs, then try again.',
+  watch_limit_closed: shortage + ' Close some programs, then open this goal again.',
+  busy: stillBusy,
 };
+// Only a refused save may say that nothing was saved: an earlier save which
+// stayed unconfirmed may have stored its draft.
+const unsavedShortage = shortage + ' Nothing was saved or changed. Close some programs, then try again. Your introduction is still here.';
 const notSaved = 'The draft was not saved. Nothing was changed. Your introduction is still here. Prepare it again to try once more.';
 
 const formatTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
@@ -436,7 +441,7 @@ export function mountOpenApplication(options: Options) {
       // Only a save which wrote nothing can be prepared again here.
       if (action === 'save' && (result.status === 'not_saved' || result.status === 'watch_limit')) {
         again = original;
-        message = result.status === 'not_saved' ? notSaved : `${holds.watch_limit} Your introduction is still here.`;
+        message = result.status === 'not_saved' ? notSaved : unsavedShortage;
       } else {
         message = result.status === 'not_saved' ? 'This draft was not saved. Read the company evidence again before preparing a new draft.'
           : holds[result.status];
@@ -587,10 +592,10 @@ export function mountOpenApplication(options: Options) {
   }
   /** What must outlive this page when its visit is closed. */
   function closing() {
-    // A save which is not settled may have written its words: they are never
-    // called unsaved, and are kept only where an earlier refusal kept them.
-    const unsettled = carried && !!frozen;
-    const words = frozen ? (unsettled ? frozen.introduction : undefined)
+    // A save which is not settled may have written its words: they stay, and
+    // are never called unsaved.
+    const unsettled = !!frozen;
+    const words = frozen ? frozen.introduction
       : refused ?? (carried && (stage === 'editing' || stage === 'review') ? introduction.value : undefined);
     return words || shortClosed ? { introduction: words || undefined, short, unsettled } : undefined;
   }

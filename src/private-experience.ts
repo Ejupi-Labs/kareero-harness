@@ -1,11 +1,12 @@
 import './private-experience.css';
+import { stillBusy } from './workspace-controls';
 import { editableStart, focusBeforeReveal } from './workspace-focus';
 
 const noteUnavailable = 'The private note is unavailable.';
 
 export type NoteTarget = { kind: 'company', evidence: string } | { kind: 'history', note: string };
 export type OpenNote = { status: 'ready', editor: string, text: string | null };
-export type NoteResult = OpenNote | { status: 'conflict' | 'expired' | 'not-confirmed' | 'unavailable' | 'invalid' };
+export type NoteResult = OpenNote | { status: 'conflict' | 'expired' | 'not-confirmed' | 'unavailable' | 'invalid' | 'busy' };
 export interface PrivateExperiencePort {
   open(target: NoteTarget, signal: AbortSignal): Promise<NoteResult>;
   save(editor: string, text: string, signal: AbortSignal): Promise<NoteResult>;
@@ -454,6 +455,9 @@ export function mountPrivateExperience(options: {
         outcome = settled === 'save' ? 'Private note saved.'
           : settled === 'remove' ? 'Private note removed.' : '';
       }
+    } else if (reply.status === 'busy') {
+      // The command was not run, so the note and the words stay as they were.
+      outcome = stillBusy;
     } else if (reply.status === 'conflict') {
       note = null;
       pending = null;
