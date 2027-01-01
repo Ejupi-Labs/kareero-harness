@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketMember, type PacketReceipt, type SavedMaterialLocation } from './campaign-document-packet';
+import { createNativeCampaignPacket } from './native-campaign-document-packet';
 import type { SavedDocument } from './career-documents';
 
 const id = (n: number) => `123e4567-e89b-42d3-a456-${n.toString(16).padStart(12, '0')}`;
@@ -37,6 +38,21 @@ beforeEach(() => { root = document.createElement('main'); document.body.append(r
 afterEach(() => { controller?.dispose(); document.body.replaceChildren(); vi.useRealTimers(); });
 
 describe('campaign document packet', () => {
+  it.each(['review', 'present', 'save'] as const)('reads the refusal of a newer record from the %s command', async step => {
+    const call = vi.fn(async (command: string) => {
+      if (command === 'list_career_documents') return { documents: [file], nextBefore: null };
+      if (command === 'list_campaign_document_packets') return { packets: [receipt()], nextBefore: null };
+      if (command === `${step}_campaign_document_packet`) throw 'later_version';
+      if (command === 'review_campaign_document_packet') return receipt();
+      throw 'unused';
+    });
+    controller = createNativeCampaignPacket({ context, call, onBack: vi.fn() }); controller.mount(root); await flush();
+    if (step === 'present') button(`open-${id(6)}`).click();
+    else { choose(); button('start').click(); await flush(); if (step === 'save') button('save').click(); }
+    await flush();
+    expect(root.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
+  });
+
   it.each(['review', 'present', 'save'] as const)('says when only a newer version reads the record at %s', async step => {
     const { service } = setup(undefined, undefined, { packets: [receipt()] });
     vi.mocked(service[step]).mockResolvedValue({ outcome: 'unavailable', later: true });
