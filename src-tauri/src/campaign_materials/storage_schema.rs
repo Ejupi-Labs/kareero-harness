@@ -424,6 +424,93 @@ mod tests {
         db
     }
 
+    /// One invented row for each table a layout can hold.
+    const ROWS: &[(&str, &str)] = &[
+        (
+            "material_reviews",
+            "('a','goal','review','draft','token','record',X'010203','content',1)",
+        ),
+        ("cv_drafts", "('a','context','scope','scope','root','head')"),
+        ("cv_draft_revisions", "('a','d',1,'r')"),
+        ("cv_order_saves", "(1,'a','d','p','r','o')"),
+        ("cv_draft_file_claims", "('a','d','r')"),
+        ("cv_wording_saves", "('a','d','p','r','o')"),
+        ("letter_draft_revisions", "('a','l',1,'r','p')"),
+        ("letter_draft_saves", "(1,'a','l','i','o')"),
+        (
+            "letter_file_claims",
+            "('a','l','v','f','b',X'00',NULL,NULL)",
+        ),
+        (
+            "graphical_cv_reviews",
+            "('a','g','d','r',X'0102',NULL,NULL)",
+        ),
+    ];
+
+    fn rows(db: &Connection, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
+        let mut statement = db
+            .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+            .unwrap();
+        let columns = statement.column_count();
+        statement
+            .query_map([], |row| {
+                (0..columns).map(|column| row.get(column)).collect()
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn every_earlier_layout_keeps_every_row_when_upgraded() {
+        for shape in [
+            Catalogue::Legacy,
+            Catalogue::CvDraft,
+            Catalogue::CvWording,
+            Catalogue::LetterDraft,
+            Catalogue::Authored,
+            Catalogue::AuthoredFiles,
+            Catalogue::GraphicalCvs,
+        ] {
+            let mut db = empty_catalogue(shape);
+            let mut earlier = Vec::new();
+            for (table, values) in ROWS {
+                let present: bool = db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+                        [table],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                if present {
+                    db.execute(&format!("INSERT INTO {table} VALUES{values}"), [])
+                        .unwrap();
+                    earlier.push((*table, rows(&db, table)));
+                }
+            }
+            // A layout adds tables, and every one of them has a row here.
+            let tables: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE type='table'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(usize::try_from(tables).unwrap(), earlier.len());
+            let tx = db.transaction().unwrap();
+            ensure_cv_drafts(&tx, || Ok(())).unwrap();
+            enable_authored_drafts(&tx).unwrap();
+            enable_letter_file_claims(&tx).unwrap();
+            enable_graphical_cvs(&tx).unwrap();
+            enable_photo_choices(&tx).unwrap();
+            tx.commit().unwrap();
+            assert_eq!(recognize(&db), Ok(Catalogue::PhotoChoices));
+            for (table, kept) in earlier {
+                assert!(rows(&db, table) == kept, "an upgrade changed {table}");
+            }
+        }
+    }
+
     #[test]
     fn each_closed_catalogue_requires_exact_type_owner_sql_version_and_object_count() {
         for (shape, count) in [

@@ -165,9 +165,50 @@ fn review<'a>(found: &'a [(Review, Option<Vec<u8>>)], operation: &str) -> &'a Re
         .0
 }
 
+/// Every row of every table of every store in the folder, by store and table.
+fn rows(root: &Path) -> BTreeMap<(String, String), Vec<String>> {
+    let mut found = BTreeMap::new();
+    for file in contents(root).into_keys() {
+        if !file.ends_with(".sqlite3") {
+            continue;
+        }
+        let db = rusqlite::Connection::open_with_flags(
+            root.join(&file),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let mut tables = db
+            .prepare("SELECT name FROM sqlite_schema WHERE type='table'")
+            .unwrap();
+        let tables: Vec<String> = tables
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for table in tables {
+            let mut statement = db.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+            let columns = statement.column_count();
+            let mut rows: Vec<String> = statement
+                .query_map([], |row| {
+                    let values = (0..columns)
+                        .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    Ok(format!("{values:?}"))
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            rows.sort();
+            found.insert((file.clone(), table), rows);
+        }
+    }
+    found
+}
+
 /// Change the layout of the materials store as each first new edit does, in the
 /// order in which the layouts appeared.
 fn upgrade_materials(root: &Path) {
+    let earlier = rows(root);
     let mut bound = store(root, true).unwrap().unwrap();
     let tx = bound
         .db
@@ -183,6 +224,15 @@ fn upgrade_materials(root: &Path) {
     assert!(
         storage_schema::recognize(&bound.db).unwrap() == storage_schema::Catalogue::PhotoChoices
     );
+    drop(bound);
+    let now = rows(root);
+    for (table, kept) in earlier {
+        // The rows themselves hold stored words, so only the table is named.
+        assert!(
+            now.get(&table) == Some(&kept),
+            "an upgrade changed the rows of {table:?}"
+        );
+    }
 }
 
 const REVIEWED_GOAL: &str = "3f1c2b7a-5d0e-4b6a-9a51-8c2d4e6f7a10";
@@ -192,12 +242,13 @@ const UNSAVED: &str = "9b2d4c11-7e35-4f68-a0c2-5d8e1f3a6b47";
 
 fn read_reviewed(root: &Path) -> Value {
     let goal = id(REVIEWED_GOAL);
-    assert_eq!(
+    assert!(
         GoalStore::new(root)
             .get_existing_goal(REVIEWED_GOAL)
             .unwrap()
-            .title,
-        "Bakery role"
+            .title
+            == "Bakery role",
+        "the goal's title changed"
     );
     let found = reviews(root, goal);
     assert_eq!(found.len(), 3);
@@ -207,16 +258,22 @@ fn read_reviewed(root: &Path) -> Value {
         "I prepared dough for a small team.",
     ];
     for operation in [LETTER, UNSAVED] {
-        assert_eq!(words(review(&found, operation)), letter_words);
+        assert!(
+            words(review(&found, operation)) == letter_words,
+            "the letter's words changed"
+        );
     }
-    assert_eq!(
-        words(review(&found, CV)),
-        ["Bakery role", "I prepared dough for a small team."]
+    assert!(
+        words(review(&found, CV)) == ["Bakery role", "I prepared dough for a small team."],
+        "the CV's words changed"
     );
     for (operation, filename) in [(LETTER, "Cover letter.docx"), (CV, CV_FILENAME)] {
         let saved = review(&found, operation);
         assert!(matches!(saved.state, State::Saved));
-        assert_eq!(saved.document.as_ref().unwrap().filename, filename);
+        assert!(
+            saved.document.as_ref().unwrap().filename == filename,
+            "a saved file's name changed"
+        );
     }
     let unsaved = review(&found, UNSAVED);
     assert!(matches!(unsaved.state, State::Reviewed) && unsaved.document.is_none());
@@ -258,13 +315,14 @@ fn read_reviewed(root: &Path) -> Value {
     assert_eq!(packets.packets.len(), 1);
     let receipt = &packets.packets[0];
     assert_eq!(receipt.state, campaign_document_packet::State::Saved);
-    assert_eq!(
+    assert!(
         receipt
             .members()
             .iter()
             .map(|member| member.filename.as_str())
-            .collect::<Vec<_>>(),
-        ["original.pdf", "Cover letter.docx"]
+            .collect::<Vec<_>>()
+            == ["original.pdf", "Cover letter.docx"],
+        "the packet's files changed"
     );
     assert!(
         campaign_document_packet::check(root, &receipt.operation)
@@ -274,7 +332,10 @@ fn read_reviewed(root: &Path) -> Value {
     );
     let facts = ProfileFactStore::new(root).list().unwrap();
     assert_eq!(facts.len(), 1);
-    assert_eq!(facts[0].contribution, "I prepared dough for a small team.");
+    assert!(
+        facts[0].contribution == "I prepared dough for a small team.",
+        "the confirmed words changed"
+    );
     json!({
         "reviews": found.iter().map(|(review, _)| review).collect::<Vec<_>>(),
         "documents": listed,
@@ -306,10 +367,17 @@ fn read_edited(root: &Path) -> Value {
         "I reconciled the day’s deliveries.",
         "Inspected incoming goods.",
     ];
-    assert_eq!(words(review(&found, ORIGINAL_LETTER)), original);
-    assert_eq!(words(review(&found, ORIGINAL_CV)), original);
+    for operation in [ORIGINAL_LETTER, ORIGINAL_CV] {
+        assert!(
+            words(review(&found, operation)) == original,
+            "the first words changed"
+        );
+    }
     let edited = review(&found, EDITED_CV);
-    assert_eq!(words(edited)[2], "Inspected every incoming delivery.");
+    assert!(
+        words(edited)[2] == "Inspected every incoming delivery.",
+        "the edited words changed"
+    );
     assert!(matches!(edited.state, State::Saved));
 
     let context = serde_json::from_value::<draft_order::ReadInput>(json!({
@@ -326,21 +394,22 @@ fn read_edited(root: &Path) -> Value {
     let draft = serde_json::to_value(draft).unwrap();
     assert_eq!(draft["head"]["ordinal"], 2);
     assert_eq!(draft["head"]["operation"]["operationId"], EDITED_CV);
-    assert_eq!(
-        draft["review"]["draft"]["paragraphs"][2]["text"],
-        "Inspected every incoming delivery."
+    assert!(
+        draft["review"]["draft"]["paragraphs"][2]["text"] == "Inspected every incoming delivery.",
+        "the draft's words changed"
     );
 
     let original = review(&found, ORIGINAL_LETTER).operation.clone();
     let revision = letter_draft::head(root, &original).unwrap().unwrap();
     let revision = serde_json::to_value(revision).unwrap();
-    assert_eq!(
-        revision["wording"],
-        json!({
-            "opening": "  Exact opening.\nSecond line.",
-            "motivation": "A synthetic reason.",
-            "closing": "Kind regards",
-        })
+    assert!(
+        revision["wording"]
+            == json!({
+                "opening": "  Exact opening.\nSecond line.",
+                "motivation": "A synthetic reason.",
+                "closing": "Kind regards",
+            }),
+        "the letter's words changed"
     );
 
     // The file made from the edited letter, the edited CV and the first files.
@@ -399,8 +468,14 @@ fn an_entered_packet_opens_with_the_same_words_and_word_files() {
     };
     let saved = packet::get(root, &version).unwrap().unwrap();
     assert_eq!(saved.version, 1);
-    assert_eq!(saved.reviewed.draft.name, "Alex Marin");
-    assert_eq!(saved.reviewed.draft.contact, "alex@example.invalid");
+    assert!(
+        saved.reviewed.draft.name == "Alex Marin",
+        "the name changed"
+    );
+    assert!(
+        saved.reviewed.draft.contact == "alex@example.invalid",
+        "the address changed"
+    );
     assert!(packet::check(root, &saved.operation).unwrap() == Some(saved.clone()));
     let files = packet_export::version_documents(root, &version).unwrap();
     for (today, then, sentence) in [
@@ -465,7 +540,10 @@ fn an_imported_history_and_its_saved_choices_open_with_the_same_words() {
         (history, receipts)
     };
     let (history, receipts) = read();
-    assert_eq!(history["filename"], "synthetic.json");
+    assert!(
+        history["filename"] == "synthetic.json",
+        "the imported file's name changed"
+    );
     let mut counts: Vec<[u64; 4]> = receipts
         .iter()
         .map(|receipt| {
