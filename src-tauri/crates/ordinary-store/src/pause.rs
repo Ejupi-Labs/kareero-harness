@@ -117,6 +117,12 @@ pub fn arm_stop(leaf: &str, stop: Stop, signal: &Path) {
     }
 }
 
+/// As [`arm_stop`], but hold the save which follows the first `skip` of them,
+/// for [`Stop::JournalSynced`] and [`Stop::PagesWritten`].
+pub fn arm_stop_after(skip: usize, leaf: &str, stop: Stop, signal: &Path) {
+    hold(skip, leaf, false, stop, signal);
+}
+
 fn hold(skip: usize, leaf: &str, prefix: bool, stop: Stop, signal: &Path) {
     let name = if stop == Stop::JournalUnsynced && !prefix {
         format!("{leaf}-journal")
@@ -287,6 +293,14 @@ type XOpen = unsafe extern "C" fn(
     *mut c_int,
 ) -> c_int;
 type XDelete = unsafe extern "C" fn(*mut ffi::sqlite3_vfs, *const c_char, c_int) -> c_int;
+type XWrite = unsafe extern "C" fn(
+    *mut ffi::sqlite3_file,
+    *const std::ffi::c_void,
+    c_int,
+    ffi::sqlite3_int64,
+) -> c_int;
+/// The write of the default VFS, for the saves which are let through.
+static BASE_WRITE: OnceLock<XWrite> = OnceLock::new();
 type XSync = unsafe extern "C" fn(*mut ffi::sqlite3_file, c_int) -> c_int;
 
 /// Make a copy of the default VFS with these calls the default one.
@@ -340,8 +354,13 @@ unsafe extern "C" fn open(
             }
             let mut methods = Box::new(*(*file).pMethods);
             if target.stop == Stop::JournalSynced {
-                // SQLite syncs the journal before the first page of the store.
+                // SQLite syncs the journal before the first page of the store,
+                // and the store once at the end of each save.
+                BASE_WRITE.get_or_init(|| methods.xWrite.unwrap());
                 methods.xWrite = Some(write);
+                if target.skip.load(Ordering::SeqCst) > 0 {
+                    methods.xSync = Some(sync);
+                }
             } else {
                 methods.xSync = Some(sync);
             }
@@ -352,11 +371,15 @@ unsafe extern "C" fn open(
 }
 
 unsafe extern "C" fn write(
-    _file: *mut ffi::sqlite3_file,
-    _buffer: *const std::ffi::c_void,
-    _length: c_int,
-    _offset: ffi::sqlite3_int64,
+    file: *mut ffi::sqlite3_file,
+    buffer: *const std::ffi::c_void,
+    length: c_int,
+    offset: ffi::sqlite3_int64,
 ) -> c_int {
+    if TARGET.get().unwrap().skip.load(Ordering::SeqCst) > 0 {
+        // SAFETY: the arguments SQLite passed, to the write they were meant for.
+        return unsafe { BASE_WRITE.get().unwrap()(file, buffer, length, offset) };
+    }
     wait_to_be_killed()
 }
 

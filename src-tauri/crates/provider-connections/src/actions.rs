@@ -460,7 +460,7 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
     {
         return Err(code);
     }
-    drop(guard);
+    // The lock of changes is released before the ledger is.
     Ok(ActionStatus {
         request_id: None,
         state: "none",
@@ -512,6 +512,14 @@ pub(crate) fn acquire_process_lock(catalog: &Path) -> Result<Option<Connection>,
         }
         Err(_) => Err("connection_status_unavailable"),
     }
+}
+/// Read or tidy the record while no change is running; None while one is. The
+/// ledger is held as long as the lock of changes, so that a change or an
+/// acknowledgement of this process waits for it and is not refused as busy.
+pub(crate) fn between_changes<T>(catalog: &Path, work: impl FnOnce() -> T) -> Option<T> {
+    let _ledger = ledger().lock().ok()?;
+    let _lock = acquire_process_lock(catalog).ok()??;
+    Some(work())
 }
 /// Whether a change is running in this or another process, such as a sign-in
 /// which still waits for Google.

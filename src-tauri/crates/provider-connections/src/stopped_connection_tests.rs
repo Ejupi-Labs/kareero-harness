@@ -137,9 +137,11 @@ async fn second_process() {
     let step = std::env::var(STEP).unwrap();
     let service = std::env::var(SERVICE).unwrap();
     let signal = root.join("held");
+    // The first save of the list is the trace of the change; the next one lists
+    // the connection.
     match step.as_str() {
-        "list-unwritten" => pause::arm_stop(LIST, Stop::JournalSynced, &signal),
-        "list-written" => pause::arm_stop(LIST, Stop::PagesWritten, &signal),
+        "list-unwritten" => pause::arm_stop_after(1, LIST, Stop::JournalSynced, &signal),
+        "list-written" => pause::arm_stop_after(1, LIST, Stop::PagesWritten, &signal),
         _ => (),
     }
     let vault = FolderVault {
@@ -359,6 +361,85 @@ async fn a_list_which_cannot_be_read_keeps_the_name_and_the_entry() {
     fs::write(&catalog, list).unwrap();
     start_removes(folder.path()).await;
     assert_eq!(vault.entries(), 0);
+}
+
+/// A list which was moved away, begun again or restored from a copy made before
+/// the change cannot say that the entry is unused.
+#[tokio::test]
+async fn a_list_without_the_trace_of_the_change_removes_nothing() {
+    let _gate = TEST_GATE.lock().await;
+    for service in ["openai", "gmail"] {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let catalog = root.join(LIST);
+        drop(ProviderStore::open(&catalog).unwrap());
+        let older = fs::read(&catalog).unwrap();
+        connect(&catalog, service, FolderVault::in_profile(root)).await;
+        let saved = FolderVault::in_profile(root).entries();
+        // Stopped after the list was saved and before the names were forgotten.
+        let names: Vec<_> = fs::read_dir(root.join("password-store"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .map(|name| SecretRef::parse(&name).unwrap())
+            .collect();
+        name_before_saving(&catalog, &names.iter().collect::<Vec<_>>()).unwrap();
+        let list = fs::read(&catalog).unwrap();
+
+        for state in ["missing", "older copy", "begun again"] {
+            let _ = fs::remove_file(&catalog);
+            match state {
+                "older copy" => fs::write(&catalog, &older).unwrap(),
+                "begun again" => drop(ProviderStore::open(&catalog).unwrap()),
+                _ => (),
+            }
+            let vault = FolderVault::in_profile(root);
+            start(root, &vault);
+            crate::unlisted_entries::remove_after_change(&catalog, &vault);
+            assert_eq!(vault.entries(), saved, "{service} {state}");
+            assert_eq!(named(&catalog).unwrap().len(), saved, "{service} {state}");
+            assert!(!may_remain(&catalog), "{service} {state}");
+        }
+
+        fs::write(&catalog, &list).unwrap();
+        start(root, &FolderVault::in_profile(root));
+        assert_eq!(FolderVault::in_profile(root).entries(), saved, "{service}");
+        assert!(named(&catalog).unwrap().is_empty(), "{service}");
+    }
+}
+
+/// The page asks about unused entries while it acknowledges the change which
+/// has just ended.
+#[tokio::test]
+async fn asking_about_unused_entries_refuses_no_acknowledgement() {
+    let _gate = TEST_GATE.lock().await;
+    let (_folder, catalog) = stopped_after_saving("openai");
+    let done = AtomicBool::new(false);
+    let asked = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                may_remain(&catalog);
+                asked.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_micros(100));
+            }
+        });
+        let mut states = Vec::new();
+        for _ in 0..40 {
+            let id = marker_read(&catalog).unwrap().unwrap();
+            let before = asked.load(Ordering::SeqCst);
+            while asked.load(Ordering::SeqCst) == before {
+                std::hint::spin_loop();
+            }
+            std::thread::sleep(Duration::from_micros(300));
+            let input = ReadInput {
+                request_id: Some(id.to_string()),
+            };
+            states.push(acknowledge_action(&catalog, input).map(|status| status.state));
+            marker_write(&catalog, Uuid::new_v4()).unwrap();
+        }
+        done.store(true, Ordering::SeqCst);
+        assert_eq!(states, [Ok("none"); 40]);
+    });
 }
 
 /// An earlier version writes the marker and reads nothing else of its file.

@@ -19,8 +19,8 @@ pub(crate) fn unlock(prompt_seconds: u64) -> Result<(), StoreProblem> {
 /// Remove what was saved for `account`, unless that would need an unlock window.
 /// A locked keyring can answer that it has no such entry, so it is refused first.
 pub(crate) fn remove_unasked(owner: &str, account: &str) -> Result<(), StoreProblem> {
-    // No unlock is asked for. A store which asks all the same has one second.
-    let service = connect(1)?;
+    // No time for a prompt: a window which the store wants is never shown.
+    let service = connect(0)?;
     let keyring = service
         .get_default_collection()
         .map_err(|error| problem(&error))?;
