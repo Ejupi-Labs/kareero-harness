@@ -299,6 +299,15 @@ describe('what the CV editor says about a change of contact details', () => {
     expect(host.querySelector('[data-cv-focus^="omit-"]')!.getAttribute('aria-disabled')).toBeNull();
   });
 
+  it('says when only a newer version reads the earlier saves', async () => {
+    const { view } = copy('reorderedAfterNewDetails');
+    view.requests.nextBefore = view.requests.saves.at(-1)!.request.requestId;
+    const host = edit(view, () => null, { history: async () => ({ ok: false, reason: 'later_version' }) });
+    await press(host, 'Review CV saves');
+    await press(host, 'More CV saves');
+    expect(words(host)).toContain(laterVersionWords);
+  });
+
   it('says when only a newer version reads the file save which is checked', async () => {
     const { view } = copy('reorderedAfterNewDetails');
     view.review.state = 'save_pending';

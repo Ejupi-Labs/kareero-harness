@@ -56,7 +56,7 @@ export function createNativeCampaignPacket(options: Options) {
         if (value.outcome === 'not_observed' && value.receipt === null) return { outcome: 'not_observed' };
         if (value.outcome === 'observed' && receipt(value.receipt)) return { outcome: 'observed', value: value.receipt };
         return { outcome: 'unavailable' };
-      } catch { return { outcome: 'unavailable' }; }
+      } catch (reason) { return isLaterVersion(reason) ? { outcome: 'unavailable', later: true } : { outcome: 'unavailable' }; }
     },
   };
   let host: HTMLElement | null = null, disposed = false;

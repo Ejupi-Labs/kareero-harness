@@ -38,18 +38,20 @@ beforeEach(() => { root = document.createElement('main'); document.body.append(r
 afterEach(() => { controller?.dispose(); document.body.replaceChildren(); vi.useRealTimers(); });
 
 describe('campaign document packet', () => {
-  it.each(['review', 'present', 'save'] as const)('reads the refusal of a newer record from the %s command', async step => {
+  it.each(['review', 'present', 'save', 'check'] as const)('reads the refusal of a newer record from the %s command', async step => {
     const call = vi.fn(async (command: string) => {
       if (command === 'list_career_documents') return { documents: [file], nextBefore: null };
       if (command === 'list_campaign_document_packets') return { packets: [receipt()], nextBefore: null };
       if (command === `${step}_campaign_document_packet`) throw 'later_version';
       if (command === 'review_campaign_document_packet') return receipt();
+      if (command === 'save_campaign_document_packet') throw 'unavailable';
       throw 'unused';
     });
     controller = createNativeCampaignPacket({ context, call, onBack: vi.fn() }); controller.mount(root); await flush();
     if (step === 'present') button(`open-${id(6)}`).click();
-    else { choose(); button('start').click(); await flush(); if (step === 'save') button('save').click(); }
+    else { choose(); button('start').click(); await flush(); if (step === 'save' || step === 'check') button('save').click(); }
     await flush();
+    if (step === 'check') { button('check').click(); await flush(); }
     expect(root.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
   });
 

@@ -1936,7 +1936,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       retainedSaves.push(...page.saves.map(reconcileSave));
       nextSave = page.nextBefore;
       if (previousMessage === operationMessage) pageMessage = 'Older CV saves are ready to review.';
-    } else pageMessage = 'Older CV saves are unavailable. Try More CV saves again.';
+    } else pageMessage = !response.ok && isLaterVersion(response.reason) ? laterVersionWords
+      : 'Older CV saves are unavailable. Try More CV saves again.';
     if (reveal) options.announce?.(pageMessage);
     const destination = page && reveal ? 'select-' + page.saves[0].request.requestId
       : nextSave ? 'more-saves' : 'saves-heading';

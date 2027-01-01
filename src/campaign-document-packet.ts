@@ -37,7 +37,7 @@ export type CampaignPacketService = {
   review(context: PacketContext, members: PacketMember[]): Promise<Available<PacketReceipt>>;
   present(operation: PacketOperation): Promise<Available<PacketReceipt>>;
   save(operation: PacketOperation): Promise<Available<PacketReceipt>>;
-  check(operation: PacketOperation): Promise<{ outcome: 'observed'; value: PacketReceipt } | { outcome: 'not_observed' | 'unavailable' }>;
+  check(operation: PacketOperation): Promise<{ outcome: 'observed'; value: PacketReceipt } | { outcome: 'not_observed' | 'unavailable'; later?: true }>;
 };
 type Options = {
   context: PacketContext;
@@ -957,8 +957,9 @@ export function createCampaignPacket(options: Options) {
     const result = await options.service.check(structuredClone(request.receipt.operation)).catch(() => null);
     const current = finish();
     if (current === null || pending !== request) return;
+    const unconfirmed = 'The save is not confirmed. A reviewed record does not show whether a save is still running.';
     savedResult(result?.outcome === 'observed' ? result.value : null, request.receipt, current,
-      'The save is not confirmed. A reviewed record does not show whether a save is still running.');
+      result?.outcome === 'unavailable' && result.later ? `${laterVersionWords} ${unconfirmed}` : unconfirmed);
   }
   function unmount() {
     generation++; listGeneration++;
