@@ -344,11 +344,12 @@ export function mountPrivateExperience(options: {
     } else if (view === 'stopped' && stopped) {
       const block = stoppedSaveBlock(doc, {
         record: 'private note', state: stopped.state, unanswered: stopped.unanswered,
-        press: (button, recovery) => { if (admitsControl(button)) void run(recovery); },
+        press: (button, recovery) => { if (admitsControl(button)) void run(recovery, undefined, button); },
       });
       block.button?.setAttribute('data-note-focus', '');
-      showWritten();
+      // The explanation comes first, so typed words never read as part of it.
       content.append(...block.elements.slice(0, block.button ? -1 : undefined));
+      showWritten();
       if (block.button) actions.append(block.button);
       const close = action('Close private note', () => {
         if (draft !== null) askToDiscard();
@@ -398,7 +399,7 @@ export function mountPrivateExperience(options: {
     }
   }
 
-  async function run(action: Action, handoff?: EditorHandoff) {
+  async function run(action: Action, handoff?: EditorHandoff, pressed?: HTMLButtonElement) {
     if (!live() || active || (ordinary && doc.hidden)) return;
     const editor = note?.editor ?? '';
     const text = draft ?? '';
@@ -411,6 +412,8 @@ export function mountPrivateExperience(options: {
       if (field) handoff?.(field);
       return;
     }
+    // A press which took no focus still needs it: the pressed button is replaced.
+    if (pressed && doc.activeElement === doc.body) pressed.focus();
     const trigger = doc.activeElement;
     const startedIn = view;
     const input = panel.querySelector('textarea');
@@ -446,9 +449,8 @@ export function mountPrivateExperience(options: {
     panel.setAttribute('aria-busy', 'true');
     if (ordinary) section.setAttribute('aria-busy', 'true');
     // A recovery button keeps its place and its focus, and reads what it does.
-    const held = recovery && stopped && trigger instanceof HTMLButtonElement
-      ? holdStoppedAction(trigger, 'private note', action) : undefined;
-    if (held) status.textContent = held.status;
+    const held = recovery && pressed ? holdStoppedAction(pressed, 'private note', action, panel) : undefined;
+    if (held) (progress ?? status).textContent = held.status;
     for (const element of panel.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button,textarea')) {
       if (!ordinary && !recovery) element.disabled = true;
       else if (element instanceof HTMLTextAreaElement) element.readOnly = true;
@@ -490,12 +492,13 @@ export function mountPrivateExperience(options: {
         : noteUnavailable;
     } else if (recovery && reply.status === 'ready' && before) {
       note = reply;
-      outcome = stoppedActionDone('private note', before);
+      outcome = stoppedActionDone('private note', before, draft !== null && dirty());
       if (draft === null) readView();
       else {
         // Unsaved words return to the editor; only the person's own save sends them.
+        // A note which another window saved meanwhile is shown before that save.
         stopped = null;
-        conflict = action === 'finish';
+        conflict = action === 'finish' || reply.text !== null;
         view = 'editing';
       }
     } else if (reply.status === 'ready') {
@@ -534,8 +537,10 @@ export function mountPrivateExperience(options: {
       view = 'reload';
       outcome = noteUnavailable;
     }
-    const preferredAction = restoreFocus && startedIn === view && focused !== trigger && focused instanceof HTMLButtonElement
-      ? focused.textContent ?? undefined : undefined;
+    // A recovery keeps other controls of the note reachable while it runs.
+    const followed = held ? doc.activeElement : focused;
+    const preferredAction = restoreFocus && startedIn === view && followed !== trigger
+      && followed instanceof HTMLButtonElement ? followed.textContent ?? undefined : undefined;
     const returnsToEditor = view === 'editing' && (reply.status === 'invalid' || reply.status === 'ready');
     render(restoreFocus, preferredAction, outcome, returnsToEditor ? handoff : undefined);
   }

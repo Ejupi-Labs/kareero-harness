@@ -106,11 +106,12 @@ export function stoppedSaveBlock(doc: Document, options: {
 
 /**
  * Keep the pressed button in its place while its action runs. The returned
- * check says whether focus is still the page's to move: the person has not
- * moved it elsewhere. The caller ignores further presses meanwhile.
+ * check says whether focus is still the page's to move: it is `within` the
+ * controls which the answer replaces, or the person has not moved it elsewhere.
+ * The caller ignores further presses meanwhile.
  */
 export function holdStoppedAction(
-  button: HTMLButtonElement, record: StoppedRecord, action: StoppedAction,
+  button: HTMLButtonElement, record: StoppedRecord, action: StoppedAction, within?: Node,
 ): { status: string; ownsFocus(): boolean } {
   const doc = button.ownerDocument;
   const status = action === 'set-up'
@@ -125,14 +126,20 @@ export function holdStoppedAction(
     status,
     ownsFocus() {
       listening.abort();
-      return !moved && (doc.activeElement === button || doc.activeElement === doc.body);
+      const focused = doc.activeElement;
+      return !!within?.contains(focused) || !moved && (focused === button || focused === doc.body);
     },
   };
 }
 
-/** What to announce once an action has succeeded and the page shows the content again. */
-export function stoppedActionDone(record: StoppedRecord, state: StoppedState): string {
-  if (state === 'set-up-again') return heading(record) + ' are set up again.';
+/**
+ * What to announce once an action has succeeded and the page shows the content again.
+ * `unsaved` is set when typed words which are not stored return to the editor.
+ */
+export function stoppedActionDone(record: StoppedRecord, state: StoppedState, unsaved?: boolean): string {
+  if (state === 'set-up-again') {
+    return heading(record) + ' are set up again.' + (unsaved ? ' What you wrote is not saved yet.' : '');
+  }
   if (state === 'finish-first-company') return 'The interrupted save is finished.';
   if (record === 'report') {
     return 'Your earlier records are available again. The change you were saving was not saved. '

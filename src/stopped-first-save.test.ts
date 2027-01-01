@@ -85,3 +85,20 @@ test('keeps the pressed button and its focus, and leaves focus which the person 
   button.focus();
   expect(moved.ownsFocus()).toBe(false);
 });
+
+test('keeps focus for the page when it moved to another control which the answer replaces', () => {
+  const panel = document.createElement('div');
+  const shown = stoppedSaveBlock(document, { record: 'report', state: 'set-up-again', press: vi.fn() });
+  const beside = document.createElement('button');
+  const elsewhere = document.createElement('button');
+  panel.append(...shown.elements, beside);
+  document.body.append(panel, elsewhere);
+  const within = holdStoppedAction(shown.button!, 'report', 'set-up', panel);
+  beside.focus();
+  expect(within.ownsFocus()).toBe(true);
+  const outside = holdStoppedAction(shown.button!, 'report', 'set-up', panel);
+  elsewhere.focus();
+  expect(outside.ownsFocus()).toBe(false);
+  expect(stoppedActionDone('private note', 'set-up-again', true))
+    .toBe('Private notes are set up again. What you wrote is not saved yet.');
+});

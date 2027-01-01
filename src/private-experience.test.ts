@@ -365,12 +365,16 @@ test('says an expired editor saved nothing and keeps the draft for a new editor'
 const typed = 'Synthetic experience';
 
 /** A first save whose answer is lost and whose store then reads as stopped. */
-async function stoppedWithWords(state: 'set-up-again' | 'finish-save', recover: PrivateExperiencePort['recover']) {
+async function stoppedWithWords(
+  state: 'set-up-again' | 'finish-save',
+  recover: PrivateExperiencePort['recover'],
+  ordinary?: Parameters<typeof mount>[2],
+) {
   const mounted = mount({
     save: vi.fn(async (): Promise<NoteResult> => ({ status: 'not-confirmed' })),
     check: vi.fn(async (): Promise<NoteResult> => ({ status: state })),
     recover,
-  });
+  }, () => true, ordinary);
   find('Open private note').click();
   await settle();
   find('Add note').click();
@@ -390,6 +394,8 @@ test('sets up once, keeps the typed words beside the state and returns them unsa
   const { port, editor } = await stoppedWithWords('set-up-again', recover);
   expect(announced()).toBe('The first save did not finish.');
   expect(written()).toBe(typed);
+  const explanation = document.querySelector('[aria-busy] p');
+  expect(explanation?.textContent).toMatch(/^The first save did not finish/);
   const button = find('Set up private notes again');
   expect(document.activeElement).toBe(button);
   button.click();
@@ -404,8 +410,9 @@ test('sets up once, keeps the typed words beside the state and returns them unsa
   expect(editor.mayLeave()).toBe(false);
   reply(ready('empty', null));
   await settle();
-  expect(announced()).toBe('Private notes are set up again.');
+  expect(announced()).toBe('Private notes are set up again. What you wrote is not saved yet.');
   expect(document.querySelector('textarea')?.value).toBe(typed);
+  expect(document.querySelector('.private-experience-latest')).toBeNull();
   expect(document.activeElement).toBe(document.querySelector('textarea'));
   expect(port.save).toHaveBeenCalledTimes(1);
   expect(editor.mayLeave()).toBe(false);
@@ -441,7 +448,61 @@ test('offers the same action again after no answer and then shows what is stored
   }
   find('Set up private notes again').click();
   await settle();
-  expect(announced()).toBe('Private notes are set up again.');
+  expect(announced()).toBe('Private notes are set up again. What you wrote is not saved yet.');
+});
+
+const ordinaryNote = {
+  captureFocus: () => ({ owns: () => true, release: () => {} }),
+  protectActivation: () => {},
+};
+
+test.each([['history', undefined], ['ordinary', ordinaryNote]] as const)(
+  'shows a note saved meanwhile before a set up lets the typed words be saved, on the %s page',
+  async (_, ordinary) => {
+    const { port } = await stoppedWithWords(
+      'set-up-again', async () => ready('elsewhere', 'Synthetic note saved elsewhere'), ordinary);
+    find('Set up private notes again').click();
+    await settle();
+    expect(document.querySelector('.private-experience-latest')?.textContent)
+      .toContain('Synthetic note saved elsewhere');
+    expect(document.querySelector('textarea')?.value).toBe(typed);
+    expect(port.save).toHaveBeenCalledTimes(1);
+  });
+
+test.each([['history', undefined], ['ordinary', ordinaryNote]] as const)(
+  'keeps focus useful when the person moves to another note control while it runs, on the %s page',
+  async (_, ordinary) => {
+    let reply!: (result: NoteResult) => void;
+    const recover = vi.fn<PrivateExperiencePort['recover']>(() => new Promise(done => { reply = done; }));
+    await stoppedWithWords('set-up-again', recover, ordinary);
+    find('Set up private notes again').click();
+    find('Close private note').focus();
+    reply({ status: 'set-up-again' });
+    await settle();
+    expect(document.activeElement).toBe(find('Close private note'));
+    find('Set up private notes again').click();
+    find('Close private note').focus();
+    reply(ready('empty', null));
+    await settle();
+    expect(document.activeElement).toBe(document.querySelector('textarea'));
+  });
+
+test('announces the running action outside the busy note, for a press which took no focus', async () => {
+  let reply!: (result: NoteResult) => void;
+  const recover = vi.fn<PrivateExperiencePort['recover']>(() => new Promise(done => { reply = done; }));
+  await stoppedWithWords('set-up-again', recover, ordinaryNote);
+  (document.activeElement as HTMLElement).blur();
+  find('Set up private notes again').click();
+  const running = 'Setting up private notes again…';
+  const button = find(running);
+  expect(document.activeElement).toBe(button);
+  const heard = [...document.querySelectorAll('[role=status]')].filter(
+    node => node.textContent === running && !node.closest('[aria-busy=true]'));
+  expect(heard).toHaveLength(1);
+  reply(ready('empty', null));
+  await settle();
+  expect(document.querySelector('.private-experience-progress')?.textContent).toBe('');
+  expect(document.activeElement).toBe(document.querySelector('textarea'));
 });
 
 test('leaves focus with the person who moved it while the action ran', async () => {
