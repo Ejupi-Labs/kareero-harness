@@ -98,3 +98,28 @@ it('names only the buttons which the screen has', () => {
     expect(formRefusal({ code, step: 'place' }, { ...shown, email: false })).not.toContain('Review with Gmail');
   }
 });
+
+const advice = /apply on the site|apply there|submit it there yourself|still want to apply|employer’s (?:own )?(?:site|website)|into your own email|apply on the employer/iu;
+
+it('advises no second application at any step once one is recorded', () => {
+  const steps: FormStep[] = ['inspect', 'open', 'review', 'place', 'submit'];
+  let checked = 0;
+  for (const code of new Set([...stepCodes, ...desktopCodes, 'personal_letter_not_delivered'])) {
+    for (const step of steps) {
+      if (!isFormRefusal(code, step)) continue;
+      for (const button of ['Review entries', null]) {
+        for (const checkButton of [true, false]) {
+          checked++;
+          expect(formRefusal({ code, step }, { ...shown, button, checkButton, email: false, applied: true }), code + ' at ' + step)
+            .not.toMatch(advice);
+        }
+      }
+    }
+  }
+  expect(checked).toBeGreaterThan(100);
+});
+
+it.each(['employer_excluded', 'unsupported_form'])('does not ask for a submission by hand after %s once one is recorded', code => {
+  const sentence = formRefusal({ code, step: 'submit' }, { ...shown, applied: true });
+  expect(sentence).toContain('An application for this job is already recorded, so do not submit it there as well.');
+});

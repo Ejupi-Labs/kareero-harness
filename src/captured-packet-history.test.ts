@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { waysToApply } from './application-ways.test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApplicationPacket } from './application-packet';
 import { browserAssessmentId, type BrowserListing } from './browser-listings';
@@ -94,6 +95,7 @@ function fixture() {
       case 'save_application_packet': return save(input);
       case 'preview_application_packet': return preview(args.input as PacketDraft);
       case 'export_application_packet': return { cv: 'local/Frozen CV.docx', letter: 'local/Frozen letter.docx' };
+      case 'describe_application_ways': return waysToApply();
       default: throw new Error('Unexpected request: ' + command);
     }
   });
@@ -1174,7 +1176,9 @@ describe('Descriptions of saved Browser versions', () => {
       expect(after.references).not.toContain(id);
     }
     expect(f.inputs('get_application_packet')).toEqual([{ ...scope, operationId: other.operation.operationId }]);
-    expect(f.calls.mock.calls.map(([command]) => command)).toEqual(['get_packet_context', 'get_application_packet']);
+    expect(f.calls.mock.calls.map(([command]) => command)).toEqual(['get_packet_context', 'get_application_packet',
+      // Only the current copy offers ways to apply.
+      ...(other === latest ? ['describe_application_ways'] : [])]);
     expect(f.used).not.toHaveBeenCalled();
     mounted.dispose();
   });

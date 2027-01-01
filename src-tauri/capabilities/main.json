@@ -38,6 +38,7 @@
     "core:event:allow-unlisten",
     "allow-goal-draft-review",
     "allow-local-profile-facts",
+    "allow-contact-details",
     "allow-applicant-enrollment-check",
     "allow-applicant-enrollment-confirmation",
     "allow-check-local-applicant",

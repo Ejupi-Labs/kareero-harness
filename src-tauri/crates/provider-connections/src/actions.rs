@@ -5,7 +5,7 @@ use std::{
     future::Future,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     task::Poll,
     time::Duration,
 };
@@ -20,7 +20,7 @@ use crate::{
     Failure,
     config::{ConnectionStatus, ProviderConnection, ProviderRoute, ProviderStore},
     connection_setup::{ConnectFailure, EnteredSecret, SignInStop},
-    copilot, generation, gmail, oauth,
+    copilot, generation, gmail, oauth, unlisted_entries,
     vault::{SecretPurpose, SystemVault, Vault, usable_secret},
 };
 
@@ -184,7 +184,7 @@ pub const ACTION_MARKER: OrdinaryStore<'static> = OrdinaryStore {
 
 /// A lost IPC response is not evidence that an operation finished. Existing
 /// request IDs are never replayed; a running operation fences new mutations.
-fn marker_path(catalog: &Path) -> Result<PathBuf, &'static str> {
+pub(crate) fn marker_path(catalog: &Path) -> Result<PathBuf, &'static str> {
     if !catalog.is_absolute() {
         return Err("invalid_input");
     }
@@ -195,6 +195,25 @@ fn marker_path(catalog: &Path) -> Result<PathBuf, &'static str> {
 }
 
 fn marker_read(catalog: &Path) -> Result<Option<Uuid>, &'static str> {
+    let Some(db) = open_marker(catalog)? else {
+        return Ok(None);
+    };
+    let value: Option<String> = db
+        .query_row(
+            "SELECT request_id FROM marker WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| "connection_status_unavailable")?;
+    value
+        .map(|value| uuid(&value).map_err(|_| "connection_status_unavailable"))
+        .transpose()
+}
+
+/// The marker's file opened to be read, once it is shown to be the marker. None
+/// while nothing is recorded.
+pub(crate) fn open_marker(catalog: &Path) -> Result<Option<Connection>, &'static str> {
     let path = marker_path(catalog)?;
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -236,24 +255,14 @@ fn marker_read(catalog: &Path) -> Result<Option<Uuid>, &'static str> {
     if (app, version) != (1263551567, 1) {
         return Err("connection_status_unavailable");
     }
-    let value: Option<String> = db
-        .query_row(
-            "SELECT request_id FROM marker WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|_| "connection_status_unavailable")?;
-    value
-        .map(|value| uuid(&value).map_err(|_| "connection_status_unavailable"))
-        .transpose()
+    Ok(Some(db))
 }
 
 /// Change the marker by writing a complete new file beside it and renaming that
 /// over it, so an interruption leaves the old file or the new one, and a power
 /// cut does not undo a finished change. Only its owner may read the new file.
 /// The caller holds the process lock.
-fn replace_marker(
+pub(crate) fn replace_marker(
     catalog: &Path,
     change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
@@ -302,11 +311,8 @@ fn replace_marker(
     db.close().map_err(|_| FAILED)?;
     // Windows does not rename over a file which a reader has open for a moment.
     for _ in 0..50 {
-        match rename_durably(&new, &path) {
-            Ok(()) => return Ok(()),
-            // Renamed, and the folder could not be synced.
-            Err(_) if !new.exists() => break,
-            Err(_) => (),
+        if rename_durably(&new, &path).is_ok() {
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -454,7 +460,7 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
     {
         return Err(code);
     }
-    drop(guard);
+    // The lock of changes is released before the ledger is.
     Ok(ActionStatus {
         request_id: None,
         state: "none",
@@ -483,7 +489,7 @@ enum Admission {
     Busy,
 }
 
-fn acquire_process_lock(catalog: &Path) -> Result<Option<Connection>, &'static str> {
+pub(crate) fn acquire_process_lock(catalog: &Path) -> Result<Option<Connection>, &'static str> {
     let parent = catalog.parent().ok_or("invalid_input")?;
     std::fs::create_dir_all(parent).map_err(|_| "connection_status_unavailable")?;
     let path = parent.join("provider-connection-action-lock.sqlite3");
@@ -506,6 +512,14 @@ fn acquire_process_lock(catalog: &Path) -> Result<Option<Connection>, &'static s
         }
         Err(_) => Err("connection_status_unavailable"),
     }
+}
+/// Read or tidy the record while no change is running; None while one is. The
+/// ledger is held as long as the lock of changes, so that a change or an
+/// acknowledgement of this process waits for it and is not refused as busy.
+pub(crate) fn between_changes<T>(catalog: &Path, work: impl FnOnce() -> T) -> Option<T> {
+    let _ledger = ledger().lock().ok()?;
+    let _lock = acquire_process_lock(catalog).ok()??;
+    Some(work())
 }
 /// Whether a change is running in this or another process, such as a sign-in
 /// which still waits for Google.
@@ -538,29 +552,53 @@ fn admit<T: Serialize>(
     if ledger.running.is_some() || ledger.entries.len() >= 512 {
         return Ok(Admission::Busy);
     }
-    let Some(process_lock) = acquire_process_lock(catalog)? else {
-        return Ok(Admission::Busy);
+    let stop = SignInStop::default();
+    let mut entry = Entry {
+        fingerprint,
+        result: None,
+        process_lock: None,
+        catalog: catalog.to_owned(),
+        recorded: false,
+        stop: stop.clone(),
+    };
+    match claim(catalog, id, record_now) {
+        Ok(Some(lock)) => {
+            entry.process_lock = Some(lock);
+            entry.recorded = record_now;
+        }
+        Ok(None) => return Ok(Admission::Busy),
+        Err("invalid_input") => return Err("invalid_input"),
+        // No work has run. The result is kept, because the marker may be in
+        // its file all the same, and only this request's ID can clear it.
+        Err(_) => {
+            let result = ConnectionAction {
+                request_id: request_id.to_owned(),
+                outcome: "not_started",
+                connection: None,
+            };
+            entry.result = Some(result.clone());
+            ledger.entries.insert(id, entry);
+            return Ok(Admission::Cached(result));
+        }
+    }
+    ledger.entries.insert(id, entry);
+    ledger.running = Some(id);
+    Ok(Admission::Start(id, stop))
+}
+
+/// Take the lock of changes and, for a request which asks for nothing, write its
+/// marker. None while another change is open or waits for review.
+fn claim(catalog: &Path, id: Uuid, record_now: bool) -> Result<Option<Connection>, &'static str> {
+    let Some(lock) = acquire_process_lock(catalog)? else {
+        return Ok(None);
     };
     if marker_read(catalog)?.is_some() {
-        return Ok(Admission::Busy);
+        return Ok(None);
     }
     if record_now {
         marker_write(catalog, id)?;
     }
-    let stop = SignInStop::default();
-    ledger.entries.insert(
-        id,
-        Entry {
-            fingerprint,
-            result: None,
-            process_lock: Some(process_lock),
-            catalog: catalog.to_owned(),
-            recorded: record_now,
-            stop: stop.clone(),
-        },
-    );
-    ledger.running = Some(id);
-    Ok(Admission::Start(id, stop))
+    Ok(Some(lock))
 }
 
 /// Write the durable marker of a request which has finished asking.
@@ -577,8 +615,12 @@ fn record(catalog: &Path, id: Uuid) -> Result<(), ConnectFailure> {
 
 type Outcome = (&'static str, Option<ConnectionStatus>);
 
+/// The password store which the comparison at the end of a change asks.
+type Tidy = Arc<dyn Vault>;
+
 async fn execute<T, F, Fut>(
     catalog: &Path,
+    tidy: Tidy,
     input: T,
     request_id: String,
     operation: &'static str,
@@ -590,7 +632,7 @@ where
     Fut: std::future::Future<Output = Outcome> + Send + 'static,
 {
     let admission = admit(catalog, &request_id, operation, &input, true)?;
-    settle(admission, request_id, |_, _| work()).await
+    settle(catalog, tidy, admission, request_id, |_, _| work()).await
 }
 
 /// A request which asks for a secret is recorded only when it has one, so
@@ -598,6 +640,7 @@ where
 /// the asynchronous runtime, where a window or a terminal can be waited for.
 async fn execute_asking<T, F>(
     catalog: &Path,
+    tidy: Tidy,
     input: T,
     request_id: String,
     operation: &'static str,
@@ -613,17 +656,25 @@ where
         "configured"
     };
     let admission = admit(catalog, &request_id, operation, &input, false)?;
-    settle(admission, request_id, move |id, stop| async move {
-        match tokio::task::spawn_blocking(move || work(id, stop)).await {
-            Ok(Ok(status)) => (done, Some(status)),
-            Ok(Err(failure)) => (failure.outcome(), None),
-            Err(_) => ("unavailable", None),
-        }
-    })
+    settle(
+        catalog,
+        tidy,
+        admission,
+        request_id,
+        move |id, stop| async move {
+            match tokio::task::spawn_blocking(move || work(id, stop)).await {
+                Ok(Ok(status)) => (done, Some(status)),
+                Ok(Err(failure)) => (failure.outcome(), None),
+                Err(_) => ("unavailable", None),
+            }
+        },
+    )
     .await
 }
 
 async fn settle<F, Fut>(
+    catalog: &Path,
+    tidy: Tidy,
     admission: Admission,
     request_id: String,
     work: F,
@@ -640,12 +691,18 @@ where
             connection: None,
         }),
         Admission::Start(id, stop) => {
+            let catalog = catalog.to_owned();
             // Dropping the IPC waiter does not cancel the native worker.
             tokio::spawn(async move {
                 // A worker which panics still ends the running request.
                 let (outcome, connection) = tokio::spawn(async move { work(id, stop).await })
                     .await
                     .unwrap_or(("unavailable", None));
+                // While this change still holds the lock of changes.
+                let _ = tokio::task::spawn_blocking(move || {
+                    unlisted_entries::remove_after_change(&catalog, &*tidy);
+                })
+                .await;
                 let result = ConnectionAction {
                     request_id,
                     outcome,
@@ -693,7 +750,10 @@ fn configure_openai<V: Vault>(
     let key = checked(purpose, &ask(purpose)?)?;
     asked();
     record(path, id)?;
-    store(path)?.configure_openai(model, &key, vault)
+    store(path)?.configure_openai(model, &key, vault, |entry| {
+        unlisted_entries::name_before_saving(path, &[entry])
+            .map_err(|_| ConnectFailure::Unavailable)
+    })
 }
 
 /// `ask` shows a protected window or a hidden terminal prompt. Only the API key
@@ -798,14 +858,22 @@ async fn configure_with<V: Vault + 'static>(
     let request_id = input.request_id.clone();
     let route = input.route.clone();
     let marker = path.clone();
+    let vault = Arc::new(vault);
+    let tidy: Tidy = vault.clone();
     if let ConfigureRoute::ApiKey { model } = route {
-        return execute_asking(&marker, input, request_id, "configure", move |id, _| {
-            configure_openai(&path, id, model, &vault, ask, asked)
-        })
+        return execute_asking(
+            &marker,
+            tidy,
+            input,
+            request_id,
+            "configure",
+            move |id, _| configure_openai(&path, id, model, &*vault, ask, asked),
+        )
         .await;
     }
     execute(
         &marker,
+        tidy,
         input,
         request_id,
         "configure",
@@ -945,8 +1013,11 @@ async fn sign_in<V: Vault + 'static>(
     let client_id = input.client_id.clone();
     let prompt = input.use_native_client_secret;
     let marker = path.clone();
+    let vault = Arc::new(vault);
+    let tidy: Tidy = vault.clone();
     execute_asking(
         &marker,
+        tidy,
         input,
         request_id,
         "connect_gmail",
@@ -968,7 +1039,16 @@ async fn sign_in<V: Vault + 'static>(
                 .build()
                 .map_err(|_| ConnectFailure::Unavailable)?;
             runtime.block_on(oauth::authorize_and_save(
-                client_id, secret, &vault, &mut store, &google, &stop,
+                client_id,
+                secret,
+                &*vault,
+                &mut store,
+                &google,
+                &stop,
+                |entries| {
+                    unlisted_entries::name_before_saving(&path, entries)
+                        .map_err(|_| ConnectFailure::Unavailable)
+                },
             ))
         },
     )
@@ -993,8 +1073,11 @@ async fn disconnect_with<V: Vault + 'static>(
     let request_id = input.request_id.clone();
     let kind = input.kind;
     let marker = path.clone();
+    let vault = Arc::new(vault);
+    let tidy: Tidy = vault.clone();
     execute(
         &marker,
+        tidy,
         input,
         request_id,
         "disconnect",
@@ -1003,8 +1086,8 @@ async fn disconnect_with<V: Vault + 'static>(
                 return ("unavailable", None);
             };
             let result = match kind {
-                ConnectionKind::Provider => store.disconnect_provider(id, generation, &vault),
-                ConnectionKind::Gmail => store.disconnect_gmail(id, generation, &vault),
+                ConnectionKind::Provider => store.disconnect_provider(id, generation, &*vault),
+                ConnectionKind::Gmail => store.disconnect_gmail(id, generation, &*vault),
             };
             match result {
                 Ok(()) => ("disconnected", None),
@@ -1039,8 +1122,11 @@ async fn revoke_google_with<V: Vault + 'static>(
     uuid(&input.request_id)?;
     let request_id = input.request_id.clone();
     let marker = path.clone();
+    let vault = Arc::new(vault);
+    let tidy: Tidy = vault.clone();
     execute(
         &marker,
+        tidy,
         input,
         request_id,
         "revoke_google",
@@ -1048,7 +1134,7 @@ async fn revoke_google_with<V: Vault + 'static>(
             let Ok(mut store) = store(&path) else {
                 return ("unavailable", None);
             };
-            match gmail::revoke_at(&mut store, id, generation, &vault, &endpoint).await {
+            match gmail::revoke_at(&mut store, id, generation, &*vault, &endpoint).await {
                 Ok(result) => (
                     match (result.remote_confirmed, result.local_secret_removed) {
                         (true, true) => "revoked",
@@ -1076,6 +1162,7 @@ pub async fn prepare_legacy_reconnection(
     let marker = path.clone();
     execute(
         &marker,
+        Arc::new(SystemVault::default()),
         input,
         request_id,
         "prepare_legacy_reconnection",
@@ -1114,6 +1201,10 @@ pub async fn list_models(input: ModelListInput) -> Result<ModelList, &'static st
 #[cfg(test)]
 #[path = "connection_setup_tests.rs"]
 mod connection_setup_tests;
+
+#[cfg(test)]
+#[path = "stopped_connection_tests.rs"]
+mod stopped_connection_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1245,12 +1336,19 @@ mod tests {
             let count = count.clone();
             let path = path.clone();
             async move {
-                execute(&path, "synthetic", id, "test", move || async move {
-                    count.fetch_add(1, Ordering::SeqCst);
-                    entered.notify_one();
-                    release.notified().await;
-                    ("configured", None)
-                })
+                execute(
+                    &path,
+                    Arc::new(UntouchedVault),
+                    "synthetic",
+                    id,
+                    "test",
+                    move || async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        entered.notify_one();
+                        release.notified().await;
+                        ("configured", None)
+                    },
+                )
                 .await
             }
         });
@@ -1278,21 +1376,32 @@ mod tests {
             .state,
             "pending"
         );
-        let duplicate = execute(&path, "synthetic", id.clone(), "test", || async {
-            panic!("must not repeat")
-        })
+        let duplicate = execute(
+            &path,
+            Arc::new(UntouchedVault),
+            "synthetic",
+            id.clone(),
+            "test",
+            || async { panic!("must not repeat") },
+        )
         .await
         .unwrap();
         assert_eq!(duplicate.outcome, "busy");
         assert!(
-            execute(&path, "changed", id.clone(), "test", || async {
-                panic!("must not repeat")
-            })
+            execute(
+                &path,
+                Arc::new(UntouchedVault),
+                "changed",
+                id.clone(),
+                "test",
+                || async { panic!("must not repeat") }
+            )
             .await
             .is_err()
         );
         let other = execute(
             &path,
+            Arc::new(UntouchedVault),
             "other",
             Uuid::new_v4().to_string(),
             "test",
@@ -1339,9 +1448,14 @@ mod tests {
         .unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert!(acquire_process_lock(&path).unwrap().is_some());
-        let cached = execute(&path, "synthetic", id.clone(), "test", || async {
-            panic!("must return cached")
-        })
+        let cached = execute(
+            &path,
+            Arc::new(UntouchedVault),
+            "synthetic",
+            id.clone(),
+            "test",
+            || async { panic!("must return cached") },
+        )
         .await
         .unwrap();
         assert_eq!(cached.outcome, "configured");
@@ -1352,9 +1466,14 @@ mod tests {
         assert_eq!(cold.request_id.as_deref(), Some(id.as_str()));
         assert!(cold.result.is_none());
         assert_eq!(
-            execute(&path, "synthetic", id.clone(), "test", || async {
-                panic!("must never replay after restart")
-            })
+            execute(
+                &path,
+                Arc::new(UntouchedVault),
+                "synthetic",
+                id.clone(),
+                "test",
+                || async { panic!("must never replay after restart") }
+            )
             .await
             .unwrap()
             .outcome,
@@ -1378,9 +1497,14 @@ mod tests {
             "none"
         );
         assert!(
-            execute(&path, "synthetic", id.clone(), "test", || async {
-                panic!("used ID must remain refused")
-            })
+            execute(
+                &path,
+                Arc::new(UntouchedVault),
+                "synthetic",
+                id.clone(),
+                "test",
+                || async { panic!("used ID must remain refused") }
+            )
             .await
             .is_err()
         );

@@ -1,5 +1,6 @@
 //! Ordered content of the supported plain generated DOCX.
 use super::contract::{Hash, ReviewKey, VerifiedSavedVersion, sha256, valid_hash, valid_id};
+use icu_properties::{CodePointMapData, props::BidiClass};
 use regex::Regex;
 use serde::Serialize;
 use std::{
@@ -11,6 +12,10 @@ use zip::{CompressionMethod, ZipArchive};
 
 const DOCUMENT_LIMIT: usize = 512 * 1024;
 const PARAGRAPH_LIMIT: usize = 64;
+/// The name, email, phone, place and three free lines, beside the limit above.
+const CONTACT_LINE_LIMIT: usize = 7;
+/// The longest supported document, with its contact lines.
+pub(super) const DOCUMENT_LINE_LIMIT: usize = PARAGRAPH_LIMIT + CONTACT_LINE_LIMIT;
 const PARAGRAPH_BYTE_LIMIT: usize = 8192;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -29,6 +34,9 @@ pub enum Provenance {
         file_version_id: String,
         content_digest: Hash,
     },
+    /// The name and the ways to reach the person, which are not part of the text.
+    #[allow(dead_code)] // The standalone inspection tests make no review with contact details.
+    ContactDetails,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -84,9 +92,17 @@ impl RetainedReview {
         })
     }
 
+    fn contact_lines(&self) -> usize {
+        self.paragraphs()
+            .filter(|(provenance, _)| matches!(provenance, Provenance::ContactDetails))
+            .count()
+    }
+
     fn supported(&self) -> bool {
-        let count = self.paragraphs().count();
-        (1..=PARAGRAPH_LIMIT).contains(&count)
+        let contact = self.contact_lines();
+        let count = self.paragraphs().count() - contact;
+        contact <= CONTACT_LINE_LIMIT
+            && (1..=PARAGRAPH_LIMIT).contains(&count)
             && self.groups.iter().all(|group| {
                 !group.paragraphs.is_empty()
                     && group
@@ -94,7 +110,7 @@ impl RetainedReview {
                         .iter()
                         .all(|p| !p.text.trim().is_empty() && p.text.len() <= PARAGRAPH_BYTE_LIMIT)
                     && match &group.provenance {
-                        Provenance::Opportunity => true,
+                        Provenance::Opportunity | Provenance::ContactDetails => true,
                         Provenance::Fact { id, revision } => valid_id(id) && valid_id(revision),
                         Provenance::Narrative {
                             file_version_id,
@@ -129,9 +145,15 @@ pub(crate) fn compare_retained_text(
     review: &RetainedReview,
 ) -> Result<Vec<Paragraph>, ContentError> {
     use ContentError::{BindingUnconfirmed, Different};
-    let parsed = parse_docx(bytes)?;
+    let ParsedDocument {
+        paragraphs: parsed,
+        far_end,
+    } = parse_docx(bytes)?;
     if !review.supported() {
         return Err(BindingUnconfirmed);
+    }
+    if far_end.is_some() != (review.contact_lines() > 0) {
+        return Err(ContentError::UnsupportedDocument);
     }
     for (index, (_, paragraph)) in review.paragraphs().enumerate() {
         let Some(actual) = parsed.get(index) else {
@@ -157,12 +179,30 @@ pub(crate) fn compare_retained_text(
             index: count,
         });
     }
+    if let Some(far_end) = far_end {
+        // The text of the document decides its side, and the contact details do
+        // not count. A paragraph which reads against that side is aligned to it.
+        let side = text_reads_right_to_left(
+            review
+                .paragraphs()
+                .zip(&parsed)
+                .filter(|((provenance, _), _)| !matches!(provenance, Provenance::ContactDetails))
+                .map(|(_, paragraph)| paragraph.text.as_str()),
+        );
+        if parsed
+            .iter()
+            .zip(far_end)
+            .any(|(paragraph, far_end)| far_end != (reads_right_to_left(&paragraph.text) != side))
+        {
+            return Err(ContentError::UnsupportedDocument);
+        }
+    }
     Ok(parsed)
 }
 
 // The custody seam supplies bytes of a known generated format. Read its supported document grammar
 // independently and refuse markup and package parts outside that grammar.
-fn parse_docx(bytes: &[u8]) -> Result<Vec<Paragraph>, ContentError> {
+fn parse_docx(bytes: &[u8]) -> Result<ParsedDocument, ContentError> {
     use ContentError::{UnreadableDocument, UnsupportedDocument};
     const PARTS: [&str; 5] = [
         "[Content_Types].xml",
@@ -230,15 +270,78 @@ fn generated_package_part(name: &str, part: &str) -> bool {
     }
 }
 
-fn parse_document(xml: &str) -> Option<Vec<Paragraph>> {
+struct ParsedDocument {
+    paragraphs: Vec<Paragraph>,
+    /// Present for a file in the form for contact details: for each paragraph,
+    /// whether it is aligned to its far end.
+    far_end: Option<Vec<bool>>,
+}
+
+fn parse_document(xml: &str) -> Option<ParsedDocument> {
     static ROOT: OnceLock<Regex> = OnceLock::new();
-    static PARAGRAPH: OnceLock<Regex> = OnceLock::new();
-    static RUN: OnceLock<Regex> = OnceLock::new();
     let root = ROOT.get_or_init(|| Regex::new(concat!(
         r#"\A(?:<\?xml version="1\.0" encoding="UTF-8"\?>[ \t\r\n]*)?"#,
         r#"<w:document xmlns:w="http://schemas\.openxmlformats\.org/wordprocessingml/2006/main">[ \t\r\n]*<w:body>(?s:(.*?))"#,
         r#"<w:sectPr>[ \t\r\n]*<w:pgSz w:w="[0-9]+" w:h="[0-9]+"/>[ \t\r\n]*<w:pgMar w:top="[0-9]+" w:right="[0-9]+" w:bottom="[0-9]+" w:left="[0-9]+"/>[ \t\r\n]*</w:sectPr>[ \t\r\n]*</w:body>[ \t\r\n]*</w:document>[ \t\r\n]*\z"#
     )).unwrap());
+    let mut body = root
+        .captures(xml)?
+        .get(1)?
+        .as_str()
+        .trim_start_matches([' ', '\t', '\r', '\n']);
+    let mut result = Vec::new();
+    let mut contact_form = None;
+    let mut alignments = Vec::new();
+    let mut decoded_bytes = 0;
+    while !body.is_empty() {
+        let (paragraph, rest, in_contact_form) = match contact_form_paragraph(body) {
+            Some((paragraph, far_end, rest)) => {
+                alignments.push(far_end);
+                (paragraph, rest, true)
+            }
+            None => {
+                let (paragraph, rest) = plain_paragraph(body)?;
+                (paragraph, rest, false)
+            }
+        };
+        // One file is written in one form throughout.
+        if *contact_form.get_or_insert(in_contact_form) != in_contact_form {
+            return None;
+        }
+        let limit = if in_contact_form {
+            DOCUMENT_LINE_LIMIT
+        } else {
+            PARAGRAPH_LIMIT
+        };
+        decoded_bytes += paragraph.text.len();
+        if result.len() >= limit
+            || paragraph.text.trim().is_empty()
+            || decoded_bytes > DOCUMENT_LIMIT
+        {
+            return None;
+        }
+        result.push(paragraph);
+        body = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+    }
+    (!result.is_empty()).then(|| ParsedDocument {
+        paragraphs: result,
+        far_end: (contact_form == Some(true)).then_some(alignments),
+    })
+}
+
+fn paragraph_style(name: &str) -> Option<Style> {
+    match name {
+        "Title" => Some(Style::Title),
+        "Heading1" => Some(Style::Heading),
+        "Normal" => Some(Style::Body),
+        _ => None,
+    }
+}
+
+/// One paragraph of a file without contact details, and what follows it.
+fn plain_paragraph(body: &str) -> Option<(Paragraph, &str)> {
+    static PARAGRAPH: OnceLock<Regex> = OnceLock::new();
+    static RUN: OnceLock<Regex> = OnceLock::new();
     let paragraph = PARAGRAPH.get_or_init(|| {
         Regex::new(
         r#"\A<w:p>[ \t\r\n]*<w:pPr><w:pStyle w:val="(Title|Heading1|Normal)"/></w:pPr>(?s:(.*?))</w:p>"#
@@ -250,46 +353,100 @@ fn parse_document(xml: &str) -> Option<Vec<Paragraph>> {
         )
         .unwrap()
     });
-    let mut body = root
-        .captures(xml)?
-        .get(1)?
+    let item = paragraph.captures(body)?;
+    let style = paragraph_style(item.get(1)?.as_str())?;
+    let mut runs = item
+        .get(2)?
         .as_str()
         .trim_start_matches([' ', '\t', '\r', '\n']);
-    let mut result = Vec::new();
-    let mut decoded_bytes = 0;
-    while !body.is_empty() {
-        if result.len() >= PARAGRAPH_LIMIT {
-            return None;
-        }
-        let item = paragraph.captures(body)?;
-        let style = match item.get(1)?.as_str() {
-            "Title" => Style::Title,
-            "Heading1" => Style::Heading,
-            "Normal" => Style::Body,
-            _ => return None,
-        };
-        let mut runs = item
-            .get(2)?
-            .as_str()
-            .trim_start_matches([' ', '\t', '\r', '\n']);
-        let mut text = String::new();
-        while !runs.is_empty() {
-            let item = run.captures(runs)?;
-            append_xml_text(item.get(1)?.as_str(), &mut text)?;
-            runs = runs
-                .get(item.get(0)?.end()..)?
-                .trim_start_matches([' ', '\t', '\r', '\n']);
-        }
-        decoded_bytes += text.len();
-        if text.trim().is_empty() || decoded_bytes > DOCUMENT_LIMIT {
-            return None;
-        }
-        result.push(Paragraph { style, text });
-        body = body
+    let mut text = String::new();
+    while !runs.is_empty() {
+        let item = run.captures(runs)?;
+        append_xml_text(item.get(1)?.as_str(), &mut text)?;
+        runs = runs
             .get(item.get(0)?.end()..)?
             .trim_start_matches([' ', '\t', '\r', '\n']);
     }
-    (!result.is_empty()).then_some(result)
+    Some((Paragraph { style, text }, body.get(item.get(0)?.end()..)?))
+}
+
+/// One paragraph of a file with contact details, whether it is aligned to its far
+/// end, and what follows it. It is read only exactly as written: one run which
+/// states the complex script size of its style, and both direction marks when the
+/// text reads from right to left.
+fn contact_form_paragraph(body: &str) -> Option<(Paragraph, bool, &str)> {
+    let rest = body.strip_prefix(r#"<w:p><w:pPr><w:pStyle w:val=""#)?;
+    let (name, rest) = rest.split_once(r#""/>"#)?;
+    let style = paragraph_style(name)?;
+    let (marked, rest) = match rest.strip_prefix("<w:bidi/>") {
+        Some(rest) => (true, rest),
+        None => (false, rest),
+    };
+    let (far_end, rest) = match rest.strip_prefix(r#"<w:jc w:val="right"/>"#) {
+        Some(rest) => (true, rest),
+        None => (false, rest),
+    };
+    let size = match style {
+        Style::Title => r#"<w:bCs/><w:szCs w:val="44"/>"#,
+        Style::Heading => r#"<w:bCs/><w:szCs w:val="28"/>"#,
+        Style::Body => r#"<w:szCs w:val="24"/>"#,
+    };
+    let rest = rest
+        .strip_prefix("</w:pPr><w:r><w:rPr>")?
+        .strip_prefix(size)?;
+    let rest = if marked {
+        rest.strip_prefix("<w:rtl/>")?
+    } else {
+        rest
+    };
+    let rest = rest.strip_prefix(r#"</w:rPr><w:t xml:space="preserve">"#)?;
+    let (raw, rest) = rest.split_at(rest.find('<')?);
+    let rest = rest.strip_prefix("</w:t></w:r></w:p>")?;
+    let mut text = String::new();
+    append_xml_text(raw, &mut text)?;
+    (reads_right_to_left(&text) == marked).then_some((Paragraph { style, text }, far_end, rest))
+}
+
+/// Whether a paragraph reads from right to left, by the Unicode bidirectional
+/// classes L, R and AL of its strong letters: the first one does, or more than
+/// half of them do. A text without one does not.
+pub(crate) fn reads_right_to_left(text: &str) -> bool {
+    let mut letters = strong_letters(text);
+    let Some(first) = letters.next() else {
+        return false;
+    };
+    let balance: i64 = letters.map(|right| if right { 1 } else { -1 }).sum();
+    first || balance > 1
+}
+
+/// Whether the paragraphs which read from right to left hold more strong letters
+/// than those which read from left to right. All letters of a paragraph count for
+/// its own direction, so Latin names inside a right-to-left sentence count for the
+/// sentence. A tie, and lines without any strong letter, do not.
+pub(crate) fn text_reads_right_to_left<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
+    let balance: i64 = lines
+        .into_iter()
+        .map(|line| {
+            let letters = strong_letters(line).count() as i64;
+            if reads_right_to_left(line) {
+                letters
+            } else {
+                -letters
+            }
+        })
+        .sum();
+    balance > 0
+}
+
+/// Each strong letter of a text: true from right to left, false from left to right.
+fn strong_letters(text: &str) -> impl Iterator<Item = bool> {
+    let classes = CodePointMapData::<BidiClass>::new();
+    text.chars()
+        .filter_map(move |character| match classes.get(character) {
+            BidiClass::LeftToRight => Some(false),
+            BidiClass::RightToLeft | BidiClass::ArabicLetter => Some(true),
+            _ => None,
+        })
 }
 
 fn append_xml_text(mut raw: &str, text: &mut String) -> Option<()> {

@@ -3,9 +3,12 @@ use super::*;
 use crate::{
     applicant_enrollment_review::local_letter_test_owner as owner,
     campaign_materials::{
-        letter_draft::file, prepared_letter, standalone_letter::HistoryAnchor, storage_schema,
+        FactChoice, letter_draft::file, prepared_letter, standalone_letter::HistoryAnchor,
+        storage_schema,
     },
     career_documents::StoredDocument,
+    profile_fact_store::ProfileFactStore,
+    profile_facts::{ConfirmationInput, ConfirmationResult},
 };
 
 #[test]
@@ -443,4 +446,306 @@ fn layout(root: &std::path::Path) -> i64 {
 
 fn goal_of(fixture: &standalone_letter::tests::LetterFixture) -> Uuid {
     Uuid::parse_str(&fixture.request.selection.goal_id).unwrap()
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn a_personal_letter_and_its_edit_end_with_the_details_which_are_no_input_of_its_preparation() {
+    use super::reviewed_file::{DETAIL_LINES, details, signed_lines};
+
+    let applicant = owner::initialized();
+    let (config, root) = (&applicant.config, &applicant.root);
+    let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
+    let reference = super::reviewed_file::provided_packet(root, &fixture);
+    owner::save_short(&applicant);
+    let mut application = fixture.request.clone();
+    application.operation_id = Some(Uuid::new_v4());
+    application.language = "it".into();
+    // Expected from the inputs alone, and accepted with the details.
+    let intent = prepared_letter::expected(config, root, &application)
+        .unwrap()
+        .intent;
+    let reviews = Reviews::default();
+    let review = prepared_letter::prepare_with_details(
+        &reviews,
+        config,
+        root,
+        &application,
+        &intent,
+        Some(&details()),
+    )
+    .unwrap();
+    let operation = review.operation.clone();
+    let snapshot = json!(review);
+    assert_eq!(snapshot["draft"]["contactDetails"], json!(details()));
+    let record: String = rusqlite::Connection::open(root.join(crate::campaign_materials::FILE))
+        .unwrap()
+        .query_row(
+            "SELECT record FROM material_reviews WHERE operation=?",
+            [operation.operation_id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let record: serde_json::Value = serde_json::from_str(&record).unwrap();
+    for detail in DETAIL_LINES {
+        assert!(!record["proof"].to_string().contains(detail));
+    }
+
+    // The same words are written without any details.
+    let mut plain = application.clone();
+    plain.operation_id = Some(Uuid::new_v4());
+    let other = prepared_letter::expected(config, root, &plain)
+        .unwrap()
+        .intent;
+    let plain =
+        prepared_letter::prepare(&Reviews::default(), config, root, &plain, &other).unwrap();
+    assert_eq!(
+        json!(plain.local_letter.unwrap())["letter"],
+        snapshot["localLetter"]["letter"]
+    );
+
+    // A repeated or recovered preparation keeps the details it was made with.
+    let replayed =
+        prepared_letter::prepare(&Reviews::default(), config, root, &application, &intent).unwrap();
+    assert_eq!(json!(replayed), snapshot);
+    let recovered = prepared_letter::recover(config, root, &application, &intent).unwrap();
+    assert_eq!(json!(recovered.unwrap()), snapshot);
+
+    let document = prepared_letter::save(&reviews, config, root, &operation).unwrap();
+    signed_lines(root, &json!(document));
+    assert_eq!(
+        prepared_letter::check(config, root, &operation).unwrap(),
+        Some(document.clone())
+    );
+    let reopened = prepared_letter::present(&Reviews::default(), config, root, &operation).unwrap();
+    assert_eq!(json!(reopened.draft), snapshot["draft"]);
+    assert_eq!(reopened.document, Some(document));
+
+    let edit = request(
+        anchor(&fixture, operation.clone()),
+        None,
+        wording(
+            "Dear selection committee",
+            "My personal revision",
+            "Kind regards",
+        ),
+    );
+    let (revision, reviewed) =
+        prepared_letter::with_original(Some(config), root, &operation, |access| {
+            let Outcome::Saved { revision } = save_with_access(root, edit.clone(), access)?.outcome
+            else {
+                panic!("expected a saved revision");
+            };
+            let selected = json!({"anchor": edit.anchor, "revisionId": revision.id});
+            let present = || {
+                json!(
+                    file::review_with_access(
+                        root,
+                        serde_json::from_value(selected.clone()).unwrap(),
+                        access
+                    )
+                    .unwrap()
+                )
+            };
+            let ready = present();
+            assert_eq!(
+                ready["file"]["contents"]["contactDetails"],
+                json!(details())
+            );
+            let request_id = Uuid::new_v4();
+            let input = || -> file::FileSaveInput {
+                serde_json::from_value(json!({
+                    "review": selected, "requestId": request_id,
+                    "reviewDigest": ready["file"]["reviewDigest"],
+                }))
+                .unwrap()
+            };
+            let finished = std::cell::Cell::new(false);
+            let result = json!(file::save_with_hooks_with_access(
+                root,
+                input(),
+                || {},
+                || {
+                    let pending = json!(file::check_with_access(root, input(), access).unwrap());
+                    assert_eq!(pending["status"], "pending");
+                    let done = json!(file::finish_with_access(root, input(), access).unwrap());
+                    assert_eq!(done["status"], "saved");
+                    finished.set(true);
+                },
+                access,
+            )?);
+            assert!(finished.get());
+            assert_eq!(result["status"], "saved");
+            let lines = signed_lines(root, &result["document"]);
+            assert_eq!(lines[lines.len() - DETAIL_LINES.len() - 1], "Kind regards");
+            assert_eq!(
+                json!(file::check_with_access(root, input(), access)?),
+                result
+            );
+            assert_eq!(present()["file"], ready["file"]);
+            Ok((revision.id, ready["file"].clone()))
+        })
+        .unwrap();
+
+    // The packet's reader of separately saved letters opens the same file.
+    let read = |action: serde_json::Value| {
+        use crate::campaign_document_packet::saved_letters;
+        json!(
+            saved_letters::Lookup::parse("main", &json!({ "input": action }))
+                .unwrap()
+                .read(Some(config), root)
+        )
+    };
+    let listed = read(json!({"action":"list", "reference":reference}));
+    let pin = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["pin"])
+        .find(|pin| pin["original"] == json!(operation) && pin["revisionId"] == json!(revision))
+        .unwrap_or_else(|| panic!("the edited personal letter is not listed: {listed}"));
+    let opened = read(json!({"action":"open", "reference":reference, "pin":pin}));
+    assert_eq!(opened["state"], "opened", "{opened}");
+    assert_eq!(opened["file"], reviewed);
+    eprintln!(
+        "KAREERO_ACCOUNT_CHECK a_personal_letter_and_its_edit_end_with_the_details_which_are_no_input_of_its_preparation"
+    );
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn a_personal_letter_which_fits_only_without_its_details_is_refused_before_anything_is_kept() {
+    let applicant = owner::initialized();
+    let (config, root) = (&applicant.config, &applicant.root);
+    let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
+    owner::save_short(&applicant);
+    // Long details, of which the record holds one copy.
+    let long = |length: usize| Some("長".repeat(length));
+    let block = crate::contact_details::DocumentDetails::of(&crate::contact_details::Details {
+        name: long(150),
+        email: long(200),
+        place: long(150),
+        lines: vec!["長".repeat(200)],
+        phone: None,
+    })
+    .unwrap();
+    let block_bytes = serde_json::to_string(&block).unwrap().len();
+
+    let fact = |length: usize| {
+        let ConfirmationResult::Committed { current_fact, .. } = ProfileFactStore::new(root)
+            .confirm(ConfirmationInput {
+                request_id: Uuid::new_v4().to_string(),
+                fact_id: None,
+                expected_revision: None,
+                kind: "employment".into(),
+                contribution: "a".repeat(length),
+                source: "Synthetic work log".into(),
+            })
+            .unwrap()
+        else {
+            panic!("expected a confirmed fact");
+        };
+        FactChoice {
+            id: current_fact.id,
+            revision: current_fact.revision,
+            wording: current_fact.contribution,
+        }
+    };
+    let application = |facts: &[FactChoice]| {
+        let mut application = fixture.request.clone();
+        application.operation_id = Some(Uuid::new_v4());
+        application.language = "it".into();
+        application.facts = facts.to_vec();
+        application
+    };
+    let count = || -> i64 {
+        rusqlite::Connection::open(root.join(crate::campaign_materials::FILE))
+            .unwrap()
+            .query_row("SELECT count(*) FROM material_reviews", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    // The length of the record which a letter without details is kept in.
+    let record_of = |facts: &[FactChoice]| -> usize {
+        let application = application(facts);
+        let intent = prepared_letter::expected(config, root, &application)
+            .unwrap()
+            .intent;
+        let operation =
+            prepared_letter::prepare(&Reviews::default(), config, root, &application, &intent)
+                .unwrap()
+                .operation;
+        let length: u32 = rusqlite::Connection::open(root.join(crate::campaign_materials::FILE))
+            .unwrap()
+            .query_row(
+                "SELECT length(CAST(record AS BLOB)) FROM material_reviews WHERE operation=?",
+                [operation.operation_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        length as usize
+    };
+    // How the record grows with a fact, measured far below the limit: a fixed
+    // part for each fact and a part for each of its characters.
+    let mut facts = vec![fact(1000)];
+    let one = record_of(&facts);
+    facts.push(fact(1000));
+    let two = record_of(&facts);
+    facts.push(fact(2000));
+    let per_thousand = (record_of(&facts) - two) - (two - one);
+    let fixed = (two - one) - per_thousand;
+    let of = |length: usize| fixed + per_thousand * length / 1000;
+    // Aim between the limit and the limit less the details.
+    let target = 128 * 1024 - block_bytes / 2;
+    let mut length = record_of(&facts);
+    while target - length > of(2000) + of(1000) {
+        facts.push(fact(2000));
+        length += of(2000);
+    }
+    if target - length > of(2000) {
+        facts.push(fact(1000));
+        length += of(1000);
+    }
+    facts.push(fact((target - length - fixed) * 1000 / per_thousand));
+    let length = record_of(&facts);
+    assert!(
+        length <= 128 * 1024 && length + block_bytes > 128 * 1024,
+        "{length} with {block_bytes} for the details"
+    );
+
+    let too_long = application(&facts);
+    let before = count();
+    let intent = prepared_letter::expected(config, root, &too_long)
+        .unwrap()
+        .intent;
+    assert_eq!(
+        prepared_letter::expected_with_details(config, root, &too_long, Some(&block)).map(drop),
+        Err(Error::TooLongWithContactDetails)
+    );
+    let refused = prepared_letter::prepare_with_details(
+        &Reviews::default(),
+        config,
+        root,
+        &too_long,
+        &intent,
+        Some(&block),
+    );
+    assert_eq!(refused.map(drop), Err(Error::TooLongWithContactDetails));
+    assert_eq!(count(), before);
+    assert!(
+        prepared_letter::recover(config, root, &too_long, &intent)
+            .unwrap()
+            .is_none()
+    );
+
+    // Too long even without them is not put down to the details.
+    facts.push(fact(2000));
+    facts.push(fact(2000));
+    let refused =
+        prepared_letter::expected_with_details(config, root, &application(&facts), Some(&block));
+    assert_eq!(refused.map(drop), Err(Error::ReviewUnavailable));
+    eprintln!(
+        "KAREERO_ACCOUNT_CHECK a_personal_letter_which_fits_only_without_its_details_is_refused_before_anything_is_kept"
+    );
 }

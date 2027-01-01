@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import applicant_assessment_check as driver
 from applicant_assessment_check import (
-    CASES, CHECKS, COEXISTENCE, COMMANDS, PERSONAL_REFUSAL, RENUMBERED, SETUP, CheckFailed,
+    CASES, CHECKS, COEXISTENCE, COMMANDS, PERSONAL_LETTERS, RENUMBERED, SETUP, CheckFailed,
     check_directory, check_evidence, check_inventory, check_writing_record,
     check_output, prepare_case, require_readable_ancestor, select_binary,
 )
@@ -164,8 +164,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 281)
-        self.assertEqual(len(set(CASES.values())), 281)
+        self.assertEqual(len(CASES), 283)
+        self.assertEqual(len(set(CASES.values())), 283)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -1872,9 +1872,9 @@ class AssessmentChecks(unittest.TestCase):
                             self.assertEqual(len(visits), 1)
                 self.assertFalse(any(Path(home).iterdir()))
 
-    def test_renumbering_and_personal_refusal_cases_require_their_completion(self):
-        groups = (*RENUMBERED.items(), *PERSONAL_REFUSAL.items())
-        self.assertEqual(sum(len(names) for _, names in groups), 9)
+    def test_renumbering_and_personal_letter_cases_require_their_completion(self):
+        groups = (*RENUMBERED.items(), *PERSONAL_LETTERS.items())
+        self.assertEqual(sum(len(names) for _, names in groups), 11)
         for prefix, names in groups:
             for case in names:
                 with self.subTest(case=case):

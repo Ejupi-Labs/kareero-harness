@@ -439,7 +439,7 @@ fn url_key(value: &str) -> Option<String> {
     Some(sha_hex(url.as_str().as_bytes()))
 }
 
-fn publication_aliases(publication: Option<&str>) -> [Option<String>; 2] {
+pub(super) fn publication_aliases(publication: Option<&str>) -> [Option<String>; 2] {
     let primary = publication.and_then(url_key);
     let alternate = publication
         .and_then(provider_connections::greenhouse::publication_identity)
@@ -452,7 +452,9 @@ fn publication_aliases(publication: Option<&str>) -> [Option<String>; 2] {
     [primary, alternate]
 }
 
-fn owned_publication(source: &crate::vacancy_assessment::EvidenceSource) -> Option<String> {
+pub(super) fn owned_publication(
+    source: &crate::vacancy_assessment::EvidenceSource,
+) -> Option<String> {
     if let Some(official) = source
         .official_source
         .as_ref()

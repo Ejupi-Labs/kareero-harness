@@ -340,12 +340,12 @@ fn passage_positions_require_nonempty_sorted_original_body_numbers() {
     assert!(passage_positions().valid());
     for positions in [
         json!({"name": 0, "contact": [1], "essential": [2]}),
-        json!({"name": 65, "contact": [1], "essential": [2]}),
+        json!({"name": 72, "contact": [1], "essential": [2]}),
         json!({"name": 1, "contact": [], "essential": [2]}),
         json!({"name": 1, "contact": [1], "essential": []}),
         json!({"name": 1, "contact": [2,1], "essential": [2]}),
         json!({"name": 1, "contact": [1], "essential": [2,2]}),
-        json!({"name": 1, "contact": [1,65], "essential": [2]}),
+        json!({"name": 1, "contact": [1,72], "essential": [2]}),
         json!({"name": 1, "contact": [1], "essential": [2], "unexpected": true}),
     ] {
         assert!(

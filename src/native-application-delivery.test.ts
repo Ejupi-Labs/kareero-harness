@@ -341,3 +341,9 @@ it('keeps a filled form known when its session ends before the submission', asyn
   expect(commands(call)).toEqual([read]);
   clock.mockRestore();
 });
+
+it('asks for no pairing and offers no form for a saved address which no tab can be compared with', async () => {
+  const { call, result } = cold({ ...empty, reference, channelReview: channel, addressNotCheckable: true });
+  expect((await result).state).toEqual({ kind: 'address_not_checkable' });
+  expect(call.mock.calls).toEqual([[lookup, { input: context }]]);
+});
