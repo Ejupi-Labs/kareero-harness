@@ -2191,6 +2191,25 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// Overwrite one page in the middle of the long filler of one saved value, so that
+    /// only reading that value fails.
+    fn damage_filler_page(file: &Path) {
+        use std::io::{Seek, SeekFrom, Write};
+        let size: i64 = Connection::open(file)
+            .unwrap()
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .unwrap();
+        let size = usize::try_from(size).unwrap();
+        let bytes = std::fs::read(file).unwrap();
+        let page = bytes
+            .chunks(size)
+            .position(|page| page.iter().filter(|byte| **byte == b'#').count() > size - 8)
+            .unwrap();
+        let mut file = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+        file.seek(SeekFrom::Start((page * size) as u64)).unwrap();
+        file.write_all(&vec![0xff; size]).unwrap();
+    }
+
     /// Overwrite the first page of one table, so that only reading it fails.
     fn damage_table_page(file: &Path, table: &str) {
         use std::io::{Seek, SeekFrom, Write};
@@ -2380,6 +2399,34 @@ pub(crate) mod tests {
             assert_eq!((held.cursor, held.used), (before.cursor, before.used));
             turns(root, &sent, held.next_at).await;
             assert!(recipients(&sent).contains(&"cv@first.example.invalid".to_owned()));
+        }
+
+        {
+            // A damaged page of another vacancy's search result passes nothing by.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            let sent = synthetic();
+            reach_own_vacancy(root, first, &sent, at).await;
+            let before = saved_approval(root, first);
+            let file = root.join("campaigns.sqlite3");
+            let db = Connection::open(&file).unwrap();
+            db.execute_batch(
+                "INSERT INTO attempts SELECT 'elsewhere',campaign,revision,due+3,started,status,
+                   json_object('postings',json_array(),'filler',printf('%.*c',40000,'#'))
+                   FROM attempts WHERE status='completed' LIMIT 1;",
+            )
+            .unwrap();
+            drop(db);
+            damage_filler_page(&file);
+            let mut now = at;
+            for _ in 0..VACANCY_TRIES {
+                let outcome = check_once(root, first, &sent, now).await;
+                assert_eq!(outcome["reason"], "store_unavailable");
+                let held = saved_approval(root, first);
+                assert_eq!((held.cursor, held.used), (before.cursor, before.used));
+                now = held.next_at;
+            }
+            assert!(recipients(&sent).is_empty());
         }
 
         {

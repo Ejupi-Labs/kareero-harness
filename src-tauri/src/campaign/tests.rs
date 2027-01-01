@@ -732,6 +732,52 @@ fn delegated_gmail_worker_uses_one_review_and_never_resends_uncertain() {
     }
 }
 
+/// The records which only an adopted result has count against its own vacancy, and
+/// what lies beside them does not stop it from being read.
+fn damage_beside_an_adopted_result(
+    root: &Path,
+    class: &gmail_candidates::Class,
+    assessment_id: Uuid,
+    own_records: [&str; 3],
+    at: i64,
+) {
+    let unreadable = || gmail_candidates::unreadable(root, class, assessment_id, true);
+    let change = |sql: &str, values: &[&str]| {
+        let db = open(root, false).unwrap().unwrap();
+        db.execute(sql, rusqlite::params_from_iter(values)).unwrap();
+    };
+    assert!(!unreadable());
+    for id in own_records {
+        let saved: String = open(root, false)
+            .unwrap()
+            .unwrap()
+            .query_row("SELECT receipt FROM requests WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        change(
+            "UPDATE requests SET receipt=json_set(receipt,'$.version','unread') WHERE id=?1",
+            &[id],
+        );
+        assert!(unreadable());
+        change("UPDATE requests SET receipt=?2 WHERE id=?1", &[id, &saved]);
+        assert!(!unreadable());
+    }
+
+    change(
+        "INSERT INTO requests VALUES('unread','unread','not a record')",
+        &[],
+    );
+    let mut db = open(root, false).unwrap().unwrap();
+    let tx = db.transaction().unwrap();
+    assert!(
+        matching::eligible_source_to_send(root, &tx, class.campaign_id, assessment_id, at).is_ok()
+    );
+    drop(tx);
+    assert!(matching::adopt_for_packet(root, class.campaign_id, assessment_id).is_ok());
+    change("DELETE FROM requests WHERE id='unread'", &[]);
+}
+
 #[test]
 fn retained_assessment_reaches_packet_only_after_distinct_adoption() {
     use crate::{
@@ -1126,7 +1172,30 @@ fn retained_assessment_reaches_packet_only_after_distinct_adoption() {
                 matching::eligible_source(root, &tx, campaign_id, eligible_id, at + 601).map(drop),
                 Err(Error::ReviewUnavailable)
             );
+            assert_eq!(
+                matching::adopt_for_packet(root, campaign_id, eligible_id).map(drop),
+                Err(Error::StoreUnavailable)
+            );
         }
+        damage_beside_an_adopted_result(
+            root,
+            &gmail_candidates::Class {
+                goal_id,
+                campaign_id,
+                revision: 1,
+                query: String::new(),
+                expires_at: at + 3600,
+                matching: stored(&review_request["assessmentOnly"]["matching"].to_string())
+                    .unwrap(),
+            },
+            eligible_id,
+            [
+                adopted["adoptionId"].as_str().unwrap(),
+                adopted["reviewId"].as_str().unwrap(),
+                &evaluated_review_id.to_string(),
+            ],
+            at + 601,
+        );
         let mutate = |value: &Value| {
             open(root, false)
                 .unwrap()

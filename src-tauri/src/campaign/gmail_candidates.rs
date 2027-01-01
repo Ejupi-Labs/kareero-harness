@@ -149,8 +149,8 @@ fn saved_id(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<U
 
 /// Whether one of a vacancy's own records cannot be read while the campaigns, goals
 /// and profile facts all read: its saved assessment, the saved search result under
-/// it or, after a store failed, its saved job. A store which cannot be read is no
-/// fault of the vacancy.
+/// it or, after a store failed, its saved job or the records of its adoption. A
+/// store which cannot be read is no fault of the vacancy.
 pub(crate) fn unreadable(
     root: &Path,
     approved: &Class,
@@ -164,29 +164,42 @@ pub(crate) fn unreadable(
             .get_existing_goal(&approved.goal_id.to_string())
             .map_err(|_| Error::GoalUnavailable)?;
         matching::selected_snapshot(root)?;
-        let binding = match matching::read_receipt(&tx, approved.campaign_id, assessment_id) {
-            Ok(receipt) => receipt.assessment.binding,
-            Err(Error::ReviewUnavailable) => return Ok(true),
+        let receipt = match matching::read_receipt(&tx, approved.campaign_id, assessment_id) {
+            Ok(receipt) => Some(receipt),
+            Err(Error::ReviewUnavailable) => None,
             Err(error) => return Err(error),
         };
         // The transaction already holds its reading, so what fails here is the record.
-        if verify::historical_attempt(
-            &tx,
-            binding.campaign_id,
-            binding.operation_id,
-            binding.revision,
-        )
-        .is_err()
-        {
-            return Ok(true);
+        let damaged = receipt.is_none_or(|receipt| {
+            let binding = &receipt.assessment.binding;
+            verify::historical_attempt(
+                &tx,
+                binding.campaign_id,
+                binding.operation_id,
+                binding.revision,
+            )
+            .is_err()
+                || match verify::load_for_matching(&tx, binding) {
+                    // The posting no longer agrees with what was saved about it.
+                    Err(Error::StoreUnavailable) => true,
+                    Ok(Some(observation)) if store_failed => VacancyStore::new(root)
+                        .official_record_unreadable(&approved.goal_id.to_string(), &observation),
+                    _ => false,
+                }
+                || store_failed && matching::retained::adoption::records_unreadable(&tx, &receipt)
+        });
+        if damaged {
+            // Some of these readings go through every saved row. A damaged part which
+            // belongs to another vacancy fails them too, and then this one is not at fault.
+            tx.query_row(
+                "SELECT (SELECT count(json_valid(evidence)) FROM attempts)
+                    + (SELECT count(json_valid(receipt)) FROM requests)",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(database_error)?;
         }
-        Ok(match verify::load_for_matching(&tx, &binding) {
-            // The posting no longer agrees with what was saved about it.
-            Err(Error::StoreUnavailable) => true,
-            Ok(Some(observation)) if store_failed => VacancyStore::new(root)
-                .official_record_unreadable(&approved.goal_id.to_string(), &observation),
-            _ => false,
-        })
+        Ok(damaged)
     };
     read().unwrap_or(false)
 }

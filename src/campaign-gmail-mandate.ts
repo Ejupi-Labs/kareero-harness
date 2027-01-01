@@ -704,7 +704,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       const others = rest.length > 0 && !unreadable.length && rest.every(other => other.status === 'active');
       const failed = (holds: boolean) => failedCheck(check!, holds, mandate.nextAt, others);
       // An attempt which may have been sent stands above every statement that a check sent nothing.
-      if ((held !== null || check?.reason) && mandate.attempts.some(attempt => ['uncertain', 'unreadable'].includes(attempt.status))) {
+      if ((held !== null || check?.reason || check?.passedUnreadable) && mandate.attempts.some(attempt => ['uncertain', 'unreadable'].includes(attempt.status))) {
         entry.append(el('p', 'Kareero could not confirm whether an earlier application of this approval was sent. It is listed under Attempts.'));
       }
       if (held !== null) entry.append(el('p', waiting[held] ?? checkTrouble(held, true, mandate.nextAt)
@@ -756,8 +756,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       }
       const passedUnread = mandate.lastCheck?.passedUnreadable ?? 0;
       if (passedUnread) entry.append(el('p', passedUnread === 1
-        ? 'Kareero passed by one vacancy because its saved record could not be read. This approval sent nothing for it and does not come back to it.'
-        : `Kareero passed by ${passedUnread} vacancies because their saved records could not be read. This approval sent nothing for them and does not come back to them.`));
+        ? 'Kareero passed by one vacancy because its saved record could not be read. Kareero sent nothing when it passed it by and does not come back to it.'
+        : `Kareero passed by ${passedUnread} vacancies because their saved records could not be read. Kareero sent nothing when it passed them by and does not come back to them.`));
       if (mandate.passedBy?.length) {
         const passed = el('ul');
         for (const job of [...mandate.passedBy].reverse()) passed.append(el('li',

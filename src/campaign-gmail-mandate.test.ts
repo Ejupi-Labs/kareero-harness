@@ -452,13 +452,18 @@ describe('A Gmail approval reads active only when it can send', () => {
     const { entries } = mountSaved([
       { status: 'held', holdReason: reason, lastCheck: { ...failed, reason }, nextAt: 1_999_999_999 },
       { lastCheck: { reason, passedUnreadable: 1 } },
+      { lastCheck: { passedUnreadable: 2 }, attempts: [{ attemptId: 'earlier', status: 'uncertain', claimedAt: 1_700_000_000 }] },
     ]);
-    await vi.waitFor(() => expect(entries()).toHaveLength(2));
+    await vi.waitFor(() => expect(entries()).toHaveLength(3));
+    const later = entries()[2].textContent!;
+    const unconfirmed = later.indexOf('could not confirm whether an earlier application');
+    expect(unconfirmed).toBeGreaterThan(-1);
+    expect(later.indexOf('Kareero sent nothing when it passed them by')).toBeGreaterThan(unconfirmed);
     expect(entries()[0].textContent).toContain('could not read the saved record of the next vacancy');
     expect(entries()[0].textContent).toContain('After five such checks it passes that vacancy by.');
     expect(entries()[1].textContent).toContain('passed by one vacancy because its saved record could not be read');
-    // Which job it was could not be read, so only this approval's own sends are certain.
-    expect(entries()[1].textContent).toContain('This approval sent nothing for it and does not come back to it.');
+    // Which job it was could not be read, so only what passing it by did is certain.
+    expect(entries()[1].textContent).toContain('Kareero sent nothing when it passed it by and does not come back to it.');
     expect(entries()[1].textContent).not.toContain('Nothing was sent for');
     expect(entries()[1].textContent).not.toContain('The latest vacancy needs review.');
   });
