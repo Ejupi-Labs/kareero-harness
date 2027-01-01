@@ -31,6 +31,8 @@ On every system, these do not carry over:
 
 The OpenAI API key, the Google client secret and the Gmail permission are not in the data folder. Kareero keeps them in your system's password store, so a copy on another computer or user account does not have them. Set those connections up again there in **Settings → Connections**.
 
+Portal passwords saved under **Settings → Portal passwords** are in the system's password store too, on Windows, Linux and macOS. The copy has the list of your sign-ins without their passwords, so enter each password again. On Windows, choose **Replace password** on that page. On Linux and macOS, run this in a terminal and follow its questions: `~/.local/bin/kareero-cli portal-passwords replace` on Linux, `/Applications/Kareero.app/Contents/MacOS/kareero-cli portal-passwords replace` on macOS.
+
 ## Work from a saved goal
 
 1. Open **Today → Create a goal**. Save a title and an optional aim. Reopen the goal to work on its saved searches and listings.
