@@ -2,8 +2,35 @@
 //! move back to the original name between two commands. Failure to observe
 //! continuity with the live kernel queue makes this proposal unusable.
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
+
+thread_local! {
+    /// The system refused a file watch on this thread.
+    static REFUSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Linux allows each person only a few file watches, shared by all programs.
+/// Keep a refusal for the words of a later answer. It changes no decision.
+fn note_shortage(codes: &[i32]) {
+    if io::Error::last_os_error()
+        .raw_os_error()
+        .is_some_and(|code| codes.contains(&code))
+    {
+        REFUSED.set(true);
+    }
+}
+
+/// Start to listen for a refused file watch during one command.
+pub(crate) fn forget_watch_shortage() {
+    REFUSED.set(false);
+    private_sqlite::forget_refused_watch();
+}
+
+/// Whether a file watch was refused since, or one is refused now.
+pub(crate) fn short_of_watches() -> bool {
+    EventQueue::open().is_err() || REFUSED.get() || private_sqlite::was_refused_a_watch()
+}
 
 pub(super) struct EventQueue(File);
 
@@ -11,6 +38,7 @@ impl EventQueue {
     pub(super) fn open() -> Result<Self, Unconfirmed> {
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if fd < 0 {
+            note_shortage(&[libc::EMFILE, libc::ENFILE, libc::ENOMEM]);
             return Err(Unconfirmed);
         }
         Ok(Self(unsafe { File::from_raw_fd(fd) }))
@@ -21,6 +49,7 @@ impl EventQueue {
             libc::inotify_add_watch(self.0.as_raw_fd(), path.as_ptr(), mask | libc::IN_MASK_ADD)
         };
         if watch < 0 {
+            note_shortage(&[libc::ENOSPC, libc::ENOMEM]);
             Err(Unconfirmed)
         } else {
             Ok(watch)
@@ -208,7 +237,9 @@ pub(crate) struct PreparedRegistryContent(RefCell<PreparedRegistryContentState>)
 
 enum PreparedRegistryContentState {
     Watching(OriginalContinuity),
-    PagerWriting,
+    /// Holds the queue which watches again after the write, so that a
+    /// shortage of queues is met while nothing has changed yet.
+    PagerWriting(OriginalContinuity),
     Disputed,
 }
 
@@ -231,30 +262,34 @@ impl PreparedRegistryContent {
     pub(crate) fn current(&self) -> bool {
         match &*self.0.borrow() {
             PreparedRegistryContentState::Watching(queue) => queue.current(),
-            PreparedRegistryContentState::PagerWriting => true,
+            PreparedRegistryContentState::PagerWriting(_) => true,
             PreparedRegistryContentState::Disputed => false,
         }
     }
 
     pub(super) fn begin_pager_write(&self) -> bool {
         let prior = self.0.replace(PreparedRegistryContentState::Disputed);
-        if matches!(prior, PreparedRegistryContentState::Watching(queue) if queue.current()) {
-            self.0.replace(PreparedRegistryContentState::PagerWriting);
-            true
-        } else {
-            false
+        if !matches!(&prior, PreparedRegistryContentState::Watching(queue) if queue.current()) {
+            return false;
         }
+        // Give up the old queue first, so that one write needs no more.
+        drop(prior);
+        let Ok(next) = OriginalContinuity::new() else {
+            return false;
+        };
+        self.0
+            .replace(PreparedRegistryContentState::PagerWriting(next));
+        true
     }
 
     pub(super) fn finish_pager_write(&self, main: &File, journal: &File) -> bool {
         let mut state = self.0.borrow_mut();
-        match &*state {
-            PreparedRegistryContentState::Watching(queue) => return queue.current(),
-            PreparedRegistryContentState::Disputed => return false,
-            PreparedRegistryContentState::PagerWriting => {}
+        if let PreparedRegistryContentState::Watching(queue) = &*state {
+            return queue.current();
         }
-        *state = PreparedRegistryContentState::Disputed;
-        let Ok(next) = OriginalContinuity::new() else {
+        let PreparedRegistryContentState::PagerWriting(next) =
+            std::mem::replace(&mut *state, PreparedRegistryContentState::Disputed)
+        else {
             return false;
         };
         if [main, journal]

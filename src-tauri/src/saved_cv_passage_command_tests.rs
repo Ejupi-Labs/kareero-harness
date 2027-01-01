@@ -72,7 +72,7 @@ fn the_only_words_that_can_be_sent_back_are_their_original_positions() {
     }
     for (field, invalid) in [
         ("name", json!(0)),
-        ("name", json!(65)),
+        ("name", json!(72)),
         ("name", json!("2")),
         ("name", json!(2.0)),
         ("name", json!([2])),
@@ -83,7 +83,7 @@ fn the_only_words_that_can_be_sent_back_are_their_original_positions() {
         ("contact", json!([4, 3])),
         ("contact", json!(2)),
         ("essential", json!([])),
-        ("essential", json!([65])),
+        ("essential", json!([72])),
         ("essential", json!([1, 1])),
         ("essential", json!([1.5])),
         ("essential", json!(vec![1; 65])),

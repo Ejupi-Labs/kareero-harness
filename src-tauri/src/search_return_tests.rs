@@ -644,3 +644,37 @@ fn a_renumbered_disk_still_refuses_a_copied_or_foreign_lock_and_a_copied_store()
     store.reconcile(&run).unwrap();
     assert!(store.return_state(&input.goal_id).unwrap().attempts[0].fenced);
 }
+
+#[test]
+fn a_renumbered_disk_still_refuses_the_original_files_in_another_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in(dir.path()).unwrap().keep();
+    let store = SearchStore::new(&root);
+    let input = request();
+    let owner = store.admit(&input, None).unwrap();
+    record_other_numbers(&root, &input.run_id);
+    let run = store.find(&input.goal_id, None).unwrap().unwrap();
+    let names = [
+        "goal-search.sqlite3".to_owned(),
+        store.owner_path(&input.run_id).unwrap(),
+    ];
+    drop(owner);
+    wait_for_worker_release(&store, &input.run_id);
+
+    // The database and lock file keep their inodes, so only the folder differs.
+    let other = dir.path().join("another-folder");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::set_permissions(&other, std::fs::metadata(&root).unwrap().permissions()).unwrap();
+    for name in &names {
+        std::fs::rename(root.join(name), other.join(name)).unwrap();
+    }
+    let moved = SearchStore::new(&other);
+    assert!(moved.reconcile(&run).is_err());
+    assert!(!moved.return_state(&input.goal_id).unwrap().attempts[0].fenced);
+    for name in &names {
+        std::fs::rename(other.join(name), root.join(name)).unwrap();
+    }
+
+    store.reconcile(&run).unwrap();
+    assert!(store.return_state(&input.goal_id).unwrap().attempts[0].fenced);
+}

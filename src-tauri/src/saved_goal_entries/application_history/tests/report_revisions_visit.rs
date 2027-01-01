@@ -47,7 +47,7 @@ impl ReportVisit {
             &dyn HeldApplicantSelection,
         ) -> Result<String, Unavailable>,
     ) -> Result<Value, Unavailable> {
-        let body = route_checks::few_in_each_answer(|| {
+        let body = route_checks::few_in_each_answer_unless_refused(|| {
             self.entries.with_original_history_authority(
                 &self.caller,
                 child,

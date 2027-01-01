@@ -75,6 +75,8 @@ Stores which already publish a complete file (`application-packets`, `applicatio
   Ending a save follows the same proof and leaves the files unchanged when it fails: a file with a change counter above one is not rolled back against a journal which records an original size of zero pages, and an empty file beside a journal which records pages is refused, also when that journal was never synced, because it may hold all that is left of the store.
 
   Another process may end a leftover while Kareero looks. A look which would answer "a store" is repeated, at most eight times in all, while the store file or its journal changes during it or the store file is empty: ending the leftover of an empty store makes a journal and removes it again, which leaves the files as they were. Ending a save is repeated in the same way before it refuses. This is so that a roll back in progress is not taken for a store.
+
+  Two processes which end the same leftover can each hold the lock which the other needs. Ending a save which finds the files busy is therefore tried again, after a wait of random length, so that the two do not stay in step. After the first busy answer the tries go on for about 500 ms, however long the first one took, before the answer is "busy".
 - **FR-04.** A reader answers an unfinished first save as it answers "nothing", writes nothing and waits for nothing.
 - **FR-05.** A creator works as follows:
   1. Nothing there: build the tables, id and version in a private temporary file named `.<store>-init-*`, close it, check it, rename it without replacing and sync the folder.

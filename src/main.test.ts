@@ -1521,6 +1521,23 @@ describe('Saved-goal search routing', () => {
 });
 
 describe('Career profile entry', () => {
+  it('reaches the name and contact details and keeps typed words across Today', async () => {
+    const read = vi.fn(async () => ({ state: 'none' as const }));
+    dispose = mountApp(root, { adapter: mocks().adapter, contactDetailsAdapter: { read, save: vi.fn() }, entrance: false }).dispose;
+    await flush();
+    byAction('open-profile').click(); await flush();
+    const open = () => root.querySelector<HTMLButtonElement>('[data-profile-action="contact-details"]')!;
+    open().click(); await flush();
+    const name = () => root.querySelector<HTMLInputElement>('#contact-name')!;
+    name().value = 'Rowan'; name().dispatchEvent(new Event('input', { bubbles: true }));
+    byAction('today').click(); await flush();
+    expect(root.querySelector('h1')?.textContent).toBe('Today');
+    byAction('open-profile').click(); await flush();
+    expect(open().textContent).toBe('Resume contact details');
+    open().click(); await flush();
+    expect(name().value).toBe('Rowan');
+    expect(read).toHaveBeenCalledOnce();
+  });
   it('names the standalone Career profile return to Today and restores its home control', async () => {
     mount(mocks().adapter); await flush();
     byAction('open-profile').click(); await flush();

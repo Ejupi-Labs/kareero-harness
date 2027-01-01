@@ -1,5 +1,6 @@
 //! Versioned, fact-rooted wording for a retained CV review.
 use super::{Draft, Error, Kind, Operation, Provenance, deterministic_paragraphs, evidence_digest};
+use crate::contact_details::DocumentDetails;
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -290,7 +291,14 @@ impl AuthoredWording {
         Ok(deterministic)
     }
 
-    pub(super) fn rebuild(&self, root: &Draft, candidate: &Draft) -> Result<Draft, Error> {
+    /// `contact_details` are those of the revision which is being checked: the
+    /// root holds the details of the original review.
+    pub(super) fn rebuild(
+        &self,
+        root: &Draft,
+        candidate: &Draft,
+        contact_details: Option<&DocumentDetails>,
+    ) -> Result<Draft, Error> {
         if root.request.kind != Kind::Cv
             || root.authored_wording.is_some()
             || root.request.facts.len() != candidate.request.facts.len()
@@ -300,6 +308,7 @@ impl AuthoredWording {
             return Err(Error::ReviewUnavailable);
         }
         let mut expected = root.clone();
+        expected.contact_details = contact_details.cloned();
         let mut unplaced = expected.facts;
         expected.facts = candidate
             .request

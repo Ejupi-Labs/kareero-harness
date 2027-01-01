@@ -395,6 +395,7 @@ fn source_check_rejects_an_intervening_writer_even_when_its_status_is_identical(
     println!("\nKAREERO_COMPANY_SHELF_CHECK source same=1 roundtrip=1");
 }
 
+mod held_pair;
 mod processes;
 
 #[test]

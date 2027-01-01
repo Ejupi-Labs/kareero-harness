@@ -3,7 +3,7 @@ use super::{
     FrozenScope, Observation, Original, Reference, Role, StoreFile, check_sources, input,
     packet_saved_cv, valid_id,
 };
-use crate::campaign_document_packet::word_copy_folder::{Folder, Outcome};
+use crate::campaign_document_packet::word_copy_folder::{Folder, Outcome, Refused};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -211,8 +211,11 @@ impl Pending {
         let Some(path) = folder else {
             return json!({"state":"cancelled"});
         };
-        let Ok(folder) = Folder::open(&self.originals.root, path) else {
-            return unavailable();
+        let folder = match Folder::open(&self.originals.root, path) {
+            Ok(folder) => folder,
+            // Dropping this visit frees the slot for another choice.
+            Err(Refused::Shared) => return json!({"state":"shared"}),
+            Err(Refused::Unverified) => return unavailable(),
         };
         if !self.originals.current() {
             return unavailable();

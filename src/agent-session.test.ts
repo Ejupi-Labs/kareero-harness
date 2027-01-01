@@ -95,7 +95,7 @@ const deferred = () => {
 type Call = (name: string, args?: Record<string, unknown>) => Promise<unknown>;
 const noConnectionAction = { state: 'none', requestId: null, result: null };
 const readConnectionMarker = ['read_provider_connection_action', { input: { requestId: null } }];
-const openConnectionReads = [readConnectionMarker, ['get_provider_catalog_state'], ['list_provider_connections'], ['get_secret_entry']];
+const openConnectionReads = [readConnectionMarker, ['get_provider_catalog_state'], ['list_provider_connections'], ['get_secret_entry'], ['has_unused_password_entry']];
 const windowEntry = { nativeEntry: true, terminalEntry: false };
 const mounted: Array<() => void> = [];
 afterEach(() => {
@@ -2480,7 +2480,9 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(view.root.querySelector<HTMLTextAreaElement>('#agent-instruction')?.value).toBe('Unfinished instruction');
     expect(native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
     // How a secret is entered is fixed for a build, so it is read only the first time.
-    expect(connectionInvoke.mock.calls).toEqual([...openConnectionReads, ...openConnectionReads.slice(0, -1)]);
+    expect(connectionInvoke.mock.calls).toEqual([
+      ...openConnectionReads, ...openConnectionReads.filter(([name]) => name !== 'get_secret_entry'),
+    ]);
   });
 
   it('configures a local model through Settings only after explicit submission', async () => {
@@ -2496,6 +2498,7 @@ describe('goal agent session through the normal desktop shell', () => {
       if (name === 'get_provider_catalog_state') return 'currentOrAbsent';
       if (name === 'get_secret_entry') return windowEntry;
       if (name === 'list_provider_connections') return entries;
+      if (name === 'has_unused_password_entry') return false;
       if (name === 'configure_provider_connection') return configure.promise;
       throw new Error('Unexpected connection command');
     });
@@ -2535,7 +2538,7 @@ describe('goal agent session through the normal desktop shell', () => {
     control('back').click();
     expect(document.activeElement).toBe(view.action('open-connections'));
     expect(connectionInvoke.mock.calls.slice(openConnectionReads.length + 1)).toEqual([
-      ['get_provider_catalog_state'], ['list_provider_connections'],
+      ['get_provider_catalog_state'], ['list_provider_connections'], ['has_unused_password_entry'],
       ['acknowledge_provider_connection_action', { input: { requestId } }],
     ]);
     expect(native).not.toHaveBeenCalled();
@@ -6484,7 +6487,7 @@ it('keeps the send mark when a reply does not say which sends are running', asyn
   expect(view.button('Check saved application state')).toBeTruthy();
 });
 
-it('waits 75 seconds for a send, and clears the mark of a refusal which came later', async () => {
+it('waits 90 seconds for a send, and clears the mark of a refusal which came later', async () => {
   const waiting = deferred();
   let running = [applicationId];
   const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? approvedNow(running) : waiting.promise);
@@ -6492,7 +6495,7 @@ it('waits 75 seconds for a send, and clears the mark of a refusal which came lat
   await view.open();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   view.button('Send approved application').click();
-  await vi.advanceTimersByTimeAsync(74_999);
+  await vi.advanceTimersByTimeAsync(89_999);
   expect(view.button('Submitting application…')).toBeTruthy();
   await vi.advanceTimersByTimeAsync(1);
   await flush();

@@ -51,6 +51,12 @@ pub(crate) fn pairing(dir: &Path) -> PortalPairing {
     }
 }
 
+/// Attempts at the test portal are listed only while it is paired, or while its
+/// saved pairing cannot be read.
+pub(crate) fn lists_attempts(dir: &Path) -> bool {
+    !matches!(pairing(dir), PortalPairing::Missing)
+}
+
 pub(crate) struct ControlledPortal {
     client: Client,
     pairing: Pairing,

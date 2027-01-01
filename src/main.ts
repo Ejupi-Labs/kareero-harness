@@ -51,7 +51,7 @@ import { createCompanyPrioritiesNative } from './company-priorities-native';
 import { createCompanyNotePort } from './private-experience-native';
 import { mountExcludedEmployers, type ExcludedEmployersPort, type SavedEmployerExclusionPort } from './excluded-employers';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
-import { createApplicationFollowup } from './application-followup';
+import { createApplicationFollowup, type SentApplicationRecords } from './application-followup';
 import { createApplicationFollowupAdapter, type ApplicationFollowupAdapter } from './local-application-followup';
 import markUrl from './assets/kareero-mark.png';
 import artworkNotice from './assets/NOTICE.md?raw';
@@ -59,6 +59,7 @@ import { mountEntrance } from './entrance';
 import { mountGoalDraftReview } from './goal-draft-review';
 import { createDraftAdapter, type DraftAdapter } from './local-goal-drafts';
 import { createCareerProfile } from './career-profile';
+import { createContactDetailsAdapter, type ContactDetailsAdapter } from './contact-details';
 import { applicantProfileNotice, applicantProfileProblem, applicantSetupAction } from './applicant-profile-notice';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview } from './native-applicant-review';
 import { mountWritingPreferences } from './writing-preferences';
@@ -131,6 +132,7 @@ type Options = {
     forSavedCompany(entry: SavedGoalFeatureEntry<'followed_companies'>): SavedEmployerExclusionPort | undefined;
   };
   profileAdapter?: ProfileAdapter;
+  contactDetailsAdapter?: ContactDetailsAdapter;
   writingPreferences?: WritingPreferenceAdapter;
   writingPreferenceInvoke?: Invoke;
   directionAdapter?: DirectionAdapter;
@@ -279,6 +281,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     chosenPage: () => profileGoalReturn?.page,
     onChosenPage: () => { void reopenChosenPage(); },
     onImportCv: openCvImport,
+    contactDetails: options.contactDetailsAdapter ?? createContactDetailsAdapter(),
     ...(writingInvoke ? {
       reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
       applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),
@@ -381,6 +384,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       leaveCurrentGoal(() => {
         epoch++;
         refreshAfterToday = false;
+        // A browser form page opened from the list closes, so that the list is shown.
+        applications?.dispose();
+        applications = null;
         route = { kind: 'applications' };
         render();
       }, opener);
@@ -392,7 +398,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   /** Enter the Agent session of a goal from a packet page, asking like every other way out. */
-  function openGoalAgent(goalId: string, view: AgentView, opener: HTMLButtonElement, then?: (session: AgentRoute) => void) {
+  function openGoalAgent(goalId: string, view: AgentView, opener: HTMLButtonElement | undefined, then?: (session: AgentRoute) => void) {
     if (route.kind === 'agent-tool' && route.from.goal.id === goalId) {
       const page = route;
       leaveCurrentGoal(() => {
@@ -445,6 +451,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     onBack: () => {
       if (cvImport) { returnFromCvImport(); return; }
       if (route.kind !== 'career-documents') return;
+      // Opened from another page, which Back returns to.
+      if (route.direct) { leaveSettings(); return; }
       route = { ...route, kind: 'settings' };
       render('open-career-documents');
     },
@@ -863,7 +871,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'applications') {
-      if (!applications) applications = mountApplications(content, () => showToday('applications'), cvDraftWorkspace);
+      if (!applications) applications = mountApplications(content, () => showToday('applications'), cvDraftWorkspace, sentApplicationRecords);
       return;
     }
     if (route.kind === 'campaign-activity') {
@@ -1294,9 +1302,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         retired = true;
         if (!companyWorkspace) { holdEntry(); return; }
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
-        const restoreBack = workspace?.contains(doc.activeElement);
-        companyWorkspace.dispose();
-        companyWorkspace = undefined;
+        let restoreBack = workspace?.contains(doc.activeElement);
+        // Words which were not saved stay on the page until the person leaves.
+        if (companyWorkspace.close(!!restoreBack && !doc.hidden)) {
+          restoreBack = false;
+        } else {
+          companyWorkspace.dispose();
+          companyWorkspace = undefined;
+        }
         page.status = heldStatus;
         content.querySelector('.followed-companies')?.removeAttribute('aria-busy');
         const answer = content.querySelector<HTMLElement>('#followed-companies-answer');
@@ -1543,43 +1556,81 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         return source;
       },
       onReviewEmail: reviewCampaignEmail,
-      mountDelivery: (panel, receipt, backToPacket) => {
-        let view: Mounted;
-        // The browser form page of these documents, or of other saved documents with the way back.
-        const showDelivery = (shown = receipt) => {
-          view = mountApplicationDelivery(panel, {
-            packet: shown, deliver: applicationDelivery, announce, makeId, workspace: cvDraftWorkspace,
-            vacancyCheck, ways: applicationWays,
-            onBack: shown === receipt ? backToPacket : () => { view.dispose(); showDelivery(); },
-            openOtherForm: showOtherForm,
-            onReviewEmail: () => reviewCampaignEmail(shown),
-            onSetup: () => {
-              view.dispose();
-              view = mountCompanionSetup(panel, companionSetup, () => { view.dispose(); showDelivery(shown); }, announce);
-            },
-          });
-        };
-        let closed = false;
-        // False when those documents cannot be read, which this page then says.
-        async function showOtherForm(operation: PacketOperation) {
-          const current = view;
-          let other: PacketReceipt | undefined;
-          try {
-            const reply = await (options.careerDocumentsInvoke ?? invoke)('check_campaign_document_packet',
-              { input: { operation } }) as { outcome?: string; receipt?: PacketReceipt };
-            if (reply.outcome === 'observed') other = reply.receipt;
-          } catch { /* Said below. */ }
-          if (closed || view !== current) return true;
-          if (!other?.binding.campaignId) return false;
-          view.dispose();
-          showDelivery(other);
-          return true;
-        }
-        showDelivery();
-        return { dispose() { closed = true; view.dispose(); } };
-      },
+      mountDelivery: (panel, receipt, backToPacket) => mountBrowserFormPage(panel, receipt, backToPacket, reviewCampaignEmail),
     });
   }
+
+  /** The browser form page of saved documents, with the ways back which `back` and `reviewEmail` lead. */
+  function mountBrowserFormPage(panel: HTMLElement, receipt: PacketReceipt, back: () => void,
+    reviewEmail: (packet: PacketReceipt) => void, backLabel?: string): Mounted {
+    let view: Mounted;
+    // The browser form page of these documents, or of other saved documents with the way back.
+    const showDelivery = (shown = receipt) => {
+      view = mountApplicationDelivery(panel, {
+        packet: shown, deliver: applicationDelivery, announce, makeId, workspace: cvDraftWorkspace,
+        vacancyCheck, ways: applicationWays,
+        onBack: shown === receipt ? back : () => { view.dispose(); showDelivery(); },
+        backLabel: shown === receipt ? backLabel : undefined,
+        openOtherForm: showOtherForm,
+        onReviewEmail: () => reviewEmail(shown),
+        onSetup: () => {
+          view.dispose();
+          view = mountCompanionSetup(panel, companionSetup, () => { view.dispose(); showDelivery(shown); }, announce);
+        },
+      });
+    };
+    let closed = false;
+    // False when those documents cannot be read, which this page then says.
+    async function showOtherForm(operation: PacketOperation) {
+      const current = view;
+      const other = await readSavedDocuments(operation);
+      if (closed || view !== current) return true;
+      if (!other) return false;
+      view.dispose();
+      showDelivery(other);
+      return true;
+    }
+    showDelivery();
+    return { dispose() { closed = true; view.dispose(); } };
+  }
+
+  /** The saved documents which a browser form was made from, or null when they cannot be read. */
+  async function readSavedDocuments(operation: PacketOperation): Promise<PacketReceipt | null> {
+    try {
+      const reply = await (options.careerDocumentsInvoke ?? invoke)('check_campaign_document_packet',
+        { input: { operation } }) as { outcome?: string; receipt?: PacketReceipt };
+      return reply.outcome === 'observed' && reply.receipt?.binding.campaignId ? reply.receipt : null;
+    } catch { return null; }
+  }
+
+  const sentApplicationRecords: SentApplicationRecords = {
+    open(record, opener) {
+      if (record.listed === 'goal_applications') {
+        openGoalAgent(record.goalId, { returnFocus: 'application-' + record.applicationId }, opener);
+      } else if (record.listed === 'gmail_approvals') {
+        openGoalAgent(record.goalId, {}, opener, session => openAgentTool(session, { kind: 'gmail-approvals' }));
+      }
+    },
+    openImportedHistory(opener) {
+      const from = route;
+      if (from.kind !== 'applications') return;
+      leaveCurrentGoal(() => {
+        epoch++;
+        route = { kind: 'career-documents', from, focus: null, direct: true };
+        render();
+        content.querySelector<HTMLElement>('[data-history-draft-focus="heading"]')?.focus();
+      }, opener);
+    },
+    async readForm(packet) {
+      const receipt = await readSavedDocuments(packet);
+      return receipt && ((host, back) => mountBrowserFormPage(host, receipt, back, saved => {
+        const { campaignId, assessmentId, selection, source } = saved.binding;
+        openGoalAgent(selection.goalId, { campaignMail: {
+          packet: { campaignId: campaignId!, assessmentId, operation: saved.operation }, title: source.listingTitle,
+        } }, undefined);
+      }, 'Back to applications'));
+    },
+  };
 
   function mountAgentTool(page: AgentToolRoute, openingPress?: ListingEnterPress): Mounted {
     const { from, tool } = page;

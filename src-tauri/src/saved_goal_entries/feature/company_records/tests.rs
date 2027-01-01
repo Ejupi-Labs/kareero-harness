@@ -472,6 +472,14 @@ impl Entries {
         );
         assert_eq!(handed_off.borrow().as_slice(), [url, url]);
         assert_eq!(calls.get(), 0);
+        // The next command need not wait for the browser.
+        let (held, _) = read();
+        let turn = block_on(entries.company_turn()).unwrap();
+        let opened = entries.open_official_page_in_turn(&main, held, turn, |_| {
+            assert!(block_on(entries.company_turn()).is_ok());
+            Ok(())
+        });
+        assert_eq!(opened.unwrap(), WebsiteDecision::HANDED_OFF);
 
         let (stale, _) = read();
         let (retired, _) = read();

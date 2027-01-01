@@ -395,10 +395,15 @@ pub(crate) async fn visit_my_application_history<R: tauri::Runtime>(
     let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
     let action = decode(window.label(), request.body()).map_err(|_| Held)?;
     let (entry, _) = action.target();
+    let turn = state
+        .company_turn()
+        .await
+        .map_err(|_| FollowedCompanyShelfError::Busy)?;
     let entries = Arc::clone(&state);
     let worker_window = window.clone();
     let worker_caller = caller.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let _turn = turn;
         if Caller::from_window(&worker_window)? != worker_caller {
             return Err(Unavailable);
         }

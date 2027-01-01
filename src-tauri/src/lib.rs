@@ -27,6 +27,7 @@ pub mod career_history_drafts;
 mod companion_delivery_commands;
 #[cfg(target_os = "linux")]
 mod company_priorities;
+mod contact_details;
 mod controlled_portal;
 mod cv_order_feedback;
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
@@ -435,8 +436,11 @@ fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std:
     data_folder::prepare(&app.path().app_local_data_dir()?);
     // Before anything reads the history, which a save left unfinished keeps closed.
     recover_stopped_application_history(&app.path().app_local_data_dir()?);
-    // Likewise the saved connections.
+    // Likewise the saved connections, which the pages read without writing.
     provider_connections::end_stopped_saves(&app.path().app_local_data_dir()?);
+    // In the background, so that a slow password store does not hold the window.
+    let folder = app.path().app_local_data_dir()?;
+    std::thread::spawn(move || provider_connections::remove_unused_entries(&folder));
     schedule_commands::start(app)?;
     // Before any page can read them, end saves which a stop interrupted.
     #[cfg(target_os = "linux")]
@@ -707,6 +711,7 @@ pub fn run() {
             portal_credentials::portal_credentials_stage_registration,
             provider_connection_commands::list_provider_connections,
             provider_connection_commands::get_provider_catalog_state,
+            provider_connection_commands::has_unused_password_entry,
             provider_connection_actions::configure_provider_connection,
             provider_connection_actions::connect_gmail_account,
             provider_connection_actions::stop_gmail_sign_in,
@@ -839,6 +844,8 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             applicant_enrollment_review::manage_writing_preference,
             applicant_enrollment_bootstrap::prepare_applicant_registry,
+            contact_details::read_contact_details,
+            contact_details::save_contact_details,
             list_profile_facts,
             get_profile_fact,
             confirm_profile_fact,

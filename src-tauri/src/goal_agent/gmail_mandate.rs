@@ -444,6 +444,61 @@ fn resolve(
     })
 }
 
+/// The refusal and hold of an approval beside one which cannot be read.
+const APPROVAL_UNREADABLE: &str = "approval_unreadable";
+
+/// A stored name, also when damage left it something other than text. A name read
+/// like this finds no record, so its row is listed as unreadable and fails nothing.
+fn saved_text(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<String> {
+    Ok(String::from_utf8_lossy(row.get_ref(column)?.as_bytes().unwrap_or_default()).into_owned())
+}
+
+/// The approvals which can be read, in the order they were saved. They are chosen
+/// from here rather than in a query, so that one which cannot be read fails nothing.
+fn readable_approvals(conn: &Connection) -> Result<Vec<Mandate>> {
+    let ids = conn
+        .prepare("SELECT id FROM gmail_mandates ORDER BY rowid")?
+        .query_map([], |row| saved_text(row, 0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(ids.iter().filter_map(|id| load(conn, id).ok()).collect())
+}
+
+impl Mandate {
+    fn belongs_to(&self, class: &Class) -> bool {
+        self.review.class.goal_id == class.goal_id
+            && self.review.class.campaign_id == class.campaign_id
+    }
+
+    /// Whether this approval names one employer, on this board.
+    fn names_board(&self, tenant: &str) -> bool {
+        self.review.draft.future_employers.is_none()
+            && self.review.draft.tenant.eq_ignore_ascii_case(tenant)
+    }
+}
+
+/// The approvals of a goal which cannot be read, each with its campaign. They are
+/// listed and left as saved, and nothing is sent for them.
+fn unreadable_approvals(conn: &Connection, goal: Uuid) -> Result<Vec<(String, String)>> {
+    let mut query =
+        conn.prepare("SELECT id,campaign FROM gmail_mandates WHERE goal=?1 ORDER BY rowid DESC")?;
+    let rows = query
+        .query_map([goal.to_string()], |row| {
+            Ok((saved_text(row, 0)?, saved_text(row, 1)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(id, _)| !load(conn, id).is_ok_and(|mandate| mandate.review.class.goal_id == goal))
+        .collect())
+}
+
+fn campaign_has_unreadable(conn: &Connection, class: &Class) -> Result<bool> {
+    let campaign = class.campaign_id.to_string();
+    Ok(unreadable_approvals(conn, class.goal_id)?
+        .iter()
+        .any(|(_, other)| *other == campaign))
+}
+
 fn load(conn: &Connection, id: &str) -> Result<Mandate> {
     let row: Option<String> = conn
         .query_row("SELECT record FROM gmail_mandates WHERE id=?1", [id], |r| {
@@ -481,6 +536,39 @@ fn checked_at(mandate: &Mandate, now: i64) -> Option<i64> {
         .min_by_key(|time| now.abs_diff(*time))
 }
 
+/// The troubles which leave an approval waiting at its vacancy and which only
+/// the next turn of the worker can find to be over. Receipts saved before a check
+/// said that it waits are read by these.
+const WAITS: [&str; 10] = [
+    "account_unavailable",
+    "account_changed",
+    "connection_changed",
+    "connection_unavailable",
+    "connection_unsupported",
+    "sign_in_refused",
+    "vault_unavailable",
+    "stale_packet",
+    "original_required",
+    "unsupported_mail_attachments",
+];
+
+fn waiting_at_vacancy(mandate: &Mandate) -> Option<&str> {
+    let check = mandate.last_check.as_ref()?;
+    check["reason"].as_str().filter(|reason| {
+        check["status"] == "held" && (check["waiting"] == true || WAITS.contains(reason))
+    })
+}
+
+/// Why the Gmail account of an approval cannot be used, as its saved
+/// connection reads. The page and the worker both ask this.
+fn account_hold(mail: &impl Mail, review: &ClassReview) -> Option<&'static str> {
+    match mail.saved_account(&reviewed_account(review)) {
+        Ok(()) => None,
+        Err(error) if error.code == "connection_unavailable" => Some("account_unreadable"),
+        Err(_) => Some("account_disconnected"),
+    }
+}
+
 /// What a person reads about an approval, from the checks the worker applies.
 fn standing(
     root: &Path,
@@ -506,12 +594,19 @@ fn standing(
             if let Some(hold) = excluded_hold(root, open, &mandate.review) {
                 return ("held", Some(json!(hold)));
             }
-            if checked_at(mandate, at)
-                .is_some_and(|checked| at.abs_diff(checked) <= CHECK_HOLDS_SECONDS as u64)
+            if mandate.review.draft.future_employers.is_some()
+                && beside_unreadable(root, open, &mandate.review.class)
             {
-                "active"
-            } else {
+                return ("held", Some(json!(APPROVAL_UNREADABLE)));
+            }
+            if checked_at(mandate, at)
+                .is_none_or(|checked| at.abs_diff(checked) > CHECK_HOLDS_SECONDS as u64)
+            {
                 "not_running"
+            } else if let Some(reason) = waiting_at_vacancy(mandate) {
+                return ("held", Some(json!(reason)));
+            } else {
+                "active"
             }
         }
     };
@@ -521,14 +616,30 @@ fn standing(
 /// An approval whose Gmail account is no longer connected as approved is never
 /// shown as able to send.
 fn hold_without_account(item: &mut Value, mail: &impl Mail) {
-    if !matches!(item["status"].as_str(), Some("active" | "not_running")) {
+    // The account comes before every reason which the worker can get over.
+    if !matches!(
+        item["status"].as_str(),
+        Some("active" | "not_running" | "held")
+    ) {
         return;
     }
-    if !ClassReview::deserialize(&item["review"])
-        .is_ok_and(|review| bound_account(&review, mail).is_ok())
-    {
+    let hold = ClassReview::deserialize(&item["review"])
+        .map_or(Some("account_disconnected"), |review| {
+            account_hold(mail, &review)
+        });
+    if let Some(hold) = hold {
         item["status"] = json!("held");
-        item["holdReason"] = json!("account_disconnected");
+        item["holdReason"] = json!(hold);
+    }
+}
+
+/// An approval for new employers waits while one of its campaign cannot be read.
+fn beside_unreadable(root: &Path, open: Option<&Connection>, class: &Class) -> bool {
+    match open {
+        Some(db) => campaign_has_unreadable(db, class).unwrap_or(true),
+        None => Store::new(root)
+            .read_history(|db| campaign_has_unreadable(db, class))
+            .map_or(true, |found| found == Some(true)),
     }
 }
 
@@ -587,25 +698,16 @@ fn include_employer(tx: &Transaction<'_>, chosen: &Mandate, at: i64) -> Result<(
     {
         return Err(AgentError::new("mandate_unavailable"));
     }
-    let ids = tx
-        .prepare(
-            "SELECT id FROM gmail_mandates WHERE goal=?1 AND campaign=?2
-               AND json_type(record,'$.review.draft.futureEmployers') IS NULL
-               AND lower(json_extract(record,'$.review.draft.tenant'))=lower(?3)",
-        )?
-        .query_map(
-            params![
-                chosen.review.class.goal_id.to_string(),
-                chosen.review.class.campaign_id.to_string(),
-                chosen.review.draft.tenant
-            ],
-            |row| row.get::<_, String>(0),
-        )?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let approvals = ids
-        .iter()
-        .map(|id| load(tx, id))
-        .collect::<Result<Vec<_>>>()?;
+    if campaign_has_unreadable(tx, &chosen.review.class)? {
+        return Err(AgentError::new("employer_approval_unreadable"));
+    }
+    let approvals: Vec<_> = readable_approvals(tx)?
+        .into_iter()
+        .filter(|mandate| {
+            mandate.belongs_to(&chosen.review.class)
+                && mandate.names_board(&chosen.review.draft.tenant)
+        })
+        .collect();
     if !approvals.iter().all(ended) {
         return Err(AgentError::new("employer_approval_still_open"));
     }
@@ -623,35 +725,53 @@ fn include_employer(tx: &Transaction<'_>, chosen: &Mandate, at: i64) -> Result<(
 
 fn list(root: &Path, goal: Uuid, at: i64, one_employer_sends: bool) -> Result<Value> {
     let classes = gmail_candidates::options(root, goal).map_err(|_| unavailable())?;
-    let rows = Store::new(root)
+    // Only a history which does not open stops every approval. What fails inside it
+    // is no reason to say that nothing can be sent.
+    let mut opened = false;
+    let (rows, unread) = Store::new(root)
         .read_history(|conn| {
+            opened = true;
             if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2 {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new()));
             }
-            let mut query = conn.prepare(
-                "SELECT id FROM gmail_mandates WHERE goal=?1 AND (
-                    json_extract(record,'$.state')!='revoked'
-                    OR (json_type(record,'$.review.draft.futureEmployers') IS NULL
-                        AND json_extract(record,'$.employerReleased') IS NOT 1)
-                    OR id IN (
-                        SELECT id FROM gmail_mandates WHERE goal=?1
-                          AND json_extract(record,'$.state')='revoked'
-                        ORDER BY rowid DESC LIMIT 20
-                    )
-                ) ORDER BY json_extract(record,'$.state')='revoked',rowid DESC",
-            )?;
-            let mut out = Vec::new();
-            for id in query.query_map([goal.to_string()], |r| r.get::<_, String>(0))? {
-                let mandate = load(conn, &id?)?;
-                if mandate.review.class.goal_id != goal {
-                    return Err(unavailable());
+            let unread = unreadable_approvals(conn, goal)?;
+            let mut mine: Vec<_> = readable_approvals(conn)?
+                .into_iter()
+                .filter(|mandate| {
+                    mandate.review.class.goal_id == goal
+                        && !unread.iter().any(|(other, _)| *other == mandate.id)
+                })
+                .collect();
+            // The open ones first, each group from the latest.
+            mine.reverse();
+            mine.sort_by_key(|mandate| mandate.state == State::Revoked);
+            let mut revoked = 0;
+            mine.retain(|mandate| {
+                if mandate.state != State::Revoked {
+                    return true;
                 }
+                revoked += 1;
+                // A board which is still held stays listed, however old.
+                revoked <= 20
+                    || (mandate.review.draft.future_employers.is_none()
+                        && !mandate.employer_released)
+            });
+            let mut out = Vec::new();
+            for mandate in mine {
                 let attempts = worker::attempts(conn, &mandate.id)?;
                 out.push((mandate, attempts));
             }
-            Ok(out)
+            Ok((out, unread))
+        })
+        .map_err(|error| {
+            if opened {
+                error
+            } else {
+                AgentError::new("history_unreadable")
+            }
         })?
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let rows = rows
         .into_iter()
         .map(|(mandate, attempts)| {
             let mut item = view(root, None, &mandate, at, one_employer_sends);
@@ -663,6 +783,8 @@ fn list(root: &Path, goal: Uuid, at: i64, one_employer_sends: bool) -> Result<Va
         gmail_candidates::examples(root, goal, &classes, at).map_err(|_| unavailable())?;
     Ok(
         json!({"version":1,"status":"listed","campaigns":classes,"instructions":instructions,"mandates":rows,
+            "unreadable":unread.into_iter().map(|(id, campaign)| json!({"id":id,"campaignId":campaign})).collect::<Vec<_>>(),
+            "unreadableSearchRecords":gmail_candidates::unreadable_records(root).unwrap_or(0),
             "oneEmployer":one_employer_sends,"workerCommand":campaign::terminal_worker_command()}),
     )
 }
@@ -735,26 +857,28 @@ fn mutate(
                     },
                 ));
             }
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM gmail_mandates WHERE review=?1 OR (
-                    goal=?2 AND campaign=?3 AND json_extract(record,'$.state')!='revoked'
-                    AND (
-                        (?4 AND json_type(record,'$.review.draft.futureEmployers')='object') OR
-                        (NOT ?4 AND json_extract(record,'$.review.draft.tenant')=?5
-                         AND lower(json_extract(record,'$.review.draft.mailbox'))=lower(?6))
-                    )
-                ))",
-                params![
-                    review_id,
-                    goal.to_string(),
-                    reviewed.class.campaign_id.to_string(),
-                    reviewed.draft.future_employers.is_some(),
-                    reviewed.draft.tenant,
-                    reviewed.draft.mailbox
-                ],
+            let used: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM gmail_mandates WHERE review=?1)",
+                [&review_id],
                 |r| r.get(0),
             )?;
-            if exists {
+            // One which cannot be read cannot be revoked either, so it is no overlap.
+            let overlapping = readable_approvals(tx)?.into_iter().any(|other| {
+                other.review.class.goal_id == goal
+                    && other.belongs_to(&reviewed.class)
+                    && other.state != State::Revoked
+                    && if reviewed.draft.future_employers.is_some() {
+                        other.review.draft.future_employers.is_some()
+                    } else {
+                        other.names_board(&reviewed.draft.tenant)
+                            && other
+                                .review
+                                .draft
+                                .mailbox
+                                .eq_ignore_ascii_case(&reviewed.draft.mailbox)
+                    }
+            });
+            if used || overlapping {
                 return Err(AgentError::new("mandate_already_configured"));
             }
             let mandate = Mandate {
