@@ -20,7 +20,7 @@ A result adopted from a Panta read is outside the 24-hour rule and is not held b
 
 The paired-browser route reads the check before it looks at the form inspection, at opening, review, placement, approval and claim. A changed or closed posting is named with that reason at review, placement, approval and claim, and never as an unconfirmed outcome. At opening, the browser form on Windows passes the same reason to the page, and nothing is sent. What the page says at each step is in the [delivery contract](application-delivery-desktop.md#refused-browser-forms).
 
-A refusal for a changed or closed posting names the next step: search again, or apply on the site. A closed text also says that the posting may have moved to another address.
+A refusal for a changed or closed posting names the next step: search again, or apply on the site. A closed text also says that the posting may have moved to another address. While an application of the job is recorded, no such text advises applying, as the [no advice to apply a second time](application-delivery-desktop.md#packet-pages) rule says.
 
 ## Check this vacancy again
 
@@ -45,10 +45,10 @@ Verified openings keep a posting whose later check found it unchanged. A changed
 | Result of the read | What is saved and shown |
 |---|---|
 | Same title, employer, place, text and application address | The check time. The vacancy can be sent again for 24 hours. |
-| Anything of those differs | The posting changed. It cannot be sent. The person can apply on the site, or search again so that the new text is assessed. |
+| Anything of those differs | The posting changed. It cannot be sent. The person can apply on the site, unless an application of the job is recorded, or search again so that the new text is assessed. |
 | The source answers that it has no such posting, or that this posting is no longer active | The posting is closed. It cannot be sent. |
 | No answer, a refusal or an unreadable answer | Nothing is saved. The page says Kareero could not confirm the posting and suggests checking the connection or opening the posting. |
 
-A later check of the same posting replaces the saved result, so a posting that returns unchanged can be used again. A vacancy whose source Kareero cannot read, such as a page seen only through the paired browser, says so and tells the person to open the posting and apply there, or to search again.
+A later check of the same posting replaces the saved result, so a posting that returns unchanged can be used again. A vacancy whose source Kareero cannot read, such as a page seen only through the paired browser, says so and tells the person to open the posting and apply there, or to search again. While an application of the job is recorded, it only says that Kareero cannot check the vacancy.
 
 Verify with a controlled reader and synthetic time: expire the plan, keep **Prepare application**, refuse a send with an old check, run the check, admit the send once, and keep a changed or closed posting refused. Reopen the store and read the same check time.

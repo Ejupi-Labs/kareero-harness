@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { waysToApply } from './application-ways.test-fixture';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -143,6 +144,7 @@ function fixture(origin: 'goal' | 'agent', withContinuation = true) {
     if (name === exportCommand) return exported();
     if (name === command) { expect(args).toEqual(request); return response(); }
     if (name === 'export_application_packet') return { cv: 'local/Frozen CV.docx', letter: 'local/Frozen cover letter.docx' };
+    if (name === 'describe_application_ways') return waysToApply();
     throw new Error('Unexpected request: ' + name);
   });
   let visit: ReturnType<typeof mountApplicationPacket>;
@@ -180,7 +182,7 @@ function noHandoff(f: ReturnType<typeof fixture>) {
   expect(f.use).not.toHaveBeenCalled();
   expect(f.continuation).not.toHaveBeenCalled();
   expect(f.inputs('export_application_packet')).toEqual([]);
-  expect(f.calls.mock.calls.every(([name]) => ['get_packet_context', 'get_application_packet', command].includes(name))).toBe(true);
+  expect(f.calls.mock.calls.every(([name]) => ['get_packet_context', 'get_application_packet', 'describe_application_ways', command].includes(name))).toBe(true);
 }
 function assertSavedIdentity(host: HTMLElement) {
   for (const value of [goal.title, listing.payload.title, listing.payload.employer!, listing.commitReceiptId, saved.savedAt,
@@ -245,7 +247,7 @@ describe('Review Word attachments from the saved Browser version', () => {
     expect(f.continuation.mock.calls[0][2]).toBe(opener);
     expect(f.continuation.mock.calls[0][1]?.()).toBe(true);
     expect(f.use).not.toHaveBeenCalled();
-    expect(f.calls.mock.calls.map(([name]) => name)).toEqual(['get_packet_context', 'get_application_packet', command, command]);
+    expect(f.calls.mock.calls.map(([name]) => name)).toEqual(['get_packet_context', 'get_application_packet', 'describe_application_ways', command, command]);
   });
 
   it('keeps the local review usable without a continuation handler', async () => {
@@ -318,7 +320,7 @@ describe('Review Word attachments from the saved Browser version', () => {
     expect(labels).toContain('Export Word documents');
     expect(labels).not.toContain(reviewLabel);
     expect(labels).not.toContain(continueLabel);
-    expect(native.mock.calls.map(([name]) => name)).toEqual(['get_packet_context', 'get_application_packet']);
+    expect(native.mock.calls.map(([name]) => name)).toEqual(['get_packet_context', 'get_application_packet', 'describe_application_ways']);
     expect(use).not.toHaveBeenCalled();
     expect(continueTo).not.toHaveBeenCalled();
   });

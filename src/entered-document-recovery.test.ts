@@ -10,7 +10,11 @@ import type { ConfirmationIntent, Fact } from './local-profile-facts';
 import type { SearchAdapter, WithdrawResult } from './local-search';
 
 const native = vi.hoisted(() => vi.fn());
-vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => native(...args) }));
+vi.mock('@tauri-apps/api/core', () => ({
+  // The passive read of the ways to apply is answered aside: each test counts the other commands exactly.
+  invoke: async (...args: unknown[]) => args[0] === 'describe_application_ways'
+    ? (await import('./application-ways.test-fixture')).typedListingWays() : native(...args),
+}));
 
 const id = (number: number) => `104e4567-e89b-42d3-a456-${String(number).padStart(12, '0')}`;
 const when = '2026-12-01T10:20:30.000Z';
