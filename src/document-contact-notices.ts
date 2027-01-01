@@ -98,8 +98,9 @@ export function createContactNotices(options: Options) {
   function openDetails() {
     options.access?.open?.(said => {
       if (!current || !options.active()) return;
+      // Also to nothing: what an earlier return said does not outlive this one.
       returnedWords = said ?? '';
-      if (returnedWords) paint(current.node, current.shown);
+      paint(current.node, current.shown);
       // Focus returns to these words at once; what they say follows the reading.
       (current.node.querySelector<HTMLElement>('button') ?? current.node).focus();
       read();
@@ -180,7 +181,11 @@ export function createContactNotices(options: Options) {
       node.tabIndex = -1;
       options.mark(node, 'contact-notices');
       current = { node, shown };
-      unwatch ??= options.access?.watch?.(read);
+      unwatch ??= options.access?.watch?.(() => {
+        // After a save, words about typed details which were dropped are no longer true.
+        if (returnedWords) { returnedWords = ''; repaint(); }
+        read();
+      });
       if (key !== shown.key) {
         key = shown.key;
         saved = undefined;
@@ -190,6 +195,12 @@ export function createContactNotices(options: Options) {
       // Every drawing reads again: the page may have returned after a change.
       read();
       return node;
+    },
+    /** Says again what depends on the saved CV draft, once it has been read anew. */
+    update(change: Pick<NoticeDocument, 'draftHolds' | 'remedy'>) {
+      if (!current) return;
+      current.shown = { ...current.shown, ...change };
+      repaint();
     },
     /** Reads the saved details again, after a request which found them changed. */
     refresh: read,

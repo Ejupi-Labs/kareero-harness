@@ -83,6 +83,20 @@ export function twoColumnLines({ paragraphs, contactDetails }: { paragraphs: Par
   return documentLines({ request: { kind: 'cv' }, paragraphs, contactDetails });
 }
 
+/** Scripts whose letters read from right to left. */
+const rightToLeftLetter = /[\p{Script=Adlam}\p{Script=Arabic}\p{Script=Hanifi_Rohingya}\p{Script=Hebrew}\p{Script=Mandaic}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Syriac}\p{Script=Thaana}]/u;
+
+/**
+ * Whether more than half of the letters of a line read from right to left. The
+ * Word file marks such a line so even when it begins with a Latin name, where
+ * `dir="auto"` looks at that first letter alone.
+ */
+export function mostlyRightToLeft(text: string): boolean {
+  let balance = 0;
+  for (const letter of text.match(/\p{L}/gu) ?? []) balance += rightToLeftLetter.test(letter) ? 1 : -1;
+  return balance > 0;
+}
+
 /** Says above a list of lines that its first ones are the person's contact details. */
 export function contactCaption(doc: Document): HTMLElement {
   const caption = doc.createElement('p');

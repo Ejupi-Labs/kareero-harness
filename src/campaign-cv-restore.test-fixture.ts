@@ -3,6 +3,7 @@ import { mountApp } from './main';
 import { createAgentAdapter, type AgentSnapshot } from './local-agent-session';
 import type { CampaignShortlist } from './campaign-shortlist';
 import type { Invoke } from './local-goals';
+import type { ContactDetailsAdapter } from './contact-details';
 import type { MaterialReview } from './campaign-reviewed-material';
 import type { DraftView, FactReference } from './campaign-cv-draft';
 import { draftContext, draftFixture, draftIdentity, fixtureId } from './campaign-cv-draft.test-fixture';
@@ -66,7 +67,8 @@ export function sectionRestoreFixture(context = draftContext, suggestion: 'prede
 }
 
 export async function openSectionRestoreRoute(entry: 'Direct' | 'Agent', root: MaterialReview,
-  read: () => DraftView, material: Invoke, earlier?: (operationId: string) => MaterialReview | null) {
+  read: () => DraftView, material: Invoke, earlier?: (operationId: string) => MaterialReview | null,
+  contactDetails?: ContactDetailsAdapter) {
   const host = document.body.appendChild(document.createElement('main')), view = read();
   const context = view.binding.scope.context, publication = view.binding.scope.publication;
   const { assessmentId, selection, campaignId, pantaContextId } = context;
@@ -110,8 +112,10 @@ export async function openSectionRestoreRoute(entry: 'Direct' | 'Agent', root: M
     plan: [], events: [], vacancies: [], assessment: null, packet: null, applications: [], turns: [] };
   const agentCall = vi.fn<Invoke>(async () => agent);
   const app = mountApp(host, { entrance: false, careerDocumentsInvoke: call, readCampaignShortlist: async () => shortlist,
-    // These tests count the calls of the desktop; no details are saved or read through them.
-    contactDetailsAdapter: { read: async () => null, save: async () => { throw new Error('Unexpected contact details write'); } },
+    // These tests count the calls of the desktop; without an adapter of their own,
+    // no details are saved or read through them.
+    contactDetailsAdapter: contactDetails ??
+      { read: async () => null, save: async () => { throw new Error('Unexpected contact details write'); } },
     agentAdapter: createAgentAdapter(agentCall), readAgentChoices: async () => ({ models: [], accounts: [] }),
     adapter: { today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
       listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }), create: async () => { throw new Error('Unexpected goal write'); } } });

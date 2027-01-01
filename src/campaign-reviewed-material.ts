@@ -410,6 +410,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     mark: (control, name) => { control.dataset.materialFocus = name; },
     active: () => !disposed && !!host,
   });
+  /** Brings the words about the saved CV draft up to date where they stand. */
+  let sayDraftAgain: (() => void) | undefined;
   let sourceRecords: SourceRecords | undefined;
   let host: HTMLElement | null = null, disposed = false, epoch = 0, busy = false, checking = false, loading = false, passiveReview = false, sourcesAvailable = false;
   let awaitingReview: MaterialRequest | null = null;
@@ -634,9 +636,11 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
     return materialButton(doc, 'Open Career profile', 'contact-profile', () => open(said => {
       const control = host?.querySelector<HTMLElement>('[data-material-focus="contact-profile"]');
+      host?.querySelector('[data-material-contact-returned]')?.remove();
       if (said) {
         const words = doc.createElement('p');
         words.className = 'supporting';
+        words.dataset.materialContactReturned = '';
         words.textContent = said;
         control?.before(words);
       }
@@ -1079,7 +1083,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       heading.dataset.materialFocus = 'heading';
       const intro = doc.createElement('p');
       intro.className = 'intro';
-      intro.textContent = 'Kareero assembles this starting draft on this device from the facts and narrative you choose. It does not use a model or send a document. The draft can be incomplete.';
+      intro.textContent = 'Kareero assembles this starting draft on this device from the facts and narrative you choose. It does not use a model or send a document. The draft can be incomplete. The name and contact details you saved in Career profile go on it too.';
       const back: HTMLButtonElement = materialButton(doc, 'Back to packet', 'back', () => { retireInputCheck(); options.onBack(); },
         backHeld(), () => preparationHeader?.back === back && section.parentElement === host && !backHeld());
       const lifetime = new AbortController();
@@ -1445,15 +1449,22 @@ export function createCampaignReviewedMaterial(options: Options) {
       appendMaterialText(area, review, narratives);
       const ofSavedDraft = draftOwnsReview(review) ||
         reviewMembership === 'member' && review.draft.request.kind === 'cv';
+      const local = !!review.localLetter;
+      // A draft which could not be read again may hold other details by now.
+      const draftWords = () => {
+        const held = ofSavedDraft && !draftReadUnavailable ? savedDraft?.review.draft : undefined;
+        return { draftHolds: held,
+          remedy: ofSavedDraft ? held ? 'Open the saved CV draft and choose Use my new contact details.'
+              : 'Open the saved CV draft to see which contact details it holds.'
+            : local ? 'Check the local letter direction and prepare the letter again to use them.'
+            : 'Choose what to include, then Review draft text to prepare it again with them.' };
+      };
       area.append(contactNotices.node(doc, {
         key: id, draft: review.draft,
         text: review.localLetter ? localLetterTexts(review.localLetter) : undefined,
-        draftHolds: ofSavedDraft ? savedDraft?.review.draft : undefined,
-        remedy: ofSavedDraft ? savedDraft ? 'Open the saved CV draft and choose Use my new contact details.'
-            : 'Open the saved CV draft to see which contact details it holds.'
-          : review.localLetter ? 'Check the local letter direction and prepare the letter again to use them.'
-          : 'Choose what to include, then Review draft text to prepare it again with them.',
+        ...draftWords(),
       }));
+      sayDraftAgain = () => contactNotices.update(draftWords());
       if (review.localLetter && options.writingPreferences) {
         const selectedReview = review;
         const reader = localDirectionSource(doc, options.writingPreferences, review.localLetter.direction,
@@ -1938,6 +1949,8 @@ export function createCampaignReviewedMaterial(options: Options) {
       : !result.ok && isLaterVersion(result.reason) ? laterVersionWords
       : draftReadUnavailable ? 'The saved CV draft is unavailable. Try checking again.'
       : savedDraft ? 'The saved CV draft is available.' : 'There is no saved CV draft for this selection.';
+    // The return from the editor keeps the page, so its words are said again here.
+    if (returning) sayDraftAgain?.();
     const origin = host?.ownerDocument.activeElement as HTMLElement | null;
     // A draft lookup is independent of the text being entered below it.
     // Replacing an active field can commit an unfinished composition.

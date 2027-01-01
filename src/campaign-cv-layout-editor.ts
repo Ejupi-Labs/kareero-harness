@@ -1,7 +1,7 @@
 import type { CvDraftService, DraftView, FactReference } from './campaign-cv-draft';
 import { validLayoutPreview, type CvLayout, type CvLayoutPreview } from './campaign-cv-layout';
 import type { SavedDocument } from './career-documents';
-import { contactCaption, equalColumnsWords, isLaterVersion, laterVersionWords, markContactLine, twoColumnLines, type DocumentLine } from './document-lines';
+import { contactCaption, equalColumnsWords, isLaterVersion, laterVersionWords, markContactLine, twoColumnLines, mostlyRightToLeft, type DocumentLine } from './document-lines';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl } from './workspace-focus';
 import { mountGraphicalFileDecision, type GraphicalFileReference } from './campaign-cv-graphical-action';
 import { mountCvPhotoEditor, type CvPhotoState } from './campaign-cv-photo-editor';
@@ -208,8 +208,14 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     // puts its header on that side. Only such a CV has equal columns alone.
     const fromRight = !!source.equalColumnsOnly;
     if (fromRight) sheet.dataset.fromRight = '';
+    // Each line reads in its own direction, by the same rule as in the file.
+    const ownDirection = (part: HTMLElement) => {
+      for (const entry of part.querySelectorAll<HTMLElement>('[data-layout-paragraph]')) {
+        entry.dir = mostlyRightToLeft(entry.textContent ?? '') ? 'rtl' : 'auto';
+      }
+    };
     paragraphs(sheet, lines.slice(0, head));
-    if (fromRight) for (const entry of sheet.querySelectorAll<HTMLElement>('[data-layout-paragraph]')) entry.dir = 'auto';
+    if (fromRight) ownDirection(sheet);
     const drawing = element('p');
     drawing.hidden = true;
     sheet.append(drawing);
@@ -225,7 +231,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
         const part = element('div', undefined, 'cv-layout-' + side.toLowerCase());
         part.append(element('h4', side + ' column', 'cv-layout-marker'));
         paragraphs(part, rows);
-        if (fromRight) for (const entry of part.querySelectorAll<HTMLElement>('[data-layout-paragraph]')) entry.dir = 'auto';
+        if (fromRight) ownDirection(part);
         if (!rows.length) part.append(element('span', 'No text starts here in this estimate.', 'hint'));
         grouping.append(part);
       };

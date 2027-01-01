@@ -207,6 +207,20 @@ describe('the pages which show a two-column CV with contact details', () => {
     expect(right.read).toEqual(left.read);
   });
 
+  it('reads a line from the right when most of its letters do, as its file does', async () => {
+    const view = signedView();
+    view.equalColumnsOnly = true;
+    // A Latin name stands first in a line which is mostly Hebrew.
+    const mixed = 'Excel \u05e0\u05d9\u05d4\u05d5\u05dc \u05de\u05dc\u05d0\u05d9 \u05d9\u05d5\u05de\u05d9';
+    const latin = 'Counted \u05de\u05dc\u05d0\u05d9 cartons';
+    view.review.draft.contactDetails!.lines = [mixed, latin];
+    const page = openLayout(view);
+    await page.generate();
+    const direction = (words: string) => page.sheet().find(node => node.textContent === words)!.dir;
+    expect(direction(mixed)).toBe('rtl');
+    expect(direction(latin)).toBe('auto');
+  });
+
   it('looks as before without them and says when only a newer version reads the CV', async () => {
     const view = structuredClone(draftFixture());
     const page = openLayout(view, async () => ({ ok: false, reason: 'later_version' }));
