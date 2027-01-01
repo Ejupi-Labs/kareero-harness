@@ -1,0 +1,416 @@
+//! A browser form keeps its job reserved from filling until the person says that
+//! they did not submit it. Every case runs on one saved job.
+
+use super::super::{
+    application_ways::{Browser, Form, SavedPacket, describe},
+    companion_application::{self as ledger, RequestBinding},
+    delivery_reports::Answer,
+    history,
+    store::Store,
+    types::Result,
+};
+use crate::{
+    reviewed_application::{
+        self as delivery, Approval, Choice, Reported, ReviewedApplication, Selection, WitnessedForm,
+    },
+    vacancy_assessment::EvidenceSource,
+};
+use std::path::Path;
+use uuid::Uuid;
+
+struct Job<'a> {
+    root: &'a Path,
+    selection: &'a Selection,
+    form: &'a WitnessedForm,
+    choices: &'a dyn Fn() -> Vec<Choice>,
+    source: EvidenceSource,
+}
+
+struct Filled {
+    application: ReviewedApplication,
+    form: WitnessedForm,
+    attempt: Uuid,
+    review_digest: String,
+}
+
+impl Job<'_> {
+    fn goal(&self) -> String {
+        self.selection.reference.goal_id.to_string()
+    }
+
+    /// A review of a form which Chrome has just shown.
+    fn review(&self) -> Filled {
+        let mut form = self.form.clone();
+        form.witness = Uuid::new_v4();
+        let application = ReviewedApplication::review(
+            self.root,
+            self.selection.clone(),
+            form.clone(),
+            (self.choices)(),
+        )
+        .unwrap();
+        let view = application.view(self.root).unwrap();
+        let (attempt, review_digest) = (view.attempt_id, view.review_digest.to_owned());
+        Filled {
+            application,
+            form,
+            attempt,
+            review_digest,
+        }
+    }
+
+    fn approval(&self, filled: &Filled) -> Approval {
+        Approval {
+            request_id: Uuid::new_v4(),
+            attempt_id: filled.attempt,
+            expected_revision: self.status(filled).revision,
+            review_digest: filled.review_digest.clone(),
+        }
+    }
+
+    /// Fill a reviewed form. With `written` false Chrome acknowledges no field.
+    fn fill(&self, written: bool) -> Filled {
+        let filled = self.review();
+        let status = filled
+            .application
+            .place(self.root, &filled.form, self.approval(&filled), |_| written)
+            .unwrap();
+        let state = status.attempt.unwrap().state;
+        assert_eq!(
+            state,
+            ["placement_uncertain", "placed"][usize::from(written)]
+        );
+        filled
+    }
+
+    fn status(&self, filled: &Filled) -> delivery::Status {
+        delivery::status(self.root, self.selection.reference.goal_id, filled.attempt).unwrap()
+    }
+
+    fn state(&self, filled: &Filled) -> &'static str {
+        self.status(filled).attempt.unwrap().state
+    }
+
+    fn answered(&self, filled: &Filled) -> Option<Answer> {
+        self.status(filled)
+            .attempt
+            .unwrap()
+            .report
+            .map(|report| match report {
+                Reported::Answered { answer, .. } => answer,
+                Reported::Unreadable => panic!("the report cannot be read"),
+            })
+    }
+
+    fn stop(
+        &self,
+        filled: &Filled,
+        answer: Answer,
+    ) -> std::result::Result<&'static str, &'static str> {
+        delivery::stop(
+            self.root,
+            self.selection.reference.goal_id,
+            self.approval(filled),
+            answer,
+        )
+        .map(|status| status.attempt.unwrap().state)
+        .map_err(|error| error.code)
+    }
+
+    fn write<T>(&self, change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>) -> T {
+        Store::new(self.root).write_history(change).unwrap()
+    }
+
+    fn rows(&self, filled: &Filled) -> i64 {
+        self.write(|tx| {
+            Ok(tx.query_row(
+                "SELECT count(*) FROM submission_sources WHERE attempt=?1",
+                [filled.attempt.to_string()],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    fn answers(&self, filled: &Filled) -> usize {
+        self.write(|tx| {
+            let wire: String = tx.query_row(
+                "SELECT receipt FROM history_requests WHERE operation=?1",
+                [format!("application-report:{}", filled.attempt)],
+                |row| row.get(0),
+            )?;
+            let report: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            Ok(report["answers"].as_array().unwrap().len())
+        })
+    }
+
+    fn forget_reservation(&self, filled: &Filled) {
+        self.write(|tx| {
+            tx.execute(
+                "DELETE FROM submission_sources WHERE attempt=?1",
+                [filled.attempt.to_string()],
+            )?;
+            Ok(())
+        });
+    }
+
+    /// What every send and claim of this job asks, from this goal and another.
+    fn refusals(&self) -> [Option<&'static str>; 2] {
+        let mut elsewhere = self.source.clone();
+        elsewhere.goal_id = Uuid::new_v4().to_string();
+        [&self.source, &elsewhere].map(|source| {
+            Store::new(self.root)
+                .write_history(|tx| {
+                    history::check_application(
+                        self.root,
+                        tx,
+                        source,
+                        super::super::employer_exclusions::Contact::FORM,
+                    )
+                })
+                .err()
+                .map(|error| error.code)
+        })
+    }
+
+    fn reserved(&self) -> bool {
+        let refusals = self.refusals();
+        assert!(
+            refusals == [None; 2] || refusals == [Some("duplicate_application"); 2],
+            "{refusals:?}"
+        );
+        refusals[0].is_some()
+    }
+
+    /// A submission which must be refused before anything is activated.
+    fn submission_is_refused(&self, filled: &Filled) {
+        assert!(
+            filled
+                .application
+                .submit(self.root, &filled.form, self.approval(filled), |_, _| {
+                    panic!("a stopped form was activated")
+                })
+                .is_err()
+        );
+    }
+}
+
+pub(crate) fn exercise(
+    root: &Path,
+    selection: &Selection,
+    form: &WitnessedForm,
+    choices: &dyn Fn() -> Vec<Choice>,
+) {
+    let source = crate::campaign_document_packet::check(root, &selection.packet.clone().into())
+        .unwrap()
+        .unwrap()
+        .source()
+        .clone();
+    let job = Job {
+        root,
+        selection,
+        form,
+        choices,
+        source,
+    };
+    assert!(!job.reserved());
+    a_placement_which_was_not_confirmed(&job);
+    a_placed_form_and_a_corrected_answer(&job);
+    an_approved_form(&job);
+    a_form_of_an_earlier_version(&job);
+    an_unreadable_report(&job);
+    a_claimed_submission(&job);
+    a_submission_and_a_stop_at_once(&job);
+    #[cfg(target_os = "linux")]
+    the_desktop_commands(&job);
+}
+
+fn a_placement_which_was_not_confirmed(job: &Job<'_>) {
+    let filled = job.fill(false);
+    assert_eq!(job.rows(&filled), 1);
+    assert!(job.reserved());
+    // A second form for this job writes nothing into the page.
+    let second = job.review();
+    let refused = second
+        .application
+        .place(job.root, &second.form, job.approval(&second), |_| {
+            panic!("a second form was filled in")
+        })
+        .err()
+        .unwrap();
+    assert_eq!(refused.code, "duplicate_application");
+    ways(job, Form::Filled, true);
+    assert_eq!(
+        job.stop(&filled, Answer::NotSubmitted),
+        Ok("placement_stopped")
+    );
+    assert_eq!(job.rows(&filled), 0);
+    assert!(!job.reserved());
+    ways(job, Form::AttemptRecorded, false);
+    job.submission_is_refused(&filled);
+}
+
+fn ways(job: &Job<'_>, form: Form, recorded: bool) {
+    let operation = job.selection.packet.clone().into();
+    let answer = describe(job.root, &SavedPacket::Documents { operation }, || {
+        Browser::Paired
+    })
+    .unwrap();
+    assert!(answer.form == form);
+    assert_eq!(!answer.earlier.applications.is_empty(), recorded);
+}
+
+fn a_placed_form_and_a_corrected_answer(job: &Job<'_>) {
+    let filled = job.fill(true);
+    assert_eq!(job.answered(&filled), None);
+    assert_eq!(job.stop(&filled, Answer::Submitted), Ok("uncertain"));
+    assert_eq!(
+        (job.rows(&filled), job.answered(&filled)),
+        (1, Some(Answer::Submitted))
+    );
+    assert!(job.reserved());
+    ways(job, Form::AttemptRecorded, true);
+    job.submission_is_refused(&filled);
+    assert_eq!(job.stop(&filled, Answer::Submitted), Ok("uncertain"));
+    assert_eq!(job.answers(&filled), 1);
+    assert_eq!(job.stop(&filled, Answer::NotSure), Ok("uncertain"));
+    assert_eq!((job.answers(&filled), job.rows(&filled)), (2, 1));
+    assert_eq!(job.stop(&filled, Answer::NotSubmitted), Ok("stopped"));
+    assert_eq!((job.answers(&filled), job.rows(&filled)), (3, 0));
+    assert_eq!(job.answered(&filled), Some(Answer::NotSubmitted));
+    assert!(!job.reserved());
+    for answer in [Answer::NotSubmitted, Answer::Submitted, Answer::NotSure] {
+        assert_eq!(job.stop(&filled, answer), Err("mandate_unavailable"));
+    }
+    assert_eq!(job.answers(&filled), 3);
+}
+
+fn an_approved_form(job: &Job<'_>) {
+    let filled = job.fill(true);
+    let goal = job.goal();
+    let binding = ledger::status(job.root, &goal, filled.attempt)
+        .unwrap()
+        .receipt
+        .unwrap()
+        .binding;
+    let request = RequestBinding::from(job.approval(&filled));
+    ledger::approve(job.root, &goal, &request, binding.clone()).unwrap();
+    assert_eq!(job.state(&filled), "approved");
+    assert_eq!(job.stop(&filled, Answer::NotSure), Ok("uncertain"));
+    assert!(job.reserved());
+    let claim = RequestBinding::from(job.approval(&filled));
+    let refused = ledger::claim(job.root, &goal, &claim, || Ok(binding)).unwrap_err();
+    assert_eq!(refused.code, "mandate_unavailable");
+    assert_eq!(job.stop(&filled, Answer::NotSubmitted), Ok("stopped"));
+    assert!(!job.reserved());
+}
+
+fn a_form_of_an_earlier_version(job: &Job<'_>) {
+    for (answer, state) in [
+        (Answer::Submitted, "uncertain"),
+        (Answer::NotSubmitted, "stopped"),
+    ] {
+        let filled = job.fill(true);
+        // Earlier versions reserved the job at submission only.
+        job.forget_reservation(&filled);
+        assert!(!job.reserved());
+        assert_eq!(job.stop(&filled, answer), Ok(state));
+        assert_eq!(job.rows(&filled), i64::from(answer == Answer::Submitted));
+        assert_eq!(job.reserved(), answer == Answer::Submitted);
+        job.forget_reservation(&filled);
+    }
+}
+
+fn an_unreadable_report(job: &Job<'_>) {
+    let filled = job.fill(true);
+    assert_eq!(job.stop(&filled, Answer::Submitted), Ok("uncertain"));
+    job.write(|tx| {
+        tx.execute(
+            "UPDATE history_requests SET digest=?2 WHERE operation=?1",
+            [
+                format!("application-report:{}", filled.attempt),
+                "0".repeat(64),
+            ],
+        )?;
+        Ok(())
+    });
+    let report = job.status(&filled).attempt.unwrap().report;
+    assert!(matches!(report, Some(Reported::Unreadable)));
+    assert_eq!(
+        job.stop(&filled, Answer::NotSubmitted),
+        Err("mandate_unavailable")
+    );
+    assert_eq!((job.state(&filled), job.rows(&filled)), ("uncertain", 1));
+    job.forget_reservation(&filled);
+}
+
+fn a_claimed_submission(job: &Job<'_>) {
+    let filled = job.fill(true);
+    let status = filled
+        .application
+        .submit(job.root, &filled.form, job.approval(&filled), |_, _| None)
+        .unwrap();
+    assert_eq!(status.attempt.unwrap().state, "uncertain");
+    for answer in [Answer::NotSubmitted, Answer::Submitted, Answer::NotSure] {
+        assert_eq!(job.stop(&filled, answer), Err("mandate_unavailable"));
+    }
+    assert_eq!(job.answered(&filled), None);
+    assert_eq!((job.state(&filled), job.rows(&filled)), ("uncertain", 1));
+    job.forget_reservation(&filled);
+}
+
+fn a_submission_and_a_stop_at_once(job: &Job<'_>) {
+    for _ in 0..4 {
+        let filled = job.fill(true);
+        let (submission, stop) = (job.approval(&filled), job.approval(&filled));
+        let (root, goal) = (job.root, job.selection.reference.goal_id);
+        let mut activated = false;
+        let stopped = std::thread::scope(|scope| {
+            let stopping =
+                scope.spawn(|| delivery::stop(root, goal, stop, Answer::NotSubmitted).is_ok());
+            let _ = filled
+                .application
+                .submit(root, &filled.form, submission, |_, _| {
+                    activated = true;
+                    None
+                });
+            stopping.join().unwrap()
+        });
+        assert!(!(stopped && activated), "a stopped form was also submitted");
+        if stopped {
+            assert_eq!((job.state(&filled), job.rows(&filled)), ("stopped", 0));
+        } else {
+            assert_eq!(job.rows(&filled), 1);
+        }
+        job.forget_reservation(&filled);
+        // A form neither stopped nor submitted stays, and is stopped now.
+        if !stopped && !activated {
+            job.stop(&filled, Answer::NotSubmitted).unwrap();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn the_desktop_commands(job: &Job<'_>) {
+    use crate::companion_delivery_commands::command;
+    let filled = job.fill(true);
+    let session = command(
+        job.root,
+        "get_companion_application_session",
+        serde_json::Value::Null,
+    )
+    .unwrap();
+    assert_eq!(session, serde_json::json!({"busy":false,"open":null}));
+    let approval = job.approval(&filled);
+    let stopped = command(
+        job.root,
+        "stop_companion_application",
+        serde_json::json!({
+            "goalId": job.goal(), "answer": "not_submitted", "approval": approval,
+        }),
+    )
+    .unwrap();
+    assert_eq!(stopped["attempt"]["state"], "stopped");
+    assert_eq!(stopped["attempt"]["report"]["state"], "answered");
+    assert_eq!(stopped["attempt"]["report"]["answer"], "not_submitted");
+    assert!(!job.reserved());
+}

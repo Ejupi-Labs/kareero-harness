@@ -1137,6 +1137,8 @@ mod tests {
         GoalsLostSubmitting,
         /// The provider's confirmation cannot be saved.
         ConfirmationNotSaved,
+        /// Forms are filled, stopped and submitted in every order.
+        FilledForms,
     }
 
     fn exercise_bound_claim(root: &Path, inspection: CurrentInspection, delivery: Option<Journey>) {
@@ -1238,6 +1240,11 @@ mod tests {
     fn reviewed_companion_delivery_verifies_placement_and_settles_only_a_matching_receipt() {
         exercise_official_channel(Some(Journey::Confirmed));
         exercise_official_channel(Some(Journey::UnmatchedReceipt));
+    }
+
+    #[test]
+    fn a_filled_form_keeps_its_job_reserved_until_the_person_answers() {
+        exercise_official_channel(Some(Journey::FilledForms));
     }
 
     #[test]
@@ -1413,6 +1420,10 @@ mod tests {
         crate::goal_agent::tests::allow_employer_again(root, reference.goal_id, excluded);
         #[cfg(target_os = "linux")]
         assert_ne!(open_form(), "employer_excluded");
+        if journey == Journey::FilledForms {
+            crate::goal_agent::tests::filled_forms::exercise(root, &selection, &form, &choices);
+            return;
+        }
         assert!(
             ReviewedApplication::review(root, selection.clone(), form.clone(), Vec::new()).is_err()
         );

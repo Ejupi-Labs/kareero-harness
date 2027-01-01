@@ -8,6 +8,7 @@ mod employer_reply_journey;
 mod excluded_employers;
 #[cfg(target_os = "linux")]
 mod expiring_batch_transport;
+pub(crate) mod filled_forms;
 #[path = "network_mail_journey.rs"]
 mod network_mail_journey;
 mod saved_answers;
@@ -2599,8 +2600,13 @@ pub(crate) fn exercise_companion_claim(
         )
         .is_err()
     );
-    let stopped =
-        companion_application::stop(root, &goal, &stop_request(placement.revision)).unwrap();
+    let stopped = companion_application::stop(
+        root,
+        &goal,
+        &stop_request(placement.revision),
+        super::delivery_reports::Answer::NotSubmitted,
+    )
+    .unwrap();
     assert_eq!(stopped.receipt.unwrap().state, State::PlacementStopped);
     {
         use super::application_ways::{SavedPacket, describe};

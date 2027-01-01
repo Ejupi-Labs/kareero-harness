@@ -801,6 +801,8 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
             "get_companion_application_status",
             "manage_companion_connection",
             "manage_companion_application",
+            "stop_companion_application",
+            "get_companion_application_session",
         ])
     );
     assert!(allowed.is_subset(&registered_main_commands()));

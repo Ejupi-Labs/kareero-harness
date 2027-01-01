@@ -857,6 +857,8 @@ pub fn run() {
             companion_delivery_commands::get_companion_application_context,
             companion_delivery_commands::manage_companion_connection,
             companion_delivery_commands::manage_companion_application,
+            companion_delivery_commands::stop_companion_application,
+            companion_delivery_commands::get_companion_application_session,
             vacancy_commands::list_assessment_postings,
             vacancy_commands::preview_vacancy_assessment,
             vacancy_commands::save_vacancy_assessment,
