@@ -1,4 +1,5 @@
 use super::{
+    delivery_reports::{self, Job},
     employer_exclusions::{self, Contact},
     store::{self, Store, sha_hex},
     types::{AgentError, Result, unavailable, uuid},
@@ -603,7 +604,10 @@ fn check_other_applications(
             AND NOT (attempt IS ?4 AND goal=?5 AND channel='portal' AND settled=0))",
         params![posting, url, alias, own, source.goal_id], |row| row.get(0),
     )?;
-    if duplicate {
+    let sent_form =
+        !delivery_reports::sent_forms(tx, Some(&posting), &[url.clone(), alias.clone()])?
+            .is_empty();
+    if duplicate || sent_form {
         return Err(AgentError::new("duplicate_application"));
     }
     if store::prior_delivery_from_sessions(tx, &posting)? {
@@ -672,7 +676,7 @@ pub(super) fn claim_filled_form(
     attempt: &str,
 ) -> Result<()> {
     check_other_applications(root, tx, source, Contact::FORM, Some(attempt))?;
-    reserve_form(tx, source, attempt)?;
+    reserve_form(tx, Some(source), attempt)?;
     let own: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE attempt=?1 AND goal=?2 AND channel='portal' AND settled=0)",
         params![attempt, source.goal_id],
@@ -686,24 +690,43 @@ pub(super) fn claim_filled_form(
 
 /// Keep the job of a browser form reserved, without asking whether it may be
 /// applied for: the form may already have been sent. A job which another
-/// attempt holds stays with that one.
+/// attempt holds stays with that one. Returns the job of the form, which its
+/// reservation names, or its saved documents when it has none.
 pub(super) fn reserve_form(
     tx: &Transaction<'_>,
-    source: &crate::vacancy_assessment::EvidenceSource,
+    source: Option<&crate::vacancy_assessment::EvidenceSource>,
     attempt: &str,
-) -> Result<()> {
-    let posting = super::tools::posting_identity(source)?;
-    let url = owned_publication(source).as_deref().and_then(url_key);
+) -> Result<Job> {
     store::ensure_history(tx)?;
+    let reserved = tx
+        .query_row(
+            "SELECT posting_key,url_key FROM submission_sources WHERE attempt=?1",
+            [attempt],
+            |row| {
+                Ok(Job {
+                    posting: row.get(0)?,
+                    url: row.get(1)?,
+                })
+            },
+        )
+        .optional()?;
+    if let Some(job) = reserved {
+        return Ok(job);
+    }
+    let source = source.ok_or_else(unavailable)?;
+    let job = Job {
+        posting: super::tools::posting_identity(source)?,
+        url: owned_publication(source).as_deref().and_then(url_key),
+    };
     insert_reservation(
         tx,
-        &posting,
-        url.as_deref(),
+        &job.posting,
+        job.url.as_deref(),
         attempt,
         &source.goal_id,
         "portal",
     )?;
-    Ok(())
+    Ok(job)
 }
 
 /// The person did not submit this filled form, and Kareero did not either.

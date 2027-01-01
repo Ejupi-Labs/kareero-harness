@@ -113,7 +113,7 @@ export function gmailNotice(ways: ApplicationWays) {
   return { usable: usableGmail(state), text: gmailSentences[state] };
 }
 
-const samePacket = (listed: Listed, packet: SavedPacket) => listed.listed === 'form_page' && packet.kind === 'documents' &&
+export const samePacket = (listed: Listed, packet: SavedPacket) => listed.listed === 'form_page' && packet.kind === 'documents' &&
   listed.packet.packetVersionId === packet.operation.packetVersionId;
 
 const buttonLabels: Record<Listed['listed'], string | null> = {

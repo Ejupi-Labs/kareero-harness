@@ -3,7 +3,7 @@
 use super::{
     companion_application::State as FormState,
     companion_delivery::{self, PacketContextInput},
-    gmail_mandate, history,
+    delivery_reports, gmail_mandate, history,
     store::Store,
     tools,
     types::{AgentError, DeliveryStatus, Result, Session, unavailable},
@@ -770,6 +770,18 @@ fn read_history(db: &Connection, job: &Job, found: &mut History) -> Result<()> {
             })
         })? {
             found.rows.push(row?);
+        }
+        // A form which may have been submitted, without the reservation.
+        for (goal, attempt) in delivery_reports::sent_forms(db, posting, &job.addresses)? {
+            if !found.rows.iter().any(|row| row.attempt == attempt) {
+                found.rows.push(Row {
+                    attempt,
+                    goal,
+                    mail: false,
+                    confirmed: false,
+                    approval: false,
+                });
+            }
         }
         match history::check_delivery(db, posting.unwrap_or_default(), job.publication.as_deref()) {
             Ok(()) => {}

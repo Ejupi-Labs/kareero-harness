@@ -153,6 +153,37 @@ impl Job<'_> {
         });
     }
 
+    /// Forget the reservation and the report, so that the next case starts with
+    /// a free job.
+    fn forget(&self, filled: &Filled) {
+        self.forget_reservation(filled);
+        self.write(|tx| {
+            tx.execute(
+                "DELETE FROM history_requests WHERE operation=?1",
+                [format!("application-report:{}", filled.attempt)],
+            )?;
+            Ok(())
+        });
+    }
+
+    /// Another Gmail send takes the reservation, which the job does not have.
+    fn claim_mail(&self) -> String {
+        let attempt = Uuid::new_v4().to_string();
+        let mut source = self.source.clone();
+        source.goal_id = Uuid::new_v4().to_string();
+        self.write(|tx| {
+            history::claim_application(
+                self.root,
+                tx,
+                &source,
+                &attempt,
+                history::SubmissionChannel::Mail,
+                super::super::employer_exclusions::Contact::FORM,
+            )
+        });
+        attempt
+    }
+
     /// What every send and claim of this job asks, from this goal and another.
     fn refusals(&self) -> [Option<&'static str>; 2] {
         let mut elsewhere = self.source.clone();
@@ -217,6 +248,9 @@ pub(crate) fn exercise(
     a_placed_form_and_a_corrected_answer(&job);
     an_approved_form(&job);
     a_form_of_an_earlier_version(&job);
+    a_reported_form_while_a_second_form_holds_the_job(&job);
+    a_reported_form_while_a_mail_send_holds_the_job(&job);
+    saved_documents_which_cannot_be_read(&job);
     an_unreadable_report(&job);
     a_claimed_submission(&job);
     a_submission_and_a_stop_at_once(&job);
@@ -249,6 +283,7 @@ fn a_placement_which_was_not_confirmed(job: &Job<'_>) {
     job.submission_is_refused(&filled);
 }
 
+#[track_caller]
 fn ways(job: &Job<'_>, form: Form, recorded: bool) {
     let operation = job.selection.packet.clone().into();
     let answer = describe(job.root, &SavedPacket::Documents { operation }, || {
@@ -316,8 +351,70 @@ fn a_form_of_an_earlier_version(job: &Job<'_>) {
         assert_eq!(job.stop(&filled, answer), Ok(state));
         assert_eq!(job.rows(&filled), i64::from(answer == Answer::Submitted));
         assert_eq!(job.reserved(), answer == Answer::Submitted);
-        job.forget_reservation(&filled);
+        job.forget(&filled);
     }
+}
+
+fn a_reported_form_while_a_second_form_holds_the_job(job: &Job<'_>) {
+    let earlier = job.fill(true);
+    job.forget_reservation(&earlier);
+    let second = job.fill(true);
+    assert_eq!(job.stop(&earlier, Answer::Submitted), Ok("uncertain"));
+    assert_eq!((job.rows(&earlier), job.rows(&second)), (0, 1));
+    // The second form may have been submitted by nobody; it stays unsubmitted.
+    job.submission_is_refused(&second);
+    assert_eq!(job.stop(&second, Answer::NotSubmitted), Ok("stopped"));
+    assert_eq!(job.rows(&second), 0);
+    assert!(job.reserved());
+    ways(job, Form::AttemptRecorded, true);
+    assert_eq!(job.stop(&earlier, Answer::NotSubmitted), Ok("stopped"));
+    assert!(!job.reserved());
+    job.forget(&earlier);
+}
+
+fn a_reported_form_while_a_mail_send_holds_the_job(job: &Job<'_>) {
+    let earlier = job.fill(true);
+    job.forget_reservation(&earlier);
+    let mail = job.claim_mail();
+    assert_eq!(job.stop(&earlier, Answer::NotSure), Ok("uncertain"));
+    assert_eq!(job.rows(&earlier), 0);
+    // The email was proved not sent; the form may still have been.
+    job.write(|tx| history::settle_mail(tx, &mail, false));
+    assert!(job.reserved());
+    job.forget(&earlier);
+    assert!(!job.reserved());
+}
+
+/// A form with its reservation is stopped without its saved documents; one
+/// without a reservation needs them to name the job.
+fn saved_documents_which_cannot_be_read(job: &Job<'_>) {
+    let reserved = job.fill(true);
+    let saved = job.root.join("campaign-document-packets.sqlite3");
+    let away = job.root.join("documents-away");
+    std::fs::rename(&saved, &away).unwrap();
+    std::fs::create_dir(&saved).unwrap();
+    assert_eq!(job.stop(&reserved, Answer::Submitted), Ok("uncertain"));
+    assert_eq!(job.rows(&reserved), 1);
+    job.forget_reservation(&reserved);
+    // The report alone keeps the job.
+    std::fs::remove_dir(&saved).unwrap();
+    std::fs::rename(&away, &saved).unwrap();
+    assert!(job.reserved());
+    job.forget(&reserved);
+
+    let earlier = job.fill(true);
+    job.forget_reservation(&earlier);
+    std::fs::rename(&saved, &away).unwrap();
+    std::fs::create_dir(&saved).unwrap();
+    assert_eq!(
+        job.stop(&earlier, Answer::Submitted),
+        Err("store_unavailable")
+    );
+    std::fs::remove_dir(&saved).unwrap();
+    std::fs::rename(&away, &saved).unwrap();
+    assert_eq!(job.state(&earlier), "placed");
+    assert_eq!(job.stop(&earlier, Answer::NotSubmitted), Ok("stopped"));
+    job.forget(&earlier);
 }
 
 fn an_unreadable_report(job: &Job<'_>) {
@@ -340,7 +437,10 @@ fn an_unreadable_report(job: &Job<'_>) {
         Err("mandate_unavailable")
     );
     assert_eq!((job.state(&filled), job.rows(&filled)), ("uncertain", 1));
+    // The damaged report still names its job.
     job.forget_reservation(&filled);
+    assert!(job.reserved());
+    job.forget(&filled);
 }
 
 fn a_claimed_submission(job: &Job<'_>) {

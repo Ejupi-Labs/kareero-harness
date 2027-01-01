@@ -32,6 +32,14 @@ pub(crate) struct Entry {
     pub at: String,
 }
 
+/// The job of an attempt, by the keys under which it is reserved.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Job {
+    pub posting: String,
+    pub url: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Report {
@@ -39,6 +47,9 @@ struct Report {
     attempt: String,
     route: Route,
     answers: Vec<Entry>,
+    /// Set once the application may have been sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job: Option<Job>,
 }
 
 /// What is saved about one attempt.
@@ -96,6 +107,7 @@ pub(super) fn add(
     attempt: &str,
     route: Route,
     answer: Answer,
+    job: Option<Job>,
 ) -> Result<()> {
     let mut report = load(tx, goal, attempt)?
         .flatten()
@@ -104,6 +116,7 @@ pub(super) fn add(
             attempt: attempt.into(),
             route,
             answers: Vec::new(),
+            job: None,
         });
     if report
         .answers
@@ -113,10 +126,62 @@ pub(super) fn add(
         return Ok(());
     }
     report.answers.push(Entry { answer, at: now()? });
+    report.job = report.job.take().or(job);
     let wire = serde_json::to_string(&report).map_err(|_| unavailable())?;
     tx.execute(
         "INSERT OR REPLACE INTO history_requests VALUES (?1,?2,?3)",
         params![key(attempt), sha_hex(wire.as_bytes()), wire],
     )?;
     Ok(())
+}
+
+/// The filled forms which the person may have submitted for this job, each as
+/// its goal and attempt. They refuse another application also while another
+/// attempt holds the reservation, and after that one gave it back. A report
+/// whose digest does not match still refuses the job which it names. The history
+/// must have the tables of saved reservations.
+pub(super) fn sent_forms(
+    conn: &Connection,
+    posting: Option<&str>,
+    addresses: &[Option<String>; 2],
+) -> Result<Vec<(String, String)>> {
+    // Reports are found by a range of their names: the reader of the history
+    // allows only a few SQL functions, and pattern matching is not one of them.
+    let mut query = conn.prepare(
+        "SELECT CASE WHEN typeof(digest)='text' THEN digest END,
+                CASE WHEN typeof(receipt)='text' THEN receipt END
+         FROM history_requests
+         WHERE operation >= 'application-report:' AND operation < 'application-report;'",
+    )?;
+    let rows = query.query_map([], |row| {
+        Ok((
+            row.get::<_, Option<String>>(0)?,
+            row.get::<_, Option<String>>(1)?,
+        ))
+    })?;
+    let mut found = Vec::new();
+    for row in rows {
+        let (digest, Some(wire)) = row? else {
+            continue;
+        };
+        let Ok(report) = serde_json::from_str::<Report>(&wire) else {
+            continue;
+        };
+        let same = report.job.as_ref().is_some_and(|job| {
+            posting == Some(job.posting.as_str())
+                || job
+                    .url
+                    .as_ref()
+                    .is_some_and(|url| addresses.iter().flatten().any(|own| own == url))
+        });
+        let not_sent = digest == Some(sha_hex(wire.as_bytes()))
+            && report
+                .answers
+                .last()
+                .is_some_and(|last| last.answer == Answer::NotSubmitted);
+        if same && report.route == Route::FilledForm && !not_sent {
+            found.push((report.goal, report.attempt));
+        }
+    }
+    Ok(found)
 }

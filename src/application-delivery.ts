@@ -1,7 +1,7 @@
 import { asksAboutEmployer, createEmployerAnswer, createNeverApply } from './never-apply';
 import { endsBrowserForms, formRefusal, isFormRefusal, oldCheckNotice, type FormRefusal } from './browser-form-refusals';
 import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
-import { earlierApplication, gmailNotice, mountApplicationWays, packetPageLinks, type Listed, type PacketPageLinks, type WaysAdapter } from './application-ways';
+import { earlierApplication, gmailNotice, mountApplicationWays, packetPageLinks, samePacket, type Listed, type PacketPageLinks, type WaysAdapter } from './application-ways';
 import { revealWorkspaceControl } from './workspace-focus';
 import { holdOpenWording, holdTypedForm } from './unsaved-wording-departure';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
@@ -579,7 +579,10 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   // The ways decide which buttons the words on screen may name.
   function waysRead() {
     const answer = panel?.answer();
-    if (answer) named = answer.earlier.applications.length > 0;
+    // The entry of a form of these documents which is filled and not submitted is
+    // this form itself, not another application.
+    if (answer) named = answer.earlier.applications.some(listed =>
+      !(answer.form.state === 'filled' && samePacket(listed, thisPacket)));
     vacancy?.redraw();
     const reason = answer ? gmailNotice(answer).text : '';
     emailReason.textContent = reason;

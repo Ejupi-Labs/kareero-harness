@@ -48,6 +48,9 @@ pub(crate) struct Sessions<H> {
     pub(super) host: Mutex<Option<H>>,
     /// Kept outside that lock, so that it can be read while a command runs.
     open: Mutex<Option<OpenForm>>,
+    /// Held while the host lock is tried, so that the moment a lookup holds it
+    /// is not taken for a running command.
+    looking: Mutex<()>,
 }
 
 impl<H> Default for Sessions<H> {
@@ -55,6 +58,7 @@ impl<H> Default for Sessions<H> {
         Self {
             host: Mutex::new(None),
             open: Mutex::new(None),
+            looking: Mutex::new(()),
         }
     }
 }
@@ -82,8 +86,13 @@ impl<H: FormHost> Sessions<H> {
         *self.open() = None;
     }
 
+    fn looking(&self) -> MutexGuard<'_, ()> {
+        self.looking.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
     /// Answers at once, also while a command runs.
     pub(super) fn lookup(&self) -> Lookup {
+        let _looking = self.looking();
         let (busy, ended) = match self.host.try_lock() {
             Ok(mut host) => (false, !host.as_mut().is_some_and(H::active)),
             Err(TryLockError::WouldBlock) => (true, false),
@@ -102,12 +111,14 @@ impl<H: FormHost> Sessions<H> {
         attempt: Uuid,
         settle: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
+        let looking = self.looking();
         let mut host = match self.host.try_lock() {
             Ok(host) => host,
             Err(TryLockError::WouldBlock) => return Err(Error::new("form_busy")),
             // A command failed inside the host; it is ended below like any other.
             Err(TryLockError::Poisoned(held)) => held.into_inner(),
         };
+        drop(looking);
         if self
             .open()
             .as_ref()

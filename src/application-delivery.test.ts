@@ -1236,7 +1236,7 @@ const unconfirmedEarlier = () => campaignWays({ earlier: {
   applications: [{ ...otherEarlier, confirmed: false }], complete: true } });
 
 /** The page with the ways, and a vacancy check whose press reads the ways again. */
-function rereadingDelivery(respond: (command: DeliveryCommand) => DeliveryState, ways: () => ApplicationWays,
+function rereadingDelivery(respond: (command: DeliveryCommand) => DeliveryState | Promise<DeliveryState>, ways: () => ApplicationWays,
   found: 'changed' | null = null) {
   let recent = false;
   const answer = () => ({ checkedAt: 1, recent, found, host: 'jobs.example', sourceUrl: 'https://jobs.example/posting' });
@@ -1247,11 +1247,26 @@ function rereadingDelivery(respond: (command: DeliveryCommand) => DeliveryState,
   providePacketPageLinks(root, { canOpen: () => true, open: vi.fn() });
   close = mountApplicationDelivery(root, { packet, vacancyCheck: vacancyCheck as unknown as VacancyCheckAdapter,
     ways: { read: async () => ways(), openPosting: async () => {} },
-    deliver: async (context, command) => ({ context, state: respond(command) }), onReviewEmail: vi.fn(),
+    deliver: async (context, command) => ({ context, state: await respond(command) }), onReviewEmail: vi.fn(),
     onBack: vi.fn(), onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(40), deadlineMs: 100 }).dispose;
 }
 
 const namesNothing = () => campaignWays({ earlier: { applications: [], complete: false } });
+
+it('does not take its own filled form for an application recorded elsewhere', async () => {
+  let placed = false;
+  const own = { listed: 'form_page' as const, goalId: id(3), goalTitle: 'Synthetic goal', confirmed: false, packet: packet.operation };
+  const respond = refusedSubmission('vacancy_check_needed', () => ({ kind: 'ready' }));
+  rereadingDelivery(command => {
+    if (command.action === 'place') placed = true;
+    return respond(command);
+  }, () => placed ? campaignWays({ form: { state: 'filled' }, earlier: { applications: [own], complete: true } }) : campaignWays());
+  await submit();
+  named('Check this vacancy again').click();
+  await flush();
+  expect(feedback()).toContain('submit it there yourself');
+  expect(feedback()).not.toContain('already recorded');
+});
 
 it.each(['ready', 'unsupported', 'not_available'] as const)(
   'keeps the named application on %s when later reads cannot see it', async kind => {

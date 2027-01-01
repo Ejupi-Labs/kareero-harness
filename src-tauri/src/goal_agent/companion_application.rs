@@ -390,11 +390,13 @@ pub(crate) fn stop(
     let request_id = request.request_id.to_string();
     let attempt = request.attempt_id.to_string();
     // A form which may have been sent keeps its job reserved, also when an
-    // earlier version filled it without a reservation.
+    // earlier version filled it without a reservation. Only that one needs the
+    // saved documents, so a failure to read them is not yet a refusal.
     let source = match status(root, goal, request.attempt_id)?.receipt {
         Some(row) if answer != Answer::NotSubmitted => {
             campaign_document_packet::check(root, &row.binding.packet)
-                .map_err(|_| unavailable())?
+                .ok()
+                .flatten()
                 .map(|saved| saved.source().clone())
         }
         _ => None,
@@ -424,14 +426,15 @@ pub(crate) fn stop(
                 }
                 _ => return Err(AgentError::new("mandate_unavailable")),
             };
-            if answer == Answer::NotSubmitted {
+            let job = if answer == Answer::NotSubmitted {
                 history::release_form(tx, &attempt)?;
                 item.state = stopped;
+                None
             } else {
-                history::reserve_form(tx, source.as_ref().ok_or_else(unavailable)?, &attempt)?;
                 item.state = State::Uncertain;
-            }
-            delivery_reports::add(tx, goal, &attempt, Route::FilledForm, answer)
+                Some(history::reserve_form(tx, source.as_ref(), &attempt)?)
+            };
+            delivery_reports::add(tx, goal, &attempt, Route::FilledForm, answer, job)
         },
     )?;
     Ok(read_record(change.session, request.attempt_id))
