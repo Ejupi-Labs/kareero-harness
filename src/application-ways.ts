@@ -21,7 +21,7 @@ const gmailSentences = {
   unsupported_attachments: 'Gmail sending cannot take these files. It takes at most 8 PDF or Word files, 10 MB together, whose names use only plain Latin letters, digits, spaces and common signs, without a semicolon or a quotation mark.',
   documents_local: 'These documents include an edited copy which stays on this computer.',
   campaign_packet_needed: 'This vacancy comes from an official source, so Gmail needs documents saved from a search for it.',
-  unreadable: 'Kareero could not read what it needs to offer Gmail.',
+  unreadable: 'Kareero could not read the saved job or its documents, so it cannot offer Gmail.',
 };
 export type GmailState = keyof typeof gmailSentences;
 const usableGmail = (state: GmailState) => state === 'ready' || state === 'unverified_address';
@@ -136,8 +136,8 @@ export function earlierApplication(listed: Listed, goalId: string, packet: Saved
     goal_applications: `It is listed under Applications of ${goal}.`,
     gmail_approvals: `It is listed under Manage Gmail approvals of ${goal}.`,
     test_portal_applications: 'It is a test portal attempt, listed under Applications.',
-    form_page: samePacket(listed, packet) ? 'It went through the browser form of these saved documents.'
-      : `It went through a browser form of ${goal}, from other saved documents. No list shows it.`,
+    form_page: samePacket(listed, packet) ? 'The browser form of these saved documents was used for it.'
+      : `A browser form of ${goal}, from other saved documents, was used for it. No list shows it.`,
     unlisted: `Kareero keeps this job reserved for ${goal}, and no list shows the attempt.`,
   }[listed.listed];
   const button = !samePacket(listed, packet) && links?.canOpen(listed) ? buttonLabels[listed.listed] : null;
@@ -167,6 +167,7 @@ export function mountApplicationWays(doc: Document, options: Options) {
   let ways: ApplicationWays | null = null;
   let failed = false;
   let reading = 0;
+  let named: Listed[] = [];
   let disposed = false;
   let outcome = '';
   const status = doc.createElement('p');
@@ -220,7 +221,10 @@ export function mountApplicationWays(doc: Document, options: Options) {
         }
       });
     }
-    if (!complete) nodes.push(text('Kareero could not read every record, so there may be an earlier application it cannot show here.'));
+    if (!complete) {
+      nodes.push(text('Kareero could not read every record, so there may be an earlier application it cannot show here.' +
+        (applications.length ? '' : ' First check whether you have applied for this job already.')));
+    }
     return nodes;
   }
 
@@ -283,6 +287,11 @@ export function mountApplicationWays(doc: Document, options: Options) {
     try { answer = await options.adapter.read(options.packet); }
     catch { /* The page says that the ways could not be read. */ }
     if (disposed || current !== reading) return;
+    // A read which cannot see every record takes back nothing which was named.
+    if (answer && !answer.earlier.complete && !answer.earlier.applications.length) {
+      answer = { ...answer, earlier: { complete: false, applications: named } };
+    }
+    if (answer) named = answer.earlier.applications;
     ways = answer;
     failed = !answer;
     draw();

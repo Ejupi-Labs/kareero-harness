@@ -3219,6 +3219,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   function applicationForm(state: AgentSnapshot) {
     const parent = section('Applications', 'agent-applications');
+    // A packet page leads here when it names an application of this goal.
+    parent.querySelector('h2')!.dataset.agentFocus = 'applications-heading';
     if (options.gmailApprovals) {
       parent.append(actions(exitButton('Manage Gmail approvals', 'open-gmail-approvals', departure(options.gmailApprovals))));
     }

@@ -6,7 +6,7 @@ from pathlib import Path
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "check.yml"
 PARTS = {
-    "linux": {"linux-native", "linux-lint", "linux-saved-criteria-count"},
+    "linux": {"linux-native", "linux-tests-needing-their-own-build", "linux-lint", "linux-saved-criteria-count"},
     "windows": {"windows-arm64", "windows-script-tests"},
     "accounts": {"applicant-account-part", "applicant-account"},
     "interface": {"interface-tests-linux", "every-test-is-run"},

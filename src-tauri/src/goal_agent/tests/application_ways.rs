@@ -2,10 +2,17 @@ use super::captured_packet_attachments::{attach_capture, save, stored_tree};
 use super::saved_manual_listings::{manual, manual_id};
 use super::*;
 use crate::{
+    application_actions::{self, ApplicationForm},
+    application_commands,
     application_packet::{PacketVersion, VersionId},
-    goal_agent::application_ways::{
-        ApplicationWays, Browser, Form, Gmail, Listed, Portal, PortalAttempt, Posting, SavedPacket,
-        Sent, describe, open_posting,
+    career_documents::{DocumentStore, inspect_history_document},
+    career_history::inspect_history,
+    goal_agent::{
+        application_ways::{
+            ApplicationWays, Browser, Form, Gmail, Listed, Portal, PortalAttempt, Posting,
+            SavedPacket, Sent, describe, open_posting, version_gmail,
+        },
+        history,
     },
 };
 use std::fs;
@@ -195,6 +202,188 @@ fn a_captured_packet_opens_its_saved_address_and_tells_the_portal_pairings_apart
     assert!(changed.gmail == Gmail::DocumentsChanged);
     fs::remove_file(&pairing).unwrap();
     assert!(ways(&f, &packet).test_portal.state == Portal::NotPaired);
+}
+
+/// Pair the controlled test portal of this computer.
+fn pair(f: &Fixture) {
+    let pairing = f.root().join("controlled-portal.json");
+    fs::write(
+        &pairing,
+        serde_json::json!({
+            "version":1,"destinationId":new_id(),"port":40000,"token":"0".repeat(64),
+            "certificate":crate::controlled_portal::PORTAL_CERTIFICATE,"requireCheckpoint":false,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&pairing, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+#[test]
+fn a_saved_job_which_cannot_be_read_is_not_changed_documents() {
+    let f = Fixture::new();
+    f.fact(None, "Independent synthetic research.");
+    let application = f.review(FIRST, "fixture/ways-lost-job");
+    let packet = reviewed(&application, FIRST);
+    pair(&f);
+    let store = f.root().join("goal-vacancies.sqlite3");
+    let saved = fs::read(&store).unwrap();
+    assert!(ways(&f, &packet).gmail == Gmail::UnverifiedAddress);
+    for broken in [Some(&b"not a store"[..]), Some(&[]), None] {
+        match broken {
+            Some(bytes) => fs::write(&store, bytes).unwrap(),
+            None => fs::remove_file(&store).unwrap(),
+        }
+        // `ways` also asserts that every file stays byte for byte the same.
+        let read = ways(&f, &packet);
+        assert!(read.gmail == Gmail::Unreadable);
+        assert!(read.test_portal.state == Portal::NotOffered);
+        fs::write(&store, &saved).unwrap();
+    }
+}
+
+#[test]
+fn a_test_portal_attempt_is_recorded_and_named() {
+    let f = Fixture::new();
+    f.fact(None, "Independent synthetic research.");
+    let application = f.review(FIRST, "fixture/ways-portal");
+    let packet = reviewed(&application, FIRST);
+    pair(&f);
+    let version = version_id(
+        FIRST,
+        &application.review.vacancy_id,
+        &application.review.packet_operation_id,
+    );
+    let review = application_commands::review_packet(
+        f.root(),
+        version,
+        ApplicationForm {
+            name: "Synthetic applicant".into(),
+            reply_address: "candidate@example.invalid".into(),
+            message: String::new(),
+        },
+    )
+    .unwrap();
+    let attempt = application_actions::approve(f.root(), &review)
+        .unwrap()
+        .attempt_id;
+    let approved = ways(&f, &packet);
+    assert!(approved.test_portal.attempt == PortalAttempt::Recorded);
+    assert!(approved.earlier.applications.is_empty());
+
+    // What a submission reserves before it contacts the portal.
+    let source = crate::application_packet::require_delivery_packet(
+        f.root(),
+        &version_id(
+            FIRST,
+            &application.review.vacancy_id,
+            &application.review.packet_operation_id,
+        ),
+    )
+    .unwrap()
+    .reviewed
+    .source;
+    history::claim_portal(f.root(), &source, &attempt).unwrap();
+    let claimed = ways(&f, &packet);
+    assert!(matches!(claimed.earlier.applications.as_slice(),
+            [Listed::TestPortalApplications(sent)] if sent.goal_id == FIRST && !sent.confirmed));
+
+    // A reservation which no saved attempt explains is listed nowhere.
+    let g = Fixture::new();
+    g.fact(None, "Independent synthetic research.");
+    let other = g.review(FIRST, "fixture/ways-portal");
+    let other_packet = reviewed(&other, FIRST);
+    history::claim_portal(g.root(), &source_of(&g, &other), &new_id()).unwrap();
+    assert!(matches!(
+        ways(&g, &other_packet).earlier.applications.as_slice(),
+        [Listed::Unlisted(_)]
+    ));
+}
+
+fn source_of(f: &Fixture, application: &Application) -> crate::vacancy_assessment::EvidenceSource {
+    crate::application_packet::require_delivery_packet(
+        f.root(),
+        &version_id(
+            FIRST,
+            &application.review.vacancy_id,
+            &application.review.packet_operation_id,
+        ),
+    )
+    .unwrap()
+    .reviewed
+    .source
+}
+
+#[test]
+fn an_imported_history_and_an_older_official_packet_are_named() {
+    let f = Fixture::new();
+    f.fact(None, "Independent synthetic research.");
+    let posting = new_id();
+    let address = format!("https://jobs.lever.co/synthetic/{posting}");
+    let listing = serde_json::from_value(serde_json::json!({
+        "schemaVersion": 2, "title": "Coastal research assistant", "employer": null,
+        "excerpt": null, "observedAt": "2026-11-30T12:00:00.000Z",
+        "source": {"kind": "lever-posting", "origin": "https://jobs.lever.co",
+            "listingId": posting, "originalUrl": address}
+    }))
+    .unwrap();
+    let vacancy = attach_capture(&f, FIRST, listing);
+    let version = save(&f, FIRST, &vacancy, "Original motivation.");
+    let packet = saved(&version);
+    assert!(ways(&f, &packet).earlier.applications.is_empty());
+
+    let rows = serde_json::json!({"version":1,"rows":[
+        {"source":"https://jobs.lever.co","posting":posting,"kind":"apply","status":"sent"}]});
+    let imported = inspect_history_document(
+        "previous-applications.json",
+        &inspect_history(rows.to_string().into_bytes()).unwrap(),
+    )
+    .unwrap();
+    let meta = imported.metadata();
+    let stored = DocumentStore::new(f.root())
+        .import(
+            &imported,
+            &meta.token,
+            &meta.content_digest,
+            "history",
+            None,
+            &new_id(),
+        )
+        .unwrap();
+    let mapping = serde_json::json!({
+        "sourceAuthority":"source","postingId":"posting","outcome":"status",
+        "reportedValues":["sent"],"uncertainValues":[],"recordKind":"kind",
+        "applicationValues":["apply"]});
+    let input = serde_json::from_value(serde_json::json!({"version":1,
+        "fileVersionId":stored.file_version_id,"contentDigest":stored.content_digest,
+        "mapping":mapping}))
+    .unwrap();
+    let reviewed_rows = history::review(f.root(), input, 100).unwrap();
+    let input = serde_json::from_value(serde_json::json!({"version":1,"operationId":new_id(),
+        "previewToken":reviewed_rows["previewToken"],"fileVersionId":stored.file_version_id,
+        "contentDigest":stored.content_digest,
+        "mappingDigest":reviewed_rows["batch"]["mappingDigest"],"mapping":mapping,
+        "acceptedRowIds":[reviewed_rows["batch"]["rows"][0]["rowId"]]}))
+    .unwrap();
+    history::confirm(f.root(), input, 101).unwrap();
+    assert!(ways(&f, &packet).earlier.applications == [Listed::ImportedHistory]);
+
+    // Versions before the searches could save a packet of an official source.
+    let mut older = version.clone();
+    older.reviewed.source.browser_observation = None;
+    older.reviewed.source.official_source = Some(
+        serde_json::from_value(serde_json::json!({
+            "authority":"lever","tenant":"synthetic","postingId":posting,
+            "verificationId":new_id(),"responseSha256":"a".repeat(64),
+            "contentSha256":"a".repeat(64),"textSha256":"a".repeat(64)
+        }))
+        .unwrap(),
+    );
+    assert!(version_gmail(f.root(), &older, true) == Gmail::CampaignPacketNeeded);
 }
 
 #[test]

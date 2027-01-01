@@ -76,8 +76,11 @@ function matches(expected: DeliveryContext, actual: DeliveryContext) {
 
 let emailReasons = 0;
 
+const applyYourself = (email: boolean) =>
+  email ? 'Apply on the site yourself, or choose Review with Gmail.' : 'Apply on the site yourself.';
+
 function statusText(state: DeliveryState, email = true) {
-  const onTheSite = email ? 'Apply on the site yourself, or choose Review with Gmail.' : 'Apply on the site yourself.';
+  const onTheSite = applyYourself(email);
   switch (state.kind) {
     case 'address_not_checkable': return 'Kareero cannot check the address of this application page in the browser. Nothing was filled in or sent. ' + onTheSite;
     case 'can_inspect': return 'Inspect the official form in Chrome before selecting any data.';
@@ -174,7 +177,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   // Said before anything is typed, while a form can still be opened or reviewed.
   function warnOfOldCheck() {
     const fillable = !working && !!state && (state.kind === 'can_inspect' || state.kind === 'ready' || state.kind === 'form');
-    const text = fillable && !withheld() && !failed && !pending && !refusal && vacancyRead ? oldCheckNotice(vacancyRead) : '';
+    const text = fillable && !recorded() && !unfillable(state!) && !failed && !pending && !refusal && vacancyRead ? oldCheckNotice(vacancyRead) : '';
     oldCheck.textContent = text;
     oldCheck.hidden = !text;
     return text;
@@ -233,13 +236,31 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     return !working && emailOpen();
   }
 
-  // The ways name an earlier application, so native would refuse to place a new form.
-  const recorded = () => !!panel?.answer()?.earlier.applications.length;
+  // Whether the ways named an earlier application. A later read which fails changes nothing.
+  let named = false;
+  // Whether Kareero refused a step because the job is recorded. This outlives the refusal.
+  let refusedAsRecorded = false;
+  const recorded = () => named || refusedAsRecorded;
   const newFormStates: DeliveryState['kind'][] = ['can_inspect', 'ready', 'needs_pairing'];
-  const withheld = () => !!state && newFormStates.includes(state.kind) && recorded();
-  const stateText = (next: DeliveryState) => recorded() && newFormStates.includes(next.kind)
+  // The browser host would refuse the application page of this job.
+  const unfillable = (next: DeliveryState) =>
+    newFormStates.includes(next.kind) && panel?.answer()?.form.state === 'no_supported_form';
+  // Native would refuse to place a new form.
+  const withheld = () => !!state && (unfillable(state) || newFormStates.includes(state.kind) && recorded());
+  // A submission of these documents which was claimed, confirmed or not.
+  const claimed = (next: DeliveryState | null) => !!next && ('phase' in next
+    ? next.phase === 'uncertain' || next.phase === 'confirmed'
+    // A submission without any answer may have been claimed; a refused one was not.
+    : next.kind === 'placed' && !!pending && !refusal);
+  // While this holds, no words advise applying again.
+  const applied = () => recorded() || claimed(state);
+  // The states whose own words would say to apply on the site.
+  const siteStates: DeliveryState['kind'][] = [...newFormStates, 'unsupported', 'not_available', 'address_not_checkable'];
+  const stateText = (next: DeliveryState) => recorded() && siteStates.includes(next.kind)
     ? 'Kareero will not open a browser form for this job while an application for it is recorded.'
-    : statusText(next, !gmailRefused());
+    : unfillable(next)
+      ? 'Kareero cannot fill in the application page of this job. Nothing was filled in or sent. ' + applyYourself(!gmailRefused())
+      : statusText(next, !gmailRefused());
   let stepsWithheld = false;
   // What the screen says of a refusal, so that a later read of the ways can correct it.
   let refusalShown = '';
@@ -267,6 +288,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     check.className = 'button ' + (failed || pending ? 'button-primary' : 'button-secondary');
     email.disabled = !canReviewEmail();
     const notice = warnOfOldCheck();
+    vacancy?.redraw();
     drawSteps();
     options.announce(notice ? message + ' ' + notice : message);
   }
@@ -330,6 +352,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       button: stepButton(), reserved: !!pending, since: current.since, typed: typedEntries(), email: emailOpen(),
       unread,
       checkButton: !!vacancyRead?.host && !vacancyRead.replaced,
+      applied: applied(),
       recorded: current.code === 'duplicate_application' ? whereRecorded() : undefined,
     });
     refusalShown = sentence + (current.step !== 'submit' && !endsBrowserForms(current, current.since) &&
@@ -488,6 +511,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
         message = stateText(reply.state);
         // The check may have grown old since this screen was opened.
         if (command.action === 'open') vacancy?.refresh();
+        // The ways know whether the inspected form can be filled in.
+        if (command.action === 'inspect') void panel?.refresh();
       }
     } catch (error) {
       if (disposed) return;
@@ -519,6 +544,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     if (code.startsWith('vacancy_')) vacancy?.refresh();
     // The refusal names where the earlier application is listed now.
     if (code === 'duplicate_application') await panel?.refresh();
+    if (code === 'duplicate_application' || code === 'application_history_requires_review') refusedAsRecorded = true;
     // The person's word cannot make Kareero submit a form it already filled in.
     if (step !== 'submit' && asksAboutEmployer(code)) {
       employerAnswer.replaceChildren(createEmployerAnswer(doc,
@@ -553,6 +579,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   // The ways decide which buttons the words on screen may name.
   function waysRead() {
     const answer = panel?.answer();
+    if (answer) named = answer.earlier.applications.length > 0;
+    vacancy?.redraw();
     const reason = answer ? gmailNotice(answer).text : '';
     emailReason.textContent = reason;
     emailReason.hidden = !reason;
@@ -565,9 +593,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     if (withheld() !== stepsWithheld) {
       const within = steps.contains(doc.activeElement);
       drawSteps();
-      warnOfOldCheck();
       if (within) feedback.focus();
     }
+    warnOfOldCheck();
     const message = refusal ? refusalText() : stateText(state);
     if (feedback.textContent !== message) {
       feedback.textContent = message;
@@ -596,7 +624,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const checks = options.vacancyCheck;
   const noted = <Check extends VacancyCheck>(check: Check) => { vacancyMoved(check); return check; };
   const vacancy = checks && mountVacancyCheck(doc,
-    { campaignId: binding.campaignId, assessmentId: binding.assessmentId }, { adapter: {
+    { campaignId: binding.campaignId, assessmentId: binding.assessmentId }, { applied, adapter: {
       read: async reference => noted(await checks.read(reference)),
       check: async reference => noted(await checks.check(reference)),
     } });

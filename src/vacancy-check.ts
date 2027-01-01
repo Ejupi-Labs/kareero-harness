@@ -41,16 +41,20 @@ export function createVacancyCheckAdapter(call: Invoke = invoke): VacancyCheckAd
 
 const sendsFor = 'Kareero sends only when the last check is less than 24 hours old.';
 
-function explain(check: VacancyCheck) {
+/** `applied`: an application of this job is recorded, so nothing advises applying. */
+function explain(check: VacancyCheck, applied: boolean) {
   if (check.replaced) {
     return 'A newer read of this posting replaced this saved result, so checking it again does not make it usable. Open the goal’s Campaign shortlist, which shows the newer result or what is still missing.';
   }
   if (check.found === 'changed') {
-    return 'The posting changed since Kareero read it, so Kareero will not send for it. Apply on the site yourself, or search again to have the new text assessed.';
+    return 'The posting changed since Kareero read it, so Kareero will not send for it.' +
+      (applied ? '' : ' Apply on the site yourself, or search again to have the new text assessed.');
   }
   if (check.found === 'closed') {
-    return 'The official source no longer lists this posting, so Kareero will not send for it. It may have moved to another address: search again to find it, or look for it on the employer’s own site and apply there.';
+    return 'The official source no longer lists this posting, so Kareero will not send for it.' +
+      (applied ? '' : ' It may have moved to another address: search again to find it, or look for it on the employer’s own site and apply there.');
   }
+  if (applied) return check.host ? '' : 'Kareero cannot check this vacancy itself.';
   if (!check.host) {
     return 'Kareero cannot check this vacancy itself. ' + (check.recent ? sendsFor + ' After that, open' : 'Open') +
       ' the posting and, if it is still open, apply there yourself.';
@@ -77,6 +81,8 @@ export function mountVacancyCheck(doc: Document, reference: VacancyReference, op
   /** For a page which redraws its rows: it says each answer in its own lasting status. */
   announce?(text: string): void;
   onResult?(check: VacancyCheck): void;
+  /** Whether an application of this job is recorded. */
+  applied?(): boolean;
 }) {
   const element = doc.createElement('div');
   element.className = 'vacancy-check';
@@ -94,13 +100,19 @@ export function mountVacancyCheck(doc: Document, reference: VacancyReference, op
   if (options.label) action.setAttribute('aria-label', action.textContent + ' · ' + options.label);
   element.append(checked, state, source, contact, action, outcome);
   let busy = false;
+  let shown: VacancyCheck | undefined;
 
-  function show(check: VacancyCheck | undefined) {
-    checked.hidden = !check;
-    action.hidden = !!check && (!check.host || !!check.replaced);
-    const explanation = check ? explain(check) : '';
+  function explainShown() {
+    const explanation = shown ? explain(shown, !!options.applied?.()) : '';
     state.textContent = explanation;
     state.hidden = !explanation;
+  }
+
+  function show(check: VacancyCheck | undefined) {
+    shown = check;
+    checked.hidden = !check;
+    action.hidden = !!check && (!check.host || !!check.replaced);
+    explainShown();
     const open = !!check && (!check.host || check.found === 'changed' || check.found === 'closed');
     source.textContent = open ? 'Posting: ' + check.sourceUrl : '';
     source.hidden = !open;
@@ -158,6 +170,8 @@ export function mountVacancyCheck(doc: Document, reference: VacancyReference, op
   return {
     element,
     refresh: () => { if (!busy) void read(); },
+    /** Put the saved state into words again, once what was recorded changed. */
+    redraw: explainShown,
     /** Take a newer saved state, unless an answer is still on its way. */
     update: (check: VacancyCheck) => { if (!busy) show(check); },
   };

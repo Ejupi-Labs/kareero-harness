@@ -14,10 +14,9 @@ fn ordered_id(position: u128) -> Uuid {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_personal_letter_without_custody_is_a_redacted_row_and_a_valid_cursor() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     let goal = Uuid::parse_str(&fixture.request.selection.goal_id).unwrap();
@@ -147,10 +146,9 @@ fn a_personal_letter_without_custody_is_a_redacted_row_and_a_valid_cursor() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_personal_letter_keeps_its_position_between_graphical_rows_in_the_mixed_page() {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     let goal = Uuid::parse_str(&fixture.request.selection.goal_id).unwrap();
@@ -248,9 +246,7 @@ impl Conflict {
 }
 
 fn protected_letter_collision_isolated(conflict: Conflict) {
-    let Some(applicant) = owner::initialized() else {
-        return;
-    };
+    let applicant = owner::initialized();
     let (config, root) = (&applicant.config, &applicant.root);
     let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
     let goal = Uuid::parse_str(&fixture.request.selection.goal_id).unwrap();
@@ -395,11 +391,13 @@ fn protected_letter_collision_isolated(conflict: Conflict) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_graphical_reservation_in_another_goal_holds_only_the_conflicting_letter() {
     protected_letter_collision_isolated(Conflict::Graphical);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_photo_reservation_holds_only_the_conflicting_letter() {
     protected_letter_collision_isolated(Conflict::Photo);
 }
