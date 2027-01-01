@@ -89,8 +89,8 @@ Each way is answered with a state. The page puts the state into words. The read 
 | `ready` | The form of this job was inspected and can be opened | yes |
 | `to_inspect` | The form has to be inspected first | yes |
 | `needs_setup` | Kareero Companion has to be set up in Chrome first | yes |
-| `filled` | A form for this job is filled in, or may be, and was neither submitted nor stopped | no new form |
-| `attempt_recorded` | A form of these saved documents was stopped, or Kareero claimed its submission, which is then confirmed or unconfirmed: Kareero could not confirm that it arrived. The page of the form shows that record and opens no new form. No words call an unconfirmed submission submitted or confirmed | no new form |
+| `filled` | A form for this job is filled in, or may be, and was neither submitted nor stopped. The job is reserved for it, so it is also named as an earlier application | no new form |
+| `attempt_recorded` | A form of these saved documents was stopped, the person said that they may have submitted it, or Kareero claimed its submission, which is then confirmed or unconfirmed: Kareero could not confirm that it arrived. The page of the form shows that record and opens no new form. No words call an unconfirmed submission submitted or confirmed | no new form |
 | `not_offered` | Every packet which is not of a Campaign job | no |
 | `unsupported_here` | A system without browser forms | no |
 | `no_supported_form` | Kareero cannot fill in the application page of this job. It fills in only Lever pages outside Lever's European service, whose address has no query and no fragment | no |
