@@ -118,10 +118,12 @@ unsafe extern "C" fn check_custody<C: PreparedPairCustody>(
     let guard = unsafe { &*context.cast::<C>() };
     if point == 5 {
         #[cfg(feature = "asked-questions")]
-        let _open = asked_questions::Open::new(asked_questions::Question::ContentWrites);
-        return catch_unwind(AssertUnwindSafe(|| guard.admit_content_writes()))
-            .unwrap_or(false)
-            .into();
+        let open = asked_questions::Open::new(asked_questions::Question::ContentWrites);
+        let allowed =
+            catch_unwind(AssertUnwindSafe(|| guard.admit_content_writes())).unwrap_or(false);
+        #[cfg(feature = "asked-questions")]
+        open.answered(allowed);
+        return allowed.into();
     }
     let at = match point {
         0 => PreparedPairUse::OriginalObjects,
@@ -132,10 +134,11 @@ unsafe extern "C" fn check_custody<C: PreparedPairCustody>(
         _ => return 0,
     };
     #[cfg(feature = "asked-questions")]
-    let _open = asked_questions::Open::new(asked_questions::Question::Originals(at));
-    catch_unwind(AssertUnwindSafe(|| guard.originals_current(at)))
-        .unwrap_or(false)
-        .into()
+    let open = asked_questions::Open::new(asked_questions::Question::Originals(at));
+    let allowed = catch_unwind(AssertUnwindSafe(|| guard.originals_current(at))).unwrap_or(false);
+    #[cfg(feature = "asked-questions")]
+    open.answered(allowed);
+    allowed.into()
 }
 
 struct PairConnection<'a> {

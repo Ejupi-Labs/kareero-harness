@@ -72,6 +72,7 @@ const DRAFT_COMMAND: &str = "visit_open_application";
 const APPLICATION_HISTORY: &str = "visit_my_application_history";
 const PRIORITIES: &str = "visit_company_priorities";
 const COMPANY_NOTE: &str = "visit_company_note";
+const COMPANY_SHELF: &str = "read_followed_companies_shelf";
 const DISPATCH_PROBE: &str = "company_note_dispatch_probe";
 
 #[tauri::command]
@@ -142,8 +143,14 @@ fn native_response(
     command: &str,
     input: Value,
 ) -> Result<InvokeResponseBody, Value> {
+    let call = || get_ipc_response(main, native_request(command, input));
+    // These commands answer on a worker, where nothing is counted. The stores
+    // of the note and the history are counted directly.
+    if matches!(command, COMPANY_NOTE | APPLICATION_HISTORY | COMPANY_SHELF) {
+        return route_checks::none_on_this_thread(call);
+    }
     // A command which answers on this thread also shows its route checks.
-    route_checks::few_in_each_answer(|| get_ipc_response(main, native_request(command, input)))
+    route_checks::few_in_each_answer_unless_refused(call)
 }
 
 fn save_note_while_dispatch_stays_live(
@@ -673,6 +680,28 @@ impl Entries {
             }));
             assert_eq!(again["status"], "recorded");
             assert!(again.get("text").is_none());
+        }
+        // A note opened from History holds no company files, so only the visit
+        // itself can refuse a change of the goal in the note store's answer.
+        {
+            let note = &rows.iter().find(|row| row["state"] == "closed").unwrap()["note"];
+            let input = json!({"entry":fresh,"action":"open-history","note":note});
+            let open = || get_ipc_response(&main, native_request(PRIVATE_COMMAND, input.clone()));
+            let (reply, questions) = route_checks::questions(open);
+            assert!(reply.is_ok() && questions > 1);
+            let journal = profile.join("goals.sqlite3-journal");
+            let pass_a_journal_by = move || {
+                std::fs::File::create_new(&journal).unwrap();
+                std::fs::remove_file(&journal).unwrap();
+            };
+            let (reply, allowed) = route_checks::answer_to_a_later_change(
+                questions - 1,
+                route_checks::Between::RouteAndOwnFacts,
+                pass_a_journal_by,
+                open,
+            );
+            assert!(!allowed, "a note was read beside a new goal journal");
+            assert!(reply.is_err());
         }
         application_history_visit::refuse_agent(&entries, &main, &caller, issuer, goal);
         serde_json::to_value(ColdEvidence {
@@ -1344,6 +1373,17 @@ impl Entries {
             companies[1].label["officialDomain"],
             closed["employer"]["officialDomain"]
         );
+        if accepted_at.is_some() {
+            let open = || {
+                let entry = enter(&entries, &caller, issuer, goal);
+                let page = visit(json!({"entry":entry,"action":"shelf","after":null}));
+                let row = fixture_decision(&page, official_cue, "closed");
+                json!({"action":"earlier-application","entry":entry,"history":row["history"]})
+            };
+            unchanged(&|| {
+                refuse_a_passing_goal_journal_during_earlier_application(&main, &open, profile)
+            });
+        }
     }
 }
 
@@ -1386,4 +1426,48 @@ fn assert_earlier_fixture(
     } else {
         assert_eq!(result, Value::Null);
     }
+}
+
+/// A goal journal which passes refuses the answer of SQLite during which it
+/// happens, among the first, middle and last answers of an earlier mail read.
+#[cfg(feature = "protected-employer-discovery")]
+fn refuse_a_passing_goal_journal_during_earlier_application(
+    main: &WebviewWindow<MockRuntime>,
+    open: &dyn Fn() -> Value,
+    profile: &std::path::Path,
+) {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::route_checks::{self, Between};
+    let read = |input: Value| {
+        let request = native_request("visit_employer_decisions", input);
+        get_ipc_response(main, request).is_ok_and(|body| {
+            body.deserialize::<Value>()
+                .is_ok_and(|reply| reply["status"] == "accepted")
+        })
+    };
+    let input = open();
+    let (accepted, questions) = route_checks::flat_questions(|| read(input));
+    assert!(accepted && !questions.is_empty());
+    let sample = [0, questions.len() / 2, questions.len() - 1].map(|at| questions[at]);
+    for question in sample {
+        for between in [Between::RouteAndOwnFacts, Between::OwnFactsAndRoute] {
+            let journal = profile.join("goals.sqlite3-journal");
+            let change = move || {
+                std::fs::File::create_new(&journal).unwrap();
+                std::fs::remove_file(&journal).unwrap();
+            };
+            // Each refusal ends the visit, so each one opens another.
+            let input = open();
+            let (accepted, allowed) =
+                route_checks::answer_to_a_later_change(question, between, change, || read(input));
+            assert!(
+                !allowed,
+                "a new goal journal was accepted {between:?} by question {question}"
+            );
+            assert!(
+                !accepted,
+                "earlier mail was shown beside a new goal journal"
+            );
+        }
+    }
+    assert!(read(open()));
 }

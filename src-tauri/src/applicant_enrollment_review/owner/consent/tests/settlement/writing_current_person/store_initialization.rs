@@ -6,8 +6,9 @@ use crate::{
         anchor::{
             FirstApplicantAuthority, HeldWritingOwner, WritingAccess, route_checks,
             writing_store::{
-                self, PendingWritingStore, WritingStoreInitialization, WritingStoreObservation,
-                WritingStorePoint, WritingStoreRequest, WritingStoreState,
+                self, DirectionAction, DirectionContent, DirectionIntent, PendingWritingStore,
+                WritingStoreInitialization, WritingStoreObservation, WritingStorePoint,
+                WritingStoreRequest, WritingStoreState,
             },
         },
     },
@@ -200,6 +201,8 @@ struct Candidate<'a> {
     initialization: RefCell<Option<WritingStoreInitialization>>,
     config: &'a Path,
     location: &'a Path,
+    /// A test which watches the answers itself turns the count off.
+    counted: bool,
 }
 
 impl<'a> Candidate<'a> {
@@ -209,6 +212,7 @@ impl<'a> Candidate<'a> {
             initialization: RefCell::new(None),
             config,
             location,
+            counted: true,
         }
     }
 
@@ -268,7 +272,12 @@ impl<'a> Candidate<'a> {
                     };
                     observe(point)
                 };
-                route_checks::few_in_each_answer(|| writing_store::prepare(held, request, observe))
+                let run = || writing_store::prepare(held, request, observe);
+                if self.counted {
+                    route_checks::few_in_each_answer_unless_refused(run)
+                } else {
+                    run()
+                }
             },
         );
         (completed, entered)
@@ -327,6 +336,59 @@ impl<'a> Candidate<'a> {
 
     fn check(&self) -> (bool, StoreResult) {
         self.run(WritingAccess::Read, Request::Check(Uuid::new_v4()))
+    }
+
+    /// Save a writing preference through the protected store, and return the
+    /// direction which it settled.
+    fn save_preference(&self, base: u64, direction: Option<Uuid>) -> Option<Uuid> {
+        let content = DirectionContent {
+            wording: "Keep it short.".into(),
+            languages: vec!["it".into()],
+        };
+        let intent = DirectionIntent {
+            operation: Uuid::new_v4(),
+            expected_base: base,
+            action: match direction {
+                Some(direction) => DirectionAction::Revise { direction, content },
+                None => DirectionAction::Save(content),
+            },
+        };
+        let visit = self
+            .owner
+            .enter_writing_visit(self.owner.writing_document().unwrap())
+            .unwrap();
+        let pending = self.owner.use_protected_writing(
+            self.config,
+            self.location,
+            visit,
+            WritingAccess::Write,
+            |held| writing_store::prepare(held, WritingStoreRequest::Commit(intent), |_| Ok(())),
+        );
+        let released = self.owner.deliver_protected_writing_with(
+            self.config,
+            self.location,
+            pending,
+            |held, pending| pending.release(held),
+        );
+        match released?.outcome().ok()?.outcome {
+            WritingStoreState::Settled { current, .. } => Some(current.direction),
+            _ => None,
+        }
+    }
+
+    /// Open the store with `change` made at `between` of one answer, and say
+    /// whether that answer allowed the file operation.
+    fn answer_while_opening(
+        mut self,
+        between: route_checks::Between,
+        change: impl FnOnce() + 'static,
+    ) -> bool {
+        self.counted = false;
+        let ((completion, _), allowed) = route_checks::answer_to_a_change(between, change, || {
+            self.compute(WritingAccess::Read, Request::Open, |_| Ok(()))
+        });
+        assert_ne!(self.release(completion), StoreResult::Empty);
+        allowed
     }
 }
 
@@ -401,6 +463,113 @@ pub(super) fn initialized_command_applicant() -> Option<(PathBuf, PathBuf, Enrol
     require_created(&initializer, &paths, &receipt);
     unchanged_outside_store(&before, &config, &location, &paths);
     Some((location, config, receipt))
+}
+
+#[test]
+fn each_fact_of_the_writing_pair_refuses_in_its_own_answer() {
+    use route_checks::{Between, Waits};
+    type Change = Box<dyn FnOnce()>;
+    // The object and its name stay the same.
+    fn add_one_byte(original: PathBuf) -> Change {
+        Box::new(move || {
+            let mut file = fs::OpenOptions::new().append(true).open(original).unwrap();
+            std::io::Write::write_all(&mut file, b" ").unwrap();
+        })
+    }
+    let Some((location, config, _)) = initialized_command_applicant() else {
+        return;
+    };
+    let paths = StorePaths::original(&config, &location);
+    let journal = paths.journal.clone();
+    let away = paths.workspace.join("journal-away");
+    let third = paths.namespace.join("a-third-file");
+    let history = paths.history();
+    let originals =
+        [&paths.record, &history, &paths.main].map(|path| (path.clone(), fs::read(path).unwrap()));
+    for between in [Between::RouteAndOwnFacts, Between::OwnFactsAndRoute] {
+        let mut changes: Vec<(&str, Change)> = originals
+            .iter()
+            .map(|(path, _)| ("a longer file", add_one_byte(path.clone())))
+            .collect();
+        let (moved, kept) = (journal.clone(), away.clone());
+        changes.push((
+            "a journal moved away and back",
+            Box::new(move || {
+                fs::rename(&moved, &kept).unwrap();
+                fs::rename(&kept, &moved).unwrap();
+            }),
+        ));
+        let added = third.clone();
+        changes.push((
+            "a third file",
+            Box::new(move || drop(File::create_new(added).unwrap())),
+        ));
+        for (index, (what, change)) in changes.into_iter().enumerate() {
+            let candidate = Candidate::new(&config, &location);
+            assert!(
+                !candidate.answer_while_opening(between, change),
+                "{what} ({index}) was accepted {between:?}"
+            );
+            for (path, bytes) in &originals {
+                fs::write(path, bytes).unwrap();
+            }
+            if third.exists() {
+                fs::remove_file(&third).unwrap();
+            }
+            assert_eq!(
+                Candidate::new(&config, &location).open(),
+                (true, StoreResult::Empty),
+                "the store stayed refused after {what} ({index})"
+            );
+        }
+    }
+    // A save watches the contents until SQLite is admitted to change them. Its
+    // last question before that, and the one which admits the change until it
+    // moves the watch, must see a database which grew.
+    let save =
+        |base, direction| Candidate::new(&config, &location).save_preference(base, direction);
+    let direction = save(0, None).expect("the first preference was not saved");
+    // Count a save from the state from which the refused ones start.
+    let files = [&paths.record, &history, &paths.main, &journal];
+    let originals = files.map(|path| fs::read(path).unwrap());
+    let restore = || {
+        for (path, bytes) in files.into_iter().zip(&originals) {
+            fs::write(path, bytes).unwrap();
+        }
+    };
+    let (saved, first) = route_checks::first_change(|| save(1, Some(direction)));
+    assert!(saved.is_some(), "the counted preference was not saved");
+    restore();
+    for (waits, between) in [
+        (Waits::After(first - 1), Between::RouteAndOwnFacts),
+        (Waits::After(first - 1), Between::OwnFactsAndRoute),
+        (Waits::Admission, Between::RouteAndOwnFacts),
+    ] {
+        let candidate = Candidate::new(&config, &location);
+        let (saved, allowed) = route_checks::answer_to_a_change_of(
+            waits,
+            between,
+            add_one_byte(paths.main.clone()),
+            || candidate.save_preference(1, Some(direction)),
+        );
+        assert!(
+            !allowed,
+            "a save accepted a longer database {between:?} {waits:?}"
+        );
+        assert!(
+            saved.is_none(),
+            "a preference was saved into a longer database"
+        );
+        let mut longer = originals[2].clone();
+        longer.push(b' ');
+        assert!(
+            fs::read(&paths.main).unwrap() == longer,
+            "SQLite wrote the database"
+        );
+        restore();
+    }
+    assert!(save(1, Some(direction)).is_some());
+    println!("\nKAREERO_WRITING_CHECK each_fact_of_the_writing_pair_refuses_in_its_own_answer");
 }
 
 fn selection(receipt: &EnrollmentReceipt) -> ApplicantSelection {

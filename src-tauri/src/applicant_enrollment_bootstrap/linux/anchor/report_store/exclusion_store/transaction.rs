@@ -18,7 +18,7 @@ mod history_page;
 mod submission;
 pub(crate) use history_page::{HistoryPage, HistoryStamp, PagePart, ShelfPosition, read_page};
 #[cfg(test)]
-pub(super) use submission::exercise_first_writer_with_rejected_review;
+pub(super) use submission::{exercise_first_writer_with_rejected_review, with_writer_guard};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Entry {

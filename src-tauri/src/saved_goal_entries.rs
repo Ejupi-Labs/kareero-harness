@@ -17,7 +17,7 @@ pub(crate) use application_history::tests::{
     AcceptedCampaignMailEvidence, OrdinaryReportEvidence,
     accept_company_extension_in_report_fixture, change_ordinary_reports,
     read_accepted_campaign_mail, read_ordinary_reports,
-    read_the_recovered_personal_report_after_restart,
+    read_the_recovered_personal_report_after_restart, refuse_each_fact_of_a_first_report_save,
     resolve_the_interrupted_personal_report_after_restart, retain_the_interrupted_personal_report,
     retry_the_verified_personal_report_after_restart, verify_ordinary_report_changes,
     with_fixture_history_child, with_fixture_navigation_during_save, with_fixture_reopened_history,

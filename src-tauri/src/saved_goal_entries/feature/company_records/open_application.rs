@@ -124,7 +124,9 @@ fn decode(window: &str, body: &InvokeBody) -> Result<Action, Unavailable> {
 struct Offer {
     request: Uuid,
     head: u32,
-    review: SavedEmployerReview,
+    /// Released once it has ended, so that it holds no file watches. The
+    /// offer remains and its save is answered as stale.
+    review: Option<Arc<SavedEmployerReview>>,
     coverage: ReviewCoverage,
     original: Witness,
     documents: Vec<Document>,
@@ -134,6 +136,16 @@ struct Offer {
 /// the visit drops the review and the frozen input together.
 #[derive(Default)]
 pub(super) struct Session(Mutex<Stage>);
+
+impl Session {
+    pub(super) fn release_ended_review(&self) {
+        if let Ok(mut stage) = self.0.try_lock()
+            && let Stage::Offered(offer) = &mut *stage
+        {
+            offer.review.take_if(|review| review.ended());
+        }
+    }
+}
 
 #[derive(Default)]
 enum Stage {
@@ -235,7 +247,7 @@ impl Visit<'_> {
     fn perform(
         &self,
         action: Action,
-        review: Option<SavedEmployerReview>,
+        review: Option<Arc<SavedEmployerReview>>,
     ) -> Result<Value, Unavailable> {
         match action {
             Action::Prepare { .. } => self.prepare(review),
@@ -276,7 +288,7 @@ impl Entries {
         caller: &Caller,
         issuer: &dyn ApplicantAuthority,
         action: Action,
-        review: Option<SavedEmployerReview>,
+        review: Option<Arc<SavedEmployerReview>>,
     ) -> Result<Value, Unavailable> {
         let (handle, evidence) = action.target();
         let access = if matches!(action, Action::Save(_)) {
@@ -357,7 +369,7 @@ pub(crate) fn visit_open_application<R: tauri::Runtime>(
     let action = decode(window.label(), request.body()).map_err(|_| Held)?;
     let (entry, evidence) = action.target();
     let review = matches!(action, Action::Prepare { .. })
-        .then(|| state.selected_employer(&window, entry, evidence).ok())
+        .then(|| state.shared_review(&window, entry, evidence).ok())
         .flatten();
     let issuer = applicant_issuer(&window, ApplicantPurpose::OpenApplication).ok_or(StaleParent)?;
     if Caller::from_window(&window).map_err(|_| StaleParent)? != caller {

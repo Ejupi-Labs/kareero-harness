@@ -95,7 +95,8 @@ impl NoteAction {
 }
 
 enum Target {
-    /// Editors of the same shown detail share one review and its file watchers.
+    /// Editors and the open application of the same shown detail share one
+    /// review and its file watchers.
     Company(Arc<SavedEmployerReview>),
     History(NoteRowKey),
 }
@@ -157,13 +158,6 @@ impl Editors {
         });
     }
 
-    pub(super) fn company_review(&self) -> Option<Arc<SavedEmployerReview>> {
-        self.0.iter().find_map(|held| match &held.target {
-            Target::Company(review) => Some(Arc::clone(review)),
-            Target::History(_) => None,
-        })
-    }
-
     #[cfg(test)]
     pub(super) fn lapse(&mut self) {
         let now = Instant::now();
@@ -173,6 +167,32 @@ impl Editors {
 
 fn ready(editor: Uuid, current: Current) -> Value {
     json!({"status":"ready","editor":editor,"text":current.text})
+}
+
+/// The time at which an editor in use is compared with its end.
+fn editor_time() -> Instant {
+    let now = Instant::now();
+    #[cfg(test)]
+    let now = now + test_clock::ahead();
+    now
+}
+
+/// Lets a test reach the end of an editor while one answer is given.
+#[cfg(test)]
+pub(crate) mod test_clock {
+    use std::{cell::Cell, time::Duration};
+
+    thread_local! {
+        static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    pub(super) fn ahead() -> Duration {
+        AHEAD.with(Cell::get)
+    }
+
+    pub(crate) fn run_ahead(by: Duration) {
+        AHEAD.with(|ahead| ahead.set(by));
+    }
 }
 
 pub(super) struct NoteVisit<'a> {
@@ -225,8 +245,8 @@ impl NoteVisit<'_> {
         run: impl FnOnce(Uuid, &dyn VisitCheck) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         let live = VisitParts {
-            full: || Instant::now() < expires && self.live.current(),
-            between_routes: || Instant::now() < expires && self.live.current_between_routes(),
+            full: || editor_time() < expires && self.live.current(),
+            between_routes: || editor_time() < expires && self.live.current_between_routes(),
         };
         if !live.current() {
             return Err(Unavailable);
@@ -417,7 +437,7 @@ fn visit_note<R: tauri::Runtime>(
 ) -> Result<Value, Unavailable> {
     let review = match &action {
         NoteAction::OpenCompany { entry, evidence } => {
-            Some(state.note_review(window, *entry, *evidence)?)
+            Some(state.shared_review(window, *entry, *evidence)?)
         }
         _ => None,
     };
