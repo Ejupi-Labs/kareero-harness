@@ -1259,8 +1259,24 @@ pub(crate) mod tests {
     }
 
     /// Whether the ways to apply name this application under the approvals.
-    fn listed_under_approvals(root: &Path, goal: Uuid, posting: &str, confirmed: bool) -> bool {
+    fn listed_under_approvals(root: &Path, goal: Uuid, posting: &str, states: &[bool]) -> bool {
         use crate::goal_agent::application_ways::{Job, Listed, earlier};
+        use crate::goal_agent::sent_applications::{self, Record};
+        // Applications under Today lists it with the same state.
+        let sent = sent_applications::read(root).unwrap();
+        assert!(sent.unreadable_goals.is_empty());
+        // Every recorded attempt and no other, the latest first.
+        let listed: Vec<_> = sent
+            .applications
+            .iter()
+            .filter(|row| row.record == Record::GmailApprovals)
+            .map(|row| {
+                assert!(row.goal_id == goal.to_string() && row.role.is_some());
+                row.confirmed
+            })
+            .collect();
+        assert_eq!(listed, states);
+        let confirmed = states[0];
         let job = Job::posting(history::posting_key("greenhouse:synthetic", posting).unwrap());
         matches!(
             earlier(root, &job).applications.as_slice(),
@@ -3155,6 +3171,9 @@ pub(crate) mod tests {
             assert_eq!(listed["mandates"][0]["used"], 1);
             assert_eq!(listed["mandates"][0]["attempts"][0]["status"], "not_sent");
             assert_eq!(document_counts(root, &sent).2, 0);
+            // An attempt which was not sent is no application.
+            let applications = crate::goal_agent::sent_applications::read(root).unwrap();
+            assert!(applications.applications.is_empty());
             no_second_message(root, [&sent, &synthetic()], at + 20, 0).await;
         }
         {
@@ -4080,7 +4099,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(unknown["status"], "uncertain");
-        assert!(listed_under_approvals(root, goal, "42", false));
+        assert!(listed_under_approvals(root, goal, "42", &[false]));
         assert!(next_ready(root, at + 900).unwrap().is_none());
         assert!(
             run(root, &second, &mail, clock, |claim| Some(claim()))
@@ -4094,7 +4113,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(accepted["status"], "connector_accepted");
-        assert!(listed_under_approvals(root, goal, "43", true));
+        assert!(listed_under_approvals(root, goal, "43", &[true, false]));
         assert!(next_ready(root, at + 2000).unwrap().is_none());
         let capped = Store::new(root)
             .read_history(|conn| load(conn, &id))

@@ -54,6 +54,8 @@ type Options = {
   packet: PacketReceipt;
   deliver: ApplicationDelivery;
   onBack: () => void;
+  /** Where Back leads, when that is not the packet. */
+  backLabel?: string;
   onSetup: () => void;
   onReviewEmail: () => void;
   announce: (message: string) => void;
@@ -184,7 +186,7 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   }
   // Choosing a saved document is not typing.
   const typedEntries = () => [...draft].some(([field, value]) => !field.startsWith('["file"') && !!value.trim());
-  const back = button('Back to packet', 'back', () => unsaved.requestLeave(options.onBack));
+  const back = button(options.backLabel ?? 'Back to packet', 'back', () => unsaved.requestLeave(options.onBack));
   const email = button('Review with Gmail', 'email', () => {
     if (!canReviewEmail()) return;
     // The application asks every screen for its typed words on this way out.

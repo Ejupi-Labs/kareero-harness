@@ -700,6 +700,7 @@ pub(super) fn earlier(root: &Path, job: &Job) -> Earlier {
         }
     }
     let goals = GoalStore::new(root);
+    let test_portal_listed = controlled_portal::lists_attempts(root);
     let mut applications: Vec<_> = found
         .rows
         .into_iter()
@@ -722,7 +723,8 @@ pub(super) fn earlier(root: &Path, job: &Job) -> Earlier {
                     sent,
                     packet: packet.clone(),
                 }
-            } else if portal.iter().any(|item| item.attempt_id == row.attempt) {
+            } else if test_portal_listed && portal.iter().any(|item| item.attempt_id == row.attempt)
+            {
                 Listed::TestPortalApplications(sent)
             } else {
                 Listed::Unlisted(sent)

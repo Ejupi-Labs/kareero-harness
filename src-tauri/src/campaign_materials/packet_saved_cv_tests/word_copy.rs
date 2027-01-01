@@ -101,6 +101,13 @@ fn choice_boundaries(root: &Path, reference: &Value, other: &Value, parent: &Pat
     let pending = owner.begin("main", root, &request).unwrap();
     assert!(owner.begin("main", root, &request).is_err());
     assert_eq!(pending.choose(None), json!({"state":"cancelled"}));
+    // A folder which everybody can change holds no choice, and the next one can.
+    let folder = |mode| fs::set_permissions(parent, fs::Permissions::from_mode(mode)).unwrap();
+    folder(0o777);
+    let pending = owner.begin("main", root, &request).unwrap();
+    assert_eq!(pending.choose(Some(parent)), json!({"state":"shared"}));
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
+    folder(0o700);
     let old = owner.begin("main", root, &request).unwrap();
     owner.retire();
     assert!(!old.current());
