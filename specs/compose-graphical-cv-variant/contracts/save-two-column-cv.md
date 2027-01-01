@@ -16,10 +16,67 @@ A CV whose draft holds the [contact details block](../../career-campaign-documen
 - The full-width header starts with the name as the title, then email, phone, place and each free line, one paragraph each. The job title and the narrative lines follow. The job title is bold and has the space before it which it has in the one-column CV with the block (`180` twips), so that it does not read as one more contact detail. Its size and paragraph style stay those of the text. The narrative lines are written as this layout wrote them before. An absent value gives no line.
 - The contact lines are not paragraphs of the draft. The photo stays on the last full-width line of the draft, and an explicit column break stays on the same section.
 - [Direction and complex scripts](../../career-campaign-documents/contracts/contact-details-on-documents.md#direction-and-complex-scripts) follow the rules of the other documents for every paragraph, in the header and in the columns: the job title and the text of the draft decide the side of the document, and the contact details do not count.
-- In a document which stands on the right, the two columns run from right to left: the first section stands in the right column, where a Hebrew or Arabic reader starts. The two-column section of the file says so with `<w:bidi/>` after its `<w:cols>`, and the paragraphs keep their order. A document which stands on the left, and one without the block, is written with its columns from left to right as before. The preview sheet of the pages draws the columns of such a document as the file shows them: the first one on the right, named **Right column**, and the next on the left, named **Left column**. Its reading order does not change.
+- In a document which stands on the right, the two columns run from right to left: the first section stands in the right column, where a Hebrew or Arabic reader starts. The two-column section of the file says so with `<w:bidi/>` after its `<w:cols>`, and the paragraphs keep their order. A document which stands on the left, and one without the block, is written with its columns from left to right as before. The preview sheet of the pages draws the columns of such a document as the file shows them: the first one on the right, named **Right column**, and the next on the left, named **Left column**. The header above them, the name, the details, the job title and the narrative, stands on the right too, each line read in its own direction. Its reading order does not change.
 - A document with the block which stands on the right has two equal columns and no other width, so that nothing depends on how a program places unequal widths from right to left. Its page offers only **Equal** and says: **This CV reads from right to left, so with your contact details Kareero offers equal columns only.** A preview or a review which asks for another width is refused as `equal_columns_only`, and the page says the same sentence. A document which stands on the left, and one without the block, keeps the three widths.
 - The preview, review and saved-file replies hold the block as their own field, `contactDetails`, which is absent for a document without it. Their `paragraphs` are the paragraphs of the draft, as before.
 - Every read of a saved file requires exactly this header and these marks before the lines of the draft. A file which leaves a detail out, changes its order, its style or its marks, or adds one is refused.
+
+### Exact markup
+
+A two-column CV with the details is version 1 of the block and is written this way forever. The package parts, the style sheet and everything not shown here are those of a two-column CV without details. `word/document.xml` is the first line below, then one paragraph for each line of the CV, then the section of the columns, then `</w:body></w:document>`, with nothing between them.
+
+Each paragraph is one of the following. `…` is the text. `<w:bidi/>` and `<w:rtl/>` are present together exactly when the paragraph [reads from right to left](../../career-campaign-documents/contracts/contact-details-on-documents.md#direction-and-complex-scripts), and `<w:jc w:val="right"/>` exactly when it reads against the side of the document. The section of the columns has `<w:bidi/>` exactly when the document stands on the right. The widths `{left}` and `{right}` are `4333` and `4333`, `5070` and `3596`, or `3596` and `5070`.
+
+The start of the part:
+
+```xml
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+```
+
+The name, which is the title:
+
+```xml
+<w:p><w:pPr><w:pStyle w:val="Title"/><w:bidi/><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:bCs/><w:szCs w:val="44"/><w:rtl/></w:rPr><w:t xml:space="preserve">…</w:t></w:r></w:p>
+```
+
+A contact line, a narrative line or a line of a section:
+
+```xml
+<w:p><w:pPr><w:pStyle w:val="Normal"/><w:bidi/><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:szCs w:val="24"/><w:rtl/></w:rPr><w:t xml:space="preserve">…</w:t></w:r></w:p>
+```
+
+The job title:
+
+```xml
+<w:p><w:pPr><w:pStyle w:val="Normal"/><w:bidi/><w:spacing w:before="180"/><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:b/><w:bCs/><w:szCs w:val="24"/><w:rtl/></w:rPr><w:t xml:space="preserve">…</w:t></w:r></w:p>
+```
+
+The last line across the full width, which closes the one-column part. It is the job title, or the last narrative line:
+
+```xml
+<w:p><w:pPr><w:pStyle w:val="Normal"/><w:bidi/><w:spacing w:before="180"/><w:jc w:val="right"/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:cols w:num="1"/></w:sectPr></w:pPr><w:r><w:rPr><w:b/><w:bCs/><w:szCs w:val="24"/><w:rtl/></w:rPr><w:t xml:space="preserve">…</w:t></w:r></w:p>
+<w:p><w:pPr><w:pStyle w:val="Normal"/><w:bidi/><w:jc w:val="right"/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:cols w:num="1"/></w:sectPr></w:pPr><w:r><w:rPr><w:szCs w:val="24"/><w:rtl/></w:rPr><w:t xml:space="preserve">…</w:t></w:r></w:p>
+```
+
+The line which starts the next column, when the person chose where it starts:
+
+```xml
+<w:p><w:pPr><w:pStyle w:val="Normal"/><w:bidi/><w:jc w:val="right"/></w:pPr><w:r><w:br w:type="column"/></w:r><w:r><w:rPr><w:szCs w:val="24"/><w:rtl/></w:rPr><w:t xml:space="preserve">…</w:t></w:r></w:p>
+```
+
+A photo is one more run on the last line across the full width, after its text run. `{width}` and `{height}` are its size in EMU:
+
+```xml
+<w:r><w:br/><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{width}" cy="{height}"/><wp:docPr id="1" name="CV photo" descr="Photo"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="CV photo"/><pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{width}" cy="{height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
+```
+
+The section of the columns:
+
+```xml
+<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{left}" w:space="360"/><w:col w:w="{right}" w:space="0"/></w:cols><w:bidi/></w:sectPr>
+```
+
+A test reads these lines from this contract and compares them with the kept files and with what the writer gives with a photo.
 
 The pages of this layout list the lines with the [one page function](../../career-campaign-documents/contracts/contact-details-on-documents.md#showing-the-details-on-the-pages) of the other documents, so the name and details come first, then the draft's paragraphs, the job title among them.
 
