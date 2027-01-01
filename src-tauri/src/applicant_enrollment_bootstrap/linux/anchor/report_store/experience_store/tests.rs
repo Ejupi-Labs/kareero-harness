@@ -742,7 +742,7 @@ fn private_note_set_up_is_never_offered_for_a_store_it_cannot_prove() {
         &fixture.config,
         &fixture.profile,
         WritingAccess::Read,
-        |owner| stopped(owner),
+        stopped,
     );
     assert!(unread.is_err());
     assert!(!stopped_first_save::passing_failure::waiting());
