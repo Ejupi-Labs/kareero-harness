@@ -32,7 +32,7 @@ After a backup, a copy or a change of disk the profile folder is a new one. A re
 Snapshot = { goalId, revision, requestId, criteria, copiedCriteria? }
 ```
 
-The window says: the criteria were saved in another folder of Kareero's data, for example before a copy, a restored backup or a change of disk; Kareero does not use them; save the current form in their place or remove them. It offers no Fill form for them.
+The window says: the criteria were saved in another folder of Kareero's data, for example before a copy, a restored backup or a change of disk; Kareero does not use them; save the current form in their place or remove them. It offers no Fill form for them. While an earlier change made in this window can still finish, neither saving nor removing is offered, so the words name neither: they ask to check the saved criteria again before replacing or removing them.
 
 ## Records which stay refused
 
