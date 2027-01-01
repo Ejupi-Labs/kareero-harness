@@ -84,8 +84,9 @@ pub(crate) mod tests {
         std::fs::copy(&journal, &copies[1]).unwrap();
         saving.execute_batch("ROLLBACK;").unwrap();
         drop(saving);
-        std::fs::rename(&copies[0], catalog).unwrap();
-        std::fs::rename(&copies[1], &journal).unwrap();
+        // Written into the same file, which a test may hold open.
+        std::fs::copy(&copies[0], catalog).unwrap();
+        std::fs::copy(&copies[1], &journal).unwrap();
         assert!(ProviderStore::read_snapshot(catalog).is_err());
     }
 
