@@ -1,6 +1,7 @@
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { bindingForReview, exactOperation, sameValue, validDraftSaveHistory, validDraftView,
   type CvDraftWorkspace, type DraftView, type OrderRevision } from './campaign-cv-draft';
+import { isLaterVersion, sameContactDetails } from './document-lines';
 import { matches, validLayoutPreview, type CvLayout } from './campaign-cv-layout';
 import { validGraphicalReview, type GraphicalReview } from './campaign-cv-graphical-file';
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
@@ -39,7 +40,8 @@ function compatibleHead(view: DraftView, frozen: GraphicalReview): boolean {
   for (const block of view.review.draft.sectionMembership?.omitted ?? []) known.push({ operation: block.capturedFrom });
   if (known.some(item => item.operation.operationId === frozen.operation.operationId ||
       (item.operation.operationId === revision.operationId && !exactOperation(item.operation, revision)))) return false;
-  if (exactOperation(view.head.operation, revision)) return matches(view.review.draft.paragraphs, frozen.paragraphs);
+  if (exactOperation(view.head.operation, revision)) return matches(view.review.draft.paragraphs, frozen.paragraphs) &&
+    sameContactDetails(view.review.draft, frozen);
 
   const earlier = known.find(item => exactOperation(item.operation, revision) && item.ordinal !== undefined);
   if (earlier?.ordinal !== undefined) return earlier.ordinal < view.head.ordinal;
@@ -56,7 +58,8 @@ function bounded<T>(task: Promise<T>): Promise<T> {
   });
 }
 
-export async function resumeGraphicalDraft(host: HTMLElement, options: Options): Promise<{ dispose(): void } | null> {
+/** `later` says that only a newer version of Kareero opens the current CV. */
+export async function resumeGraphicalDraft(host: HTMLElement, options: Options): Promise<{ dispose(): void } | 'later' | null> {
   const parent = host.parentElement;
   const active = () => options.active() && host.isConnected && host.parentElement === parent && host.hidden && !host.hasChildNodes();
   let editor: ReturnType<typeof mountCampaignCvDraft> | undefined;
@@ -73,7 +76,9 @@ export async function resumeGraphicalDraft(host: HTMLElement, options: Options):
     // Resolve the original revision through its own retained draft, asking the
     // native reader for the current head of that same typed source.
     const current = await service.read(structuredClone(context), binding.draftId, structuredClone(revision));
-    if (!active() || !matches(options.review, frozen) || !current.ok || !current.value) return null;
+    if (!active() || !matches(options.review, frozen)) return null;
+    if (!current.ok) return isLaterVersion(current.reason) ? 'later' : null;
+    if (!current.value) return null;
     const view = structuredClone(current.value);
     if (!matches(current.value, view) || !matches(view.binding, binding) || !exactOperation(view.root, root) ||
         !validDraftView(view, context, reviewIsValid, binding) || !validDraftSaveHistory(view, view.requests.saves) ||
@@ -83,7 +88,9 @@ export async function resumeGraphicalDraft(host: HTMLElement, options: Options):
     // current live evidence, sources, exact lineage and unsettled draft work.
     // It is only an entry check and is never presented as a file review.
     const proof = await service.previewLayout?.(view, { ...automatic });
-    if (!active() || !matches(options.review, frozen) || !proof?.ok || !validLayoutPreview(proof.value, view, automatic)) return null;
+    if (!active() || !matches(options.review, frozen) || !proof) return null;
+    if (!proof.ok) return isLaterVersion(proof.reason) ? 'later' : null;
+    if (!validLayoutPreview(proof.value, view, automatic)) return null;
 
     const profile = createProfileAdapter(options.call);
     host.hidden = false; revealed = true;

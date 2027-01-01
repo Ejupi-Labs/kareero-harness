@@ -1,3 +1,4 @@
+import { waysToApply } from './application-ways.test-fixture';
 import { expect, vi } from 'vitest';
 import { fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { browserAssessmentId, type BrowserListing } from './browser-listings';
@@ -198,6 +199,7 @@ export function capturedApplicationPeer(earlierBrowserChoice = false) {
         openReview = undefined;
         return structuredClone(next);
       }
+      case 'describe_application_ways': return waysToApply();
       default: return noCommand(command, args);
     }
   });

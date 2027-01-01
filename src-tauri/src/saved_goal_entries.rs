@@ -6,6 +6,7 @@ pub(crate) use crate::applicant_enrollment_bootstrap::linux::anchor::exclusion_s
 mod feature;
 pub(crate) use feature::*;
 mod application_history;
+mod company_turn;
 mod goal;
 pub(crate) mod panta_criteria;
 use crate::{
@@ -129,7 +130,7 @@ impl Default for Current {
     }
 }
 #[derive(Default)]
-pub(crate) struct Entries(Mutex<Current>, HistoryTurn);
+pub(crate) struct Entries(Mutex<Current>, HistoryTurn, company_turn::CompanyTurn);
 
 /// Held by one Application history visit at a time.
 type HistoryTurn = Arc<tauri::async_runtime::Mutex<()>>;

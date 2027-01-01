@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 use std::io::Read;
 
 use ordinary_store::{
@@ -164,6 +164,15 @@ fn catalog_store(path: &Path) -> Result<(&Path, OrdinaryStore<'_>)> {
     ))
 }
 
+/// What the list says about the names of password store entries.
+#[derive(Default)]
+pub(crate) struct EntryNames {
+    /// Given to a connection, also to one which is no longer shown.
+    pub(crate) used: std::collections::HashSet<String>,
+    /// About to be saved by a change which this list has seen.
+    pub(crate) expected: std::collections::HashSet<String>,
+}
+
 const PROVIDER_CONNECTIONS_SCHEMA: &str = "CREATE TABLE provider_connections (id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), config TEXT NOT NULL) STRICT";
 const GMAIL_CONNECTIONS_SCHEMA: &str = "CREATE TABLE gmail_connections (id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), config TEXT NOT NULL, revocation TEXT NOT NULL DEFAULT 'none' CHECK(revocation IN ('none','unconfirmed','confirmed'))) STRICT";
 const USED_GENERATIONS_SCHEMA: &str = "CREATE TABLE used_generations (kind TEXT NOT NULL, id TEXT NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(kind,id,generation)) STRICT";
@@ -302,11 +311,13 @@ impl ProviderStore {
 
     /// Called only by a user-initiated native settings command, with the key it
     /// asked for. The key never crosses the renderer boundary.
+    /// `naming` records the entry which is about to be saved.
     pub fn configure_openai<V: Vault>(
         &mut self,
         model: String,
         key: &str,
         vault: &V,
+        naming: impl FnOnce(&SecretRef) -> std::result::Result<(), ConnectFailure>,
     ) -> std::result::Result<ConnectionStatus, ConnectFailure> {
         let reference = SecretRef::fresh();
         let connection = ProviderConnection {
@@ -318,6 +329,9 @@ impl ProviderStore {
             },
         };
         connection.validate()?;
+        // A store which does not unlock has had nothing written to it.
+        vault.unlock().map_err(|_| ConnectFailure::NotStored)?;
+        naming(&reference)?;
         save_new(vault, &reference, key.as_bytes())?;
         match self.commit_save(&connection, None) {
             Ok(true) => (),
@@ -375,20 +389,97 @@ impl ProviderStore {
             )
             .ok()
     }
+    /// Leave a change open, as a commit does which could not be rolled back.
+    #[cfg(test)]
+    pub(crate) fn begin_unfinished_change(&self) {
+        self.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    }
+    /// Leave in the list the trace of a change which is about to save these
+    /// entries. Only a list which has it can later say that one is unused.
+    pub(crate) fn expect_entries(&mut self, entries: &[&SecretRef]) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Failure::Unavailable)?;
+        for entry in entries {
+            tx.execute(
+                "INSERT OR IGNORE INTO used_generations(kind,id,generation) VALUES ('expected',?1,'')",
+                [entry.id()],
+            )
+            .map_err(|_| Failure::Unavailable)?;
+        }
+        tx.commit().map_err(|_| Failure::Unavailable)
+    }
+    /// What the list can say about password store entries. A missing list says
+    /// nothing; an error while one which is there cannot be read.
+    pub(crate) fn entry_names(path: &Path) -> Result<EntryNames> {
+        let mut names = EntryNames::default();
+        match Self::catalog_snapshot(path)? {
+            (_, None) => return Ok(names),
+            (_, Some(2)) => (),
+            _ => return Err(Failure::Unavailable),
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let db = Connection::open_with_flags(path, flags).map_err(|_| Failure::Unavailable)?;
+        let mut query = db
+            .prepare(
+                "SELECT kind, CASE kind WHEN 'secret' THEN generation ELSE id END
+                 FROM used_generations WHERE kind IN ('secret','expected')",
+            )
+            .map_err(|_| Failure::Unavailable)?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|_| Failure::Unavailable)?;
+        for row in rows {
+            let (kind, name) = row.map_err(|_| Failure::Unavailable)?;
+            if kind == "secret" {
+                names.used.insert(name);
+            } else {
+                names.expected.insert(name);
+            }
+        }
+        Ok(names)
+    }
     /// Settings uses this read-only entry point: it never creates a database or
     /// opens the system vault simply because the user viewed the page.
     pub fn read_snapshot(path: &Path) -> Result<Vec<ConnectionStatus>> {
         Self::catalog_snapshot(path).map(|(statuses, _)| statuses)
     }
 
+    /// The saved Gmail account with this identity and generation, read as
+    /// `read_snapshot` reads. No other record is read.
+    pub fn read_gmail(path: &Path, id: Uuid, generation: Uuid) -> Result<GmailAccount> {
+        match Self::open_snapshot(path)? {
+            Some((store, 2)) => store.resolve_gmail(id, generation),
+            _ => Err(Failure::Disconnected),
+        }
+    }
+
     fn catalog_snapshot(path: &Path) -> Result<(Vec<ConnectionStatus>, Option<i64>)> {
+        let Some((store, version)) = Self::open_snapshot(path)? else {
+            return Ok((Vec::new(), None));
+        };
+        let mut statuses = store.list_connections()?;
+        if version == 1 {
+            for status in &mut statuses {
+                status.state = "unavailable";
+            }
+        }
+        Ok((statuses, Some(version)))
+    }
+
+    /// The catalog opened to be read and never changed, with its version. `None`
+    /// while there is no catalog.
+    fn open_snapshot(path: &Path) -> Result<Option<(Self, i64)>> {
         if !path.is_absolute() || path.parent().is_none() {
             return Err(Failure::InvalidInput);
         }
         let metadata = match std::fs::symlink_metadata(path) {
             Ok(value) => value,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((Vec::new(), None));
+                return Ok(None);
             }
             Err(_) => return Err(Failure::Unavailable),
         };
@@ -398,7 +489,7 @@ impl ProviderStore {
         // A first save which did not finish holds no connection.
         let (folder, store) = catalog_store(path)?;
         if store.look(folder) != Found::Store {
-            return Ok((Vec::new(), None));
+            return Ok(None);
         }
         // This catalog uses SQLite's default rollback journal. Refuse WAL and
         // its auxiliary files rather than creating or updating shared memory
@@ -416,7 +507,7 @@ impl ProviderStore {
         let is_rollback = |header: &[u8; 20]| {
             &header[..16] == b"SQLite format 3\0" && header[18] == 1 && header[19] == 1
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         {
             std::fs::File::open(path)
                 .and_then(|mut file| file.read_exact(&mut header))
@@ -429,7 +520,7 @@ impl ProviderStore {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let db = Connection::open_with_flags(path, flags).map_err(|_| Failure::Unavailable)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             // A second readable descriptor for this inode could drop the
             // process's held SQLite locks when Settings closes that file.
@@ -457,13 +548,7 @@ impl ProviderStore {
         if !matches!((version, app_id), (1 | 2, 1263551566)) {
             return Err(Failure::Unavailable);
         }
-        let mut statuses = Self { db }.list_connections()?;
-        if version == 1 {
-            for status in &mut statuses {
-                status.state = "unavailable";
-            }
-        }
-        Ok((statuses, Some(version)))
+        Ok(Some((Self { db }, version)))
     }
 
     /// Open the list to change it. A missing list, and one which a stopped first
@@ -515,7 +600,10 @@ impl ProviderStore {
 
     /// Create or replace with an expected revision. A stale writer is refused.
     pub fn save(&mut self, value: &ProviderConnection, previous: Option<Uuid>) -> Result<()> {
-        if self.commit_save(value, previous)? {
+        if self.commit_save(value, previous)?
+            || self.lists_after_an_error("provider_connections", value.id, value.generation)
+                == Some(true)
+        {
             Ok(())
         } else {
             Err(Failure::Unavailable)
@@ -1107,6 +1195,84 @@ mod tests {
         );
     }
 
+    fn synthetic_gmail() -> GmailAccount {
+        GmailAccount {
+            id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+            google_subject: "synthetic-subject".into(),
+            label: "sender@example.invalid".into(),
+            client_id: "synthetic.apps.googleusercontent.com".into(),
+            client_secret: None,
+            refresh_token: SecretRef::fresh(),
+        }
+    }
+
+    #[test]
+    fn one_gmail_account_is_read_without_the_other_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.sqlite3");
+        let account = synthetic_gmail();
+        let read = |generation| ProviderStore::read_gmail(&path, account.id, generation);
+        assert_eq!(read(account.generation).err(), Some(Failure::Disconnected));
+        assert!(!path.exists());
+        let mut store = ProviderStore::open(&path).unwrap();
+        store.save_gmail(&account, None).unwrap();
+        let damaged = "INSERT INTO provider_connections VALUES ('other','other',1,'{}')";
+        store.db.execute(damaged, []).unwrap();
+        assert!(ProviderStore::read_snapshot(&path).is_err());
+        assert!(read(account.generation).is_ok());
+        assert_eq!(read(Uuid::new_v4()).err(), Some(Failure::Disconnected));
+        // A catalog of an earlier version has to be connected again.
+        store.db.pragma_update(None, "user_version", 1).unwrap();
+        assert_eq!(read(account.generation).err(), Some(Failure::Disconnected));
+        store.db.pragma_update(None, "user_version", 2).unwrap();
+        // Google did not confirm the revocation: still listed, never usable.
+        store
+            .begin_google_revocation(account.id, account.generation)
+            .unwrap();
+        assert_eq!(read(account.generation).err(), Some(Failure::Disconnected));
+    }
+
+    #[test]
+    fn a_save_which_was_stopped_is_undone_and_a_running_one_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CATALOG.file_name);
+        let journal = dir.path().join("provider-connections.sqlite3-journal");
+        crate::end_stopped_saves(dir.path());
+        assert!(ProviderStore::read_snapshot(&path).unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let account = synthetic_gmail();
+        ProviderStore::open(&path)
+            .unwrap()
+            .save_gmail(&account, None)
+            .unwrap();
+        let read = || ProviderStore::read_gmail(&path, account.id, account.generation);
+        // A small cache makes SQLite write the store before the save ends.
+        let saving = Connection::open(&path).unwrap();
+        saving
+            .execute_batch(
+                "PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE gmail_connections SET active=0;
+                 CREATE TABLE filler(data BLOB); INSERT INTO filler VALUES (randomblob(200000));",
+            )
+            .unwrap();
+        // Copies keep the permissions of the two files.
+        let copies = ["database.left", "journal.left"].map(|name| dir.path().join(name));
+        std::fs::copy(&path, &copies[0]).unwrap();
+        std::fs::copy(&journal, &copies[1]).unwrap();
+        // A save of this same process is still being made.
+        crate::end_stopped_saves(dir.path());
+        assert!(journal.exists());
+        saving.execute_batch("ROLLBACK;").unwrap();
+        drop(saving);
+        // The two files as a stopped process leaves them.
+        std::fs::copy(&copies[0], &path).unwrap();
+        std::fs::copy(&copies[1], &journal).unwrap();
+        assert!(read().is_err());
+        crate::end_stopped_saves(dir.path());
+        assert!(!journal.exists());
+        assert!(read().is_ok());
+    }
+
     #[test]
     fn empty_settings_read_does_not_create_database() {
         let dir = tempfile::tempdir().unwrap();
@@ -1222,7 +1388,7 @@ mod tests {
         assert_eq!(tables, 0);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     #[ignore = "spawned by the same-process catalog lock regression"]
     fn competing_catalog_writer_reports_its_actual_lock_result() {
@@ -1243,7 +1409,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn settings_header_probe_preserves_the_original_process_catalog_read_lock() {
         let root = tempfile::tempdir().unwrap();

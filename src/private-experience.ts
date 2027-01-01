@@ -1,4 +1,5 @@
 import './private-experience.css';
+import { stillBusy } from './workspace-controls';
 import { editableStart, focusBeforeReveal } from './workspace-focus';
 import {
   holdStoppedAction, isStoppedState, stoppedAction, stoppedActionDone, stoppedSaveBlock,
@@ -9,7 +10,8 @@ const noteUnavailable = 'The private note is unavailable.';
 
 export type NoteTarget = { kind: 'company', evidence: string } | { kind: 'history', note: string };
 export type OpenNote = { status: 'ready', editor: string, text: string | null };
-export type NoteResult = OpenNote | { status: 'conflict' | 'expired' | 'not-confirmed' | 'unavailable' | 'invalid' }
+export type NoteResult = OpenNote
+  | { status: 'conflict' | 'expired' | 'not-confirmed' | 'unavailable' | 'invalid' | 'busy' }
   /** No note can be read: a first save or a later one stopped, or the storage is unusable. */
   | { status: Exclude<StoppedState, 'finish-first-company'> };
 export interface PrivateExperiencePort {
@@ -513,6 +515,10 @@ export function mountPrivateExperience(options: {
         outcome = settled === 'save' ? 'Private note saved.'
           : settled === 'remove' ? 'Private note removed.' : '';
       }
+    } else if (reply.status === 'busy') {
+      // The command was not run, so the note and the words stay as they were.
+      // An earlier save may still be running, so its Check settles nothing.
+      outcome = action === 'check' ? stillBusy + ' The change is not confirmed. Check the current note.' : stillBusy;
     } else if (reply.status === 'conflict') {
       note = null;
       pending = null;

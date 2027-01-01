@@ -161,7 +161,7 @@ impl Visit<'_> {
         Ok(response)
     }
 
-    pub(super) fn save(&self, intent: Intent) -> Result<Value, Unavailable> {
+    pub(super) fn save(&self, intent: Intent, attempt: &Attempt) -> Result<Value, Unavailable> {
         let mut state = self.detail.draft.0.try_lock().map_err(|_| Unavailable)?;
         let Stage::Offered(review) = &*state else {
             return Ok(status("unconfirmed"));
@@ -190,6 +190,7 @@ impl Visit<'_> {
             return Err(Unavailable);
         };
         drop(state);
+        attempt.submitted.set(true);
         let Some(review) = offer.review else {
             return Ok(status("stale"));
         };
@@ -244,7 +245,12 @@ impl Visit<'_> {
                             request: &request,
                             saved_at: OffsetDateTime::now_utc().unix_timestamp(),
                         }
-                        .append(self.owner, &held, &reviewed)
+                        .append(
+                            self.owner,
+                            &held,
+                            &reviewed,
+                            &attempt.may_have_changed,
+                        )
                     },
                 );
                 match result {

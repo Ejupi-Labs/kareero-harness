@@ -489,6 +489,21 @@ impl Entries {
         })
     }
 
+    /// Open the page in a turn of the company page, which ends before the
+    /// browser gets the address: a text browser answers only when it is closed.
+    pub(super) fn open_official_page_in_turn<R: tauri::Runtime>(
+        &self,
+        window: &WebviewWindow<R>,
+        key: EvidenceKey,
+        turn: super::super::super::company_turn::Turn,
+        sink: impl FnOnce(&str) -> std::io::Result<()>,
+    ) -> Result<WebsiteDecision, Unavailable> {
+        self.open_official_page_with(window, key, move |address| {
+            drop(turn);
+            sink(address)
+        })
+    }
+
     pub(super) fn open_official_page_with<R: tauri::Runtime>(
         &self,
         window: &WebviewWindow<R>,
@@ -837,16 +852,22 @@ impl Entries {
     ) -> Result<SourceDecision, Unavailable> {
         let entries = Arc::clone(self);
         let start = (*window).clone();
-        let pending =
-            tauri::async_runtime::spawn_blocking(move || entries.begin_official_check(&start, key))
-                .await
-                .map_err(|_| Unavailable)??;
+        let turn = self.company_turn().await?;
+        let pending = tauri::async_runtime::spawn_blocking(move || {
+            let _turn = turn;
+            entries.begin_official_check(&start, key)
+        })
+        .await
+        .map_err(|_| Unavailable)??;
         let reply = self
             .observe_official_page(&pending, read_selected_page(pending.source_url()))
             .await?;
         let entries = Arc::clone(self);
         let current = (*window).clone();
+        // The request to the website held no turn.
+        let turn = self.company_turn().await?;
         tauri::async_runtime::spawn_blocking(move || {
+            let _turn = turn;
             entries.finish_official_check(&current, pending, reply)
         })
         .await

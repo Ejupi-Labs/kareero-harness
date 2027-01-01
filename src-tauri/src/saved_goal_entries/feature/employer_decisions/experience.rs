@@ -130,6 +130,8 @@ enum Target {
     /// review and its file watchers.
     Company(Arc<SavedEmployerReview>),
     History(NoteRowKey),
+    /// Its time ran out. It holds nothing and only waits to be answered.
+    Ended(Location),
 }
 
 impl Target {
@@ -137,6 +139,7 @@ impl Target {
         match self {
             Self::Company(_) => Location::Company,
             Self::History(_) => Location::History,
+            Self::Ended(location) => *location,
         }
     }
 }
@@ -165,27 +168,34 @@ pub(super) struct Editors(VecDeque<Editor>);
 
 impl Editors {
     /// A change whose editor ran out of time is refused while its key is still
-    /// unused, so it is known that nothing was written.
-    fn lapsed(&self, action: &NoteAction, now: Instant) -> bool {
+    /// unused, so it is known that nothing was written. The editor is dropped
+    /// with that answer.
+    fn answer_lapsed(&mut self, action: &NoteAction, now: Instant) -> bool {
         let (NoteAction::Save { editor, .. } | NoteAction::Remove { editor, .. }) = action else {
             return false;
         };
-        self.0.iter().any(|held| {
+        let lapsed = self.0.iter().position(|held| {
             held.expires <= now
                 && held.editing.key == *editor
                 && held.target.location() == action.location()
-        })
+        });
+        lapsed.and_then(|at| self.0.remove(at)).is_some()
     }
 
-    /// Drop editors whose time ran out or whose company is no longer shown.
+    /// Release what an editor whose time ran out holds, and keep its key.
+    fn end_lapsed(&mut self, now: Instant) {
+        for held in self.0.iter_mut().filter(|held| held.expires <= now) {
+            held.target = Target::Ended(held.target.location());
+        }
+    }
+
+    /// Release what can no longer be used: ended editors keep only their key,
+    /// and editors whose company is no longer shown are dropped.
     pub(super) fn release(&mut self, shown: impl Fn(&SavedEmployerReview) -> bool) {
-        let now = Instant::now();
-        self.0.retain(|held| {
-            held.expires > now
-                && match &held.target {
-                    Target::Company(review) => shown(review),
-                    Target::History(_) => true,
-                }
+        self.end_lapsed(Instant::now());
+        self.0.retain(|held| match &held.target {
+            Target::Company(review) => shown(review),
+            Target::History(_) | Target::Ended(_) => true,
         });
     }
 
@@ -306,6 +316,7 @@ impl NoteVisit<'_> {
                     run(review.evidence().company, &BothVisits(&live, current))
                 })?,
             Target::History(key) => run(self.historical_employer(*key)?, &live)?,
+            Target::Ended(_) => return Err(Unavailable),
         };
         live.current().then_some(result).ok_or(Unavailable)
     }
@@ -382,12 +393,12 @@ impl NoteVisit<'_> {
     ) -> Result<Value, Unavailable> {
         let mut state = self.views.1.try_borrow_mut().map_err(|_| Unavailable)?;
         let now = Instant::now();
-        let lapsed = state.lapsed(&action, now);
-        let editors = &mut state.0;
-        editors.retain(|editor| editor.expires > now);
+        let lapsed = state.answer_lapsed(&action, now);
+        state.end_lapsed(now);
         if lapsed {
             return Ok(json!({"status":"expired"}));
         }
+        let editors = &mut state.0;
         let location = action.location();
         let key = match action {
             NoteAction::OpenCompany { .. } => {
@@ -493,10 +504,15 @@ pub(crate) async fn visit_company_note<R: tauri::Runtime>(
     let entry = action.entry();
     // Keep storage and the visit's lock sequence on one worker. Recheck the
     // caller before preparing any source after waiting for a worker slot.
+    let turn = state
+        .company_turn()
+        .await
+        .map_err(|_| FollowedCompanyShelfError::Busy)?;
     let entries = Arc::clone(&state);
     let worker_window = window.clone();
     let worker_caller = caller.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let _turn = turn;
         if Caller::from_window(&worker_window)? != worker_caller {
             return Err(Unavailable);
         }

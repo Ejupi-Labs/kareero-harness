@@ -20,8 +20,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn enroll(with_writing: bool) -> Option<Self> {
-        let (profile, config) = local_letter_test_owner::isolated_location()?;
+    fn enroll(with_writing: bool) -> Self {
+        let (profile, config) = local_letter_test_owner::isolated_location();
         let reviews = ApplicantSetupReviews::default();
         let ReviewStatus::Generation { generation } =
             reviews.review(ReviewAction::ReadGeneration, None)
@@ -68,11 +68,11 @@ impl Fixture {
             Ok(owner.workspace_location.join(&owner.writing_name))
         })
         .unwrap();
-        Some(Self {
+        Self {
             profile,
             config,
             writing,
-        })
+        }
     }
 
     fn account(&self, leaf: &str) -> PathBuf {
@@ -93,10 +93,9 @@ impl Fixture {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn private_experience_first_save_and_editor_revisions_are_independent() {
-    let Some(fixture) = Fixture::enroll(false) else {
-        return;
-    };
+    let fixture = Fixture::enroll(false);
     let company = Uuid::new_v4();
     let namesake = Uuid::new_v4();
     let owner = std::fs::read(fixture.account(OWNER)).unwrap();
@@ -174,10 +173,9 @@ fn private_experience_first_save_and_editor_revisions_are_independent() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn private_experience_missing_or_substituted_witness_never_provisions() {
-    let Some(fixture) = Fixture::enroll(true) else {
-        return;
-    };
+    let fixture = Fixture::enroll(true);
     let company = Uuid::new_v4();
     assert_eq!(fixture.read(company).unwrap().revision, None);
     let save = Change::save(None, "Synthetic note".into()).unwrap();
@@ -212,10 +210,9 @@ fn private_experience_missing_or_substituted_witness_never_provisions() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn private_experience_is_read_and_saved_after_the_disk_is_renumbered() {
-    let Some(fixture) = Fixture::enroll(true) else {
-        return;
-    };
+    let fixture = Fixture::enroll(true);
     let company = Uuid::new_v4();
     let first = Change::save(None, "Synthetic note".into()).unwrap();
     assert!(matches!(

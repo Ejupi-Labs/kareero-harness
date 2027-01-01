@@ -20,6 +20,43 @@ struct Pairing {
     require_checkpoint: bool,
 }
 
+/// A certificate for the synthetic pairings of tests.
+#[cfg(test)]
+pub(crate) const PORTAL_CERTIFICATE: &str = "\
+-----BEGIN CERTIFICATE-----\n\
+MIIBbDCCAROgAwIBAgIUXJlXMJTIkvo1X8vwRqUgGFz/PIswCgYIKoZIzj0EAwIw\n\
+FDESMBAGA1UEAwwJMTI3LjAuMC4xMB4XDTI2MTIzMTA4NDg1MFoXDTM2MTIyODA4\n\
+NDg1MFowFDESMBAGA1UEAwwJMTI3LjAuMC4xMFkwEwYHKoZIzj0CAQYIKoZIzj0D\n\
+AQcDQgAEHnInFfcIrJr5Mq7LAQz1HUE+YRi7JawuxKu1YNvuOy2y6ShaiCeSoGyZ\n\
+a7Ea3kKF8zcYnaIShO29LE+3SjslQaNDMEEwHQYDVR0OBBYEFFwu2crqdC4TOkFt\n\
+o3KKGz7pWlrVMA8GA1UdEwEB/wQFMAMBAf8wDwYDVR0RBAgwBocEfwAAATAKBggq\n\
+hkjOPQQDAgNHADBEAiB/+ew/V/4AIMYb1YuoDQ5QkMa5GQvlEDojU5QMyAjXIAIg\n\
+TY/bXCfoEtcVhu5lJWZ01LCEcsHzZMVMbhOhgksyGe4=\n\
+-----END CERTIFICATE-----\n\
+";
+
+/// Whether the test portal is paired with this data folder.
+pub(crate) enum PortalPairing {
+    Missing,
+    Damaged,
+    Paired,
+}
+
+/// Read only: nobody is contacted.
+pub(crate) fn pairing(dir: &Path) -> PortalPairing {
+    match std::fs::symlink_metadata(dir.join(PAIRING)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => PortalPairing::Missing,
+        _ if ControlledPortal::open(dir).is_ok() => PortalPairing::Paired,
+        _ => PortalPairing::Damaged,
+    }
+}
+
+/// Attempts at the test portal are listed only while it is paired, or while its
+/// saved pairing cannot be read.
+pub(crate) fn lists_attempts(dir: &Path) -> bool {
+    !matches!(pairing(dir), PortalPairing::Missing)
+}
+
 pub(crate) struct ControlledPortal {
     client: Client,
     pairing: Pairing,

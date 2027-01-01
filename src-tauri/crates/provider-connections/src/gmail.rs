@@ -1,4 +1,5 @@
 use std::{
+    future::Future,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime},
 };
@@ -207,8 +208,17 @@ pub(crate) fn client() -> Result<Client> {
         .map_err(|_| Failure::Unavailable)
 }
 
-pub(crate) async fn bounded(mut response: reqwest::Response) -> Result<Value> {
-    if !response.status().is_success() {
+// Not `async`: a further layer of futures overflows the stack of a debug build.
+pub(crate) fn bounded(response: reqwest::Response) -> impl Future<Output = Result<Value>> {
+    reply(response, false)
+}
+
+/// A successful reply within the size limit. With `token`, Google's refusal of a
+/// token request is read too: a permission or client which it no longer honours
+/// is `Refused`, and every other failure says nothing about the sign-in.
+async fn reply(mut response: reqwest::Response, token: bool) -> Result<Value> {
+    let refused = token && matches!(response.status().as_u16(), 400 | 401);
+    if !response.status().is_success() && !refused {
         return Err(Failure::Unavailable);
     }
     if response
@@ -224,7 +234,20 @@ pub(crate) async fn bounded(mut response: reqwest::Response) -> Result<Value> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| Failure::Unavailable)
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Unavailable)?;
+    if !refused {
+        return Ok(value);
+    }
+    Err(match value["error"].as_str() {
+        Some(
+            "invalid_grant"
+            | "invalid_client"
+            | "deleted_client"
+            | "disabled_client"
+            | "unauthorized_client",
+        ) => Failure::Refused,
+        _ => Failure::Unavailable,
+    })
 }
 
 pub(crate) fn valid_client_id(value: &str) -> bool {
@@ -423,7 +446,7 @@ async fn refresh_access_token<V: Vault>(
     }
     let token_request = client.post(endpoints.token).form(&form);
     observe(RequestObservation::TokenHandoff);
-    let token = bounded(send_request(token_request, observe).await?).await?;
+    let token = reply(send_request(token_request, observe).await?, true).await?;
     let access = token["access_token"]
         .as_str()
         .filter(|v| valid_header(v, 8192))
@@ -1291,6 +1314,67 @@ mod tests {
             }
             handle.join().unwrap();
             assert_eq!(*observed.lock().unwrap(), ["/token", "/userinfo"]);
+        }
+    }
+
+    /// Only a reply which ends the permission or the client refuses the sign-in.
+    #[tokio::test]
+    async fn a_refused_sign_in_differs_from_an_unanswered_one() {
+        for (status, reply, expected) in [
+            (
+                "400 Bad Request",
+                r#"{"error":"invalid_grant"}"#,
+                Failure::Refused,
+            ),
+            (
+                "401 Unauthorized",
+                r#"{"error":"invalid_client"}"#,
+                Failure::Refused,
+            ),
+            (
+                "400 Bad Request",
+                r#"{"error":"invalid_request"}"#,
+                Failure::Unavailable,
+            ),
+            ("400 Bad Request", "not a reply", Failure::Unavailable),
+            (
+                "500 Internal Server Error",
+                r#"{"error":"invalid_grant"}"#,
+                Failure::Unavailable,
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let token = format!("http://{}/token", listener.local_addr().unwrap());
+            let handle = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                // The form ends with the grant type.
+                while !request.ends_with(b"grant_type=refresh_token") {
+                    let read = stream.read(&mut buffer).unwrap();
+                    assert!(read > 0);
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
+            });
+            let endpoints = Endpoints {
+                token: &token,
+                userinfo: &token,
+                send: &token,
+            };
+            let (account, _) = account_and_message();
+            let outcome = checked_access_token(
+                &account,
+                &FakeVault,
+                &client().unwrap(),
+                &endpoints,
+                None,
+                None,
+                &|_| {},
+            )
+            .await;
+            assert_eq!(outcome.err(), Some(expected), "{status}");
+            handle.join().unwrap();
         }
     }
 

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { matchesOriginalApproval, type ApprovedApplicationReview } from './approved-application-review';
+import type { PacketOperation } from './campaign-document-packet';
 import { isGoalId, waitForNativeResponse } from './local-goals';
 
 export type { ApprovedApplicationReview } from './approved-application-review';
@@ -32,9 +33,31 @@ export type FollowupChange =
   | ({ kind: 'set_reminder'; expectedRevision: string | null } & Reminder)
   | { kind: 'clear_reminder'; expectedRevision: string };
 export type FollowupRequest = { attemptId: string; operationId: string; change: FollowupChange };
+/** An application which may have reached an employer by Gmail or a browser form. */
+export type SentApplication = {
+  goalId: string;
+  goalTitle: string | null;
+  role: string | null;
+  confirmed: boolean;
+} & (
+  | { listed: 'goal_applications'; applicationId: string }
+  | { listed: 'gmail_approvals' }
+  | { listed: 'form_page'; packet: PacketOperation }
+);
+export type SentApplications = {
+  applications: SentApplication[];
+  unreadableGoals: (string | null)[];
+  /** Records which this list leaves out, and only says that there are. */
+  importedHistory?: boolean;
+  ownReports?: boolean;
+};
 type History = {
   applications: ApplicationSummary[];
+  /** Their history cannot be read, so none of them is listed. */
+  testPortalUnreadable?: boolean;
   reminders: Record<string, Reminder> | null;
+  /** Null when the Gmail and browser applications cannot be read. */
+  sent: SentApplications | null;
 };
 
 export type ApplicationFollowupAdapter = {
@@ -82,6 +105,29 @@ function summary(value: unknown): ApplicationSummary {
   };
 }
 
+const title = (value: unknown): value is string | null => value === null || typeof value === 'string';
+
+function sentApplication(value: unknown): SentApplication {
+  if (!record(value) || !isGoalId(value.goalId) || !title(value.goalTitle) || !title(value.role)
+    || typeof value.confirmed !== 'boolean') invalid();
+  const row = { goalId: value.goalId, goalTitle: value.goalTitle, role: value.role, confirmed: value.confirmed };
+  if (value.listed === 'goal_applications' && isGoalId(value.applicationId)) {
+    return { ...row, listed: value.listed, applicationId: value.applicationId };
+  }
+  if (value.listed === 'gmail_approvals') return { ...row, listed: value.listed };
+  const { packet } = value;
+  if (value.listed !== 'form_page' || !record(packet) || !isGoalId(packet.packetVersionId) || !digest(packet.reviewDigest)) invalid();
+  return { ...row, listed: value.listed, packet: { packetVersionId: packet.packetVersionId, reviewDigest: packet.reviewDigest } };
+}
+
+function sentApplications(value: unknown): SentApplications | null {
+  if (value === null) return null;
+  if (!record(value) || !Array.isArray(value.applications) || !Array.isArray(value.unreadableGoals)
+    || !value.unreadableGoals.every(title)) invalid();
+  return { applications: value.applications.map(sentApplication), unreadableGoals: [...value.unreadableGoals],
+    ...(value.importedHistory === true && { importedHistory: true }), ...(value.ownReports === true && { ownReports: true }) };
+}
+
 function reminder(value: unknown): Reminder {
   if (!record(value) || typeof value.dueOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.dueOn)
       || !nonempty(value.nextStep)) invalid();
@@ -126,7 +172,8 @@ export function createApplicationFollowupAdapter(call: typeof invoke = invoke): 
       const identities = new Set(applications.map(entry => entry.attemptId));
       if (identities.size !== applications.length || Object.keys(value.reminders ?? {}).some(id => !identities.has(id))) invalid();
       const reminders = value.reminders === null ? null : Object.fromEntries(Object.entries(value.reminders).map(([id, entry]) => [id, reminder(entry)]));
-      return { applications, reminders };
+      return { applications, reminders, sent: sentApplications(value.sent),
+        ...(value.testPortalUnreadable === true && { testPortalUnreadable: true }) };
     },
     async read(attempt) {
       const expected = identity(attempt);

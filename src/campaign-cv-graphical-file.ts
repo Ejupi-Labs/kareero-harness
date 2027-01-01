@@ -2,12 +2,13 @@ import { validDraftContext, validOperation, type DraftView, type FactReference, 
 import { denseArray, fields, matches, validBinding, validLayoutPreview, validParagraph, type CvLayoutPreview } from './campaign-cv-layout';
 import { validSaved, type SavedDocument } from './career-documents';
 import { isGoalId } from './local-goals';
+import { sameContactDetails, twoColumnLines, validDraftContactDetails } from './document-lines';
 import type { MaterialOperation, Paragraph } from './campaign-reviewed-material';
 import { validPhotoDecision, validSavedPhotoPreview, type PhotoDecision } from './native-cv-photo';
 import type { CvPhotoService } from './campaign-cv-photo-editor';
 
 type Composition = Pick<CvLayoutPreview, 'binding' | 'root' | 'revision' | 'layout'>;
-type FrozenReview = Pick<CvLayoutPreview, 'paragraphs' | 'byteLength' | 'contentDigest'> & {
+type FrozenReview = Pick<CvLayoutPreview, 'paragraphs' | 'contactDetails' | 'byteLength' | 'contentDigest'> & {
   operation: MaterialOperation; composition: Composition; photo: PhotoDecision;
 };
 export type GraphicalReview = FrozenReview & (
@@ -90,7 +91,7 @@ function validDocument(value: unknown, review: Pick<FrozenReview, 'byteLength' |
 
 export function validGraphicalReview(value: unknown, goalId: string): value is GraphicalReview {
   try {
-    if (!isGoalId(goalId) || !fields(value, ['operation', 'composition', 'photo', 'paragraphs', 'byteLength', 'contentDigest', 'state', 'document', 'origin']) ||
+    if (!isGoalId(goalId) || !fields(value, ['operation', 'composition', 'photo', 'paragraphs', 'byteLength', 'contentDigest', 'state', 'document', 'origin'], ['contactDetails']) || !validDraftContactDetails(value) ||
         !operation(value.operation) || !validComposition(value.composition, goalId) || !validPhotoDecision(value.photo) ||
         [value.composition.root.operationId, value.composition.revision.operationId].includes(value.operation.operationId) ||
         !validLedger(value.paragraphs, value.composition) || !length(value.byteLength) || !digest(value.contentDigest)) return false;
@@ -102,7 +103,8 @@ export function validGraphicalReview(value: unknown, goalId: string): value is G
 
 const compositionOf = ({ binding, root, revision, layout }: CvLayoutPreview): Composition => ({ binding, root, revision, layout });
 function validPreview(preview: CvLayoutPreview): boolean {
-  if (!fields(preview, ['binding', 'root', 'revision', 'layout', 'paragraphs', 'byteLength', 'contentDigest'])) return false;
+  if (!fields(preview, ['binding', 'root', 'revision', 'layout', 'paragraphs', 'byteLength', 'contentDigest'], ['contactDetails']) ||
+      !validDraftContactDetails(preview)) return false;
   const composition = compositionOf(preview);
   const goalId = composition.binding.scope.context.selection.goalId;
   return validComposition(composition, goalId) && validLedger(preview.paragraphs, composition) &&
@@ -114,13 +116,14 @@ export function matchesGraphicalPreview(review: GraphicalReview, preview: CvLayo
     return validPreview(preview) && validGraphicalReview(review, preview.binding.scope.context.selection.goalId) &&
       validPhotoDecision(photo) && matches(review.photo, photo) &&
       matches(review.composition, compositionOf(preview)) && matches(review.paragraphs, preview.paragraphs) &&
+      sameContactDetails(review, preview) &&
       review.byteLength === preview.byteLength && review.contentDigest === preview.contentDigest;
   } catch { return false; }
 }
 
 function sameFrozenReview(value: GraphicalReview, expected: GraphicalReview): boolean {
   return matches(value.operation, expected.operation) && matches(value.composition, expected.composition) && matches(value.photo, expected.photo) &&
-    matches(value.paragraphs, expected.paragraphs) && value.byteLength === expected.byteLength && value.contentDigest === expected.contentDigest;
+    matches(value.paragraphs, expected.paragraphs) && sameContactDetails(value, expected) && value.byteLength === expected.byteLength && value.contentDigest === expected.contentDigest;
 }
 
 const unavailable = { ok: false, reason: 'unavailable' } as const;
@@ -165,13 +168,14 @@ export function createGraphicalFileService(call: FileCall, photoService?: NonNul
         if (ticket !== generation || !matches(review, expected)) return unavailable;
         if (!result.ok) return result;
         const file = result.value;
-        if (!fields(file, ['goalId', 'operation', 'fileVersionId', 'contentDigest', 'byteLength', 'paragraphs', 'previewPng']) ||
-            file.goalId !== goalId || !matches(file.operation, operation) || file.fileVersionId !== document.fileVersionId ||
+        if (!fields(file, ['goalId', 'operation', 'fileVersionId', 'contentDigest', 'byteLength', 'paragraphs', 'previewPng'], ['contactDetails']) ||
+            !sameContactDetails(file, expected) || file.goalId !== goalId || !matches(file.operation, operation) || file.fileVersionId !== document.fileVersionId ||
             file.contentDigest !== contentDigest || file.byteLength !== byteLength ||
             !denseArray(file.paragraphs) || file.paragraphs.length !== expected.paragraphs.length ||
             !file.paragraphs.every((line, index): line is string => line === expected.paragraphs[index].text) ||
             !validSavedPhotoPreview(file.previewPng, expected.photo)) return unavailable;
-        return { ok: true, value: { paragraphs: [...file.paragraphs], previewPng: file.previewPng } };
+        // The reply lists the draft's paragraphs. The file also holds the name and details, ahead of them.
+        return { ok: true, value: { paragraphs: twoColumnLines(expected).map(row => row.text), previewPng: file.previewPng } };
       } catch { return unavailable; }
     },
     async save(review) {

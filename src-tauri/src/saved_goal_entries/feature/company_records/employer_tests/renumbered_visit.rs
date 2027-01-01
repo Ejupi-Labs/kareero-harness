@@ -2,6 +2,9 @@
 //! so a test can change the disk's device number between the two.
 use super::*;
 
+mod overlapping_visit;
+mod watch_shortage_visit;
+
 const NOTE: &str = "The workshop answered.";
 const SECOND_NOTE: &str = "And a second time.";
 const INTRODUCTION: &str = "I would like to contribute.";
@@ -170,6 +173,25 @@ impl Company<'_> {
         self.lapse_note_editors();
         self.prepared();
         assert_eq!(watchers(), noted);
+
+        // A preparation releases the review of an ended editor and keeps its
+        // answer, also after the company was read again.
+        for read_again in [false, true] {
+            self.read_again();
+            let editor = self.note()["editor"].clone();
+            self.lapse_note_editors();
+            self.prepared();
+            if read_again {
+                self.read_again();
+                assert_eq!(watchers(), shown);
+            }
+            let reply = self.call(
+                COMPANY_NOTE,
+                json!({"entry":self.entry,"action":"save","location":"company"}),
+                json!({"editor":editor,"text":SECOND_NOTE}),
+            );
+            assert_eq!(reply, json!({"status":"expired"}));
+        }
     }
 
     // A saved note changes none of the reviewed files, so the application is
@@ -551,10 +573,16 @@ impl Entries {
                     }
                     assert!(!allowed, "{change:?} was accepted {between:?} {waits:?}");
                     assert!(
-                        reply["status"] != "saved"
-                            && reply["status"] != "not_saved"
-                            && reply["kind"] != "saved",
+                        reply["status"] != "saved" && reply["kind"] != "saved",
                         "a save went on after {change:?}"
+                    );
+                    assert!(
+                        reply["status"] != "not_saved"
+                            || [database, &journal]
+                                .into_iter()
+                                .zip(&stored)
+                                .all(|(path, bytes)| std::fs::read(path).unwrap() == *bytes),
+                        "a save which wrote said that it had not, after {change:?}"
                     );
                     for (path, bytes) in [database, &journal].into_iter().zip(stored) {
                         std::fs::write(path, bytes).unwrap();

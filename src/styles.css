@@ -268,7 +268,7 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .saved-cv-text ol { margin: 0; padding-inline-start: 2rem; }
 .saved-cv-text li + li { margin-block-start: .9rem; }
 [data-saved-cv-paragraph] { margin: 0; white-space: pre-wrap; unicode-bidi: plaintext; }
-[data-saved-cv-paragraph="title"] { font-weight: 600; }
+[data-saved-cv-paragraph="title"], [data-saved-cv-paragraph="heading"] { font-weight: 600; }
 .saved-cv-attribution {
   margin: .25rem 0 0;
   color: var(--muted);

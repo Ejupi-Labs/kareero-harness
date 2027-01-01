@@ -270,8 +270,7 @@ pub(super) fn prove(
 #[test]
 #[ignore = "launched from the protected employer discovery fixture using a private handoff"]
 fn reopen_the_exact_protected_assessment_without_live_employer_owners() {
-    let (profile, config) = local_letter_test_owner::isolated_location()
-        .expect("cold replay requires a marked disposable account");
+    let (profile, config) = local_letter_test_owner::isolated_location();
     assert!(absent(&profile.join(CAMPAIGN_FILE)) && absent(&config.join(POLICY_FILE)));
 
     let mut bytes = Vec::new();

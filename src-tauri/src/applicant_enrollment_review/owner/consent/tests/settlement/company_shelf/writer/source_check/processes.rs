@@ -154,7 +154,7 @@ fn child_page(detail: &CompanyDetail) -> ReviewedObservation {
 #[test]
 #[ignore = "private process for the isolated original source test"]
 fn hold_original_source_evidence() {
-    let (location, config) = isolated_application_paths().expect("isolated account required");
+    let (location, config) = isolated_application_paths();
     let mut stream = UnixStream::from(stdin().as_fd().try_clone_to_owned().unwrap());
     stream.set_read_timeout(Some(TIMEOUT)).unwrap();
     stream.set_write_timeout(Some(TIMEOUT)).unwrap();
@@ -234,10 +234,9 @@ fn require_refusal(fixture: &OriginalSourceFixture, holder: EvidenceHolder) -> C
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn source_check_rejects_stale_evidence_held_by_another_process() {
-    let Some(fixture) = OriginalSourceFixture::install() else {
-        return;
-    };
+    let fixture = OriginalSourceFixture::install();
     let other = input(&fixture.initial, goal(&fixture.location))
         .freeze()
         .unwrap();
@@ -320,10 +319,9 @@ fn source_check_rejects_stale_evidence_held_by_another_process() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn first_source_check_can_commit_before_a_later_check() {
-    let Some(fixture) = OriginalSourceFixture::install() else {
-        return;
-    };
+    let fixture = OriginalSourceFixture::install();
     let account_before = original_bytes(&fixture.config);
 
     // The parent claims its evidence first. The child holds a later,

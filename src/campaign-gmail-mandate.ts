@@ -42,12 +42,16 @@ type Attempt = {
 };
 type Mandate = {
   id: string; revision: number; status: string; review: Review; used: number; nextAt: number;
-  lastCheck?: { reason?: string }; passedBy?: { title: string; employer: string; reason: string; exclusion?: string; at: number }[]; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
+  /** `waiting` says that the failed check keeps the approval at its vacancy. */
+  lastCheck?: { reason?: string; at?: number; waiting?: boolean; passedUnreadable?: number }; passedBy?: { title: string; employer: string; reason: string; exclusion?: string; at: number }[]; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
 };
 type List = {
   status: 'listed'; campaigns: CampaignClass[]; instructions?: ObservedInstruction[]; mandates: Mandate[];
   /** Whether this build can send for an approval which names one employer. */
   oneEmployer?: boolean; workerCommand?: string | null;
+  /** Saved approvals which cannot be read. Nothing is sent for them. */
+  unreadable?: { id: string; campaignId: string }[];
+  unreadableSearchRecords?: number;
 };
 type ReviewReply = { status: 'review'; reviewDigest: string; review: Review };
 type Options = {
@@ -58,6 +62,7 @@ type Options = {
 
 const command = 'manage_goal_gmail_mandate';
 const futureScope = 'future-verified-employers';
+const disconnected = 'The Gmail account you approved is no longer connected, so nothing is sent. Connect Gmail under Settings, revoke this approval and approve a new one.';
 const statuses: Record<string, string> = {
   active: 'Active', paused: 'Paused', revoked: 'Revoked', expired: 'Expired', cap_reached: 'Attempt cap reached',
   cannot_send: 'Cannot send in this version', held: 'Approved, cannot send now', not_running: 'Approved, no recent check',
@@ -70,7 +75,9 @@ const waiting: Record<string, string> = {
   campaign_expired: 'This campaign revision has expired. Revoke this approval, then approve one for a current campaign.',
   campaign_changed: 'The campaign or its criteria changed. Revoke this approval, then review the current campaign.',
   campaign_unreadable: 'Kareero could not read this campaign just now. Choose Refresh.',
-  account_disconnected: 'Kareero cannot use the Gmail account approved here, so nothing is sent. Choose Refresh. If you disconnected it or signed in again, revoke this approval and approve a new one.',
+  approval_unreadable: 'An approval of this campaign could not be read, and it may be the one which keeps an employer out, so nothing is sent for this one. Revoke it, then approve one for another campaign.',
+  account_disconnected: disconnected,
+  account_unreadable: 'Kareero could not read your saved Gmail connection, so nothing is sent. Choose Refresh. If this stays, close Kareero and open it again. If the connection still cannot be read, your saved connections are damaged: nothing is sent, and an approval needs a connection which can be read.',
   employer_excluded: 'This approval writes to an employer you excluded. Revoke it, or allow the employer again under Excluded employers on the goal page.',
   employer_exclusions_need_domains: 'While you exclude an employer, an approval for new employers must be limited to named email domains. Revoke it and approve one with domains, or allow the employer again under Excluded employers on the goal page.',
   employer_exclusions_unavailable: 'Kareero could not read your excluded employers, so it sends nothing. Open Excluded employers on this goal and remove any entry which cannot be read. If the list does not open, close Kareero and open it again.',
@@ -78,6 +85,7 @@ const waiting: Record<string, string> = {
 const errors: Record<string, string> = {
   one_employer_cannot_send: 'Kareero cannot send for one named employer in this version. Set up New verified employers, which you can limit to named email domains.',
   employer_approval_still_open: 'Another approval for this employer is still open. Revoke it first.',
+  employer_approval_unreadable: 'An approval of this campaign could not be read, so the employer stays held. Nothing was changed.',
   account_unavailable: 'The approved Gmail account could not be used. Check it under Settings, then revoke this approval and approve a new one if you signed in again.',
   connection_unavailable: 'Gmail is not connected. Connect it under Settings. A new sign-in needs a new approval.',
   candidate_outside_class: 'The vacancy or its application instructions fell outside this approval.',
@@ -87,6 +95,7 @@ const errors: Record<string, string> = {
   instruction_changed: 'The saved instruction or its publication changed. Choose a current example.',
   campaign_changed: 'The campaign or its criteria changed. Review the current campaign.',
   profile_facts_changed: 'A selected profile fact changed. Review the matching criteria again.',
+  connection_changed: 'The Gmail account chosen here is no longer connected. Connect Gmail under Settings, then choose it and review again.',
   stale_packet: 'Kareero could not verify the exact retained original. It may be unavailable, changed or missing verified origin.',
   original_required: 'The retained document is generated. Choose an imported original.',
   unsupported_mail_attachments: 'The document and message exceed the Gmail attachment limits or use an unsupported filename or file type.',
@@ -109,6 +118,54 @@ function passedByReason(reason: string, exclusion?: string) {
     return exclusion ? `a name like your exclusion “${exclusion}”` : 'a name like one you excluded';
   }
   return reason === 'employer_unknown' ? 'no employer named' : undefined;
+}
+const gmailAccountTroubles = ['account_unavailable', 'account_changed', 'connection_changed', 'connection_unavailable',
+  'connection_unsupported', 'sign_in_refused', 'vault_unavailable'];
+const documentTroubles = ['stale_packet', 'original_required', 'unsupported_mail_attachments'];
+/**
+ * What a check which sent nothing met. `holds` says that it still keeps the
+ * approval waiting, so that a running worker tries again after `nextAt`.
+ */
+function checkTrouble(reason: string, holds: boolean, nextAt: number): string | undefined {
+  const at = holds ? '' : ' recorded';
+  switch (reason) {
+    case 'account_unavailable':
+      return `Gmail could not be reached at the last${at} check. That check sent nothing.`
+        + (holds ? ' Kareero tries again by itself.' : '');
+    case 'sign_in_refused':
+      return `Google no longer accepts this sign-in. The last${at} check sent nothing. Under Settings, disconnect this Gmail account and set it up again, then revoke this approval and approve a new one.`;
+    case 'vault_unavailable':
+      return `Kareero could not open this computer’s password store at the last${at} check. That check sent nothing.`
+        + (!holds ? ' Unlock it before the next check.'
+          : ` Unlock it; Kareero tries again ${nextTry(nextAt)}.`);
+    case 'account_changed':
+    case 'connection_changed':
+      return disconnected;
+    case 'connection_unavailable':
+    case 'connection_unsupported':
+      return `Kareero could not use the saved Gmail connection at the last${at} check. That check sent nothing. Check it under Settings. A new sign-in needs a new approval.`;
+    case 'original_required':
+    case 'unsupported_mail_attachments':
+      // The approved document is fixed, so no later check can send it.
+      return errors[reason] + (holds
+        ? ' Nothing was sent at the last check. Revoke this approval, then approve one with another document.' : '');
+    default:
+      return documentTroubles.includes(reason)
+        ? errors[reason] + (holds ? ' Nothing was sent at the last check. Kareero tries again by itself.' : '')
+        : undefined;
+  }
+}
+/** A time which has passed is never named. */
+const nextTry = (nextAt: number) => nextAt * 1000 > Date.now() ? `at ${stamp(nextAt)}` : 'by itself';
+/** What to say of a check which keeps an approval waiting and has no account or document sentence of its own. */
+function failedCheck(check: NonNullable<Mandate['lastCheck']>, holds: boolean, nextAt: number, others: boolean): string {
+  const when = check.at ? `at ${stamp(check.at)}` : 'recorded last';
+  if (check.reason === 'vacancy_unreadable') {
+    return `Kareero could not read the saved record of the next vacancy at the check ${when}. That check sent nothing.`
+      + (holds ? ` Kareero tries again ${nextTry(nextAt)}. After five such checks it passes that vacancy by.` : '');
+  }
+  return `The check ${when} failed. That check sent nothing.`
+    + (holds ? ` Kareero tries again ${nextTry(nextAt)}.` + (others ? ' Your other approvals continue.' : '') : '');
 }
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const stamp = (seconds: number) => new Date(seconds * 1000).toLocaleString();
@@ -137,6 +194,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   let busy = false;
   let listing: List | null = null;
   let approvalsCurrent = false;
+  let historyUnread = false;
   let accountsReadable = false;
   let accounts: AgentAccountChoice[] = [];
   let documents: OriginalChoice[] = [];
@@ -253,6 +311,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   function notice(message = '') {
     status.textContent = [
       !approvalsCurrent && 'Gmail approvals could not be refreshed. Choose Refresh to check the saved state.',
+      historyUnread && 'Kareero could not read your application history, so no approval can send while this lasts. If it stays, close Kareero and open it again.',
       !accountsReadable && 'Gmail account choices are unavailable. Choose Refresh to check again.',
       staged ? stagedProblem : setupProblem,
       message,
@@ -477,6 +536,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     const value = saved.status === 'fulfilled' ? saved.value : null;
     const listed = object(value) && value.status === 'listed' && Array.isArray(value.campaigns) && Array.isArray(value.mandates);
     approvalsCurrent = listed;
+    historyUnread = saved.status === 'rejected' && object(saved.reason) && saved.reason.code === 'history_unreadable';
     if (listed) listing = value as List;
     accountsReadable = choices.status === 'fulfilled';
     accounts = choices.status === 'fulfilled' ? choices.value.accounts : [];
@@ -614,8 +674,20 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     const content = doc.createDocumentFragment();
     content.append(el('h2', 'Saved approvals'));
     const saved = listing?.mandates.filter(item => item.review.class.goalId === options.goal.id) ?? [];
-    if (approvalsCurrent && !saved.length) content.append(el('p', 'Automatic Gmail applications are off for this goal.'));
+    const unreadable = listing?.unreadable ?? [];
+    if (approvalsCurrent && !saved.length && !unreadable.length) content.append(el('p', 'Automatic Gmail applications are off for this goal.'));
     if (!approvalsCurrent && saved.length) content.append(el('p', 'Showing the last read approvals. Refresh to manage them.'));
+    const records = listing?.unreadableSearchRecords ?? 0;
+    if (records) content.append(el('p', records === 1
+      ? 'Kareero could not read one saved record of your searches. No application is sent from it.'
+      : `Kareero could not read ${records} saved records of your searches. No application is sent from them.`));
+    for (const broken of unreadable) {
+      const entry = el('article', undefined, 'agent-record');
+      entry.append(el('h3', listing?.campaigns.find(item => item.campaignId === broken.campaignId)?.query ?? 'Saved approval'),
+        el('p', 'This approval could not be read. Nothing is sent for it.'),
+        el('p', 'While it cannot be read, an approval for new verified employers of the same campaign sends nothing either.'));
+      content.append(entry);
+    }
     for (const mandate of saved) {
       const entry = el('article', undefined, 'agent-record');
       const statusText = statuses[mandate.status] ?? 'Unavailable';
@@ -625,7 +697,18 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         `Gmail approval · ${statusText} · ${mandate.used} of ${mandate.review.draft.maxAttempts} attempts used`, 'agent-state'));
       const running = ['active', 'held', 'not_running'].includes(mandate.status);
       if (mandate.status === 'cannot_send') entry.append(el('p', 'Nothing is sent for this approval. This version of Kareero cannot guard the record of a send to one named employer. Revoke it. To have applications sent without asking each time, set up New verified employers, which you can limit to named email domains. This employer stays outside that approval until you include it.'));
-      if (mandate.status === 'held') entry.append(el('p', waiting[mandate.holdReason ?? ''] ?? 'The campaign for this approval cannot be used now.'));
+      const held = mandate.status === 'held' ? mandate.holdReason ?? '' : null;
+      const check = mandate.lastCheck;
+      // Said only when it is true of every one of them: one which is expired, paused, used up or held does not send.
+      const rest = saved.filter(other => other.id !== mandate.id && other.status !== 'revoked');
+      const others = rest.length > 0 && !unreadable.length && rest.every(other => other.status === 'active');
+      const failed = (holds: boolean) => failedCheck(check!, holds, mandate.nextAt, others);
+      // An attempt which may have been sent stands above every statement that a check sent nothing.
+      if ((held !== null || check?.reason || check?.passedUnreadable) && mandate.attempts.some(attempt => ['uncertain', 'unreadable'].includes(attempt.status))) {
+        entry.append(el('p', 'Kareero could not confirm whether an earlier application of this approval was sent. It is listed under Attempts.'));
+      }
+      if (held !== null) entry.append(el('p', waiting[held] ?? checkTrouble(held, true, mandate.nextAt)
+        ?? (check?.waiting && check.reason === held ? failed(true) : 'The campaign for this approval cannot be used now.')));
       if (mandate.status === 'not_running') {
         const command = listing?.workerCommand;
         entry.append(el('p', (mandate.lastCheck ? 'No check of this approval is recorded in the last few minutes.'
@@ -645,7 +728,12 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       if (mandate.lastCheck?.reason) {
         const reason = mandate.lastCheck.reason;
         const problem = fileProblem({ code: reason });
-        entry.append(el('p', errors[reason] ?? 'The latest vacancy needs review.'));
+        // The hold above has said this already, and a disconnected account makes its earlier troubles moot.
+        const said = held === reason || held === 'account_disconnected' && gmailAccountTroubles.includes(reason);
+        // A vacancy passed by for its record is counted below.
+        const counted = reason === 'vacancy_unreadable' && !mandate.lastCheck.waiting;
+        if (!said && !counted) entry.append(el('p', checkTrouble(reason, false, mandate.nextAt)
+          ?? (mandate.lastCheck.waiting ? waiting[reason] ?? failed(false) : errors[reason] ?? 'The latest vacancy needs review.')));
         // A copy of an approval for one employer is offered only where one can be approved.
         if (approvalsCurrent && problem && mandate.status !== 'revoked'
           && (draft.futureEmployers || listing?.oneEmployer)) {
@@ -666,6 +754,10 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
           }));
         }
       }
+      const passedUnread = mandate.lastCheck?.passedUnreadable ?? 0;
+      if (passedUnread) entry.append(el('p', passedUnread === 1
+        ? 'Kareero passed by one vacancy because its saved record could not be read. Kareero sent nothing when it passed it by, and this approval does not come back to it.'
+        : `Kareero passed by ${passedUnread} vacancies because their saved records could not be read. Kareero sent nothing when it passed them by, and this approval does not come back to them.`));
       if (mandate.passedBy?.length) {
         const passed = el('ul');
         for (const job of [...mandate.passedBy].reverse()) passed.append(el('li',
@@ -685,6 +777,12 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         const history = el('ul');
         for (const attempt of mandate.attempts) {
           const row = el('li');
+          if (attempt.status === 'unreadable') {
+            row.append(el('p', 'One attempt of this approval could not be read. It may have been sent.'),
+              el('p', `Attempt ID: ${attempt.attemptId}`));
+            history.append(row);
+            continue;
+          }
           const snapshot = attempt.snapshot;
           if (snapshot) {
             const identity = snapshot.officialIdentity;

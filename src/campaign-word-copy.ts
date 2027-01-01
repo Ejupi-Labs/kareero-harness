@@ -27,6 +27,9 @@ function physicalActivation(event: KeyboardEvent) {
 
 const resultDeadlineMs = 10_000;
 
+const sharedFolder = 'That folder is shared, or Kareero could not confirm that only you can change it or a folder above it. ' +
+  'No files were changed. Choose another folder, or remove other people’s permission to change it and choose it again.';
+
 const messages: Record<Exclude<WordCopyResult['state'], 'unconfirmed'>, string> = {
   unavailable: 'The original Word files or the chosen folder could not be verified.',
   saved: 'Word copy saved in the chosen folder.',
@@ -205,6 +208,7 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
         return;
       }
       if (choice.state === 'cancelled') { status.textContent = 'Folder choice cancelled. No files were changed.'; return; }
+      if (choice.state === 'shared') { status.textContent = sharedFolder; return; }
       if (choice.state !== 'chosen') { status.textContent = messages.unavailable; return; }
       finishing = true;
       status.textContent = action === 'save' ? 'Saving the selected Word files…' : 'Checking the selected Word files…';
@@ -275,7 +279,7 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
     paragraph('Packet version ' + packetVersion),
     paragraph(review.document.filename + ' · Version ' + review.document.fileVersionId),
     label, directory, files,
-    paragraph('This copies personal files outside Kareero to the chosen folder, which may be shared or synced. No application is sent. Check saved copy compares the files without changing them.'),
+    paragraph('This copies personal files outside Kareero to the chosen folder. Other people may be able to read that folder, or it may be copied to a cloud service. No application is sent. Check saved copy compares the files without changing them.'),
     status, controls);
   updateControls();
   slot.append(panel);

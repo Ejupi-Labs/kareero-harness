@@ -231,11 +231,13 @@ impl MatchedPassages {
     }
 }
 
+/// A line which the person can mark: their own words in the body, and their
+/// contact details, whose name stands in the title style.
 fn eligible(passage: &ComparedParagraph) -> bool {
-    passage.style == Style::Body
-        && matches!(
-            passage.source,
-            Provenance::Fact { .. } | Provenance::Narrative { .. }
-        )
-        && !passage.text.trim().is_empty()
+    let markable = match passage.source {
+        Provenance::Fact { .. } | Provenance::Narrative { .. } => passage.style == Style::Body,
+        Provenance::ContactDetails => true,
+        Provenance::Opportunity => false,
+    };
+    markable && !passage.text.trim().is_empty()
 }

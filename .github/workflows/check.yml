@@ -85,6 +85,47 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml --locked -p listing-inbox --bin kareero-listing-host
           python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
 
+  linux-tests-needing-their-own-build:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libdbus-1-dev libssl-dev openssl
+          rustup toolchain install 1.96.0 --profile minimal
+      - name: Check the saved budget ledger with the two SQLite builds it needs
+        run: |
+          set -euo pipefail
+          ledger=(cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --lib -- --ignored --exact)
+          LIBSQLITE3_FLAGS="-DSQLITE_ENABLE_FILESTAT -DSQLITE_ENABLE_WALSTAT" "${ledger[@]}" \
+            budget_file::linux::tests::qualified_read_binds_sqlites_actual_ledger_and_refuses_another_live_connection \
+            budget_file::linux::tests::qualified_journal_observation_joins_the_live_rollback_file_and_holds_passive_read \
+            budget_file::linux::tests::a_read_losing_private_directory_custody_withholds_its_computed_result |
+            tee "$RUNNER_TEMP/with-filestat.log"
+          grep -q 'test result: ok. 3 passed' "$RUNNER_TEMP/with-filestat.log"
+          "${ledger[@]}" \
+            budget_file::linux::tests::a_build_without_the_actual_file_control_keeps_existing_private_data_untouched |
+            tee "$RUNNER_TEMP/without-filestat.log"
+          grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/without-filestat.log"
+      - name: Check the first write over TLS with a certificate made for this run
+        run: |
+          set -euo pipefail
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext subjectAltName=DNS:localhost -addext extendedKeyUsage=serverAuth \
+            -keyout "$RUNNER_TEMP/key.pem" -out "$RUNNER_TEMP/certificate.pem"
+          KAREERO_TLS_FIXTURE_CERTIFICATE="$RUNNER_TEMP/certificate.pem" KAREERO_TLS_FIXTURE_KEY="$RUNNER_TEMP/key.pem" \
+            cargo test --manifest-path src-tauri/Cargo.toml --locked -p provider-connections --lib -- --ignored --exact \
+            gmail_handoff_transport::tests::native_tls_requires_current_custody_at_the_original_first_write |
+            tee "$RUNNER_TEMP/tls.log"
+          grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/tls.log"
+
   linux-lint:
     if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
     runs-on: ubuntu-26.04
@@ -197,6 +238,12 @@ jobs:
             program: protected-employer-discovery
           - part: reinstatement
             program: protected-employer-discovery
+          - part: setup
+            program: ordinary
+          - part: saves
+            program: ordinary
+          - part: enrollment
+            program: ordinary
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
     steps:

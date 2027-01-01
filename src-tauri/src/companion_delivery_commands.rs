@@ -1,5 +1,6 @@
 use crate::{
     campaign::retained_browser::Reference,
+    goal_agent::application_ways::Browser,
     reviewed_application::{
         self, Approval, Choice, Error, PacketContext, PacketContextInput, Selection, Status,
     },
@@ -204,6 +205,18 @@ pub(crate) async fn manage_companion_connection(
         }
         Err(Error::new("unsupported_platform"))
     }
+}
+
+/// What this computer offers for a browser form. Reading it changes nothing.
+pub(crate) fn browser() -> Browser {
+    #[cfg(windows)]
+    return match connection(ConnectionChange::Status) {
+        Ok(Connection::Paired { .. }) => Browser::Paired,
+        Ok(Connection::Unpaired) => Browser::NotPaired,
+        Err(_) => Browser::Unknown,
+    };
+    #[cfg(not(windows))]
+    Browser::Unsupported
 }
 
 #[cfg(windows)]

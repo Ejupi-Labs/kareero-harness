@@ -255,7 +255,7 @@ const application = { attemptId: fixtureId(1), previewId: fixtureId(2), goalId: 
   destinationId: fixtureId(4), payloadSha256: 'a'.repeat(64), approvedAt: '2026-12-01T10:00:00Z',
   observedAt: '2026-12-01T10:00:00Z', state: 'unconfirmed' as const, receipt: null };
 function followupAdapter(save: () => Promise<void> = async () => {}): ApplicationFollowupAdapter {
-  return { list: async () => ({ applications: [application], reminders: {} }),
+  return { list: async () => ({ applications: [application], reminders: {}, sent: { applications: [], unreadableGoals: [] } }),
     read: async () => ({ responses: [], reminder: null, reminderRevision: null }),
     readOriginal: async () => { throw Error('Unavailable'); }, save, check: async () => false };
 }
@@ -1304,4 +1304,29 @@ it('reviews a kept search only once its ticked contributions were read again', a
   await settle();
   expect(review).toHaveBeenCalledTimes(1);
   expect(review.mock.calls[0][0].matching.selectedFacts).toEqual([{ id: fact('Kept', 40).id, revision: fixtureId(40) }]);
+});
+
+// A screen which keeps its words instead of asking is left and returned to.
+it.each(['Today', 'Settings', 'Back to Career profile'])('keeps typed contact details without a question after "%s"', async exit => {
+  const save = vi.fn(async () => { throw Error('Unexpected contact details write'); });
+  await mount({ profileAdapter: { list: async () => ({ ok: true, value: [] }) } as never,
+    contactDetailsAdapter: { read: async () => ({ state: 'none' }), save } });
+  const resume = async () => {
+    await press(action('open-profile'));
+    await press(element<HTMLButtonElement>('[data-profile-action="contact-details"]'));
+    return element<HTMLInputElement>('#contact-name');
+  };
+  type(words, await resume());
+
+  await press(named(exit)[0]);
+  expect(asking()).toBe(0);
+  expect(document.querySelector('#contact-name')).toBeNull();
+  if (exit === 'Settings') await press(named('Today')[0]);
+  if (exit === 'Back to Career profile') {
+    expect(document.body.textContent).toContain('Your contact details have changes which are not saved yet.');
+    await press(named('Today')[0]);
+  }
+
+  expect((await resume()).value).toBe(words);
+  expect(save).not.toHaveBeenCalled();
 });

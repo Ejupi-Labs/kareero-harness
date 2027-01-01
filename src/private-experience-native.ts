@@ -109,7 +109,8 @@ function createNotePort(
         received = await invoke(command, { input: { entry, ...request } });
       } catch (error) {
         if (error === 'stale_parent' && ordinary && !view.aborted) ordinary.onOwnerLoss();
-        return null;
+        // The command waited too long for its turn and was not run.
+        return error === 'busy' && current() ? { entry, value: { status: 'busy' as const } } : null;
       }
       if (!current()) return null;
       const value = projectReply(request, received);
@@ -132,6 +133,10 @@ function createNotePort(
       : { action, editor, location };
     const reply = await send(request, view, entry => held.entry === entry && editors.get(editor) === held);
     if (view.aborted || editors.get(editor) !== held) return unavailable;
+    if (reply?.value.status === 'busy') {
+      held.state = action === 'check' ? 'check' : 'ready';
+      return reply.value;
+    }
     if (!reply || reply.value.status === 'not-confirmed') {
       held.state = 'check';
       return unconfirmed;
@@ -165,7 +170,8 @@ function createNotePort(
       }
       const reply = await send(request, view, entry =>
         entry !== selector && (location === 'company' || admitsHistory(selector, entry)));
-      if (reply && isStoppedState(reply.value.status) && !view.aborted) return reply.value;
+      if (reply && (isStoppedState(reply.value.status) || reply.value.status === 'busy')
+        && !view.aborted) return reply.value;
       return reply?.value.status === 'ready' && !view.aborted
         && (location === 'company' || admitsHistory(selector, reply.entry))
         ? track(reply.value, reply.entry, view, selector) : unavailable;

@@ -131,10 +131,9 @@ fn pair_location(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let receipt = confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let goal = goal(&location);
@@ -308,10 +307,9 @@ fn explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it() 
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let goal = goal(&location);
@@ -392,10 +390,9 @@ fn rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn settled_unused_company_namespace_recovers_one_exact_follow_after_reply_loss() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let goal = goal(&location);
@@ -484,10 +481,8 @@ fn settled_unused_company_namespace_recovers_one_exact_follow_after_reply_loss()
     );
 }
 
-fn withdraw_at_frame(expected: usize) -> bool {
-    let Some((location, config)) = isolated_application_paths() else {
-        return false;
-    };
+fn withdraw_at_frame(expected: usize) {
+    let (location, config) = isolated_application_paths();
     confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let goal = goal(&location);
@@ -580,16 +575,15 @@ fn withdraw_at_frame(expected: usize) -> bool {
         .is_err()
     );
     assert_eq!(original_bytes(&config), interrupted);
-    true
 }
 
 macro_rules! withdrawal_after_frame {
     ($name:ident, $frame:literal) => {
         #[test]
+        #[ignore = "needs an isolated account"]
         fn $name() {
-            if withdraw_at_frame($frame) {
-                println!(concat!("\nKAREERO_COMPANY_WRITE_CHECK ", stringify!($name)));
-            }
+            withdraw_at_frame($frame);
+            println!(concat!("\nKAREERO_COMPANY_WRITE_CHECK ", stringify!($name)));
         }
     };
 }
@@ -621,10 +615,9 @@ fn submit_follow(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn competing_follow_reviews_preserve_one_original_and_its_private_reason() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let location = location.as_path();
     let config = config.as_path();
     let receipt = confirm_with_original_writing(location, config);
@@ -788,10 +781,9 @@ fn competing_follow_reviews_preserve_one_original_and_its_private_reason() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let prefix = original_bytes(&config).1;
@@ -1257,10 +1249,9 @@ fn record_controlled_later_observation(pair: &Path, original: FollowReceipt, dom
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn followed_companies_are_read_and_saved_after_the_disk_is_renumbered() {
-    if isolated_application_paths().is_none() {
-        return;
-    }
+    isolated_application_paths();
     // The new numbers reach every thread, so the journey has its own process.
     let (_, module) = module_path!().split_once("::").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1319,6 +1310,7 @@ fn stop_a_save(test: &str, database: &Path, statement: &str) {
         .args([
             &format!("{selector}::{test}"),
             "--exact",
+            "--ignored",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -1518,15 +1510,14 @@ fn a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start() {
     use crate::applicant_enrollment_bootstrap::linux::anchor::{
         report_store::{self, experience_store},
         restore_stopped_saves, route_checks,
     };
     use crate::applicant_enrollment_commands::{ApplicantProfileState, applicant_profile_state};
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     stop_here_when_asked();
     let test = "saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start";
     confirm_with_original_writing(&location, &config);
