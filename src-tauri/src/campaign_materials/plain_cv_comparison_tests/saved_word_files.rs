@@ -3,6 +3,7 @@
 //! checked by writing them again.
 use crate::{
     application_packet::{Paragraph, ParagraphStyle},
+    campaign_materials::kept_word_files::as_written_here,
     packet_export::doc_bytes,
 };
 
@@ -62,6 +63,7 @@ fn word_files() -> [(&'static str, Vec<Paragraph>, &'static [u8]); 3] {
 #[test]
 fn files_without_contact_details_keep_their_bytes() {
     for (name, paragraphs, saved) in word_files() {
+        let saved = as_written_here(saved);
         assert_eq!(doc_bytes(&paragraphs).unwrap(), saved, "{name}");
     }
 }

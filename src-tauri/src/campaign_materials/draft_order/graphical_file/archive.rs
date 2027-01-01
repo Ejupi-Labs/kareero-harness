@@ -210,10 +210,15 @@ fn document(frozen: &Frozen, mut xml: &str) -> Result<Vec<String>, Error> {
         ColumnWidths::WiderLeft => (5070, 3596),
         ColumnWidths::WiderRight => (3596, 5070),
     };
+    let (first, second, direction) = if side == Some(true) {
+        (right, left, "<w:bidi/>")
+    } else {
+        (left, right, "")
+    };
     expect(
         &mut xml,
         &format!(
-            r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{left}" w:space="360"/><w:col w:w="{right}" w:space="0"/></w:cols></w:sectPr></w:body></w:document>"#
+            r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{first}" w:space="360"/><w:col w:w="{second}" w:space="0"/></w:cols>{direction}</w:sectPr></w:body></w:document>"#
         ),
     )?;
     if !xml.is_empty() {

@@ -2,6 +2,7 @@
 //! Every person and every value here is invented.
 use crate::{
     application_packet::{Paragraph, ParagraphStyle},
+    campaign_materials::kept_word_files::as_written_here,
     contact_details::{self, Details, SaveInput, Stored, TypedDetails},
     packet_export::{
         doc_bytes,
@@ -667,7 +668,7 @@ fn files_with_contact_details_keep_their_bytes() {
     })
     .collect();
     for (name, bytes, saved) in written {
-        assert_eq!(bytes, saved, "{name}");
+        assert_eq!(bytes, as_written_here(saved), "{name}");
     }
 }
 

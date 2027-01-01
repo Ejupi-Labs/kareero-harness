@@ -120,6 +120,10 @@ fn check_edited_letter(db: &rusqlite::Connection, request: &str, lines: &[String
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the kept stores hold Word files as Linux writes them"
+)]
 fn saved_cvs_and_letters_keep_their_record_bytes_digests_and_text() {
     let expected: BTreeMap<String, Lines> =
         serde_json::from_str(include_str!("saved_records/lines.json")).unwrap();
@@ -153,6 +157,10 @@ fn saved_cvs_and_letters_keep_their_record_bytes_digests_and_text() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the kept stores hold Word files as Linux writes them"
+)]
 fn saved_personal_letters_keep_their_record_bytes_and_digests() {
     let expected: BTreeMap<String, Lines> =
         serde_json::from_str(include_str!("saved_records/lines.json")).unwrap();

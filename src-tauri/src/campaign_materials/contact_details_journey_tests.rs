@@ -7,6 +7,7 @@ use crate::{
     campaign_materials::{
         State,
         draft_order::{graphical_file, layout_preview},
+        kept_word_files::as_written_here,
         letter_draft, lookup, retained_cv_text,
         standalone_letter::{self, OriginalLetter},
     },
@@ -397,25 +398,28 @@ fn a_later_or_changed_block_is_told_apart_and_nothing_is_rewritten() {
     });
 }
 
-/// A CV of Hebrew facts, and the choice of a two-column layout of it.
-async fn right_to_left_layout(
+const HEBREW_FACTS: [&str; 2] = [
+    "ספרתי ארגזים במחסן בכל בוקר ורשמתי את הסכום ביומן העבודה של הצוות.",
+    "Excel ברמת מומחה, כולל טבלאות ציר ודוחות שבועיים למנהלת המחסן.",
+];
+const ENGLISH_FACTS: [&str; 2] = [
+    "Counted crates in the store room every morning and wrote the total in the team log.",
+    "Made the weekly stock report for the store manager.",
+];
+
+/// A CV of these facts, and the choice of a two-column layout of it with the
+/// second fact in the next column.
+async fn two_column_layout(
     root: &Path,
+    facts: [&str; 2],
+    widths: &str,
     details: Option<&DocumentDetails>,
 ) -> (DraftView, layout_preview::Input) {
     let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
     let request = material(
         &adoption,
         Kind::Cv,
-        vec![
-            fact(
-                root,
-                "ספרתי ארגזים במחסן בכל בוקר ורשמתי את הסכום ביומן העבודה של הצוות.",
-            ),
-            fact(
-                root,
-                "Excel ברמת מומחה, כולל טבלאות ציר ודוחות שבועיים למנהלת המחסן.",
-            ),
-        ],
+        facts.map(|words| fact(root, words)).to_vec(),
     );
     let review = Reviews::default()
         .review_at_commit(root, request, details, campaign::now)
@@ -423,10 +427,108 @@ async fn right_to_left_layout(
     let view = selected(root, &review);
     let composition = serde_json::json!({"binding": view.binding, "root": view.root,
         "revision": view.head.operation,
-        "layout": {"profile":"two_columns_v1", "widths":"wider_left",
+        "layout": {"profile":"two_columns_v1", "widths":widths,
             "startNext": view.head.order.get(1)}});
     let input = layout_preview::Input::parse(&composition).unwrap();
     (view, input)
+}
+
+/// Writes the file where a person who wants to look at it asks for it.
+fn keep_to_look_at(name: &str, bytes: &[u8]) {
+    if let Some(folder) = std::env::var_os("KAREERO_CONTACT_DETAILS_OUTPUT") {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(Path::new(&folder).join(name), bytes).unwrap();
+    }
+}
+
+fn document_part(bytes: &[u8]) -> String {
+    let mut xml = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .unwrap()
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml
+}
+
+/// Each paragraph of the file with its style, whether it reads from right to
+/// left, whether it is aligned to its far end, and its words.
+fn marked_lines(xml: &str) -> Vec<(&str, bool, bool, &str)> {
+    xml.split("<w:p>")
+        .skip(1)
+        .map(|paragraph| {
+            let style = paragraph.split_once(r#"<w:pStyle w:val=""#).unwrap().1;
+            let text = paragraph
+                .split_once(r#"<w:t xml:space="preserve">"#)
+                .unwrap()
+                .1;
+            (
+                style.split_once('"').unwrap().0,
+                paragraph.contains("<w:bidi/>") && paragraph.contains("<w:rtl/>"),
+                paragraph.contains(r#"<w:jc w:val="right"/>"#),
+                text.split_once("</w:t>").unwrap().0,
+            )
+        })
+        .collect()
+}
+
+/// The writer and the reader of this layout share one function for the header, so
+/// the lines, their order and the side of the document are named here by
+/// themselves.
+#[test]
+fn a_two_column_cv_writes_the_details_in_order_and_on_the_side_of_its_text() {
+    const NORMAL: &str = "Normal";
+    const NAME: &str = "Zoë Placeholder-Åkesson";
+    const EMAIL: &str = "zoe@example.invalid";
+    const PHONE: &str = "+00 000 000 000";
+    const LINK: &str = "example.invalid/zoe";
+    const HAN: &str = "正體字";
+    const JOB: &str = "Synthetic warehouse role";
+    tauri::async_runtime::block_on(async {
+        // On the left only the Arabic place reads against the side. On the right
+        // it is the only one of the details which does not.
+        for (facts, on_the_right) in [(ENGLISH_FACTS, false), (HEBREW_FACTS, true)] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let (_, input) = two_column_layout(root, facts, "wider_left", Some(&block())).await;
+            let (_, bytes) = layout_preview::preview_bytes(root, input).unwrap();
+            keep_to_look_at(
+                if on_the_right {
+                    "two-column-on-the-right.docx"
+                } else {
+                    "two-column-on-the-left.docx"
+                },
+                &bytes,
+            );
+            let xml = document_part(&bytes);
+            let side = on_the_right;
+            assert_eq!(
+                marked_lines(&xml),
+                [
+                    ("Title", false, side, NAME),
+                    (NORMAL, false, side, EMAIL),
+                    (NORMAL, false, side, PHONE),
+                    (NORMAL, true, !side, "دبي"),
+                    (NORMAL, false, side, LINK),
+                    (NORMAL, false, side, HAN),
+                    (NORMAL, false, side, JOB),
+                    (NORMAL, side, false, facts[0]),
+                    (NORMAL, side, false, facts[1]),
+                ]
+            );
+            // The columns run the way of the document. Their widths keep their
+            // names, so the right column is listed first where it stands first.
+            let (first, second, direction) = if on_the_right {
+                (3596, 5070, "<w:bidi/>")
+            } else {
+                (5070, 3596, "")
+            };
+            assert!(xml.ends_with(&format!(
+                r#"<w:col w:w="{first}" w:space="360"/><w:col w:w="{second}" w:space="0"/></w:cols>{direction}</w:sectPr></w:body></w:document>"#
+            )));
+        }
+    });
 }
 
 #[test]
@@ -439,12 +541,15 @@ fn a_two_column_cv_on_the_right_keeps_its_bytes() {
             ..invented()
         };
         let block = block_of(&details);
-        let (_, input) = right_to_left_layout(root, block.as_ref()).await;
+        let (_, input) = two_column_layout(root, HEBREW_FACTS, "wider_left", block.as_ref()).await;
         let (_, bytes) = layout_preview::preview_bytes(root, input).unwrap();
+        keep_to_look_at("contact-cv-two-column.docx", &bytes);
         // Block version 1 is written this way forever.
         assert_eq!(
             bytes,
-            include_bytes!("plain_cv_comparison_tests/saved_word_files/contact-cv-two-column.docx")
+            as_written_here(include_bytes!(
+                "plain_cv_comparison_tests/saved_word_files/contact-cv-two-column.docx"
+            ))
         );
     });
 }
@@ -487,7 +592,7 @@ fn first_paragraph(xml: &str) -> &str {
 #[test]
 fn a_two_column_record_is_read_only_with_exactly_its_header_and_marks() {
     type Change = fn(&str) -> String;
-    let changes: [(&str, Change); 7] = [
+    let changes: [(&str, Change); 8] = [
         ("a detail is left out", |xml| {
             xml.replacen(first_paragraph(xml), "", 1)
         }),
@@ -510,6 +615,9 @@ fn a_two_column_record_is_read_only_with_exactly_its_header_and_marks() {
             changed.replace_range(line..line + r#"<w:szCs w:val="24"/>"#.len(), "");
             changed
         }),
+        ("the columns run the other way", |xml| {
+            xml.replacen("</w:cols><w:bidi/>", "</w:cols>", 1)
+        }),
         ("a detail has other words", |xml| {
             xml.replacen("zoe@example.invalid", "zoe@example.invalid ", 1)
         }),
@@ -522,7 +630,7 @@ fn a_two_column_record_is_read_only_with_exactly_its_header_and_marks() {
             ..invented()
         };
         let block = block_of(&details);
-        let (_, input) = right_to_left_layout(root, block.as_ref()).await;
+        let (_, input) = two_column_layout(root, HEBREW_FACTS, "wider_left", block.as_ref()).await;
         let goal = input.goal_id().unwrap();
         let read = |file: &dyn Fn(&Draft, Vec<u8>) -> Vec<u8>| {
             let id = graphical_file::keep_review_of_file(root, input.clone(), file).unwrap();
@@ -1089,6 +1197,193 @@ fn details_which_do_not_fit_the_record_are_refused_before_anything_is_recorded()
             ..Details::default()
         };
         give(root, &view, &short);
+    });
+}
+
+/// Changes one recorded request, as only damage or a later version would.
+fn change_request(
+    root: &Path,
+    id: Uuid,
+    column: &str,
+    change: impl FnOnce(&mut serde_json::Value),
+) {
+    let mut change = Some(change);
+    write(root, |db| {
+        let kept: String = db
+            .query_row(
+                &format!("SELECT {column} FROM cv_order_saves WHERE request=?"),
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&kept).unwrap();
+        change.take().unwrap()(&mut value);
+        db.execute(
+            &format!("UPDATE cv_order_saves SET {column}=? WHERE request=?"),
+            [&value.to_string(), &id.to_string()],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_request_for_new_details_takes_no_used_id() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (_, original) = prepared_without_details(root).await;
+        let reversed = original.head.order.iter().rev().cloned().collect();
+        let admitted = stage(root, super::super::request(&original, reversed)).unwrap();
+        settle(root, &admitted).unwrap();
+        let moved = reopen(root, &original);
+        keep_details(root, &invented());
+        // The original revision has no request of its own under this ID.
+        let mut taken = use_details(&moved, Some(block()));
+        taken.request_id = original.head.operation.operation_id;
+        assert_eq!(stage(root, taken), Err(Error::RequestConflict));
+        assert_eq!(saves(root), 1);
+    });
+}
+
+#[test]
+fn details_are_set_only_by_the_committed_request_which_records_that_revision() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (_, original) = prepared_without_details(root).await;
+        let renamed = give(root, &original, &invented());
+        let id = renamed.head.operation.operation_id;
+        let read_head = || lookup(root, &renamed.head.operation).map(|found| found.is_some());
+        let mut kept = serde_json::Value::Null;
+        change_request(root, id, "outcome", |outcome| kept = outcome.clone());
+        type Change = fn(&mut serde_json::Value);
+        let changes: [(&str, Change); 2] = [
+            ("the request is not committed", |outcome| {
+                *outcome = serde_json::json!(SaveOutcome::Pending);
+            }),
+            ("the request records another revision", |outcome| {
+                outcome["revision"]["savedAt"] = "2000-01-01T00:00:00Z".into();
+            }),
+        ];
+        for (name, change) in changes {
+            change_request(root, id, "outcome", change);
+            assert_eq!(read_head(), Err(Error::StoreUnavailable), "{name}");
+            change_request(root, id, "outcome", |outcome| *outcome = kept.clone());
+            assert_eq!(read_head(), Ok(true), "{name}");
+        }
+        // A later block version in the request is not damage.
+        change_request(root, id, "record", |record| {
+            record["intent"]["contactDetails"]["version"] = "2".into();
+        });
+        assert_eq!(read_head(), Err(Error::LaterVersion));
+    });
+}
+
+#[test]
+fn a_reordered_cv_opens_when_its_original_cannot_be_read() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (_, original) = prepared_without_details(root).await;
+        let reversed = original.head.order.iter().rev().cloned().collect();
+        let admitted = stage(root, super::super::request(&original, reversed)).unwrap();
+        settle(root, &admitted).unwrap();
+        let moved = reopen(root, &original);
+        let id = original.root.operation_id.to_string();
+        for column in ["record", "docx"] {
+            let set = |value: &[u8]| {
+                write(root, |db| {
+                    let sql = format!(
+                        "UPDATE material_reviews SET {column}=CAST(?1 AS {}) WHERE operation=?2",
+                        if column == "record" { "TEXT" } else { "BLOB" }
+                    );
+                    db.execute(&sql, rusqlite::params![value, id]).unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            };
+            let kept: Vec<u8> = read(root, |db| {
+                db.query_row(
+                    &format!(
+                        "SELECT CAST({column} AS BLOB) FROM material_reviews WHERE operation=?"
+                    ),
+                    [&id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| Error::StoreUnavailable)
+            })
+            .unwrap()
+            .unwrap();
+            set(b"{}");
+            assert!(lookup(root, &original.root).is_err(), "{column}");
+            assert!(
+                lookup(root, &moved.head.operation).unwrap().is_some(),
+                "{column}"
+            );
+            assert_eq!(reopen(root, &original).head, moved.head, "{column}");
+            set(&kept);
+            assert!(lookup(root, &original.root).is_ok(), "{column}");
+        }
+    });
+}
+
+#[test]
+fn details_which_do_not_fit_a_cv_with_a_left_out_section_are_named_as_such() {
+    tauri::async_runtime::block_on(async {
+        let long = Details {
+            name: Some("Long Placeholder".into()),
+            lines: vec!["x".repeat(200), "y".repeat(200), "z".repeat(190)],
+            ..Details::default()
+        };
+        let limit = crate::campaign_materials::RECORD_LIMIT;
+        // A CV of as many long facts as fit, then one of the given length and a
+        // short one which is left out. The second entry is its record's size.
+        let shortened = |long_facts: usize, last: usize| {
+            let long_words = "a".repeat(2000);
+            async move {
+                let directory = tempfile::tempdir().unwrap();
+                let root = directory.path().to_path_buf();
+                let adoption =
+                    draft_order_fixture::current_campaign(&root, goal(&root), "42").await;
+                let mut facts: Vec<_> = (0..long_facts).map(|_| fact(&root, &long_words)).collect();
+                facts.push(fact(&root, &"e".repeat(last)));
+                facts.push(fact(&root, "d"));
+                let review = Reviews::default()
+                    .review(&root, material(&adoption, Kind::Cv, facts))
+                    .ok()?;
+                let view = selected(&root, &review);
+                let left_out = view.head.order.last().unwrap().clone();
+                let hidden = membership_save(&root, &view, omit(&view, &left_out));
+                let size = serde_json::to_string(&hidden.review.draft).unwrap().len();
+                Some((directory, hidden, size))
+            }
+        };
+        // Each long fact adds the same size, and each letter of the last three.
+        let (_, _, one) = shortened(1, 1).await.unwrap();
+        let (_, _, two) = shortened(2, 1).await.unwrap();
+        let each = two - one;
+        let mut count = 1 + (limit - 100 - one) / each;
+        if one + (count - 1) * each + 3 * 1999 < limit - 100 {
+            count += 1;
+        }
+        let size = one + (count - 1) * each;
+        let (count, last) = if size <= limit - 100 {
+            (count, 1 + (limit - 100 - size) / 3)
+        } else {
+            (count - 1, 1 + (limit - 100 - (size - each)) / 3)
+        };
+        let (directory, hidden, size) = shortened(count, last.min(2000)).await.unwrap();
+        let root = directory.path();
+        assert!(size <= limit && limit - size < 200, "{size}");
+        keep_details(root, &long);
+        let recorded = saves(root);
+        assert_eq!(
+            stage(root, use_details(&hidden, block_of(&long))),
+            Err(Error::TooLongWithContactDetails)
+        );
+        assert_eq!(saves(root), recorded);
     });
 }
 

@@ -364,7 +364,14 @@ fn write_columns(
         ColumnWidths::WiderLeft => (5070, 3596),
         ColumnWidths::WiderRight => (3596, 5070),
     };
-    xml.push_str(&format!(r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{left}" w:space="360"/><w:col w:w="{right}" w:space="0"/></w:cols></w:sectPr></w:body></w:document>"#));
+    // A document with details which stands on the right runs its columns from
+    // right to left, so its first column is the right one.
+    let (first, second, direction) = if details.is_some_and(|document| document.right_to_left) {
+        (right, left, "<w:bidi/>")
+    } else {
+        (left, right, "")
+    };
+    xml.push_str(&format!(r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}<w:cols w:space="360" w:num="2" w:equalWidth="0"><w:col w:w="{first}" w:space="360"/><w:col w:w="{second}" w:space="0"/></w:cols>{direction}</w:sectPr></w:body></w:document>"#));
 
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
     let mut types = TYPES.to_owned();

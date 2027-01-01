@@ -419,7 +419,9 @@ pub(super) fn check_unauthored_material(
             let root = draft
                 .revision(db, draft.root)?
                 .ok_or(Error::StoreUnavailable)?;
-            super::lookup_review_row(db, &root.operation)?
+            // An original which cannot be read proves nothing either way, like
+            // a missing one, and must not close a revision which is sound.
+            super::lookup_review_row(db, &root.operation).ok().flatten()
         }
         _ => None,
     };
@@ -433,8 +435,8 @@ pub(super) fn check_unauthored_material(
 }
 
 /// A revision holds the contact details of its original review, or exactly those
-/// of the recorded request which last set them. A missing original leaves the
-/// first of these unproved, as it does the rest of that revision.
+/// of the recorded request which last set them. A missing or unreadable original
+/// leaves the first of these unproved, as it does the rest of that revision.
 fn check_contact_details(
     db: &Connection,
     draft: &RetainedDraft,

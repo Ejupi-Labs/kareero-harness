@@ -1,9 +1,9 @@
 //! Passive, in-memory composition from the exact current retained CV head.
 use super::{
     Draft, DraftBinding, Error, ExportInput, FactReference, METADATA_LIMIT, Operation,
-    RetainedDraft, Revision, SaveOutcome, confirmed_file_claim, current_export, decode_record,
-    encode, export_material, permutation, read, require_current_authority, storage_schema,
-    validate_operation, verified_material, with_export_source, wording,
+    RetainedDraft, Revision, SaveOutcome, StageInput, confirmed_file_claim, current_export,
+    decode_record, encode, export_material, permutation, read, require_current_authority,
+    storage_schema, validate_operation, verified_material, with_export_source, wording,
 };
 use crate::{
     campaign_materials::{DraftParagraph, required_option, saved_document},
@@ -138,42 +138,59 @@ fn exact_lineage(db: &Connection, draft: &RetainedDraft, input: &Input) -> Resul
     Ok(head)
 }
 
-fn settled<T: DeserializeOwned>(
+/// Refuses while a request of this draft can still be saved. A pending request
+/// whose expected revision is no longer the saved head never can be, so it is
+/// not waited for.
+fn settled<O: DeserializeOwned, R: DeserializeOwned>(
     db: &Connection,
     query: &str,
     draft: &RetainedDraft,
-    pending: impl Fn(T) -> bool,
+    pending: impl Fn(O) -> bool,
+    overtaken: impl Fn(R) -> bool,
 ) -> Result<(), Error> {
     let mut statement = db.prepare(query).map_err(|_| Error::StoreUnavailable)?;
-    let outcomes = statement
+    let rows = statement
         .query_map(params![draft.id.to_string(), METADATA_LIMIT], |row| {
-            row.get::<_, Option<String>>(0)
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
         })
         .map_err(|_| Error::StoreUnavailable)?;
-    for outcome in outcomes {
-        let record = outcome
-            .map_err(|_| Error::StoreUnavailable)?
-            .ok_or(Error::StoreUnavailable)?;
-        if pending(decode_record(&record)?) {
+    for row in rows {
+        let (outcome, record) = row.map_err(|_| Error::StoreUnavailable)?;
+        let outcome = outcome.ok_or(Error::StoreUnavailable)?;
+        // A request which cannot be read may still be saved.
+        if pending(decode_record(&outcome)?)
+            && !record
+                .and_then(|record| decode_record(&record).ok())
+                .is_some_and(&overtaken)
+        {
             return Err(Error::ReviewUnavailable);
         }
     }
     Ok(())
 }
 
-fn require_settled(db: &Connection, draft: &RetainedDraft) -> Result<(), Error> {
+fn require_settled(db: &Connection, draft: &RetainedDraft, head: &Operation) -> Result<(), Error> {
     settled(
         db,
-        "SELECT CASE WHEN length(CAST(outcome AS BLOB))<=?2 THEN outcome END FROM cv_order_saves WHERE draft=?1",
+        "SELECT CASE WHEN length(CAST(outcome AS BLOB))<=?2 THEN outcome END,
+                CASE WHEN length(CAST(record AS BLOB))<=?2 THEN record END
+         FROM cv_order_saves WHERE draft=?1",
         draft,
         |outcome: SaveOutcome| outcome == SaveOutcome::Pending,
+        |request: StageInput| request.parent != *head,
     )?;
     if storage_schema::recognize(db)?.has_cv_wording() {
         settled(
             db,
-            "SELECT CASE WHEN length(CAST(outcome AS BLOB))<=?2 THEN outcome END FROM cv_wording_saves WHERE draft=?1",
+            "SELECT CASE WHEN length(CAST(outcome AS BLOB))<=?2 THEN outcome END,
+                    CASE WHEN length(CAST(record AS BLOB))<=?2 THEN record END
+             FROM cv_wording_saves WHERE draft=?1",
             draft,
             |outcome: wording::Outcome| outcome == wording::Outcome::Pending,
+            |wording: wording::ReviewedWording| wording.request.parent != *head,
         )?;
     }
     Ok(())
@@ -270,7 +287,7 @@ pub(super) fn compose_current(
         return Err(Error::StoreUnavailable);
     }
     let head = exact_lineage(db, &draft, input)?;
-    require_settled(db, &draft)?;
+    require_settled(db, &draft, &draft.head(db)?.operation)?;
     confirmed_file_claim(db, &export, &stored)?;
     if stored.save_attempted && saved_document(root, &input.revision, &stored)?.is_none() {
         return Err(Error::ReviewUnavailable);
