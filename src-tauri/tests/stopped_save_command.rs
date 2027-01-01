@@ -40,3 +40,50 @@ fn the_command_ends_a_stopped_history_save_when_it_starts() {
         .unwrap();
     assert!(!journal.exists());
 }
+
+#[test]
+fn the_command_ends_stopped_follow_up_and_password_saves_when_it_starts() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("data");
+    let profile = data.join("com.ejupilabs.kareero");
+    let passwords = profile.join("portal-credentials");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&passwords)
+        .unwrap();
+    // A journal which was never synced, beside each of the two files.
+    let journals = [
+        (
+            profile.join("application-followup.sqlite3"),
+            "PRAGMA application_id=0x4b464f4c;PRAGMA user_version=1;",
+        ),
+        (
+            passwords.join("credentials.sqlite3"),
+            "PRAGMA user_version=2;",
+        ),
+    ]
+    .map(|(store, header)| {
+        rusqlite::Connection::open(&store)
+            .unwrap()
+            .execute_batch(header)
+            .unwrap();
+        let mut journal = store.clone().into_os_string();
+        journal.push("-journal");
+        let journal = std::path::PathBuf::from(journal);
+        fs::write(&journal, [0; 512]).unwrap();
+        for file in [&store, &journal] {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        journal
+    });
+    Command::new(env!("CARGO_BIN_EXE_kareero-cli"))
+        .args(["campaign", "status"])
+        .env("XDG_DATA_HOME", &data)
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(journals.iter().all(|journal| !journal.exists()));
+}

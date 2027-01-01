@@ -2,7 +2,10 @@
 //! All values are invented.
 
 use super::*;
-use crate::stopped_save::tests::first_stop::{Way, as_child, first_save_stops, kill_first_save};
+use crate::stopped_save::tests::first_stop::{
+    Way, as_child, first_save_stops, kill_first_save, record_save_stops,
+};
+use ordinary_store::pause::Stop;
 use std::{collections::BTreeMap, path::Path};
 
 const ATTEMPT: &str = "5b0f6d1e-2a34-4c59-9d0b-7c8e1f2a3b4c";
@@ -98,6 +101,44 @@ fn after_a_stopped_first_save_the_follow_up_is_empty_and_saves_a_reply() {
 
         let reply = reply();
         let saved = store.apply(&owner(), &reply);
+        assert!(saved.is_ok(), "{way:?} {stop:?}: {:?}", saved.err());
+        assert_eq!(
+            store.read(&owner()).unwrap().responses.len(),
+            1,
+            "{way:?} {stop:?}"
+        );
+        assert_eq!(
+            files(root).keys().collect::<Vec<_>>(),
+            [FILE],
+            "{way:?} {stop:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stop_while_the_first_reply_is_saved_is_ended_when_kareero_starts() {
+    for (way, stop) in record_save_stops(1) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        kill_first_save(module_path!(), root, way, stop);
+        let store = FollowupStore::new(root);
+        // The page reads only, and beside a synced journal a read fails.
+        assert_eq!(
+            store.read(&owner()).is_err(),
+            stop != Stop::JournalUnsynced,
+            "{way:?} {stop:?}: before the start"
+        );
+
+        crate::recover_stopped_follow_up_and_password_saves(root);
+        assert!(
+            store.read(&owner()) == Ok(ApplicationFollowup::default()),
+            "{way:?} {stop:?}: not empty"
+        );
+        assert!(
+            store.reminders([owner()]) == Ok(BTreeMap::new()),
+            "{way:?} {stop:?}: reminders"
+        );
+        let saved = store.apply(&owner(), &reply());
         assert!(saved.is_ok(), "{way:?} {stop:?}: {:?}", saved.err());
         assert_eq!(
             store.read(&owner()).unwrap().responses.len(),

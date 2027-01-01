@@ -157,6 +157,43 @@ fn start_up_ends_a_stopped_save_of_the_saved_connections() {
 }
 
 #[test]
+fn start_up_ends_a_stopped_save_of_the_follow_up_and_the_passwords() {
+    let (home, folder) = home();
+    visit(home.path(), "create");
+    let passwords = folder.join("portal-credentials");
+    fs::create_dir(&passwords).unwrap();
+    set_mode(&passwords, 0o700);
+    // A journal which was never synced, beside each of the two files.
+    let journals = [
+        (
+            folder.join("application-followup.sqlite3"),
+            "PRAGMA application_id=1262899020;PRAGMA user_version=1;",
+        ),
+        (
+            passwords.join("credentials.sqlite3"),
+            "PRAGMA user_version=2;",
+        ),
+    ]
+    .map(|(store, header)| {
+        rusqlite::Connection::open(&store)
+            .unwrap()
+            .execute_batch(header)
+            .unwrap();
+        let mut journal = store.clone().into_os_string();
+        journal.push("-journal");
+        let journal = PathBuf::from(journal);
+        fs::write(&journal, [0; 512]).unwrap();
+        for file in [&store, &journal] {
+            set_mode(file, 0o600);
+        }
+        journal
+    });
+    // Nothing else of a start opens them.
+    visit(home.path(), "read");
+    assert!(journals.iter().all(|journal| !journal.exists()));
+}
+
+#[test]
 fn a_linked_data_folder_is_left_alone_and_still_refused() {
     let (home, folder) = home();
     let elsewhere = home.path().join("elsewhere");

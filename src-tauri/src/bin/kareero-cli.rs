@@ -81,6 +81,7 @@ fn main() -> ExitCode {
     // A save which a stopped process left unfinished is ended before any command reads it.
     if let Some(profile) = profile() {
         kareero_lib::recover_stopped_application_history(&profile);
+        kareero_lib::recover_stopped_follow_up_and_password_saves(&profile);
     }
     #[cfg(windows)]
     if let Some(result) = browser_session::handle(&arguments) {

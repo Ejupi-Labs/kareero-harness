@@ -134,6 +134,12 @@ pub struct FollowupStore {
     dir: PathBuf,
 }
 
+/// End a save of the follow-up which a stopped process left unfinished. A busy
+/// or unknown file stays unchanged.
+pub(crate) fn end_stopped_save(data_folder: &Path) {
+    let _ = STORE.end_stopped_save(data_folder);
+}
+
 fn uuid(value: &str) -> bool {
     Uuid::parse_str(value)
         .is_ok_and(|id| id.get_version() == Some(Version::Random) && id.to_string() == value)

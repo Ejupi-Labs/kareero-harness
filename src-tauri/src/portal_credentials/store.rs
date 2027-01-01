@@ -109,6 +109,12 @@ impl Entry {
     }
 }
 
+/// End a save of the catalog which a stopped process left unfinished. A busy or
+/// unknown file stays unchanged.
+pub fn end_stopped_save(profile: &Path) {
+    let _ = STORE.end_stopped_save(profile);
+}
+
 pub struct Store {
     database: Connection,
     version: u32,

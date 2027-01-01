@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::portal_credentials::{InventoryRequest, Vault};
-use crate::stopped_save::tests::first_stop::{Way, as_child, first_save_stops, kill_first_save};
+use crate::stopped_save::tests::first_stop::{
+    Way, as_child, first_save_stops, kill_first_save, record_save_stops,
+};
 use ordinary_store::pause::Stop;
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -64,12 +66,26 @@ fn first_save_child() {
     let Some((profile, way)) = as_child(DATABASE, TEMPORARY) else {
         return;
     };
-    if matches!(way, Way::Earlier | Way::EarlierSecondSave) {
-        earlier_first_save(&profile);
-    } else {
-        Store::open(&profile, true).unwrap();
+    match way {
+        Way::Earlier | Way::EarlierSecondSave => earlier_first_save(&profile),
+        Way::Published | Way::InPlace => drop(Store::open(&profile, true).unwrap()),
+        Way::Record(_) => add_as_the_app_does(&profile),
     }
     panic!("the save finished without reaching its stop");
+}
+
+/// The three saves which add a first sign-in: the taken prompt, the entry which
+/// waits for the password store, and the entry which has its password.
+fn add_as_the_app_does(profile: &Path) {
+    let mut row = entry("Candidate-first");
+    let slot = row.slot.take();
+    row.pending_slot = slot.clone();
+    let mut store = Store::open(profile, true).unwrap().unwrap();
+    store.take_prompt(&fresh()).unwrap();
+    store.save(&row, None).unwrap();
+    row.slot = slot;
+    row.pending_slot = None;
+    store.save(&row, None).unwrap();
 }
 
 /// The catalog's file and side files with their bytes.
@@ -123,6 +139,54 @@ fn after_a_stopped_first_save_the_password_list_is_empty_and_takes_one() {
             "{way:?} {stop:?}"
         );
     }
+}
+
+#[test]
+fn a_stop_while_the_first_sign_in_is_added_is_ended_when_kareero_starts() {
+    for (way, stop) in record_save_stops(3) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        kill_first_save(module_path!(), profile, way, stop);
+        // The page reads only, and beside a synced journal a read fails.
+        assert_eq!(
+            listed(profile).is_err(),
+            stop != Stop::JournalUnsynced,
+            "{way:?} {stop:?}: before the start"
+        );
+
+        crate::recover_stopped_follow_up_and_password_saves(profile);
+        // The entry which waits for its password stays once it was saved.
+        let kept = usize::from(way == Way::Record(2));
+        assert!(
+            listed(profile) == Ok(kept),
+            "{way:?} {stop:?}: not as saved"
+        );
+        let added = add(profile, "Candidate");
+        assert!(added.is_ok(), "{way:?} {stop:?}: {:?}", added.err());
+        assert!(listed(profile) == Ok(kept + 1), "{way:?} {stop:?}");
+        assert_eq!(
+            files(profile).keys().collect::<Vec<_>>(),
+            [DATABASE],
+            "{way:?} {stop:?}"
+        );
+    }
+}
+
+#[test]
+fn an_upgrade_which_an_earlier_version_left_unfinished_is_ended_when_kareero_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    kill_first_save(
+        module_path!(),
+        profile,
+        Way::EarlierSecondSave,
+        Stop::PagesWritten,
+    );
+    assert!(listed(profile).is_err());
+    crate::recover_stopped_follow_up_and_password_saves(profile);
+    assert!(listed(profile) == Ok(0));
+    assert!(add(profile, "Candidate").is_ok());
+    assert!(listed(profile) == Ok(1));
 }
 
 #[test]

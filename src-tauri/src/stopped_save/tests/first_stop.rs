@@ -23,15 +23,19 @@ pub(crate) enum Way {
     Published,
     /// On a file system which cannot rename without replacing.
     InPlace,
+    /// As [`Way::Published`], stopped in a later save of the new file: the one
+    /// which follows this many others of those which put a first record into it.
+    Record(usize),
 }
 
 impl Way {
-    fn name(self) -> &'static str {
+    fn name(self) -> String {
         match self {
-            Self::Earlier => "earlier",
-            Self::EarlierSecondSave => "earlier-second",
-            Self::Published => "published",
-            Self::InPlace => "in-place",
+            Self::Earlier => "earlier".into(),
+            Self::EarlierSecondSave => "earlier-second".into(),
+            Self::Published => "published".into(),
+            Self::InPlace => "in-place".into(),
+            Self::Record(before) => format!("record-{before}"),
         }
     }
 }
@@ -50,6 +54,22 @@ pub(crate) fn first_save_stops() -> Vec<(Way, Stop)> {
         .flat_map(|way| inside.map(|stop| (way, stop)));
     named
         .chain(Stop::ALL.map(|stop| (Way::Published, stop)))
+        .collect()
+}
+
+/// Every stop inside each of `saves` saves which put a first record into a new
+/// store. A journal is held before its sync only in the first of them.
+pub(crate) fn record_save_stops(saves: usize) -> Vec<(Way, Stop)> {
+    (0..saves)
+        .flat_map(|before| {
+            [
+                Stop::JournalUnsynced,
+                Stop::JournalSynced,
+                Stop::PagesWritten,
+            ]
+            .map(|stop| (Way::Record(before), stop))
+        })
+        .filter(|(way, stop)| *way == Way::Record(0) || *stop != Stop::JournalUnsynced)
         .collect()
 }
 
@@ -83,15 +103,18 @@ pub(crate) fn as_child(leaf: &str, temporary: &str) -> Option<(PathBuf, Way)> {
     let root = PathBuf::from(std::env::var_os(ROOT)?);
     let signal = PathBuf::from(std::env::var_os(SIGNAL).unwrap());
     let way = std::env::var(WAY).unwrap();
-    let way = [
-        Way::Earlier,
-        Way::EarlierSecondSave,
-        Way::Published,
-        Way::InPlace,
-    ]
-    .into_iter()
-    .find(|known| known.name() == way)
-    .unwrap();
+    let way = match way.strip_prefix("record-") {
+        Some(before) => Way::Record(before.parse().unwrap()),
+        None => [
+            Way::Earlier,
+            Way::EarlierSecondSave,
+            Way::Published,
+            Way::InPlace,
+        ]
+        .into_iter()
+        .find(|known| known.name() == way)
+        .unwrap(),
+    };
     let stop = std::env::var(STOP).unwrap();
     let stop = Stop::ALL
         .into_iter()
@@ -105,6 +128,10 @@ pub(crate) fn as_child(leaf: &str, temporary: &str) -> Option<(PathBuf, Way)> {
             pause::refuse_exclusive_rename();
             pause::arm_stop(leaf, stop, &signal);
         }
+        // The temporary file has another name, so the first save under the
+        // store's own name is the first one of the record.
+        Way::Record(0) => pause::arm_stop(leaf, stop, &signal),
+        Way::Record(before) => pause::arm_stop_after(before, leaf, stop, &signal),
     }
     Some((root, way))
 }

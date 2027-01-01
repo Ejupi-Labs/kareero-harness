@@ -426,6 +426,14 @@ pub fn recover_stopped_application_history(root: &std::path::Path) {
     goal_agent::end_stopped_history_save(root);
 }
 
+/// End a save of the application follow-up or the portal passwords which a stopped
+/// process left unfinished. Their pages only read until the person saves, and offer
+/// nothing to save when the read fails. A process calls this once, when it starts.
+pub fn recover_stopped_follow_up_and_password_saves(root: &std::path::Path) {
+    application_followup::end_stopped_save(root);
+    portal_credentials::end_stopped_save(root);
+}
+
 /// What the desktop does once, before the person can use it.
 fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
@@ -437,6 +445,8 @@ fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std:
     recover_stopped_application_history(&app.path().app_local_data_dir()?);
     // Likewise the saved connections.
     provider_connections::end_stopped_saves(&app.path().app_local_data_dir()?);
+    // And the follow-up and the portal passwords, whose pages cannot end a save themselves.
+    recover_stopped_follow_up_and_password_saves(&app.path().app_local_data_dir()?);
     // In the background, so that a slow password store does not hold the window.
     let folder = app.path().app_local_data_dir()?;
     std::thread::spawn(move || provider_connections::remove_unused_entries(&folder));
