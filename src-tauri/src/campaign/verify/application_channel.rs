@@ -240,6 +240,8 @@ pub(crate) struct PacketChannel {
     pub reference: Reference,
     pub review: Value,
     pub inspection_id: Option<Uuid>,
+    /// The application address as saved. The review shows it without its query.
+    pub address: Option<String>,
 }
 
 pub(crate) fn for_packet(
@@ -266,6 +268,7 @@ pub(crate) fn for_packet(
         params![target.digest, KIND, assessment_id.to_string()],
         |row| row.get(0),
     ).optional().map_err(database_error)?;
+    let address = target.address.as_ref().map(Url::to_string);
     let review = channel_view(reference, assessment_id, target);
     drop(tx);
     let inspection_id = if let Some(selected) = selected {
@@ -282,6 +285,7 @@ pub(crate) fn for_packet(
         reference,
         review,
         inspection_id,
+        address,
     }))
 }
 
@@ -658,6 +662,9 @@ pub(crate) fn current_inspection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::goal_agent::application_ways::{
+        self as ways, ApplicationWays, Browser, Gmail, SavedPacket, describe,
+    };
     use crate::{campaign_document_packet, career_documents, goal_agent};
     use provider_connections::ats_posting;
     use provider_connections::discovery_diagnostics::{
@@ -668,7 +675,7 @@ mod tests {
     const APPLY: &str = "https://jobs.lever.co/fixture/3e4be417-5d1b-4797-a7fe-48ef6c20f5aa/apply?source=official#form";
     const POST: &str = "https://jobs.lever.co/fixture/3e4be417-5d1b-4797-a7fe-48ef6c20f5aa/apply";
 
-    async fn call(root: &Path, command: &str, body: Value) -> Result<Value> {
+    async fn call(root: &Path, job: &FixtureJob, command: &str, body: Value) -> Result<Value> {
         crate::campaign::execute_with_reader(
             root,
             crate::campaign::Command::from_name(command).unwrap(),
@@ -685,11 +692,12 @@ mod tests {
                             title: "Synthetic bakery".into(),
                             organization: None,
                             location: None,
-                            content:
-                                "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>"
-                                    .into(),
+                            content: format!(
+                                "{}<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>",
+                                job.line
+                            ),
                             response_sha256: "d".repeat(64),
-                            apply_url: Some(APPLY.into()),
+                            apply_url: Some(job.apply.into()),
                         })),
                     ),
                     RouteRequest::Greenhouse(_) => panic!("foreign transport"),
@@ -697,6 +705,314 @@ mod tests {
             },
         )
         .await
+    }
+
+    /// A posting of the fixture and the application page its source names.
+    struct FixtureJob {
+        host: &'static str,
+        source: &'static str,
+        apply: &'static str,
+        /// A line of the posting beside its hours and requirements.
+        line: &'static str,
+    }
+
+    const LEVER_JOB: FixtureJob = FixtureJob {
+        host: "jobs.lever.co",
+        source: SOURCE,
+        apply: APPLY,
+        line: "",
+    };
+
+    /// A saved, eligible job of a search, as its reader left it.
+    async fn saved_job(root: &Path, job: &FixtureJob) -> (Reference, Uuid) {
+        let goal_id = Uuid::new_v4();
+        let campaign_id = Uuid::new_v4();
+        let operation_id = Uuid::new_v4();
+        let assessment_id = Uuid::new_v4();
+        GoalStore::new(root)
+            .create_goal(crate::goals::CreateGoalInput {
+                id: goal_id.to_string(),
+                title: "Synthetic bakery goal".into(),
+                aim: None,
+            })
+            .unwrap();
+        let plan = Plan { goal_id, connection_id: Uuid::new_v4(), connection_generation: Uuid::new_v4(),
+            query: "synthetic bakery".into(), allowed_domains: vec![job.host.into()], max_candidates: 1,
+            interval_minutes: 15, max_runs: 1, expires_at: now() + 900, search_budget: None, source_policy: None,
+            matching: Some(stored(&json!({"criteria":[{"key":"hours","label":"Weekly hours","mode":"required",
+                "rule":{"kind":"offer","phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],
+                "accepted":"18 to 22 hours","values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],
+                "selectedFacts":[],"unknownEvidence":"ask","coverage":{"headings":["Requirements"],
+                    "obligationMarkers":["must"],"contextSentences":[],"noRequirementsSentences":["None"]}}).to_string()).unwrap()),
+        };
+        let db = open(root, true).unwrap().unwrap();
+        let at = now();
+        db.execute(
+            "INSERT INTO campaigns VALUES(?1,1,?2,?3,1)",
+            params![campaign_id.to_string(), wire(&plan).unwrap(), at],
+        )
+        .unwrap();
+        let evidence = Evidence {
+            leads: vec![Lead {
+                source_url: job.source.into(),
+                title: "Synthetic bakery".into(),
+            }],
+            discovery_diagnostic: Some(ResponseDiagnostic {
+                provider_status: ProviderStatus::Completed,
+                envelope_state: Some(EnvelopeState::Consistent),
+                ..ResponseDiagnostic::default()
+            }),
+            ..Evidence::default()
+        };
+        db.execute(
+            "INSERT INTO attempts VALUES(?1,?2,1,?3,?3,'completed',?4)",
+            params![
+                operation_id.to_string(),
+                campaign_id.to_string(),
+                at,
+                wire(&evidence).unwrap()
+            ],
+        )
+        .unwrap();
+        drop(db);
+        let html = call(
+            root,
+            job,
+            "verify-lead",
+            json!({"version":1,"campaignId":campaign_id,"operationId":operation_id,
+            "sourceUrl":job.source,"sourceReader":"job_posting","allowedHosts":[job.host]}),
+        )
+        .await
+        .unwrap();
+        let reference = Reference {
+            goal_id,
+            campaign_id,
+            operation_id,
+            verification_id: serde_json::from_value(html["verificationId"].clone()).unwrap(),
+        };
+        let official_review = call(
+            root,
+            job,
+            "review-official-source",
+            json!({"version":1,"reference":reference}),
+        )
+        .await
+        .unwrap();
+        let official = call(
+            root,
+            job,
+            "read-official-source",
+            json!({"version":1,"reference":reference,
+            "reviewDigest":official_review["reviewDigest"]}),
+        )
+        .await
+        .unwrap();
+        let reference = Reference {
+            verification_id: serde_json::from_value(official["verificationId"].clone()).unwrap(),
+            ..reference
+        };
+        let assessed = call(root, job, "assess", json!({"version":1,"campaignId":campaign_id,"requestId":assessment_id,
+            "expectedRevision":1,"operationId":operation_id,"verificationId":reference.verification_id})).await.unwrap();
+        assert_eq!(assessed["assessment"]["status"], "eligible");
+        (reference, assessment_id)
+    }
+
+    /// The saved documents of a job of the fixture, with one file of that name.
+    fn saved_documents(
+        root: &Path,
+        reference: Reference,
+        assessment_id: Uuid,
+        filename: &str,
+    ) -> campaign_document_packet::Operation {
+        let adopted =
+            crate::campaign::matching::adopt_for_packet(root, reference.campaign_id, assessment_id)
+                .unwrap();
+        let document =
+            career_documents::inspect(filename, b"%PDF-1.7\nSynthetic CV".to_vec()).unwrap();
+        let saved = career_documents::DocumentStore::new(root)
+            .import(
+                &document,
+                &document.metadata().token,
+                &document.metadata().content_digest,
+                "document",
+                None,
+                &Uuid::new_v4().to_string(),
+            )
+            .unwrap();
+        let reviews = campaign_document_packet::Reviews::default();
+        let reviewed = reviews
+            .review(
+                root,
+                reference.campaign_id,
+                assessment_id,
+                &adopted.selection,
+                &[campaign_document_packet::Member {
+                    role: campaign_document_packet::Role::Cv,
+                    file_version_id: saved.file_version_id,
+                    filename: saved.filename,
+                    content_digest: saved.content_digest,
+                }],
+            )
+            .unwrap();
+        reviews.save(root, &reviewed.operation).unwrap().operation
+    }
+
+    /// Reading the ways leaves every saved file as it was.
+    fn ways(
+        root: &Path,
+        operation: &campaign_document_packet::Operation,
+        browser: Browser,
+    ) -> ApplicationWays {
+        let before = goal_agent::tests::saved_files(root);
+        let operation = operation.clone();
+        let ways = describe(root, &SavedPacket::Documents { operation }, || browser).unwrap();
+        assert!(
+            goal_agent::tests::saved_files(root) == before,
+            "the read changed a saved file"
+        );
+        ways
+    }
+
+    /// Inspect the application form of a job, as the paired reader reports it.
+    fn inspect(root: &Path, reference: Reference, assessment_id: Uuid) {
+        let selection = json!({"version":1,"reference":reference,"assessmentId":assessment_id});
+        let mut start = selection.clone();
+        start["requestId"] = json!(Uuid::new_v4());
+        start["reviewDigest"] =
+            review(root, selection.to_string().as_bytes()).unwrap()["reviewDigest"].clone();
+        let Admission::Ready(lease) = admit(root, start.to_string().as_bytes()).unwrap() else {
+            panic!("expected one inspection")
+        };
+        claim_navigation(root, &lease).unwrap();
+        let form: Form = serde_json::from_value(json!({"action":POST,"fields":[
+            {"kind":"email","required":true},{"kind":"file","required":true}]}))
+        .unwrap();
+        finish(root, *lease, Outcome::Observed, Some(form)).unwrap();
+    }
+
+    const EVERY_BROWSER: [Browser; 3] = [Browser::Paired, Browser::NotPaired, Browser::Unknown];
+
+    #[test]
+    fn a_browser_form_is_offered_only_where_the_host_would_open_one() {
+        tauri::async_runtime::block_on(async {
+            // The host refuses both before it asks for a tab: an address with
+            // a query and a fragment, and a page of Lever's European service.
+            let europe = FixtureJob {
+                host: "jobs.eu.lever.co",
+                source: "https://jobs.eu.lever.co/fixture/3e4be417-5d1b-4797-a7fe-48ef6c20f5aa",
+                apply: "https://jobs.eu.lever.co/fixture/3e4be417-5d1b-4797-a7fe-48ef6c20f5aa/apply",
+                line: "",
+            };
+            for job in [&LEVER_JOB, &europe] {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                let (reference, assessment_id) = saved_job(root, job).await;
+                let packet = saved_documents(root, reference, assessment_id, "synthetic.pdf");
+                for browser in EVERY_BROWSER {
+                    assert!(
+                        ways(root, &packet, browser).form == ways::Form::NoneSupported,
+                        "{}",
+                        job.host
+                    );
+                }
+            }
+
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let job = FixtureJob {
+                apply: POST,
+                ..LEVER_JOB
+            };
+            let (reference, assessment_id) = saved_job(root, &job).await;
+            let packet = saved_documents(root, reference, assessment_id, "synthetic.pdf");
+            let form = |browser| ways(root, &packet, browser).form;
+            assert!(form(Browser::NotPaired) == ways::Form::NeedsSetup);
+            assert!(form(Browser::Paired) == ways::Form::ToInspect);
+            assert!(form(Browser::Unsupported) == ways::Form::UnsupportedHere);
+            inspect(root, reference, assessment_id);
+            assert!(form(Browser::Paired) == ways::Form::Ready);
+
+            // A store which cannot be read is not changed documents or a lost
+            // vacancy.
+            for store in ["career-documents.sqlite3", "goals.sqlite3"] {
+                let path = root.join(store);
+                let saved = std::fs::read(&path).unwrap();
+                std::fs::write(&path, "not a store").unwrap();
+                let read = ways(root, &packet, Browser::Paired);
+                assert!(read.gmail == Gmail::Unreadable, "{store}");
+                assert!(read.form == ways::Form::Unreadable, "{store}");
+                std::fs::write(&path, saved).unwrap();
+            }
+
+            // Without the saved vacancy neither way passes the packet check.
+            let vacancies = root.join("goal-vacancies.sqlite3");
+            let hidden = root.join("goal-vacancies.hidden");
+            std::fs::rename(&vacancies, &hidden).unwrap();
+            assert!(form(Browser::Paired) == ways::Form::DocumentsChanged);
+            std::fs::rename(&hidden, &vacancies).unwrap();
+
+            // A later revision of the search plan allows no form.
+            let db = open(root, false).unwrap().unwrap();
+            let revise = |revision: i64| {
+                db.execute(
+                    "UPDATE campaigns SET revision=?1 WHERE id=?2",
+                    params![revision, reference.campaign_id.to_string()],
+                )
+                .unwrap();
+            };
+            revise(2);
+            assert!(form(Browser::Paired) == ways::Form::SearchPlanInactive);
+            revise(1);
+            assert!(form(Browser::Paired) == ways::Form::Ready);
+
+            let identity = review(
+                root,
+                json!({"version":1,"reference":reference,"assessmentId":assessment_id})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap()["identity"]
+                .clone();
+            let identity = serde_json::from_value(identity).unwrap();
+            crate::campaign::source_check::save_answer(
+                root,
+                &identity,
+                now(),
+                crate::campaign::source_check::Found::Changed,
+            );
+            let read = ways(root, &packet, Browser::Paired);
+            assert!(read.gmail == Gmail::VacancyChanged);
+            assert!(read.form == ways::Form::VacancyChanged);
+        });
+    }
+
+    #[test]
+    fn gmail_reads_ready_only_for_files_it_can_send() {
+        tauri::async_runtime::block_on(async {
+            let job = FixtureJob {
+                line: "<p>Apply by email: hiring@example.invalid</p>",
+                ..LEVER_JOB
+            };
+            for (filename, sendable) in [
+                ("synthetic.pdf", true),
+                ("Curr\u{ed}culo.pdf", false),
+                ("synthetic; final.pdf", false),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                let (reference, assessment_id) = saved_job(root, &job).await;
+                let packet = saved_documents(root, reference, assessment_id, filename);
+                let gmail = ways(root, &packet, Browser::Unsupported).gmail;
+                let expected = if sendable {
+                    Gmail::Ready {
+                        address: "hiring@example.invalid".into(),
+                    }
+                } else {
+                    Gmail::UnsupportedAttachments
+                };
+                assert!(gmail == expected, "sendable: {sendable}");
+            }
+        });
     }
 
     /// How a reviewed delivery ends.
@@ -1195,93 +1511,8 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
-            let goal_id = Uuid::new_v4();
-            let campaign_id = Uuid::new_v4();
-            let operation_id = Uuid::new_v4();
-            let assessment_id = Uuid::new_v4();
-            GoalStore::new(root)
-                .create_goal(crate::goals::CreateGoalInput {
-                    id: goal_id.to_string(),
-                    title: "Synthetic bakery goal".into(),
-                    aim: None,
-                })
-                .unwrap();
-            let plan = Plan { goal_id, connection_id: Uuid::new_v4(), connection_generation: Uuid::new_v4(),
-                query: "synthetic bakery".into(), allowed_domains: vec!["jobs.lever.co".into()], max_candidates: 1,
-                interval_minutes: 15, max_runs: 1, expires_at: now() + 900, search_budget: None, source_policy: None,
-                matching: Some(stored(&json!({"criteria":[{"key":"hours","label":"Weekly hours","mode":"required",
-                    "rule":{"kind":"offer","phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],
-                    "accepted":"18 to 22 hours","values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],
-                    "selectedFacts":[],"unknownEvidence":"ask","coverage":{"headings":["Requirements"],
-                        "obligationMarkers":["must"],"contextSentences":[],"noRequirementsSentences":["None"]}}).to_string()).unwrap()),
-            };
-            let db = open(root, true).unwrap().unwrap();
-            let at = now();
-            db.execute(
-                "INSERT INTO campaigns VALUES(?1,1,?2,?3,1)",
-                params![campaign_id.to_string(), wire(&plan).unwrap(), at],
-            )
-            .unwrap();
-            let evidence = Evidence {
-                leads: vec![Lead {
-                    source_url: SOURCE.into(),
-                    title: "Synthetic bakery".into(),
-                }],
-                discovery_diagnostic: Some(ResponseDiagnostic {
-                    provider_status: ProviderStatus::Completed,
-                    envelope_state: Some(EnvelopeState::Consistent),
-                    ..ResponseDiagnostic::default()
-                }),
-                ..Evidence::default()
-            };
-            db.execute(
-                "INSERT INTO attempts VALUES(?1,?2,1,?3,?3,'completed',?4)",
-                params![
-                    operation_id.to_string(),
-                    campaign_id.to_string(),
-                    at,
-                    wire(&evidence).unwrap()
-                ],
-            )
-            .unwrap();
-            drop(db);
-            let html = call(
-                root,
-                "verify-lead",
-                json!({"version":1,"campaignId":campaign_id,"operationId":operation_id,
-                "sourceUrl":SOURCE,"sourceReader":"job_posting","allowedHosts":["jobs.lever.co"]}),
-            )
-            .await
-            .unwrap();
-            let reference = Reference {
-                goal_id,
-                campaign_id,
-                operation_id,
-                verification_id: serde_json::from_value(html["verificationId"].clone()).unwrap(),
-            };
-            let official_review = call(
-                root,
-                "review-official-source",
-                json!({"version":1,"reference":reference}),
-            )
-            .await
-            .unwrap();
-            let official = call(
-                root,
-                "read-official-source",
-                json!({"version":1,"reference":reference,
-                "reviewDigest":official_review["reviewDigest"]}),
-            )
-            .await
-            .unwrap();
-            let reference = Reference {
-                verification_id: serde_json::from_value(official["verificationId"].clone())
-                    .unwrap(),
-                ..reference
-            };
-            let assessed = call(root, "assess", json!({"version":1,"campaignId":campaign_id,"requestId":assessment_id,
-                "expectedRevision":1,"operationId":operation_id,"verificationId":reference.verification_id})).await.unwrap();
-            assert_eq!(assessed["assessment"]["status"], "eligible");
+            let (reference, assessment_id) = saved_job(root, &LEVER_JOB).await;
+            let campaign_id = reference.campaign_id;
             let selection = json!({"version":1,"reference":reference,"assessmentId":assessment_id});
             let reviewed = review(root, selection.to_string().as_bytes()).unwrap();
             assert_eq!(reviewed["identity"]["authority"], "lever");

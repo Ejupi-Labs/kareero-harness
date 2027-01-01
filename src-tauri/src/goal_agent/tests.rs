@@ -2071,6 +2071,13 @@ pub(crate) fn assert_synthetic_approval_holds_equal_byte_authored_file(
     assert!(mail.sent.lock().unwrap().is_empty());
 }
 
+/// Every file of a data folder, to show that a read writes nothing.
+pub(crate) fn saved_files(
+    root: &Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+    captured_packet_attachments::stored_tree(root)
+}
+
 pub(crate) fn read_synthetic_campaign_consent(root: &Path, goal: &str) -> serde_json::Value {
     // The writer before this read may have held the whole folder.
     wait_for_lock_release(root);
@@ -2155,10 +2162,12 @@ async fn exercise_scoped_gmail(
             MailPacketBinding::Campaign(packet) => packet.operation.clone(),
             MailPacketBinding::Panta(packet) => packet.operation.clone(),
         };
+        let before = saved_files(root);
         let ways = describe(root, &SavedPacket::Documents { operation }, || {
             Browser::Unsupported
         })
         .unwrap();
+        assert!(saved_files(root) == before, "the read changed a saved file");
         assert!(ways.test_portal.state == Portal::NotOffered);
         assert!(matches!(ways.posting, Posting::Ready { .. }));
         assert!(ways.earlier.complete);
@@ -2593,6 +2602,13 @@ pub(crate) fn exercise_companion_claim(
     let stopped =
         companion_application::stop(root, &goal, &stop_request(placement.revision)).unwrap();
     assert_eq!(stopped.receipt.unwrap().state, State::PlacementStopped);
+    {
+        use super::application_ways::{SavedPacket, describe};
+        let operation = binding.packet.clone();
+        let packet = SavedPacket::Documents { operation };
+        let stopped = describe(root, &packet, || Browser::Paired).unwrap();
+        assert!(stopped.form == Form::AttemptRecorded);
+    }
     assert!(
         companion_application::complete_placement(
             root,
@@ -2825,9 +2841,10 @@ pub(crate) fn exercise_companion_claim(
     assert_eq!(done.state, State::Confirmed);
     assert_eq!(done.confirmation, Some(evidence.clone()));
     assert_eq!(shared_claim(), (goal.clone(), "portal".into(), 1));
+    // The page of these documents shows the record and opens no new form.
     let submitted = ways(Browser::Paired);
-    assert!(submitted.form == Form::Ready);
-    assert!(ways(Browser::NotPaired).form == Form::NeedsSetup);
+    assert!(submitted.form == Form::AttemptRecorded);
+    assert!(ways(Browser::NotPaired).form == Form::AttemptRecorded);
     assert!(ways(Browser::Unsupported).form == Form::UnsupportedHere);
     assert!(matches!(
         submitted.earlier.applications.as_slice(),

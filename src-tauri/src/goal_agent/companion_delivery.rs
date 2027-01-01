@@ -9,6 +9,7 @@ use crate::{
     campaign::{application_channel::current_inspection, retained_browser::Reference},
     campaign_document_packet::{Member, Operation, Role},
     career_documents::VerifiedMember,
+    vacancy_assessment::official_observation::OfficialIdentity,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
@@ -233,6 +234,8 @@ pub struct PacketContext {
     pub reference: Option<Reference>,
     pub inspection_id: Option<Uuid>,
     pub channel_review: Option<serde_json::Value>,
+    #[serde(skip)]
+    pub(crate) saved_address: Option<String>,
     #[serde(flatten)]
     pub status: Status,
 }
@@ -276,6 +279,7 @@ pub fn packet_context(root: &Path, input: PacketContextInput) -> Result<PacketCo
     Ok(PacketContext {
         reference: channel.as_ref().map(|item| item.reference),
         inspection_id: channel.as_ref().and_then(|item| item.inspection_id),
+        saved_address: channel.as_ref().and_then(|item| item.address.clone()),
         channel_review: channel.map(|item| item.review),
         status,
     })
@@ -720,21 +724,18 @@ pub fn hosted_route(root: &Path, selection: &Selection) -> Result<HostedRoute> {
         selection.inspection_id,
     )
     .map_err(|_| changed())?;
-    let page = lever_page(&inspection.page_url)?;
+    let page = fillable_page(
+        &inspection.identity,
+        &inspection.title,
+        &inspection.page_url,
+    )?;
     let post = lever_page(&inspection.post_url)?;
-    let expected = format!(
-        "/{}/{}/apply",
-        inspection.identity.tenant, inspection.identity.posting_id
-    );
-    if inspection.identity.authority != "lever"
-        || page.path() != expected
-        || page.origin() != post.origin()
+    if page.origin() != post.origin()
         || page.path() != post.path()
         || post.fragment().is_some()
         || post
             .query()
             .is_some_and(|query| Some(query) != page.query())
-        || text(&inspection.title, 200, false, false).as_deref() != Ok(inspection.title.as_str())
     {
         return Err(Error::new("unsupported_form"));
     }
@@ -744,6 +745,29 @@ pub fn hosted_route(root: &Path, selection: &Selection) -> Result<HostedRoute> {
         destination: inspection.post_url,
         title: inspection.title,
     })
+}
+
+/// Whether a browser form exists at all for the jobs of this source.
+pub(crate) fn fills_forms_of(identity: &OfficialIdentity) -> bool {
+    identity.authority == "lever"
+}
+
+/// The application page of a saved job, when a form can be filled in there.
+/// Everything asked here is known from the saved job, before a tab is attached.
+pub(crate) fn fillable_page(
+    identity: &OfficialIdentity,
+    title: &str,
+    page_url: &str,
+) -> Result<url::Url> {
+    let page = lever_page(page_url)?;
+    let expected = format!("/{}/{}/apply", identity.tenant, identity.posting_id);
+    if !fills_forms_of(identity)
+        || page.path() != expected
+        || text(title, 200, false, false).as_deref() != Ok(title)
+    {
+        return Err(Error::new("unsupported_form"));
+    }
+    Ok(page)
 }
 
 pub fn lever_page(raw: &str) -> Result<url::Url> {

@@ -3,7 +3,7 @@
 use super::{
     companion_application::State as FormState,
     companion_delivery::{self, PacketContextInput},
-    history,
+    gmail_mandate, history,
     store::Store,
     tools,
     types::{AgentError, DeliveryStatus, Result, Session, unavailable},
@@ -16,8 +16,11 @@ use crate::{
     controlled_portal::{self, PortalPairing},
     goal_store::GoalStore,
     packet_store::PacketStore,
-    vacancy_assessment::{EvidenceSource, is_manual_source},
+    vacancy_assessment::{
+        EvidenceSource, is_manual_source, official_observation::OfficialIdentity,
+    },
 };
+use provider_connections::gmail;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -70,6 +73,7 @@ pub(crate) enum Gmail {
     VacancyCheckNeeded,
     VacancyUnavailable,
     DocumentsChanged,
+    UnsupportedAttachments,
     DocumentsLocal,
     CampaignPacketNeeded,
     Unreadable,
@@ -85,11 +89,14 @@ pub(crate) enum Form {
     Ready,
     #[serde(rename = "no_supported_form")]
     NoneSupported,
+    SearchPlanInactive,
     Filled,
+    AttemptRecorded,
     DocumentsLocal,
     DocumentsChanged,
     VacancyClosed,
     VacancyChanged,
+    VacancyUnavailable,
     Unreadable,
 }
 
@@ -336,7 +343,62 @@ fn withdrawn(
     })
 }
 
+/// What the saved job says, with the packet check which a send and a form make
+/// before they use the saved documents.
+struct Checked {
+    mailbox: Option<String>,
+    identity: OfficialIdentity,
+    title: String,
+    documents: std::result::Result<(), campaign::Error>,
+}
+
+fn check_documents(
+    root: &Path,
+    scope: Scope,
+    receipt: &documents::Receipt,
+) -> std::result::Result<Checked, campaign::Error> {
+    let assessment = receipt.assessment_id();
+    documents::with_scope(root, scope, assessment, |eligibility, observation| {
+        let documents = match scope {
+            Scope::Campaign(id) => {
+                documents::verify_for_claim(root, id, &receipt.operation, eligibility, observation)
+            }
+            Scope::Panta { goal, context } => documents::verify_panta_for_claim(
+                root,
+                goal,
+                context,
+                &receipt.operation,
+                eligibility,
+                observation,
+            ),
+        }
+        .map(|_| ());
+        Ok(Checked {
+            mailbox: observation
+                .application_email
+                .as_ref()
+                .map(|email| email.mailbox.clone()),
+            identity: observation.identity.clone(),
+            title: observation.title.clone(),
+            documents,
+        })
+    })
+}
+
+/// A store which cannot be read is not a vacancy which is gone.
+fn cannot_read(error: campaign::Error) -> bool {
+    matches!(
+        error,
+        campaign::Error::StoreUnavailable | campaign::Error::GoalUnavailable
+    )
+}
+
 fn documents_gmail(root: &Path, receipt: &documents::Receipt) -> Gmail {
+    let files = match receipt.files(root) {
+        Ok(files) => files,
+        Err(error) if error.code == "store_unavailable" => return Gmail::Unreadable,
+        Err(_) => return Gmail::DocumentsChanged,
+    };
     match receipt.allows_channel_context(root) {
         Ok(true) => {}
         Ok(false) => return Gmail::DocumentsLocal,
@@ -358,38 +420,31 @@ fn documents_gmail(root: &Path, receipt: &documents::Receipt) -> Gmail {
         },
         Scope::Panta { .. } => Withdrawn::No,
     };
-    let read = documents::with_scope(root, scope, assessment, |eligibility, observation| {
-        let Some(address) = observation
-            .application_email
-            .as_ref()
-            .map(|email| email.mailbox.clone())
-        else {
-            return Ok(Gmail::NoPublishedAddress);
-        };
-        let verified = match scope {
-            Scope::Campaign(id) => {
-                documents::verify_for_claim(root, id, &receipt.operation, eligibility, observation)
-            }
-            Scope::Panta { goal, context } => documents::verify_panta_for_claim(
-                root,
-                goal,
-                context,
-                &receipt.operation,
-                eligibility,
-                observation,
-            ),
-        };
-        Ok(match verified {
-            Ok(_) => Gmail::Ready { address },
-            Err(campaign::Error::StoreUnavailable) => Gmail::Unreadable,
-            Err(_) => Gmail::DocumentsChanged,
-        })
+    let checked = match check_documents(root, scope, receipt) {
+        Ok(checked) => checked,
+        Err(error) if cannot_read(error) => return Gmail::Unreadable,
+        Err(_) => return Gmail::VacancyUnavailable,
+    };
+    let Some(address) = checked.mailbox else {
+        return Gmail::NoPublishedAddress;
+    };
+    match checked.documents {
+        Ok(()) => {}
+        Err(error) if cannot_read(error) => return Gmail::Unreadable,
+        Err(_) => return Gmail::DocumentsChanged,
+    }
+    // The limits of the review, before a message is written.
+    let attachments = files.iter().map(|file| {
+        let name = file.member.filename.as_str();
+        let content_type = gmail_mandate::original_content_type(name).unwrap_or_default();
+        (name, content_type, file.bytes.len())
     });
-    match (read, check) {
-        (Err(campaign::Error::StoreUnavailable), _) => Gmail::Unreadable,
-        (Err(_), _) => Gmail::VacancyUnavailable,
-        (Ok(Gmail::Ready { .. }), Withdrawn::CheckNeeded) => Gmail::VacancyCheckNeeded,
-        (Ok(gmail), _) => gmail,
+    if !gmail::supports_attachments(0, attachments) {
+        return Gmail::UnsupportedAttachments;
+    }
+    match check {
+        Withdrawn::CheckNeeded => Gmail::VacancyCheckNeeded,
+        _ => Gmail::Ready { address },
     }
 }
 
@@ -422,6 +477,19 @@ fn documents_form(
     if matches!(browser, Browser::Unsupported) {
         return Form::UnsupportedHere;
     }
+    // The page of the form shows this record instead of opening a new form.
+    if session.companion_applications.iter().any(|row| {
+        row.binding.reference.campaign_id == campaign_id
+            && row.binding.assessment_id == assessment
+            && row.binding.packet == receipt.operation
+    }) {
+        return Form::AttemptRecorded;
+    }
+    match receipt.files(root) {
+        Ok(_) => {}
+        Err(error) if error.code == "store_unavailable" => return Form::Unreadable,
+        Err(_) => return Form::DocumentsChanged,
+    }
     match receipt.allows_channel_context(root) {
         Ok(true) => {}
         Ok(false) => return Form::DocumentsLocal,
@@ -432,8 +500,21 @@ fn documents_form(
         Ok(Withdrawn::Closed) => return Form::VacancyClosed,
         Ok(Withdrawn::Changed) => return Form::VacancyChanged,
         Ok(Withdrawn::CheckNeeded | Withdrawn::No) => {}
-        Err(campaign::Error::StoreUnavailable) => return Form::Unreadable,
-        Err(_) => return Form::NoneSupported,
+        Err(error) if cannot_read(error) => return Form::Unreadable,
+        Err(_) => return Form::VacancyUnavailable,
+    }
+    let checked = match check_documents(root, Scope::Campaign(campaign_id), receipt) {
+        Ok(checked) => checked,
+        Err(error) if cannot_read(error) => return Form::Unreadable,
+        Err(_) => return Form::VacancyUnavailable,
+    };
+    match checked.documents {
+        Ok(()) => {}
+        Err(error) if cannot_read(error) => return Form::Unreadable,
+        Err(_) => return Form::DocumentsChanged,
+    }
+    if !companion_delivery::fills_forms_of(&checked.identity) {
+        return Form::NoneSupported;
     }
     // The same read as the form's own page.
     let Ok(context) = companion_delivery::packet_context(
@@ -450,10 +531,16 @@ fn documents_form(
     ) else {
         return Form::Unreadable;
     };
-    if context
-        .channel_review
-        .is_none_or(|review| !review["destination"].is_string())
-    {
+    // The job is one Kareero can fill in, so only its plan withholds the form.
+    if context.channel_review.is_none() {
+        return Form::SearchPlanInactive;
+    }
+    // What the browser host asks before it requests a tab.
+    let takes_form = context.saved_address.as_deref().is_some_and(|address| {
+        companion_delivery::fillable_page(&checked.identity, &checked.title, address).is_ok()
+            && companion_delivery::check_saved_address(address).is_ok()
+    });
+    if !takes_form {
         return Form::NoneSupported;
     }
     match browser {

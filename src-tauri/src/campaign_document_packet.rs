@@ -9,7 +9,7 @@ use crate::{
     goal_store::GoalStore,
     profile_fact_store::ProfileFactStore,
     profile_facts::ProfileFact,
-    vacancies::{GetInput, ObservationState, OfficialVacancySource},
+    vacancies::{GetInput, ObservationState, OfficialVacancySource, VacancyError},
     vacancy_assessment::{
         EvidenceSource, Selection,
         matching::{Eligibility, ObservationVersion},
@@ -240,6 +240,12 @@ impl Receipt {
     /// The address of the posting as it was checked for these documents.
     pub(crate) fn posting_address(&self) -> Option<&str> {
         self.binding.eligibility["observationRevision"]["sourceUrl"].as_str()
+    }
+
+    /// The saved files of these documents, as a send reads them.
+    pub(crate) fn files(&self, root: &Path) -> Result<Vec<VerifiedMember>, VacancyError> {
+        let members: Vec<_> = self.members().iter().map(Member::document).collect();
+        DocumentStore::new(root).read_verified_members(&members)
     }
 
     pub(crate) fn allows_channel_context(&self, root: &Path) -> Result<bool, Error> {
