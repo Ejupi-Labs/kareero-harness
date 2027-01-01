@@ -25,7 +25,7 @@ Preparation answers `watch_limit` instead of blaming the company source, the emp
 
 The watch which the database needs after a save is opened before the first change is allowed. One further watch is held during the write and released just before the saved draft is read back.
 
-After `not_saved` or `watch_limit` from a save, nothing is left submitted and no later command can write that request. The attempt can have ended the watch of the shown company, so a new preparation starts from the company read again. Every check of a new preparation applies.
+After `not_saved` or `watch_limit` from a save, no later command can write that request: an offer which no save took is withdrawn, and a taken one stays submitted. The attempt can have ended the watch of the shown company, so a new preparation starts from the company read again. Every check of a new preparation applies.
 
 The page says for `not_saved`: "The draft was not saved. Nothing was changed. Your introduction is still here. Prepare it again to try once more." For `watch_limit` it says: "Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then try again." After a refused save it adds that the introduction is still on the page, keeps the typed words and the chosen version, and moves focus to **Prepare again**. **Prepare again** reads the saved company again, takes the words and the chosen version to the new page and opens the form with both filled in, with focus on **Review draft**. If that version is no longer offered, it asks for one. If the company cannot be read, the words stay, the page says so, and leaving still asks first.
 
