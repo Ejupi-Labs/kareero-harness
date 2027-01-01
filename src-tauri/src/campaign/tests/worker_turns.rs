@@ -771,9 +771,6 @@ fn a_damaged_result_of_another_goal_leaves_a_saved_job_readable() {
         )
         .unwrap();
     let saved = matching::read_receipt(&tx, campaign, Uuid::parse_str(&id).unwrap()).unwrap();
-    assert!(
-        verify::load_for_matching(&tx, &saved.assessment.binding)
-            .unwrap()
-            .is_some()
-    );
+    let binding = &saved.assessment.binding;
+    assert!(verify::load_for_draft(&tx, binding).unwrap().is_some());
 }
