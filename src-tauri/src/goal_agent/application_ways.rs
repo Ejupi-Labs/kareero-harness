@@ -83,7 +83,8 @@ pub(crate) enum Form {
     NeedsSetup,
     ToInspect,
     Ready,
-    NoSupportedForm,
+    #[serde(rename = "no_supported_form")]
+    NoneSupported,
     Filled,
     DocumentsLocal,
     DocumentsChanged,
@@ -432,7 +433,7 @@ fn documents_form(
         Ok(Withdrawn::Changed) => return Form::VacancyChanged,
         Ok(Withdrawn::CheckNeeded | Withdrawn::No) => {}
         Err(campaign::Error::StoreUnavailable) => return Form::Unreadable,
-        Err(_) => return Form::NoSupportedForm,
+        Err(_) => return Form::NoneSupported,
     }
     // The same read as the form's own page.
     let Ok(context) = companion_delivery::packet_context(
@@ -453,7 +454,7 @@ fn documents_form(
         .channel_review
         .is_none_or(|review| !review["destination"].is_string())
     {
-        return Form::NoSupportedForm;
+        return Form::NoneSupported;
     }
     match browser {
         Browser::Unsupported => Form::UnsupportedHere,

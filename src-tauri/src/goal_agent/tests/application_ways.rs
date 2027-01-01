@@ -225,3 +225,60 @@ fn a_packet_which_is_not_saved_is_refused() {
     let error = describe(f.root(), &missing, || Browser::Unsupported).unwrap_err();
     assert!(error.code == "packet_not_found");
 }
+
+/// The page sends these two requests and reads these names.
+#[test]
+fn the_page_and_the_native_read_agree_on_the_names() {
+    let f = Fixture::new();
+    f.fact(None, "Independent synthetic research.");
+    let application = f.review(FIRST, "fixture/ways-names");
+    let request = serde_json::json!({"kind":"version","version":{
+        "goalId": FIRST,
+        "vacancyId": application.review.vacancy_id,
+        "operationId": application.review.packet_operation_id,
+    }});
+    let packet: SavedPacket = serde_json::from_value(request.clone()).unwrap();
+    send(&f, FIRST, application, None);
+    let answer = serde_json::to_value(ways(&f, &packet)).unwrap();
+    assert!(
+        answer
+            == serde_json::json!({
+                "gmail": {"state":"unverified_address"},
+                "form": {"state":"not_offered"},
+                "posting": {"state":"no_address"},
+                "testPortal": {"state":"not_paired","attempt":"none"},
+                "earlier": {"complete":true,"applications":[{
+                    "listed":"goal_applications","goalId":FIRST,
+                    "goalTitle":"Synthetic coastal goal","confirmed":true,
+                }]},
+            })
+    );
+    let documents = serde_json::json!({"kind":"documents","operation":{
+        "packetVersionId": new_id(), "reviewDigest": "0".repeat(64),
+    }});
+    let documents: SavedPacket = serde_json::from_value(documents).unwrap();
+    let error = describe(f.root(), &documents, || Browser::Unsupported).unwrap_err();
+    assert!(error.code == "packet_not_found");
+    let mut extra = request;
+    extra["address"] = serde_json::json!("https://jobs.example.com/other");
+    assert!(serde_json::from_value::<SavedPacket>(extra).is_err());
+
+    let form = Listed::FormPage {
+        sent: Sent {
+            goal_id: FIRST.into(),
+            goal_title: None,
+            confirmed: false,
+        },
+        packet: crate::campaign_document_packet::Operation {
+            packet_version_id: uuid::Uuid::nil(),
+            review_digest: "0".repeat(64),
+        },
+    };
+    assert!(
+        serde_json::to_value(form).unwrap()
+            == serde_json::json!({
+                "listed":"form_page","goalId":FIRST,"goalTitle":null,"confirmed":false,
+                "packet":{"packetVersionId":uuid::Uuid::nil(),"reviewDigest":"0".repeat(64)},
+            })
+    );
+}
