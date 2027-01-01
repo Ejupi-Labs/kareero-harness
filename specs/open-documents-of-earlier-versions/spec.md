@@ -16,7 +16,7 @@ Tests which upgrade saved documents needed files that no program here writes, so
 
 | Criterion | Verification |
 | --- | --- |
-| Earlier documents open with the same words and bytes. | The library tests for earlier documents, on Linux and Windows in the hosted checks. |
+| Earlier documents open with the same words and bytes. | The library tests for earlier documents, on Linux and Windows in the hosted checks. The edited CV is left out on Windows, see below. |
 | A broken upgrade step is noticed. | Break one step in a scratch copy and run those tests. |
 | A changed byte of a recorded request body is noticed. | Change a byte and run its test without any setting. |
 | An ignored or skipping test which nothing names fails the guard. | Add one to a copy and run `python3 tests/check_every_test_is_run.py`. |
@@ -26,3 +26,5 @@ Tests which upgrade saved documents needed files that no program here writes, so
 ## Limits
 
 The guard reads the text of the sources. It sees the ignore attribute, an early return from a test when a setting or fixture is missing, and the skip calls of the interface and script tests. It does not see a test which is left out by a build condition for another system.
+
+A CV whose wording was edited is read only after the app has made its Word file again and found every byte the same. The Word file names the kind of system which wrote it, Windows or another, so the saved edited CV used here, made on Linux, cannot be opened on Windows. Nothing here checks an edited CV which an earlier version saved on Windows.
