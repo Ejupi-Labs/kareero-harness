@@ -65,7 +65,9 @@ The marker file is never changed in place: Kareero writes a complete new file be
 
 ## Entries of a stopped save
 
-Before Kareero saves the first secret of a new connection, it writes into the record of changes the names of exactly the password store entries which this change may write: for OpenAI the entry of the key, and for Gmail the entry of Google's permission and, when a client secret was typed, its entry too. A name is a random identifier. Neither the secret nor anything derived from it is in the record. The names are written once the store is known to be unlocked, immediately before the first save. When they cannot be written, nothing is saved and the outcome is `unavailable`.
+Before Kareero saves the first secret of a new connection, it writes into the record of changes the names of exactly the password store entries which this change may write: for OpenAI the entry of the key, and for Gmail the entry of Google's permission and, when a client secret was typed, its entry too. A name is a random identifier. Neither the secret nor anything derived from it is in the record. The names are written once the store is known to be unlocked, immediately before the first save: first into the list of saved connections, as the trace of this change, and then into the record of changes. When either cannot be written, nothing is saved and the outcome is `unavailable`.
+
+Only a list which has the trace of a change can say that its entries are unused. A list which is missing, which was moved or lost and begun again, or which is an older copy has no trace, although a connection in the real list may use the entry. A copy of the list which was made while a change was being saved, after the trace and before the connection, cannot be told from the list; Kareero does not guard against this.
 
 Kareero compares the recorded names with the list of saved connections:
 
@@ -78,11 +80,12 @@ A comparison holds the lock of changes while it reads the record and the list. E
 | --- | --- |
 | Its change is still running | Nothing. The name and the entry stay |
 | The list cannot be read, or is in the older format | Nothing. The name and the entry stay |
+| The list is missing, or has neither given this name to a connection nor the trace of its change | Nothing. The name and the entry stay |
 | The list has ever given this name to a connection, also one which is no longer shown | The entry is not touched. The name is forgotten |
-| The list never had it, and the password store removes the entry or has none | The entry is removed. The name is forgotten |
-| The list never had it, and the store is locked, missing, does not answer or refuses | The name stays and is tried again at the next comparison. Settings says that an entry may remain |
+| The list has the trace and never gave the name to a connection, and the password store removes the entry or has none | The entry is removed. The name is forgotten |
+| The list has the trace and never gave the name to a connection, and the store is locked, missing, does not answer, refuses or would show a window | The name stays and is tried again at the next comparison. Settings says that an entry may remain |
 
-A comparison never asks for an unlock and shows no window of its own. Windows Credential Manager asks for none. On macOS a locked keychain can show a dialog of the system, so the comparison at start reads and forgets names but removes nothing there; the comparison after a connection change removes.
+A comparison never asks for an unlock and shows no window of its own. On Linux a removal which the store wants the person to confirm is not made, and no window for it appears. Windows Credential Manager asks for none. On macOS a locked keychain can show a dialog of the system, so the comparison at start reads and forgets names but removes nothing there; the comparison after a connection change removes.
 
 The names are a table of their own beside the marker in the marker's file. Every earlier version which reads that file looks only at the marker and at the request IDs: it treats a stopped change as the unfinished change it treats it as today, keeps the table when it writes the file again, and removes no entry. A record which an earlier version wrote has no names, and such a change is handled as before; an entry which it left stays unnamed.
 
@@ -90,7 +93,7 @@ A store which is still carrying out a save when the process which asked for it h
 
 Kareero saves a Google permission only when Google first gives it. A renewed access token is kept in memory and never saved, and no other entry is written when it is renewed.
 
-`has_unused_password_entry` takes no arguments and returns a boolean. It is true when the record names an entry which the list never had and no change is running. It opens no password store, writes nothing and belongs to the permission which lets the main window read connection status. Settings asks it on every refresh of the list and, when it is true, says:
+`has_unused_password_entry` takes no arguments and returns a boolean. It is true when the record names an entry which the list has the trace of and never gave to a connection, and no change is running. It opens no password store, writes nothing and belongs to the permission which lets the main window read connection status. Asking it never makes a change or an acknowledgement of the same application fail as busy or unconfirmed: they wait for each other. Settings asks it on every refresh of the list and, when it is true, says:
 
 > An unused entry may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections. Kareero was stopped, or could not remove it, while it saved a connection. It tries again when you next change a connection, so unlock your password store before you do. Your other connections use similar names, so keep their entries.
 
