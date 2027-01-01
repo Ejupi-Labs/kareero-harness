@@ -3,7 +3,7 @@
 The Windows installer and launcher source are paired with the campaign loop by two native interfaces.
 
 - CLI and Tauri decode the versioned command with `campaign_launcher::Command` and delegate to `campaign_launcher::execute`. Both surfaces use the existing application-local profile and obtain `InstalledWorker` from the distribution library using the running versioned CLI or desktop executable. Status validates the active release without opening a provider connection.
-- The packaged desktop binary handles `--campaign-sign-in-worker` before UI startup. Resolve the same installed release and profile, then call `campaign_launcher::enter` with the Windows scheduler and the current time. Use the resulting cadence for the existing worker. Call `ManagedWorker::with_admission` around the synchronous existing campaign claim using `worker_still_active` as the installation witness. On a closed gate, drain and release the lease. Once admitted, settle through the existing connector path outside the device gate. Record a fixed execution outcome with `record_execution` and release with `drained` on normal stop.
+- The packaged desktop binary handles `--campaign-sign-in-worker` before UI startup. Resolve the same installed release and profile, then call `campaign_launcher::enter` with the Windows scheduler and the current time. Use the resulting cadence for the [one worker turn](#one-worker-turn), which calls `ManagedWorker::with_admission` around each synchronous step using `worker_still_active` as the installation witness. On a closed gate, drain and release the lease. Once admitted, settle through the existing connector path outside the device gate. Record a fixed execution outcome with `record_execution` and release with `drained` on normal stop. Both records are notes for display: a failure to save one changes nothing else and does not end the worker.
 
 `kareero-cli campaign launcher` reads the common command input from standard input with the existing campaign input bound. The desktop invokes `manage_installed_campaign_worker` with `{input: command}` from the main window capability. Both entry points return the launcher receipt and closed errors without exposing program paths, scheduler output or connector data. Other platforms return `platform_unsupported`.
 
@@ -37,3 +37,52 @@ The worker reads its enabled registration, releases the device control lock, and
 The existing timeout code 29 also covers a helper that has yet to report a phase. Codes 41–45 respectively identify a timeout during input, account initialization, service connection, task lookup or ownership verification. Status reads the scheduler's last result on demand. A worker checking its own task at startup only needs the registration state.
 
 Immediately before taking the process lease, the worker reacquires the device control lock and checks the same registration, revision, enabled intent and installed worker. A Stop or Disable during the scheduler read takes effect immediately and prevents admission. A stale or concurrent worker leaves the lease and activity history untouched.
+
+## One worker turn
+
+The terminal worker and the installed Windows worker run the same turn. Only the gate which admits each step differs: a terminal worker is always admitted, the installed worker through `with_admission`. A busy device lock skips the turn.
+
+A turn does this in order:
+
+1. Open the shared stores: the saved searches, the goals, the profile facts and, on Windows, the device files. When one cannot be read, do nothing else, hold no record, note the store and count the turn. A store which does not exist yet is not unreadable.
+2. Do one step for found jobs. A job set which is held or cannot be read is passed over and the next one is tried in the same turn.
+3. When there was no such step, or it failed, run one due search. A plan which is held, damaged or behind a damaged earlier run is passed over and the next due plan is claimed.
+4. Do one mail turn. The mail turn returns no error to the worker.
+
+No error of one record ends the worker. After an error the shared stores are opened again. Only when all of them read does the error belong to the record, which is then held. A row which is not JSON is passed over by every query of the worker and by **Run settings**.
+
+A posting whose model question is too long for a check is held for that one job as an assessment which is unavailable, and the turn goes on. The answer of a search which was claimed and cannot be saved is saved again up to three times within a few seconds, each time after reading the claim again. It is never searched again.
+
+### Holds of searches and found jobs
+
+A hold names the campaign, the revision of its plan, the revision of its run settings and, for found jobs, the search which found them. The delay is 1, 2, 4, 8, 16, 32 and then 60 minutes, the same count as for [a mail check](delegated-gmail-mandate.md#the-hold). A hold ends after its delay, after one success or when the plan or its run settings change. One success sets the count back to zero. A restart keeps the count and the delay. A time before the hold was recorded means that the clock was corrected, and the hold is over. At most 64 holds are kept, and the one which ends first is dropped. A hold never permits a send, and losing one only makes the worker try sooner.
+
+### When the worker ends
+
+- **Asked to stop.** The terminal worker is stopped by its person. The installed worker stops when its gate closes: paused, removed, or no longer the installed release.
+- **A shared store stays unreadable.** After eight unreadable turns in a row, with waits of 1, 2, 4 and then 5 minutes, about half an hour. Turns are counted and not the time, so a suspended computer is not a failure. A readable turn starts the count again. The terminal command then answers `store_unavailable` and exits as before.
+- **The request to stop cannot be heard.** The worker ends, because it could no longer be stopped.
+
+During a long wait the gate is checked at every ordinary interval, so a **Start** after a **Pause** does not find the earlier process still waiting. An unreadable application history only makes mail wait, as the [mail contract](delegated-gmail-mandate.md#what-cannot-be-read) states.
+
+### What the worker writes down
+
+`campaign-worker-report.json` in the data folder holds the start of the worker, why it ended, a shared store which it cannot read, mail which waits and the holds. It is written by a temporary file and a rename, only when something changes. It contains no query, address, name or stored text. Earlier versions of Kareero ignore it, and this one leaves every other file in the format they read. A file which is missing, damaged, larger than 64 KiB or of another version reads as empty. It is not read by any check which permits a search or a send.
+
+### What Run settings shows
+
+**Run settings** reads the report through the campaign controls. Under **Worker on this device** it shows:
+
+- for each hold of the campaign, that its search or the check of the jobs it found could not be done, when, when the worker tries again and that pausing and resuming the campaign tries at once. A time which has passed is never given as the next try;
+- a shared store which the running worker cannot read: nothing is searched or sent while this lasts;
+- mail which waits, and for an unreadable application history that no approval sends and what to do;
+- the number of saved search plans and of saved records of searches which cannot be read, and that nothing is searched or sent from them;
+- why the worker stopped and when. After an unreadable store it says that this worker sent nothing after that, to close and open Kareero and to start the worker again. On Windows, a worker which is not running and saved no reason is said to have ended without a recorded reason.
+
+A new start of the worker removes the earlier reason. The Gmail approvals page adds the reason for a stopped worker to the background state of a campaign.
+
+### Verification
+
+Two goals share one process. The first holds, one case at a time, a plan which is not JSON, a plan with an unknown field, a damaged search result, a changed search result, a damaged earlier run and a saved record which is not JSON. The second goal gets its page read, assessment and search and its mail turn, through the terminal worker and through a Windows gate which is stopped, busy or unreadable. A held record is not tried before its delay, also after a restart, and a success or a change of the run settings releases it. With a damaged goals file or facts file no record is held and the store is named. Seven unreadable turns do not end the worker, the eighth does, with its reason. A search whose answer cannot be saved at once is saved at a later try and claimed once. The renderer shows each hold, the waiting mail and each reason for the end.
+
+This contract does not change what happens to a search, a page read or a message which is under way when the terminal worker is asked to stop, and it does not restart a worker which ended.
