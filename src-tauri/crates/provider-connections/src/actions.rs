@@ -401,10 +401,13 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
     let guard = ledger()
         .lock()
         .map_err(|_| "connection_status_unavailable")?;
+    // A request whose marker could not be saved may be in the file all the
+    // same, so the file decides.
     if guard
         .entries
         .get(&id)
         .is_some_and(|entry| !entry.recorded && entry.result.is_some())
+        && !matches!(marker_read(catalog), Ok(Some(marked)) if marked == id)
     {
         return Ok(ActionStatus {
             request_id: None,
@@ -433,7 +436,7 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
             result: None,
         });
     }
-    replace_marker(catalog, |tx| {
+    let cleared = replace_marker(catalog, |tx| {
         let deleted = tx
             .execute(
                 "DELETE FROM marker WHERE singleton=1 AND request_id=?1",
@@ -444,7 +447,13 @@ pub fn acknowledge_action(catalog: &Path, input: ReadInput) -> Result<ActionStat
             return Err("connection_status_unavailable");
         }
         Ok(())
-    })?;
+    });
+    // The new marker may have its name although its folder was not synced.
+    if let Err(code) = cleared
+        && !matches!(marker_read(catalog), Ok(None))
+    {
+        return Err(code);
+    }
     drop(guard);
     Ok(ActionStatus {
         request_id: None,

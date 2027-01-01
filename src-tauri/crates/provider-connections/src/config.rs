@@ -319,9 +319,24 @@ impl ProviderStore {
         };
         connection.validate()?;
         save_new(vault, &reference, key.as_bytes())?;
-        if let Err(error) = self.save(&connection, None) {
-            discard(vault, &reference)?;
-            return Err(error.into());
+        match self.commit_save(&connection, None) {
+            Ok(true) => (),
+            Ok(false) => {
+                let (id, generation) = (connection.id, connection.generation);
+                match self.lists_after_an_error("provider_connections", id, generation) {
+                    Some(true) => (),
+                    Some(false) => {
+                        discard(vault, &reference)?;
+                        return Err(Failure::Unavailable.into());
+                    }
+                    // The key stays, as the saved connection may need it.
+                    None => return Err(ConnectFailure::LeftInStore),
+                }
+            }
+            Err(error) => {
+                discard(vault, &reference)?;
+                return Err(error.into());
+            }
         }
         let ProviderRoute::OpenAiApi { model, .. } = connection.route else {
             unreachable!()
@@ -336,6 +351,29 @@ impl ProviderStore {
             credential_present: None,
             account_label: None,
         })
+    }
+    /// Whether the list names a connection whose commit reported an error. The
+    /// folder is synced after the change, so the save may be made all the same.
+    /// None when the list cannot be read.
+    pub(crate) fn lists_after_an_error(
+        &self,
+        table: &'static str,
+        id: Uuid,
+        generation: Uuid,
+    ) -> Option<bool> {
+        // A change which was not rolled back would be read back as if saved.
+        if !self.db.is_autocommit() {
+            return None;
+        }
+        self.db
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM {table} WHERE id=?1 AND generation=?2 AND active=1)"
+                ),
+                params![id.to_string(), generation.to_string()],
+                |row| row.get(0),
+            )
+            .ok()
     }
     /// Settings uses this read-only entry point: it never creates a database or
     /// opens the system vault simply because the user viewed the page.
@@ -477,6 +515,17 @@ impl ProviderStore {
 
     /// Create or replace with an expected revision. A stale writer is refused.
     pub fn save(&mut self, value: &ProviderConnection, previous: Option<Uuid>) -> Result<()> {
+        if self.commit_save(value, previous)? {
+            Ok(())
+        } else {
+            Err(Failure::Unavailable)
+        }
+    }
+
+    /// Save as [`Self::save`] does, telling an error of the commit apart: false
+    /// when the commit reported one, after which the save may be made all the
+    /// same. Every other error has changed nothing.
+    fn commit_save(&mut self, value: &ProviderConnection, previous: Option<Uuid>) -> Result<bool> {
         value.validate()?;
         let encoded = serde_json::to_string(value).map_err(|_| Failure::InvalidInput)?;
         let tx = self
@@ -511,7 +560,7 @@ impl ProviderStore {
         tx.execute("INSERT INTO provider_connections(id,generation,active,config) VALUES (?1,?2,1,?3)
             ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,active=1,config=excluded.config",
             params![value.id.to_string(), value.generation.to_string(), encoded]).map_err(|_| Failure::Unavailable)?;
-        tx.commit().map_err(|_| Failure::Unavailable)
+        Ok(tx.commit().is_ok())
     }
 
     pub fn resolve(&self, id: Uuid, generation: Uuid) -> Result<ProviderConnection> {
@@ -708,6 +757,19 @@ impl ProviderStore {
     }
 
     pub fn save_gmail(&mut self, account: &GmailAccount, previous: Option<Uuid>) -> Result<()> {
+        if self.commit_gmail_save(account, previous)? {
+            Ok(())
+        } else {
+            Err(Failure::Unavailable)
+        }
+    }
+
+    /// As [`Self::commit_save`], for a Gmail account.
+    pub(crate) fn commit_gmail_save(
+        &mut self,
+        account: &GmailAccount,
+        previous: Option<Uuid>,
+    ) -> Result<bool> {
         account.validate()?;
         let encoded = serde_json::to_string(account).map_err(|_| Failure::InvalidInput)?;
         let tx = self
@@ -748,7 +810,7 @@ impl ProviderStore {
         tx.execute("INSERT INTO gmail_connections(id,generation,active,config) VALUES (?1,?2,1,?3)
             ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,active=1,config=excluded.config,revocation='none'",
             params![account.id.to_string(), account.generation.to_string(), encoded]).map_err(|_| Failure::Unavailable)?;
-        tx.commit().map_err(|_| Failure::Unavailable)
+        Ok(tx.commit().is_ok())
     }
 
     /// Resolve only the same active revision that the native session reviewed.

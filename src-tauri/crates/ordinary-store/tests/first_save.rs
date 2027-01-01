@@ -726,6 +726,54 @@ fn a_leftover_rolled_back_during_a_look_is_not_taken_for_a_store() {
     }
 }
 
+/// Another process ending the leftover of an empty store makes a journal and
+/// removes it again, so the files are the same before and after.
+#[test]
+fn a_journal_which_comes_and_goes_beside_an_empty_file_does_not_make_a_store() {
+    for kind in KINDS {
+        let store = store(kind);
+        for recovers in [true, false] {
+            // A look meets the journal where there was none, a recovery another one.
+            let dir = shape(Some(b""), recovers.then_some(&[0; 512][..]));
+            let journal = dir.path().join(JOURNAL);
+            let appears = journal.clone();
+            pause::during_the_next_look(move || private_file(&appears, b"unresolved"));
+            pause::after_the_next_look(move || fs::remove_file(journal).unwrap());
+            if recovers {
+                assert_eq!(store.end_stopped_save(dir.path()), Ok(()), "{kind}");
+            } else {
+                assert_eq!(store.look(dir.path()), Found::UnfinishedFirstSave, "{kind}");
+            }
+            assert_eq!(store.create(dir.path(), tables), Ok(Created::New), "{kind}");
+            assert_eq!(entries(dir.path()), ["first"], "{kind}");
+        }
+    }
+}
+
+/// A journal with another page size was not left by this store, so neither a
+/// reader, a creator nor a recovery takes the store beside it for a first save.
+#[test]
+fn a_journal_with_another_page_size_leaves_a_first_save_to_the_store() {
+    for kind in KINDS {
+        let store = store(kind);
+        let complete = store_bytes(store.application_id, *store.versions.last().unwrap());
+        let mut other = synced_journal(0);
+        other[24..28].copy_from_slice(&8192_u32.to_be_bytes());
+        let mut no_size = synced_journal(0);
+        no_size[24..28].fill(0);
+        let short = synced_journal(0)[..20].to_vec();
+        for (name, journal) in [
+            ("another page size", other),
+            ("no page size", no_size),
+            ("a journal of 20 bytes", short),
+        ] {
+            let dir = shape(Some(&complete), Some(&journal));
+            let case = format!("{kind}: {name}");
+            refused(store, dir.path(), Err(Refusal::Unrecognized), &case);
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_or_journal_with_another_mode_or_behind_a_link_is_refused() {

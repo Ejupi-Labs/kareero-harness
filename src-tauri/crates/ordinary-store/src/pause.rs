@@ -6,7 +6,7 @@ use std::{
     ffi::{CStr, c_char, c_int},
     path::{Path, PathBuf},
     sync::{
-        Mutex, OnceLock,
+        Mutex, Once, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -152,11 +152,13 @@ thread_local! {
     static REFUSE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static AFTERWARDS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// Run `action` once, on this thread, in the middle of the next look at a store:
-/// after its length is read and before its journal and header are. It stands for
-/// what another process does meanwhile.
+/// Run `action` once, on this thread, in the middle of the next look at a store
+/// or end of a stopped save: after the store file was examined and before its
+/// journal is. It stands for what another process does meanwhile.
 pub fn during_the_next_look(action: impl FnOnce() + 'static) {
     MEANWHILE.set(Some(Box::new(action)));
 }
@@ -164,6 +166,106 @@ pub fn during_the_next_look(action: impl FnOnce() + 'static) {
 pub(crate) fn looking() {
     if let Some(action) = MEANWHILE.take() {
         action();
+    }
+}
+
+/// Run `action` once, on this thread, after the next look or end of a stopped
+/// save has judged the files and before it compares them with what they were.
+pub fn after_the_next_look(action: impl FnOnce() + 'static) {
+    AFTERWARDS.set(Some(Box::new(action)));
+}
+
+pub(crate) fn looked() {
+    if let Some(action) = AFTERWARDS.take() {
+        action();
+    }
+}
+
+/// The names whose folder sync fails once, after something is renamed to them.
+static FAILING_RENAMES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The next durable rename to `path`, on any thread, renames and then reports
+/// that the folder could not be synced.
+pub fn fail_the_folder_sync_after_renaming(path: &Path) {
+    FAILING_RENAMES.lock().unwrap().push(path.to_owned());
+}
+
+pub(crate) fn folder_sync_after_renaming(path: &Path) -> std::io::Result<()> {
+    let mut failing = FAILING_RENAMES.lock().unwrap();
+    match failing.iter().position(|name| name == path) {
+        Some(at) => {
+            failing.remove(at);
+            Err(std::io::Error::other("the folder was not synced"))
+        }
+        None => Ok(()),
+    }
+}
+
+type Then = Box<dyn FnOnce() + Send>;
+/// The journals whose removal is reported as failed once, and what then happens.
+static FAILING_REMOVALS: Mutex<Vec<(PathBuf, Then)>> = Mutex::new(Vec::new());
+static REMOVING_BASE: AtomicUsize = AtomicUsize::new(0);
+
+/// The next removal of the journal at `journal` by a connection opened after
+/// this call removes it, runs `then` and reports that the folder could not be
+/// synced, as a save does whose last sync fails.
+pub fn fail_the_folder_sync_after_removing(journal: &Path, then: impl FnOnce() + Send + 'static) {
+    FAILING_REMOVALS
+        .lock()
+        .unwrap()
+        .push((last_two_names(journal), Box::new(then)));
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        // SAFETY: as in `install` below; the other calls stay those of the default.
+        unsafe {
+            let base = ffi::sqlite3_vfs_find(std::ptr::null());
+            assert!(!base.is_null());
+            // Known before any connection can reach the new call.
+            REMOVING_BASE.store(base as usize, Ordering::SeqCst);
+            let mut shim = Box::new(*base);
+            shim.pNext = std::ptr::null_mut();
+            shim.zName = c"failing-folder-sync".as_ptr();
+            shim.xDelete = Some(failing_delete);
+            assert_eq!(
+                ffi::sqlite3_vfs_register(Box::leak(shim), 1),
+                ffi::SQLITE_OK
+            );
+        }
+    });
+}
+
+/// The folder and the file name, which stay the same when SQLite resolves links.
+fn last_two_names(path: &Path) -> PathBuf {
+    let mut names: Vec<_> = path.components().rev().take(2).collect();
+    names.reverse();
+    names.into_iter().collect()
+}
+
+unsafe extern "C" fn failing_delete(
+    _shim: *mut ffi::sqlite3_vfs,
+    name: *const c_char,
+    sync_directory: c_int,
+) -> c_int {
+    // SAFETY: SQLite passes the arguments it would pass the default VFS.
+    unsafe {
+        let base = REMOVING_BASE.load(Ordering::SeqCst) as *mut ffi::sqlite3_vfs;
+        let rc = (*base).xDelete.unwrap()(base, name, sync_directory);
+        if rc != ffi::SQLITE_OK || name.is_null() {
+            return rc;
+        }
+        let removed = last_two_names(Path::new(CStr::from_ptr(name).to_string_lossy().as_ref()));
+        let then = {
+            let mut failing = FAILING_REMOVALS.lock().unwrap();
+            let at = failing.iter().position(|(journal, _)| *journal == removed);
+            at.map(|at| failing.remove(at).1)
+        };
+        match then {
+            Some(then) => {
+                then();
+                ffi::SQLITE_IOERR_DIR_FSYNC
+            }
+            None => rc,
+        }
     }
 }
 

@@ -130,6 +130,52 @@ pub fn end_stopped_save(root: &Path, leaf: &str, application_id: i64) -> Result<
 }
 
 pub(crate) fn end_by_rule(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Refusal> {
+    // Only this refusal can come from another process ending the same leftover.
+    judge_steadily(
+        root,
+        leaf,
+        |ended| *ended != Err(Refusal::Unrecognized),
+        || end_once(root, leaf, rule),
+    )
+}
+
+/// How often the files of a store are judged while the answer does not hold.
+const LOOKS: u32 = 8;
+
+/// Judge the files of a store, and again while another process may be ending a
+/// leftover of it. An answer which is not `settled` stands once the store file
+/// and its journal are the same before and after it and the store file has
+/// content: ending the leftover of an empty store makes a journal and removes it
+/// again, which leaves both as they were.
+pub(crate) fn judge_steadily<T>(
+    directory: &Path,
+    leaf: &str,
+    settled: impl Fn(&T) -> bool,
+    judge: impl Fn() -> T,
+) -> T {
+    // The length and the time of the last change of the store and its journal.
+    let traces = || {
+        ["", "-journal"].map(|suffix| {
+            fs::symlink_metadata(directory.join(format!("{leaf}{suffix}")))
+                .ok()
+                .map(|found| (found.len(), found.modified().ok()))
+        })
+    };
+    let mut looks = 1;
+    loop {
+        let before = traces();
+        let answer = judge();
+        #[cfg(feature = "test-support")]
+        crate::pause::looked();
+        let holds = || before[0].is_some_and(|(length, _)| length > 0) && traces() == before;
+        if settled(&answer) || looks == LOOKS || holds() {
+            return answer;
+        }
+        looks += 1;
+    }
+}
+
+fn end_once(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Refusal> {
     let store = root.join(leaf);
     let journal_leaf = format!("{leaf}-journal");
     let journal = root.join(&journal_leaf);
@@ -143,6 +189,8 @@ pub(crate) fn end_by_rule(root: &Path, leaf: &str, rule: &Rule) -> Result<(), Re
         return Err(Refusal::Unrecognized);
     }
     let witness = rule.bind(root, leaf).ok_or(Refusal::Unrecognized)?;
+    #[cfg(feature = "test-support")]
+    crate::pause::looking();
     // A save that finishes meanwhile removes its own journal.
     let gone = |refusal| {
         if absent(&journal) {
@@ -213,7 +261,7 @@ pub(crate) fn change_counter(header: &[u8; 72]) -> u32 {
 /// the change counter by one, so the store holds the counter which the journal kept, or
 /// the next one. A journal of another or a later copy of the store differs. A journal
 /// from an empty store keeps no page, so only a first save can have left it.
-fn left_by_this_store(journal: &Path, header: &[u8; 72]) -> bool {
+pub(crate) fn left_by_this_store(journal: &Path, header: &[u8; 72]) -> bool {
     let number = |bytes: &[u8]| bytes.try_into().map_or(0, u32::from_be_bytes);
     let read = |file: &mut File, at: u64, bytes: &mut [u8]| {
         file.seek(SeekFrom::Start(at))?;

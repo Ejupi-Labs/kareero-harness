@@ -4,18 +4,18 @@
 use crate::{
     publication::{Placed, PublicationError, Stage},
     sqlite_header::{HeaderRead, read_header},
-    stopped_save::{Journal, Refusal, Rule, absent, change_counter, end_by_rule, read_journal},
+    stopped_save::{
+        Journal, Refusal, Rule, absent, change_counter, end_by_rule, judge_steadily,
+        left_by_this_store, read_journal,
+    },
 };
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
-
-/// How often a look is repeated while the files under it change.
-const LOOKS: u32 = 8;
 
 /// One ordinary store, as it describes itself.
 #[derive(Debug, Clone, Copy)]
@@ -156,26 +156,13 @@ impl OrdinaryStore<'_> {
     /// Whether what is there is provably a first save which holds nothing yet.
     fn unfinished(&self, directory: &Path) -> bool {
         // Another process can roll a leftover back between two reads, which shows
-        // a state that was never there. Look again while the files change.
-        for _ in 0..LOOKS {
-            let before = self.traces(directory);
-            if self.holds_nothing(directory) {
-                return true;
-            }
-            if self.traces(directory) == before {
-                break;
-            }
-        }
-        false
-    }
-
-    /// The length and the time of the last change of the store and its journal.
-    fn traces(&self, directory: &Path) -> [Option<(u64, Option<SystemTime>)>; 2] {
-        ["", "-journal"].map(|suffix| {
-            fs::symlink_metadata(self.side_file(directory, suffix))
-                .ok()
-                .map(|found| (found.len(), found.modified().ok()))
-        })
+        // a state that was never there.
+        judge_steadily(
+            directory,
+            self.file_name,
+            |holds_nothing| *holds_nothing,
+            || self.holds_nothing(directory),
+        )
     }
 
     fn holds_nothing(&self, directory: &Path) -> bool {
@@ -212,27 +199,32 @@ impl OrdinaryStore<'_> {
         let holds_nothing = if length == 0 {
             !journal.is_some_and(|journal| journal == Journal::Unknown || journal.records_pages())
         } else {
-            journal == Some(Journal::FromEmpty) && self.holds_own_first_save(&path)
+            // The same proof as the recovery asks, page size included.
+            journal == Some(Journal::FromEmpty)
+                && self
+                    .first_save_header(&path)
+                    .is_some_and(|header| left_by_this_store(&journal_path, &header))
         };
         holds_nothing && witness.recheck().is_ok()
     }
 
-    /// Read through SQLite's own file, before any SQL, so that nothing is rolled
-    /// back and no lock of another connection of this process is dropped. Says
-    /// whether the file is this store's, with no save after its first.
-    fn holds_own_first_save(&self, path: &Path) -> bool {
+    /// The header, if the file is this store's with no save after its first. It
+    /// is read through SQLite's own file, before any SQL, so that nothing is
+    /// rolled back and no lock of another connection of this process is dropped.
+    fn first_save_header(&self, path: &Path) -> Option<[u8; 72]> {
         let Ok(db) = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         ) else {
-            return false;
+            return None;
         };
         let mut header = [0; 72];
-        matches!(
+        (matches!(
             read_header(&db, c"main", &mut header),
             Ok(HeaderRead::Present)
         ) && self.rule().header_is_own(&header)
-            && change_counter(&header) == 1
+            && change_counter(&header) == 1)
+            .then_some(header)
     }
 
     fn open_to_write(&self, path: &Path) -> Result<Connection, CreateError> {
@@ -285,7 +277,7 @@ impl OrdinaryStore<'_> {
         )?;
         let check: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
         db.close().map_err(|_| CreateError::Failed)?;
-        if check != "ok" || !self.holds_own_first_save(&staged) {
+        if check != "ok" || self.first_save_header(&staged).is_none() {
             return Err(CreateError::Failed);
         }
         #[cfg(feature = "test-support")]

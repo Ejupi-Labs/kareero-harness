@@ -151,6 +151,8 @@ impl Stage {
 /// through. After an error the rename may have happened; `from` then is gone.
 pub fn rename_durably(from: &Path, to: &Path) -> io::Result<()> {
     move_file(from, to, true)?;
+    #[cfg(feature = "test-support")]
+    crate::pause::folder_sync_after_renaming(to)?;
     #[cfg(unix)]
     if let Some(folder) = to.parent() {
         fs::File::open(folder)?.sync_all()?;
