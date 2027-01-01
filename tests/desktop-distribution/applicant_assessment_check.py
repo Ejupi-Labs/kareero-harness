@@ -341,6 +341,8 @@ COMPANY_PANIC_SOURCES = {
     "src/saved_goal_entries/application_history/tests.rs": ("report-fixture", 1200, ("company-existing",)),
     "src/saved_goal_entries/application_history/tests/report_revisions_visit.rs":
         ("report-revisions", 512, ("company-existing",)),
+    "src/saved_goal_entries/feature/company_records/employer_tests/renumbered_visit/overlapping_visit.rs":
+        ("company-turn", 512, (TURNS,)),
 }
 
 EMPLOYER_RETURN_PANIC_SOURCES = {

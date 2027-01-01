@@ -195,6 +195,7 @@ pub(crate) struct CompanyLabel {
 pub(crate) enum FollowedCompanyShelfError {
     StaleParent,
     /// The turn of this command did not come, so it was not run.
+    #[cfg(target_os = "linux")]
     Busy,
     #[cfg(target_os = "linux")]
     Unavailable,
