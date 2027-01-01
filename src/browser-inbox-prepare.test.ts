@@ -383,6 +383,10 @@ describe('the ways from a saved packet of a listing inside the Agent session', (
     await tick();
     expect(view.root.querySelector('.captured-packet')).toBeNull();
     expect(view.root.textContent).toContain(shown);
+    // The heading of the place which the button names.
+    if (listed === 'goal_applications') {
+      expect(document.activeElement).toBe(view.root.querySelector('#agent-applications'));
+    }
   });
 
   it('moves to the applications of this goal, which are on the same screen', async () => {

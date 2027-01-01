@@ -21,7 +21,7 @@ const words = {
   review_changed: 'Nothing was sent. This application changed since you read it. Choose Check session and read it again before you approve it.',
   session_limit: 'Nothing was sent. This goal already holds as many applications as it can. Use one listed under Applications, or create another goal.',
   duplicate_application: 'Nothing was sent now. An application for this job is already recorded. Look for it under Applications and under Manage Gmail approvals, in this goal and in your other goals.',
-  application_history_requires_review: 'Nothing was sent. The application history you imported lists this job. Look it up there first. If you still want to apply, do it on the employer’s site yourself.',
+  application_history_requires_review: 'Nothing was sent. The application history you imported lists this job. Look it up there.',
   history_source_unavailable: 'Nothing was sent. Kareero could not read its record of applications sent earlier from this device. Close Kareero, open it again, then try again.',
   stale_packet: 'Nothing was sent. The documents of this application changed or could not be matched. Choose the saved documents again, then choose Review application.',
   packet_not_found: 'Nothing was sent. The reviewed documents could not be found. Choose the saved documents again, then choose Review application.',
