@@ -165,6 +165,56 @@ it('blocks review during an unknown mutation while Check uses the exact original
   expect(f.frame()).toBe('0 0 480 240');
 });
 
+const stillContained = ' Any preview or file you already made with the earlier photo still contains it.';
+const replacedWords = 'Photo confirmed for this CV. Kareero keeps the earlier photo so you can undo. ' +
+  'Your next photo change deletes it.' + stillContained;
+const removedWords = 'Photo removed from this CV. Undo can bring it back. ' +
+  'Choosing another photo deletes the copy kept for this CV.' + stillContained;
+
+it('names Undo and the earlier previews after a replacement or a removal, and after neither otherwise', async () => {
+  const other: CvPhoto = { ...photo, assetId: '5f0b3a52-9f0b-4a52-bb0f-61a0f6a9d2c4' };
+  const f = editor(); await settle();
+  const said = () => f.host.querySelector('[role=status]')!.textContent;
+  async function confirm(button: string, selected: CvPhoto, reply: CvPhotoState) {
+    f.service.stage.mockResolvedValueOnce({ ...stage, photo: selected });
+    f.click(button); await settle();
+    f.service.change.mockResolvedValueOnce(reply);
+    f.click('Use photo in this CV'); await settle();
+  }
+  await confirm('Choose local photo', photo, included(photo));
+  expect(said()).toBe('Photo confirmed for this CV.');
+  await confirm('Edit photo', photo, included({ ...photo, mode: 'crop' }, nextGeneration));
+  expect(said()).toBe('Photo confirmed for this CV.');
+  await confirm('Replace photo', other, included(other));
+  expect(said()).toBe(replacedWords);
+  f.service.change.mockResolvedValueOnce({ ...off, generation: nextGeneration, canUndo: true });
+  f.click('Remove photo'); await settle();
+  expect(said()).toBe(removedWords);
+  expect(f.button('Undo photo change')).toBeTruthy();
+  f.service.change.mockResolvedValueOnce(included(other));
+  f.click('Undo photo change'); await settle();
+  expect(said()).toBe('Previous photo choice restored.');
+});
+
+it('says after a checked replacement what the lost reply would have said', async () => {
+  const other: CvPhoto = { ...photo, assetId: '5f0b3a52-9f0b-4a52-bb0f-61a0f6a9d2c4' };
+  const f = editor(included()); await settle();
+  f.service.stage.mockResolvedValueOnce({ ...stage, photo: other });
+  f.click('Replace photo'); await settle();
+  f.service.change.mockRejectedValueOnce(new Error('Interrupted'));
+  f.service.check.mockResolvedValueOnce(included(other, nextGeneration));
+  f.click('Use photo in this CV'); await settle();
+  f.click('Check photo change'); await settle();
+  expect(f.host.querySelector('[role=status]')!.textContent).toBe(replacedWords);
+});
+
+it('promises no Undo after going on without an unavailable photo', async () => {
+  const f = editor({ outcome: 'missing', generation, canUndo: false }); await settle();
+  f.service.change.mockResolvedValueOnce({ ...off, generation: nextGeneration });
+  f.click('Continue without photo'); await settle();
+  expect(f.host.querySelector('[role=status]')!.textContent).toBe('Photo removed from this CV.');
+});
+
 it('checks retained pixels before showing the earlier choice after an absent request', async () => {
   const f = editor(included()); await settle();
   const missing: CvPhotoState = { outcome: 'missing', generation, canUndo: false };

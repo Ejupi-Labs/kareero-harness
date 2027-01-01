@@ -29,7 +29,7 @@ Each task names the specification it is built from. A task is ticked when its ac
 - [x] T017 Share one company review between the private note and the open application. ([notes](../exclude-employer/contracts/keep-a-private-experience.md#share-one-review-with-the-open-application))
 - [x] T018 Say "not saved" when nothing was written, and name a shortage of file watches. ([open application](../prepare-an-open-application/contracts/local-draft.md#a-refused-save-and-a-shortage-of-file-watches))
 - [ ] T019 Keep the page open after a shortage of file watches. ([open application](../prepare-an-open-application/contracts/local-draft.md#keep-the-page-open-after-a-shortage))
-- [ ] T020 Delete a replaced photo in the same save. ([photo](../compose-graphical-cv-variant/contracts/retained-cv-photo.md#with-each-photo-change))
+- [x] T020 Delete a replaced photo in the same save. ([photo](../compose-graphical-cv-variant/contracts/retained-cv-photo.md#with-each-photo-change))
 - [ ] T021 Delete a removed photo when the person leaves the comparison, and clear earlier leftovers. ([photo](../compose-graphical-cv-variant/contracts/retained-cv-photo.md#when-the-person-leaves-and-earlier-leftovers-not-built-yet))
 
 ## Power cuts

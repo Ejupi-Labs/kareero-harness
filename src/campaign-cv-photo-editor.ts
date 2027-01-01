@@ -62,6 +62,19 @@ export function photoMetrics(photo: CvPhoto) {
   return `${size} mm · ${displayedPpi} PPI` + (ppi.some(value => value < 300) ? ' · Below 300 PPI may print less sharply.' : '');
 }
 
+// The words follow what the save kept: a replaced or removed picture stays for
+// Undo, and a new crop uses the same picture.
+const madeEarlier = ' Any preview or file you already made with the earlier photo still contains it.';
+function changeSaid(kind: CvPhotoChange['kind'], earlier: CvPhoto | null, now: CvPhoto | null) {
+  if (kind === 'undo') return 'Previous photo choice restored.';
+  if (kind === 'clear') return 'Photo removed from this CV.';
+  if (kind === 'remove') return 'Photo removed from this CV. Undo can bring it back. ' +
+    'Choosing another photo deletes the copy kept for this CV.' + madeEarlier;
+  if (earlier && now && earlier.assetId !== now.assetId) return 'Photo confirmed for this CV. ' +
+    'Kareero keeps the earlier photo so you can undo. Your next photo change deletes it.' + madeEarlier;
+  return 'Photo confirmed for this CV.';
+}
+
 export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => void {
   const doc = host.ownerDocument;
   const { service } = options;
@@ -420,13 +433,13 @@ export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => v
 
   function finish(value: CvPhotoState, request: PendingChange, initiator: HTMLButtonElement) {
     const focused = hasFocus(initiator);
+    const earlier = state?.outcome === 'ready' ? state.photo : null;
     clearStage();
     pending = false;
     unresolved = null;
     publish(value);
-    const kind = request.change.kind;
     status.textContent = value.outcome === 'missing' ? 'The retained photo is unavailable. Recover the choice before reviewing.' :
-      kind === 'use' ? 'Photo confirmed for this CV.' : kind === 'undo' ? 'Previous photo choice restored.' : 'Photo removed from this CV.';
+      changeSaid(request.change.kind, earlier, value.photo);
     render();
     focusAfter(initiator, focused, logicalControl());
   }

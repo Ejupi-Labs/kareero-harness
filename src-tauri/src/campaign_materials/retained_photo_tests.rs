@@ -5,8 +5,13 @@ use crate::{
     contact_details::{Details, DocumentDetails},
 };
 use cv_photo::{Asset, CaptureInfo, Dimensions, SourceKind};
+use ordinary_store::pause::{self, Cut};
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::{
+    io::Read,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 struct Editor<'a> {
     reviews: &'a Reviews,
@@ -994,6 +999,285 @@ fn a_two_column_cv_with_details_is_saved_and_read_back_in_every_layout() {
                     assert_eq!(current["photo"].is_null(), !photo);
                     save_and_read_back(&editor, &view, &current, photo);
                 }
+            }
+        }
+    });
+}
+
+/// A large picture made of one phrase, so that a piece of its pixels left in a
+/// store can be told from every other picture. A saved file compresses it.
+fn marked_asset(marker: &[u8], side: u32) -> Asset {
+    let dimensions = Dimensions {
+        width: side,
+        height: side,
+    };
+    let rgb: Vec<u8> = marker
+        .iter()
+        .copied()
+        .cycle()
+        .take(side as usize * side as usize * 3)
+        .collect();
+    let info = CaptureInfo {
+        source_kind: SourceKind::Png,
+        source_bytes: 1700,
+        source_sha256: Sha256::digest(marker).into(),
+        source_dimensions: dimensions,
+        orientation: 1,
+        oriented_dimensions: dimensions,
+        rgb_sha256: Sha256::digest(&rgb).into(),
+    };
+    Asset::restore(info, rgb).unwrap()
+}
+
+const FIRST_PICTURE: &[u8] = b"first invented picture. ";
+const SECOND_PICTURE: &[u8] = b"second invented picture. ";
+const THIRD_PICTURE: &[u8] = b"third invented picture. ";
+
+fn holds_pixels(root: &Path, marker: &[u8]) -> bool {
+    assert!(
+        !root
+            .join(format!("{}-journal", crate::campaign_materials::FILE))
+            .exists()
+    );
+    fs::read(root.join(crate::campaign_materials::FILE))
+        .unwrap()
+        .windows(marker.len())
+        .any(|found| found == marker)
+}
+
+/// The identities of every picture which the store holds.
+fn kept_pictures(root: &Path) -> std::collections::BTreeSet<String> {
+    read(root, |db| {
+        let mut rows = db
+            .prepare("SELECT asset FROM cv_photo_assets")
+            .map_err(|_| Error::StoreUnavailable)?;
+        let found = rows
+            .query_map([], |row| row.get(0))
+            .and_then(|rows| rows.collect())
+            .map_err(|_| Error::StoreUnavailable)?;
+        Ok(found)
+    })
+    .unwrap()
+    .unwrap()
+}
+
+fn identities<const N: usize>(states: [&Value; N]) -> std::collections::BTreeSet<String> {
+    states
+        .map(|state| state["photo"]["assetId"].as_str().unwrap().to_owned())
+        .into()
+}
+
+fn confirm(editor: &Editor, current: &Value, marker: &[u8]) -> Value {
+    let stage = editor
+        .choose_asset(current, marked_asset(marker, 512))
+        .unwrap();
+    editor
+        .change(current, Uuid::new_v4(), use_stage(&stage, "fit"))
+        .unwrap()
+}
+
+#[test]
+fn a_photo_change_leaves_only_the_choice_and_the_picture_which_undo_returns_to() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let other_adoption = draft_order_fixture::current_campaign(root, goal(root), "43").await;
+        let other_reviews = Reviews::default();
+        let other_draft = selected(
+            root,
+            &reviewed_synthetic_cv(root, &other_adoption, &other_reviews),
+        );
+        let other_input = composition(&other_draft, "equal");
+        let other = Editor {
+            reviews: &other_reviews,
+            root,
+            document: &other_input,
+            id: Uuid::new_v4(),
+        };
+        let untouched = confirm(&other, &other.open(), b"another CV keeps this. ");
+
+        let first = confirm(&editor, &editor.open(), FIRST_PICTURE);
+        let reviewed = editor.review(&first).unwrap();
+        let saved = apply(&reviews, root, &save_request(goal_id, &reviewed.operation)).unwrap();
+        let file = saved.document.as_ref().unwrap();
+        let bytes = stored_bytes(root, file);
+        let second = confirm(&editor, &first, SECOND_PICTURE);
+        assert_eq!(
+            kept_pictures(root),
+            identities([&untouched, &first, &second])
+        );
+        assert!(holds_pixels(root, FIRST_PICTURE));
+        let third = confirm(&editor, &second, THIRD_PICTURE);
+        assert_eq!(
+            kept_pictures(root),
+            identities([&untouched, &second, &third])
+        );
+        assert!(!holds_pixels(root, FIRST_PICTURE));
+        assert!(holds_pixels(root, SECOND_PICTURE));
+
+        // The file made with the first picture is a copy of its own.
+        assert_eq!(stored_bytes(root, file), bytes);
+        assert_eq!(
+            readback(root, goal_id, &reviewed.operation)
+                .document
+                .as_ref(),
+            Some(file)
+        );
+
+        let back = editor
+            .change(&third, Uuid::new_v4(), json!({"kind":"undo"}))
+            .unwrap();
+        assert_eq!(back["photo"], second["photo"]);
+        assert_eq!(kept_pictures(root), identities([&untouched, &second]));
+        assert!(!holds_pixels(root, THIRD_PICTURE));
+
+        // A new crop uses the same picture, also after a replacement.
+        let third = confirm(&editor, &back, THIRD_PICTURE);
+        let frame = editor
+            .send(json!({"kind":"stage","source":"edit","generation":third["generation"]}))
+            .unwrap();
+        let cropped = editor
+            .change(&third, Uuid::new_v4(), use_stage(&frame, "crop"))
+            .unwrap();
+        assert_eq!(kept_pictures(root), identities([&untouched, &cropped]));
+        assert!(!holds_pixels(root, SECOND_PICTURE));
+
+        // A removed picture stays for Undo, and another choice deletes it.
+        let removed = editor
+            .change(&cropped, Uuid::new_v4(), json!({"kind":"remove"}))
+            .unwrap();
+        assert_eq!(removed["canUndo"], true);
+        assert_eq!(kept_pictures(root), identities([&untouched, &cropped]));
+        let chosen = confirm(&editor, &removed, FIRST_PICTURE);
+        assert_eq!(kept_pictures(root), identities([&untouched, &chosen]));
+        assert!(!holds_pixels(root, THIRD_PICTURE));
+        assert_eq!(other.open(), untouched);
+    });
+}
+
+const STOPPED_ROOT: &str = "KAREERO_TEST_PHOTO_CHANGE_ROOT";
+const STOPPED_AT: &str = "KAREERO_TEST_PHOTO_CHANGE_STOP";
+const STOPPED_DOCUMENT: &str = "stopped-photo-document.json";
+const STOPPED_SIGNAL: &str = "stopped-photo-change";
+
+/// The photo change which the test below kills.
+#[test]
+fn stopped_photo_change_child() {
+    let Some(root) = std::env::var_os(STOPPED_ROOT).map(std::path::PathBuf::from) else {
+        return;
+    };
+    let stop = std::env::var(STOPPED_AT).unwrap();
+    let document: Value =
+        serde_json::from_slice(&fs::read(root.join(STOPPED_DOCUMENT)).unwrap()).unwrap();
+    let reviews = Reviews::default();
+    let editor = Editor {
+        reviews: &reviews,
+        root: &root,
+        document: &document,
+        id: Uuid::new_v4(),
+    };
+    let current = editor.open();
+    let stage = editor
+        .choose_asset(&current, marked_asset(THIRD_PICTURE, 512))
+        .unwrap();
+    let signal = root.join(STOPPED_SIGNAL);
+    if let Some(cut) = Cut::BOTH.into_iter().find(|cut| cut.name() == stop) {
+        pause::arm(crate::campaign_materials::FILE, cut, &signal);
+    }
+    editor
+        .change(&current, Uuid::new_v4(), use_stage(&stage, "fit"))
+        .unwrap();
+    assert_eq!(stop, "saved", "the save was not held");
+    fs::write(signal, b"saved").unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+fn kill_a_photo_change(root: &Path, stop: &str) {
+    let signal = root.join(STOPPED_SIGNAL);
+    let _ = fs::remove_file(&signal);
+    let test = format!(
+        "{}::stopped_photo_change_child",
+        module_path!().split_once("::").unwrap().1
+    );
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--nocapture"])
+        .env(STOPPED_ROOT, root)
+        .env(STOPPED_AT, stop)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !signal.exists() && Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(signal.exists(), "the change did not reach {stop}");
+}
+
+#[test]
+fn a_killed_photo_change_leaves_one_choice_with_its_undo() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        fs::write(
+            root.join(STOPPED_DOCUMENT),
+            serde_json::to_vec(&input).unwrap(),
+        )
+        .unwrap();
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let mut first = confirm(&editor, &editor.open(), FIRST_PICTURE);
+        let mut second = confirm(&editor, &first, SECOND_PICTURE);
+
+        for stop in Cut::BOTH.map(Cut::name).into_iter().chain(["saved"]) {
+            kill_a_photo_change(root, stop);
+            let cold = Reviews::default();
+            let reopened = Editor {
+                reviews: &cold,
+                root,
+                document: &input,
+                id: Uuid::new_v4(),
+            };
+            let found = reopened.open();
+            let kept = kept_pictures(root);
+            let back = reopened
+                .change(&found, Uuid::new_v4(), json!({"kind":"undo"}))
+                .unwrap();
+            if stop == "saved" {
+                assert_eq!(kept, identities([&second, &found]), "{stop}");
+                assert_ne!(found["photo"], second["photo"], "{stop}");
+                assert_eq!(back["photo"], second["photo"], "{stop}");
+            } else {
+                assert_eq!(found, second, "{stop}");
+                assert_eq!(kept, identities([&first, &second]), "{stop}");
+                assert_eq!(back["photo"], first["photo"], "{stop}");
+                // Undo deleted the second picture: replace again for the next stop.
+                second = confirm(&reopened, &back, SECOND_PICTURE);
+                first = back;
             }
         }
     });

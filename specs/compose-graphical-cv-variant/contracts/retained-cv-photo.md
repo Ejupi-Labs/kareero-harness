@@ -46,6 +46,8 @@ A first picture and a new crop keep "Photo confirmed for this CV.", and Undo kee
 
 Verify that after photos A, B and C only B and C remain, Undo shows B, a new crop of the same picture keeps it and another CV's photo is untouched. A search of the closed store finds no distinctive part of A's pixels, and a Word file saved with A opens byte for byte. A process killed at either cut of the save leaves the old photo with its Undo or the new one with its Undo. Record the time with the largest photo: another process waits at most 500 ms for this store.
 
+Measured for the storage work alone, with SQLite 3.54 and this store's table on a Linux computer with a solid state disk: a replacement with the largest photo, which deletes one picture and adds one, took about 0.45 s, against 0.1 s for adding one without deleting; a removal which deletes one picture took about 0.3 s. The time of the whole save in an installed build, on Windows and on macOS is not measured.
+
 ### When the person leaves, and earlier leftovers (not built yet)
 
 - **A removed picture** stays while the person compares layouts and goes when they leave that page. Changing appearance, widths or placement and **Preview layout** are not leaving. The layout page sends one `finish` request with the generation of the removal, only when it is closed, and only for a removal whose sentence it has shown. The native side deletes only if the latest edit is still that removal, and needs no open editor. If the request never arrives, or the disk is full, the picture stays, Undo works and the next visit shows the sentence again.
