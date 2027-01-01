@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { captureDocumentScroll } from './document-recovery-feedback';
-import { createContactDetailsPage, type ContactDetailsAdapter } from './contact-details';
+import { createContactDetailsPage, discardedWords, type ContactDetailsAdapter } from './contact-details';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
@@ -106,8 +106,7 @@ export function createCareerProfile(options: Options) {
     onBack: () => { changeView('list'); render('contact-details'); },
     onDiscard: (dropped, saveMayStand) => {
       changeView('list');
-      message = saveMayStand ? `${dropped ? 'What you typed was discarded. ' : ''}The last save may still have taken effect. Open Name and contact details to see what is saved.`
-        : dropped ? 'Your unsaved changes to the contact details were discarded.' : '';
+      message = discardedWords(dropped, !!saveMayStand);
       render('contact-details');
       if (message) announce(message);
     },
@@ -914,7 +913,7 @@ export function createCareerProfile(options: Options) {
       };
     },
     /** The same page of contact details, with what was typed there, opened over a document. */
-    mountContactDetails(el: HTMLElement, back: () => void) {
+    mountContactDetails(el: HTMLElement, back: (said?: string) => void) {
       if (!contact || container || disposed) return () => {};
       contactAway = true;
       contact.mount(el, back);

@@ -1,7 +1,7 @@
 import type { CvDraftService, DraftView, FactReference } from './campaign-cv-draft';
 import { validLayoutPreview, type CvLayout, type CvLayoutPreview } from './campaign-cv-layout';
 import type { SavedDocument } from './career-documents';
-import { contactCaption, isLaterVersion, laterVersionWords, markContactLine, twoColumnLines, type DocumentLine } from './document-lines';
+import { contactCaption, equalColumnsWords, isLaterVersion, laterVersionWords, markContactLine, twoColumnLines, type DocumentLine } from './document-lines';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl } from './workspace-focus';
 import { mountGraphicalFileDecision, type GraphicalFileReference } from './campaign-cv-graphical-action';
 import { mountCvPhotoEditor, type CvPhotoState } from './campaign-cv-photo-editor';
@@ -20,9 +20,6 @@ type Options = {
   back(): void;
 };
 const widths = { equal: [4333, 4333], wider_left: [5070, 3596], wider_right: [3596, 5070] } as const;
-
-/** Said where a CV with contact details, which reads from right to left, has no other widths. */
-export const equalColumnsWords = 'This CV reads from right to left, so with your contact details Kareero offers equal columns only.';
 
 type Line = Pick<DocumentLine, 'text' | 'provenance'>;
 
@@ -207,7 +204,12 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     const { layout } = data;
     const first = lines.findIndex(row => row.provenance.kind === 'fact');
     const head = first < 0 ? lines.length : first;
+    // The file of a CV which stands on the right starts its columns there and
+    // puts its header on that side. Only such a CV has equal columns alone.
+    const fromRight = !!source.equalColumnsOnly;
+    if (fromRight) sheet.dataset.fromRight = '';
     paragraphs(sheet, lines.slice(0, head));
+    if (fromRight) for (const entry of sheet.querySelectorAll<HTMLElement>('[data-layout-paragraph]')) entry.dir = 'auto';
     const drawing = element('p');
     drawing.hidden = true;
     sheet.append(drawing);
@@ -218,9 +220,6 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       grouping.style.setProperty('--first-column', left + 'fr');
       grouping.style.setProperty('--second-column', right + 'fr');
       const start = columnStart(body, layout);
-      // The file of a CV which stands on the right starts its columns there.
-      // Only such a CV has equal columns alone.
-      const fromRight = !!source.equalColumnsOnly;
       if (fromRight) grouping.dir = 'rtl';
       const column = (side: 'Left' | 'Right', rows: DocumentLine[]) => {
         const part = element('div', undefined, 'cv-layout-' + side.toLowerCase());

@@ -444,6 +444,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const current = savedFile ? { ...view.review, state: 'saved' as const, document: savedFile } : view.review;
     return options.receipts?.agreesForComparison(current) !== false;
   }
+  /** The revision at which a wording save was found which can still be saved. */
+  let wordingWaiting: OrderRevision['operation'] | undefined;
+  let readingWording = false;
   function comparisonHold() {
     if (retainedFilePending || retainedRead)
       return 'Check the earlier file save before comparing layouts. Find the confirmed receipt in Document review history.';
@@ -452,6 +455,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const waiting = [...pending ? [pending] : [], ...recovery.heldOrders(view)]
       .some(item => exactOperation(view.head.operation, item.request.parent));
     if (waiting || filePending || unsettledHeadReceipt) return 'Check the earlier save before comparing layouts.';
+    if (wordingWaiting && exactOperation(view.head.operation, wordingWaiting))
+      return 'Check saved CV wording before comparing layouts.';
     if (!originalFileAgrees())
       return 'Recheck the file in Document review history before comparing layouts.';
     // A cold read can still describe a pending claim after Check has recovered
@@ -471,6 +476,29 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const original = mountedSection, preview = service.previewLayout;
     if (!original || !preview || layoutVisit || !original.contains(opener)) return;
     if (comparisonHold()) { update(); return; }
+    if (!service.wording) { openLayouts(original, preview, opener); return; }
+    if (readingWording) return;
+    // A wording save which can still be saved holds the layouts back, and only
+    // the draft's latest one can be in that state.
+    readingWording = true;
+    const revision = view, focused = doc.activeElement;
+    void service.wording.latest(binding).then(reply => reply.ok ? reply.value : null, () => null).then(latest => {
+      readingWording = false;
+      // Nothing opens over whatever the person has moved on to.
+      if (disposed || view !== revision || wordingEditor || mountedSection !== original || !opener.isConnected ||
+          doc.activeElement !== focused) return;
+      if (latest?.outcome.state === 'pending' && exactOperation(view.head.operation, latest.wording.request.parent)) {
+        wordingWaiting = latest.wording.request.parent;
+        update();
+        options.announce?.(comparisonHold());
+        return;
+      }
+      if (!comparisonHold()) openLayouts(original, preview, opener);
+      else update();
+    });
+  }
+  function openLayouts(original: HTMLElement, preview: NonNullable<CvDraftService['previewLayout']>, opener: HTMLButtonElement) {
+    if (layoutVisit || !original.contains(opener)) return;
     const position = captureDocumentScroll(doc);
     const revision = view;
     original.hidden = true;
@@ -1787,6 +1815,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     retirePage();
     retireRetainedRead();
     drag?.dispose(); drag = undefined;
+    // The person settles it there, so the next comparison reads it again.
+    wordingWaiting = undefined;
     const editing = doc.createElement('div');
     editing.className = 'campaign-cv-wording-host';
     const original = mountedSection;
@@ -3240,6 +3270,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       fileProgress?.retire?.(); fileProgress = undefined;
       drag?.dispose(); drag = undefined;
       removeFinishedCheck?.();
+      contactNotices.dispose();
       pendingReviewCleanup?.abort();
       deferredRestore?.abort();
       deferredFile?.abort(); fileReader?.dispose(); fileReader = undefined; filePointer.dispose();

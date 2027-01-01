@@ -16,6 +16,8 @@ export type DocumentLine = { text: string; provenance: LineSource; style: LineSt
 type Draft = { request: { kind: 'letter' | 'cv' }; paragraphs: Paragraph[]; contactDetails?: DocumentContactDetails };
 
 export const laterVersionWords = 'A newer version of Kareero saved this, so update Kareero to open it.';
+/** Why a two-column CV which reads from right to left offers equal columns only. */
+export const equalColumnsWords = 'This CV reads from right to left, so with your contact details Kareero offers equal columns only.';
 export const isLaterVersion = (reason: unknown) => reason === 'later_version';
 
 /** The name and the ways to reach the person can add this many lines to a document. */

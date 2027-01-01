@@ -190,9 +190,14 @@ describe('the pages which show a two-column CV with contact details', () => {
       const grouping = page.panel().querySelector<HTMLElement>('.cv-layout-columns')!;
       return { dir: grouping.dir, names: [...grouping.querySelectorAll('h4')].map(node => node.textContent),
         entries: [...grouping.querySelectorAll<HTMLElement>('[data-layout-paragraph]')].map(node => node.dir),
+        header: [...page.panel().querySelectorAll<HTMLElement>('.cv-layout-sheet > [data-layout-paragraph]')]
+          .map(node => ({ dir: node.dir, fromRight: node.matches('[data-from-right] > *') })),
         read: page.sheet().map(node => node.textContent) };
     };
     const left = await drawn(false), right = await drawn(true);
+    expect(left.header.every(line => !line.fromRight)).toBe(true);
+    // The header above the columns stands on the right too, as the file puts it.
+    expect(right.header.every(line => line.fromRight && line.dir === 'auto')).toBe(true);
     expect(left.dir).toBe('');
     expect(left.names).toEqual(['Left column', 'Right column']);
     expect(right.dir).toBe('rtl');

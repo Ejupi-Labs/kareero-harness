@@ -632,8 +632,15 @@ export function createCampaignReviewedMaterial(options: Options) {
       hint.textContent = 'Open Career profile, then Name and contact details.';
       return hint;
     }
-    return materialButton(doc, 'Open Career profile', 'contact-profile', () => open(() => {
-      host?.querySelector<HTMLElement>('[data-material-focus="contact-profile"]')?.focus();
+    return materialButton(doc, 'Open Career profile', 'contact-profile', () => open(said => {
+      const control = host?.querySelector<HTMLElement>('[data-material-focus="contact-profile"]');
+      if (said) {
+        const words = doc.createElement('p');
+        words.className = 'supporting';
+        words.textContent = said;
+        control?.before(words);
+      }
+      control?.focus();
     }));
   }
   function materialButton(doc: Document, label: string, key: string, action: () => void, disabled = false,
@@ -1436,11 +1443,14 @@ export function createCampaignReviewedMaterial(options: Options) {
         review.state === 'saved' ? 'Saved document' : 'Review draft text';
       area.append(title);
       appendMaterialText(area, review, narratives);
+      const ofSavedDraft = draftOwnsReview(review) ||
+        reviewMembership === 'member' && review.draft.request.kind === 'cv';
       area.append(contactNotices.node(doc, {
         key: id, draft: review.draft,
         text: review.localLetter ? localLetterTexts(review.localLetter) : undefined,
-        remedy: draftOwnsReview(review) || reviewMembership === 'member' && review.draft.request.kind === 'cv'
-          ? 'Open the saved CV draft and choose Use my new contact details.'
+        draftHolds: ofSavedDraft ? savedDraft?.review.draft : undefined,
+        remedy: ofSavedDraft ? savedDraft ? 'Open the saved CV draft and choose Use my new contact details.'
+            : 'Open the saved CV draft to see which contact details it holds.'
           : review.localLetter ? 'Check the local letter direction and prepare the letter again to use them.'
           : 'Choose what to include, then Review draft text to prepare it again with them.',
       }));

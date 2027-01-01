@@ -9,15 +9,25 @@ import { sameContactDetails, type DocumentContactDetails } from './document-line
 /** How a page of documents reaches the saved name and contact details. */
 export type ContactAccess = {
   read(): Promise<SavedContactDetails | null>;
-  /** Opens the page of details over this one and calls back on return. */
-  open?: (returned: () => void) => void;
+  /** Opens the page of details over this one and calls back on return, with what
+   * to say about typed words which were discarded there. */
+  open?: (returned: (said?: string) => void) => void;
+  /** Calls back after every save of the details in this window. */
+  watch?: (saved: () => void) => () => void;
 };
 
+export const nameTwiceWords = ['Your name is also in the text, so it appears twice.', 'Change the text if you want your name once.'];
+const heldInDraftWords = 'The saved CV draft already holds them.';
 export const detailsUnreadableWords = 'Kareero could not read your contact details.';
 export const preparationUnreadableWords = 'Kareero could not read your contact details, so nothing was prepared.';
 export const preparationTooLongWords = 'This document is too long with your contact details, so nothing was prepared. Choose fewer or shorter facts or a shorter passage, or shorten your contact details in Career profile, then prepare it again.';
 const addInProfile = 'You can add them in Career profile, under Name and contact details.';
 const openInProfile = 'Open Career profile, then Name and contact details.';
+
+/** Whether a line of these texts is exactly the name which the block holds. */
+export function namedInText(block: DocumentContactDetails | undefined, texts: string[]): boolean {
+  return block?.name !== undefined && texts.some(text => text.split('\n').some(line => line.trim() === block.name));
+}
 
 /** The block which a document prepared from these saved details holds, and none when there is none. */
 export function blockOf(details: ContactDetails): DocumentContactDetails | null {
@@ -36,6 +46,8 @@ export type NoticeDocument = {
   text?: string[];
   /** What to do when the saved details differ, where the page has no button for it. */
   remedy: string;
+  /** The current revision of the saved CV draft of this document, when the page has read it. */
+  draftHolds?: { contactDetails?: DocumentContactDetails };
   /** `unfinished` is another change which the person has to save or undo first. */
   useNew?: { held(): boolean; unfinished(): boolean; run(block: DocumentContactDetails | null): void };
 };
@@ -53,12 +65,17 @@ export function createContactNotices(options: Options) {
   let key: string | undefined;
   let ticket = 0;
   let current: { node: HTMLElement; shown: NoticeDocument } | undefined;
+  let unwatch: (() => void) | undefined;
+  /** What the page of details said on the last return to this document. */
+  let returnedWords = '';
 
   function read() {
     const own = ++ticket;
     if (!options.access) return;
     void options.access.read().catch(() => null).then(value => {
       if (own !== ticket) return;
+      // Redraw only for another answer, so a selection or the focus stays.
+      if (saved !== undefined && JSON.stringify(value) === JSON.stringify(saved)) return;
       saved = value;
       repaint();
     });
@@ -79,8 +96,10 @@ export function createContactNotices(options: Options) {
   }
 
   function openDetails() {
-    options.access?.open?.(() => {
+    options.access?.open?.(said => {
       if (!current || !options.active()) return;
+      returnedWords = said ?? '';
+      if (returnedWords) paint(current.node, current.shown);
       // Focus returns to these words at once; what they say follows the reading.
       (current.node.querySelector<HTMLElement>('button') ?? current.node).focus();
       read();
@@ -97,17 +116,16 @@ export function createContactNotices(options: Options) {
       line.textContent = words;
       rows.push(line);
     };
+    if (returnedWords) say(returnedWords);
+    const own = rows.length;
     if (!block) say('Kareero did not add your name or contact details to this document.');
     else {
       if (block.name === undefined) say('Kareero did not add your name to this document.');
       if (block.email === undefined && block.phone === undefined) say('Kareero did not add an email or phone to this document.');
     }
-    const missing = rows.length > 0;
+    const missing = rows.length > own;
     const texts = [...shown.draft.paragraphs.map(paragraph => paragraph.text), ...shown.text ?? []];
-    if (block?.name !== undefined && texts.some(text => text.split('\n').some(line => line.trim() === block.name))) {
-      say('Your name is also in the text, so it appears twice.');
-      say('Change the text if you want your name once.');
-    }
+    if (namedInText(block, texts)) nameTwiceWords.forEach(say);
     if (saved?.state === 'unreadable') {
       say(detailsUnreadableWords);
       if (options.access?.open) rows.push(button(doc, 'Open Career profile', 'contact-profile', openDetails));
@@ -123,6 +141,8 @@ export function createContactNotices(options: Options) {
             if (!use.held()) use.run(now);
           }, use.held()));
           if (use.unfinished()) say(shown.remedy);
+        } else if (shown.draftHolds && sameContactDetails(shown.draftHolds, now ? { contactDetails: now } : {})) {
+          say(heldInDraftWords);
         } else say(shown.remedy);
       }
       // Nothing is left to add when the saved details already hold what this document lacks.
@@ -160,16 +180,19 @@ export function createContactNotices(options: Options) {
       node.tabIndex = -1;
       options.mark(node, 'contact-notices');
       current = { node, shown };
+      unwatch ??= options.access?.watch?.(read);
       if (key !== shown.key) {
         key = shown.key;
         saved = undefined;
-        paint(node, shown);
-        read();
-      } else paint(node, shown);
+        returnedWords = '';
+      }
+      paint(node, shown);
+      // Every drawing reads again: the page may have returned after a change.
+      read();
       return node;
     },
     /** Reads the saved details again, after a request which found them changed. */
     refresh: read,
-    dispose() { ticket++; current = undefined; },
+    dispose() { ticket++; current = undefined; unwatch?.(); unwatch = undefined; },
   };
 }

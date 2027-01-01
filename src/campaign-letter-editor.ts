@@ -2,7 +2,7 @@ import { appendLocalLetterBody, localDirectionSource, localLetterTexts } from '.
 import { campaignLetterDirection } from './campaign-letter-direction';
 import { letterFilePanel } from './campaign-letter-file-panel';
 import { appendSignature, laterVersionWords } from './document-lines';
-import { createContactNotices, type ContactAccess } from './document-contact-notices';
+import { createContactNotices, namedInText, nameTwiceWords, type ContactAccess } from './document-contact-notices';
 import type { LetterFileService } from './campaign-letter-file';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import type { LetterRecovery } from './campaign-letter-recovery';
@@ -85,9 +85,13 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
     access: options.contactDetails,
     mark: () => {}, active: isMounted,
   });
+  // An editable letter says by its save button whether the name is in the text,
+  // because that follows the fields.
   pane.append(contactNotices.node(doc, {
-    key: original.operation.operationId, draft: original.draft,
-    text: [...original.localLetter ? localLetterTexts(original.localLetter) : [], ...Object.values(options.revision?.wording ?? {})],
+    key: original.operation.operationId,
+    draft: editable ? { contactDetails: original.draft.contactDetails, paragraphs: [] } : original.draft,
+    text: editable ? [] : original.localLetter ? localLetterTexts(original.localLetter, options.revision?.wording)
+      : Object.values(options.revision?.wording ?? {}),
     remedy: 'To use them, go back to document preparation and prepare the letter again.',
   }));
   let recoverSubmitted: ((input: LetterDraftInput, outcome: LetterDraftOutcome) => void) | undefined;
@@ -154,6 +158,13 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
     const undoButton = button('Undo wording change', undo);
     undoButton.addEventListener('blur', () => updateUndoButton(false));
     const saveButton = button('Save letter draft', () => { void saveDraft(); });
+    const nameTwice = doc.createElement('div');
+    nameTwice.hidden = true;
+    for (const words of nameTwiceWords) {
+      const line = text('p', words);
+      line.className = 'supporting';
+      nameTwice.append(line);
+    }
     const receipt = doc.createElement('section');
     const saveFeedback = doc.createElement('div');
     let saveStatus = text('p', '');
@@ -225,9 +236,9 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
     wording.append(undoButton);
     if (options.save && options.makeRequestId) {
       pane.append(notices[0].root);
-      wording.append(saveFeedback, retryDetails, saveButton, receipt);
+      wording.append(saveFeedback, retryDetails, nameTwice, saveButton, receipt);
       endFeedback = notices[1].root;
-    }
+    } else wording.append(nameTwice);
     wording.append(comparison);
     if (revision) disclose(revision);
     pane.append(wording);
@@ -268,8 +279,16 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       renderSaveFeedback();
     }
 
+    /** The lines of the letter as the fields give it. */
+    function shownText() {
+      const typed = Object.fromEntries(names.map((slot, index) => [slot, shown()[index]])) as LetterWording;
+      return original.localLetter ? localLetterTexts(original.localLetter, typed)
+        : [...original.draft.paragraphs.map(paragraph => paragraph.text), ...Object.values(typed)];
+    }
+
     function report(refusedSlot?: Slot, announceWording = true) {
       earlier?.update();
+      nameTwice.hidden = !namedInText(original.draft.contactDetails, shownText());
       const changed = changedLetterSlots(baseline, values);
       const message = (changed.length ? 'Unsaved wording.' : 'No unsaved wording.') +
         (refusedSlot ? ` ${slots[refusedSlot]} needs plain text within the field limit. Your earlier wording is retained.` : '');

@@ -7,6 +7,7 @@ import type { ContactDetails, ContactDetailsAdapter, SavedContactDetails } from 
 import { draftContext, draftFixture, fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { mountCampaignLetterEditor } from './campaign-letter-editor';
+import { emptyLetterWording } from './campaign-letter-draft';
 import type { CvDraftService, OrderRequest, OrderSave } from './campaign-cv-draft';
 import { cvControl, flushRestore as flush, openSectionRestoreRoute, sectionRestoreFixture } from './campaign-cv-restore.test-fixture';
 import { createCampaignReviewedMaterial, validHistoricalMaterial, type MaterialRequest,
@@ -39,7 +40,7 @@ const button = (area: Element, label: string) =>
 const words = (area: Element) => [...area.querySelectorAll('p')].map(node => node.textContent);
 
 async function shown(draft: NoticeDocument['draft'], reply: SavedContactDetails | null, extra: Partial<NoticeDocument> = {}) {
-  const returned: (() => void)[] = [];
+  const returned: ((said?: string) => void)[] = [];
   let answer = reply;
   const access: ContactAccess = { read: async () => answer, open: back => { returned.push(back); } };
   const controller = createContactNotices({ access, mark: () => {}, active: () => true });
@@ -152,9 +153,109 @@ describe('the page of contact details opened over a document', () => {
     expect(name().value).toBe('Noa Example');
     button(second.panel, 'Discard changes').click();
     expect(back).toHaveBeenCalledTimes(2);
+    // The page of the document says what was dropped, not Career profile later.
+    expect(back).toHaveBeenLastCalledWith('Your unsaved changes to the contact details were discarded.');
     second.leave();
     profile.dispose();
   });
+});
+
+it('reads the saved details again on every drawing and after every save', async () => {
+  let answer: SavedContactDetails = { state: 'unreadable', replaces: 'a'.repeat(64) };
+  const saves = new Set<() => void>();
+  const access: ContactAccess = { read: vi.fn(async () => answer),
+    watch: listener => { saves.add(listener); return () => { saves.delete(listener); }; } };
+  const controller = createContactNotices({ access, mark: () => {}, active: () => true });
+  const document_ = { key: 'one', draft: { contactDetails: block, paragraphs: [] }, remedy: 'Prepare it again.' };
+  const first = document.body.appendChild(controller.node(document, document_));
+  await flush();
+  expect(words(first)).toEqual([unreadable, 'Open Career profile, then Name and contact details.']);
+  answer = saved();
+  const again = document.body.appendChild(controller.node(document, document_));
+  await flush();
+  expect(again.hidden).toBe(true);
+  answer = saved({ name: 'Other Example' });
+  saves.forEach(listener => listener());
+  await flush();
+  expect(words(again)).toEqual([changed, 'Prepare it again.']);
+  controller.dispose();
+  expect(saves.size).toBe(0);
+});
+
+it('says after the return which typed words were discarded over the document', async () => {
+  const { node, returned } = await shown({ paragraphs: [] }, { state: 'none' });
+  button(node, 'Add contact details').click();
+  returned[0]('Your unsaved changes to the contact details were discarded.');
+  await flush();
+  expect(words(node)).toEqual(['Your unsaved changes to the contact details were discarded.', missingAll]);
+  expect(node.contains(document.activeElement)).toBe(true);
+});
+
+it('follows the fields of the letter editor with the sentence about the name, and every save', async () => {
+  const review = structuredClone(draftFixture().review);
+  review.draft.request.kind = 'letter';
+  review.draft.contactDetails = block;
+  const root = document.body.appendChild(document.createElement('main'));
+  let ordinal = 0;
+  const page = mountCampaignLetterEditor(root, { original: review, editable: true, onBack: vi.fn(),
+    makeRequestId: () => id(760 + ordinal), contactDetails: { read: async () => saved() },
+    save: async input => ({ status: 'saved', revision: { id: id(770 + ordinal), original: review.operation, parent: null,
+      ordinal: ++ordinal, author: 'local_person', savedAt: '2026-12-10T12:30:45Z', before: emptyLetterWording(),
+      wording: input.wording, changedSlots: ['closing'] } }) });
+  cleanup.push(page.dispose);
+  await flush();
+  const closing = [...root.querySelectorAll('textarea')].at(-1)!;
+  const type = (value: string) => {
+    closing.value = value;
+    closing.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const said = () => [...root.querySelectorAll('p')].filter(node => node.textContent === twice && !node.closest('[hidden]')).length;
+  expect(said()).toBe(0);
+  type('Kind regards,\nNoa Example');
+  expect(said()).toBe(1);
+  button(root, 'Save letter draft').click();
+  await flush();
+  expect(root.textContent).toContain('Draft saved.');
+  expect(said()).toBe(1);
+  // It stands by the save button, below the fields, so no field moves under it.
+  const sentence = [...root.querySelectorAll('p')].find(node => node.textContent === twice)!;
+  expect(closing.compareDocumentPosition(sentence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  type('Kind regards,');
+  expect(said()).toBe(0);
+});
+
+it('names no button for a saved CV draft which already holds the saved details', async () => {
+  const before = structuredClone(draftFixture());
+  const request: OrderRequest = { binding: before.binding, requestId: id(730), parent: before.head.operation,
+    order: before.head.order, intent: { kind: 'use_details', contactDetails: block } };
+  const operation = { operationId: id(730), reviewDigest: 'e'.repeat(64) };
+  const revision = { ...before.head, ordinal: 2, parent: before.head.operation, operation, contactDetailsFrom: id(730) };
+  const held = structuredClone(before);
+  held.previous = before.head;
+  held.head = revision;
+  held.review.operation = operation;
+  held.review.draft.request.operationId = operation.operationId;
+  held.review.draft.contactDetails = block;
+  held.requests = { saves: [{ request, payloadDigest: 'd'.repeat(64), outcome: { state: 'committed', revision } }], nextBefore: null };
+  const original = structuredClone(before.review);
+  const unused = async () => ({ ok: false as const, reason: 'unused' });
+  const nothing = async () => ({ outcome: 'unavailable' as const });
+  const service: MaterialService = { facts: async () => ({ outcome: 'available', value: original.draft.facts }),
+    documents: async () => ({ outcome: 'available', value: { documents: [], nextBefore: null } }),
+    narrative: nothing, list: async () => ({ outcome: 'available', value: { reviews: [original], nextBefore: null } }),
+    review: nothing, present: async () => ({ outcome: 'available', value: original }), save: nothing, check: nothing };
+  const root = document.body.appendChild(document.createElement('main'));
+  const page = createCampaignReviewedMaterial({ context: draftContext, service, onBack: vi.fn(), makeId: () => id(720),
+    contactDetails: { read: async () => saved() },
+    cvDrafts: { read: async () => ({ ok: true, value: structuredClone(held) }), takeover: unused, stage: unused, save: unused,
+      check: unused, history: unused, presentFile: unused, saveFile: unused, checkFile: unused } });
+  page.mount(root);
+  cleanup.push(() => page.dispose());
+  await flush();
+  root.querySelector<HTMLButtonElement>(`[data-material-focus="open-${original.operation.operationId}"]`)!.click();
+  await flush();
+  expect(root.textContent).toContain('The saved CV draft already holds them.');
+  expect(root.textContent).not.toContain('Use my new contact details');
 });
 
 const fact: Fact = { id: id(705), revision: id(706), kind: 'employment', contribution: 'Counted test cartons.',

@@ -103,6 +103,7 @@
 .cv-layout-sheet [data-layout-paragraph][data-job-title-line] { margin-block-start: 1.1rem; font-weight: 700; }
 /* The whole document stands on one side; a contact line still reads in its own direction. */
 .cv-layout-sheet [data-contact-details] { text-align: left; }
+.cv-layout-sheet[data-from-right] > [data-layout-paragraph] { text-align: right; }
 .cv-layout-columns {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

@@ -277,14 +277,18 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     position: ReturnType<typeof captureDocumentScroll>; opener: HTMLElement | null; returnPreparation?: (restoreFocus: boolean) => void } | undefined;
   const contactDetailsAdapter = options.contactDetailsAdapter ?? createContactDetailsAdapter();
   // What pages of documents need to say what a document lacks and to fill it in.
-  const documentContact = { read: () => contactDetailsAdapter.read(), open: openContactDetails };
+  const detailsSaved = new Set<() => void>();
+  const savingContactDetails: ContactDetailsAdapter = { read: () => contactDetailsAdapter.read(),
+    save: input => contactDetailsAdapter.save(input).finally(() => detailsSaved.forEach(saved => saved())) };
+  const documentContact = { read: () => contactDetailsAdapter.read(), open: openContactDetails,
+    watch(saved: () => void) { detailsSaved.add(saved); return () => { detailsSaved.delete(saved); }; } };
   const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: returnFromCareerProfile,
     returnTo: () => writingProfileReturn?.destination ?? (profileGoalReturn ? 'goal' : undefined),
     applicantSetup: applicantRecords || !!writingInvoke,
     chosenPage: () => profileGoalReturn?.page,
     onChosenPage: () => { void reopenChosenPage(); },
     onImportCv: openCvImport,
-    contactDetails: contactDetailsAdapter,
+    contactDetails: savingContactDetails,
     ...(writingInvoke ? {
       reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
       applicantEnrollment: createApplicantEnrollment(writingInvoke, 'profile_and_writing'),
@@ -1811,8 +1815,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     });
   }
 
-  function openContactDetails(returned: () => void) {
-    openOver(returned, panel => profile.mountContactDetails(panel, returnFromCvImport));
+  function openContactDetails(returned: (said?: string) => void) {
+    let said: string | undefined;
+    openOver(() => {
+      returned(said);
+      if (said) { if (writingProfileReturn) publishStatus(said); else announce(said); }
+    }, panel => profile.mountContactDetails(panel, words => { said = words; returnFromCvImport(); }));
   }
 
   function openOver(returned: () => void, mount: (panel: HTMLElement) => () => void) {

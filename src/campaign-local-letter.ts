@@ -151,9 +151,10 @@ export function validFinishedFileParagraphs(projection: LocalLetterProjection, w
 }
 
 /** The words of a letter's body, one entry for each of its parts. */
-export function localLetterTexts(projection: LocalLetterProjection): string[] {
-  if (projection.letter.version === 'v1') return projection.letter.passages.flatMap(passage => passage.segments.map(segment => segment.text));
-  return finishedLocalBody(projection.letter).map(part => 'slot' in part ? part.text : part.segment.text);
+export function localLetterTexts(projection: LocalLetterProjection, wording?: LetterWording): string[] {
+  if (projection.letter.version === 'v1') return [...projection.letter.passages.flatMap(passage => passage.segments.map(segment => segment.text)),
+    ...Object.values(wording ?? {})];
+  return finishedLocalBody(projection.letter, wording).map(part => 'slot' in part ? part.text : part.segment.text);
 }
 
 export function appendLocalLetterBody(area: HTMLElement, projection: LocalLetterProjection, wording?: LetterWording) {

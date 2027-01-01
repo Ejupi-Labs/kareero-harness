@@ -145,11 +145,17 @@ type Options = { adapter: ContactDetailsAdapter; makeId: () => string; deadlineM
   /** The unsaved state of the fields may differ from what another page last showed. */
   onChange?: () => void; announce?: (message: string) => void };
 
+/** What is said after typed details were discarded; nothing when there is nothing to tell. */
+export function discardedWords(dropped: boolean, saveMayStand: boolean): string {
+  if (saveMayStand) return `${dropped ? 'What you typed was discarded. ' : ''}The last save may still have taken effect. Open Name and contact details to see what is saved.`;
+  return dropped ? 'Your unsaved changes to the contact details were discarded.' : '';
+}
+
 /** One page of fields. What is typed outlives the page, until it is saved or dropped by the person. */
 export function createContactDetailsPage(options: Options) {
   let container: HTMLElement | null = null;
   /** The way back while the page stands over a document instead of in Career profile. */
-  let away: (() => void) | undefined;
+  let away: ((said?: string) => void) | undefined;
   let read: 'loading' | 'ready' | 'failed' = 'loading';
   let draft = empty();
   let base = empty();
@@ -324,9 +330,10 @@ export function createContactDetailsPage(options: Options) {
     const dropped = !same(draft, base);
     draft = editable(base);
     message = ''; problem = null; asking = false;
-    if (unconfirmedSave) options.onDiscard(dropped, true);
+    // Over a document, that page says it; Career profile would say it out of place.
+    if (away) away(discardedWords(dropped, unconfirmedSave));
+    else if (unconfirmedSave) options.onDiscard(dropped, true);
     else options.onDiscard(dropped);
-    away?.();
   }
 
   function onClick(event: Event) {
@@ -360,7 +367,7 @@ export function createContactDetailsPage(options: Options) {
     unsaved,
     /** No answer told whether the last save took effect. */
     unconfirmed: () => unconfirmedSave,
-    mount(element: HTMLElement, back?: () => void) {
+    mount(element: HTMLElement, back?: (said?: string) => void) {
       container = element;
       away = back;
       element.addEventListener('input', onInput);
