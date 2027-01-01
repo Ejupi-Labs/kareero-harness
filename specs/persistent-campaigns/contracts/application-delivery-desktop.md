@@ -89,7 +89,7 @@ Each way is answered with a state. The page puts the state into words. The read 
 | `ready` | The form of this job was inspected and can be opened | yes |
 | `to_inspect` | The form has to be inspected first | yes |
 | `needs_setup` | Kareero Companion has to be set up in Chrome first | yes |
-| `filled` | A form for this job is filled in, or may be, and was neither submitted nor stopped. The job is reserved for it, so it is also named as an earlier application. The page of that form does not take this one entry for another application when it says what the person can do | no new form |
+| `filled` | A form for this job is filled in, or may be, and was neither submitted nor stopped. The job is reserved for it, so it is also named as an earlier application. While the page of that form holds the placed or recorded form, it does not take this one entry for another application when it says what the person can do. A page which holds no such form counts it: the documents were filled in elsewhere | no new form |
 | `attempt_recorded` | The person said that they may have submitted a form of these saved documents, or Kareero claimed its submission, which is then confirmed or unconfirmed: Kareero could not confirm that it arrived. The page of the form shows that record and opens no new form. No words call an unconfirmed submission submitted or confirmed. A stopped form does not count: a new one can follow | no new form |
 | `not_offered` | Every packet which is not of a Campaign job | no |
 | `unsupported_here` | A system without browser forms | no |
