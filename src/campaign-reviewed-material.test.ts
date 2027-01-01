@@ -64,6 +64,52 @@ describe('paired writing access in standalone document preparation', () => {
     } finally { app.view.dispose(); }
   });
 });
+describe('a record which only a newer version reads, in document preparation', () => {
+  const words = 'A newer version of Kareero saved this, so update Kareero to open it.';
+  const later = { outcome: 'unavailable' as const, later: true as const };
+  const letter: MaterialReview = { ...value({ ...context, operationId: operation.operationId, kind: 'letter', language: 'en',
+    narrative: null, facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }] }), state: 'saved', document: saved };
+
+  it('is said when the saved drafts are listed', async () => {
+    const app = setup();
+    vi.mocked(app.service.list).mockResolvedValue(later);
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    expect(app.root.textContent).toContain(words);
+    app.view.dispose();
+  });
+
+  it('is said when the CV draft is opened', async () => {
+    const app = setup(context, { cvDrafts: draftService(async () => ({ ok: false, reason: 'later_version' })) });
+    await flush();
+    app.control('read-cv-draft').click(); await flush();
+    expect(app.root.textContent).toContain(words);
+    app.view.dispose();
+  });
+
+  it('is said when a saved review is opened', async () => {
+    const app = setup();
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [letter], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue(later);
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    app.control(`open-${operation.operationId}`).click(); await flush();
+    expect(app.root.textContent).toContain(words);
+    app.view.dispose();
+  });
+
+  it('is said when the cover letter is opened for editing', async () => {
+    const original: MaterialReview = { ...letter, letterFileCustody: { status: 'verified' } };
+    const read = vi.fn<LetterRead>().mockResolvedValueOnce({ status: 'editable', original })
+      .mockRejectedValue('later_version');
+    const app = setup(context, { readLetter: read });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [letter], nextBefore: null } });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    app.control(`open-${operation.operationId}`).click(); await flush();
+    app.control('edit-letter').click(); await flush();
+    expect(app.root.textContent).toContain(words);
+    app.view.dispose();
+  });
+});
+
 describe.each(['Campaign', 'Panta'])('%s document preparation arrival', route => {
   const page = document.documentElement;
   afterEach(() => {
@@ -1894,6 +1940,17 @@ describe('deliberate local Campaign letter preparation', () => {
     expect(app.root.textContent).not.toContain('The original saved file could not be confirmed.');
     expect(app.open().getAttribute('aria-describedby')).toBe(feedback?.id);
   }
+  it('takes a personal letter off screen and says when only a newer version reads it', async () => {
+    const read = vi.fn<LetterRead>().mockRejectedValue('later_version');
+    const app = await localHistory(read);
+    try {
+      app.open().click(); await flush();
+      expect(app.root.querySelector('.local-letter-passage')).toBeNull();
+      expect(app.control('edit-letter')).toBeNull();
+      expect(app.root.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
+    } finally { app.view.dispose(); }
+  });
+
   it.each(['missing', 'refused', 'crossed operation', 'crossed local projection', 'missing file without custody'] as const)(
     'withholds a cached local letter on a %s original read and permits exact authorized retry', async failure => {
       const read = vi.fn<LetterRead>();

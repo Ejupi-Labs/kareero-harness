@@ -234,6 +234,24 @@ it('lists the name and contact details first in the reviewed DOCX of a CV with a
   dispose();
 });
 
+it.each(['review', 'save', 'check'] as const)('says when only a newer version reads the CV file at %s', async step => {
+  const f = files('Direct'), words = 'A newer version of Kareero saved this, so update Kareero to open it.';
+  const { host, dispose } = await f.mount();
+  if (step === 'review') f.presentFile.mockRejectedValueOnce('later_version');
+  await click(host, 'present-file');
+  if (step !== 'review') {
+    f.saveFile.mockRejectedValueOnce(step === 'save' ? 'later_version' : 'write_outcome_unknown');
+    await click(host, 'save-file');
+    if (step === 'check') {
+      expect(host.textContent).not.toContain(words);
+      f.checkFile.mockRejectedValueOnce('later_version');
+      await click(host, 'file-check');
+    }
+  }
+  expect(host.textContent).toContain(words);
+  dispose();
+});
+
 it.each(entries.flatMap(entry => [false, true].map(restored => ({ entry, restored }))))(
   'reviews only the effective DOCX paragraphs and saves once on $entry with restoration $restored', async ({ entry, restored }) => {
     const f = files(entry, restored), first = await f.mount(), { host } = first;

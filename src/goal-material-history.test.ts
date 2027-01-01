@@ -273,6 +273,14 @@ it.each([
   expect(history.root.textContent).not.toContain('order');
 });
 
+it('says when only a newer version reads a record of the history list', async () => {
+  const root = document.body.appendChild(document.createElement('main'));
+  const mounted = mountGoalMaterialHistory(root, draftContext.selection.goalId, vi.fn(), async () => { throw 'later_version'; });
+  await flush();
+  expect(root.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
+  mounted.dispose();
+});
+
 it('gives each mounted History a separate visible label for its own editable Review ID', async () => {
   const histories = [openCatalog(), openCatalog()];
   await flush();

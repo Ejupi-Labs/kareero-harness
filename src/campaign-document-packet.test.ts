@@ -37,6 +37,18 @@ beforeEach(() => { root = document.createElement('main'); document.body.append(r
 afterEach(() => { controller?.dispose(); document.body.replaceChildren(); vi.useRealTimers(); });
 
 describe('campaign document packet', () => {
+  it.each(['review', 'present', 'save'] as const)('says when only a newer version reads the record at %s', async step => {
+    const { service } = setup(undefined, undefined, { packets: [receipt()] });
+    vi.mocked(service[step]).mockResolvedValue({ outcome: 'unavailable', later: true });
+    await flush();
+    const words = 'A newer version of Kareero saved this, so update Kareero to open it.';
+    expect(root.textContent).not.toContain(words);
+    if (step === 'present') button(`open-${id(6)}`).click();
+    else { choose(); button('start').click(); await flush(); if (step === 'save') button('save').click(); }
+    await flush();
+    expect(root.textContent).toContain(words);
+  });
+
   it('says beside a personal letter that Kareero cannot send it, when choosing it and in the saved packet', async () => {
     const letter = { ...file, fileVersionId: id(30), filename: 'Cover letter.docx', format: 'docx' as const, origin: 'generated', personalLetter: true };
     const letterMember: PacketMember = { role: 'cover_letter', fileVersionId: letter.fileVersionId, filename: letter.filename, contentDigest: letter.contentDigest };

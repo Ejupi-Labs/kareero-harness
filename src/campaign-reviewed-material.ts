@@ -1892,6 +1892,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       (result.ok && !!result.value?.review?.draft?.sectionMembership && draftReadUnavailable);
     if (result.ok && !draftReadUnavailable && savedDraft === previous) savedDraft = result.value;
     const feedback = draftSourceUnverified ? 'Original source could not be verified. Check the saved draft again.'
+      : !result.ok && isLaterVersion(result.reason) ? laterVersionWords
       : draftReadUnavailable ? 'The saved CV draft is unavailable. Try checking again.'
       : savedDraft ? 'The saved CV draft is available.' : 'There is no saved CV draft for this selection.';
     const origin = host?.ownerDocument.activeElement as HTMLElement | null;

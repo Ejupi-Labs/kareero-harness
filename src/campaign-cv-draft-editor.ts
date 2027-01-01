@@ -3088,7 +3088,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         return;
       }
     }
-    retainedFileFeedback = exact && reply?.document === null && reply.origin === null
+    retainedFileFeedback = !result.ok && isLaterVersion(result.reason) ? laterVersionWords
+      : exact && reply?.document === null && reply.origin === null
       ? 'No saved file was confirmed. You can check it again.'
       : 'This file save could not be checked. You can check it again.';
     quietFileResult = true;
@@ -3166,7 +3167,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       say(refused);
       render('refresh', 'file-check', false, preserve);
     } else {
-      const message = action === 'save' ? unconfirmedFile : 'This file save is unconfirmed. You can check it again.';
+      const message = action === 'save' ? unconfirmedFile
+        : !result.ok && isLaterVersion(result.reason) ? laterVersionWords
+        : 'This file save is unconfirmed. You can check it again.';
       if (preserve || fileProgress?.current?.() === false) {
         fileFeedback = message;
         record(message);

@@ -74,6 +74,39 @@ describe('a personal letter with contact details', () => {
   });
 });
 
+it('says when only a newer version reads the letter draft which is saved', async () => {
+  const review = draftFixture().review;
+  review.draft.request.kind = 'letter';
+  const root = host();
+  const editor = mountCampaignLetterEditor(root, { original: review, editable: true, onBack: vi.fn(),
+    makeRequestId: () => id(790), save: async () => ({ status: 'later_version' }) });
+  cleanup.push(editor.dispose);
+  const field = root.querySelector('textarea')!;
+  field.value = 'Dear team,';
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  await press(root, 'Save letter draft');
+  expect(root.textContent).toContain(`${laterVersionWords} Your wording is retained.`);
+  expect(field.value).toBe('Dear team,');
+});
+
+it.each(['the history', 'a check'])('says when only a newer version reads %s of the letter draft saves', async step => {
+  const review = draftFixture().review;
+  review.draft.request.kind = 'letter';
+  const input = { requestId: id(791), expectedParent: null, wording: emptyLetterWording() };
+  const root = host();
+  const editor = mountCampaignLetterEditor(root, { original: review, editable: false, onBack: vi.fn(), recovery: {
+    history: async () => step === 'the history' ? 'later_version' : { saves: [{ input, outcome: { status: 'pending' } }], nextBefore: null },
+    check: async () => ({ status: 'later_version' }), continue: async () => ({ status: 'unavailable' }) } });
+  cleanup.push(editor.dispose);
+  await press(root, 'View draft save history');
+  if (step === 'a check') {
+    const row = [...root.querySelectorAll('li button')][0] as HTMLButtonElement;
+    row.click();
+    await press(root, 'Check this draft save');
+  }
+  expect(root.textContent).toContain(laterVersionWords);
+});
+
 const revision: LetterRevision = (() => {
   const before = emptyLetterWording();
   return { id: id(720), original: draftFixture().review.operation, parent: null, ordinal: 1, author: 'local_person',
