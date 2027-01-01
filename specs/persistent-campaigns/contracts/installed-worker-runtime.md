@@ -44,23 +44,35 @@ The terminal worker and the installed Windows worker run the same turn. Only the
 
 A turn does this in order:
 
-1. Open the shared stores: the saved searches, the goals, the profile facts and, on Windows, the device files. When one cannot be read, do nothing else, hold no record, note the store and count the turn. A store which does not exist yet is not unreadable.
+1. Open the shared stores: the saved searches, the goals, the profile facts and, on Windows, the device files. When one cannot be read, or the searches [cannot be saved](#a-record-or-a-store), do nothing else, hold no record, note the store and count the turn. A store which does not exist yet is not unreadable.
 2. Do one step for found jobs. A job set which is held or cannot be read is passed over and the next one is tried in the same turn.
 3. When there was no such step, or it failed, run one due search. A plan which is held, damaged or behind a damaged earlier run is passed over and the next due plan is claimed.
 4. Do one mail turn. The mail turn returns no error to the worker.
 
-No error of one record ends the worker. After an error the shared stores are opened again. Only when all of them read does the error belong to the record, which is then held. A row which is not JSON is passed over by every query of the worker and by **Run settings**.
+No error of one record ends the worker. A row which is not JSON is passed over by every query of the worker and by **Run settings**. A search which has been claimed is made in the same turn, before anything else can end the turn; what was passed over on the way to it is held afterwards.
+
+### A record or a store
+
+After any error, of one record or of a whole query, a record is at fault only when all of this succeeds:
+
+- the shared stores open again;
+- every saved record of the searches can be read, and the pages of that store are sound, which is the check made before [a vacancy is passed by](delegated-gmail-mandate.md#the-hold);
+- a write to the saved searches, which changes nothing they hold, is committed.
+
+Otherwise nothing is held. Searches which do not read whole count as unreadable searches. Searches which read and cannot be saved, by a full disk, a folder which cannot be written or another program which keeps the file, are noted as searches which cannot be saved. Each such turn is counted like an unreadable one. The first check of a turn opens the stores only, so that a turn without an error reads no more than it needs.
 
 A posting whose model question is too long for a check is held for that one job as an assessment which is unavailable, and the turn goes on. The answer of a search which was claimed and cannot be saved is saved again up to three times within a few seconds, each time after reading the claim again. It is never searched again.
 
 ### Holds of searches and found jobs
 
-A hold names the campaign, the revision of its plan, the revision of its run settings and, for found jobs, the search which found them. The delay is 1, 2, 4, 8, 16, 32 and then 60 minutes, the same count as for [a mail check](delegated-gmail-mandate.md#the-hold). A hold ends after its delay, after one success or when the plan or its run settings change. One success sets the count back to zero. A restart keeps the count and the delay. A time before the hold was recorded means that the clock was corrected, and the hold is over. At most 64 holds are kept, and the one which ends first is dropped. A hold never permits a send, and losing one only makes the worker try sooner.
+A hold names the campaign, the revision of its plan, the revision of its run settings and, for found jobs, the search which found them. The delay is 1, 2, 4, 8, 16, 32 and then 60 minutes, the same count as for [a mail check](delegated-gmail-mandate.md#the-hold). A hold ends after its delay, after one success or when the plan or its run settings change. One success sets the count back to zero. A restart keeps the count and the delay. A time before the hold was recorded means that the clock was corrected, and the hold is over. At most 64 holds are kept, and the one which ends first is dropped. Whatever the file says, no hold lasts longer than 60 minutes from its own start. A hold never permits a send, and losing one only makes the worker try sooner.
+
+A search which may have reached the provider, and whose answer cannot be confirmed as saved, is noted in the hold of its plan as that, also when a store cannot be read just then. It is counted as a run and is not made again.
 
 ### When the worker ends
 
 - **Asked to stop.** The terminal worker is stopped by its person. The installed worker stops when its gate closes: paused, removed, or no longer the installed release.
-- **A shared store stays unreadable.** After eight unreadable turns in a row, with waits of 1, 2, 4 and then 5 minutes, about half an hour. Turns are counted and not the time, so a suspended computer is not a failure. A readable turn starts the count again. The terminal command then answers `store_unavailable` and exits as before.
+- **A shared store stays unreadable, or the searches cannot be saved.** After eight such turns in a row, with waits of 1, 2, 4 and then 5 minutes, about half an hour. Turns are counted and not the time, so a suspended computer is not a failure. A turn which ends well starts the count again. The terminal command then answers `store_unavailable` and exits as before.
 - **The request to stop cannot be heard.** The worker ends, because it could no longer be stopped.
 
 During a long wait the gate is checked at every ordinary interval, so a **Start** after a **Pause** does not find the earlier process still waiting. An unreadable application history only makes mail wait, as the [mail contract](delegated-gmail-mandate.md#what-cannot-be-read) states.
@@ -74,15 +86,16 @@ During a long wait the gate is checked at every ordinary interval, so a **Start*
 **Run settings** reads the report through the campaign controls. Under **Worker on this device** it shows:
 
 - for each hold of the campaign, that its search or the check of the jobs it found could not be done, when, when the worker tries again and that pausing and resuming the campaign tries at once. A time which has passed is never given as the next try;
-- a shared store which the running worker cannot read: the worker searches and sends nothing while this lasts;
-- mail which waits, and for an unreadable application history that no approval sends and what to do;
+- for a search whose answer could not be confirmed as saved, that it may have reached the provider, that it counts as a run and is not made again. It does not offer to try it sooner;
+- a shared store which the worker cannot read, or searches which it cannot save: it searches and sends nothing while this lasts, and what to check;
+- mail which waits, and for an unreadable application history that no approval sends and what to do. Where Kareero sees that no worker runs, these two are told as what happened before it ended. Where it cannot see that, no sentence says that a worker is still trying;
 - the number of saved search plans and of saved records of searches which cannot be read, and that nothing is searched or sent from them;
-- why the worker stopped and when. After an unreadable store it says that this worker sent nothing after that, to close and open Kareero and to start the worker again. On Windows, a worker which is not running and saved no reason is said to have ended without a recorded reason.
+- why the worker stopped and when. After an unreadable store it says that this worker sent nothing after that, to close and open Kareero and to start the worker again. On Windows, a worker which is not running and saved no reason is said to have ended without a recorded reason. A reason which this version does not know is said to be unknown to it.
 
 A new start of the worker removes the earlier reason. The Gmail approvals page adds the reason for a stopped worker to the background state of a campaign.
 
 ### Verification
 
-Two goals share one process. The first holds, one case at a time, a plan which is not JSON, a plan with an unknown field, a damaged search result, a changed search result, a damaged earlier run and a saved record which is not JSON. The second goal gets its page read, assessment and search and its mail turn, through the terminal worker and through a Windows gate which is stopped, busy or unreadable. A held record is not tried before its delay, also after a restart, and a success or a change of the run settings releases it. With a damaged goals file or facts file no record is held and the store is named. Seven unreadable turns do not end the worker, the eighth does, with its reason. A search whose answer cannot be saved at once is saved at a later try and claimed once. The renderer shows each hold, the waiting mail and each reason for the end.
+Two goals share one process. The first holds, one case at a time, a plan which is not JSON, a plan with an unknown field, a damaged search result, a changed search result, a damaged earlier run and a saved record which is not JSON. The second goal gets its page read, assessment and search and its mail turn, through the terminal worker and through a Windows gate which is stopped, busy or unreadable. A held record is not tried before its delay, also after a restart, and a success or a change of the run settings releases it. With a damaged goals file or facts file no record is held and the store is named. Seven unreadable turns do not end the worker, the eighth does, with its reason. A damaged part of the saved requests or of the saved runs holds no record and stops the searches. Searches which cannot be saved hold no record, are named, and work again at once when saving does. A busy device lock is not counted. A page read which fails holds its found jobs with a growing delay, also after a restart. A store which stops reading during a step holds nothing. A claimed search is made when a store fails right after the claim. An answer is saved beside a damaged earlier run. A search whose answer cannot be saved at once is saved at a later try and claimed once. The renderer shows each hold, the waiting mail and each reason for the end.
 
 This contract does not change what happens to a search, a page read or a message which is under way when the terminal worker is asked to stop, and it does not restart a worker which ended.
