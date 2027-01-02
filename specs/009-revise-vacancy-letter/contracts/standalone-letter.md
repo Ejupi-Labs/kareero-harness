@@ -63,7 +63,8 @@ Check exact echoed reference and pin against the still-active request before ren
 The page waits ten seconds for a List. The number of times a List checks the applicant and opens the packet and its five stores does not grow with the number of letters:
 
 - The first pass opens the packet once. It finds the claims, reads the letters which need no applicant and only names the personal ones.
-- When there are personal letters, Kareero checks their applicant once, opens the packet once more under that check and verifies every personal letter inside it, each with its own record, receipt and file. This order keeps the applicant outside the packet's store locks, as for Open.
+- When there are personal letters, Kareero checks their applicant once. Under that check it opens the writing directions once, for the directions of all these letters together, then opens the packet once more and verifies every personal letter inside it, each with its own record, receipt and file. This order keeps the applicant outside the packet's store locks, as for Open.
+- What a List holds while it reads does not grow with the number of different writing directions either. A system limit on how many stored files one person's programs can watch for changes must not leave a saved letter out.
 - A letter which fails its own verification is left out alone and makes the list incomplete.
 - When that second pass cannot finish its final custody check, because a store or the applicant changed while it read, Kareero reads it once more. A letter which was changed then fails alone. A second failure releases no personal letter and leaves the other rows.
 - A changed applicant releases no personal letter.
@@ -71,7 +72,7 @@ The page waits ten seconds for a List. The number of times a List checks the app
 
 The page accepts `unread` only as `true` beside `incomplete: true`. It then shows the rows and says: **Kareero ran out of time before it read every saved letter, so this list is incomplete. Choose Find saved letters to try again.**
 
-Acceptance: a native test with 32 personal letters of an invented applicant counts the same openings and applicant checks as with one, holds alone a letter changed during the read and releases no personal letter after the applicant changed. A native test which stops the time after some letters returns those and marks the rest unread. A page test shows the found rows with the words above.
+Acceptance: a native test with 32 personal letters of an invented applicant counts the same openings and applicant checks as with one, holds alone a letter changed during the read and releases no personal letter after the applicant changed. A native test with 32 personal letters, one prepared before any writing direction was saved and each of the others under a different revision, lists all of them and opens the writing directions as often as for one letter. Native tests which stop the time after some ordinary or personal letters return those and mark the rest unread. A page test shows the found rows with the words above.
 
 ### Read the words that were actually saved
 
