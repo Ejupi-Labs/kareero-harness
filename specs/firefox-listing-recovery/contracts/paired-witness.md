@@ -129,13 +129,15 @@ After `install` and after `rollback`, the [current-user installer](../../../tool
 
 Only two files change: the copy of the receiver and the installation record, which gets a new identifier and the identity of the new copy. The browser's registration, the pairing file, the admitted extension and the saved listings stay as they are. Nothing is written or created when no browser is paired, or when the copy is there and its recorded SHA-256 is that of the release.
 
-The installation counts whatever happens to the pairing. The exit code and the JSON on standard output are those of the installation. Words about the pairing go to standard error.
+A pairing which already has the release's receiver, with the other two files as recorded and as pairing would write them now, is left as it is without a word. This holds also while Kareero holds its data folder, and when a folder of the pairing is linked or shared.
+
+The installation counts whatever happens to the pairing. The exit code and the JSON on standard output are those of the installation. Words about the pairing go to standard error. When standard error is closed or cannot be written, those words are lost and nothing else changes; `status` says them again.
 
 ### Refused before any file changes
 
 - Kareero holds its data folder for longer than two seconds.
-- The installation record cannot be read or is damaged. Its identifier, browser, extension and registration path must be text, and the path must end as the registration of that browser does. The registration tool refuses such a record in `pair` and `unpair` too.
-- The folder of the copy or of the registration is linked or shared.
+- The installation record cannot be read or is damaged. The reason says so in words and names the record, or names what is wrong in it. Its identifier, browser, extension and registration path must be text, and the path must end as the registration of that browser does. The registration tool refuses such a record in `pair` and `unpair` too.
+- The data folder, the folder of the copy or the folder of the registration is shared, or is reached through a link. The reason names the link and says to put the real folder there. The registration tool gives the same reason in `pair` and `unpair`.
 - The release's receiver is not a trusted program for this computer.
 - The registration or the pairing file is missing, or one of the three recorded files was changed. Only the copy may be missing.
 - The pairing file or the registration is not what pairing would write now for this release and this data folder. A data folder which was copied elsewhere is one such case: the browser still starts the copy at the old path.
@@ -174,15 +176,18 @@ The commands use full paths. They carry `XDG_DATA_HOME` if it is set. For Chrome
 
 When the commands cannot reach the recorded registration, or the record cannot be read, the last part is instead: "To pair it again, move these files to another folder. Then use the pair command in INSTALL.txt:" followed by those of the record, the pairing file, the copy and the registration which exist. With an unreadable record the name is "Your browser", and the registrations of all four browsers at their usual places are listed.
 
-`status` writes nothing. While the recorded SHA-256 of the receiver is not that of the active release, it shows the same words with the reason "The pairing has the receiver of another release." It compares only the record with the release: a file of the pairing which was damaged later is found by the next `install`.
+A folder reached through a link stops the printed commands too, until the real folder is there again; the reason names it.
+
+`status` writes nothing. It reads the record and the three files and is silent when the pairing has the receiver of the active release and the other two files are as recorded. Otherwise it shows the same words, with the reason for what it found: a missing or changed file, a registration which does not fit, a linked folder, or "The pairing has the receiver of another release."
 
 A folder which is refused because it is shared is named with the `chmod` command which stops sharing it, without advice to run the last command again: after a rollback that would select the other release.
 
 ### Acceptance
 
 - Update and rollback give a paired Chrome and a paired Firefox the receiver of the active release, and the listing sent before is still confirmed.
-- Each refusal above leaves every file as it was, the installation ends with exit code 0 and the usual JSON, and the printed commands, or moving the listed files away and pairing, lead to a working pair.
+- Each refusal above leaves every file as it was, the installation ends with exit code 0 and the usual JSON, and the printed commands, or moving the listed files away and pairing, lead to a working pair once what the reason names is repaired.
+- The exit code and standard output are the same when standard error is closed, full or no longer read.
 - A stop before each file operation of the renewal, also two stops in a row, is healed by `unpair` and by a further renewal.
-- `status` warns after a renewal which could not be done, writes nothing, and is silent when the pairing is right or no browser is paired.
+- `status` warns after a renewal which could not be done, also when the copy is missing, writes nothing, and is silent when the pairing is right or no browser is paired.
 
-Verify with `tests/browser-pairing`, which uses temporary home folders and no real browser. On a pull request, `tests/desktop-distribution/linux_installed.py` compares the paired copy with the receiver of the installed release, with two real packages.
+Verify with `tests/browser-pairing`, which uses temporary home folders and no real browser. With two real packages of different revisions, `tests/desktop-distribution/linux_installed.py` also compares the paired copy with the receiver of the installed release. No workflow starts it; run it by hand as an ordinary user: `python3 -B tests/desktop-distribution/linux_installed.py EARLIER.tar.gz LATER.tar.gz`. It uses a temporary home folder of its own.
