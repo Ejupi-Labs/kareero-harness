@@ -128,8 +128,9 @@ fn private_file(path: &Path, bytes: &[u8]) {
 fn is_empty_and_takes_a_listing(root: &Path, at: &str) {
     let inbox = Inbox::new(root);
     let before = files(root);
-    assert_eq!(inbox.pending(), Ok(None), "{at}");
-    assert_eq!(inbox.for_goal(&id()), Ok(Vec::new()), "{at}");
+    // Compared inside, so that a failure prints no stored listing.
+    assert!(inbox.pending() == Ok(None), "{at}: not empty");
+    assert!(inbox.for_goal(&id()) == Ok(Vec::new()), "{at}: linked");
     assert!(files(root) == before, "{at}: a look wrote");
     takes_a_listing(root, at);
 }
