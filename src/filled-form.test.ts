@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mountApplicationDelivery, type ApplicationDelivery } from './application-delivery';
-import { earlierApplication, type ApplicationWays } from './application-ways';
+import { createWaysAdapter, earlierApplication, type ApplicationWays } from './application-ways';
 import { waysToApply } from './application-ways.test-fixture';
 import type { PacketReceipt } from './campaign-document-packet';
+import filledEntry from './filled-form-entry.fixture.json?raw';
 import type { FormAnswer } from './filled-form';
 import type { Invoke } from './local-goals';
 import { createNativeApplicationDelivery, createNativeApplicationReadiness } from './native-application-delivery';
 
+type Options = Parameters<typeof mountApplicationDelivery>[1];
 const id = (n: number) => '123e4567-e89b-42d3-a456-' + n.toString(16).padStart(12, '0');
 const digest = 'a'.repeat(64);
 const formDigest = 'b'.repeat(64);
@@ -111,7 +113,7 @@ function desktop(options: { system?: 'unsupported'; lasts?: number } = {}) {
     return waysToApply({ gmail: { state: 'ready' }, testPortal: { state: 'not_offered', attempt: 'none' },
       form: { state: filled ? 'filled' : kept ? 'attempt_recorded' : 'ready' },
       earlier: { complete: true, applications: kept ? [{ listed: 'form_page', goalId: id(3), goalTitle: null,
-        confirmed: false, packet: packet.operation }] : [] } });
+        confirmed: false, packet: packet.operation, ...(filled ? { filledOnly: true } : {}) }] : [] } });
   };
   return { native, call, ways, save };
 }
@@ -133,7 +135,7 @@ const advice = /apply on the site|submit it there yourself|still want to apply/i
 
 /** One window: the adapter keeps what it reviewed for as long as the window lives. */
 function page(at: Desktop, adapter: ApplicationDelivery =
-  createNativeApplicationDelivery(createNativeApplicationReadiness(at.call), at.call)) {
+  createNativeApplicationDelivery(createNativeApplicationReadiness(at.call), at.call), extra: Partial<Options> = {}) {
   close?.();
   root.replaceChildren();
   const announce = vi.fn();
@@ -141,7 +143,7 @@ function page(at: Desktop, adapter: ApplicationDelivery =
   let requests = 40;
   close = mountApplicationDelivery(root, { packet, deliver: adapter, announce, onReviewEmail, onBack: vi.fn(),
     onSetup: vi.fn(), ways: { read: async () => at.ways(), openPosting: async () => {} },
-    makeId: () => id(requests++) }).dispose;
+    makeId: () => id(requests++), ...extra }).dispose;
   return { adapter, announce, onReviewEmail };
 }
 
@@ -647,4 +649,83 @@ it.each([
   const { sentence } = earlierApplication(listed, id(3), { kind: 'documents', operation: packet.operation! });
   expect(sentence).toContain(words);
   expect(sentence.includes('Today')).toBe(!filledOnly);
+});
+
+const movedPosting = (found: 'changed' | 'closed'): Options['vacancyCheck'] => {
+  const check = { checkedAt: 1_798_000_000, recent: true, found, host: 'jobs.lever.co', sourceUrl: origin + '/synthetic' };
+  return { read: async () => check, check: async () => ({ ...check, result: found }) };
+};
+const byHand = /apply on the site|apply there|submit it there yourself|still want to apply/iu;
+
+it.each(['changed', 'closed'] as const)(
+  'advises nothing by hand while a submission may be running for a %s posting', async found => {
+    const at = desktop();
+    const extra = { vacancyCheck: movedPosting(found), deadlineMs: 20 };
+    const { adapter } = page(at, undefined, extra);
+    await fill();
+    at.native.next.submit = () => { at.native.busy = true; return new Promise(() => {}); };
+    await click('submit');
+    await vi.waitFor(() => expect(said()).toContain('unconfirmed'));
+    expect(root.textContent).not.toMatch(byHand);
+    // The check accepts the unchanged record.
+    await click('check');
+    expect(said()).toContain('Kareero may still be working');
+    expect(root.textContent).not.toMatch(byHand);
+    // On returning to the page, then after a reload which forgot the review.
+    page(at, adapter, extra);
+    await flush();
+    expect(said()).toContain('Kareero may still be working');
+    expect(root.textContent).not.toMatch(byHand);
+    page(at, undefined, extra);
+    await flush();
+    expect(said()).toContain('Kareero may still be working');
+    expect(root.textContent).not.toMatch(byHand);
+  });
+
+it('advises nothing by hand while the saved record has not been read', async () => {
+  const at = desktop();
+  at.native.next.get_companion_application_context = () => { throw new Error(); };
+  page(at, undefined, { vacancyCheck: movedPosting('changed') });
+  await flush();
+  expect(said()).toContain('could not check this application');
+  expect(root.textContent).toContain('The posting changed since Kareero read it');
+  expect(root.textContent).not.toMatch(byHand);
+});
+
+it('names the browser form page as the place which shows what became of a filled form', async () => {
+  const at = desktop();
+  const { adapter } = page(at);
+  await fill();
+  page(at, adapter);
+  await flush();
+  const ways = root.querySelector('.application-ways')!.textContent!;
+  expect(ways).toContain('Kareero has no record of submitting it. It is not confirmed as sent. ' +
+    'The browser form page of these saved documents shows what became of it.');
+  expect(ways).not.toContain('under Today');
+});
+
+const packetPage = { kind: 'documents' as const, operation: packet.operation! };
+const openable = { canOpen: () => true, open: () => {} };
+
+it('says where a filled form of other saved documents is stopped', () => {
+  const listed = { ...formEntry(otherDocuments), filledOnly: true };
+  const withButton = earlierApplication(listed, id(3), packetPage, openable);
+  expect(withButton.button).toBe('Open that browser form');
+  expect(withButton.sentence).toMatch(/The browser form page of those saved documents shows what became of it, and a form which was not submitted is stopped there\.$/u);
+  const without = earlierApplication(listed, id(3), packetPage);
+  expect(without.button).toBeNull();
+  expect(without.sentence).toContain(`It was filled in from the documents with Packet version ${otherDocuments.packetVersionId}.`);
+  expect(without.sentence).toContain('choose Review application channels on the saved documents of this job in this goal.');
+  expect(without.sentence).toContain('Where the page which opens offers Open that browser form, choose it.');
+  const elsewhere = earlierApplication({ ...listed, goalId: id(30), goalTitle: 'Synthetic second goal' }, id(3), packetPage);
+  expect(elsewhere.sentence).toContain('on the saved documents of this job in your goal “Synthetic second goal”.');
+});
+
+it('reads the entry of a filled form as the desktop sends it', async () => {
+  const entry = JSON.parse(filledEntry);
+  const ways = await createWaysAdapter(async () => waysToApply({
+    earlier: { complete: true, applications: [entry] } })).read(packetPage);
+  const { sentence } = earlierApplication(ways.earlier.applications[0], id(3), packetPage);
+  expect(sentence).toContain('Kareero has no record of submitting it.');
+  expect(sentence).not.toContain('under Today');
 });

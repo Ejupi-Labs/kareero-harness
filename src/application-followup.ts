@@ -19,6 +19,14 @@ const sentBy: Record<SentApplication['listed'], string> = {
   gmail_approvals: 'Sent through Gmail by an automatic approval.',
   form_page: 'Submitted with a browser form.',
 };
+// Kareero filled in such a form and did not submit it, so only the person's words are said.
+const reportedForm = {
+  submitted: 'Filled-in browser form. You reported that you submitted it yourself.',
+  not_sure: 'Filled-in browser form. You reported that you are not sure whether you submitted it.',
+  unreadable: 'Filled-in browser form. Kareero cannot read what you answered about it.',
+};
+const howSent = (item: SentApplication) =>
+  item.listed === 'form_page' && item.reported ? reportedForm[item.reported] : sentBy[item.listed];
 /** The screens which hold the records of Gmail and browser applications. */
 export type SentApplicationRecords = {
   /** Open the goal which holds the record of a Gmail application. */
@@ -162,7 +170,7 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
         const row = make('li');
         const name = make('p', (item.role ?? 'Saved job') + ' · ' + (item.goalTitle || 'Saved goal'));
         name.id = 'sent-application-' + index;
-        const state = make('p', sentBy[item.listed] + (item.confirmed ? ' Confirmed as sent.' : ' Not confirmed as sent.'));
+        const state = make('p', howSent(item) + (item.confirmed ? ' Confirmed as sent.' : ' Not confirmed as sent.'));
         state.id = name.id + '-state';
         row.append(name, state);
         if (records) {

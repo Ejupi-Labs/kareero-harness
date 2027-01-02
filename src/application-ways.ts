@@ -131,18 +131,32 @@ export function earlierApplication(listed: Listed, goalId: string, packet: Saved
   }
   const goal = listed.goalId === goalId ? 'this goal'
     : listed.goalTitle ? `your goal “${listed.goalTitle}”` : 'another goal';
+  const filledOnly = listed.listed === 'form_page' && !!listed.filledOnly;
   const place = {
     goal_applications: `It is listed under Applications of ${goal}.`,
     gmail_approvals: `It is listed under Manage Gmail approvals of ${goal}.`,
     test_portal_applications: 'It is a test portal attempt, listed under Applications.',
     form_page: (samePacket(listed, packet) ? 'The browser form of these saved documents was used for it.'
       : `A browser form of ${goal}, from other saved documents, was used for it.`) +
-      (listed.listed === 'form_page' && listed.filledOnly ? ' Kareero has no record of submitting it.'
-        : ' It is listed under Today, Applications.'),
+      (filledOnly ? ' Kareero has no record of submitting it.' : ' It is listed under Today, Applications.'),
     unlisted: `Kareero keeps this job reserved for ${goal}, and no list shows the attempt.`,
   }[listed.listed];
   const button = !samePacket(listed, packet) && links?.canOpen(listed) ? buttonLabels[listed.listed] : null;
-  return { sentence: place + (listed.confirmed ? ' It was confirmed as sent.' : ' It is not confirmed as sent.'), button };
+  const sent = listed.confirmed ? ' It was confirmed as sent.' : ' It is not confirmed as sent.';
+  const next = listed.listed === 'form_page' && filledOnly
+    ? becameOfForm(listed.packet.packetVersionId, samePacket(listed, packet), !!button, goal) : '';
+  return { sentence: place + sent + next, button };
+}
+
+/** Where a form which was only filled in shows what became of it, and is stopped. */
+function becameOfForm(version: string, own: boolean, button: boolean, goal: string) {
+  if (own) return ' The browser form page of these saved documents shows what became of it.';
+  const stopped = ', and a form which was not submitted is stopped there.';
+  if (button) return ' The browser form page of those saved documents shows what became of it' + stopped;
+  // A page without that button says how to reach one which has it.
+  return ` It was filled in from the documents with Packet version ${version}. Their browser form page shows ` +
+    `what became of it${stopped} To get there, choose Review application channels on the saved documents of ` +
+    `this job in ${goal}. Where the page which opens offers ${buttonLabels.form_page}, choose it.`;
 }
 
 type Options = {

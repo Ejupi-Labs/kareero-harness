@@ -264,9 +264,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const unchecked = () => unreadableStop() && !!panel && !panel.answer();
   // Native would refuse to place a new form.
   const withheld = () => !!state && (unfillable(state) || newFormStates.includes(state.kind) && (recorded() || unchecked()));
-  // A submission of these documents which was claimed, confirmed or not.
+  // A submission of these documents which was claimed, confirmed or not, or may be running.
   const claimed = (next: DeliveryState | null) => !!next && ('phase' in next
-    ? next.phase === 'uncertain' || next.phase === 'confirmed'
+    ? next.phase === 'uncertain' || next.phase === 'confirmed' || !!next.working
     // A submission without any answer may have been claimed; a refused one was not.
     : next.kind === 'placed' && !!pending && !refusal);
   // While this holds, no words advise applying again.
@@ -806,7 +806,9 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const checks = options.vacancyCheck;
   const noted = <Check extends VacancyCheck>(check: Check) => { vacancyMoved(check); return check; };
   const vacancy = checks && mountVacancyCheck(doc,
-    { campaignId: binding.campaignId, assessmentId: binding.assessmentId }, { applied, adapter: {
+    { campaignId: binding.campaignId, assessmentId: binding.assessmentId }, {
+    // Until the record is read, a submission of these documents may be running.
+    applied: () => !state || applied(), adapter: {
       read: async reference => noted(await checks.read(reference)),
       check: async reference => noted(await checks.check(reference)),
     } });

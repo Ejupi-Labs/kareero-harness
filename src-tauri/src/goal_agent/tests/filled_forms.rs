@@ -315,10 +315,25 @@ fn filled_only(job: &Job<'_>) -> Vec<bool> {
     .collect()
 }
 
+/// What the list under Today, Applications says that the person reported, for
+/// each browser form which it names.
+fn listed_reports(job: &Job<'_>) -> Vec<serde_json::Value> {
+    crate::goal_agent::sent_applications::read(job.root)
+        .unwrap()
+        .applications
+        .iter()
+        .map(|row| serde_json::to_value(row).unwrap())
+        .filter(|row| row["listed"] == "form_page")
+        .map(|row| row["reported"].clone())
+        .collect()
+}
+
 fn a_placed_form_and_a_corrected_answer(job: &Job<'_>) {
     let filled = job.fill(true);
     assert_eq!(job.answered(&filled), None);
+    assert!(listed_reports(job).is_empty());
     assert_eq!(job.stop(&filled, Answer::Submitted), Ok("uncertain"));
+    assert_eq!(listed_reports(job), ["submitted"]);
     assert_eq!(
         (job.rows(&filled), job.answered(&filled)),
         (1, Some(Answer::Submitted))
@@ -331,7 +346,9 @@ fn a_placed_form_and_a_corrected_answer(job: &Job<'_>) {
     assert_eq!(job.answers(&filled), 1);
     assert_eq!(job.stop(&filled, Answer::NotSure), Ok("uncertain"));
     assert_eq!((job.answers(&filled), job.rows(&filled)), (2, 1));
+    assert_eq!(listed_reports(job), ["not_sure"]);
     assert_eq!(job.stop(&filled, Answer::NotSubmitted), Ok("stopped"));
+    assert!(listed_reports(job).is_empty());
     assert_eq!((job.answers(&filled), job.rows(&filled)), (3, 0));
     assert_eq!(job.answered(&filled), Some(Answer::NotSubmitted));
     assert!(!job.reserved());
@@ -454,6 +471,8 @@ fn an_unreadable_report(job: &Job<'_>) {
     });
     let report = job.status(&filled).attempt.unwrap().report;
     assert!(matches!(report, Some(Reported::Unreadable)));
+    // The latest form comes first; those before it lost their reports to this test.
+    assert_eq!(listed_reports(job)[0], "unreadable");
     assert_eq!(
         job.stop(&filled, Answer::NotSubmitted),
         Err("mandate_unavailable")

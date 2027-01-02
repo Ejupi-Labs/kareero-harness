@@ -2821,7 +2821,9 @@ pub(crate) fn exercise_companion_claim(
             .applications
             .into_iter()
             .filter_map(|row| match row.record {
-                Record::FormPage { packet } => Some((row.confirmed, packet, row.role.is_some())),
+                Record::FormPage { packet, .. } => {
+                    Some((row.confirmed, packet, row.role.is_some()))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>()
