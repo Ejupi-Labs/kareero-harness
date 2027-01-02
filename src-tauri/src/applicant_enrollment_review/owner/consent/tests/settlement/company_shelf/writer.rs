@@ -1986,12 +1986,21 @@ fn finish_completes_a_saved_first_follow_without_following_again() {
     assert_eq!(list.press(SET_UP).1, Err(json!("unavailable")));
     assert!(list.everything() == saved, "a saved company was abandoned");
 
-    // A saved outcome which is not the one recorded for this first follow.
+    // A saved outcome which is not the one recorded for this first follow. It
+    // agrees with itself, so only the record of the first follow tells.
     let pair = pair_bytes(&list.database());
+    let mut other = input(&list.initial, list.goal);
+    other.request = follow.request();
+    other.reason = "Another synthetic reason".into();
+    let other = other.freeze().unwrap();
     edit_controlled_company_pair(&list.folder(), |rows| {
         rows.execute(
-            "UPDATE followed_company_follow_outcomes SET intent_digest=zeroblob(32)",
-            [],
+            "UPDATE followed_company_follows SET reason=?1",
+            [other.reason()],
+        )?;
+        rows.execute(
+            "UPDATE followed_company_follow_outcomes SET intent_digest=?1",
+            [other.intent_digest().as_slice()],
         )?;
         Ok(())
     });
