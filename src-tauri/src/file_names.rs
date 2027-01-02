@@ -131,7 +131,7 @@ mod tests {
         ] {
             let name = cv(&visible.repeat(60));
             let stem = name.strip_suffix("-CV.pdf").unwrap();
-            assert!(stem.len() >= visible.len() && stem.len() % visible.len() == 0);
+            assert!(stem.len() >= visible.len() && stem.len().is_multiple_of(visible.len()));
         }
         // One visible character which is longer than a name leaves the kind alone.
         assert!(cv(&format!("a{}", "\u{301}".repeat(140))) == "CV.pdf");
