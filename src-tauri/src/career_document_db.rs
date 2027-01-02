@@ -1,8 +1,11 @@
 //! Profile and leaf custody for the document-owned SQLite stores.
 use crate::{
-    stopped_save::end_stopped_save,
-    store_file::{StoreFile, directory_exists},
+    store_file::{StoreFile, Witness, directory_exists},
     vacancies::VacancyError,
+};
+use ordinary_store::{
+    first_save::{Found, OrdinaryStore},
+    save_durably,
 };
 use rusqlite::{Connection, OpenFlags};
 use std::{
@@ -164,29 +167,74 @@ fn open_access(
     open_guarded(root, leaf, writable, create, None, Some(kind), guard)
 }
 
-/// Only the original claim may create a previously absent Documents store.
-/// A competing creator requires a new decision about the destination.
+/// Only the original claim may create a previously absent Documents store, or
+/// fill the file which a stopped first save left. A competing creator requires a
+/// new decision about the destination.
 pub(crate) fn create_claimed_documents(
     root: &Path,
     leaf: &'static str,
     profile: (u64, u64),
 ) -> Result<BoundDatabase, VacancyError> {
     let guard = DOCUMENT_LOCK.lock().map_err(|_| VacancyError::store())?;
-    open_guarded(root, leaf, true, true, Some(profile), None, guard)?
-        .ok_or_else(VacancyError::store)
+    open_guarded(
+        root,
+        leaf,
+        true,
+        true,
+        Some(profile),
+        Some(StoreKind::Documents),
+        guard,
+    )?
+    .ok_or_else(VacancyError::store)
 }
 
-/// The application id of a store whose stopped save an ordinary open may end.
-/// Inspection custody and letter attempts keep refusing a leftover journal.
-fn application_id(kind: StoreKind) -> Option<i64> {
-    match kind {
-        StoreKind::Documents => Some(crate::career_documents::APP),
-        StoreKind::History => Some(crate::career_history_drafts::APP),
-        StoreKind::Packet => Some(crate::campaign_document_packet::APP),
-        StoreKind::Materials => Some(crate::campaign_materials::APP),
+/// A document store as the shared rule of the ordinary stores knows it, with the
+/// table of a new one and the format versions it opens. A leftover is rolled back
+/// only in a file of one of those versions. Inspection custody and letter attempts
+/// are not ordinary stores: they keep refusing an empty file and a leftover journal.
+fn ordinary(
+    kind: StoreKind,
+    leaf: &'static str,
+) -> Option<(OrdinaryStore<'static>, &'static str, &'static [i64])> {
+    let (application_id, table, opens): (_, _, &[i64]) = match kind {
+        StoreKind::Documents => (
+            crate::career_documents::APP,
+            crate::career_documents::SCHEMA,
+            crate::career_documents::VERSIONS,
+        ),
+        StoreKind::History => (
+            crate::career_history_drafts::APP,
+            crate::career_history_drafts::SCHEMA,
+            &[1],
+        ),
+        StoreKind::Packet => (
+            crate::campaign_document_packet::APP,
+            crate::campaign_document_packet::SCHEMA,
+            &[1],
+        ),
+        StoreKind::Materials => (
+            crate::campaign_materials::APP,
+            crate::campaign_materials::SCHEMA,
+            crate::campaign_materials::VERSIONS,
+        ),
         #[cfg(test)]
-        StoreKind::InspectionCustody | StoreKind::LetterAttempt => None,
-    }
+        StoreKind::InspectionCustody | StoreKind::LetterAttempt => return None,
+    };
+    let store = OrdinaryStore {
+        folder: "",
+        file_name: leaf,
+        application_id,
+        // The version of a first save.
+        versions: &[1],
+        owner_only: true,
+    };
+    Some((store, table, opens))
+}
+
+/// Whether the document store holds only a first save which did not finish. A
+/// reader then answers as it does for a store which does not exist.
+pub(crate) fn unfinished_first_save(root: &Path, leaf: &'static str, kind: StoreKind) -> bool {
+    ordinary(kind, leaf).is_some_and(|(store, ..)| store.look(root) == Found::UnfinishedFirstSave)
 }
 
 fn store_lock(kind: StoreKind) -> &'static Mutex<()> {
@@ -250,8 +298,19 @@ fn open_guarded(
             Ok(None)
         };
     }
-    if let Some(application_id) = kind.and_then(application_id) {
-        end_stopped_save(root, leaf, application_id).map_err(|_| VacancyError::store())?;
+    let ordinary = kind.and_then(|kind| ordinary(kind, leaf));
+    if let Some((store, _, opens)) = ordinary {
+        // A reader writes nothing and waits for nothing here, also while another
+        // process is still filling the file.
+        if !create && store.look(root) == Found::UnfinishedFirstSave {
+            return Ok(None);
+        }
+        OrdinaryStore {
+            versions: opens,
+            ..store
+        }
+        .end_stopped_save(root)
+        .map_err(|_| VacancyError::store())?;
     }
     for suffix in ["-wal", "-shm", "-journal"] {
         match fs::symlink_metadata(root.join(format!("{leaf}{suffix}"))) {
@@ -266,31 +325,36 @@ fn open_guarded(
     {
         return Err(VacancyError::store());
     }
-    let mut created = None;
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_file() && new_in_profile.is_none() => (),
-        Err(error) if error.kind() == ErrorKind::NotFound && !create => return Ok(None),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
+    let saved_here = match &ordinary {
+        Some((store, table, _)) if create => store
+            .create_and_identify(root, |db| db.execute(table, []).map(drop))
+            .map_err(|_| VacancyError::store())?,
+        _ => {
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_file() => (),
+                Err(error) if error.kind() == ErrorKind::NotFound && !create => return Ok(None),
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    let mut options = OpenOptions::new();
+                    options.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        options.mode(0o600);
+                    }
+                    match options.open(&path) {
+                        Ok(_) => (),
+                        Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
+                        Err(_) => return Err(VacancyError::store()),
+                    }
+                }
+                _ => return Err(VacancyError::store()),
             }
-            match options.open(&path) {
-                Ok(file) if new_in_profile.is_some() => created = Some(file),
-                Ok(_) => (),
-                Err(error)
-                    if error.kind() == ErrorKind::AlreadyExists && new_in_profile.is_none() => {}
-                Err(_) => return Err(VacancyError::store()),
-            }
+            None
         }
-        _ => return Err(VacancyError::store()),
-    }
-    // A claimed store must still be the file this call created exclusively.
+    };
+    // A claimed store must still be the file this call saved.
     let claimed = match new_in_profile {
-        Some(expected) => Some((expected, created.ok_or_else(VacancyError::store)?)),
+        Some(expected) => Some((expected, saved_here.ok_or_else(VacancyError::store)?)),
         None => None,
     };
     connect_bound(
@@ -451,23 +515,18 @@ fn connect_bound(
     leaf: &'static str,
     writable: bool,
     allow_empty: bool,
-    claimed: Option<((u64, u64), fs::File)>,
+    claimed: Option<((u64, u64), Witness)>,
     guard: MutexGuard<'static, ()>,
     #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
     original: Option<&std::fs::File>,
 ) -> Result<BoundDatabase, VacancyError> {
     let path = root.join(leaf);
     let witness = StoreFile::bind(root, leaf, true).map_err(|_| VacancyError::store())?;
-    if let Some((expected, file)) = claimed {
-        if witness.witness().map_err(|_| VacancyError::store())?.0 != expected
-            || !witness
-                .matches_handle(&file)
-                .map_err(|_| VacancyError::store())?
-        {
+    if let Some((expected, saved_here)) = claimed {
+        let found = witness.witness().map_err(|_| VacancyError::store())?;
+        if found.0 != expected || found != saved_here {
             return Err(VacancyError::store());
         }
-        // Close the creation handle before SQLite takes any advisory locks.
-        drop(file);
     }
     #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
     if let Some(first) = original {
@@ -508,7 +567,7 @@ fn connect_bound(
         return Err(VacancyError::store());
     }
     if writable {
-        db.pragma_update(None, "synchronous", "EXTRA")?;
+        save_durably(&db, "main")?;
         if leaf == crate::campaign_materials::FILE {
             overwrite_deleted_data(&db)?;
         }

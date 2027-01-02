@@ -14,7 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 
-pub(crate) use ordinary_store::pause::{self, Cut};
+pub(crate) use ordinary_store::pause::{self, Cut, Stop};
 pub(crate) mod first_stop;
 
 const DOCUMENTS: &str = "career-documents.sqlite3";
@@ -236,18 +236,28 @@ fn paused_save_child() {
 struct Paused(Child);
 impl Paused {
     fn start(root: &Path, leaf: &str, cut: Cut, goal: Option<Uuid>) -> Self {
+        Self::spawn("paused_save_child", root, leaf, (CUT, cut.name()), goal)
+    }
+    /// Run `child` of this module and wait until it is held.
+    fn spawn(
+        child: &str,
+        root: &Path,
+        leaf: &str,
+        held_at: (&str, &str),
+        goal: Option<Uuid>,
+    ) -> Self {
         let signals = tempfile::tempdir().unwrap();
         let signal = signals.path().join("paused");
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args([
                 "--exact",
-                "stopped_save::tests::paused_save_child",
+                &format!("stopped_save::tests::{child}"),
                 "--nocapture",
             ])
             .env(ROOT, root)
             .env(LEAF, leaf)
-            .env(CUT, cut.name())
+            .env(held_at.0, held_at.1)
             .env(SIGNAL, &signal)
             .stdout(Stdio::null());
         if let Some(goal) = goal {
@@ -258,7 +268,8 @@ impl Paused {
         while !signal.exists() {
             assert!(
                 child.0.try_wait().unwrap().is_none(),
-                "the child stopped before the {cut:?} cut of {leaf}"
+                "the child stopped before it was held in {leaf} at {}",
+                held_at.1
             );
             assert!(Instant::now() < deadline, "no pause for {leaf}");
             std::thread::sleep(Duration::from_millis(10));
@@ -419,18 +430,339 @@ fn reviewed_materials_open_again_after_a_killed_save() {
     }
 }
 
+const STOP: &str = "KAREERO_STOPPED_SAVE_STOP";
+
+/// An empty file of this user, as a first save leaves before its first page.
+fn empty_file(path: &Path) {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).unwrap();
+}
+
+/// A new store is held before and after it gets its name. The earlier stops are
+/// reached inside the file which was already under that name.
+fn fills_a_file(stop: Stop) -> bool {
+    !matches!(stop, Stop::BeforePublication | Stop::Published)
+}
+
+/// The first save of one store, made through the same public functions.
 #[test]
-fn a_stop_during_the_first_save_leaves_the_next_save_working() {
-    for cut in Cut::BOTH {
+fn paused_first_save_child() {
+    let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) else {
+        return;
+    };
+    let leaf = std::env::var(LEAF).unwrap();
+    let named = std::env::var(STOP).unwrap();
+    let stop = Stop::ALL
+        .into_iter()
+        .find(|stop| stop.name() == named)
+        .unwrap();
+    let goal = std::env::var(GOAL)
+        .ok()
+        .map(|goal| Uuid::parse_str(&goal).unwrap());
+    let signal = PathBuf::from(std::env::var_os(SIGNAL).unwrap());
+    // What the save needs is read first; then the store is as never saved.
+    let arm = || {
+        let store = root.join(&leaf);
+        if store.exists() {
+            fs::remove_file(&store).unwrap();
+        }
+        if fills_a_file(stop) {
+            empty_file(&store);
+        }
+        pause::arm_stop(&leaf, stop, &signal);
+    };
+    match leaf.as_str() {
+        DOCUMENTS => {
+            arm();
+            import(&root, "unfinished.pdf");
+        }
+        HISTORY => {
+            let input = history_input(&root, 1);
+            arm();
+            HistoryDraftStore::new(&root).save(input).unwrap();
+        }
+        PACKETS => {
+            let request = material_reviews(&root, goal.unwrap())
+                .remove(0)
+                .draft
+                .request;
+            let saved = packet::list_goal(&root, goal.unwrap(), None)
+                .unwrap()
+                .packets
+                .remove(0);
+            arm();
+            packet::Reviews::default()
+                .review(
+                    &root,
+                    request.campaign_id.unwrap(),
+                    request.assessment_id,
+                    &request.selection,
+                    saved.members(),
+                )
+                .unwrap();
+        }
+        MATERIALS => {
+            let request = another_letter(&root, goal.unwrap());
+            arm();
+            materials::Reviews::default()
+                .review(&root, request)
+                .unwrap();
+        }
+        other => panic!("unknown store {other}"),
+    }
+    panic!("the save finished without reaching its stop");
+}
+
+/// The bytes of a store and of its journal, where they are there.
+fn held(root: &Path, leaf: &str) -> [Option<Vec<u8>>; 2] {
+    [root.join(leaf), journal(root, leaf)].map(|path| fs::read(path).ok())
+}
+
+/// Kill the first save of `leaf` at every stop. Then `count` reads an empty list
+/// without writing, and the save which `save` makes is there.
+fn stop_every_first_save(
+    root: &Path,
+    leaf: &str,
+    goal: Option<Uuid>,
+    count: &dyn Fn() -> usize,
+    next_save: &dyn Fn() -> Box<dyn FnOnce()>,
+) {
+    for stop in Stop::ALL {
+        let at = stop.name();
+        // Taken from the store before the child removes it.
+        let save = next_save();
+        let child = Paused::spawn("paused_first_save_child", root, leaf, (STOP, at), goal);
+        assert_eq!(count(), 0, "{leaf} during a {at} first save");
+        child.kill();
+        let left = held(root, leaf);
+        assert_eq!(count(), 0, "{leaf} after a {at} stop");
+        // Windows and other systems alike: a read changes neither file.
+        assert!(
+            held(root, leaf) == left,
+            "{leaf} was written by a read: {at}"
+        );
+        save();
+        assert_eq!(count(), 1, "{leaf} after the next save: {at}");
+        no_sidecars(root, leaf);
+    }
+}
+
+#[test]
+fn a_stopped_first_save_of_the_documents_reads_as_empty_and_the_next_import_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    stop_every_first_save(
+        &root,
+        DOCUMENTS,
+        None,
+        &|| document_names(&root).len(),
+        &|| {
+            let root = root.clone();
+            Box::new(move || {
+                import(&root, "first.pdf");
+                assert_eq!(document_names(&root), ["first.pdf"]);
+            })
+        },
+    );
+}
+
+#[test]
+fn a_stopped_first_save_of_the_history_drafts_reads_as_empty_and_the_next_save_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    stop_every_first_save(&root, HISTORY, None, &|| history_drafts(&root), &|| {
+        let root = root.clone();
+        Box::new(move || {
+            let input = history_input(&root, 2);
+            let operation = input.operation_id.clone();
+            let drafts = HistoryDraftStore::new(&root);
+            drafts.save(input).unwrap();
+            let read = drafts.read_for_staging(&operation).unwrap().unwrap();
+            assert_eq!(read.accepted_row_ids.len(), 2);
+        })
+    });
+}
+
+#[test]
+fn a_stopped_first_save_of_the_packets_reads_as_empty_and_the_next_packet_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    let goal = Uuid::new_v4();
+    prepare_campaign(&root, goal);
+    stop_every_first_save(
+        &root,
+        PACKETS,
+        Some(goal),
+        &|| packet_count(&root, goal),
+        &|| {
+            let root = root.clone();
+            let request = material_reviews(&root, goal).remove(0).draft.request;
+            let saved = packet::list_goal(&root, goal, None)
+                .unwrap()
+                .packets
+                .remove(0);
+            Box::new(move || {
+                packet::Reviews::default()
+                    .review(
+                        &root,
+                        request.campaign_id.unwrap(),
+                        request.assessment_id,
+                        &request.selection,
+                        saved.members(),
+                    )
+                    .unwrap();
+            })
+        },
+    );
+}
+
+#[test]
+fn a_stopped_first_save_of_the_materials_reads_as_empty_and_the_next_review_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    let goal = Uuid::new_v4();
+    prepare_campaign(&root, goal);
+    stop_every_first_save(
+        &root,
+        MATERIALS,
+        Some(goal),
+        &|| material_reviews(&root, goal).len(),
+        &|| {
+            let root = root.clone();
+            let request = another_letter(&root, goal);
+            Box::new(move || {
+                let reviews = materials::Reviews::default();
+                let next = reviews.review(&root, request).unwrap();
+                reviews.save(&root, &next.operation).unwrap();
+            })
+        },
+    );
+}
+
+/// A newer Kareero may be stopped in its very first save. What it leaves is not
+/// rolled back by a version which does not open it.
+#[test]
+fn a_first_save_of_a_version_the_store_does_not_open_is_refused_unchanged() {
+    // The first version after those which each store opens.
+    for (leaf, unknown) in [(DOCUMENTS, 3), (HISTORY, 2), (PACKETS, 2), (MATERIALS, 8)] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let store = DocumentStore::new(root);
-        stop_a_save(root, DOCUMENTS, cut, None, &|| {
-            store.list_documents(None).is_ok()
-        });
-        import(root, "first.pdf");
-        assert_eq!(document_names(root), ["first.pdf"], "{cut:?}");
-        no_sidecars(root, DOCUMENTS);
+        let goal = Uuid::new_v4();
+        let needs_goal = matches!(leaf, PACKETS | MATERIALS);
+        if needs_goal {
+            prepare_campaign(root, goal);
+        }
+        let next_save: Box<dyn Fn() -> bool + '_> = match leaf {
+            DOCUMENTS => Box::new(|| {
+                let bytes = b"%PDF-1.7\nSynthetic next".to_vec();
+                let next = career_documents::inspect("next.pdf", bytes).unwrap();
+                DocumentStore::new(root)
+                    .import(
+                        &next,
+                        &next.metadata().token,
+                        &next.metadata().content_digest,
+                        "document",
+                        None,
+                        &Uuid::new_v4().to_string(),
+                    )
+                    .is_ok()
+            }),
+            HISTORY => {
+                let input = history_input(root, 1);
+                Box::new(move || HistoryDraftStore::new(root).save(input.clone()).is_ok())
+            }
+            PACKETS => {
+                let request = material_reviews(root, goal).remove(0).draft.request;
+                let saved = packet::list_goal(root, goal, None)
+                    .unwrap()
+                    .packets
+                    .remove(0);
+                Box::new(move || {
+                    packet::Reviews::default()
+                        .review(
+                            root,
+                            request.campaign_id.unwrap(),
+                            request.assessment_id,
+                            &request.selection,
+                            saved.members(),
+                        )
+                        .is_ok()
+                })
+            }
+            _ => {
+                let request = another_letter(root, goal);
+                Box::new(move || {
+                    materials::Reviews::default()
+                        .review(root, request.clone())
+                        .is_ok()
+                })
+            }
+        };
+        let reads = || match leaf {
+            DOCUMENTS => DocumentStore::new(root).list_documents(None).is_ok(),
+            HISTORY => HistoryDraftStore::new(root).list(None).is_ok(),
+            PACKETS => packet::list_goal(root, goal, None).is_ok(),
+            _ => materials::Reviews::default()
+                .list_goal(root, goal, None, None)
+                .is_ok(),
+        };
+        Paused::spawn(
+            "paused_first_save_child",
+            root,
+            leaf,
+            (STOP, Stop::PagesWritten.name()),
+            needs_goal.then_some(goal),
+        )
+        .kill();
+        let mut newer = fs::read(root.join(leaf)).unwrap();
+        newer[60..64].copy_from_slice(&u32::to_be_bytes(unknown));
+        fs::write(root.join(leaf), &newer).unwrap();
+        let left = held(root, leaf);
+        assert!(left.iter().all(Option::is_some), "{leaf}");
+        assert!(!reads(), "{leaf} was read");
+        assert!(held(root, leaf) == left, "{leaf} was changed by a reading");
+        assert!(!next_save(), "{leaf} was saved over");
+        assert!(held(root, leaf) == left, "{leaf} was changed by a saving");
+    }
+}
+
+/// An empty file which is not provably a first save of this user stays refused.
+#[test]
+fn an_empty_document_store_with_two_names_or_for_others_is_refused_unchanged() {
+    for leaf in [DOCUMENTS, HISTORY, PACKETS, MATERIALS] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let goal = Uuid::new_v4();
+        let refused = |case: &str| {
+            let read = match leaf {
+                DOCUMENTS => DocumentStore::new(root).list_documents(None).is_err(),
+                HISTORY => HistoryDraftStore::new(root).list(None).is_err(),
+                PACKETS => packet::list_goal(root, goal, None).is_err(),
+                _ => materials::Reviews::default()
+                    .list_goal(root, goal, None, None)
+                    .is_err(),
+            };
+            assert!(read, "{leaf} was read: {case}");
+            assert_eq!(fs::metadata(root.join(leaf)).unwrap().len(), 0, "{leaf}");
+        };
+        empty_file(&root.join(leaf));
+        let link = root.join("second-link");
+        fs::hard_link(root.join(leaf), &link).unwrap();
+        refused("a second link");
+        fs::remove_file(&link).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::Permissions::from_mode(0o644);
+            fs::set_permissions(root.join(leaf), mode).unwrap();
+            refused("readable by others");
+        }
     }
 }
 

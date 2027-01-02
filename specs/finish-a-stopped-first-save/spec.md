@@ -19,6 +19,7 @@ This specification states what Kareero must do. [Tasks](tasks.md) and [what is b
 Built:
 
 - The `ordinary-store` crate: the file checks, the header reader, the end of a stopped save, the publication of a new store, the three answers about one store, its creator and the one function for the save setting (FR-01 to FR-03, FR-05 except the choice of each caller in way 3, FR-07).
+- Saved documents, history drafts, document packets and reviewed materials: FR-04, FR-05, FR-08 and the save setting of FR-14, [after a stopped first save](../career-campaign-documents/plan.md#after-a-stopped-first-save).
 - The list of saved connections and the action marker: FR-04, FR-06, their part of FR-11 and of FR-14, and the durable rename of the marker. The desktop and `kareero-connection-secret` end their leftovers when they start.
 - The application follow-up and the portal passwords: FR-04, FR-05 and FR-14 for both. A new file is published complete, the passwords at format 2, a format 1 file still upgrades, and a removed password is still overwritten. The follow-up appears and saves, and the passwords are an empty list which takes a new one. The first record is put into a new file by saves of its own: one for a follow-up, several for a sign-in. A stop in one of those, or in any later save, leaves a journal beside a store, and a read beside it fails. The desktop and `kareero-cli` end such a save of either store when they start, so the page opens again after a restart; the next save to that store ends it too. That includes the second of the two saves with which earlier versions set up a password file.
 - The browser inbox: FR-04, FR-05 and FR-14. A new file is published complete, at format 1 as before, and an unfinished first save reads as an empty inbox and is filled by the next listing. The browser's helper, which runs on Linux only, answers that a listing is saved only after the save has committed. The first listing is put into a new inbox by a save of its own. A stop in it, or in any later save, leaves a journal beside a store, and a read beside it can fail. The desktop and `kareero-cli` end such a save when they start; the next save to the inbox ends it too. The browser whose send was stopped cannot settle that send yet, as [what a person sees](#what-a-person-sees) states.
@@ -26,7 +27,7 @@ Built:
 - Private notes on Linux: the note page says the state of a store which cannot be read, [sets up again](../exclude-employer/contracts/keep-a-private-experience.md#set-up-private-notes-again) after a stopped first save and finishes a later save which the start could not end, with the [shared words](contracts/words-after-a-stopped-first-save.md).
 - Application reports on Linux: Application history says the state of the reports which cannot be read, [sets up again](../record-prior-application/contracts/prior-application-history.md#set-up-application-reports-again) after a stopped first save and finishes a later save which the start could not end, with the same words.
 
-Not built: every other store of the table below behaves as described under [without the rule](#without-the-rule). There is no `recover_stopped_saves` and no table at start: `kareero-cli` (also the Linux campaign worker) ends the Agent history, the follow-up, the portal passwords and the browser inbox, the installed Windows campaign worker ends only the Agent history, and the desktop ends the Agent history, the two connection files, the follow-up, the portal passwords and the browser inbox, then starts the scheduler, then recovers the protected stores. The document stores keep their recovery on every opening and the Agent history its own. FR-08, FR-09, FR-10, FR-12, FR-13, FR-15 and FR-16 are not built, and FR-14 only for the stores named above. The page of followed companies does not offer to set up or finish its [protected store](#rules-which-stay) yet. [Panta](contracts/panta-first-use.md) keeps its present behaviour.
+Not built: every other store of the table below behaves as described under [without the rule](#without-the-rule). There is no `recover_stopped_saves` and no table at start: `kareero-cli` (also the Linux campaign worker) ends the Agent history, the follow-up, the portal passwords and the browser inbox, the installed Windows campaign worker ends only the Agent history, and the desktop ends the Agent history, the two connection files, the follow-up, the portal passwords and the browser inbox, then starts the scheduler, then recovers the protected stores. The document stores keep their recovery on every opening and the Agent history its own. FR-09, FR-10, FR-12, FR-13, FR-15 and FR-16 are not built, and FR-14 only for the stores named above. The page of followed companies does not offer to set up or finish its [protected store](#rules-which-stay) yet. [Panta](contracts/panta-first-use.md) keeps its present behaviour.
 
 ## Rules which stay
 
@@ -49,7 +50,7 @@ An ordinary store is a SQLite file in the application's data folder which Kareer
 
 ### Without the rule
 
-The connections now follow the rule, so their row describes earlier versions. Every other row still holds. The [follow-up, the portal passwords and the browser inbox](#what-is-built) follow it too and have no row here.
+The connections and the four document stores now follow the rule, so their rows describe earlier versions. Every other row still holds. The [follow-up, the portal passwords and the browser inbox](#what-is-built) follow it too and have no row here.
 
 | Store | Without the rule, after a stopped first save |
 | --- | --- |
@@ -97,13 +98,13 @@ An old empty marker or catalog does not prove that no connection action had star
 
 - **FR-09.** A process ends leftovers when it starts. One function, `recover_stopped_saves(root)`, keeps the present recovery of the Agent history and then ends an interrupted save in every store of the table below. It is called by the desktop, by `kareero-cli` (also the Linux campaign worker) before any command, and by the installed Windows campaign worker before its scheduler. A busy or unknown file stays unchanged and does not stop the next store.
 - **FR-10.** The desktop works in this order: data folder, ordinary stores, protected stores, Panta request history, scheduler, window. Today the scheduler starts before the protected stores.
-- **FR-11.** An opening for writing ends a leftover too, because SQLite does so. A read-only opening never does. The marker is never opened for writing in place, so only the function of FR-09 ends a journal beside it, and it does so before the marker is read or replaced. The four document stores keep their recovery on every opening. `kareero-connection-secret` opens the catalog without recovery, so it calls the crate's function for the marker and the catalog first.
+- **FR-11.** An opening for writing ends a leftover too, because SQLite does so. A read-only opening never does. The marker is never opened for writing in place, so only the function of FR-09 ends a journal beside it, and it does so before the marker is read or replaced. The four document stores keep their recovery on every opening, except that a reader leaves an unfinished first save as it is (FR-04): the [next save or the next start](../career-campaign-documents/plan.md#after-a-stopped-first-save) ends it. `kareero-connection-secret` opens the catalog without recovery, so it calls the crate's function for the marker and the catalog first.
 
 ### The stores
 
 Each row is ended at start-up. "Setting" is the change to the save setting of [a finished save](#a-finished-save-survives-a-power-cut). "Full" below means `synchronous=EXTRA` with `fullfsync=ON`.
 
-| Store file | Setting today | After | Why a finished save matters |
+| Store file | Setting before this specification | After | Why a finished save matters |
 | --- | --- | --- | --- |
 | `goals` | EXTRA | Full | The person's own work |
 | `goal-drafts` | EXTRA | Full | The person's own work |
@@ -182,7 +183,7 @@ No macOS job runs these tests. No text may promise anything for macOS about inte
 
 ## What a person sees
 
-These are the words once each part is built; today only the connections, the follow-up, the portal passwords and the browser inbox behave so. Ordinary stores need no new words for a first save. On Linux and Windows, after a stopped first save the list, form or button is the one of a first use. Nothing is promised here for macOS.
+These are the words once each part is built; today only the connections, the follow-up, the portal passwords, the browser inbox and the four document stores behave so. Ordinary stores need no new words for a first save. On Linux and Windows, after a stopped first save the list, form or button is the one of a first use. Nothing is promised here for macOS.
 
 | Store | What the person sees |
 | --- | --- |

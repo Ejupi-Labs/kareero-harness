@@ -15,7 +15,7 @@ use std::{
 use uuid::{Uuid, Variant};
 
 pub(crate) const APP: i64 = 0x4b484452;
-const SCHEMA: &str = "CREATE TABLE history_drafts(operation TEXT PRIMARY KEY NOT NULL,source_id TEXT NOT NULL,source_digest TEXT NOT NULL,mapping_digest TEXT NOT NULL,mapping TEXT NOT NULL,accepted TEXT NOT NULL) STRICT";
+pub(crate) const SCHEMA: &str = "CREATE TABLE history_drafts(operation TEXT PRIMARY KEY NOT NULL,source_id TEXT NOT NULL,source_digest TEXT NOT NULL,mapping_digest TEXT NOT NULL,mapping TEXT NOT NULL,accepted TEXT NOT NULL) STRICT";
 fn invalid() -> VacancyError {
     VacancyError::new("history_invalid")
 }
