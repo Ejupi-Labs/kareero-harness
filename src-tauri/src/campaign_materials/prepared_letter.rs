@@ -411,20 +411,6 @@ pub(crate) fn is_local_original(root: &Path, operation: &Operation) -> Result<bo
     Ok(local)
 }
 
-/// Whether a saved file's operation is a personal letter's: the reviewed
-/// original, or a Word file saved from a personal edit of it. Only for saying
-/// that Kareero cannot send the file; it grants no access to the letter.
-pub(crate) fn is_personal_letter(root: &Path, operation: &Operation) -> Result<bool, Error> {
-    validate_operation(operation)?;
-    let Some(bound) = store(root, false)? else {
-        return Ok(false);
-    };
-    let original = letter_draft::file_claims::original_of_file(&bound.db, operation)?;
-    let personal = has_letter_marker(&bound.db, original.as_ref().unwrap_or(operation))?;
-    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
-    Ok(personal)
-}
-
 /// Route an operation to the personal letter reader. An identity that another
 /// file family also holds is refused and reaches neither reader.
 pub(super) fn is_local(db: &Connection, operation: &Operation) -> Result<bool, Error> {

@@ -310,8 +310,13 @@ fn personal_and_ordinary_letters_stay_readable_in_every_storage_layout() {
                 .unwrap_or_else(|| panic!("{shape}: a letter left History"));
             assert_eq!(row.get("localLetter").is_some(), personal, "{shape}");
             assert!(row.get("draft").is_some(), "{shape}");
+            let origin = crate::career_documents::DocumentOrigin::Generated {
+                review_operation: operation.operation_id.to_string(),
+                review_digest: operation.review_digest.clone(),
+            };
             assert_eq!(
-                prepared_letter::is_personal_letter(root, operation),
+                crate::campaign_materials::saved_file::holder_of(root, &origin)
+                    .map(|holder| holder.is_some_and(|holder| holder.is_personal())),
                 Ok(personal),
                 "{shape}"
             );
