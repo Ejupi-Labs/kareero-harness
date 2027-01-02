@@ -131,6 +131,16 @@ impl NamedCheckInput {
     }
 }
 
+/// Why a confirmation which certainly stored nothing was refused.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SetupRefusal {
+    WatchLimit,
+    Busy,
+    Unverified,
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Serialize)]
 #[serde(
@@ -145,6 +155,13 @@ pub(crate) enum NamedEnrollmentResult {
         review_id: Uuid,
     },
     Pending {
+        review_id: Uuid,
+    },
+    NotSetUp {
+        review_id: Uuid,
+        cause: SetupRefusal,
+    },
+    Unfinished {
         review_id: Uuid,
     },
     Confirmed {

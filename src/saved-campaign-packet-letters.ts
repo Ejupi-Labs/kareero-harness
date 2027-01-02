@@ -16,7 +16,7 @@ type LetterPin = {
 };
 // A personal letter is one which Kareero cannot send.
 type LetterItem = { status: 'saved' | 'unavailable'; personal?: true; pin: LetterPin };
-type LetterList = { items: LetterItem[]; incomplete: boolean };
+type LetterList = { items: LetterItem[]; incomplete: boolean; unread?: true };
 type ReadLetters = ReturnType<typeof createNativeSavedPacketLetters>;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const keys = (value: unknown, ...expected: string[]): value is Record<string, unknown> =>
@@ -86,7 +86,9 @@ export function createNativeSavedPacketLetters(call: Invoke) {
     async list(reference: SavedPacketCvReference): Promise<LetterList | null> {
       try {
         const reply = await send(reference);
-        if (!keys(reply, 'state', 'reference', 'items', 'incomplete') || reply.state !== 'listed' ||
+        const unread = object(reply) && Object.hasOwn(reply, 'unread');
+        if (!keys(reply, 'state', 'reference', 'items', 'incomplete', ...unread ? ['unread'] : []) ||
+            reply.state !== 'listed' || unread && (reply.unread !== true || reply.incomplete !== true) ||
             !exactSavedPacketValue(reply.reference, reference) || typeof reply.incomplete !== 'boolean' ||
             !Array.isArray(reply.items) || reply.items.length > 32) return null;
         const origins = new Set<string>(), versions = new Set<string>();
@@ -99,7 +101,7 @@ export function createNativeSavedPacketLetters(call: Invoke) {
           origins.add(item.pin.origin.operationId); versions.add(item.pin.document.fileVersionId);
           items.push({ status: item.status, pin: structuredClone(item.pin), ...personal ? { personal: true as const } : {} });
         }
-        return { items, incomplete: reply.incomplete };
+        return { items, incomplete: reply.incomplete, ...unread ? { unread: true as const } : {} };
       } catch { return null; }
     },
     async open(reference: SavedPacketCvReference, pin: LetterPin, personal = false): Promise<ReviewedLetterFile | null> {
@@ -207,7 +209,8 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
       }
       list.append(row);
     }
-    listStatus = result.incomplete ? 'Some saved letter evidence could not be verified. This list may be incomplete.'
+    listStatus = result.unread ? 'Kareero ran out of time before it read every saved letter, so this list is incomplete. Choose Find saved letters to try again.'
+      : result.incomplete ? 'Some saved letter evidence could not be verified. This list may be incomplete.'
       : result.items.length ? 'Saved letters are listed separately from this packet.' : 'No separate saved letters were found for this packet.';
     status.textContent = listStatus;
   }

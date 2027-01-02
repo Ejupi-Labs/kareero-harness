@@ -183,6 +183,34 @@ it.each([
   expectNoEffects(view);
 });
 
+const outOfTime = 'Kareero ran out of time before it read every saved letter, so this list is incomplete. Choose Find saved letters to try again.';
+
+it('shows the letters found before time ran out and says that some are missing', async () => {
+  const data = fixture('ordinary');
+  const reader = vi.fn<Invoke>().mockResolvedValueOnce({ ...data.listed, unread: true })
+    .mockResolvedValueOnce({ ...data.listed, items: [], unread: true }).mockResolvedValueOnce(data.listed);
+  const view = await enter('Agent', data, reader);
+  await view.click(view.button(label));
+  expect(opens(view.host)).toHaveLength(2);
+  expect(view.host.textContent).toContain(outOfTime);
+  await view.click(view.button(label));
+  expect(opens(view.host)).toEqual([]);
+  expect(view.host.textContent).toContain(outOfTime);
+  expect(view.host.textContent).not.toContain('No separate saved letters');
+  await view.click(view.button(label));
+  expect(view.host.textContent).not.toContain(outOfTime);
+  expect(view.host.textContent).toContain('This list may be incomplete.');
+  expectNoEffects(view);
+});
+
+it.each([{ unread: false }, { unread: true, incomplete: false }])('refuses a list marked %o', async mark => {
+  const data = fixture('ordinary');
+  const view = await enter('Agent', data, vi.fn<Invoke>().mockResolvedValueOnce({ ...data.listed, ...mark }));
+  await view.click(view.button(label));
+  expect(opens(view.host)).toEqual([]);
+  expect(view.host.textContent).toContain('Saved letters could not be verified.');
+});
+
 it.each(['mixed', 'historical', 'draft'] as const)('does not open the separate letter reader from a %s packet', async mode => {
   const reader = vi.fn<Invoke>();
   const view = await enter('Agent', fixture(mode), reader);

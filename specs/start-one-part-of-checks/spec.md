@@ -11,7 +11,7 @@ A work branch usually changes one area, while a manual start of the Checks workf
 | --- | --- |
 | `linux` | `linux-native`, `linux-lint`, `linux-saved-criteria-count` |
 | `windows` | `windows-arm64`, `windows-script-tests` |
-| `accounts` | `applicant-account-part`, `applicant-account` |
+| `accounts` | `applicant-account-programs`, `applicant-account-part`, `applicant-account` |
 | `interface` | `interface-tests-linux`, `every-test-is-run` |
 | `others` | `linux-installed-applicant`, `script-tests`, `retained-cv-tests`, `ordinary-saved-pages-arm64` |
 

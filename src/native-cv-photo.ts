@@ -87,7 +87,8 @@ function validPreviewPng(value: unknown, photo: Pick<CvPhoto, 'width' | 'height'
 type ReadyPhotoState = Extract<CvPhotoState, { outcome: 'ready' }>;
 type Action = { kind: 'open' } | { kind: 'stage'; generation: string | null; source: 'choose' | 'edit' } |
   { kind: 'change'; generation: string | null; requestId: string; change: CvPhotoChange } |
-  { kind: 'check'; generation: string | null; requestId: string } | { kind: 'cancel'; token: string } | { kind: 'retire' };
+  { kind: 'check'; generation: string | null; requestId: string } | { kind: 'cancel'; token: string } | { kind: 'retire' } |
+  { kind: 'finish'; generation: string };
 type ChangeAction = Extract<Action, { kind: 'change' }>;
 type Intent = { action: ChangeAction; predecessor: CvPhotoState; selection: CvPhoto | null; previewPng: string | null };
 const unavailable = () => Error('Photo operation unavailable');
@@ -251,6 +252,14 @@ export function createCvPhotoService(preview: CvLayoutPreview, editorId: string,
       try {
         void call(structuredClone({ editorId, composition, action: { kind: 'retire' } })).catch(() => undefined);
       } catch { /* Retirement remains local even if native delivery is unavailable. */ }
+    },
+    // The page has already retired this service, and nothing waits for the
+    // answer: without it the picture stays and the next visit says so.
+    finish(generation) {
+      if (!validPhotoId(generation)) return;
+      try {
+        void call(structuredClone({ editorId, composition, action: { kind: 'finish', generation } })).catch(() => undefined);
+      } catch { /* As above. */ }
     },
   };
 }
