@@ -129,14 +129,16 @@ After `install` and after `rollback`, the [current-user installer](../../../tool
 
 Only two files change: the copy of the receiver and the installation record, which gets a new identifier and the identity of the new copy. The browser's registration, the pairing file, the admitted extension and the saved listings stay as they are. Nothing is written or created when no browser is paired, or when the copy is there and its recorded SHA-256 is that of the release.
 
-A pairing which already has the release's receiver, with the other two files as recorded and as pairing would write them now, is left as it is without a word. This holds also while Kareero holds its data folder, and when a folder of the pairing is linked or shared.
+A pairing which already has the release's receiver, with the other two files as recorded and as pairing would write them now, is left as it is without a word. This holds also while Kareero holds its data folder, and for Chrome, Chromium and Edge when a folder of the pairing is linked or shared: they keep working.
+
+The Firefox receiver refuses to start when a folder which leads to the record, the copy, the pairing file or the registration is linked or shared. `install`, `rollback` and `status` then give the reason although the copy is right, and change no folder: "Firefox cannot send listings to Kareero: its receiver, the program which passes your listings to Kareero, refuses a folder of the pairing. The pairing is kept, and Kareero itself is ready to use." followed by "Reason:" and the folder with what to do about it. Pairing again is not needed and is not advised.
 
 The installation counts whatever happens to the pairing. The exit code and the JSON on standard output are those of the installation. Words about the pairing go to standard error. When standard error is closed or cannot be written, those words are lost and nothing else changes; `status` says them again.
 
 ### Refused before any file changes
 
 - Kareero holds its data folder for longer than two seconds.
-- The installation record cannot be read or is damaged. The reason says so in words and names the record, or names what is wrong in it. Its identifier, browser, extension and registration path must be text, and the path must end as the registration of that browser does. The registration tool refuses such a record in `pair` and `unpair` too.
+- The installation record cannot be read or is damaged. The reason says so in words and names the record, or names what is wrong in it. A link where a file belongs, and a registration path which no file can have, are said in words with the path. Its identifier, browser, extension and registration path must be text, and the path must end as the registration of that browser does. The registration tool refuses such a record in `pair` and `unpair` too.
 - The data folder, the folder of the copy or the folder of the registration is shared, or is reached through a link. The reason names the link and says to put the real folder there. The registration tool gives the same reason in `pair` and `unpair`.
 - The release's receiver is not a trusted program for this computer.
 - The registration or the pairing file is missing, or one of the three recorded files was changed. Only the copy may be missing.
@@ -174,11 +176,11 @@ When the renewal cannot be done:
 
 The commands use full paths. They carry `XDG_DATA_HOME` if it is set. For Chrome, Chromium and Edge they carry `CHROME_CONFIG_HOME` with the recorded configuration folder, unless that folder is `~/.config` and neither `CHROME_CONFIG_HOME` nor `XDG_CONFIG_HOME` is set.
 
-When the commands cannot reach the recorded registration, or the record cannot be read, the last part is instead: "To pair it again, move these files to another folder. Then use the pair command in INSTALL.txt:" followed by those of the record, the pairing file, the copy and the registration which exist. With an unreadable record the name is "Your browser", and the registrations of all four browsers at their usual places are listed.
+When the commands cannot reach the recorded registration, the recorded registration of Chrome, Chromium or Edge is outside the present home folder and its configuration folder is not `CHROME_CONFIG_HOME` (the commands would pair the browser of that other home), or the record cannot be read, the last part is instead: "To pair it again, move these files to another folder. Then use the pair command in INSTALL.txt:" followed by those of the record, the pairing file, the copy and the registration which exist. With an unreadable record the name is "Your browser", and the registrations of all four browsers at their usual places are listed.
 
-A folder reached through a link stops the printed commands too, until the real folder is there again. The warning or the refused command names the link.
+A folder reached through a link stops the printed commands too, until the real folder is there again. The warning or the refused command names the link and says to put the real folder there, and nothing else: another path to the same folder is refused for a browser which is already paired.
 
-`status` writes nothing. It reads the record and the three files and is silent when the pairing has the receiver of the active release and the other two files are as recorded. Otherwise it shows the same words, with the reason for what it found: a missing or changed file, a registration which does not fit, a linked folder, or "The pairing has the receiver of another release."
+`status` writes nothing. It reads the record and the three files and is silent when the pairing has the receiver of the active release and the other two files are as recorded, except for the Firefox folders above. Otherwise it shows the same words, with the reason for what it found: a missing or changed file, a registration which does not fit, a linked folder, or "The pairing has the receiver of another release."
 
 A folder which is refused because it is shared is named with the `chmod` command which stops sharing it, without advice to run the last command again: after a rollback that would select the other release.
 
@@ -189,5 +191,8 @@ A folder which is refused because it is shared is named with the `chmod` command
 - The exit code and standard output are the same when standard error is closed, full or no longer read.
 - A stop before each file operation of the renewal, also two stops in a row, is healed by `unpair` and by a further renewal.
 - `status` warns after a renewal which could not be done, also when the copy is missing, writes nothing, and is silent when the pairing is right or no browser is paired.
+- With a right copy behind a linked or shared folder, `install` and `status` give the reason for Firefox and say nothing for Chrome.
+- A registration recorded below another home folder gets the list of files to move, not the commands.
+- The folder of the old copy is flushed between removing that copy and replacing the record.
 
 Verify with `tests/browser-pairing`, which uses temporary home folders and no real browser. With two real packages of different revisions, `tests/desktop-distribution/linux_installed.py` also compares the paired copy with the receiver of the installed release. No workflow starts it; run it by hand as an ordinary user: `python3 -B tests/desktop-distribution/linux_installed.py EARLIER.tar.gz LATER.tar.gz`. It uses a temporary home folder of its own.
