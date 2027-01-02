@@ -322,7 +322,9 @@ it.each(entries)('checks an uncertain save after cold entry on the same %s bindi
   close.focus(); close.click();
   expect(document.activeElement).toBe(cvControl(host, 'compare-layouts'));
   expect(cvControl(host, 'file-saved').textContent).toContain(receipt.document.fileVersionId);
-  expect(f.requests.slice(2)).toEqual(Array(7).fill([check, f.input]));
+  // The press which opens the layouts reads the latest wording save first.
+  expect(f.requests.slice(2)).toEqual([...Array(7).fill([check, f.input]),
+    ['campaign_cv_wording', { action: 'latest', binding: view.binding }]]);
   dispose();
 });
 
@@ -550,7 +552,9 @@ it.each(entries)('compares the same saved CV through both real entries starting 
       const initial = panel();
       expect(labelled<HTMLInputElement>(initial, 'input[type="radio"]', 'Plain').checked).toBe(true);
       orderedWords(initial);
-      expect(f.requests).toHaveLength(prior);
+      // The press which opens the layouts reads the latest wording save first.
+      const latest = ['campaign_cv_wording', { action: 'latest', binding: head.binding }];
+      expect(f.requests.slice(prior)).toEqual([latest]);
       await press(labelled<HTMLInputElement>(initial, 'input[type="radio"]', 'Graphical'));
       const widths = labelled<HTMLSelectElement>(panel(), 'select', 'Column widths');
       expect([...widths.options].map(option => [option.value, option.textContent?.trim()])).toEqual([
@@ -566,16 +570,18 @@ it.each(entries)('compares the same saved CV through both real entries starting 
         expect(placement.options[index + 1].textContent).toMatch(new RegExp(`\\b${index + 2}\\b`));
       }
       placement.selectedIndex = 1; placement.dispatchEvent(new Event('change', { bubbles: true })); await flushRestore();
-      expect(f.requests).toHaveLength(prior);
+      expect(f.requests.slice(prior)).toEqual([latest]);
       f.previewLayout.mockResolvedValueOnce(structuredClone(reply));
       await press(named(panel(), 'Preview layout'));
       const comparison = panel();
-      const editorId = (f.requests[prior + 1]?.[1] as { editorId?: string })?.editorId;
+      const editorId = (f.requests[prior + 2]?.[1] as { editorId?: string })?.editorId;
       expect(editorId).toEqual(expect.any(String));
       const open = { editorId, composition: request, action: { kind: 'open' } };
       const retire = { ...open, action: { kind: 'retire' } };
-      expect(f.requests.slice(prior)).toEqual([[compareLayout, request], ['campaign_cv_photo', open]]);
-      expect(call.mock.calls.slice(reads)).toEqual([[compareLayout, { input: request }], ['campaign_cv_photo', { input: open }]]);
+      expect(f.requests.slice(prior)).toEqual([latest, [compareLayout, request], ['campaign_cv_photo', open]]);
+      const latestCall = [latest[0], { input: latest[1] }];
+      expect(call.mock.calls.slice(reads)).toEqual([latestCall, [compareLayout, { input: request }],
+        ['campaign_cv_photo', { input: open }]]);
       expect(comparison.textContent).toMatch(/2[,.\s]?473\s*bytes/iu);
       const readingOrder = [...comparison.querySelectorAll<HTMLElement>('summary')].find(summary => summary.textContent?.trim() === 'Reading order');
       expect(readingOrder).toBeDefined();
@@ -600,14 +606,16 @@ it.each(entries)('compares the same saved CV through both real entries starting 
       orderedWords(panel());
       await press(named(panel(), 'Back to CV'));
       expect(call.mock.calls.slice(reads)).toEqual([
-        [compareLayout, { input: request }], ['campaign_cv_photo', { input: open }], ['campaign_cv_photo', { input: retire }],
+        latestCall, [compareLayout, { input: request }], ['campaign_cv_photo', { input: open }],
+        ['campaign_cv_photo', { input: retire }], latestCall,
       ]);
       expect(agentCall.mock.calls).toHaveLength(sessionReads);
       expect(agentCall.mock.calls.every(([command]) => command === 'get_goal_agent_session')).toBe(true);
     } finally { dispose(); }
   }
   expect(f.requests.map(([name]) => name)).toEqual([
-    compareLayout, 'campaign_cv_photo', 'campaign_cv_photo', compareLayout, 'campaign_cv_photo', 'campaign_cv_photo',
+    'campaign_cv_wording', compareLayout, 'campaign_cv_photo', 'campaign_cv_photo', 'campaign_cv_wording',
+    'campaign_cv_wording', compareLayout, 'campaign_cv_photo', 'campaign_cv_photo', 'campaign_cv_wording',
   ]);
   expect(f.presentFile).not.toHaveBeenCalled(); expect(f.saveFile).not.toHaveBeenCalled(); expect(f.checkFile).not.toHaveBeenCalled();
   expect(f.previewLayout).toHaveBeenCalledTimes(2);

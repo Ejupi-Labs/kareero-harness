@@ -155,7 +155,10 @@ it('returns to the same historical CV, then finds a second same-byte file after 
     expect(call.mock.calls.filter(([command]) => command === 'preview_campaign_cv_layout'))
       .toEqual(Array.from({ length: 3 }, () => ['preview_campaign_cv_layout', previewInput]));
     expect(call.mock.calls.every(([command]) => ['list_campaign_materials', 'read_campaign_cv_draft',
-      'preview_campaign_cv_layout', 'campaign_cv_photo', graphCommand].includes(command))).toBe(true);
+      'preview_campaign_cv_layout', 'campaign_cv_photo', 'campaign_cv_wording', graphCommand].includes(command))).toBe(true);
+    // The only wording command is the read which comes before the layouts open.
+    expect(call.mock.calls.filter(([command]) => command === 'campaign_cv_wording')
+      .map(([, args]) => (args?.input as { action: string }).action)).toEqual(['latest']);
     expect(call.mock.calls.filter(([command]) => command === 'campaign_cv_photo').map(([, args]) =>
       (args?.input as { action: { kind: string } }).action.kind)).toEqual(['open', 'retire']);
     expect(first).toEqual(frozen);
