@@ -52,7 +52,9 @@ Measured for the storage work alone, with SQLite 3.54 and this store's table on 
 ### When the person leaves the page
 
 - A removed picture stays while the person compares layouts. Changing appearance, widths or placement and **Preview layout** are not leaving. The page is left with **Back to CV**, or when Kareero closes the comparison to show something else.
-- The page then sends one `finish` request with the generation of the removal, only for a removal whose sentence it has shown. The native side deletes only while the latest edit of that CV is still that removal. It needs no open editor and no current source, and it does nothing when a newer editor of the same CV is already open.
+- The page then sends one `finish` request with the generation of the removal, only for a removal whose sentence it has shown. The native side deletes only while the latest edit of that CV is still that removal. It needs no open editor and no current source, and it does nothing when a newer editor of the same CV is already open. An editor which opens between two deletions stops the rest.
+- Asking for any photo change takes the removal back at once, before the answer arrives. Leaving during an Undo, or after an Undo which was refused or unanswered, sends no `finish` request. The page sends it again only when a later answer shows that the removal is still current and the page has said the later sentence again.
+- Only the editors of the same running Kareero are seen. With the same CV open in two of them, leaving the comparison in one deletes the copy while the other still offers Undo. That Undo is then refused, and **Check photo change** shows the current choice.
 - If the request never arrives, because the window was closed or the page reloaded, or the deletion cannot be saved, the picture stays, Undo works and the next visit shows the later sentence.
 - A removal made with an earlier version keeps its Undo until the page has shown that sentence and the person leaves. After a finished removal no Undo is offered, also by an earlier Kareero.
 
@@ -65,9 +67,9 @@ Measured for the storage work alone, with SQLite 3.54 and this store's table on 
 
 Each picture leaves in a save of its own, and Kareero waits 150 ms between two of them, because another process waits at most 500 ms for this store. One such save should hold it for at most 300 ms with the largest photo. A slower measurement calls for overwriting the pixels in parts of 4 MB, one save each, before the row is deleted.
 
-Measured for the storage work alone, with SQLite 3.54 and this store's table on a Linux computer with a solid state disk: one save which deletes the largest photo took 0.26 to 0.3 s, just within that limit. A slower disk takes longer. The time of the whole save in an installed build, on Windows and on macOS is not measured.
+Measured for the storage work alone, with SQLite 3.54 and this store's table on a Linux computer with a solid state disk: one save which deletes the largest photo took 0.26 to 0.3 s, just within that limit. A slower disk takes longer, and a save from another process which waits more than 500 ms is then refused. Each leftover can cause this at most once. The time of the whole save in an installed build, on Windows and on macOS is not measured.
 
-Verify: Remove, change the widths, preview, Undo: the photo is back. Remove and leave: no copy for this CV remains and Undo is no longer offered. Closing the window right after Remove keeps the photo, and the next visit says so. A removal made with an earlier version keeps its Undo until the sentence was shown and the person leaves. Old unused photos are cleared after the window opens, one for each save, no Undo photo among them, and a save from another connection during the clean-up succeeds.
+Verify: Remove, change the widths, preview, Undo: the photo is back. Remove, then Undo which is refused or still unanswered, then leave: the copy is kept. Remove and leave: no copy for this CV remains and Undo is no longer offered. Closing the window right after Remove keeps the photo, and the next visit says so. A removal made with an earlier version keeps its Undo until the sentence was shown and the person leaves. Old unused photos are cleared after the window opens, one for each save, no Undo photo among them, and a save from another connection during the clean-up succeeds. The start of the application runs that clean-up, and it pauses after each picture.
 
 ## Review, file and history
 
