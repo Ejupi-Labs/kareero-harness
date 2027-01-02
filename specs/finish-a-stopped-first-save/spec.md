@@ -155,6 +155,8 @@ Confirming a goal draft is not covered by FR-15. Cutting one journal before the 
 
 FR-14 adds one folder sync for a store which used FULL. FR-15 adds one flush to each save on Windows and macOS. Before the change is merged, the time of a save is measured for each changed store, and on Windows after the change to SQLite.
 
+Measured once for the follow-up and the portal passwords, through each store's own functions, on a Linux computer (64-bit ARM with ten processors, an NVMe disk and btrfs) in an unoptimised test build, as the median of 50 saves: 4.9 ms to save a reply, and 5.1 ms to open the password catalog and add a sign-in.
+
 ## Linux, Windows and macOS
 
 | | Linux | Windows | macOS |
