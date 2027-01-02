@@ -27,6 +27,7 @@ jobs:
           ref: be8540701b43b7d140137d358da29d48a69cf518
           path: browser-extension
       - name: Record the computer and install what a desktop session needs
+        timeout-minutes: 12
         run: |
           cat /etc/os-release; uname -srm
           echo '--- snaps before'; snap list || true
@@ -41,6 +42,7 @@ jobs:
           dpkg-query -W -f='${Package} ${Version}\n' xdg-desktop-portal 'xdg-desktop-portal-*' xdg-permission-store xdg-document-portal 2>/dev/null | sort -u
           grep -l . /usr/share/xdg-desktop-portal/portals/*.portal
       - name: Build the receiver and the paired add-on, and pair Firefox with the real tool
+        timeout-minutes: 8
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           (cd src-tauri && cargo build --locked -p listing-inbox --bin kareero-listing-host)
@@ -82,6 +84,7 @@ jobs:
           cat "$HOME/.mozilla/native-messaging-hosts/com.ejupilabs.kareero.listing.json"
           ls -l "$HOME/.local/share/com.ejupilabs.kareero" "$HOME/.local/share/com.ejupilabs.kareero/native-messaging"
       - name: Fetch the ordinary Firefox used as the control
+        timeout-minutes: 4
         run: |
           version=$(snap list firefox | awk 'NR==2 {print $2}' | sed 's/-[0-9]*$//')
           echo "control version: $version"
@@ -90,9 +93,10 @@ jobs:
           mkdir -p "$HOME/firefox-archive" && tar -xJf "$RUNNER_TEMP/firefox.tar.xz" -C "$HOME/firefox-archive"
           "$HOME/firefox-archive/firefox/firefox" --version
       - name: Send listings in a desktop session with the portal running
+        timeout-minutes: 16
         run: |
           cat > "$HOME/kareero-trial/trial.py" <<'PYTHON'
-          import json, os, re, shutil, socket, sqlite3, subprocess, sys, time, traceback, urllib.request
+          import faulthandler, json, os, re, shutil, socket, sqlite3, subprocess, sys, time, traceback, urllib.request
           from pathlib import Path
 
           HOME = Path(os.environ["HOME"])
@@ -522,6 +526,7 @@ jobs:
               say("receiver starts seen:", len(receivers))
 
           def main():
+              faulthandler.dump_traceback_later(720, exit=True)
               os.environ.update(DISPLAY=":99", XDG_CURRENT_DESKTOP="ubuntu:GNOME", XDG_SESSION_TYPE="x11",
                                 GNOME_ACCESSIBILITY="1")
               background(["Xvfb", ":99", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"], "xvfb.log")
@@ -588,9 +593,10 @@ jobs:
           PYTHON
           sudo loginctl enable-linger "$USER"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          until [ -S "$XDG_RUNTIME_DIR/bus" ]; do sleep 1; done
+          timeout 60 sh -c 'until [ -S "$XDG_RUNTIME_DIR/bus" ]; do sleep 1; done'
+          echo "user session bus ready"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           # A Snap can only be started from within the session of its user.
-          systemd-run --user --wait --pipe --collect --quiet \
+          timeout 900 systemd-run --user --wait --pipe --collect --quiet --property=RuntimeMaxSec=840 \
             -E HOME="$HOME" -E PATH="$PATH" -E EXTENSION_SOURCE="$GITHUB_WORKSPACE/browser-extension" \
             python3 -u "$HOME/kareero-trial/trial.py"
