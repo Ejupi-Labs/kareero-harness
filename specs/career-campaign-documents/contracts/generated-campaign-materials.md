@@ -22,6 +22,14 @@ A generated document carries a native origin marker tied to the exact review ope
 
 Each review persists its original rendered bytes and their digest. Readback verifies that digest and the stored review binding; it never regenerates the document for comparison. Repeating an identical review request after a lost response retrieves the same native operation without another write. Before attempting document import, a durable operation-bound save-intent marker is committed. A later cold read of an uncompleted intent stays uncertain and offers only Check, never a new Save; a saved receipt remains readable. Source fact revisions must remain protected from concurrent updates through the document commit and the eventual claim transaction. If the claim owner cannot retain that protection through its transaction, generated members remain unavailable for claim until the owners join that boundary.
 
+### The format of a generated file
+
+The document store holds the format of every file: PDF or Word. The record of a generated file states which of the two it expects, and every record Kareero writes today expects Word. The store imports a generated file, and later confirms it, only when its stored format is the expected one and its name ends in the matching `.pdf` or `.docx`. The store accepts a PDF for a record which expects one. Kareero makes no PDF yet, and no page offers one.
+
+The lines of a CV or ordinary letter, in order and with their styles, come from one native function, and the reading direction of a line from another. The Word writer writes from them, and its bytes stay as they were.
+
+Verify that a generated file is refused when the record expects the other format, at import and at a later read, that a Word file saved before is confirmed and refused exactly as before, and that the committed files of earlier versions keep their bytes.
+
 ## Proposed local desktop seam
 
 All commands use `{input: ...}`, a closed native DTO and the app-owned profile, with no renderer filesystem path or bytes. `read_campaign_narrative` takes `{fileVersionId,contentDigest,offset}` and returns one page of at most 2,400 normalized characters from the explicitly chosen verified narrative, plus the same binding and a next offset. `review_campaign_material` takes `{campaignId,assessmentId,selection,kind,language,facts,narrative}` where kind is `letter` or `cv`, language is a user-selected bounded language identifier, each fact includes its exact `id`, `revision` and unchanged `wording`, and narrative is null or `{fileVersionId,contentDigest,excerpt}`. A successful response contains the native operation and digest, exact review paragraphs with provenance, byte digest, and observed reviewed, save-pending or saved state. It is not approval to save.

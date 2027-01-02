@@ -21,9 +21,13 @@ The hosted Lever adapter admits the exact reviewed application URL and observed 
 
 The normal Gmail campaign delivery continues to reopen the same saved packet, confirm the official publication's explicit email destination and selected account generation, and use the same cross-channel history. Its MIME payload contains the exact approved members. An ambiguous send stays fenced and can only be reconciled passively.
 
+A form is offered each file with the type of the format the document store holds for it. A file whose name does not end in the matching `.pdf` or `.docx`, ignoring letter case, is not offered: the review is refused as changed.
+
+The browser's review of an application may add one original PDF. It accepts only a file the person imported, stored as PDF. A file Kareero prepared is refused as an unavailable packet, whatever its name and contents.
+
 ## Delivery order and qualification
 
-1. Exercise the native session through a controlled adapter: valid retained inspection and packet, changed form and selection, stale source/destination, absent or extra required data, Stop, one placement, one admitted submission, correlated completion, uncertain placement or submission, and process-cold recovery without another effect.
+1. Exercise the native session through a controlled adapter: valid retained inspection and packet, changed form and selection, stale source/destination, absent or extra required data, Stop, one placement, one admitted submission, a file whose name does not match its stored format, a prepared PDF offered as an original, correlated completion, uncertain placement or submission, and process-cold recovery without another effect.
 2. Join the installed pipe and ordinary app commands to the native session. Qualify independently on a synthetic controlled form with actual Companion field interaction and attachment bytes, a provider response receipt, and an ambiguous case. Keep proof of a protocol fixture separate from compatibility with a supported production portal.
 3. Confirm the adapter matches the production portal's public form and documented or actually observable completion shape before claiming that provider support. Use bounded read-only fixtures or a controlled account/site with explicit authority for any qualification effects. A distinct confirmation URL or receipt selector comes from provider evidence or the adapter implementation, never a guess.
 4. Re-run the normal Gmail review/approve/send through the campaign packet on the same candidate with a controlled mail transport. Check exact original files in MIME, stale destination and packet refusal, cross-channel deduplication and cold uncertainty.
