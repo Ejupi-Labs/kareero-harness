@@ -38,6 +38,7 @@ mod draft_commands;
 mod employer_exclusion;
 #[cfg(test)]
 mod employer_exclusion_fixture;
+mod file_names;
 #[cfg(test)]
 mod followed_companies;
 mod goal_agent;

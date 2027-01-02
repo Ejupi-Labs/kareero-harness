@@ -73,7 +73,7 @@ pub(crate) enum DocumentFormat {
 }
 
 impl DocumentFormat {
-    const fn stored_name(self) -> &'static str {
+    pub(crate) const fn stored_name(self) -> &'static str {
         match self {
             Self::Pdf => "pdf",
             Self::Word => "docx",

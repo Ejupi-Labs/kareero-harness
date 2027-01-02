@@ -18,6 +18,7 @@ use crate::{
     Failure, Result,
     config::{ConnectionStatus, ProviderStore},
     connection_setup::ConnectFailure,
+    file_names,
     gmail_handoff::{HandoffAuthority, HandoffRefusal, MailHandoff},
     gmail_handoff_transport::{ReadyTransport, ReleaseError},
     vault::{SecretRef, Vault},
@@ -341,9 +342,7 @@ pub fn supports_attachments<'a>(
         };
         total = next;
         if total > MAX_MAIL
-            || !valid_header(name, 128)
-            || !name.is_ascii()
-            || name.bytes().any(|b| b"\\/\";".contains(&b))
+            || !sendable_name(name)
             || !matches!(
                 content_type,
                 "application/pdf"
@@ -354,6 +353,64 @@ pub fn supports_attachments<'a>(
         }
     }
     true
+}
+
+/// A name of plain ASCII keeps the rule it always had. Any other name has to
+/// follow the rule for a chosen name.
+fn sendable_name(name: &str) -> bool {
+    if name.is_ascii() {
+        valid_header(name, 128) && !name.bytes().any(|b| b"\\/\";".contains(&b))
+    } else {
+        file_names::allowed(name)
+    }
+}
+
+/// The type and the name of one attached file. A name which is not plain ASCII
+/// stands in the extended form of RFC 2231. Its fallback is kept out of the
+/// same header, where a reader which takes the first of the two would show it.
+fn attachment_headers(content_type: &str, name: &str) -> String {
+    if name.is_ascii() {
+        return format!(
+            "Content-Type: {content_type}\r\nContent-Disposition: attachment; filename=\"{name}\"\r\n"
+        );
+    }
+    let mut escaped = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
+            escaped.push(char::from(byte));
+        } else {
+            escaped.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!(
+        "Content-Type: {content_type};\r\n name=\"{}\"\r\nContent-Disposition: attachment;\r\n filename*=UTF-8''{escaped}\r\n",
+        plain_name(name)
+    )
+}
+
+/// What a reader shows when it cannot read the extended form. `%` and `=` are
+/// left out, since some readers decode what follows them.
+fn plain_name(name: &str) -> String {
+    let (stem, ending) = name.split_at(name.rfind('.').unwrap_or(name.len()));
+    let mut plain = String::new();
+    let mut dropped = false;
+    for character in stem.chars() {
+        if character == ' ' || (character.is_ascii_graphic() && !"%=\"\\".contains(character)) {
+            plain.push(character);
+            dropped = false;
+        } else if !dropped {
+            plain.push('_');
+            dropped = true;
+        }
+    }
+    if !plain.chars().any(|c| c.is_ascii_alphanumeric()) {
+        plain = "attachment".into();
+    }
+    // The store holds no file whose ending is other than its format.
+    if ending.is_ascii() {
+        plain.push_str(ending);
+    }
+    plain
 }
 
 fn mime(account: &GmailAccount, message: &ClaimedEmail) -> Result<Zeroizing<Vec<u8>>> {
@@ -393,7 +450,11 @@ fn mime(account: &GmailAccount, message: &ClaimedEmail) -> Result<Zeroizing<Vec<
         lines(message.body.as_bytes())
     ));
     for a in &message.attachments {
-        raw.push_str(&format!("--{boundary}\r\nContent-Type: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}", a.content_type, a.filename, lines(&a.bytes)));
+        raw.push_str(&format!(
+            "--{boundary}\r\n{}Content-Transfer-Encoding: base64\r\n\r\n{}",
+            attachment_headers(&a.content_type, &a.filename),
+            lines(&a.bytes)
+        ));
     }
     raw.push_str(&format!("--{boundary}--\r\n"));
     Ok(Zeroizing::new(raw.as_bytes().to_vec()))
@@ -1094,6 +1155,106 @@ mod tests {
             }
         });
         (base, paths, handle)
+    }
+
+    fn attached(name: &str) -> Result<String> {
+        let (account, mut message) = account_and_message();
+        message.attachments = vec![Attachment {
+            filename: name.into(),
+            content_type: "application/pdf".into(),
+            bytes: b"%PDF-1.7\n".to_vec(),
+        }];
+        let raw = mime(&account, &message)?;
+        Ok(String::from_utf8(raw.to_vec()).unwrap())
+    }
+
+    /// The name of a `filename*` parameter, read back by the rule of RFC 2231.
+    fn read_back(message: &str) -> String {
+        let value = message
+            .split_once("\r\n filename*=UTF-8''")
+            .and_then(|(_, rest)| rest.split_once("\r\n"))
+            .unwrap()
+            .0;
+        let mut bytes = Vec::new();
+        let mut rest = value.bytes();
+        while let Some(byte) = rest.next() {
+            if byte == b'%' {
+                let pair = [rest.next().unwrap(), rest.next().unwrap()];
+                bytes.push(u8::from_str_radix(std::str::from_utf8(&pair).unwrap(), 16).unwrap());
+            } else {
+                bytes.push(byte);
+            }
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn a_plain_name_is_written_as_before() {
+        for name in [
+            "reviewed.pdf",
+            "Jane Doe (final) 100% <v2>? a=b.pdf",
+            &format!("{}.pdf", "a".repeat(124)),
+        ] {
+            assert!(attached(name).unwrap().contains(&format!(
+                "\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n"
+            )));
+        }
+    }
+
+    #[test]
+    fn a_name_in_another_script_goes_whole_with_a_plain_fallback() {
+        let longest = [
+            format!("Z\u{e9}{}.pdf", "a".repeat(114)),
+            format!("{}.pdf", "\u{628}".repeat(116)),
+            format!("{}.pdf", "\u{5c71}".repeat(83)),
+        ];
+        for name in longest.iter().map(String::as_str).chain([
+            "Curr\u{ed}culo 100% 'final' (1).pdf",
+            "\u{645}\u{631}\u{6cc}\u{645}-CV.pdf",
+        ]) {
+            let message = attached(name).unwrap();
+            assert_eq!(read_back(&message), name);
+            assert!(!message.contains("filename=\""));
+            assert!(message.is_ascii());
+            assert!(message.split("\r\n").all(|line| line.len() <= 998));
+        }
+        for (name, fallback) in [
+            ("Curr\u{ed}culo 100% final.pdf", "Curr_culo 100_ final.pdf"),
+            ("\u{645}\u{631}\u{6cc}\u{645}-CV.pdf", "_-CV.pdf"),
+            ("\u{5c71}\u{7530}.pdf", "attachment.pdf"),
+        ] {
+            assert!(attached(name).unwrap().contains(&format!(
+                "Content-Type: application/pdf;\r\n name=\"{fallback}\"\r\n"
+            )));
+        }
+    }
+
+    #[test]
+    fn a_name_which_could_not_arrive_as_written_is_refused() {
+        for name in [
+            "a\".pdf",
+            "a;b.pdf",
+            "a\r\nBcc: other@example.org.pdf",
+            "a\\b.pdf",
+            "a/b.pdf",
+            "\u{e9}\".pdf",
+            "\u{e9};.pdf",
+            "\u{e9}\n.pdf",
+            "\u{e9}\u{2028}.pdf",
+            "cv\u{202e}fdp.pdf",
+            "\u{e9}:.pdf",
+        ] {
+            assert!(
+                matches!(attached(name), Err(Failure::InvalidInput)),
+                "{name:?}"
+            );
+            assert!(!supports_attachments(
+                0,
+                std::iter::once((name, "application/pdf", 1))
+            ));
+        }
+        assert!(attached(&format!("{}.pdf", "a".repeat(125))).is_err());
+        assert!(attached(&format!("{}.pdf", "\u{5c71}".repeat(84))).is_err());
     }
 
     #[test]

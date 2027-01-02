@@ -1106,8 +1106,9 @@ mod tests {
             };
             for (filename, sendable) in [
                 ("synthetic.pdf", true),
-                ("Curr\u{ed}culo.pdf", false),
+                ("Curr\u{ed}culo.pdf", true),
                 ("synthetic; final.pdf", false),
+                ("synthetic\u{202e}.pdf", false),
             ] {
                 let dir = tempfile::tempdir().unwrap();
                 let root = dir.path();

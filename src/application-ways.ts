@@ -18,7 +18,7 @@ const gmailSentences = {
   vacancy_check_needed: 'The last check of this posting is older than 24 hours, so it has to be checked again before Gmail can be used.',
   vacancy_unavailable: 'Kareero can no longer confirm this vacancy from its saved assessment.',
   documents_changed: 'The saved documents or the facts behind them changed, or a newer version exists.',
-  unsupported_attachments: 'Gmail sending cannot take these files. It takes at most 8 PDF or Word files, 10 MB together, whose names use only plain Latin letters, digits, spaces and common signs, without a semicolon or a quotation mark.',
+  unsupported_attachments: 'Gmail sending cannot take these files. It takes at most 8 PDF or Word files, 10 MB together. A file name cannot be very long or hold a quotation mark, a semicolon, a slash or a backslash. A name with accents or another alphabet also cannot hold < > : | ? * or hidden text-direction marks, start or end with a dot or a space, or be a name Windows keeps for itself.',
   documents_local: 'These documents include an edited copy which stays on this computer.',
   campaign_packet_needed: 'This vacancy comes from an official source, so Gmail needs documents saved from a search for it.',
   unreadable: 'Kareero could not read the saved job or its documents, so it cannot offer Gmail.',

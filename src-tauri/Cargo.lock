@@ -2358,6 +2358,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "unicode-segmentation",
  "url",
  "uuid",
  "webbrowser",

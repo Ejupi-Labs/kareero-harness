@@ -11,6 +11,7 @@ pub mod connection_setup;
 pub mod copilot;
 pub mod discovery;
 pub mod discovery_diagnostics;
+pub mod file_names;
 pub mod generation;
 pub mod gmail;
 mod gmail_active_write;
