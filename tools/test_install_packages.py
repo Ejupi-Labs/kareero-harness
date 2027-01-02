@@ -14,8 +14,13 @@ name=${0##*/}
 if [[ $name == sudo ]]; then exec "$@"; fi
 if [[ $name == timeout ]]; then echo "limit $2" >> "$CALLS"; shift 2; exec "$@"; fi
 kind=install
-for word in "$@"; do case $word in update) kind=update ;; --download-only) kind=download ;; esac; done
+strict=no
+for word in "$@"; do
+  case $word in update) kind=update ;; --download-only) kind=download ;; APT::Update::Error-Mode=any) strict=yes ;; esac
+done
 echo "$kind" >> "$CALLS"
+# Like apt-get: without this option an update with a list which could not be read still succeeds.
+if [[ $kind == update && $strict == no ]]; then exit 0; fi
 left=$(grep -c "^$kind$" "$CALLS")
 [[ $kind != "$FAILING" ]] || (( left > FAILURES ))
 """

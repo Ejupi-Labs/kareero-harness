@@ -73,6 +73,41 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
         # The installed applicant job never ran for a push.
         self.assertEqual(self.chosen("push", ""), set(self.jobs) - {"linux-installed-applicant"})
 
+    def test_every_answer_which_a_condition_reads_is_given_by_a_step_of_that_job(self):
+        read = set(re.findall(r"needs\.([\w-]+)\.outputs\.(\w+)", self.workflow))
+        self.assertLessEqual({(FIRST, "already_checked"), ("retained-cv-files", "needed")}, read)
+        for job, name in sorted(read):
+            with self.subTest(job=job, output=name):
+                given = re.search(rf"(?m)^      {name}: \${{{{ steps\.([\w-]+)\.outputs\.(\w+) }}}}$", self.jobs[job])
+                self.assertIsNotNone(given)
+                self.assertEqual(given[2], name)
+                self.assertRegex(self.jobs[job], rf"(?m)^        id: {given[1]}$")
+
+    def test_each_question_is_answered_by_its_script(self):
+        self.assertIn("      already_checked: ${{ steps.ask.outputs.already_checked }}\n", self.jobs[FIRST])
+        self.assertIn("        id: ask\n"
+                      "        env:\n"
+                      "          GITHUB_TOKEN: ${{ github.token }}\n"
+                      '        run: python3 -I tools/tree_already_checked.py >> "$GITHUB_OUTPUT"\n', self.jobs[FIRST])
+        self.assertIn("          fetch-depth: 0\n", self.jobs[FIRST])
+        asking = self.jobs["retained-cv-files"]
+        self.assertIn("      needed: ${{ steps.choose.outputs.needed }}\n", asking)
+        self.assertIn("          fetch-depth: 0\n", asking)
+        self.assertIn("        id: choose\n", asking)
+        # The first parent of a pull request's merge, or what the branch held before a push.
+        self.assertIn("          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || "
+                      "github.event_name == 'push' && github.event.before || '' }}\n", asking)
+        self.assertIn('          python3 -I tools/job_needed.py --base "$BASE" --head HEAD \\\n'
+                      "            --job .github/workflows/check.yml:retained-cv-tests tests/retained-cv "
+                      '>> "$GITHUB_OUTPUT"\n', asking)
+
+    def test_the_retained_cv_readers_are_downloaded_with_the_same_limits(self):
+        shared = (WORKFLOW.parents[2] / "tools" / "install_packages.sh").read_text(encoding="utf-8")
+        for text in (shared, self.jobs["retained-cv-tests"]):
+            for option in ("timeout --kill-after=30s 5m apt-get", "Acquire::Retries=1", "Acquire::http::Timeout=30",
+                           "Acquire::https::Timeout=30", "APT::Update::Error-Mode=any"):
+                self.assertIn(option, text)
+
     def test_only_a_plain_no_leaves_the_retained_cv_tests_out(self):
         for event in ("pull_request", "push", "workflow_dispatch"):
             with self.subTest(event=event):
