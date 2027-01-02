@@ -8,6 +8,7 @@ use crate::{
         Journal, Refusal, Rule, absent, change_counter, end_by_rule, judge_steadily,
         left_by_this_store, read_journal,
     },
+    store_file::Witness,
 };
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 use std::{
@@ -117,14 +118,28 @@ impl OrdinaryStore<'_> {
         root: &Path,
         tables: impl Fn(&Connection) -> rusqlite::Result<()>,
     ) -> Result<Created, CreateError> {
+        Ok(match self.create_and_identify(root, tables)? {
+            Some(_) => Created::New,
+            None => Created::AlreadyThere,
+        })
+    }
+
+    /// As [`OrdinaryStore::create`], and say which file this call saved, for a
+    /// caller which may only go on with a store of its own. `None` is
+    /// [`Created::AlreadyThere`].
+    pub fn create_and_identify(
+        &self,
+        root: &Path,
+        tables: impl Fn(&Connection) -> rusqlite::Result<()>,
+    ) -> Result<Option<Witness>, CreateError> {
         let directory = self.directory(root);
         // Another process can take the name between a look and what follows it.
         for _ in 0..3 {
             match self.look(root) {
-                Found::Store => return Ok(Created::AlreadyThere),
+                Found::Store => return Ok(None),
                 Found::UnfinishedFirstSave => return self.fill(&directory, &tables),
                 Found::Nothing => match self.publish_new(&directory, &tables)? {
-                    Placed::Published(_) => return Ok(Created::New),
+                    Placed::Published(file) => return Ok(Some(file)),
                     Placed::Taken => (),
                     // Take the name itself and fill it as an unfinished first save.
                     Placed::Unsupported => self.claim_name(&directory)?,
@@ -313,7 +328,7 @@ impl OrdinaryStore<'_> {
         &self,
         directory: &Path,
         tables: &impl Fn(&Connection) -> rusqlite::Result<()>,
-    ) -> Result<Created, CreateError> {
+    ) -> Result<Option<Witness>, CreateError> {
         let path = directory.join(self.file_name);
         let witness = self
             .rule()
@@ -327,11 +342,10 @@ impl OrdinaryStore<'_> {
             .len()
             != 0
         {
-            return Ok(Created::AlreadyThere);
+            return Ok(None);
         }
         witness.recheck().map_err(|_| CreateError::Failed)?;
         self.save_first(transaction, tables)?;
-        witness.recheck().map_err(|_| CreateError::Failed)?;
-        Ok(Created::New)
+        witness.witness().map(Some).map_err(|_| CreateError::Failed)
     }
 }

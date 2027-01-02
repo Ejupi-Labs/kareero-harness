@@ -21,7 +21,7 @@ mod open_application;
 
 pub(crate) const APP: i64 = 0x4b444f43;
 pub(crate) const FILE: &str = "career-documents.sqlite3";
-const SCHEMA: &str = "CREATE TABLE document_versions(operation TEXT PRIMARY KEY NOT NULL,token TEXT NOT NULL,version_id TEXT NOT NULL UNIQUE,filename TEXT NOT NULL,format TEXT NOT NULL,interpretation TEXT NOT NULL,digest TEXT NOT NULL,byte_length INTEGER NOT NULL,bytes BLOB NOT NULL,duplicate_of TEXT,parent_version_id TEXT) STRICT";
+pub(crate) const SCHEMA: &str = "CREATE TABLE document_versions(operation TEXT PRIMARY KEY NOT NULL,token TEXT NOT NULL,version_id TEXT NOT NULL UNIQUE,filename TEXT NOT NULL,format TEXT NOT NULL,interpretation TEXT NOT NULL,digest TEXT NOT NULL,byte_length INTEGER NOT NULL,bytes BLOB NOT NULL,duplicate_of TEXT,parent_version_id TEXT) STRICT";
 const ORIGIN_SCHEMA: &str = "CREATE TABLE document_origins(version_id TEXT PRIMARY KEY NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('provided','generated')),review_operation TEXT,review_digest TEXT,CHECK((kind='provided' AND review_operation IS NULL AND review_digest IS NULL) OR (kind='generated' AND review_operation IS NOT NULL AND review_digest IS NOT NULL))) STRICT";
 const DOCUMENT_LIMIT: usize = 16 * 1024 * 1024;
 const TEXT_LIMIT: usize = 256 * 1024;
@@ -515,9 +515,16 @@ impl DocumentStore {
     pub fn new(private_profile: &Path) -> Self {
         Self(private_profile.join(FILE))
     }
+    /// Which file holds the saved documents. A first save which did not finish
+    /// counts as absent.
     pub(crate) fn identity(&self) -> Result<Option<crate::store_file::Witness>, VacancyError> {
         let root = self.0.parent().ok_or_else(VacancyError::store)?;
         match std::fs::symlink_metadata(&self.0) {
+            Ok(_)
+                if career_document_db::unfinished_first_save(root, FILE, StoreKind::Documents) =>
+            {
+                Ok(None)
+            }
             Ok(_) => crate::store_file::StoreFile::bind(root, FILE, true)
                 .and_then(|store| store.witness())
                 .map(Some)
@@ -1385,6 +1392,76 @@ mod tests {
         assert_eq!(store.claim_graphical_destination(exact).unwrap(), first);
         assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), before);
     }
+    /// An empty file of this user, which a stopped first save leaves.
+    fn stopped_first_save(dir: &tempfile::TempDir) {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(dir.path().join(FILE)).unwrap();
+    }
+
+    #[test]
+    fn a_stopped_first_save_is_absent_until_one_claim_fills_it() {
+        for graphical in [false, true] {
+            let (dir, store) = setup();
+            stopped_first_save(&dir);
+            assert_eq!(store.identity().unwrap(), None);
+            assert_eq!(store.read_file_destination().unwrap(), None);
+            assert!(store.list_documents(None).unwrap().documents.is_empty());
+            assert_eq!(std::fs::metadata(dir.path().join(FILE)).unwrap().len(), 0);
+            let absent = ClaimDestination {
+                profile: crate::store_file::directory_identity(dir.path()).unwrap(),
+                existing: None,
+            };
+            let claim = |owner| {
+                if graphical {
+                    store.claim_graphical_destination(owner)
+                } else {
+                    store.claim_destination(owner)
+                }
+            };
+            let first = claim(absent).unwrap();
+            assert_eq!(first.0, absent.profile);
+            assert_eq!(store.identity().unwrap(), Some(first));
+            assert!(store.list_documents(None).unwrap().documents.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_two_column_claim_refuses_the_store_which_another_save_filled() {
+        let (dir, store) = setup();
+        stopped_first_save(&dir);
+        let absent = ClaimDestination {
+            profile: crate::store_file::directory_identity(dir.path()).unwrap(),
+            existing: None,
+        };
+        assert_eq!(store.read_file_destination().unwrap(), None);
+        import(&store, "private.txt", b"Saved by another window");
+        let before = std::fs::read(dir.path().join(FILE)).unwrap();
+        assert!(store.claim_graphical_destination(absent).is_err());
+        assert!(std::fs::read(dir.path().join(FILE)).unwrap() == before);
+        assert_eq!(store.list_documents(None).unwrap().documents.len(), 1);
+    }
+
+    #[test]
+    fn no_claim_takes_an_empty_file_with_two_names() {
+        let (dir, store) = setup();
+        stopped_first_save(&dir);
+        std::fs::hard_link(dir.path().join(FILE), dir.path().join("second-link")).unwrap();
+        let absent = ClaimDestination {
+            profile: crate::store_file::directory_identity(dir.path()).unwrap(),
+            existing: None,
+        };
+        assert!(store.identity().is_err());
+        assert!(store.claim_destination(absent).is_err());
+        assert!(store.claim_graphical_destination(absent).is_err());
+        assert_eq!(std::fs::metadata(dir.path().join(FILE)).unwrap().len(), 0);
+    }
+
     fn import(store: &DocumentStore, filename: &str, bytes: &[u8]) -> StoredDocument {
         let item = inspect(filename, bytes.to_vec()).unwrap();
         store

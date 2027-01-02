@@ -19,12 +19,13 @@ This specification states what Kareero must do. [Tasks](tasks.md) and [what is b
 Built:
 
 - The `ordinary-store` crate: the file checks, the header reader, the end of a stopped save, the publication of a new store, the three answers about one store, its creator and the one function for the save setting (FR-01 to FR-03, FR-05 except the choice of each caller in way 3, FR-07).
+- Saved documents, history drafts, document packets and reviewed materials: FR-04, FR-05, FR-08 and the save setting of FR-14, [after a stopped first save](../career-campaign-documents/plan.md#after-a-stopped-first-save).
 - The list of saved connections and the action marker: FR-04, FR-06, their part of FR-11 and of FR-14, and the durable rename of the marker. The desktop and `kareero-connection-secret` end their leftovers when they start.
 - The start-up recovery of the protected stores on Linux: application reports, private notes, employer exclusions and followed companies, each with its own result. It never removes a journal which an owner record names.
 - Private notes on Linux: the note page says the state of a store which cannot be read, [sets up again](../exclude-employer/contracts/keep-a-private-experience.md#set-up-private-notes-again) after a stopped first save and finishes a later save which the start could not end, with the [shared words](contracts/words-after-a-stopped-first-save.md).
 - Application reports on Linux: Application history says the state of the reports which cannot be read, [sets up again](../record-prior-application/contracts/prior-application-history.md#set-up-application-reports-again) after a stopped first save and finishes a later save which the start could not end, with the same words.
 
-Not built: every other store of the table below behaves as described under [without the rule](#without-the-rule). There is no `recover_stopped_saves` and no table at start: `kareero-cli` and the campaign worker end only the Agent history, and the desktop ends the Agent history and the two connection files, then starts the scheduler, then recovers the protected stores. The document stores keep their recovery on every opening and the Agent history its own. FR-08, FR-09, FR-10, FR-12, FR-13, FR-15 and FR-16 are not built, and FR-14 only for the stores named above. The page of followed companies does not offer to set up or finish its [protected store](#rules-which-stay) yet. [Panta](contracts/panta-first-use.md) keeps its present behaviour.
+Not built: every other store of the table below behaves as described under [without the rule](#without-the-rule). There is no `recover_stopped_saves` and no table at start: `kareero-cli` and the campaign worker end only the Agent history, and the desktop ends the Agent history and the two connection files, then starts the scheduler, then recovers the protected stores. The document stores keep their recovery on every opening and the Agent history its own. FR-09, FR-10, FR-12, FR-13, FR-15 and FR-16 are not built, and FR-14 only for the stores named above. The page of followed companies does not offer to set up or finish its [protected store](#rules-which-stay) yet. [Panta](contracts/panta-first-use.md) keeps its present behaviour.
 
 ## Rules which stay
 
@@ -47,7 +48,7 @@ An ordinary store is a SQLite file in the application's data folder which Kareer
 
 ### Without the rule
 
-The connections now follow the rule, so their row describes earlier versions. Every other row still holds.
+The connections and the four document stores now follow the rule, so their rows describe earlier versions. Every other row still holds.
 
 | Store | Without the rule, after a stopped first save |
 | --- | --- |
@@ -181,7 +182,7 @@ No macOS job runs these tests. No text may promise anything for macOS about inte
 
 ## What a person sees
 
-These are the words once each part is built; today only the connections behave so. Ordinary stores need no new words for a first save. On Linux and Windows, after a stopped first save the list, form or button is the one of a first use. Nothing is promised here for macOS.
+These are the words once each part is built; today only the connections and the four document stores behave so. Ordinary stores need no new words for a first save. On Linux and Windows, after a stopped first save the list, form or button is the one of a first use. Nothing is promised here for macOS.
 
 | Store | What the person sees |
 | --- | --- |

@@ -277,6 +277,99 @@ fn exact_graphical_review_save_and_cold_read_keep_plain_and_equal_byte_siblings_
     });
 }
 
+/// An empty file of this user under the document store's name, with or without
+/// the journal which SQLite had not synced yet.
+fn stop_the_first_document_save(root: &Path, journal: bool) {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(root.join("career-documents.sqlite3")).unwrap();
+    if journal {
+        std::io::Write::write_all(
+            &mut options
+                .open(root.join("career-documents.sqlite3-journal"))
+                .unwrap(),
+            &[0; 512],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_two_column_save_after_a_stopped_first_document_save_takes_one_attempt() {
+    tauri::async_runtime::block_on(async {
+        for journal in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+            let reviews = Reviews::default();
+            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            stop_the_first_document_save(root, journal);
+            let (request, bytes) =
+                review_request(root, &composition(&view, "equal"), Uuid::new_v4());
+            let review = apply(&reviews, root, &request).unwrap();
+            assert_eq!(state(&review), "reviewed");
+            let save = save_request(goal_id, &review.operation);
+            let saved = apply(&reviews, root, &save).unwrap();
+            assert_eq!(state(&saved), "saved");
+            let file = saved.document.clone().unwrap();
+            assert!(stored_bytes(root, &file) == bytes);
+            assert_eq!(apply(&reviews, root, &save).unwrap().document, Some(file));
+            assert_eq!(file_count(root), 1);
+        }
+    });
+}
+
+#[test]
+fn a_store_saved_between_the_claim_and_its_creation_gets_no_two_column_file() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        stop_the_first_document_save(root, false);
+        let (request, _) = review_request(root, &composition(&view, "equal"), Uuid::new_v4());
+        let review = apply(&reviews, root, &request).unwrap();
+        let documents = root.join("career-documents.sqlite3");
+        let mut other = Vec::new();
+        let result =
+            native::save_with_hook(&reviews, root, goal_id, review.operation.clone(), |point| {
+                if point == native::SavePoint::AfterClaim {
+                    let item = crate::career_documents::inspect(
+                        "other.txt",
+                        b"Saved by another window".to_vec(),
+                    )
+                    .unwrap();
+                    DocumentStore::new(root)
+                        .import(
+                            &item,
+                            &item.metadata().token,
+                            &item.metadata().content_digest,
+                            "narrative",
+                            None,
+                            &Uuid::new_v4().to_string(),
+                        )
+                        .unwrap();
+                    other = fs::read(&documents).unwrap();
+                }
+                Ok(())
+            });
+        assert!(matches!(result, Err(Error::WriteOutcomeUnknown)));
+        assert!(fs::read(&documents).unwrap() == other);
+        assert_eq!(file_count(root), 1);
+        let again = apply(&reviews, root, &save_request(goal_id, &review.operation)).unwrap();
+        assert_eq!(state(&again), "save_pending");
+        assert_eq!(file_count(root), 1);
+    });
+}
+
 #[test]
 fn original_claim_is_never_restarted_and_committed_import_reconciles_without_receipt_write() {
     tauri::async_runtime::block_on(async {
