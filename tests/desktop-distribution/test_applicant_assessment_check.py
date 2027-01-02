@@ -1,9 +1,12 @@
 """Negative controls for the hosted first-applicant check. No real account required."""
 
 from contextlib import contextmanager
+import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import DEFAULT, Mock, call, patch
@@ -940,22 +943,24 @@ class AssessmentChecks(unittest.TestCase):
         workflow = (root / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
         label = "      - name: Reopen saved assessments as a fresh Linux applicant\n"
         self.assertEqual(workflow.count(label), 1)
-        native = workflow.split("\n  linux-native:\n", 1)[1].split("\n  applicant-account-part:\n", 1)[0]
+        native = workflow.split("\n  linux-native:\n", 1)[1].split("\n  applicant-account-programs:\n", 1)[0]
         self.assertIn("    runs-on: ubuntu-26.04\n    timeout-minutes: 60\n", native)
         self.assertNotIn("applicant_assessment_check", native)
         job = workflow.split("\n  applicant-account-part:\n", 1)[1].split("\n  applicant-account:\n", 1)[0]
         self.assertIn("    runs-on: ubuntu-26.04\n    timeout-minutes: 50\n", job)
         self.assertIn("      fail-fast: false\n", job)
         self.assertNotIn("continue-on-error", job)
-        # Only a manual start for another part, or a pushed tree which already passed, may leave the parts out.
-        selection = ("    needs: already-checked\n"
+        # Only a manual start for another part, a pushed tree which already passed, or a failed build of the
+        # programs may leave the parts out.
+        selection = ("    needs: [already-checked, applicant-account-programs]\n"
                      "    if: >-\n"
                      "      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&\n"
+                     "      needs.applicant-account-programs.result == 'success' &&\n"
                      "      (github.event_name != 'workflow_dispatch' || inputs.part == '' || "
                      "inputs.part == 'everything' || inputs.part == 'accounts')\n")
         self.assertEqual(job.count(selection), 1)
         self.assertNotRegex(job.replace(selection, ""), r"(?m)^    (if|needs):")
-        matrix = job.split("        include:\n", 1)[1].split("    env:\n", 1)[0]
+        matrix = job.split("        include:\n", 1)[1].split("    steps:\n", 1)[0]
         entries = [line.strip() for line in matrix.splitlines() if line.strip()]
         self.assertEqual(entries, [line for part in driver.PART_CASES for line in (
             f"- part: {part}",
@@ -976,21 +981,22 @@ class AssessmentChecks(unittest.TestCase):
         self.assertIn('test "$(getent passwd "$account" | cut -d: -f6)" = "$stage/home"', step)
         self.assertIn('sudo -n /usr/sbin/userdel "$account"', step)
         self.assertIn('sudo -n rm -rf --one-file-system -- "$stage"', step)
-        default = 'python3 -ISB "$driver" select)"'
-        opted_in = 'python3 -ISB "$driver" select protected-employer-discovery)"'
-        self.assertIn('--workspace --locked --no-run --message-format=json-render-diagnostics |', step)
-        self.assertIn('--locked --lib', step)
-        self.assertEqual(step.count('cargo test --manifest-path'), 2)
-        self.assertEqual(step.count('--features protected-employer-discovery --no-run --message-format=json-render-diagnostics |'), 1)
-        self.assertNotIn('--features verified-employer-openings', step)
-        self.assertLess(step.index(default), step.index(opted_in))
+        # A part builds nothing. It takes the one program of its kind and checks its digest before installing it.
+        self.assertNotRegex(job, r"cargo|rustup|npm |actions/cache")
+        self.assertIn("          name: applicant-account-${{ matrix.program }}\n"
+                      "          path: ${{ runner.temp }}/assessment-program\n", job)
+        self.assertIn("DIGEST: ${{ matrix.program == 'ordinary' && "
+                      "needs.applicant-account-programs.outputs.ordinary_sha256 || "
+                      "needs.applicant-account-programs.outputs.protected_sha256 }}\n", step)
         build = step.split('if [[ "$PROGRAM" == ordinary ]]; then\n', 1)[1].split("\n          fi\n", 1)[0]
         ordinary, discovery = build.split("\n          else\n")
-        self.assertIn("installed=assessment-tests\n", ordinary)
-        self.assertIn(default, ordinary)
+        self.assertIn("installed=assessment-tests", ordinary)
         self.assertIn('test "$PROGRAM" = protected-employer-discovery', discovery)
-        self.assertIn("installed=assessment-tests-protected-employer-discovery\n", discovery)
-        self.assertIn(opted_in, discovery)
+        self.assertIn("installed=assessment-tests-protected-employer-discovery", discovery)
+        self.assertIn('binary="$RUNNER_TEMP/assessment-program/$installed"\n', step)
+        comparison = 'printf \'%s  %s\\n\' "$DIGEST" "$binary" | sha256sum --check --strict\n'
+        self.assertEqual(step.count(comparison), 1)
+        self.assertLess(step.index(comparison), step.index("install -m 0550"))
         self.assertEqual(step.count("install -m 0550"), 1)
         self.assertIn('install -m 0550 -g "$account" "$binary" "$stage/$installed"', step)
         settings = step.split("readonly -a proof_service=(\n", 1)[1].split(")", 1)[0]
@@ -1021,6 +1027,50 @@ class AssessmentChecks(unittest.TestCase):
             service, '/usr/bin/python3 -ISB "$stage/check.py" prove "$PART" "$home_identity"',
             "check_empty_home",
         ])
+
+    def test_one_job_builds_the_two_programs_and_states_their_digests(self):
+        root = Path(__file__).resolve().parent.parent.parent
+        workflow = (root / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        job = workflow.split("\n  applicant-account-programs:\n", 1)[1].split("\n  applicant-account-part:\n", 1)[0]
+        self.assertIn("    runs-on: ubuntu-26.04\n    timeout-minutes: 45\n", job)
+        self.assertNotRegex(job, r"continue-on-error|actions/cache")
+        self.assertIn("(github.event_name != 'workflow_dispatch' || inputs.part == '' || "
+                      "inputs.part == 'everything' || inputs.part == 'accounts')\n", job)
+        default = 'python3 -ISB "$driver" select)"'
+        opted_in = 'python3 -ISB "$driver" select protected-employer-discovery)"'
+        self.assertIn('--workspace --locked --no-run --message-format=json-render-diagnostics |', job)
+        self.assertIn('--locked --lib', job)
+        self.assertEqual(job.count('cargo test --manifest-path'), 2)
+        self.assertEqual(job.count('--features protected-employer-discovery --no-run --message-format=json-render-diagnostics |'), 1)
+        self.assertNotIn('--features verified-employer-openings', job)
+        # The list of cases is checked before anything is built, and each program is kept before the next build.
+        listed = "python3 -ISB -m unittest discover -s tests/desktop-distribution -p test_applicant_assessment_check.py"
+        kept = 'install -D -m 0700 -- "$binary" "$RUNNER_TEMP/ordinary/assessment-tests"'
+        self.assertLess(job.index(listed), job.index(default))
+        self.assertLess(job.index(default), job.index(kept))
+        self.assertLess(job.index(kept), job.index(opted_in))
+        for output, path in (("ordinary_sha256", "ordinary/assessment-tests"),
+                             ("protected_sha256", "protected/assessment-tests-protected-employer-discovery")):
+            self.assertIn(f"      {output}: ${{{{ steps.build.outputs.{output} }}}}\n", job)
+            self.assertIn(f'digest="$(sha256sum -- "$RUNNER_TEMP/{path}")"\n'
+                          f'          echo "{output}=${{digest%% *}}" >> "$GITHUB_OUTPUT"\n', job)
+            self.assertIn(f"          path: ${{{{ runner.temp }}}}/{path}\n", job)
+
+    @unittest.skipUnless(sys.platform == "linux", "The comparison runs on the hosted Linux computer.")
+    def test_a_program_with_another_or_no_digest_is_refused(self):
+        root = Path(__file__).resolve().parent.parent.parent
+        workflow = (root / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        comparison = next(line.strip() for line in workflow.splitlines() if "sha256sum --check" in line)
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder, "program")
+            program.write_bytes(b"invented program")
+            right = hashlib.sha256(program.read_bytes()).hexdigest()
+            other = hashlib.sha256(b"another program").hexdigest()
+            for digest, accepted in ((right, True), (other, False), ("", False)):
+                with self.subTest(accepted=accepted, empty=not digest):
+                    result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + comparison], capture_output=True,
+                                            env=dict(os.environ, DIGEST=digest, binary=str(program)), timeout=30)
+                    self.assertEqual(result.returncode == 0, accepted)
 
     def test_one_final_job_requires_every_part(self):
         root = Path(__file__).resolve().parent.parent.parent
