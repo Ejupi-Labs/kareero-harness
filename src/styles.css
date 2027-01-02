@@ -621,6 +621,9 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   overflow-wrap: anywhere;
 }
 .campaign-document-packet .packet-entry-reason { margin: 0; padding: .5rem; }
+.campaign-document-packet .packet-file-description > p,
+.campaign-document-packet .packet-file-description > ul,
+.campaign-document-packet .packet-file-summary > p { margin-block: .3rem; overflow-wrap: anywhere; }
 .material-preparation [data-material-focus="locate-file"] {
   margin-block: .65rem;
   white-space: normal;

@@ -282,6 +282,12 @@ pub(super) fn with_current_membership<T>(
 }
 
 impl SectionMembership {
+    /// The review of the CV which held every section.
+    pub(in crate::campaign_materials) fn original_review(&self) -> &Operation {
+        let Self::RootedSections { root, .. } = self;
+        root
+    }
+
     fn for_parent(
         draft_id: Uuid,
         root: &Operation,

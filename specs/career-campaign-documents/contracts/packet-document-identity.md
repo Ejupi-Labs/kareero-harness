@@ -176,7 +176,8 @@ The answer holds no value of the contact details. Text of a left-out section is 
 | `reason` | What the page says |
 |---|---|
 | `unreadable` | Kareero could not read the record of this file. Try again. |
-| `personal_letter` | Personal letter: Kareero cannot send it yet. |
+| `later_version` | A newer version of Kareero saved this, so update Kareero to open it. |
+| `personal_letter` | The notice which stands beside a personal letter wherever it is listed, beginning **Personal letter: Kareero cannot send it yet.** |
 | `two_column_cv` | Kareero cannot use a two-column CV in a packet yet. Choose another CV. |
 | `other_job` | This file was prepared for another job. |
 | `wrong_use` | This file is a cover letter. Choose Cover letter. This file is a CV. Choose CV. |

@@ -689,6 +689,26 @@ fn load<T>(
     read_with_store(root, |db, _| read_record(db, id)?.map(action).transpose()).map(Option::flatten)
 }
 
+/// The draft and Word file of a two-column review, checked with its record and
+/// saved file, and the saved file if there is one.
+pub(in crate::campaign_materials) fn checked_draft(
+    root: &Path,
+    operation: &Operation,
+) -> Result<(Draft, Vec<u8>, Option<StoredDocument>), Error> {
+    load(root, operation.operation_id, |record| {
+        if record.operation != *operation {
+            return Err(Error::RequestConflict);
+        }
+        let (_, saved) = record.observe(root)?;
+        Ok((
+            record.frozen.draft.clone(),
+            record.bytes.clone(),
+            saved.map(|file| file.document),
+        ))
+    })?
+    .ok_or(Error::StoreUnavailable)
+}
+
 pub(crate) fn check(
     root: &Path,
     goal_id: Uuid,

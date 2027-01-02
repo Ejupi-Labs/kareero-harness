@@ -23,6 +23,17 @@ pub(crate) struct Wording {
     closing: String,
 }
 
+impl Wording {
+    /// What the person wrote, in the order of the letter.
+    fn written(&self) -> Vec<String> {
+        [&self.opening, &self.motivation, &self.closing]
+            .into_iter()
+            .filter(|words| !words.trim().is_empty())
+            .cloned()
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Slot {

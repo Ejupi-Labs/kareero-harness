@@ -182,11 +182,14 @@ fn a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending() {
     assert_ne!(edited.file_version_id, document.file_version_id);
 
     for document in [document, edited] {
-        assert!(crate::campaign_materials::is_personal_letter_document(
-            root,
-            &document.file_version_id,
-            &document.content_digest
-        ));
+        assert_eq!(
+            crate::campaign_materials::is_personal_letter_document(
+                root,
+                &document.file_version_id,
+                &document.content_digest
+            ),
+            Ok(true)
+        );
         let files = crate::career_documents::DocumentStore::new(root)
             .read_verified_members(&[crate::career_documents::DocumentMember {
                 file_version_id: document.file_version_id.clone(),
@@ -194,6 +197,14 @@ fn a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending() {
                 content_digest: document.content_digest.clone(),
             }])
             .unwrap();
+        let verified = &files[0];
+        let described = crate::campaign_materials::saved_file::read(root, verified)
+            .unwrap()
+            .unwrap();
+        assert!(
+            described.kind == crate::campaign_materials::saved_file::PreparedKind::PersonalLetter
+        );
+        assert!(described.words.is_empty() && !described.changed_bytes);
         let refused = crate::goal_agent::material_claim_refusal(root, &files).unwrap();
         assert_eq!(refused.code, "personal_letter_not_delivered");
         assert_eq!(
@@ -315,12 +326,13 @@ fn personal_and_ordinary_letters_stay_readable_in_every_storage_layout() {
             })
             .unwrap();
         }
-        assert!(
+        assert_eq!(
             crate::campaign_materials::is_personal_letter_document(
                 root,
                 &original.file_version_id,
                 &original.content_digest
             ),
+            Ok(true),
             "{shape}"
         );
     };

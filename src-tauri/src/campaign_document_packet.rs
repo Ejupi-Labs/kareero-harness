@@ -27,6 +27,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod file_descriptions;
 #[cfg(target_os = "linux")]
 pub(crate) mod original_history;
 pub(crate) mod saved_cv;

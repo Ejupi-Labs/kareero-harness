@@ -315,6 +315,14 @@ fn read_in(db: &Connection, operation: &Operation) -> Result<Option<(Stored, Pro
     Ok(Some((stored, frozen.proof)))
 }
 
+/// The draft and Word file of a personal letter with every check of its record
+/// which needs no applicant. It grants no access to the letter's text.
+pub(super) fn recorded(db: &Connection, operation: &Operation) -> Result<Stored, Error> {
+    read_in(db, operation)?
+        .map(|(stored, _)| stored)
+        .ok_or(Error::StoreUnavailable)
+}
+
 /// Reads a saved personal letter with every check of its record, bytes and
 /// digests which needs no applicant. Its projection is that of a letter which
 /// was prepared without a saved writing direction.
@@ -428,7 +436,7 @@ pub(super) fn is_local(db: &Connection, operation: &Operation) -> Result<bool, E
 /// shape, typed digest, original operation and protected proof verified. A
 /// personal letter keeps its mark, and stays unsendable, when its identity is
 /// held elsewhere.
-fn has_letter_marker(db: &Connection, operation: &Operation) -> Result<bool, Error> {
+pub(super) fn has_letter_marker(db: &Connection, operation: &Operation) -> Result<bool, Error> {
     let record:Option<String>=db.query_row(
         "SELECT record FROM material_reviews WHERE operation=? AND review_digest=? AND length(CAST(record AS BLOB))<=?",
         params![operation.operation_id.to_string(),operation.review_digest,RECORD_LIMIT as u32],

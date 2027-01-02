@@ -182,11 +182,14 @@ fn check_saved_document(root: &Path, result: &serde_json::Value, revision: &Revi
     assert_eq!(member.origin, expected_origin);
     // An edit of an ordinary letter is not a personal letter. Kareero still cannot send it:
     // packet preparation and the sending claim accept only a letter's reviewed original.
-    assert!(!crate::campaign_materials::is_personal_letter_document(
-        root,
-        &member.member.file_version_id,
-        &member.member.content_digest
-    ));
+    assert_eq!(
+        crate::campaign_materials::is_personal_letter_document(
+            root,
+            &member.member.file_version_id,
+            &member.member.content_digest
+        ),
+        Ok(false)
+    );
     assert!(crate::campaign_materials::packet_member_blocks_contact(root, &member).is_err());
     assert_eq!(
         crate::goal_agent::material_claim_refusal(root, std::slice::from_ref(&member))

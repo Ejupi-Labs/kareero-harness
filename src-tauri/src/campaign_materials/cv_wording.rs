@@ -243,6 +243,23 @@ impl AuthoredWording {
         (*draft_id, root)
     }
 
+    /// The changed lines which these paragraphs still hold. A line of a
+    /// left-out section is not among them.
+    pub(super) fn words_in(&self, paragraphs: &[super::DraftParagraph]) -> Vec<String> {
+        let VersionedWording::RevisionOne { edits, .. } = &self.0;
+        edits
+            .iter()
+            .filter(|edit| {
+                paragraphs.iter().any(|paragraph| {
+                    paragraph.text == edit.text
+                        && matches!(&paragraph.provenance, Provenance::Fact { id, revision }
+                            if id == &edit.anchor.fact_id && revision == &edit.anchor.fact_revision)
+                })
+            })
+            .map(|edit| edit.text.clone())
+            .collect()
+    }
+
     pub(super) fn apply(&self, mut deterministic: Draft) -> Result<Draft, Error> {
         let VersionedWording::RevisionOne { edits, .. } = &self.0;
         if deterministic.request.kind != Kind::Cv

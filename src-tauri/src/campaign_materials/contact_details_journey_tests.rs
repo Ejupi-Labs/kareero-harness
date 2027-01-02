@@ -1783,3 +1783,6 @@ fn a_record_with_the_block_is_one_held_row_without_the_names_of_its_fields() {
         assert!(std::fs::read(&path).unwrap() == before);
     })
 }
+
+#[path = "file_description_tests.rs"]
+mod file_descriptions;

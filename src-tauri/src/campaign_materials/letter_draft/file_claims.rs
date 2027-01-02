@@ -134,6 +134,44 @@ pub(in crate::campaign_materials) fn original_of_file(
     if !storage_schema::recognize(db)?.has_letter_files() {
         return Ok(None);
     }
+    Ok(claimed_request(db, operation)?.map(|request| request.anchor.original))
+}
+
+/// The letter of a saved file, checked as its claim is, with what the person
+/// wrote in it. It needs no applicant, so a personal letter does not pass.
+pub(in crate::campaign_materials) fn letter_of_file(
+    db: &Connection,
+    materials: Witness,
+    operation: &Operation,
+) -> Result<(Stored, Vec<u8>, Vec<String>), Error> {
+    let request = claimed_request(db, operation)?.ok_or(Error::StoreUnavailable)?;
+    let claim = read_claim(db, materials, &request, OriginalAccess::plain())?
+        .ok_or(Error::StoreUnavailable)?;
+    let words = claim.revision.wording.written();
+    Ok((claim.original, claim.bytes, words))
+}
+
+/// The Word file of a claim and the letter it was made from, without reading
+/// that letter, which for a personal one needs the applicant.
+pub(in crate::campaign_materials) fn bytes_of_file(
+    db: &Connection,
+    operation: &Operation,
+) -> Result<(Operation, Vec<u8>), Error> {
+    let original = original_of_file(db, operation)?.ok_or(Error::StoreUnavailable)?;
+    let bytes: Vec<u8> = db
+        .query_row(
+            "SELECT docx FROM letter_file_claims WHERE request=?1 AND length(docx) BETWEEN 1 AND ?2",
+            params![
+                operation.operation_id.to_string(),
+                campaign_materials::DOCX_LIMIT as u32
+            ],
+            |row| row.get(0),
+        )
+        .map_err(|_| Error::StoreUnavailable)?;
+    Ok((original, bytes))
+}
+
+fn claimed_request(db: &Connection, operation: &Operation) -> Result<Option<FileRequest>, Error> {
     let record: Option<String> = db
         .query_row(
             "SELECT frozen FROM letter_file_claims WHERE request=?1 AND length(CAST(frozen AS BLOB))<=65536",
@@ -146,7 +184,7 @@ pub(in crate::campaign_materials) fn original_of_file(
         return Ok(None);
     };
     let frozen: Frozen = serde_json::from_str(&record).map_err(|_| Error::StoreUnavailable)?;
-    Ok((frozen.request.origin() == *operation).then_some(frozen.request.anchor.original))
+    Ok((frozen.request.origin() == *operation).then_some(frozen.request))
 }
 
 fn read_claim(

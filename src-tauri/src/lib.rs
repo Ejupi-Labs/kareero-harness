@@ -647,6 +647,7 @@ pub fn run() {
             campaign_document_packet_commands::present_campaign_document_packet,
             campaign_document_packet_commands::save_campaign_document_packet,
             campaign_document_packet_commands::check_campaign_document_packet,
+            campaign_document_packet_commands::describe_campaign_packet_files,
             campaign_document_packet_commands::read_saved_campaign_packet_cv,
             campaign_document_packet_commands::read_saved_campaign_packet_letters,
             campaign_document_packet_commands::compare_saved_campaign_packet_cv_text,

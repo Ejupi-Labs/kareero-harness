@@ -8,4 +8,5 @@ commands.allow = [
   "present_campaign_document_packet",
   "save_campaign_document_packet",
   "check_campaign_document_packet",
+  "describe_campaign_packet_files",
 ]

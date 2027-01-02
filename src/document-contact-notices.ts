@@ -18,6 +18,10 @@ export type ContactAccess = {
 
 export const nameTwiceWords = ['Your name is also in the text, so it appears twice.', 'Change the text if you want your name once.'];
 const heldInDraftWords = 'The saved CV draft already holds them.';
+export const noDetailsWords = 'Kareero did not add your name or contact details to this document.';
+export const noNameWords = 'Kareero did not add your name to this document.';
+export const noReachWords = 'Kareero did not add an email or phone to this document.';
+export const detailsChangedWords = 'Your contact details changed after this document was prepared.';
 export const detailsUnreadableWords = 'Kareero could not read your contact details.';
 export const preparationUnreadableWords = 'Kareero could not read your contact details, so nothing was prepared.';
 export const preparationTooLongWords = 'This document is too long with your contact details, so nothing was prepared. Choose fewer or shorter facts or a shorter passage, or shorten your contact details in Career profile, then prepare it again.';
@@ -119,10 +123,10 @@ export function createContactNotices(options: Options) {
     };
     if (returnedWords) say(returnedWords);
     const own = rows.length;
-    if (!block) say('Kareero did not add your name or contact details to this document.');
+    if (!block) say(noDetailsWords);
     else {
-      if (block.name === undefined) say('Kareero did not add your name to this document.');
-      if (block.email === undefined && block.phone === undefined) say('Kareero did not add an email or phone to this document.');
+      if (block.name === undefined) say(noNameWords);
+      if (block.email === undefined && block.phone === undefined) say(noReachWords);
     }
     const missing = rows.length > own;
     const texts = [...shown.draft.paragraphs.map(paragraph => paragraph.text), ...shown.text ?? []];
@@ -135,7 +139,7 @@ export function createContactNotices(options: Options) {
       const now = saved ? saved.state === 'saved' ? blockOf(saved.details) : null : undefined;
       const changed = now !== undefined && !sameContactDetails(shown.draft, now ? { contactDetails: now } : {});
       if (changed) {
-        say('Your contact details changed after this document was prepared.');
+        say(detailsChangedWords);
         const use = shown.useNew;
         if (use) {
           rows.push(button(doc, 'Use my new contact details', 'contact-use', () => {

@@ -3,6 +3,7 @@ use crate::{
     campaign::Error,
     campaign_document_packet::{
         self, GoalPackets, Member, Operation, Receipt, Reviews,
+        file_descriptions::{self, Description},
         saved_cv::{CompareLookup, Lookup, Reason, Reply},
         saved_letters,
     },
@@ -139,6 +140,41 @@ pub(crate) async fn check_campaign_document_packet(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum DescribeInput {
+    Packet(OperationInput),
+    Choice(ReviewInput),
+}
+
+/// What Kareero says about the files of a packet. It reads only.
+#[tauri::command]
+pub(crate) async fn describe_campaign_packet_files(
+    app: AppHandle,
+    input: DescribeInput,
+) -> Result<Description, Error> {
+    let path = root(&app)?;
+    local(move || match input {
+        DescribeInput::Packet(input) => file_descriptions::describe_packet(&path, &input.operation),
+        DescribeInput::Choice(input) => {
+            let scope = campaign_document_packet::Scope::from_ids(
+                input.campaign_id,
+                input.panta_context_id,
+                &input.selection,
+            )
+            .ok_or(Error::InvalidRequest)?;
+            file_descriptions::describe_choice(
+                &path,
+                scope,
+                input.assessment_id,
+                &input.selection,
+                &input.members,
+            )
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 pub(crate) async fn read_saved_campaign_packet_cv<R: Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -227,6 +263,21 @@ mod tests {
             )
             .is_err()
         );
+        let selection = json!({"goalId": id.to_string(), "vacancyId": "a".repeat(64),
+            "postingIndex": null, "revision": "b".repeat(64)});
+        let choice = json!({"campaignId": id, "assessmentId": id, "selection": selection,
+            "members": []});
+        assert!(matches!(
+            serde_json::from_value::<DescribeInput>(json!({"operation": operation.clone()})),
+            Ok(DescribeInput::Packet(_))
+        ));
+        assert!(matches!(
+            serde_json::from_value::<DescribeInput>(choice.clone()),
+            Ok(DescribeInput::Choice(_))
+        ));
+        let mut both = choice;
+        both["operation"] = operation.clone();
+        assert!(serde_json::from_value::<DescribeInput>(both).is_err());
         assert!(serde_json::from_value::<ListInput>(json!({"goalId": id, "before": null})).is_ok());
         assert!(
             serde_json::from_value::<ListInput>(

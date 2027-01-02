@@ -36,6 +36,9 @@ struct CareerDocumentChoice {
     gmail_original_eligible: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     personal_letter: bool,
+    /// The record of this prepared file cannot be read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    record_unreadable: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -123,14 +126,17 @@ pub async fn list_career_documents(
                                     )),
                                 )
                             });
-                    let personal_letter = matches!(entry.origin, ListedDocumentOrigin::Generated)
-                        && crate::campaign_materials::is_personal_letter_document(
-                            &path,
-                            &file.file_version_id,
-                            &file.content_digest,
-                        );
+                    let personal =
+                        matches!(entry.origin, ListedDocumentOrigin::Generated).then(|| {
+                            crate::campaign_materials::is_personal_letter_document(
+                                &path,
+                                &file.file_version_id,
+                                &file.content_digest,
+                            )
+                        });
                     CareerDocumentChoice {
-                        personal_letter,
+                        personal_letter: matches!(personal, Some(Ok(true))),
+                        record_unreadable: matches!(personal, Some(Err(_))),
                         entry,
                         gmail_original_eligible,
                     }

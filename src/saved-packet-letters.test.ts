@@ -129,7 +129,7 @@ function expectNoEffects(view: Awaited<ReturnType<typeof enter>>) {
   expect(view.agent.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
   expect(view.native.mock.calls.every(([name]) => [
     'manage_goal_packet_candidate', 'list_campaign_document_packets', 'list_career_documents',
-    'present_campaign_document_packet', command,
+    'present_campaign_document_packet', 'describe_campaign_packet_files', command,
   ].includes(name))).toBe(true);
 }
 

@@ -1,5 +1,5 @@
 import { laterVersionWords } from './document-lines';
-import type { ListedDocument, SavedDocument } from './career-documents';
+import { unreadableRecordNotice, type ListedDocument, type SavedDocument } from './career-documents';
 import { personalLetterNotice } from './personal-letter-delivery';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { packetRoles, PacketChoices, samePacketDocument } from './campaign-packet-choices';
@@ -9,6 +9,8 @@ import { gmailNotice, mountApplicationWays, packetPageLinks, type ApplicationWay
 import { exactSavedPacketValue, type SavedPacketCvReference, type SavedPacketCvService } from './native-saved-campaign-packet-cv';
 import { mountSavedPacketCvReader, watchSavedPacketCvPress } from './saved-campaign-packet-cv';
 import { savedPacketLettersPanel, type createNativeSavedPacketLetters } from './saved-campaign-packet-letters';
+import { mountPacketFileDescriptions, type PacketFileDescriptionsPanel } from './packet-file-descriptions';
+import type { ContactAccess } from './document-contact-notices';
 
 export type PacketRole = 'cv' | 'cover_letter' | 'other';
 export type PacketMember = { role: PacketRole; fileVersionId: string; filename: string; contentDigest: string };
@@ -45,6 +47,9 @@ type Options = {
   service: CampaignPacketService;
   savedCv?: SavedPacketCvService;
   savedLetters?: ReturnType<typeof createNativeSavedPacketLetters>;
+  /** What Kareero says about the files of a packet. */
+  files?: (operation: PacketOperation) => Promise<unknown>;
+  contactDetails?: ContactAccess;
   /** The ways to apply, where no other page follows to show them. */
   ways?: WaysAdapter;
   onBack: () => void;
@@ -319,6 +324,22 @@ export function createCampaignPacket(options: Options) {
     }
   }
 
+  // Kept across redraws, and asked again on a refresh.
+  const packetFiles = new Map<string, PacketFileDescriptionsPanel>();
+  function filesOf(doc: Document, item: PacketReceipt) {
+    const { operation } = item, read = options.files;
+    let shown = packetFiles.get(operation.packetVersionId);
+    if (!shown && read) {
+      shown = mountPacketFileDescriptions(doc, { members: item.binding.members, contact: options.contactDetails,
+        read: () => read(structuredClone(operation)) });
+      packetFiles.set(operation.packetVersionId, shown);
+    } else {
+      // Nothing of an earlier drawing of the page stays on a control.
+      shown?.draw();
+    }
+    return shown;
+  }
+
   // Kept across redraws, so that a saved packet is asked about once.
   const waysToApply = new Map<string, ApplicationWaysPanel>();
   function applyGmail(button: HTMLButtonElement, shown: ApplicationWaysPanel) {
@@ -347,6 +368,9 @@ export function createCampaignPacket(options: Options) {
     return shown;
   }
 
+  function unreadableRecordHint(doc: Document) {
+    const hint = doc.createElement('p'); hint.textContent = unreadableRecordNotice; return hint;
+  }
   function personalLetterHint(doc: Document) {
     const hint = doc.createElement('p'); hint.textContent = personalLetterNotice; return hint;
   }
@@ -447,6 +471,7 @@ export function createCampaignPacket(options: Options) {
         list.className = 'packet-review-members';
         list.setAttribute('role', 'list');
       }
+      const described = blocked ? undefined : filesOf(doc, review);
       for (const [index, member] of review.binding.members.entries()) {
         const item = doc.createElement(reviewing ? 'div' : 'li');
         const caption = `${member.filename} · ${member.role === 'cv' ? 'CV' : member.role === 'cover_letter' ? 'Cover letter' : 'Other document'} · Version ${member.fileVersionId} · ${member.contentDigest}`;
@@ -455,7 +480,8 @@ export function createCampaignPacket(options: Options) {
         if (!reviewing) text.className = 'packet-saved-caption';
         text.textContent = caption;
         item.append(text);
-        if (documents.some(d => (d as ListedDocument).personalLetter && d.fileVersionId === member.fileVersionId)) item.append(personalLetterHint(doc));
+        const personal = documents.some(d => (d as ListedDocument).personalLetter && d.fileVersionId === member.fileVersionId);
+        if (personal) item.append(personalLetterHint(doc));
         if (options.savedCv && context.campaignId && review.state === 'saved' && review.binding.campaignId === context.campaignId && member.role === 'cv') {
           const saved = structuredClone(review);
           const slot = doc.createElement('div'); slot.className = 'packet-saved-cv';
@@ -464,9 +490,11 @@ export function createCampaignPacket(options: Options) {
           opener.setAttribute('aria-expanded', 'false');
           slot.append(opener); item.append(slot);
         }
+        if (described) item.append(described.file(index, personal));
         list.append(item);
       }
       card.append(list);
+      if (described) card.append(described.summary);
       if (options.savedLetters && context.campaignId && review.state === 'saved' && scoped(review) &&
           review.binding.members.length === 1 && review.binding.members[0].role === 'cv' && canReadSavedCv(review)) {
         const reference: SavedPacketCvReference = { packet: structuredClone(review), memberIndex: 0,
@@ -624,6 +652,7 @@ export function createCampaignPacket(options: Options) {
       };
       choice.append(check, name); row.append(choice);
       if ((d as ListedDocument).personalLetter) row.append(personalLetterHint(doc));
+      if ((d as ListedDocument).recordUnreadable) row.append(unreadableRecordHint(doc));
       if (conflict) {
         const warning = doc.createElement('p'); warning.id = prefix + 'warning-' + id;
         warning.textContent = 'Conflicting file details. Refresh documents and reviews.';
@@ -754,6 +783,7 @@ export function createCampaignPacket(options: Options) {
   function beginPage(failure: string, focus: string, passive = false) {
     const epoch = ++listGeneration;
     loading = true;
+    if (focus === 'refresh-all') for (const shown of packetFiles.values()) void shown.refresh();
     render(undefined, false, passive);
     const owns = reading?.checkpoint();
     const timeout = setTimeout(() => {
@@ -1037,6 +1067,9 @@ export function createCampaignPacket(options: Options) {
       if (contextValid) void load(false, !!locator);
     },
     unmount,
-    dispose() { disposed = true; unmount(); for (const shown of waysToApply.values()) shown.dispose(); },
+    dispose() {
+      disposed = true; unmount();
+      for (const shown of [...waysToApply.values(), ...packetFiles.values()]) shown.dispose();
+    },
   };
 }

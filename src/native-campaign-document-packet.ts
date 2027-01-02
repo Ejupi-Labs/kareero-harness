@@ -5,6 +5,7 @@ import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { invoke } from '@tauri-apps/api/core';
 import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketReceipt } from './campaign-document-packet';
 import type { SavedDocument } from './career-documents';
+import { waitForNativeResponse } from './local-goals';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
 import { createNativeSavedPacketCvService, exactSavedPacketValue } from './native-saved-campaign-packet-cv';
 import { createNativeSavedPacketLetters } from './saved-campaign-packet-letters';
@@ -67,6 +68,8 @@ export function createNativeCampaignPacket(options: Options) {
   let material: ReturnType<typeof createNativeCampaignReviewedMaterial> | null = null;
   const packet = createCampaignPacket({ context: options.context, service, savedCv: createNativeSavedPacketCvService(call),
     ways: createWaysAdapter(call),
+    files: operation => waitForNativeResponse(call('describe_campaign_packet_files', { input: { operation } }), 15_000),
+    contactDetails: options.contactDetails,
     savedLetters: createNativeSavedPacketLetters((command, args) => call(command, args ?? {})), onBack: options.onBack,
     async onPrepareMaterial(refuse, currentEntry) {
       if (!host || disposed || material || preparing?.()) return;
