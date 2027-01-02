@@ -165,6 +165,12 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(steps.count(command), 1)
 
+    def test_no_windows_check_is_switched_off_or_allowed_to_fail(self):
+        self.assertNotIn("continue-on-error", self.workflow)
+        for name in sorted(PARTS["windows"]):
+            with self.subTest(job=name):
+                self.assertNotRegex(self.jobs[name], r"(?m)^(?:      - |        )if:")
+
     def test_only_manual_starts_replace_each_other(self):
         rule = self.workflow.split("\nconcurrency:\n", 1)[1].split("\npermissions:\n", 1)[0]
         self.assertIn("github.event_name == 'workflow_dispatch' && github.ref || github.run_id", rule)
