@@ -240,6 +240,38 @@ jobs:
           })()"""
 
 
+          def desktop_question():
+              # gnome-shell may draw it as its own modal dialog, or a portal backend as its own window.
+              found = shell(DIALOG)
+              if found:
+                  return {**found, "drawn_by": "gnome-shell"}
+              refresh()
+              for app in children(Atspi.get_desktop(0)):
+                  if "portal" not in (app.get_name() or ""):
+                      continue
+                  for frame in children(app):
+                      try:
+                          if not showing(frame):
+                              continue
+                          said, buttons, nodes = [], [], {}
+                          for node, _ in walk(frame):
+                              name, role = node.get_name() or "", node.get_role_name()
+                              if name and showing(node):
+                                  said.append(f"{role}: {name}")
+                                  if role in ("button", "push button"):
+                                      buttons.append(name)
+                                      nodes[name] = node
+                          if "Allow" in nodes:
+                              return {"words": said, "buttons": buttons, "nodes": nodes, "drawn_by": app.get_name()}
+                      except GLib.Error:
+                          continue
+              return None
+
+
+          def described(question):
+              return json.dumps({k: v for k, v in question.items() if k != "nodes"}) if question else "None"
+
+
           def screenshot(name):
               SHOTS.mkdir(exist_ok=True)
               file = SHOTS / f"{int((time.monotonic() - STARTED) * 10):06d}-{re.sub(r'[^a-z0-9]+', '-', name.lower())}.png"
@@ -290,7 +322,7 @@ jobs:
                       self.key(symbol, "RELEASED")
 
 
-          ESCAPE, SUPER, UP, CONTROL, SHIFT, Q = 0xff1b, 0xffeb, 0xff52, 0xffe3, 0xffe1, 0x71
+          ESCAPE, SUPER, UP, CONTROL, SHIFT, Q, RETURN = 0xff1b, 0xffeb, 0xff52, 0xffe3, 0xffe1, 0x71, 0xff0d
           INPUT = None
 
 
@@ -454,7 +486,7 @@ jobs:
                               "browser.shell.checkDefaultBrowser": False, "datareporting.policy.dataSubmissionEnabled": False,
                               "trailhead.firstrun.didSeeAboutWelcome": True, "termsofuse.bypassNotification": True,
                               "remote.prefs.recommended": False, "network.trr.mode": 5}.items()))
-                  env = {**os.environ, "MOZ_LOG": "NativeMessagingPortal:5,NativeMessaging:5"}
+                  env = {**os.environ, "MOZ_LOG": "NativeMessagingPortal:5,NativeMessaging:5", "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"}
                   self.process = background([self.binary, "--new-instance", "--profile", str(self.profile), "--marionette",
                                              "-remote-allow-system-access"], self.log, env)
                   until(f"{self.name} to listen", lambda: socket.create_connection(("127.0.0.1", 2828), 1), 90, 1)
@@ -487,10 +519,15 @@ jobs:
 
               def close(self):
                   self.driver.process.terminate()
-                  if not shell(DIALOG):
+                  if not desktop_question():
                       INPUT.keys(CONTROL, Q)
                   try:
-                      until("the browser to close", lambda: not self.processes(), 20, 1)
+                      try:
+                          until("the browser to close", lambda: not self.processes(), 5, 1)
+                      except RuntimeError:
+                          screenshot(f"{self.name} after ctrl q")
+                          INPUT.keys(RETURN)  # Firefox on Linux asks before it quits by this shortcut
+                          until("the browser to close", lambda: not self.processes(), 20, 1)
                       say(self.name, "closed with Ctrl+Q")
                   except RuntimeError:
                       say(self.name, "did not close with Ctrl+Q; ending its processes")
@@ -534,7 +571,7 @@ jobs:
                   INPUT.click(*centre(state["controls"][label]["box"]), f"'{label}' in the popup")
 
               def close_popup(self):
-                  if popup_state() and not shell(DIALOG):
+                  if popup_state() and not desktop_question():
                       INPUT.keys(ESCAPE)
                       time.sleep(1)
 
@@ -627,8 +664,8 @@ jobs:
                   if current != seen:
                       say(f"popup {time.monotonic() - sent:.1f} s after Send: {current}")
                       seen = current
-                  if dialog := shell(DIALOG):
-                      say("the desktop asks during Send:", dialog)
+                  if dialog := desktop_question():
+                      say("the desktop asks during Send:", described(dialog))
                       screenshot(f"{label} question during send")
                   time.sleep(0.5)
               receiver_said()
@@ -654,12 +691,12 @@ jobs:
               # Presses Allow local delivery (or Try to connect again is pressed by the caller) and waits for the desktop.
               asked = time.monotonic()
               try:
-                  dialog = until("the desktop's question", lambda: shell(DIALOG), how_long, 0.3)
+                  dialog = until("the desktop's question", lambda: desktop_question(), how_long, 0.3)
               except RuntimeError:
                   say("the desktop showed no question within", how_long, "s. Popup:", words())
                   screenshot("no question")
                   return None
-              say(f"the desktop asks, {time.monotonic() - asked:.1f} s after waiting began:", json.dumps(dialog))
+              say(f"the desktop asks, {time.monotonic() - asked:.1f} s after waiting began:", described(dialog))
               say("popup while the question is open:", words())
               say("the shell sees:", shell(SCREEN))
               screenshot(f"{browser.name} question")
@@ -674,10 +711,16 @@ jobs:
 
 
           def answer(dialog, allow):
-              label = next(l for l in dialog["buttons"] if (l == "Allow") == allow)
-              INPUT.click(*dialog["buttons"][label], f"'{label}' in the desktop's question")
+              refusing = [l for l in dialog["buttons"] if l.lower().startswith(("don", "deny", "cancel"))]
+              label = "Allow" if allow else refusing[0]
+              if "nodes" in dialog:
+                  # The accessibility action of the dialog's own button, as a screen reader would press it.
+                  say(f"press '{label}' in the desktop's question through the accessibility tree")
+                  say("pressed:", Atspi.Action.do_action(dialog["nodes"][label], 0))
+              else:
+                  INPUT.click(*dialog["buttons"][label], f"'{label}' in the desktop's question")
               time.sleep(3)
-              say("desktop question after the answer:", shell(DIALOG))
+              say("desktop question after the answer:", described(desktop_question()))
 
 
           def connected(browser, when):
@@ -756,10 +799,10 @@ jobs:
               say("trying to open the popup again before the answer")
               browser.toolbar_button()
               time.sleep(3)
-              say("popup after that click:", words(), "| question still there:", bool(shell(DIALOG)))
+              say("popup after that click:", words(), "| question still there:", bool(desktop_question()))
               screenshot("step 1 open again before answer")
               time.sleep(max(0, 10 - (time.monotonic() - appeared)))
-              dialog = shell(DIALOG) or dialog
+              dialog = desktop_question() or dialog
               say(f"answering {time.monotonic() - appeared:.1f} s after the question appeared")
               answer(dialog, True)
               stored_answer("after Allow")
@@ -781,9 +824,9 @@ jobs:
                   browser.press(state, "Allow local delivery")
                   browser.firefox_allow()
                   time.sleep(4)
-                  say("desktop question after the restart:", shell(DIALOG))
-                  if shell(DIALOG):
-                      answer(shell(DIALOG), True)
+                  say("desktop question after the restart:", described(desktop_question()))
+                  if desktop_question():
+                      answer(desktop_question(), True)
               browser.close_popup()
               send_once(browser, "step 2: send after the browser was started again")
 
@@ -803,7 +846,7 @@ jobs:
                       say("pressing Escape on the question")
                       INPUT.keys(ESCAPE)
                       time.sleep(3)
-                      say("desktop question after Escape:", shell(DIALOG))
+                      say("desktop question after Escape:", described(desktop_question()))
                   RESULTS[f"{step}: stored"] = stored_answer(f"after {how} in {step}")
                   say("popup right after the refusal:", words())
                   browser.close_popup()
@@ -828,8 +871,8 @@ jobs:
               say("nobody answers for 60 seconds")
               for second in (20, 40, 60):
                   time.sleep(20)
-                  say(f"after {second} s: popup {words()} | question still there: {bool(shell(DIALOG))}")
-              dialog = shell(DIALOG) or dialog
+                  say(f"after {second} s: popup {words()} | question still there: {bool(desktop_question())}")
+              dialog = desktop_question() or dialog
               answer(dialog, True)
               stored_answer("after the late Allow")
               browser.close_popup()
@@ -845,7 +888,7 @@ jobs:
                   browser.press(state, "Allow local delivery")
                   browser.firefox_allow()
                   time.sleep(3)
-                  say("desktop question for the control:", shell(DIALOG))
+                  say("desktop question for the control:", described(desktop_question()))
               browser.close_popup()
               send_once(browser, "control: first send")
               send_once(browser, "control: second send")
@@ -862,7 +905,7 @@ jobs:
                   traceback.print_exc()
                   try:
                       say("popup now:", words())
-                      say("desktop question now:", shell(DIALOG))
+                      say("desktop question now:", described(desktop_question()))
                       say("the shell sees:", shell(SCREEN))
                       screenshot(f"{name} failed")
                       dump_tree()
@@ -874,7 +917,7 @@ jobs:
           def leave(browser):
               try:
                   if browser.processes():
-                      if shell(DIALOG):
+                      if desktop_question():
                           INPUT.keys(ESCAPE)
                           time.sleep(2)
                       browser.close_popup()
