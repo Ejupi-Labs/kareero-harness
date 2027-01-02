@@ -205,6 +205,20 @@ it.each([
   view.dispose();
 });
 
+it('says on Linux and macOS that a worker which ended saved no reason, only where that is known', async () => {
+  const worker = { startedAt: past, store: { reason: 'goals', at: past }, unreadablePlans: 0, unreadableRecords: 0 };
+  const unknown = await openSettings({ worker });
+  expect(unknown.text).not.toContain('without a recorded reason');
+  expect(unknown.text).not.toContain('Before it ended');
+  unknown.view.dispose();
+  document.body.replaceChildren();
+  const { view, text } = await openSettings({ worker: { ...worker, gone: true } });
+  expect(text).toContain('The worker ended without a recorded reason. Start the worker again.');
+  expect(text).toContain(`Before it ended, the worker could not read your saved goals, first at ${time(past)}.`);
+  expect(text).not.toContain('A running worker searches and sends nothing');
+  view.dispose();
+});
+
 it('says on Windows that a worker which is not running saved no reason', async () => {
   const written = { worker: { startedAt: past, unreadablePlans: 0, unreadableRecords: 0 } };
   const { view } = setup(false, false, undefined, written);

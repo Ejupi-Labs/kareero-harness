@@ -22,6 +22,8 @@ export type WorkerNotice = { reason: string; at: number };
 export type WorkerReport = {
   startedAt?: number; ended?: WorkerNotice; store?: WorkerNotice; mail?: WorkerNotice;
   unreadablePlans: number; unreadableRecords: number;
+  /** A worker which keeps the lock of a running one no longer holds it. */
+  gone?: boolean;
 };
 /** Why the plan is paused, and what Resume campaign can still do for it. */
 export function lostRepliesPauseText(plan: { expiresAt: number; maxRuns?: number }, used?: number) {
@@ -97,7 +99,7 @@ export function workerEndMessage(report?: WorkerReport, device?: WorkerState | n
   const { ended, startedAt } = report;
   if (!ended) {
     // Only where Kareero sees whether the worker runs can it tell that it ended.
-    return device && startedAt !== undefined && device.intent === 'enabled'
+    return (device ? device.intent === 'enabled' : report.gone) && startedAt !== undefined
       ? 'The worker ended without a recorded reason. Start the worker again.' : undefined;
   }
   const stopped = `The worker stopped at ${clockTime(ended.at)}`;
@@ -128,7 +130,7 @@ export function workerTroubleMessages(report?: WorkerReport, device?: WorkerStat
   if (!report) return [];
   const messages: string[] = [];
   const { store, mail, ended, unreadablePlans: plans, unreadableRecords: records } = report;
-  const over = device ? !device.running : false;
+  const over = device ? !device.running : !!report.gone;
   if (!ended && store) {
     const met = store.reason === 'searches_save' ? 'save to your saved searches'
       : `read your ${unreadableStores[store.reason] ?? 'saved data'}`;
@@ -178,6 +180,7 @@ function workerReport(value: unknown): WorkerReport | undefined {
   return {
     ...(integer(value.startedAt) ? { startedAt: value.startedAt } : {}),
     ...(ended ? { ended } : {}), ...(store ? { store } : {}), ...(mail ? { mail } : {}),
+    ...(value.gone === true ? { gone: true } : {}),
     unreadablePlans: integer(value.unreadablePlans) ? value.unreadablePlans : 0,
     unreadableRecords: integer(value.unreadableRecords) ? value.unreadableRecords : 0,
   };

@@ -380,7 +380,10 @@ fn only_a_newer_read_of_the_same_campaign_takes_a_result_out_of_its_approval() {
             expires_at: now() + DAY,
             matching: stored(&matching_plan("Weekly hours").to_string()).unwrap(),
         };
-        let replaced = || gmail_candidates::replaced(root, &class, vacancy.assessment, now());
+        let replaced = || {
+            gmail_candidates::replaced_by(root, &class, vacancy.assessment, now())
+                == Some(vacancy.campaign)
+        };
         assert!(!replaced());
         if same_campaign {
             let mut input = review_plan(vacancy.goal, vacancy.campaign, "Weekly hours", now());
@@ -632,4 +635,40 @@ fn a_check_answers_for_every_saved_read_of_the_same_posting() {
     assert_eq!(check(&older, read_of(changed))["result"], "changed");
     assert_eq!(hold(&newer), Some("vacancy_changed"));
     assert_eq!(usable(&newer), Err(Error::ReviewUnavailable));
+}
+
+/// What the list of an approval keeps of a vacancy which was passed by for its
+/// posting.
+fn listed_set_aside(vacancy: &Vacancy) -> Value {
+    let class = gmail_candidates::Class {
+        goal_id: vacancy.goal,
+        campaign_id: vacancy.campaign,
+        revision: 1,
+        query: "part-time bakery".into(),
+        expires_at: now() + DAY,
+        matching: stored(&matching_plan("Weekly hours").to_string()).unwrap(),
+    };
+    let mut check = json!({"setAside":[{"assessmentId":vacancy.assessment}]});
+    let root = vacancy.root();
+    crate::goal_agent::gmail_mandate::drop_superseded(root, None, &class, &mut check, now());
+    check["setAside"].clone()
+}
+
+#[test]
+fn a_second_search_of_the_same_plan_takes_the_passed_by_vacancy_off_the_list() {
+    let vacancy = found(DAY * 2);
+    assert_eq!(listed_set_aside(&vacancy).as_array().unwrap().len(), 1);
+    // The plan searches again after its interval and reads the posting anew.
+    let again = vacancy.at + 15 * 60;
+    tauri::async_runtime::block_on(search_and_read(vacancy.root(), vacancy.campaign, again));
+    assert_eq!(listed_set_aside(&vacancy), json!([]));
+}
+
+#[test]
+fn a_passed_by_vacancy_which_another_campaign_read_again_stays_without_a_check() {
+    let vacancy = found(DAY * 2);
+    read_again(&vacancy, vacancy.goal, false);
+    let listed = listed_set_aside(&vacancy);
+    assert_eq!(listed[0]["assessmentId"], json!(vacancy.assessment));
+    assert_eq!(listed[0]["replacedElsewhere"], true);
 }

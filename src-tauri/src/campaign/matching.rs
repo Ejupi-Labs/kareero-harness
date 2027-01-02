@@ -72,7 +72,6 @@ pub(super) struct Receipt {
     assessment_only_review_id: Option<Uuid>,
 }
 
-#[cfg(target_os = "linux")]
 impl Receipt {
     pub(super) fn is_direct(&self) -> bool {
         self.assessment_only_review_id.is_none()

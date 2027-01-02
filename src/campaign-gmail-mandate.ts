@@ -46,8 +46,11 @@ type Mandate = {
   lastCheck?: { reason?: string; at?: number; waiting?: boolean; passedUnreadable?: number;
     /** The vacancy whose posting could not be read again. */
     title?: string; employer?: string;
-    /** Vacancies passed by for a changed or closed posting, which a later check can bring back. */
-    setAside?: { title: string; employer: string; reason: string; at: number }[] }; passedBy?: { title: string; employer: string; reason: string; exclusion?: string; at: number }[]; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
+    /** Kareero's saved searches or saved jobs failed their own soundness check. */
+    damaged?: boolean;
+    /** Vacancies passed by for a changed or closed posting, which a later check can bring back.
+        The row of one which a newer search of another campaign read since offers no check. */
+    setAside?: { title: string; employer: string; reason: string; at: number; replacedElsewhere?: boolean }[] }; passedBy?: { title: string; employer: string; reason: string; exclusion?: string; at: number }[]; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
 };
 type List = {
   status: 'listed'; campaigns: CampaignClass[]; instructions?: ObservedInstruction[]; mandates: Mandate[];
@@ -96,7 +99,7 @@ const errors: Record<string, string> = {
   vacancy_changed: 'The latest vacancy’s posting changed since Kareero read it. Kareero sent nothing when it passed it by.',
   vacancy_closed: 'The official source no longer lists the latest vacancy. Kareero sent nothing when it passed it by.',
   employer_has_specific_approval: 'This employer has a separate board approval and is outside this scope.',
-  duplicate_application: 'An earlier application already covers this publication.',
+  duplicate_application: 'An application to this posting is already recorded, or a filled browser form still reserves it. This approval does not send for it.',
   application_history_requires_review: 'A matching history entry needs review.',
   instruction_changed: 'The saved instruction or its publication changed. Choose a current example.',
   campaign_changed: 'The campaign or its criteria changed. Review the current campaign.',
@@ -111,7 +114,7 @@ const errors: Record<string, string> = {
   review_unavailable: 'This review expired or was already used. Refresh before continuing.',
   stale_revision: 'Another window changed this approval. Refresh before continuing.',
   write_outcome_unknown: 'The outcome could not be confirmed. Refresh to see the saved state.',
-  employer_excluded: 'The vacancy is from an employer you excluded. Nothing was sent.',
+  employer_excluded: 'The latest vacancy is from an employer you excluded. Kareero sent nothing when it passed it by.',
   employer_match_needs_answer: 'The latest vacancy’s employer has a name like one you excluded. Kareero sent nothing and passed it by. If it is a different employer, review and send it yourself.',
   employer_unknown: 'The latest vacancy does not name its employer and you excluded at least one. Kareero sent nothing and passed it by. To apply, review and send it yourself.',
   employer_exclusions_need_domains: 'While you exclude an employer, an approval for any email domain waits. Revoke it and approve one with named domains, or allow the employer again.',
@@ -172,13 +175,19 @@ function failedCheck(check: NonNullable<Mandate['lastCheck']>, holds: boolean, n
       + (holds ? ` Kareero tries again ${nextTry(nextAt)}. After five such checks it passes that vacancy by.` : '');
   }
   const again = holds ? ` Kareero tries again ${nextTry(nextAt)}.` + (others ? ' Your other approvals continue.' : '') : '';
+  if (check.damaged) {
+    return `Kareero’s saved searches or saved jobs are damaged. The check ${when} sent nothing.`
+      + (holds ? ` Nothing is sent from them until they can be read. Kareero tries again ${nextTry(nextAt)}.`
+        + ' Close Kareero and open it again. If this stays, Kareero cannot repair the damaged file.' : '');
+  }
   if (check.reason === 'vacancy_unreachable') {
     return `Kareero could not read the posting of ${check.title ? `“${check.title}”` : 'the next vacancy'} again at the check ${when}. That check sent nothing.`
       + again
       + (holds ? ' If this stays, check your internet connection, or use Check this vacancy again in the Campaign shortlist of this goal.'
-        // A posting can stay unreadable for good, and then only an exclusion goes past it.
-        + ` To go on without this vacancy, exclude ${check.employer ? `“${check.employer}”` : 'its employer'} under Excluded employers on the goal page.`
-        + (anyDomain ? ' This approval writes to any email domain, so it waits while an employer is excluded: revoke it and approve one with named domains.' : '') : '');
+        // A posting can stay unreadable for good. An approval for any email domain would wait
+        // beside an exclusion, and a new one leaves out what was read before it.
+        + (anyDomain ? ' To go on without this vacancy, revoke this approval and approve a new one. A new approval considers only vacancies which a search finds and reads after you give it, so it leaves out this one and every other vacancy found before.'
+          : ` To go on without this vacancy, exclude ${check.employer ? `“${check.employer}”` : 'its employer'} under Excluded employers on the goal page.`) : '');
   }
   return `The check ${when} failed. That check sent nothing.` + again;
 }
@@ -779,11 +788,15 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       if (setAside.length) {
         const passed = el('ul');
         for (const job of [...setAside].reverse()) passed.append(el('li', [job.title, job.employer,
-          job.reason === 'vacancy_closed' ? 'no longer listed' : 'posting changed', stamp(job.at)].filter(Boolean).join(' · ')));
+          job.reason === 'vacancy_closed' ? 'no longer listed' : 'posting changed', stamp(job.at),
+          job.replacedElsewhere && 'a newer search has read it since'].filter(Boolean).join(' · ')));
+        const checkable = setAside.filter(job => !job.replacedElsewhere).length;
+        const comesBack = !checkable || !(running || mandate.status === 'paused') ? ''
+          : checkable === setAside.length
+            ? ' It considers one again when a later check finds its posting unchanged. To check one, use Check this vacancy again in the Campaign shortlist of this goal.'
+            : ' It considers one again when a later check finds its posting unchanged. To check one which no newer search has read since, use Check this vacancy again in the Campaign shortlist of this goal.';
         entry.append(el('h4', 'Passed by because the posting changed or closed'), el('p',
-          'Kareero sent nothing when it passed these by.' + (running || mandate.status === 'paused'
-            ? ' It considers one again when a later check finds its posting unchanged. To check one, use Check this vacancy again in the Campaign shortlist of this goal.' : '')),
-          passed);
+          'Kareero sent nothing when it passed these by.' + comesBack), passed);
         if (setAside.length >= 20) entry.append(el('p', 'Only the latest twenty are kept and listed here.'));
       }
       if (mandate.passedBy?.length) {

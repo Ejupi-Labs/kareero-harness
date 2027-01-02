@@ -157,20 +157,45 @@ pub(crate) fn assessed_posting(
     source_check::saved_posting(&tx, &assessment.binding)
 }
 
-/// Whether a newer search of the approval's campaign took the place of the saved
-/// result of a vacancy.
-pub(crate) fn replaced(root: &Path, approved: &Class, assessment_id: Uuid, at: i64) -> bool {
-    let read = || -> Result<bool> {
+/// The campaign whose newer search took the place of the saved result of a
+/// vacancy of this approval.
+pub(crate) fn replaced_by(
+    root: &Path,
+    approved: &Class,
+    assessment_id: Uuid,
+    at: i64,
+) -> Option<Uuid> {
+    let read = || -> Result<Option<Uuid>> {
         let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
         let tx = db.transaction().map_err(database_error)?;
         let receipt = matching::read_receipt(&tx, approved.campaign_id, assessment_id)?;
-        Ok(
-            source_check::status_in(&tx, approved.campaign_id, assessment_id, at)?.replaced
-                && source_check::replaced_by(&tx, &receipt.assessment.binding)?
-                    == Some(approved.campaign_id),
-        )
+        if !source_check::status_in(&tx, approved.campaign_id, assessment_id, at)?.replaced {
+            return Ok(None);
+        }
+        source_check::replaced_by(&tx, &receipt.assessment.binding)
     };
-    read().unwrap_or(false)
+    read().ok().flatten()
+}
+
+/// Whether SQLite's own check finds the searches or the saved jobs damaged. A
+/// file which is only busy, or cannot be opened for another reason, is not.
+pub(crate) fn damaged(root: &Path) -> bool {
+    [FILE, "goal-vacancies.sqlite3"].iter().any(|name| {
+        let checked =
+            Connection::open_with_flags(root.join(name), OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .and_then(|db| {
+                    db.query_row("PRAGMA integrity_check(1)", [], |row| {
+                        row.get::<_, String>(0)
+                    })
+                });
+        match checked {
+            Ok(result) => result != "ok",
+            Err(error) => matches!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+            ),
+        }
+    })
 }
 
 /// The identifier which a saved value holds, if it holds one.
@@ -204,6 +229,7 @@ pub(crate) fn unreadable(
         Err(Error::ReviewUnavailable) => None,
         Err(error) => return Err(error),
     };
+    let adopted = receipt.as_ref().is_some_and(|receipt| !receipt.is_direct());
     // The transaction already holds its reading, so what fails here is the record.
     let damaged = receipt.is_none_or(|receipt| {
         let binding = &receipt.assessment.binding;
@@ -229,6 +255,15 @@ pub(crate) fn unreadable(
         read_every_record(&tx)?;
     }
     check_pages(&tx)?;
+    // An adopted result, and any after a failed store, is answered from the file
+    // of saved jobs too. A damaged index there makes a saved job look absent.
+    if (adopted || store_failed)
+        && let Some(db) = VacancyStore::new(root)
+            .connection(false)
+            .map_err(|_| Error::StoreUnavailable)?
+    {
+        check_pages(&db)?;
+    }
     Ok(damaged)
 }
 

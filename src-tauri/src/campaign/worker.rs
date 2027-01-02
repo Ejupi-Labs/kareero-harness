@@ -344,7 +344,8 @@ pub(super) fn list_for_goal(root: &Path, input: GoalControls) -> Result<Value> {
         .map_err(|_| Error::GoalUnavailable)?;
     let mut campaigns = Vec::new();
     let mut next = None;
-    let report = worker_report::read(root).unwrap_or_default();
+    let (report, gone) = worker_report::read_with_end(root);
+    let report = report.unwrap_or_default();
     let mut unreadable_plans = 0;
     if let Some(mut db) = open(root, false)? {
         let tx = db.transaction().map_err(database_error)?;
@@ -419,6 +420,10 @@ pub(super) fn list_for_goal(root: &Path, input: GoalControls) -> Result<Value> {
         reply["worker"] = json!({"startedAt":report.started_at,"ended":report.ended,
             "store":report.store,"mail":report.mail,
             "unreadablePlans":unreadable_plans,"unreadableRecords":unreadable_records});
+        // Only where nothing else says whether the worker runs.
+        if gone && terminal_command().is_some() {
+            reply["worker"]["gone"] = json!(true);
+        }
     }
     if let Some(command) = terminal_command() {
         reply["workerCommand"] = json!(command);
@@ -621,6 +626,10 @@ pub(super) enum Refused {
 /// What admits each step of a turn. The terminal worker is always admitted.
 pub(super) trait Gate {
     fn admit<T>(&self, step: impl FnOnce() -> T) -> std::result::Result<T, Refused>;
+    /// What a worker holds while it runs, where nothing else says whether it does.
+    fn running_lock(&self, _root: &Path) -> Option<fs::File> {
+        None
+    }
     /// Note how a claimed search ended, on a device which keeps such a note.
     fn searched(&self, _at: i64, _receipt: &Result<Value>) {}
 }
@@ -630,6 +639,10 @@ struct Always;
 impl Gate for Always {
     fn admit<T>(&self, step: impl FnOnce() -> T) -> std::result::Result<T, Refused> {
         Ok(step())
+    }
+
+    fn running_lock(&self, root: &Path) -> Option<fs::File> {
+        worker_report::running_lock(root)
     }
 }
 
@@ -675,7 +688,10 @@ where
     FM: Future<Output = std::result::Result<Value, crate::goal_agent::AgentError>>,
 {
     tokio::pin!(stop);
+    // Held until the worker ends, and released by the system however it ends.
+    let running = gate.running_lock(root);
     let mut keeper = Keeper::start(root, (steps.clock)());
+    keeper.keeps_lock(running.is_some());
     let mut unreadable = 0_usize;
     let ended = |keeper: &mut Keeper, asked: io::Result<()>| {
         let reason = if asked.is_ok() {
@@ -935,18 +951,30 @@ where
     F: Future<Output = DiscoveryResult>,
 {
     let at = (steps.clock)();
-    let report = keeper.report.clone();
-    let mut passing = Passing::new(&report, at);
-    let claim = gate.admit(|| claim_passing(root, at, &mut passing))?;
-    let mut failed = passing.failed;
-    let (claim, subject) = match claim {
-        Ok(Some(claim)) => claim,
-        nothing => {
-            settle(root, keeper, failed, Vec::new(), at)?;
-            if nothing.is_err() {
-                stores_sound(root).map_err(Turn::Unreadable)?;
+    // Each plan whose claim failed as a whole, so that none is tried twice.
+    let mut refused = Vec::new();
+    let (mut failed, (claim, subject)) = loop {
+        let report = keeper.report.clone();
+        let mut passing = Passing::new(&report, at);
+        let claim = gate.admit(|| claim_passing(root, at, &mut passing))?;
+        match claim {
+            Ok(Some(claim)) => break (passing.failed, claim),
+            nothing => {
+                settle(root, keeper, passing.failed, Vec::new(), at)?;
+                if nothing.is_err() {
+                    stores_sound(root).map_err(Turn::Unreadable)?;
+                    // Beside sound stores the fault is the chosen plan's. It is
+                    // held, and the next due plan is claimed.
+                    if let Some(subject) = passing.claimed
+                        && !refused.contains(&subject)
+                    {
+                        keeper.fail(&subject, at);
+                        refused.push(subject);
+                        continue;
+                    }
+                }
+                return Ok(());
             }
-            return Ok(());
         }
     };
     // The claim is saved, so its search is made before anything can end the turn.

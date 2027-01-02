@@ -595,9 +595,8 @@ fn check_other_applications(
     let posting = super::tools::posting_identity(source)?;
     let publication = owned_publication(source);
     let [url, _] = publication_aliases(publication.as_deref());
-    // Before any row is written and before anything personal leaves.
-    employer_exclusions::check(root, tx, source, contact)?;
     store::ensure_history(tx)?;
+    // A recorded application is asked first: it is what the person must hear of.
     check_recorded(
         root,
         tx,
@@ -605,6 +604,8 @@ fn check_other_applications(
         publication.as_deref(),
         own.map(|attempt| (attempt, source.goal_id.as_str())),
     )?;
+    // Before any row is written and before anything personal leaves.
+    employer_exclusions::check(root, tx, source, contact)?;
     Ok((posting, url))
 }
 

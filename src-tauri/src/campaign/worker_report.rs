@@ -9,6 +9,8 @@ use std::{
 };
 
 const FILE: &str = "campaign-worker-report.json";
+/// A terminal worker holds a shared lock of this empty file while it runs.
+const LOCK: &str = "campaign-worker.lock";
 const VERSION: u8 = 1;
 const MAX_BYTES: u64 = 64 * 1024;
 /// More holds than this drop the one which ends first, which is then tried sooner.
@@ -80,6 +82,9 @@ pub(super) struct Report {
     pub mail: Option<Notice>,
     #[serde(default)]
     pub holds: Vec<Hold>,
+    /// The worker which wrote this holds the lock of a running worker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lock: bool,
 }
 
 impl Report {
@@ -164,6 +169,43 @@ pub(super) fn read(root: &Path) -> Option<Report> {
         .filter(|report| report.version == VERSION)
 }
 
+/// Take the lock which says that a worker runs. Nothing is permitted or refused
+/// by it, so a folder which gives none leaves the worker running.
+pub(super) fn running_lock(root: &Path) -> Option<fs::File> {
+    let path = root.join(LOCK);
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .or_else(|_| fs::File::open(&path))
+        .ok()?;
+    // A page which asks whether a worker runs holds it for a moment.
+    for _ in 0..40 {
+        if file.try_lock_shared().is_ok() {
+            return Some(file);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    None
+}
+
+/// The saved report, and whether the worker which wrote it is known to have ended
+/// without saving why.
+pub(super) fn read_with_end(root: &Path) -> (Option<Report>, bool) {
+    // Held while the report is read, so that no worker starts between the two.
+    let free = fs::File::open(root.join(LOCK))
+        .ok()
+        .filter(|file| file.try_lock().is_ok());
+    let report = read(root);
+    let gone = free.is_some()
+        && report
+            .as_ref()
+            .is_some_and(|report| report.lock && report.ended.is_none());
+    (report, gone)
+}
+
 /// The report of the running worker, saved only when it changes.
 pub(super) struct Keeper {
     root: PathBuf,
@@ -193,6 +235,11 @@ impl Keeper {
         keeper.report.mail = None;
         keeper.save();
         keeper
+    }
+
+    pub(super) fn keeps_lock(&mut self, keeps: bool) {
+        self.report.lock = keeps;
+        self.save();
     }
 
     pub(super) fn fail(&mut self, subject: &Subject, at: i64) {

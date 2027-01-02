@@ -429,6 +429,11 @@ fn hold_failed(
         .unwrap_or(0)
         .saturating_add(1);
     let passed_by = vacancy.filter(|_| reason == VACANCY_UNREADABLE && failures >= VACANCY_TRIES);
+    // The person is told when what cannot be read is damaged, and not only busy.
+    // Earlier versions read the same reason and say only that the check failed.
+    if reason == unavailable().code && gmail_candidates::damaged(root) {
+        outcome["damaged"] = json!(true);
+    }
     // Named, so that the person can check the same posting.
     if reason == VACANCY_UNREACHABLE
         && let Some((_, assessment_id)) = vacancy
@@ -721,8 +726,8 @@ impl Ready {
         within_approval.then_some((reason, posting))
     }
 
-    /// Pass by a vacancy whose posting changed or closed, naming an excluded
-    /// employer before that.
+    /// Pass by a vacancy whose posting changed or closed. A recorded application
+    /// is named before that, and then an excluded employer.
     fn pass_by_withdrawn(
         &self,
         root: &Path,
@@ -735,6 +740,13 @@ impl Ready {
         };
         gmail_candidates::current(root, &self.mandate.review.class, at)
             .map_err(|_| AgentError::new("campaign_changed"))?;
+        // A repeated search can save a posting again after it was applied to. Of
+        // that one nobody is told that nothing was sent.
+        if history::already_applied(root, tx, &posting)? {
+            return self
+                .hold(tx, mandate, "duplicate_application", at)
+                .map(Some);
+        }
         let employer = posting
             .organization
             .clone()
@@ -757,13 +769,6 @@ impl Ready {
                     self.hold(tx, mandate, code, at).map(Some)
                 }
             };
-        }
-        // A repeated search can save a posting again after it was applied to. Of
-        // that one nobody is told that nothing was sent.
-        if history::already_applied(root, tx, &posting)? {
-            return self
-                .hold(tx, mandate, "duplicate_application", at)
-                .map(Some);
         }
         let outcome =
             json!({"status":"held","assessmentId":self.assessment_id,"reason":reason,"at":at});
@@ -2750,6 +2755,8 @@ pub(crate) mod tests {
             drop(lock);
             assert_eq!(turn["reason"], "store_unavailable");
             let held = saved_approval(root, first);
+            // A file which is only busy is not called damaged.
+            assert!(held.last_check.as_ref().unwrap()["damaged"].is_null());
             assert_eq!((held.cursor, held.used), (before.cursor, before.used));
             turns(root, &sent, held.next_at).await;
             assert!(recipients(&sent).contains(&"cv@first.example.invalid".to_owned()));
@@ -2778,6 +2785,8 @@ pub(crate) mod tests {
                 assert_eq!(outcome["reason"], "store_unavailable");
                 let held = saved_approval(root, first);
                 assert_eq!((held.cursor, held.used), (before.cursor, before.used));
+                // The person is told that it is damage.
+                assert_eq!(held.last_check.as_ref().unwrap()["damaged"], true);
                 now = held.next_at;
             }
             assert!(recipients(&sent).is_empty());
@@ -3408,6 +3417,20 @@ pub(crate) mod tests {
                 );
             }
             assert_eq!(sent_to(&sent).len(), 1);
+            // Its employer excluded since: the application which is there is still
+            // what the person hears of, for a posting unchanged or closed since.
+            exclude(root, goal, "First", Some("first.example.invalid"));
+            for saved in [Found::Unchanged, Found::Closed] {
+                checked(root, later, saved);
+                let again = save_again(root, first);
+                let (turn, reads) = turn_for(root, approval, again, &sent, later, unchanged).await;
+                assert_eq!(turn["reason"], "duplicate_application", "{turn}");
+                assert_eq!(reads, 0);
+                let listed = row(root);
+                assert_eq!(listed["used"], 1);
+                assert!(listed["passedBy"].as_array().is_none_or(Vec::is_empty));
+            }
+            assert_eq!(sent_to(&sent).len(), 1);
         }
         {
             // Passed by first and applied to afterwards: no longer listed as one
@@ -3432,6 +3455,97 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(row(root)["lastCheck"][SET_ASIDE], json!([]));
             assert!(saved_approval(root, approval).last_check.unwrap()[SET_ASIDE][0].is_object());
+        }
+        {
+            // A filled browser form keeps the job, and so does one which the person
+            // reports as submitted, also after its reservation was given back. The
+            // approval reads nothing and passes the job by, whatever a check found
+            // since and whether or not the employer is excluded.
+            use crate::goal_agent::delivery_reports::{self, Answer, Route};
+            let posting = history::posting_key("greenhouse:first-new-bakery", "57").unwrap();
+            let fill = |root: &Path, reserved: bool, answer: Option<Answer>| {
+                let attempt = new_id();
+                let goal = goal.to_string();
+                Store::new(root)
+                    .write_history(|tx| {
+                        if reserved {
+                            tx.execute(
+                                "INSERT INTO submission_sources VALUES (?1,NULL,?2,?3,'portal',0)",
+                                params![posting, attempt, goal],
+                            )?;
+                        }
+                        if let Some(answer) = answer {
+                            let job = delivery_reports::Job {
+                                posting: posting.clone(),
+                                url: None,
+                            };
+                            let job = Some(job);
+                            let route = Route::FilledForm;
+                            delivery_reports::add(tx, &goal, &attempt, route, answer, job)?;
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+            };
+            for (case, reserved, answer, saved, excluded) in [
+                ("filled", true, None, Found::Unchanged, false),
+                ("filled, closed", true, None, Found::Closed, false),
+                ("filled, excluded", true, None, Found::Unchanged, true),
+                (
+                    "submitted",
+                    true,
+                    Some(Answer::Submitted),
+                    Found::Unchanged,
+                    false,
+                ),
+                (
+                    "submitted alone",
+                    false,
+                    Some(Answer::Submitted),
+                    Found::Unchanged,
+                    false,
+                ),
+                (
+                    "not sure alone",
+                    false,
+                    Some(Answer::NotSure),
+                    Found::Changed,
+                    false,
+                ),
+            ] {
+                let profile = old_profile();
+                let root = profile.path();
+                if saved != Found::Unchanged {
+                    checked(root, at, saved);
+                }
+                if excluded {
+                    exclude(root, goal, "First", Some("first.example.invalid"));
+                }
+                fill(root, reserved, answer);
+                let sent = synthetic();
+                let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
+                assert_eq!(turn["reason"], "duplicate_application", "{case}: {turn}");
+                assert_eq!(reads, 0, "{case}");
+                assert!(sent_to(&sent).is_empty(), "{case}");
+                let listed = row(root);
+                assert_eq!(listed["used"], 0, "{case}");
+                assert!(
+                    listed["passedBy"].as_array().is_none_or(Vec::is_empty),
+                    "{case}"
+                );
+                let passed = &listed["lastCheck"][SET_ASIDE];
+                assert!(passed.as_array().is_none_or(Vec::is_empty), "{case}");
+                assert_ne!(next_ready(root, at).unwrap().unwrap().assessment_id, first);
+            }
+            // A form which the person stopped records nothing.
+            let profile = old_profile();
+            let root = profile.path();
+            fill(root, false, Some(Answer::NotSubmitted));
+            let sent = synthetic();
+            let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
+            assert_eq!(turn["status"], "uncertain", "{turn}");
+            assert_eq!(reads, 1);
+            assert_eq!(sent_to(&sent), ["cv@first.example.invalid"]);
         }
         {
             // A hold which was not saved does not have the posting read at every turn.

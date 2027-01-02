@@ -740,6 +740,7 @@ fn damage_beside_an_adopted_result(
     class: &gmail_candidates::Class,
     assessment_id: Uuid,
     own_records: [&str; 3],
+    vacancy_id: &str,
     at: i64,
 ) {
     let unreadable = || gmail_candidates::unreadable(root, class, assessment_id, true).unwrap();
@@ -777,6 +778,38 @@ fn damage_beside_an_adopted_result(
     drop(tx);
     assert!(matching::adopt_for_packet(root, class.campaign_id, assessment_id).is_ok());
     change("DELETE FROM requests WHERE id='unread'", &[]);
+
+    // A damaged index of the saved jobs makes the adopted job look absent, and the
+    // vacancy is not passed by for that.
+    let file = root.join("goal-vacancies.sqlite3");
+    let sound = std::fs::read(&file).unwrap();
+    let (size, page): (i64, i64) = rusqlite::Connection::open(&file)
+        .unwrap()
+        .query_row(
+            "SELECT page_size,rootpage FROM pragma_page_size,sqlite_schema
+             WHERE name='sqlite_autoindex_vacancies_1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let size = usize::try_from(size).unwrap();
+    let start = (usize::try_from(page).unwrap() - 1) * size;
+    let found = sound[start..start + size]
+        .windows(vacancy_id.len())
+        .position(|window| window == vacancy_id.as_bytes())
+        .unwrap();
+    let mut damaged = sound.clone();
+    let last = start + found + vacancy_id.len() - 1;
+    damaged[last] = if damaged[last] == b'0' { b'1' } else { b'0' };
+    std::fs::write(&file, damaged).unwrap();
+    for store_failed in [false, true] {
+        assert_eq!(
+            gmail_candidates::unreadable(root, class, assessment_id, store_failed),
+            Err(Error::StoreUnavailable)
+        );
+    }
+    std::fs::write(&file, sound).unwrap();
+    assert!(!unreadable());
 }
 
 #[test]
@@ -1195,6 +1228,7 @@ fn retained_assessment_reaches_packet_only_after_distinct_adoption() {
                 adopted["reviewId"].as_str().unwrap(),
                 &evaluated_review_id.to_string(),
             ],
+            adopted["vacancyId"].as_str().unwrap(),
             at + 601,
         );
         let mutate = |value: &Value| {

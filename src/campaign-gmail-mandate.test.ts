@@ -374,7 +374,7 @@ describe('A Gmail approval reads active only when it can send', () => {
     expect(held).not.toContain('any email domain');
   });
 
-  it('says that an approval for any domain is replaced to go past an unreadable posting', async () => {
+  it('says that a new approval is enough to go past an unreadable posting for any domain', async () => {
     const reason = 'vacancy_unreachable';
     const draft = { campaignId: approved.campaignId, campaignRevision: 1, tenant: '', mailbox: '', subject: 'Application',
       body: 'Please find my CV attached.', document: cv, intervalMinutes: 15, maxAttempts: 2, expiresAt: 2000000000,
@@ -383,8 +383,50 @@ describe('A Gmail approval reads active only when it can send', () => {
       lastCheck: { reason, waiting: true, at: 1_700_000_000 }, review: { id: 'review', class: approved, confirmedFacts: [],
         accountLabel: account.label, documentBytes: 123, documentOrigin: 'provided', draft } }]);
     await vi.waitFor(() => expect(entries()).toHaveLength(1));
-    expect(entries()[0].textContent).toContain('exclude its employer under Excluded employers on the goal page. '
-      + 'This approval writes to any email domain, so it waits while an employer is excluded: revoke it and approve one with named domains.');
+    const text = entries()[0].textContent;
+    expect(text).toContain('To go on without this vacancy, revoke this approval and approve a new one. A new approval considers only '
+      + 'vacancies which a search finds and reads after you give it, so it leaves out this one and every other vacancy found before.');
+    expect(text).not.toContain('Excluded employers');
+    expect(text).not.toContain('named domains');
+  });
+
+  it('names no check for a vacancy whose posting another campaign read again', async () => {
+    const at = 1_700_000_000;
+    const newer = { title: 'Night baker', employer: 'Harbour Ovens', reason: 'vacancy_changed', at, replacedElsewhere: true };
+    const other = { title: 'Day baker', employer: 'North Mill', reason: 'vacancy_closed', at };
+    const { entries } = mountSaved([{ lastCheck: { setAside: [newer] } }, { lastCheck: { setAside: [newer, other] } }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(2));
+    const alone = entries()[0].textContent!;
+    expect(alone).toContain('a newer search has read it since');
+    expect(alone).toContain('Kareero sent nothing when it passed these by.');
+    expect(alone).not.toContain('Check this vacancy again');
+    expect(alone).not.toContain('considers one again');
+    expect(entries()[1].textContent).toContain('To check one which no newer search has read since, use Check this vacancy again');
+    expect(entries()[1].textContent!.split('a newer search has read it since')).toHaveLength(2);
+  });
+
+  it.each([
+    ['employer_excluded', 'The latest vacancy is from an employer you excluded. Kareero sent nothing when it passed it by.'],
+    ['duplicate_application', 'An application to this posting is already recorded, or a filled browser form still reserves it. This approval does not send for it.'],
+  ])('says of the latest vacancy only what is certain (%s)', async (reason, words) => {
+    const { entries } = mountSaved([{ lastCheck: { reason } }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(entries()[0].textContent).toContain(words);
+    expect(entries()[0].textContent).not.toContain('Nothing was sent');
+  });
+
+  it('says that saved records are damaged, that nothing is sent and what the person can do', async () => {
+    const reason = 'store_unavailable';
+    const lastCheck = { reason, waiting: true, damaged: true, at: 1_700_000_000 };
+    const { entries } = mountSaved([{ status: 'held', holdReason: reason, lastCheck, nextAt: 1_999_999_999 },
+      { status: 'not_running', lastCheck }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(2));
+    const held = entries()[0].textContent!;
+    expect(held).toContain('Kareero’s saved searches or saved jobs are damaged.');
+    expect(held).toContain('Nothing is sent from them until they can be read. Kareero tries again at ');
+    expect(held).toContain('Close Kareero and open it again. If this stays, Kareero cannot repair the damaged file.');
+    expect(entries()[1].textContent).toContain('are damaged.');
+    expect(entries()[1].textContent).not.toContain('tries again');
   });
 
   it('says which exclusion a passed-by vacancy resembled and what can be done with it', async () => {

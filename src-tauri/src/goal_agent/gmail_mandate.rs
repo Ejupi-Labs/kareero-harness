@@ -671,9 +671,44 @@ fn excluded_hold(
     }
 }
 
-/// The last check as a person reads it. A vacancy passed by for its posting is
-/// left out once an application to that posting is recorded, and once a newer
-/// search of the campaign replaced its result.
+/// Leave out of a check, as a person reads it, each vacancy passed by for its
+/// posting to which an application is recorded since, and each whose result a
+/// newer search of the campaign replaced. One which a newer search of another
+/// campaign replaced stays, and is marked so that no check is named for it.
+pub(crate) fn drop_superseded(
+    root: &Path,
+    open: Option<&Connection>,
+    class: &Class,
+    check: &mut Value,
+    at: i64,
+) {
+    let Some(entries) = check.get_mut("setAside").and_then(Value::as_array_mut) else {
+        return;
+    };
+    entries.retain_mut(|entry| {
+        let Some(id) = entry["assessmentId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        else {
+            return true;
+        };
+        match gmail_candidates::replaced_by(root, class, id, at) {
+            Some(campaign) if campaign == class.campaign_id => return false,
+            Some(_) => entry["replacedElsewhere"] = json!(true),
+            None => (),
+        }
+        // What cannot be read stays listed.
+        let Ok(Some(posting)) = gmail_candidates::assessed_posting(root, class, id) else {
+            return true;
+        };
+        let applied = |db: &Connection| history::already_applied(root, db, &posting);
+        !match open {
+            Some(db) => applied(db).unwrap_or(false),
+            None => Store::new(root).read_history(applied).ok().flatten() == Some(true),
+        }
+    });
+}
+
 fn shown_check(
     root: &Path,
     open: Option<&Connection>,
@@ -681,30 +716,7 @@ fn shown_check(
     at: i64,
 ) -> Option<Value> {
     let mut check = mandate.last_check.clone()?;
-    let class = &mandate.review.class;
-    let superseded = |entry: &Value| {
-        let Some(id) = entry["assessmentId"]
-            .as_str()
-            .and_then(|id| Uuid::parse_str(id).ok())
-        else {
-            return false;
-        };
-        if gmail_candidates::replaced(root, class, id, at) {
-            return true;
-        }
-        // What cannot be read stays listed.
-        let Ok(Some(posting)) = gmail_candidates::assessed_posting(root, class, id) else {
-            return false;
-        };
-        let applied = |db: &Connection| history::already_applied(root, db, &posting);
-        match open {
-            Some(db) => applied(db).unwrap_or(false),
-            None => Store::new(root).read_history(applied).ok().flatten() == Some(true),
-        }
-    };
-    if let Some(entries) = check.get_mut("setAside").and_then(Value::as_array_mut) {
-        entries.retain(|entry| !superseded(entry));
-    }
+    drop_superseded(root, open, &mandate.review.class, &mut check, at);
     Some(check)
 }
 

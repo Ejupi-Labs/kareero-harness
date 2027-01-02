@@ -824,3 +824,161 @@ fn a_search_whose_answer_cannot_be_saved_is_noted_as_that() {
             .any(|hold| hold.subject.operation.is_none() && hold.answer_unsaved)
     );
 }
+
+#[test]
+fn a_claim_which_fails_as_a_whole_holds_its_plan_and_the_next_one_is_searched() {
+    let profile = Profile::new();
+    // Due at the very time of the run which is recorded, so that no claim of it is saved.
+    let (_, refused) = profile.goal(1, 1);
+    let (goal, _) = profile.goal(2, 6);
+    let seen = Seen::default();
+    profile
+        .run(&DeviceGate::default(), AT_ONCE, 20, 6, &seen)
+        .unwrap();
+    assert_eq!(*seen.searches.borrow(), vec![goal]);
+    let holds = profile.report().holds;
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0].subject.campaign, refused.to_string());
+    assert!(holds[0].subject.operation.is_none());
+    assert_eq!(holds[0].failures, 1);
+}
+
+/// A goal whose found jobs are done and whose next search is due at 4000.
+fn searched_before() -> (Profile, Uuid) {
+    let profile = Profile::new();
+    let (goal, campaign) = profile.goal(1, 5);
+    profile
+        .run(&DeviceGate::default(), AT_ONCE, 20, 6, &Seen::default())
+        .unwrap();
+    profile.change("UPDATE campaigns SET used=1 WHERE id=?1", campaign);
+    (profile, goal)
+}
+
+#[test]
+fn a_claim_which_fails_beside_searches_which_cannot_be_saved_holds_nothing() {
+    let (profile, _) = searched_before();
+    let reader = Connection::open(profile.root().join(FILE)).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    reader
+        .query_row("SELECT count(*) FROM campaigns", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
+    let gate = Reading {
+        root: profile.root(),
+        reader: RefCell::new(Some(reader)),
+        said: RefCell::new(None),
+    };
+    profile
+        .run(&gate, AT_ONCE, 4000, 1, &Seen::default())
+        .unwrap();
+    assert_eq!(gate.said.borrow().as_deref(), Some("searches_save"));
+    assert!(profile.report().holds.is_empty());
+}
+
+#[test]
+fn an_unsaved_answer_beside_searches_which_cannot_be_saved_counts_the_turn() {
+    let (profile, goal) = searched_before();
+    let root = profile.root();
+    let gate = Reading {
+        root,
+        reader: RefCell::new(None),
+        said: RefCell::new(None),
+    };
+    let finished = tokio::sync::Notify::new();
+    let steps = Steps {
+        clock: || 4000,
+        check_binding: accept,
+        // Another program keeps reading the searches from here on.
+        discover: |work: Discovery| {
+            assert_eq!(work.plan.goal_id, goal);
+            let reader = Connection::open(root.join(FILE)).unwrap();
+            reader.execute_batch("BEGIN").unwrap();
+            reader
+                .query_row("SELECT count(*) FROM campaigns", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap();
+            *gate.reader.borrow_mut() = Some(reader);
+            std::future::ready(completed(Vec::new()))
+        },
+        reader: |_: verify::RouteRequest| async { panic!("no read") },
+        mail: || {
+            finished.notify_one();
+            std::future::ready(Ok(json!({"status":"idle"})))
+        },
+    };
+    tauri::async_runtime::block_on(async {
+        let stop = async {
+            finished.notified().await;
+            Ok(())
+        };
+        worker::work(root, &gate, AT_ONCE, stop, &steps).await
+    })
+    .unwrap();
+    assert_eq!(gate.said.borrow().as_deref(), Some("searches_save"));
+}
+
+#[test]
+fn a_turn_which_ends_well_starts_the_count_of_unreadable_ones_again() {
+    let profile = Profile::new();
+    let seven = || (0..7).flat_map(|_| [None, Some(Refused::Unreadable)]);
+    // Seven turns which cannot read, one which can, and seven more.
+    let gate = DeviceGate::answering(seven().chain([None; 4]).chain(seven()));
+    profile
+        .run(&gate, AT_ONCE, 20, 2, &Seen::default())
+        .unwrap();
+    assert_eq!(profile.report().ended.unwrap().reason, "stopped");
+}
+
+#[test]
+fn a_worker_which_ended_without_a_reason_is_told_apart_from_one_which_runs() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let gone = || worker_report::read_with_end(root).1;
+    // No worker has run.
+    assert!(!gone());
+    let running = worker_report::running_lock(root).unwrap();
+    let mut keeper = worker_report::Keeper::start(root, 10);
+    keeper.keeps_lock(true);
+    assert!(!gone());
+    // The process ends, and the system releases what it held.
+    drop(running);
+    assert!(gone());
+    // A reason was saved, or the worker could not take the lock.
+    keeper.ended("stopped", 20);
+    assert!(!gone());
+    let mut keeper = worker_report::Keeper::start(root, 30);
+    keeper.keeps_lock(false);
+    assert!(!gone());
+}
+
+#[test]
+fn only_the_terminal_worker_holds_the_lock_of_a_running_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let held = Cell::new(None);
+    tauri::async_runtime::block_on(async {
+        let finished = tokio::sync::Notify::new();
+        let stop = async {
+            finished.notified().await;
+            Ok(())
+        };
+        worker::serve_until_with(
+            root,
+            Duration::ZERO,
+            stop,
+            |_| std::future::ready(DiscoveryResult::Uncertain),
+            |_| async { panic!("no read") },
+            || {
+                let probe = fs::File::open(root.join("campaign-worker.lock")).unwrap();
+                held.set(Some(probe.try_lock().is_err()));
+                finished.notify_one();
+                std::future::ready(Ok(json!({"status":"idle"})))
+            },
+        )
+        .await
+        .unwrap();
+    });
+    assert_eq!(held.get(), Some(true));
+}
