@@ -1,10 +1,10 @@
 # Run a hosted check when it can see the change
 
-Every pull request built and opened one fixed earlier version of the application twice. Those two jobs cannot see the change under review, and a failure of their own blocked unrelated work.
+Every pull request built one fixed earlier version of the application twice, and opened it on Linux. Those two jobs cannot see the change under review, and a failure of their own blocked unrelated work.
 
 ## Historical desktop verification
 
-- `Historical Linux desktop verification` in `linux-desktop.yml` builds and opens the fixed earlier version, revision `598da66e77dbbe92140251b88df38160d74e9e1d`. `Historical Windows ARM64 verification` in `hosted-desktop.yml` does the same on Windows. **Neither says anything about the change under review.** A success is no evidence for a pull request, and a skipped job leaves nothing unchecked in it.
+- `Historical Linux desktop verification` in `linux-desktop.yml` builds and opens the fixed earlier version, revision `598da66e77dbbe92140251b88df38160d74e9e1d`. `Historical Windows ARM64 verification` in `hosted-desktop.yml` builds that version on Windows and never opens it. **Neither says anything about the change under review.** A success is no evidence for a pull request, and a skipped job leaves nothing unchecked in it.
 - Each runs when started by hand, as before, and for a pull request which changes a file it is made of. Otherwise GitHub shows it as skipped.
 
 | Job | Files it is made of |
@@ -45,6 +45,7 @@ A merge often leaves main with exactly the tree which just passed on the pull re
 | The other jobs of the two workflows are unchanged. | `test_job_needed.py`, and the workflow comparison in `tests/hosted-desktop/check-windows-ordinary-launch.test.ps1`. |
 | A job which was not needed is shown as skipped. | A hosted run; not covered by local tests. |
 | The retained CV tests need no file outside their folder. | The hosted job, which checks out only that folder. |
+| Each job condition reads the output of the step which asks, the first job answers with its script, and each question compares with the base of the merge and names its own files. | `test_checks_workflow.py` for the Checks workflow, `test_job_needed.py` for the two historical jobs. |
 | Only a merge whose tree passed is left out. Every other push, and an unanswered question, runs everything. | `python3 -B -m unittest discover -s tools -p 'test_tree_already_checked.py'`, and `test_checks_workflow.py` for the jobs which wait for the answer. The question about real earlier merges. |
 | The first job can read the runs with its permissions. | The first push to main after the change; not covered by local tests. |
 | Splitting runs every test once and reports a failing or vanished process. | `python3 -B -m unittest discover -s tools -p 'test_run_in_processes.py'`. Compare the number of tests with the earlier hosted run. |
