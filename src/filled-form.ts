@@ -60,7 +60,7 @@ export function filledFormEvidence(receipt: BrowserReceipt): { summary: string |
       (report.answer === 'not_submitted' ? '' : ' Kareero has no confirmation from the employer’s site.'));
   } else if (receipt.report) lines.push('What you answered about this form cannot be read.');
   if (isStopped(receipt.phase) && receipt.report !== 'unreadable') {
-    lines.push('The job is no longer reserved for this form. An automatic approval which passed this job by does not come back to it.');
+    lines.push('The job is no longer reserved for this form.');
   }
   // A browser which may still be working may be submitting, so the heading does not say it did not.
   const summary = receipt.working ? 'Kareero may still be working on this form'
@@ -70,8 +70,7 @@ export function filledFormEvidence(receipt: BrowserReceipt): { summary: string |
   return { summary, lines };
 }
 
-export const formStopped = 'The form is stopped and the job is no longer reserved for it. ' +
-  'An automatic approval which passed this job by does not come back to it.';
+export const formStopped = 'The form is stopped and the job is no longer reserved for it.';
 
 /** Refusals of a stop which are certain to have saved nothing. */
 const notSaved = ['mandate_unavailable', 'stale_revision', 'request_conflict', 'application_not_found'];

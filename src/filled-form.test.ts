@@ -405,7 +405,7 @@ it.each(['placement_uncertain', 'placed', 'approved'])(
     expect(at.native.stops).toEqual([{ goalId: id(3), answer: 'not_submitted', approval: {
       attemptId: id(20), expectedRevision: 2, reviewDigest: formDigest, requestId: expect.any(String) } }]);
     expect(said()).toContain('The form is stopped and the job is no longer reserved for it.');
-    expect(said()).toContain('An automatic approval which passed this job by does not come back to it.');
+    expect(root.textContent).not.toContain('automatic approval');
     expect(document.activeElement).toBe(key('status'));
     expect(root.textContent).toContain('that you did not submit the form.');
     expect(newForm()).toEqual(['open']);
