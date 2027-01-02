@@ -17,7 +17,7 @@ Each task names the specification it is built from. A task is ticked when its ac
 ## Protected stores
 
 - [x] T010 State the changed contracts of the protected stores.
-- [ ] T011 Let a test see which answer refused, and add a test for each private fact which no test notices: task T008 of [the single route check](../check-private-files-once-per-operation/tasks.md). Do this before T012 to T018.
+- [x] T011 Let a test see which answer refused, and add a test for each private fact which no test notices: task T008 of [the single route check](../check-private-files-once-per-operation/tasks.md). Do this before T012 to T018.
 - [x] T012 Recover the protected stores at start without removing a recorded journal, one result for each store. ([reports](../record-prior-application/contracts/prior-application-history.md#recovery-at-the-next-start), [exclusions](../exclude-employer/contracts/protect-the-original-exclusion-store.md#recovery-at-the-next-start), [followed companies](../follow-companies/contracts/followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow))
 - [x] T013 Set up private notes again, with the shared page module. ([notes](../exclude-employer/contracts/keep-a-private-experience.md#set-up-private-notes-again), [words](contracts/words-after-a-stopped-first-save.md))
 - [x] T014 Set up application reports again. ([reports](../record-prior-application/contracts/prior-application-history.md#set-up-application-reports-again))
