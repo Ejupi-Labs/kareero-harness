@@ -478,19 +478,46 @@ jobs:
       - run: python3 -B tests/linux-desktop/ordinary-receipt.seam.py
       - run: node --test tests/linux-desktop/capability-close.seam.mjs tests/linux-desktop/display-checks/index.seam.mjs
 
-  retained-cv-tests:
+  retained-cv-files:
+    name: Choose the retained CV tests
     if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others'
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.choose.outputs.needed }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Ask whether the change touches the retained CV tests
+        id: choose
+        env:
+          # The base of a pull request's merge, or what a branch held before a push.
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          python3 -I tools/job_needed.py --base "$BASE" --head HEAD \
+            --job .github/workflows/check.yml:retained-cv-tests tests/retained-cv >> "$GITHUB_OUTPUT"
+
+  retained-cv-tests:
+    needs: retained-cv-files
+    if: >-
+      !cancelled() && needs.retained-cv-files.outputs.needed != 'false' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      # Only this folder: a test which reads anything else of the repository fails here.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: /tests/retained-cv/
+          sparse-checkout-cone-mode: false
       - name: Install the PDF readers
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends poppler-utils
-      - run: python3 -B -m unittest discover -s tests/retained-cv -p 'test_*.py' -v
+      - run: python3 -B tests/retained-cv/run_in_processes.py -s tests/retained-cv -p 'test_*.py' -v
 
   windows-script-tests:
     if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows'

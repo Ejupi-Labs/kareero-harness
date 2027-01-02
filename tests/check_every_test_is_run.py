@@ -90,7 +90,8 @@ def is_run(path, lines):
     named = re.compile(
         rf"(?:\b(?:python3?|node|pwsh)\b.*[\s\"'/]|(?:^|run: |& )\./(?:\S*/)?){re.escape(path)}(?=$|[\s\"'])")
     for line in lines:
-        found = re.search(r"unittest discover -s (\S+)(?:.*? -p ['\"]?([^'\"\s]+))?", line)
+        # The folder's own runner splits what discovery finds over processes.
+        found = re.search(r"(?:unittest discover|run_in_processes\.py) -s (\S+)(?:.*? -p ['\"]?([^'\"\s]+))?", line)
         if found and found[1].removeprefix("verifier/") == folder and fnmatch(name, found[2] or "test*.py"):
             return True
         if path.startswith("src/") and name.endswith(".test.ts") and re.search(r"(?:^|run: )npm test$", line):

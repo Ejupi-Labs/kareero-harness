@@ -10,7 +10,8 @@ PARTS = {
     "windows": {"windows-arm64", "windows-script-tests"},
     "accounts": {"applicant-account-part", "applicant-account"},
     "interface": {"interface-tests-linux", "every-test-is-run"},
-    "others": {"linux-installed-applicant", "script-tests", "retained-cv-tests", "ordinary-saved-pages-arm64"},
+    "others": {"linux-installed-applicant", "script-tests", "retained-cv-files", "retained-cv-tests",
+               "ordinary-saved-pages-arm64"},
 }
 
 
@@ -25,9 +26,13 @@ def condition(block):
     return " ".join(found[1].removeprefix(">-").split())
 
 
-def selected(expression, event, part):
-    """Evaluate the few operators these conditions use, for the official repository's own branches."""
-    text = expression
+def selected(expression, event, part, answers=None):
+    """Evaluate the few operators these conditions use, for the official repository's own branches.
+
+    An answer is what an earlier job said. A job which gave none left its output empty.
+    """
+    text = re.sub(r"needs\.([\w-]+)\.outputs\.\w+", lambda found: repr((answers or {}).get(found[1], "")), expression)
+    text = text.replace("!cancelled()", "True")
     for name, value in (("github.event.pull_request.head.repo.full_name", "'Ejupi-Labs/kareero-harness'"),
                         ("github.event_name", repr(event)), ("github.repository", "'Ejupi-Labs/kareero-harness'"),
                         ("inputs.part", repr(part)), ("always()", "True"), ("&&", " and "), ("||", " or ")):
@@ -40,8 +45,8 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
         self.workflow = WORKFLOW.read_text(encoding="utf-8")
         self.jobs = jobs(self.workflow)
 
-    def chosen(self, event, part):
-        return {name for name, block in self.jobs.items() if selected(condition(block), event, part)}
+    def chosen(self, event, part, answers=None):
+        return {name for name, block in self.jobs.items() if selected(condition(block), event, part, answers)}
 
     def test_the_choice_lists_everything_and_each_part(self):
         options = self.workflow.split("        options:\n", 1)[1].split("\n\n", 1)[0]
@@ -62,6 +67,14 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
         self.assertEqual(self.chosen("pull_request", ""), set(self.jobs))
         # The installed applicant job never ran for a push.
         self.assertEqual(self.chosen("push", ""), set(self.jobs) - {"linux-installed-applicant"})
+
+    def test_only_a_plain_no_leaves_the_retained_cv_tests_out(self):
+        for event in ("pull_request", "push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                everything = self.chosen(event, "")
+                unneeded = self.chosen(event, "", {"retained-cv-files": "false"})
+                self.assertEqual(everything - unneeded, {"retained-cv-tests"})
+                self.assertEqual(self.chosen(event, "", {"retained-cv-files": "true"}), everything)
 
     def test_only_manual_starts_replace_each_other(self):
         rule = self.workflow.split("\nconcurrency:\n", 1)[1].split("\npermissions:\n", 1)[0]

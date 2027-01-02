@@ -106,6 +106,8 @@ For a separately authorized Windows custody witness, use a disposable synthetic 
 python3 -B -m unittest discover -s tests/retained-cv -v
 ```
 
+The hosted check runs the same tests [split over processes](run_in_processes.py), with `python3 -B tests/retained-cv/run_in_processes.py -s tests/retained-cv -p 'test_*.py' -v`.
+
 With Poppler's `pdftotext` and `pdftoppm` available, the tests generate synthetic PDFs, run the control transformations, extract ordered text and rasterize every page to exercise the driver comparisons. Portable tests cover refusal before launch, interrupted job creation and reader handoff, watchdog startup refusal, observed and unresolved cleanup, accepted watchdog return, stopped Writer failure, torn and already persisted journal writes, cold store custody, competing and replaced fonts, independent approval custody and reopening complete or stopped synthetic review chains.
 
 A pretended conversion which writes at once takes its start time from the stamp of a file written just before. Linux stamps a file with a coarse clock which can be behind `time.time_ns()`, so a start taken from that clock can be later than the file written after it. A real conversion starts the Writer process before it writes, and the driver's freshness rule is the same for both.
