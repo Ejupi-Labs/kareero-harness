@@ -17,7 +17,9 @@ All four jobs run on `windows-11-arm`, belong to the `windows` part, start toget
 - The native jobs build without debug information. The test programs are smaller, are built faster and start faster. Debug assertions and overflow checks stay, and a failed test still names its file and line.
 - The Windows launcher timing is still recorded by the job named `windows-arm64`, which [its reconciler](../../tests/windows-launcher-timing/README.md) reads.
 
-The library test program is limited by the processors and the disk: its tests together took as long as four processors were busy. The slowest tests save many files one after another. No test was changed.
+The time of the library test program is work for the processors and the disk: the times of its tests added to four times the time of the whole program, and eight tests at a time took longer than four. No test was changed.
+
+In one hosted run of each, the one job took 54 minutes. The four jobs took 22, 17, 10 and 9 minutes, together 57, and every test program reported the same passed, failed and ignored counts as before. The job of the campaign materials tests is the longest.
 
 ## Acceptance and verification
 
