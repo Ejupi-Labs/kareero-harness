@@ -270,6 +270,9 @@ fn observed_state(observation: WritingStoreObservation) -> DirectionOutcome {
             intent: observed_intent(intent),
             current: current.map(observed_revision),
         },
+        WritingStoreState::Sources(_) => {
+            unreachable!("these controls never ask for several revisions at once")
+        }
     }
 }
 

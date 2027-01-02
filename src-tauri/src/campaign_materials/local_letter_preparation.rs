@@ -24,6 +24,8 @@ use crate::{
     vacancy_assessment::{EvidenceSource, Selection},
 };
 use serde::{Deserialize, Deserializer, Serialize};
+#[cfg(target_os = "linux")]
+use std::rc::Rc;
 use std::{collections::HashSet, path::Path};
 use uuid::Uuid;
 
@@ -431,7 +433,7 @@ enum Mode {
 #[cfg(target_os = "linux")]
 pub(crate) struct Guard<'a> {
     owner: &'a HeldWritingOwner<'a>,
-    released: ReleasedWritingStore,
+    released: Rc<ReleasedWritingStore>,
     direction: DirectionEvidence,
     mode: Mode,
 }
@@ -511,6 +513,81 @@ impl Guard<'_> {
     }
 }
 
+/// Verify several saved letters under one applicant check. The directions of
+/// all these letters are read from one opening of the writing store, so that
+/// what is held does not grow with their number. The callback is lent one entry
+/// for each letter, in order. A letter whose direction or proof does not verify
+/// has none. A change of the applicant or of the writing store refuses all.
+#[cfg(target_os = "linux")]
+pub(crate) fn with_historicals<T>(
+    config: &Path,
+    root: &Path,
+    letters: &[(&Proof, Inputs<'_>)],
+    action: impl FnOnce(&[Option<(&Guard<'_>, PublicDirection)>]) -> Result<T, Error>,
+) -> Result<T, Error> {
+    with_protected_writing(config, root, WritingAccess::Read, |owner| {
+        let wanted = letters
+            .iter()
+            .filter_map(|(proof, _)| proof.direction.identity())
+            .map(|identity| (identity.direction, identity.revision))
+            .collect();
+        let request = WritingStoreRequest::Sources(wanted);
+        let released = Rc::new(writing_store::prepare(owner, request, |_| Ok(()))?.release(owner)?);
+        let WritingStoreState::Sources(sources) = &released.observation()?.outcome else {
+            return Err(Unconfirmed);
+        };
+        let recorded = letters.iter().map(|(proof, _)| &proof.direction);
+        let guards: Vec<_> = recorded_directions(recorded, sources)
+            .into_iter()
+            .map(|direction| {
+                Some(Guard {
+                    owner,
+                    released: Rc::clone(&released),
+                    direction: direction?,
+                    mode: Mode::Historical,
+                })
+            })
+            .collect();
+        let checked: Vec<_> = letters
+            .iter()
+            .zip(&guards)
+            .map(|((proof, inputs), guard)| {
+                let guard = guard.as_ref()?;
+                let direction = guard.verify(proof, *inputs).ok()?;
+                Some((guard, direction))
+            })
+            .collect();
+        let result = action(&checked);
+        if !owner.current() || !released.current() {
+            return Err(Unconfirmed);
+        }
+        Ok(result)
+    })
+    .map_err(|_| Error::ReviewUnavailable)?
+}
+
+/// Give each letter the direction which it recorded, where the store still
+/// holds exactly that. `sources` answers in order the letters which name a
+/// revision, and each of them uses up its answer, also when it does not verify.
+#[cfg(target_os = "linux")]
+fn recorded_directions<'a>(
+    recorded: impl Iterator<Item = &'a DirectionEvidence>,
+    sources: &[Option<DirectionRevision>],
+) -> Vec<Option<DirectionEvidence>> {
+    let mut sources = sources.iter();
+    recorded
+        .map(|recorded| {
+            // The verified initialized ledger establishes original genesis
+            // even after later revisions. Today's head is never selected.
+            let found = match recorded.identity() {
+                None => DirectionEvidence::VerifiedEmpty {},
+                Some(_) => DirectionEvidence::from_revision(sources.next()?.as_ref()?).ok()?,
+            };
+            (found == *recorded).then_some(found)
+        })
+        .collect()
+}
+
 #[cfg(target_os = "linux")]
 fn with_direction<T>(
     config: &Path,
@@ -561,7 +638,7 @@ fn with_direction<T>(
         };
         let guard = Guard {
             owner,
-            released,
+            released: Rc::new(released),
             direction,
             mode,
         };
@@ -633,6 +710,16 @@ pub(crate) fn with_current<T>(
 }
 
 #[cfg(not(target_os = "linux"))]
+pub(crate) fn with_historicals<T>(
+    _config: &Path,
+    _root: &Path,
+    _letters: &[(&Proof, Inputs<'_>)],
+    _action: impl FnOnce(&[Option<(&Guard<'_>, PublicDirection)>]) -> Result<T, Error>,
+) -> Result<T, Error> {
+    Err(Error::ReviewUnavailable)
+}
+
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn with_historical<T>(
     _config: &Path,
     _root: &Path,
@@ -696,5 +783,41 @@ impl Guard<'_> {
         self.recheck()?;
         serde_json::from_value(serde_json::json!({"version":"v1","expected":expected}))
             .map_err(|_| Error::ReviewUnavailable)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_letter_without_its_direction_leaves_the_following_letters_theirs() {
+    let revision = |number: u64| DirectionRevision {
+        direction: Uuid::from_u128(1),
+        revision: number,
+        predecessor: number - 1,
+        operation: Uuid::from_u128(2),
+        state: DirectionRevisionState::Withdrawn,
+        content: None,
+        actor: writing_store::DirectionActor::Applicant,
+        confirmed_at: 1,
+    };
+    let evidence = |number| DirectionEvidence::from_revision(&revision(number)).unwrap();
+    let recorded = [
+        evidence(2),
+        evidence(3),
+        DirectionEvidence::VerifiedEmpty {},
+        evidence(4),
+        evidence(5),
+    ];
+    // The store holds no third revision, and another one where the fourth was.
+    let sources = [
+        Some(revision(2)),
+        None,
+        Some(revision(6)),
+        Some(revision(5)),
+    ];
+    let found = recorded_directions(recorded.iter(), &sources);
+    let expected = [true, false, true, false, true];
+    assert_eq!(found.len(), recorded.len());
+    for ((found, recorded), expected) in found.iter().zip(&recorded).zip(expected) {
+        assert!(*found == expected.then(|| recorded.clone()));
     }
 }
