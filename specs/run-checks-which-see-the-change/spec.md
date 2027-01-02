@@ -29,8 +29,8 @@ A merge often leaves main with exactly the tree which just passed on the pull re
 - On a push to main, a first job of the Checks workflow asks whether the tree already passed. The other jobs are skipped only when all of this holds:
   - the pushed commit is a merge of two commits;
   - its tree equals the tree of its second parent;
-  - its second parent contains its first parent, so the pull request run tested this same tree and no earlier mix of the two;
-  - the newest ended run of the Checks workflow which a pull request from this repository started for the second parent succeeded. A run started by hand does not count, because it may have run one part only.
+  - the newest ended run of the Checks workflow which a pull request from this repository started for the second parent succeeded. A run started by hand does not count, because it may have run one part only;
+  - that run tested this same tree: joining main as it was when the run started with the second parent gives it. A pull request run tests that joined tree, not the branch alone.
 - The first job names the proving commit and run in its summary, or says why it found none.
 - In every other case, and when the question cannot be answered, every job runs as before.
 - It only reads, with the token of the run, `contents` and `actions`. The permissions of the other jobs do not change.
