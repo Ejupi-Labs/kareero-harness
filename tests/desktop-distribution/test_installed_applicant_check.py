@@ -45,6 +45,37 @@ class RouteReceiptTests(unittest.TestCase):
                     self.assertIsNone(check.valid_receipt({**receipt, "reason": reason + "-private"},
                                                          route, PINS, 0))
 
+    def test_a_result_holds_an_exit_status_only_for_a_close_with_an_error(self):
+        for route in check.ROUTES:
+            expected = check.required_observations(route)
+            receipt = check.new_receipt(route, PINS)
+            receipt.update(outcome="FAIL", reason="window-close-exit",
+                           observations=list(expected[:expected.index("first-window-closed")]),
+                           viewports=[{"width": 960, "height": 700}])
+            for status in (1, -11, 255, "unreadable"):
+                with self.subTest(route=route, status=status):
+                    held = {**receipt, "exitStatus": status}
+                    self.assertEqual(check.valid_receipt(held, route, PINS, 0), held)
+                    self.assertIsNone(check.valid_receipt({**held, "reason": "window-close-timeout"},
+                                                         route, PINS, 0))
+            for status in (0, 256, -256, True, 1.0, "synthetic text", [1]):
+                with self.subTest(route=route, status=status):
+                    self.assertIsNone(check.valid_receipt({**receipt, "exitStatus": status}, route, PINS, 0))
+
+    def test_the_written_result_of_a_route_carries_the_exit_status(self):
+        write = Mock()
+        arguments = ["check", *(part for name, value in PINS.items() for part in ("--" + name, value)),
+                     "run", "first-launch", "synthetic.tar.gz", "synthetic.json"]
+        with patch.object(check.sys, "argv", arguments), \
+                patch.multiple(check, write_private_result=write,
+                               registered_home=Mock(return_value=Path("/synthetic")),
+                               prove_route=Mock(side_effect=check.CheckFailure("window-close-exit", -11))):
+            self.assertEqual(check.main(), 0)
+        receipt = write.call_args.args[1]
+        self.assertEqual((receipt["outcome"], receipt["reason"], receipt["exitStatus"]),
+                         ("FAIL", "window-close-exit", -11))
+        self.assertEqual(check.valid_receipt(receipt, "first-launch", PINS, 0), receipt)
+
     def test_new_retirement_refusals_are_bound_to_the_actual_observation_boundary(self):
         for route in check.ROUTES:
             expected = check.required_observations(route)

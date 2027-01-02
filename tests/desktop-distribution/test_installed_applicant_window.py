@@ -350,6 +350,7 @@ class ApplicantRetirementTests(unittest.TestCase):
                 with self.assertRaises(CheckFailure) as failure:
                     self.close(window, trace)
                 self.assertEqual(failure.exception.reason, "window-close-" + fault)
+                self.assertEqual(failure.exception.exit_status, 23 if fault == "exit" else None)
                 self.assertIs(window.closed, fault == "already-closed")
                 if fault == "already-closed":
                     self.assertEqual(trace.mock_calls, [])
@@ -363,6 +364,18 @@ class ApplicantRetirementTests(unittest.TestCase):
                     self.assertEqual(trace.clock.call_count, 3)
                     trace.sleep.assert_called_once_with(0.1)
                     trace.image.assert_not_called()
+
+    def test_a_close_with_an_error_says_which_status_or_that_it_could_not_be_read(self):
+        for answer, raised, expected in ((-11, None, -11), (None, None, "unreadable"),
+                                         (None, OSError("synthetic"), "unreadable")):
+            with self.subTest(expected=expected, raised=type(raised).__name__):
+                window, trace = self.close_controls()
+                trace.wait.return_value, trace.wait.side_effect = answer, raised
+                with self.assertRaises(CheckFailure) as failure:
+                    self.close(window, trace)
+                self.assertEqual((failure.exception.reason, failure.exception.exit_status),
+                                 ("window-close-exit", expected))
+                self.assertFalse(window.closed)
 
     def test_qualified_close_sweeps_before_testing_a_group_still_held_by_a_zombie(self):
         window, trace = self.close_controls()

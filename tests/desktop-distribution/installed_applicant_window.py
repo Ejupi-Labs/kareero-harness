@@ -990,8 +990,11 @@ class Window:
         except subprocess.TimeoutExpired:
             raise CheckFailure("window-close-timeout") from None
         except (OSError, ValueError):
-            raise CheckFailure("window-close-exit") from None
-        require(type(status) is int and status == 0, "window-close-exit")
+            raise CheckFailure("window-close-exit", "unreadable") from None
+        if type(status) is not int:
+            raise CheckFailure("window-close-exit", "unreadable")
+        if status != 0:
+            raise CheckFailure("window-close-exit", status)
 
         def original_group_gone():
             try:

@@ -83,9 +83,11 @@ ENROLLMENT_STEPS = {"nothing-written", "preparation-started", "enrollment-starte
 
 
 class CheckFailure(Exception):
-    def __init__(self, reason):
+    def __init__(self, reason, exit_status=None):
         super().__init__(reason)
         self.reason = reason
+        # Set only when a window closed with an error.
+        self.exit_status = exit_status
 
 
 def require(condition, reason="native-state"):
@@ -198,6 +200,12 @@ def valid_confirmation(record):
         and (record["writtenMs"] is None or milliseconds(record["writtenMs"])))
 
 
+def valid_exit_status(status, reason):
+    """The status of a window which closed with an error. A negative number is a signal."""
+    return status is None or reason == "window-close-exit" and (
+        status == "unreadable" or type(status) is int and status != 0 and -255 <= status <= 255)
+
+
 def confirmation_time(text, expected=None):
     found = set(re.findall(r"Confirmed (\d{4}-\d{2}-\d{2} at \d{2}:\d{2}:\d{2} UTC)", text))
     require(len(found) == 1, "writing-unavailable")
@@ -220,7 +228,7 @@ def required_evidence(route):
 def new_receipt(route, pins):
     return {"schema": "installed-applicant-route-v1", "route": route, "platform": "linux-x86_64",
             **pins, "outcome": "INCOMPLETE", "reason": "unexpected-failure", "observations": [],
-            "viewports": [], "evidence": {}, "confirmation": None}
+            "viewports": [], "evidence": {}, "confirmation": None, "exitStatus": None}
 
 
 def valid_receipt(receipt, route, pins, returncode):
@@ -232,6 +240,8 @@ def valid_receipt(receipt, route, pins, returncode):
             or any(not exact_hex(receipt[key], size) or receipt[key] != pins[key] for key, size in PIN_LENGTHS.items())):
         return None
     if not valid_confirmation(receipt["confirmation"]):
+        return None
+    if not valid_exit_status(receipt["exitStatus"], receipt["reason"]):
         return None
     events, evidence, viewports = receipt["observations"], receipt["evidence"], receipt["viewports"]
     if not isinstance(events, list) or not isinstance(evidence, dict) or not isinstance(viewports, list):
@@ -812,7 +822,7 @@ def main():
         prove_route(args, pins, receipt)
     except CheckFailure as failed:
         reason = failed.reason if failed.reason in REASONS | WRITING_FORM_REFUSALS else "unexpected-failure"
-        receipt.update(outcome="FAIL", reason=reason)
+        receipt.update(outcome="FAIL", reason=reason, exitStatus=failed.exit_status)
     except Exception:
         receipt.update(outcome="INCOMPLETE", reason="unexpected-failure")
     try:
