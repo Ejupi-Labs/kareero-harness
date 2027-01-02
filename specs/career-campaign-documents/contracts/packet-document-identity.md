@@ -162,7 +162,7 @@ A prepared file has exactly one record. No record, a record which cannot be read
 
 `describe_campaign_packet_files` takes one closed `input`: a packet operation (`operation` with the packet version and review digest), or a context (`campaignId` or `pantaContextId`, `assessmentId` and `selection`) with its chosen `members`. It reads and writes nothing. It answers with:
 
-- `job`: `current`, `changed`, `unreadable` or `model_unavailable`. A packet operation also asks for the posting, the assessment and the facts which the packet holds. `model_unavailable` is a job which an AI model assessed and whose connection is gone, replaced or unreadable. Every check of such a job reads the connection from the list of connections and neither creates nor changes that list.
+- `job`: `current`, `changed`, `unreadable` or `model_unavailable`. A packet operation also asks for the posting, the assessment and the facts which the packet holds. `model_unavailable` is a job which an AI model assessed and whose connection is gone, replaced or unreadable. Every check of such a job reads the connection from the list of connections and neither creates nor changes that list. A save of a connection which was stopped in the middle stays as it is while the answer is given. Assessing a job, reviewing or saving a packet, and approving or sending an application first end such a save, as Settings does, so that none of them refuses the job because of it.
 - `detailsUnreadable`: the saved contact details cannot be read.
 - `savedNotAdded`: what a document prepared now would lack, in the words of `notAdded`. Empty when nothing would be missing or the details cannot be read.
 - `files`, one for each member in order, with its file version, name, role and:
@@ -199,7 +199,7 @@ Under each file, in this order: the reason, then for an imported file **Kareero 
 Below the files and above Save or the ways to apply, each sentence stands once:
 
 - `job` is `changed`: **The posting, its assessment or a fact it uses has changed since this packet was reviewed. For a new application, prepare the files again from a current assessment of the job.**
-- `job` is `model_unavailable`: **The connection to the AI model which assessed this job has changed or cannot be read, so Kareero cannot say whether these files are still current. Check your connections in Settings, then assess the job again.** with **Check these files again**.
+- `job` is `model_unavailable`: **The connection to the AI model which assessed this job has changed or cannot be read, so Kareero cannot say whether these files are still current. Check your connections in Settings, then assess the job again. If you removed or replaced that connection, assessing it again needs a new campaign which uses the new model.** with **Check these files again**.
 - `job` is `unreadable`: **Kareero could not read the saved job, so it cannot say whether these files are still current.**
 - The contact details of some file changed. A file which a packet cannot take at all, a personal letter, a two-column CV or an edited CV for a job which cannot use it, gets no advice here. For a file which is not of a saved CV draft: **To put your current details on a document, prepare it again and review a packet with the new file.**, or, when no details are saved now, **You have no saved contact details now, so a document which you prepare again carries none.** For a file of a saved CV draft: **A CV from a saved CV draft takes new contact details there. Choose Prepare a document from confirmed facts, open the saved CV draft, choose Use my new contact details if it is offered, save the CV file and review a packet with it.** A page without **Prepare a document from confirmed facts** leaves out those words and begins that sentence with **Open the saved CV draft**.
 - **Add contact details** opens the page of details over the packet and returns to it, and the page reads the answer again. It is offered when some prepared file lacks a name, or both an email and a phone, and either its details did not change or the saved details still lack a name, or both an email and a phone, and also when details changed because none are saved now.
@@ -217,6 +217,8 @@ While the answer is awaited the page says **Reading what these files hold…**. 
 | The right kind, missing details and changed details for each of the six kinds of file, and for an imported file | Native tests with invented people and work |
 | A changed fact, a changed job, an edited file in the other role, and left-out text | Native tests |
 | Another job, an earlier assessment, a later record, an unfinished save, changed bytes, an unreadable job and a model connection which is gone, without creating the list of connections | Native tests |
+| After a stopped save of a connection, the answer leaves it and a packet review ends it and goes on | Native test |
+| The list of saved documents marks an edited letter and a two-column CV whose record cannot be read, and marks no readable one | Native test |
 | A CV which was only reordered is named as part of its saved draft | Native test |
 | The list marks a prepared file whose record cannot be read or is newer | Native tests |
 | An unreadable or twice-held record is never an ordinary file, and unreadable details are not called unchanged | Native tests which alter one record at a time |
