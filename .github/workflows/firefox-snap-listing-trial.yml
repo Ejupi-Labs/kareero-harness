@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
+      # The add-on under trial. This is the only place which names it.
+      EXTENSION_COMMIT: de99b1247b8da4836392db2c8cbc5135b1158187
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -25,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           repository: Ejupi-Labs/kareero-browser-extension
-          ref: be8540701b43b7d140137d358da29d48a69cf518
+          ref: ${{ env.EXTENSION_COMMIT }}
           path: browser-extension
       - name: Record the computer and install what a desktop session needs
         timeout-minutes: 12
@@ -33,15 +35,18 @@ jobs:
           cat /etc/os-release; uname -srm
           echo '--- snaps before'; snap list || true
           echo '--- browsers before'; command -v firefox || true; dpkg -l 'firefox*' 2>/dev/null | grep '^ii' || true
-          bash tools/install_packages.sh xvfb openbox xdotool dbus-user-session xdg-desktop-portal xdg-desktop-portal-gtk \
-            at-spi2-core python3-gi gir1.2-atspi-2.0 strace build-essential x11-utils
+          bash tools/install_packages.sh gnome-shell ubuntu-session dbus-user-session dbus-bin xdg-desktop-portal \
+            xdg-desktop-portal-gnome xdg-desktop-portal-gtk at-spi2-core python3-gi gir1.2-atspi-2.0 strace build-essential
           snap list firefox >/dev/null 2>&1 || sudo snap install firefox
           echo '--- versions'
           snap version
           snap list firefox
           snap connections firefox | grep -E 'desktop|home|Interface' || true
           dpkg-query -W -f='${Package} ${Version}\n' xdg-desktop-portal 'xdg-desktop-portal-*' xdg-permission-store xdg-document-portal 2>/dev/null | sort -u
-          grep -l . /usr/share/xdg-desktop-portal/portals/*.portal
+          gnome-shell --version
+          head -n 20 /usr/share/xdg-desktop-portal/portals/*.portal /usr/share/xdg-desktop-portal/*portals.conf
+          ls /usr/share/gnome-shell/modes/ 2>/dev/null || true
+          git -C browser-extension rev-parse HEAD
       - name: Build the receiver and the paired add-on, and pair Firefox with the real tool
         timeout-minutes: 8
         run: |
@@ -137,72 +142,283 @@ jobs:
           sudo sh -c "nohup python3 -u '$site/serve.py' > '$HOME/kareero-trial/server.log' 2>&1 &"
           getent hosts jobs.lever.co
           curl -sS --retry 5 --retry-connrefused --cacert "$site/cert.pem" "https://jobs.lever.co/$posting"
-      - name: Send listings in a desktop session with the portal running
-        timeout-minutes: 16
+      - name: Send listings in a GNOME session with the portal running
+        timeout-minutes: 30
         run: |
           cat > "$HOME/kareero-trial/trial.py" <<'PYTHON'
-          import faulthandler, json, os, re, socket, sqlite3, subprocess, sys, time, traceback, urllib.error, urllib.request
+          import faulthandler, json, os, re, shlex, socket, sqlite3, subprocess, sys, time, traceback, urllib.error, urllib.request
           from pathlib import Path
+
+          import gi
+          gi.require_version("Atspi", "2.0")
+          from gi.repository import Atspi, Gio, GLib
 
           HOME = Path(os.environ["HOME"])
           TRIAL = HOME / "kareero-trial"
+          SHOTS = TRIAL / "shots"
           DATA = HOME / ".local/share/com.ejupilabs.kareero"
           DATABASE = DATA / "browser-listings.sqlite3"
+          README = Path(os.environ["EXTENSION_SOURCE"]) / "README.md"
           PAGE = "https://jobs.lever.co/kareero-invented-site/11111111-2222-4333-8444-555555555555"
           TITLE = "Invented Field Analyst"
-          ALLOW_AFTER = 10
+          POPUP = "Kareero listing preview"
           WIDGET = "listing-inbox_kareero_org-browser-action"
           HOST_NAME = "com.ejupilabs.kareero.listing"
           RESULTS = {}
           STARTED = time.monotonic()
 
+
           def say(*parts):
               print(f"[{time.monotonic() - STARTED:7.1f}]", *parts, flush=True)
 
-          def run(*command, check=False):
+
+          def run(*command):
               done = subprocess.run(command, capture_output=True, text=True, timeout=60)
-              if check and done.returncode:
-                  raise RuntimeError(f"{command}: {done.stderr}")
               return (done.stdout + done.stderr).strip()
+
 
           def background(command, log, env=None):
               return subprocess.Popen(command, stdout=open(TRIAL / log, "ab"), stderr=subprocess.STDOUT,
                                       env=env or os.environ.copy(), start_new_session=True)
 
+
           def until(what, probe, seconds=30, every=0.5):
               end = time.monotonic() + seconds
               while True:
                   try:
-                      found = probe()
+                      found, last = probe(), None
                   except Exception as error:
                       found, last = None, error
-                  else:
-                      last = None
                   if found:
                       return found
                   if time.monotonic() > end:
                       raise RuntimeError(f"Timed out waiting for {what}. {last or ''}")
                   time.sleep(every)
 
-          # ---- WebDriver through geckodriver, attached to a browser which is already running
+
+          # ---- the desktop: gnome-shell observes, and its remote desktop interface gives the input
+
+          def bus_call(name, path, interface, method, arguments=None):
+              bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+              return bus.call_sync(name, path, interface, method, arguments, None, Gio.DBusCallFlags.NONE, 20000, None).unpack()
+
+
+          def shell(code):
+              # Eval exists because the shell runs with --unsafe-mode. The trial only reads the screen with it.
+              ok, text = bus_call("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell", "Eval", GLib.Variant("(s)", (code,)))
+              if not ok:
+                  raise RuntimeError(f"shell: {text}")
+              return json.loads(text) if text else None
+
+
+          SCREEN = """(() => {
+              const tracker = imports.gi.Shell.WindowTracker.get_default();
+              return {focus: tracker.focus_app ? tracker.focus_app.get_id() : null, overview: Main.overview.visible,
+                  pointer: global.get_pointer().slice(0, 2),
+                  windows: global.get_window_actors().map(a => {
+                      const w = a.meta_window, r = w.get_frame_rect(), app = tracker.get_window_app(w);
+                      return {title: w.get_title(), app: app ? app.get_id() : null, type: w.get_window_type(),
+                          rect: [r.x, r.y, r.width, r.height], focused: w.has_focus()};
+                  })};
+          })()"""
+
+          # The shell's own modal dialogs, which is where it draws the question of the portal.
+          DIALOG = """(() => {
+              const St = imports.gi.St, words = [], buttons = {}, kinds = [];
+              const walk = a => {
+                  if (!a.visible || !a.mapped) return;
+                  if (/Dialog/.test(a.constructor.name)) kinds.push(a.constructor.name);
+                  if (a instanceof St.Button) {
+                      const [x, y] = a.get_transformed_position(), [w, h] = a.get_transformed_size();
+                      const label = a.label || a.get_children().map(c => c.text).find(Boolean);
+                      if (label) buttons[label] = [x + w / 2, y + h / 2];
+                  } else if (a instanceof St.Label && a.text) words.push(a.text);
+                  a.get_children().forEach(walk);
+              };
+              walk(Main.layoutManager.modalDialogGroup);
+              return Object.keys(buttons).length ? {words, buttons, kinds} : null;
+          })()"""
+
+
+          def screenshot(name):
+              SHOTS.mkdir(exist_ok=True)
+              file = SHOTS / f"{int((time.monotonic() - STARTED) * 10):06d}-{re.sub(r'[^a-z0-9]+', '-', name.lower())}.png"
+              try:
+                  bus_call("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot",
+                           "Screenshot", GLib.Variant("(bbs)", (True, False, str(file))))
+                  say("screenshot", file.name)
+              except Exception as error:
+                  say("no screenshot:", error)
+
+
+          class Input:
+              def __init__(self):
+                  self.path = bus_call("org.gnome.Mutter.RemoteDesktop", "/org/gnome/Mutter/RemoteDesktop",
+                                       "org.gnome.Mutter.RemoteDesktop", "CreateSession")[0]
+                  self.send("Start")
+
+              def send(self, method, signature=None, *values):
+                  bus_call("org.gnome.Mutter.RemoteDesktop", self.path, "org.gnome.Mutter.RemoteDesktop.Session", method,
+                           GLib.Variant(signature, values) if signature else None)
+
+              def move(self, x, y):
+                  for _ in range(3):
+                      px, py = shell("global.get_pointer().slice(0, 2)")
+                      if abs(px - x) < 2 and abs(py - y) < 2:
+                          return
+                      self.send("NotifyPointerMotionRelative", "(dd)", float(x - px), float(y - py))
+                      time.sleep(0.15)
+                  say("the pointer is at", shell("global.get_pointer().slice(0, 2)"), "instead of", (int(x), int(y)))
+
+              def click(self, x, y, what):
+                  say(f"click {what} at {int(x)},{int(y)}")
+                  self.move(x, y)
+                  time.sleep(0.2)
+                  self.send("NotifyPointerButton", "(ib)", 272, True)
+                  time.sleep(0.08)
+                  self.send("NotifyPointerButton", "(ib)", 272, False)
+
+              def keys(self, *symbols):
+                  for symbol in symbols:
+                      self.send("NotifyKeyboardKeysym", "(ub)", symbol, True)
+                      time.sleep(0.05)
+                  for symbol in reversed(symbols):
+                      self.send("NotifyKeyboardKeysym", "(ub)", symbol, False)
+                      time.sleep(0.05)
+
+
+          ESCAPE, SUPER, UP, CONTROL, SHIFT, Q = 0xff1b, 0xffeb, 0xff52, 0xffe3, 0xffe1, 0x71
+          INPUT = None
+
+
+          # ---- the words and buttons of the real popup, from the accessibility tree which a screen reader uses
+
+          def refresh():
+              context = GLib.MainContext.default()
+              while context.iteration(False):
+                  pass
+              Atspi.get_desktop(0).clear_cache()
+
+
+          def children(node):
+              return [c for c in (node.get_child_at_index(i) for i in range(node.get_child_count())) if c]
+
+
+          def showing(node):
+              return node.get_state_set().contains(Atspi.StateType.SHOWING)
+
+
+          def firefox_apps():
+              return [a for a in children(Atspi.get_desktop(0)) if "firefox" in (a.get_name() or "").lower()]
+
+
+          def walk(node, depth=0):
+              yield node, depth
+              if depth < 30:
+                  for child in children(node):
+                      try:
+                          yield from walk(child, depth + 1)
+                      except GLib.Error:
+                          pass
+
+
+          def text_of(node):
+              if not showing(node):
+                  return ""
+              try:
+                  own = Atspi.Text.get_text(node, 0, Atspi.Text.get_character_count(node))
+              except Exception:
+                  own = ""
+              inner = [text_of(c) for c in children(node)]
+              block = node.get_role_name() in ("paragraph", "heading", "section", "button", "push button", "toggle button",
+                                               "list item", "landmark", "panel", "description term", "description value")
+              if own:
+                  pieces = own.split("\ufffc")
+                  out = pieces[0]
+                  for i, piece in enumerate(pieces[1:]):
+                      out += (inner[i] if i < len(inner) else "") + piece
+              elif inner:
+                  out = "".join(inner)
+              else:
+                  out = node.get_name() or ""
+              return f"\n{out}\n" if block and out else out
+
+
+          def extents(node):
+              box = node.get_extents(Atspi.CoordType.SCREEN)
+              return [box.x, box.y, box.width, box.height]
+
+
+          def popup_state():
+              refresh()
+              for app in firefox_apps():
+                  for node, _ in walk(app):
+                      try:
+                          if node.get_role_name() != "document web" or node.get_name() != POPUP or not showing(node):
+                              continue
+                          controls = {}
+                          for inside, _ in walk(node):
+                              name, role = (inside.get_name() or "").strip(), inside.get_role_name()
+                              if name and showing(inside) and ("button" in role or role in ("link", "summary")
+                                                               or name == "Pair with the desktop"):
+                                  states = inside.get_state_set()
+                                  controls.setdefault(name, {"node": inside, "role": role, "box": extents(inside),
+                                                             "disabled": not states.contains(Atspi.StateType.SENSITIVE)})
+                          lines = [" ".join(l.split()) for l in text_of(node).splitlines()]
+                          return {"text": " | ".join(l for l in lines if l), "controls": controls, "box": extents(node)}
+                      except GLib.Error:
+                          continue
+              return None
+
+
+          def dump_tree(limit=250):
+              refresh()
+              say("accessibility applications:", [a.get_name() for a in children(Atspi.get_desktop(0))])
+              count = 0
+              for app in firefox_apps():
+                  for node, depth in walk(app):
+                      try:
+                          if not showing(node) and depth > 1:
+                              continue
+                          print("   ", "  " * depth, node.get_role_name(), repr((node.get_name() or "")[:80]), extents(node) if depth else "")
+                      except GLib.Error:
+                          continue
+                      count += 1
+                      if count > limit:
+                          return
+
+
+          def to_screen(x, y):
+              # Under Wayland a program does not know where its window is. The shell does.
+              refresh()
+              frames = [n for a in firefox_apps() for n in children(a) if n.get_role_name() in ("frame", "window") and showing(n)]
+              windows = [w for w in shell(SCREEN)["windows"] if w["type"] == 0 and "firefox" in (w["app"] or w["title"] or "").lower()]
+              if not frames or not windows:
+                  raise RuntimeError(f"no Firefox window to aim at: {len(frames)} accessible frames, shell {shell(SCREEN)}")
+              frame, window = extents(frames[0]), windows[0]["rect"]
+              return window[0] - frame[0] + x, window[1] - frame[1] + y
+
+
+          def centre(box):
+              return to_screen(box[0] + box[2] / 2, box[1] + box[3] / 2)
+
+
+          # ---- WebDriver through geckodriver: loads the temporary add-on, opens the page, finds Firefox's own buttons
 
           class Driver:
               def __init__(self, port):
                   self.base = f"http://127.0.0.1:{port}"
                   self.process = background(
                       ["/snap/firefox/current/usr/lib/firefox/geckodriver", "--port", str(port),
-                       "--connect-existing", "--marionette-port", "2828", "--allow-system-access"],
-                      "geckodriver.log")
+                       "--connect-existing", "--marionette-port", "2828", "--allow-system-access"], "geckodriver.log")
                   until("geckodriver", lambda: self.call("GET", "/status"))
                   self.session = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {"acceptInsecureCerts": True}}})["sessionId"]
-                  self.post("/timeouts", {"script": 8000})
 
               def call(self, method, path, body=None):
-                  request = urllib.request.Request(
-                      self.base + path, method=method, headers={"Content-Type": "application/json"},
-                      data=None if body is None else json.dumps(body).encode())
+                  request = urllib.request.Request(self.base + path, method=method, headers={"Content-Type": "application/json"},
+                                                   data=None if body is None else json.dumps(body).encode())
                   try:
-                      with urllib.request.urlopen(request, timeout=90) as reply:
+                      with urllib.request.urlopen(request, timeout=60) as reply:
                           return json.load(reply)["value"]
                   except urllib.error.HTTPError as error:
                       raise RuntimeError(error.read().decode()[:600]) from None
@@ -210,55 +426,13 @@ jobs:
               def post(self, path, body):
                   return self.call("POST", f"/session/{self.session}{path}", body)
 
-              def chrome(self, script, *args, asynchronous=False):
+              def chrome(self, script, *args):
                   self.post("/moz/context", {"context": "chrome"})
                   try:
-                      return self.post("/execute/async" if asynchronous else "/execute/sync",
-                                       {"script": script, "args": list(args)})
+                      return self.post("/execute/sync", {"script": script, "args": list(args)})
                   finally:
                       self.post("/moz/context", {"context": "content"})
 
-          def click(x, y, what):
-              say(f"click {what} at {int(x)},{int(y)}")
-              run("xdotool", "mousemove", str(int(x)), str(int(y)))
-              time.sleep(0.2)
-              run("xdotool", "click", "1")
-
-          POPUP_STATE = r"""
-              const [code, done] = arguments;
-              const browser = [...document.querySelectorAll("browser")].find(
-                  b => b.currentURI && b.currentURI.spec.endsWith("/popup.html") && b.getBoundingClientRect().width > 0);
-              if (!browser) { done(null); return; }
-              const manager = browser.messageManager;
-              const name = "trial:" + Math.random();
-              const listener = message => { manager.removeMessageListener(name, listener); done(message.data); };
-              manager.addMessageListener(name, listener);
-              manager.loadFrameScript("data:,(" + encodeURIComponent(code) + ")(" + encodeURIComponent(JSON.stringify(name)) + ")", false);
-          """
-
-          FRAME = r"""(name => {
-              const doc = content.document;
-              const buttons = {};
-              for (const button of doc.querySelectorAll("button")) {
-                  const box = button.getBoundingClientRect();
-                  buttons[button.id] = {
-                      x: content.mozInnerScreenX + box.x + box.width / 2,
-                      y: content.mozInnerScreenY + box.y + box.height / 2,
-                      shown: box.width > 0 && box.height > 0, disabled: button.disabled, label: button.textContent.trim()};
-              }
-              sendAsyncMessage(name, {buttons, text: doc.body ? doc.body.innerText : ""});
-          })"""
-
-          NATIVE_PROBE = r"""(name => {
-              const api = content.wrappedJSObject.browser;
-              const request = new content.wrappedJSObject.Object();
-              request.version = 1; request.kind = "LISTING_SUPPORT"; request.exchangeId = content.crypto.randomUUID();
-              try {
-                  api.runtime.sendNativeMessage("com.ejupilabs.kareero.listing", request).then(
-                      reply => sendAsyncMessage(name, {reply: JSON.stringify(reply)}),
-                      error => sendAsyncMessage(name, {error: String(error && error.message)}));
-              } catch (error) { sendAsyncMessage(name, {thrown: String(error)}); }
-          })"""
 
           class Browser:
               def __init__(self, name, binary, profile, port):
@@ -266,165 +440,127 @@ jobs:
                   self.log = f"{name}-firefox.log"
 
               def start(self):
+                  new = not self.profile.exists()
                   self.profile.mkdir(parents=True, exist_ok=True)
-                  (self.profile / "user.js").write_text("".join(
-                      f'user_pref("{key}", {json.dumps(value)});\n' for key, value in {
-                          "browser.aboutwelcome.enabled": False,
-                          "startup.homepage_welcome_url": "about:blank",
-                          "browser.shell.checkDefaultBrowser": False,
-                          "datareporting.policy.dataSubmissionEnabled": False,
-                          "trailhead.firstrun.didSeeAboutWelcome": True,
-                          "termsofuse.bypassNotification": True,
-                          "remote.prefs.recommended": False,
-                          # The invented Lever address is resolved by this computer alone.
-                          "network.trr.mode": 5,
-                          # Lets the trial read the popup and place real clicks on its buttons.
-                          "security.allow_parent_unrestricted_js_loads": True,
-                          "devtools.console.stdout.content": True,
-                          "extensions.logging.enabled": True,
-                      }.items()))
-                  env = {**os.environ, "MOZ_LOG": "NativeMessagingPortal:5,NativeMessaging:5", "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"}
-                  self.process = background(
-                      [self.binary, "--new-instance", "--profile", str(self.profile), "--marionette",
-                       "-remote-allow-system-access"], self.log, env)
+                  if new:
+                      # Only keeps first-run pages away, keeps automation from changing other preferences,
+                      # and lets this computer alone resolve the invented Lever address.
+                      (self.profile / "user.js").write_text("".join(
+                          f'user_pref("{key}", {json.dumps(value)});\n' for key, value in {
+                              "browser.aboutwelcome.enabled": False, "startup.homepage_welcome_url": "about:blank",
+                              "browser.shell.checkDefaultBrowser": False, "datareporting.policy.dataSubmissionEnabled": False,
+                              "trailhead.firstrun.didSeeAboutWelcome": True, "termsofuse.bypassNotification": True,
+                              "remote.prefs.recommended": False, "network.trr.mode": 5}.items()))
+                  env = {**os.environ, "MOZ_LOG": "NativeMessagingPortal:5,NativeMessaging:5"}
+                  self.process = background([self.binary, "--new-instance", "--profile", str(self.profile), "--marionette",
+                                             "-remote-allow-system-access"], self.log, env)
                   until(f"{self.name} to listen", lambda: socket.create_connection(("127.0.0.1", 2828), 1), 90, 1)
-                  self.describe_process()
                   self.driver = Driver(self.port)
-                  prefs = self.driver.chrome("""
-                      return Object.fromEntries(["widget.use-xdg-desktop-portal.native-messaging",
-                          "widget.use-xdg-desktop-portal.native-messaging-proxy"].map(
-                          n => [n, Services.prefs.getPrefType(n) ? Services.prefs.getIntPref(n) : "absent"]));""")
-                  say(self.name, "version", self.driver.chrome("return Services.appinfo.version + ' ' + Services.appinfo.appBuildID"),
-                      "portal preferences", prefs)
-                  added = self.driver.post("/moz/addon/install",
-                                           {"path": str(TRIAL / "packages/kareero-firefox-paired.xpi"), "temporary": True})
+                  say(self.name, "version", self.driver.chrome("return Services.appinfo.version + ' ' + Services.appinfo.appBuildID"))
+                  for pid in self.processes()[:1]:
+                      say(self.name, "cgroup", (Path("/proc") / str(pid) / "cgroup").read_text().strip())
+                      say(self.name, "apparmor", (Path("/proc") / str(pid) / "attr/current").read_text().strip("\0\n"))
+                  added = self.driver.post("/moz/addon/install", {"path": str(TRIAL / "packages/kareero-firefox-paired.xpi"), "temporary": True})
                   say(self.name, "temporary add-on loaded:", added)
                   time.sleep(3)
-                  self.driver.chrome("""
-                      const { CustomizableUI } = window;
-                      CustomizableUI.addWidgetToArea(arguments[0], CustomizableUI.AREA_NAVBAR);
-                      window.resizeTo(1300, 900); window.moveTo(0, 0);""", WIDGET)
+                  self.driver.chrome("const { CustomizableUI } = window; CustomizableUI.addWidgetToArea(arguments[0], CustomizableUI.AREA_NAVBAR);", WIDGET)
+                  INPUT.keys(SUPER, UP)
+                  time.sleep(1)
                   self.driver.post("/url", {"url": PAGE})
                   time.sleep(2)
+                  say(self.name, "the shell sees:", shell(SCREEN))
+                  screenshot(f"{self.name} started")
 
               def processes(self):
                   found = []
                   for entry in Path("/proc").iterdir():
-                      if not entry.name.isdigit():
-                          continue
-                      try:
-                          command = (entry / "cmdline").read_bytes().split(b"\0")
-                      except OSError:
-                          continue
-                      if str(self.profile).encode() in command:
-                          found.append(int(entry.name))
+                      if entry.name.isdigit():
+                          try:
+                              if str(self.profile).encode() in (entry / "cmdline").read_bytes().split(b"\0"):
+                                  found.append(int(entry.name))
+                          except OSError:
+                              pass
                   return sorted(found)
 
-              def describe_process(self):
-                  for pid in self.processes()[:1]:
-                      proc = Path("/proc") / str(pid)
-                      say(self.name, "pid", pid, "exe", os.readlink(proc / "exe"))
-                      say(self.name, "cgroup", (proc / "cgroup").read_text().strip())
-                      say(self.name, "apparmor", (proc / "attr/current").read_text().strip("\0\n"))
+              def close(self):
+                  self.driver.process.terminate()
+                  if not shell(DIALOG):
+                      INPUT.keys(CONTROL, Q)
+                  try:
+                      until("the browser to close", lambda: not self.processes(), 20, 1)
+                      say(self.name, "closed with Ctrl+Q")
+                  except RuntimeError:
+                      say(self.name, "did not close with Ctrl+Q; ending its processes")
+                      for pid in self.processes():
+                          os.kill(pid, 15)
+                      until("the browser to end", lambda: not self.processes(), 20, 1)
+                  time.sleep(2)
 
-              def popup(self, code=FRAME):
-                  return self.driver.chrome(POPUP_STATE, code, asynchronous=True)
-
-              def open_popup(self):
-                  if not self.popup():
-                      spot = self.driver.chrome("""
-                          const node = document.getElementById(arguments[0]);
-                          const box = node.getBoundingClientRect();
-                          return [window.mozInnerScreenX + box.x + box.width / 2, window.mozInnerScreenY + box.y + box.height / 2];""", WIDGET)
-                      click(*spot, "the toolbar button of the add-on")
-                  state = until("the popup", lambda: self.settled(), 20)
-                  return state
+              def toolbar_button(self):
+                  spot = self.driver.chrome("""
+                      const box = document.getElementById(arguments[0]).getBoundingClientRect();
+                      return [window.mozInnerScreenX + box.x + box.width / 2, window.mozInnerScreenY + box.y + box.height / 2];""", WIDGET)
+                  INPUT.click(*to_screen(*spot), "the toolbar button of the add-on")
 
               def settled(self):
-                  state = self.popup()
-                  if not state or "read" not in state["buttons"] or "Checking Firefox delivery permission" in state["text"]:
-                      return None
+                  state = popup_state()
+                  if state and ({"Read this listing", "Read this listing again"} & set(state["controls"])) \
+                          and "Checking Firefox delivery permission" not in state["text"]:
+                      return state
+                  return None
+
+              def open_popup(self, when):
+                  if not popup_state():
+                      self.toolbar_button()
+                  try:
+                      state = until("the popup", self.settled, 15)
+                  except RuntimeError:
+                      dump_tree()
+                      screenshot("no popup")
+                      raise
+                  time.sleep(2.5)  # the popup gives a paired receiver two seconds before it says that it waits
+                  state = self.settled() or state
+                  self.show(state, when)
                   return state
 
               def show(self, state, when):
-                  shown = [f"{b['label']}{' (disabled)' if b['disabled'] else ''}" for b in state["buttons"].values() if b["shown"]]
-                  say(f"{self.name} popup {when}: {' | '.join(l for l in state['text'].splitlines() if l.strip())} || buttons: {shown}")
+                  shown = [f"{n}{' (disabled)' if c['disabled'] else ''}" for n, c in state["controls"].items()]
+                  say(f"{self.name} popup {when}: {state['text']} || controls: {shown}")
 
-              def press(self, state, button):
-                  target = state["buttons"][button]
-                  click(target["x"], target["y"], f"'{target['label']}'")
+              def press(self, state, label):
+                  INPUT.click(*centre(state["controls"][label]["box"]), f"'{label}' in the popup")
 
-              def can_press(self, state, button):
-                  target = state["buttons"].get(button)
-                  return bool(target and target["shown"] and not target["disabled"])
+              def close_popup(self):
+                  if popup_state() and not shell(DIALOG):
+                      INPUT.keys(ESCAPE)
+                      time.sleep(1)
 
-              def read_listing(self):
-                  state = self.open_popup()
-                  button = "read" if self.can_press(state, "read") else "read-again"
-                  self.press(state, button)
-                  def ready():
-                      current = self.settled()
-                      return current and TITLE in current["text"] and current
-                  state = until("the preview", ready, 30)
-                  time.sleep(1.5)
+              def read_listing(self, when="after Read"):
+                  state = self.open_popup(when + ", as opened")
+                  self.press(state, "Read this listing" if "Read this listing" in state["controls"] else "Read this listing again")
+                  until("the preview", lambda: (s := self.settled()) and TITLE in s["text"], 30)
+                  time.sleep(2.5)
                   state = self.settled()
-                  self.show(state, "after Read")
+                  self.show(state, when)
+                  screenshot(f"{self.name} {when}")
                   return state
 
-              def allow_delivery(self, state):
-                  self.press(state, "allow-local-delivery")
+              def firefox_allow(self):
                   def doorhanger():
                       return self.driver.chrome("""
                           const button = [...document.querySelectorAll("popupnotification")]
-                              .filter(n => n.getBoundingClientRect().width > 0)
-                              .map(n => n.button).find(Boolean);
+                              .filter(n => n.getBoundingClientRect().width > 0).map(n => n.button).find(Boolean);
                           if (!button) return null;
-                          const box = button.getBoundingClientRect();
-                          const note = button.closest("popupnotification") || button.parentNode;
+                          const box = button.getBoundingClientRect(), note = button.closest("popupnotification") || button.parentNode;
                           return {x: window.mozInnerScreenX + box.x + box.width / 2, y: window.mozInnerScreenY + box.y + box.height / 2,
-                                  label: button.label || button.textContent, text: note.textContent.trim().slice(0, 400),
-                                  id: note.id};""")
+                                  label: button.label || button.textContent, text: note.textContent.trim().slice(0, 400)};""")
                   found = until("Firefox's permission question", doorhanger, 20)
-                  say(self.name, "Firefox asks:", found["id"], "|", found["text"], "| button:", found["label"])
+                  say(self.name, "Firefox asks:", found["text"], "| button:", found["label"])
                   time.sleep(1.5)
-                  click(found["x"], found["y"], "Firefox's " + str(found["label"]))
-                  time.sleep(2)
+                  INPUT.click(*to_screen(found["x"], found["y"]), "Firefox's " + str(found["label"]))
 
-          # ---- the question of the desktop, answered in the real dialog
 
-          def portal_dialog():
-              import gi
-              gi.require_version("Atspi", "2.0")
-              from gi.repository import Atspi
-              desktop = Atspi.get_desktop(0)
-              for index in range(desktop.get_child_count()):
-                  application = desktop.get_child_at_index(index)
-                  if not application or "portal" not in (application.get_name() or ""):
-                      continue
-                  words, buttons, stack = [], {}, [application]
-                  while stack:
-                      node = stack.pop()
-                      if not node:
-                          continue
-                      name, role = node.get_name() or "", node.get_role_name()
-                      if name and node.get_state_set().contains(Atspi.StateType.SHOWING):
-                          words.append(f"{role}: {name}")
-                          if role in ("button", "push button"):
-                              box = node.get_extents(Atspi.CoordType.SCREEN)
-                              buttons[name] = (box.x + box.width / 2, box.y + box.height / 2)
-                      stack.extend(node.get_child_at_index(i) for i in range(node.get_child_count()))
-                  if buttons:
-                      return words, buttons
-              return None
-
-          RECORD_PROBE = r"""(name => {
-              try {
-                  const give = f => Components.utils.exportFunction(f, content);
-                  content.wrappedJSObject.browser.storage.local.get("listingDelivery").then(
-                      give(found => sendAsyncMessage(name, {record: content.wrappedJSObject.JSON.stringify(found)})),
-                      give(error => sendAsyncMessage(name, {record: "not readable: " + String(error.message)})));
-              } catch (error) { sendAsyncMessage(name, {record: "not readable: " + String(error)}); }
-          })"""
+          # ---- what the receiver, the inbox and the permission store say
 
           def listing_rows():
               if not DATABASE.exists():
@@ -437,214 +573,402 @@ jobs:
               finally:
                   database.close()
 
-          def words(state):
-              return " | ".join(l for l in state["text"].splitlines() if l.strip()) if state else "(popup closed)"
 
-          def peek(browser, code=FRAME):
-              # The popup can close while it is being read; that is an observation, not a fault.
-              try:
-                  return browser.popup(code)
-              except Exception as error:
-                  say("the popup could not be read:", str(error)[:200])
-                  return None
+          TRACE_SEEN = [0]
+          RECEIVERS = set()
 
-          def send_one(browser, label):
-              say(f"==== {label}")
-              before = listing_rows()
-              outcome = {"arrived": False, "portal_question": None}
-              RESULTS[label] = outcome
-              state = browser.read_listing()
-              if browser.can_press(state, "allow-local-delivery"):
-                  browser.allow_delivery(state)
-                  state = browser.read_listing()
-              for attempt in range(4):
-                  if browser.can_press(state, "send"):
-                      break
-                  if not browser.can_press(state, "check"):
-                      raise RuntimeError("The popup offers neither Send nor Check.")
-                  browser.press(state, "check")
-                  time.sleep(6)
-                  state = browser.open_popup()
-                  browser.show(state, "after Check")
-                  if not browser.can_press(state, "send") and browser.can_press(state, "read-again"):
-                      state = browser.read_listing()
-              else:
-                  raise RuntimeError("Send never became available.")
-              say("the add-on's stored record before Send:", peek(browser, RECORD_PROBE))
-              browser.press(state, "send")
-              sent = time.monotonic()
-              seen = None
-              # Watch the popup and the desktop. A question is answered as late as a person would.
-              while time.monotonic() - sent < 20:
-                  current = words(peek(browser))
+
+          def receiver_said():
+              trace = TRIAL / "strace.log"
+              lines = trace.read_text(errors="replace").splitlines() if trace.exists() else []
+              for line in lines[TRACE_SEEN[0]:]:
+                  found = re.match(r'(\d+)\s+[\d:.]+\s+execve\("[^"]*kareero-listing-host", (\[.*?\]), ', line)
+                  if found:
+                      RECEIVERS.add(found.group(1))
+                      say("receiver started by a child of the portal: pid", found.group(1), "arguments", found.group(2))
+                  elif line[:1].isdigit() and line.split()[0] in RECEIVERS and ("write(1," in line or "write(2," in line):
+                      say("   receiver wrote:", line.split(None, 1)[1][:500])
+              TRACE_SEEN[0] = len(lines)
+
+
+          def store(method, *extra):
+              return run("gdbus", "call", "--session", "--dest", "org.freedesktop.impl.portal.PermissionStore",
+                         "--object-path", "/org/freedesktop/impl/portal/PermissionStore", "--method",
+                         f"org.freedesktop.impl.portal.PermissionStore.{method}", *extra)
+
+
+          def stored_answer(when):
+              answer = store("Lookup", "webextensions", HOST_NAME)
+              say(f"permission store {when}:", answer)
+              return answer
+
+
+          def words():
+              state = popup_state()
+              return state["text"] if state else "(popup closed)"
+
+
+          def send_once(browser, label):
+              say(f"---- {label}")
+              before = len(listing_rows())
+              state = browser.read_listing(f"{label}, before Send")
+              if "Send to Kareero" not in state["controls"] or state["controls"]["Send to Kareero"]["disabled"]:
+                  RESULTS[label] = False
+                  say(label, "Send is not offered")
+                  return False
+              receiver_said()
+              browser.press(state, "Send to Kareero")
+              sent, seen = time.monotonic(), None
+              while time.monotonic() - sent < 10:
+                  current = words()
                   if current != seen:
                       say(f"popup {time.monotonic() - sent:.1f} s after Send: {current}")
                       seen = current
-                  if not outcome["portal_question"]:
-                      try:
-                          dialog = portal_dialog()
-                      except Exception as error:
-                          dialog = None
-                          say("accessibility tree not readable:", error)
-                      if dialog and "Allow" in dialog[1]:
-                          outcome["portal_question"] = dialog[0]
-                          say(f"the desktop asks, {time.monotonic() - sent:.1f} s after Send:", " / ".join(dialog[0]))
-                  elif time.monotonic() - sent >= ALLOW_AFTER and "answered_after" not in outcome:
-                      dialog = portal_dialog()
-                      outcome["answered_after"] = round(time.monotonic() - sent, 1)
-                      click(*dialog[1]["Allow"], f"Allow in the desktop's dialog, {outcome['answered_after']} s after Send")
-                  time.sleep(0.3)
-              if outcome["portal_question"] and "answered_after" not in outcome:
-                  raise RuntimeError("The desktop asked and the question was never answered.")
-              current = peek(browser)
-              say(f"popup 20 s after Send, before it is opened again: {words(current)}")
-              state = browser.open_popup()
-              browser.show(state, "opened again")
-              outcome["popup"] = words(state)
-              say("the add-on's stored record after Send:", peek(browser, RECORD_PROBE))
+                  if dialog := shell(DIALOG):
+                      say("the desktop asks during Send:", dialog)
+                      screenshot(f"{label} question during send")
+                  time.sleep(0.5)
+              receiver_said()
+              screenshot(f"{label} after send")
               rows = listing_rows()
-              say("inbox rows before", len(before), "after", len(rows))
-              if browser.can_press(state, "check"):
-                  browser.press(state, "check")
-                  time.sleep(6)
-                  state = browser.open_popup()
-                  browser.show(state, "after Check review status")
-                  rows = listing_rows()
-                  say("inbox rows after Check review status:", len(rows))
-              if len(rows) > len(before):
-                  outcome["arrived"] = True
+              RESULTS[label] = len(rows) > before
+              say("inbox rows before", before, "after", len(rows))
+              if len(rows) > before:
                   say("new row (origin, operation, receipt, goal, payload):", json.dumps(rows[-1]))
-                  say(run(str(TRIAL / "trial_inbox"), str(DATA), "file", check=True))
-              else:
-                  say(run(str(TRIAL / "trial_inbox"), str(DATA), check=True) if DATABASE.exists() else "no inbox file")
-              run("xdotool", "key", "Escape")
-              time.sleep(1)
+              browser.close_popup()
+              state = browser.open_popup(f"{label}, opened again after Send")
+              if "Check review status" in state["controls"] and "Confirmed" not in state["text"]:
+                  browser.press(state, "Check review status")
+                  time.sleep(5)
+                  browser.open_popup(f"{label}, after Check review status")
+                  say("inbox rows after Check:", len(listing_rows()))
+              say(run(str(TRIAL / "trial_inbox"), str(DATA), "file") if DATABASE.exists() else "no inbox file")
+              browser.close_popup()
+              return RESULTS[label]
 
-          def console(browser):
-              messages = browser.driver.chrome("""
-                  return Services.console.getMessageArray().map(m => (m.message || String(m.wrappedJSObject && m.wrappedJSObject.arguments) || "").slice(0, 400))
-                      .filter(t => /native|portal|kareero|listing/i.test(t)).slice(-40);""")
-              say(f"{browser.name} browser console (filtered):")
-              for message in messages:
-                  print("   ", message)
 
-          def close_browser(browser):
-              browser.driver.process.terminate()
-              run("xdotool", "search", "--name", "Mozilla Firefox", "windowactivate", "--sync")
-              run("xdotool", "key", "ctrl+q")
+          def question(browser, how_long=20):
+              # Presses Allow local delivery (or Try to connect again is pressed by the caller) and waits for the desktop.
+              asked = time.monotonic()
               try:
-                  until("the browser to close", lambda: not browser.processes(), 25, 1)
+                  dialog = until("the desktop's question", lambda: shell(DIALOG), how_long, 0.3)
               except RuntimeError:
-                  say("Ctrl+Q did not close it; ending its processes")
-                  for pid in browser.processes():
-                      os.kill(pid, 15)
-                  until("the browser to end", lambda: not browser.processes(), 25, 1)
-              say(browser.name, "closed")
-              time.sleep(2)
+                  say("the desktop showed no question within", how_long, "s. Popup:", words())
+                  screenshot("no question")
+                  return None
+              say(f"the desktop asks, {time.monotonic() - asked:.1f} s after waiting began:", json.dumps(dialog))
+              say("popup while the question is open:", words())
+              say("the shell sees:", shell(SCREEN))
+              screenshot(f"{browser.name} question")
+              return dialog
 
-          def trial(browser):
+
+          def allow_delivery(browser):
+              state = browser.read_listing("before any permission")
+              browser.press(state, "Allow local delivery")
+              browser.firefox_allow()
+              return question(browser)
+
+
+          def answer(dialog, allow):
+              label = next(l for l in dialog["buttons"] if (l == "Allow") == allow)
+              INPUT.click(*dialog["buttons"][label], f"'{label}' in the desktop's question")
+              time.sleep(3)
+              say("desktop question after the answer:", shell(DIALOG))
+
+
+          def connected(browser, when):
+              state = browser.open_popup(when)
+              screenshot(f"{browser.name} {when}")
+              return "Local delivery is allowed." in state["text"]
+
+
+          def way_back(browser, label):
+              state = browser.open_popup(f"{label}: before the way back")
+              if "Pair with the desktop" in state["controls"]:
+                  browser.press(state, "Pair with the desktop")
+                  time.sleep(1.5)
+                  state = browser.settled() or state
+                  browser.show(state, f"{label}: with 'Pair with the desktop' open")
+                  link = state["controls"].get("How to be asked again")
+                  if link:
+                      try:
+                          say("the link points to", Atspi.Hyperlink.get_uri(Atspi.Accessible.get_hyperlink(link["node"]), 0))
+                      except Exception as error:
+                          say("link address not readable:", error)
+                  screenshot(f"{label} pairing help")
+              else:
+                  say(label, "the popup has no 'Pair with the desktop'")
+              command = next(l for l in README.read_text().splitlines() if l.startswith("gdbus call") and "PermissionStore.Delete" in l)
+              say("command copied from the README:", command)
+              say("its output:", run(*shlex.split(command)))
+              stored_answer(f"{label}: after the command")
+              browser.close_popup()
+              state = browser.open_popup(f"{label}: opened after the command")
+              if "Try to connect again" in state["controls"]:
+                  browser.press(state, "Try to connect again")
+                  dialog = question(browser)
+              else:
+                  say(label, "no 'Try to connect again' in the popup")
+                  dialog = None
+              if not dialog:
+                  say(label, "extra, as the popup says for a lasting wait: restarting Firefox")
+                  browser.close()
+                  browser.start()
+                  state = browser.read_listing(f"{label}: after a restart")
+                  for button in ("Allow local delivery", "Try to connect again"):
+                      if button in state["controls"]:
+                          browser.press(state, button)
+                          if button == "Allow local delivery":
+                              browser.firefox_allow()
+                          break
+                  dialog = question(browser)
+                  if not dialog:
+                      return False
+              answer(dialog, True)
+              browser.close_popup()
+              if not connected(browser, f"{label}: after Allow"):
+                  return False
+              browser.close_popup()
+              return send_once(browser, f"{label}: send after the way back")
+
+
+          # ---- the steps
+
+          def snap_browser(step):
+              return Browser("snap", "/snap/bin/firefox", HOME / f"snap/firefox/common/trial-{step}", 4444 + int(step[0]))
+
+
+          def step_first_use(browser):
+              stored_answer("before step 1")
+              browser.start()
+              state = browser.read_listing("step 1: before any permission")
+              browser.press(state, "Allow local delivery")
+              browser.firefox_allow()
+              dialog = question(browser)
+              if not dialog:
+                  raise RuntimeError("no question of the desktop")
+              appeared = time.monotonic()
+              say("popup one second later:", (time.sleep(1), words())[1])
+              say("trying to open the popup again before the answer")
+              browser.toolbar_button()
+              time.sleep(3)
+              say("popup after that click:", words(), "| question still there:", bool(shell(DIALOG)))
+              screenshot("step 1 open again before answer")
+              time.sleep(max(0, 10 - (time.monotonic() - appeared)))
+              dialog = shell(DIALOG) or dialog
+              say(f"answering {time.monotonic() - appeared:.1f} s after the question appeared")
+              answer(dialog, True)
+              stored_answer("after Allow")
+              say("popup after Allow, before it is opened:", words())
+              browser.close_popup()
+              connected(browser, "step 1: opened after Allow")
+              browser.close_popup()
+              if not send_once(browser, "step 1: the very first send"):
+                  raise RuntimeError("the first send did not arrive")
+
+
+          def step_more_sends(browser):
+              send_once(browser, "step 2: second send")
+              browser.close()
+              browser.start()
+              state = browser.read_listing("step 2: after the restart")
+              if "Allow local delivery" in state["controls"]:
+                  say("after the restart the temporary add-on asks for its permission again")
+                  browser.press(state, "Allow local delivery")
+                  browser.firefox_allow()
+                  time.sleep(4)
+                  say("desktop question after the restart:", shell(DIALOG))
+                  if shell(DIALOG):
+                      answer(shell(DIALOG), True)
+              browser.close_popup()
+              send_once(browser, "step 2: send after the browser was started again")
+
+
+          def refuse(step, how):
+              def steps(browser):
+                  say("reset with the Delete call:", store("Delete", "webextensions", HOST_NAME))
+                  stored_answer(f"before {step}")
+                  browser.start()
+                  dialog = allow_delivery(browser)
+                  if not dialog:
+                      raise RuntimeError("no question of the desktop")
+                  time.sleep(3)
+                  if how == "button":
+                      answer(dialog, False)
+                  else:
+                      say("pressing Escape on the question")
+                      INPUT.keys(ESCAPE)
+                      time.sleep(3)
+                      say("desktop question after Escape:", shell(DIALOG))
+                  RESULTS[f"{step}: stored"] = stored_answer(f"after {how} in {step}")
+                  say("popup right after the refusal:", words())
+                  browser.close_popup()
+                  state = browser.open_popup(f"{step}: opened after the refusal")
+                  screenshot(f"{step} after refusal")
+                  state = browser.read_listing(f"{step}: read after the refusal")
+                  RESULTS[f"{step}: Send absent"] = "Send to Kareero" not in state["controls"]
+                  say(step, "Send is absent:", RESULTS[f"{step}: Send absent"])
+                  browser.close_popup()
+                  RESULTS[f"{step}: way back"] = way_back(browser, step)
+              return steps
+
+
+          def step_late_answer(browser):
+              say("reset with the Delete call:", store("Delete", "webextensions", HOST_NAME))
+              stored_answer("before step 5")
+              browser.start()
+              dialog = allow_delivery(browser)
+              if not dialog:
+                  raise RuntimeError("no question of the desktop")
+              say("popup:", words())
+              say("nobody answers for 60 seconds")
+              for second in (20, 40, 60):
+                  time.sleep(20)
+                  say(f"after {second} s: popup {words()} | question still there: {bool(shell(DIALOG))}")
+              dialog = shell(DIALOG) or dialog
+              answer(dialog, True)
+              stored_answer("after the late Allow")
+              browser.close_popup()
+              connected(browser, "step 5: opened after the late Allow")
+              browser.close_popup()
+              send_once(browser, "step 5: first send")
+
+
+          def step_control(browser):
+              browser.start()
+              state = browser.read_listing("control: before any permission")
+              if "Allow local delivery" in state["controls"]:
+                  browser.press(state, "Allow local delivery")
+                  browser.firefox_allow()
+                  time.sleep(3)
+                  say("desktop question for the control:", shell(DIALOG))
+              browser.close_popup()
+              send_once(browser, "control: first send")
+              send_once(browser, "control: second send")
+
+
+          def attempt(name, browser, steps):
+              say(f"==== {name}")
               try:
-                  browser.start()
-                  send_one(browser, f"{browser.name}: first send")
-                  send_one(browser, f"{browser.name}: read and sent once more")
-                  send_one(browser, f"{browser.name}: one more send")
-                  console(browser)
-                  close_browser(browser)
-                  browser.start()
-                  send_one(browser, f"{browser.name}: after the browser was started again")
+                  steps(browser)
+                  RESULTS[f"{name}: completed"] = True
               except Exception:
-                  say(f"{browser.name}: a step failed")
+                  RESULTS[f"{name}: completed"] = False
+                  say(f"{name}: a step failed")
                   traceback.print_exc()
                   try:
-                      state = browser.popup()
-                      say("popup now:", state and state["text"])
-                      say("desktop dialog now:", portal_dialog())
+                      say("popup now:", words())
+                      say("desktop question now:", shell(DIALOG))
+                      say("the shell sees:", shell(SCREEN))
+                      screenshot(f"{name} failed")
+                      dump_tree()
                   except Exception as error:
                       say("no further state:", error)
+              receiver_said()
+
+
+          def leave(browser):
               try:
-                  if not any(v["arrived"] for k, v in RESULTS.items() if k.startswith(browser.name)):
-                      browser.open_popup()
-                      say("direct connection probe from the add-on's popup:", browser.popup(NATIVE_PROBE))
-                      time.sleep(3)
-                  console(browser)
-                  close_browser(browser)
+                  if browser.processes():
+                      if shell(DIALOG):
+                          INPUT.keys(ESCAPE)
+                          time.sleep(2)
+                      browser.close_popup()
+                      browser.close()
               except Exception as error:
                   say("closing failed:", error)
                   for pid in browser.processes():
                       os.kill(pid, 9)
+              time.sleep(2)
 
-          def receiver_trace():
-              trace = TRIAL / "strace.log"
-              if not trace.exists():
-                  say("no trace of the portal")
-                  return
-              lines = trace.read_text(errors="replace").splitlines()
-              receivers = set()
-              for line in lines:
-                  found = re.match(r'(\d+)\s+(?:[\d:.]+\s+)?execve\("([^"]*kareero-listing-host)", (\[.*?\]), (\[.*\]|0x\w+.*?)\) = (.*)', line)
-                  if found:
-                      pid, path, arguments, environment, result = found.groups()
-                      receivers.add(pid)
-                      names = re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)=', environment)
-                      say(f"receiver started by a child of the portal: pid {pid} path {path} arguments {arguments} result {result}")
-                      say("   environment names:", " ".join(sorted(names)))
-                  elif re.match(r"(\d+)\s", line) and line.split()[0] in receivers and ("write(1," in line or "write(2," in line or "+++" in line):
-                      say("   receiver:", line[:700])
-              say("receiver starts seen:", len(receivers))
 
-          def stored_answer():
-              return run("gdbus", "call", "--session", "--dest", "org.freedesktop.impl.portal.PermissionStore",
-                         "--object-path", "/org/freedesktop/impl/portal/PermissionStore", "--method",
-                         "org.freedesktop.impl.portal.PermissionStore.Lookup", "webextensions", HOST_NAME)
+          def start_session():
+              global INPUT
+              extra = "/var/lib/snapd/desktop"
+              dirs = os.environ.get("XDG_DATA_DIRS", "/usr/share/ubuntu:/usr/local/share:/usr/share")
+              os.environ.update(XDG_CURRENT_DESKTOP="ubuntu:GNOME", XDG_SESSION_TYPE="wayland", XDG_SESSION_DESKTOP="ubuntu",
+                                GNOME_SHELL_SESSION_MODE="ubuntu", GNOME_ACCESSIBILITY="1",
+                                XDG_DATA_DIRS=dirs if extra in dirs else f"{dirs}:{extra}")
+              say("XDG_DATA_DIRS", os.environ["XDG_DATA_DIRS"])
+              for setting in (("org.gnome.desktop.interface", "toolkit-accessibility", "true"),
+                              ("org.gnome.shell", "welcome-dialog-last-shown-version", "'999'"),
+                              ("org.gnome.desktop.session", "idle-delay", "0")):
+                  say("gsettings", *setting, run("gsettings", "set", *setting))
+              run("systemctl", "--user", "stop", "xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service",
+                  "xdg-desktop-portal-gnome.service")
+              mode = "ubuntu" if Path("/usr/share/gnome-shell/modes/ubuntu.json").exists() else "user"
+              background(["gnome-shell", "--headless", "--wayland", "--wayland-display", "wayland-0", "--unsafe-mode",
+                          f"--mode={mode}", "--virtual-monitor", "1600x1000"], "gnome-shell.log")
+              until("gnome-shell", lambda: shell("1 + 1") == 2, 90, 2)
+              os.environ["WAYLAND_DISPLAY"] = "wayland-0"
+              say("dbus environment:", run("dbus-update-activation-environment", "--systemd", "WAYLAND_DISPLAY",
+                  "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP", "XDG_DATA_DIRS", "GNOME_ACCESSIBILITY"))
+              say("gnome-shell started in mode", mode)
+              INPUT = Input()
+              INPUT.keys(SHIFT)
+              time.sleep(8)
+              INPUT.keys(ESCAPE)  # a new session opens in the overview
+              time.sleep(3)
+              say("the shell sees:", shell(SCREEN))
+              screenshot("desktop")
+              debug = {**os.environ, "G_MESSAGES_DEBUG": "all"}
+              portal = background(["/usr/libexec/xdg-desktop-portal", "--verbose", "--replace"], "portal.log", debug)
+              interface = lambda: run("busctl", "--user", "introspect", "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop")
+              until("the portal", lambda: "org.freedesktop.portal.WebExtensions" in interface(), 60, 1)
+              say("WebExtensions portal offered")
+              return portal
+
 
           def main():
-              faulthandler.dump_traceback_later(780, exit=True)
-              os.environ.update(DISPLAY=":99", XDG_CURRENT_DESKTOP="ubuntu:GNOME", XDG_SESSION_TYPE="x11",
-                                GNOME_ACCESSIBILITY="1")
-              background(["Xvfb", ":99", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"], "xvfb.log")
-              until("the display", lambda: "dimensions" in run("xdpyinfo"), 20)
-              background(["openbox"], "openbox.log")
-              run("dbus-update-activation-environment", "--systemd", "DISPLAY", "XDG_CURRENT_DESKTOP",
-                  "XDG_SESSION_TYPE", "GNOME_ACCESSIBILITY", check=True)
-              run("gsettings", "set", "org.gnome.desktop.interface", "toolkit-accessibility", "true")
-              run("systemctl", "--user", "stop", "xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service")
-              debug = {**os.environ, "G_MESSAGES_DEBUG": "all"}
-              background(["/usr/libexec/xdg-desktop-portal-gtk", "--verbose"], "portal-gtk.log", debug)
-              time.sleep(2)
-              portal = background(["/usr/libexec/xdg-desktop-portal", "--verbose", "--replace"], "portal.log", debug)
-              interface = lambda: run("busctl", "--user", "introspect", "org.freedesktop.portal.Desktop",
-                                      "/org/freedesktop/portal/desktop")
-              until("the portal", lambda: "org.freedesktop.portal." in interface(), 40, 1)
-              offered = sorted(set(re.findall(r"org\.freedesktop\.portal\.\w+", interface())))
-              say("portal interfaces:", " ".join(offered))
-              say("WebExtensions portal offered:", "org.freedesktop.portal.WebExtensions" in offered)
+              faulthandler.dump_traceback_later(1500, exit=True)
+              monitor = background(["dbus-monitor", "--session"], "dbus.log")
+              portal = start_session()
               tracer = subprocess.Popen(["sudo", "strace", "-f", "-tt", "-v", "-s", "2000", "-e", "trace=execve,write,exit_group",
                                          "-o", str(TRIAL / "strace.log"), "-p", str(portal.pid)],
                                         stdout=open(TRIAL / "strace-own.log", "ab"), stderr=subprocess.STDOUT)
-              say("stored answer of the desktop's question before any send:", stored_answer())
 
-              snap = Browser("snap", "/snap/bin/firefox", HOME / "snap/firefox/common/trial-profile", 4444)
-              control = Browser("control", str(HOME / "firefox-archive/firefox/firefox"), TRIAL / "control-profile", 4445)
-              for browser in (snap, control):
-                  trial(browser)
-                  if DATABASE.exists():
-                      say(run(str(TRIAL / "trial_inbox"), str(DATA), "file"))
+              browser = snap_browser("1-first-use")
+              attempt("step 1", browser, step_first_use)
+              if RESULTS.get("step 1: the very first send") is not None:
+                  attempt("step 2", browser, step_more_sends)
+              leave(browser)
+              for number, name, steps in (("3", "step 3", refuse("step 3", "button")), ("4", "step 4", refuse("step 4", "escape")),
+                                          ("5", "step 5", step_late_answer)):
+                  browser = snap_browser(f"{number}-{name[:4]}")
+                  attempt(name, browser, steps)
+                  leave(browser)
+              control = Browser("control", str(HOME / "firefox-archive/firefox/firefox"), TRIAL / "control-profile", 4460)
+              attempt("control", control, step_control)
+              leave(control)
 
               say("==== evidence")
-              say("stored answer of the desktop's question:", stored_answer())
+              stored_answer("at the end")
               for row in listing_rows():
                   say("inbox row:", json.dumps(row))
               subprocess.run(["sudo", "pkill", "-INT", "-x", "strace"])
               tracer.wait(timeout=20)
-              receiver_trace()
-              for name in ("portal.log", "portal-gtk.log", "snap-firefox.log", "control-firefox.log",
-                           "geckodriver.log", "strace-own.log", "server.log"):
+              monitor.terminate()
+              receiver_said()
+              lines = (TRIAL / "dbus.log").read_text(errors="replace").splitlines()
+              say("calls of the desktop's question and their replies, from the session bus:")
+              waiting = {}
+              for index, line in enumerate(lines):
+                  if "interface=org.freedesktop.impl.portal.Access;" in line:
+                      serial, sender = re.search(r"serial=(\d+)", line), re.search(r"sender=(\S+)", line)
+                      waiting[(sender.group(1), serial.group(1))] = True
+                      print("\n".join(l[:300] for l in lines[index:index + 12]))
+                  elif line.startswith("method return"):
+                      to, reply = re.search(r"destination=(\S+)", line), re.search(r"reply_serial=(\d+)", line)
+                      if to and reply and waiting.pop((to.group(1), reply.group(1)), None):
+                          print("\n".join(l[:300] for l in lines[index:index + 5]))
+              for name in ("portal.log", "gnome-shell.log", "snap-firefox.log", "geckodriver.log", "strace-own.log"):
                   path = TRIAL / name
-                  lines = path.read_text(errors="replace").splitlines() if path.exists() else []
+                  text = path.read_text(errors="replace").splitlines() if path.exists() else []
                   if name == "geckodriver.log":
-                      lines = [l for l in lines if "WARN" in l or "ERROR" in l or "INFO" in l]
-                  print(f"::group::{name} ({len(lines)} lines, at most the last 300)")
-                  print("\n".join(l[:600] for l in lines[-300:]))
+                      text = [l for l in text if "WARN" in l or "ERROR" in l]
+                  print(f"::group::{name} ({len(text)} lines, at most the last 400)")
+                  print("\n".join(l[:600] for l in text[-400:]))
                   print("::endgroup::", flush=True)
               denied = [l for l in run("sudo", "dmesg").splitlines() if "DENIED" in l and ("firefox" in l or "kareero" in l or "portal" in l)]
               say("AppArmor denials which name Firefox, the portal or Kareero:", len(denied))
@@ -652,10 +976,12 @@ jobs:
                   print("   ", line[:500])
               say("==== summary")
               for label, outcome in RESULTS.items():
-                  say(label, "ARRIVED" if outcome["arrived"] else "DID NOT ARRIVE",
-                      "| desktop question:", "yes, answered after %s s" % outcome.get("answered_after") if outcome["portal_question"] else "no")
-              complete = len(RESULTS) == 8 and all(v["arrived"] for v in RESULTS.values())
-              sys.exit(0 if complete else 1)
+                  say(label, "=", outcome)
+              needed = ["step 1: the very first send", "step 2: second send", "step 2: send after the browser was started again",
+                        "step 5: first send"]
+              say("the first listing arrives:", all(RESULTS.get(k) for k in needed))
+              sys.exit(0 if all(RESULTS.get(k) for k in needed) else 1)
+
 
           main()
           PYTHON
@@ -665,5 +991,14 @@ jobs:
           echo "user session bus ready"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           # A Snap can only be started from within the session of its user.
-          timeout 900 systemd-run --user --wait --pipe --collect --quiet --property=RuntimeMaxSec=840 \
-            -E HOME="$HOME" -E PATH="$PATH" python3 -u "$HOME/kareero-trial/trial.py"
+          timeout 1700 systemd-run --user --wait --pipe --collect --quiet --property=RuntimeMaxSec=1600 \
+            -E HOME="$HOME" -E PATH="$PATH" -E EXTENSION_SOURCE="$GITHUB_WORKSPACE/browser-extension" \
+            python3 -u "$HOME/kareero-trial/trial.py"
+      - name: Keep the screenshots of the invented desktop
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots
+          path: /home/runner/kareero-trial/shots
+          retention-days: 3
+          if-no-files-found: ignore
