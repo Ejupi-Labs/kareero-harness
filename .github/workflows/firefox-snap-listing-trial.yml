@@ -1,7 +1,8 @@
 name: Firefox Snap listing trial
 
 # Temporary. It answers one question: does a listing sent from the Firefox Snap of
-# Ubuntu arrive in the Browser inbox? All listing data is invented.
+# Ubuntu arrive in the Browser inbox? The listing is an invented Lever job, served
+# on this computer under the Lever address. All listing data is invented.
 on:
   push:
     branches: [check/firefox-snap-trial]
@@ -92,19 +93,62 @@ jobs:
             "https://ftp.mozilla.org/pub/firefox/releases/$version/linux-x86_64/en-US/firefox-$version.tar.xz"
           mkdir -p "$HOME/firefox-archive" && tar -xJf "$RUNNER_TEMP/firefox.tar.xz" -C "$HOME/firefox-archive"
           "$HOME/firefox-archive/firefox/firefox" --version
+      - name: Serve an invented Lever job under the Lever address, on this computer only
+        timeout-minutes: 3
+        run: |
+          site="$HOME/kareero-trial/lever"
+          mkdir -p "$site"
+          posting=kareero-invented-site/11111111-2222-4333-8444-555555555555
+          cat > "$site/posting.html" <<HTML
+          <!DOCTYPE html>
+          <html lang="en"><head><meta charset="utf-8"><title>Invented Field Analyst</title></head>
+          <body>
+            <div class="posting-header">
+              <div class="posting-headline"><h2>Invented Field Analyst</h2></div>
+              <a href="https://jobs.lever.co/$posting/apply">Apply for this invented job</a>
+            </div>
+            <p>This posting is invented for a trial. No employer offers it.</p>
+          </body></html>
+          HTML
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=jobs.lever.co \
+            -addext 'subjectAltName=DNS:jobs.lever.co' -keyout "$site/key.pem" -out "$site/cert.pem" 2>/dev/null
+          cat > "$site/serve.py" <<PYTHON
+          import http.server, ssl
+          from pathlib import Path
+          PAGE = Path("$site/posting.html").read_bytes()
+
+          class Posting(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  found = self.path == "/$posting"
+                  self.send_response(200 if found else 404)
+                  self.send_header("Content-Type", "text/html; charset=utf-8")
+                  self.end_headers()
+                  self.wfile.write(PAGE if found else b"not found")
+
+          server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Posting)
+          context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          context.load_cert_chain("$site/cert.pem", "$site/key.pem")
+          server.socket = context.wrap_socket(server.socket, server_side=True)
+          server.serve_forever()
+          PYTHON
+          echo '127.0.0.1 jobs.lever.co' | sudo tee -a /etc/hosts
+          sudo sh -c "nohup python3 -u '$site/serve.py' > '$HOME/kareero-trial/server.log' 2>&1 &"
+          getent hosts jobs.lever.co
+          curl -sS --retry 5 --retry-connrefused --cacert "$site/cert.pem" "https://jobs.lever.co/$posting"
       - name: Send listings in a desktop session with the portal running
         timeout-minutes: 16
         run: |
           cat > "$HOME/kareero-trial/trial.py" <<'PYTHON'
-          import faulthandler, json, os, re, shutil, socket, sqlite3, subprocess, sys, time, traceback, urllib.request
+          import faulthandler, json, os, re, socket, sqlite3, subprocess, sys, time, traceback, urllib.error, urllib.request
           from pathlib import Path
 
           HOME = Path(os.environ["HOME"])
           TRIAL = HOME / "kareero-trial"
-          EXTENSION = Path(os.environ["EXTENSION_SOURCE"])
           DATA = HOME / ".local/share/com.ejupilabs.kareero"
           DATABASE = DATA / "browser-listings.sqlite3"
-          PAGE = "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1"
+          PAGE = "https://jobs.lever.co/kareero-invented-site/11111111-2222-4333-8444-555555555555"
+          TITLE = "Invented Field Analyst"
+          ALLOW_AFTER = 10
           WIDGET = "listing-inbox_kareero_org-browser-action"
           HOST_NAME = "com.ejupilabs.kareero.listing"
           RESULTS = {}
@@ -148,7 +192,8 @@ jobs:
                        "--connect-existing", "--marionette-port", "2828", "--allow-system-access"],
                       "geckodriver.log")
                   until("geckodriver", lambda: self.call("GET", "/status"))
-                  self.session = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {}}})["sessionId"]
+                  self.session = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {"acceptInsecureCerts": True}}})["sessionId"]
+                  self.post("/timeouts", {"script": 8000})
 
               def call(self, method, path, body=None):
                   request = urllib.request.Request(
@@ -229,6 +274,8 @@ jobs:
                           "trailhead.firstrun.didSeeAboutWelcome": True,
                           "termsofuse.bypassNotification": True,
                           "remote.prefs.recommended": False,
+                          # The invented Lever address is resolved by this computer alone.
+                          "network.trr.mode": 5,
                           # Lets the trial read the popup and place real clicks on its buttons.
                           "security.allow_parent_unrestricted_js_loads": True,
                           "devtools.console.stdout.content": True,
@@ -315,7 +362,7 @@ jobs:
                   self.press(state, button)
                   def ready():
                       current = self.settled()
-                      return current and "Research Associate, Materials" in current["text"] and current
+                      return current and TITLE in current["text"] and current
                   state = until("the preview", ready, 30)
                   time.sleep(1.5)
                   state = self.settled()
@@ -368,6 +415,15 @@ jobs:
                       return words, buttons
               return None
 
+          RECORD_PROBE = r"""(name => {
+              try {
+                  const give = f => Components.utils.exportFunction(f, content);
+                  content.wrappedJSObject.browser.storage.local.get("listingDelivery").then(
+                      give(found => sendAsyncMessage(name, {record: content.wrappedJSObject.JSON.stringify(found)})),
+                      give(error => sendAsyncMessage(name, {record: "not readable: " + String(error.message)})));
+              } catch (error) { sendAsyncMessage(name, {record: "not readable: " + String(error)}); }
+          })"""
+
           def listing_rows():
               if not DATABASE.exists():
                   return []
@@ -379,10 +435,21 @@ jobs:
               finally:
                   database.close()
 
+          def words(state):
+              return " | ".join(l for l in state["text"].splitlines() if l.strip()) if state else "(popup closed)"
+
+          def peek(browser, code=FRAME):
+              # The popup can close while it is being read; that is an observation, not a fault.
+              try:
+                  return browser.popup(code)
+              except Exception as error:
+                  say("the popup could not be read:", str(error)[:200])
+                  return None
+
           def send_one(browser, label):
               say(f"==== {label}")
               before = listing_rows()
-              outcome = {"arrived": False, "portal_question": None, "popup": []}
+              outcome = {"arrived": False, "portal_question": None}
               RESULTS[label] = outcome
               state = browser.read_listing()
               if browser.can_press(state, "allow-local-delivery"):
@@ -401,49 +468,47 @@ jobs:
                       state = browser.read_listing()
               else:
                   raise RuntimeError("Send never became available.")
+              say("the add-on's stored record before Send:", peek(browser, RECORD_PROBE))
               browser.press(state, "send")
               sent = time.monotonic()
-              last, steady = None, 0
-              while time.monotonic() - sent < 40:
-                  dialog = None
-                  try:
+              seen = None
+              # Watch the popup and the desktop. A question is answered as late as a person would.
+              while time.monotonic() - sent < 20:
+                  current = words(peek(browser))
+                  if current != seen:
+                      say(f"popup {time.monotonic() - sent:.1f} s after Send: {current}")
+                      seen = current
+                  if not outcome["portal_question"]:
+                      try:
+                          dialog = portal_dialog()
+                      except Exception as error:
+                          dialog = None
+                          say("accessibility tree not readable:", error)
+                      if dialog and "Allow" in dialog[1]:
+                          outcome["portal_question"] = dialog[0]
+                          say(f"the desktop asks, {time.monotonic() - sent:.1f} s after Send:", " / ".join(dialog[0]))
+                  elif time.monotonic() - sent >= ALLOW_AFTER and "answered_after" not in outcome:
                       dialog = portal_dialog()
-                  except Exception as error:
-                      say("accessibility tree not readable:", error)
-                  if dialog and "Allow" in dialog[1]:
-                      words, buttons = dialog
-                      outcome["portal_question"] = words
-                      say("the desktop asks:", " / ".join(words))
-                      time.sleep(3)
-                      click(*buttons["Allow"], "Allow in the desktop's dialog")
                       outcome["answered_after"] = round(time.monotonic() - sent, 1)
-                      time.sleep(5)
-                      break
-                  current = browser.popup()
-                  text = current["text"] if current else "(popup closed)"
-                  steady = steady + 1 if text == last else 0
-                  last = text
-                  if steady >= 12 and "Sending" not in text:
-                      break
-                  time.sleep(0.5)
-              time.sleep(2)
-              current = browser.popup()
-              if current:
-                  browser.show(current, "after Send")
-                  outcome["popup"].append(current["text"])
-              else:
-                  say(browser.name, "popup is closed after Send")
+                      click(*dialog[1]["Allow"], f"Allow in the desktop's dialog, {outcome['answered_after']} s after Send")
+                  time.sleep(0.3)
+              if outcome["portal_question"] and "answered_after" not in outcome:
+                  raise RuntimeError("The desktop asked and the question was never answered.")
+              current = peek(browser)
+              say(f"popup 20 s after Send, before it is opened again: {words(current)}")
               state = browser.open_popup()
               browser.show(state, "opened again")
-              outcome["popup"].append(state["text"])
+              outcome["popup"] = words(state)
+              say("the add-on's stored record after Send:", peek(browser, RECORD_PROBE))
+              rows = listing_rows()
+              say("inbox rows before", len(before), "after", len(rows))
               if browser.can_press(state, "check"):
                   browser.press(state, "check")
                   time.sleep(6)
                   state = browser.open_popup()
                   browser.show(state, "after Check review status")
-                  outcome["popup"].append(state["text"])
-              rows = listing_rows()
-              say("inbox rows before", len(before), "after", len(rows))
+                  rows = listing_rows()
+                  say("inbox rows after Check review status:", len(rows))
               if len(rows) > len(before):
                   outcome["arrived"] = True
                   say("new row (origin, operation, receipt, goal, payload):", json.dumps(rows[-1]))
@@ -478,12 +543,13 @@ jobs:
           def trial(browser):
               try:
                   browser.start()
-                  send_one(browser, f"{browser.name}: first listing")
-                  send_one(browser, f"{browser.name}: second listing")
+                  send_one(browser, f"{browser.name}: first send")
+                  send_one(browser, f"{browser.name}: read and sent once more")
+                  send_one(browser, f"{browser.name}: one more send")
                   console(browser)
                   close_browser(browser)
                   browser.start()
-                  send_one(browser, f"{browser.name}: third listing, after the browser was started again")
+                  send_one(browser, f"{browser.name}: after the browser was started again")
               except Exception:
                   say(f"{browser.name}: a step failed")
                   traceback.print_exc()
@@ -494,8 +560,7 @@ jobs:
                   except Exception as error:
                       say("no further state:", error)
               try:
-                  if not all(v["arrived"] for k, v in RESULTS.items() if k.startswith(browser.name)) or \
-                          sum(k.startswith(browser.name) for k in RESULTS) < 3:
+                  if not any(v["arrived"] for k, v in RESULTS.items() if k.startswith(browser.name)):
                       browser.open_popup()
                       say("direct connection probe from the add-on's popup:", browser.popup(NATIVE_PROBE))
                       time.sleep(3)
@@ -514,7 +579,7 @@ jobs:
               lines = trace.read_text(errors="replace").splitlines()
               receivers = set()
               for line in lines:
-                  found = re.match(r'(\d+)\s+execve\("([^"]*kareero-listing-host)", (\[.*?\]), (\[.*\]|0x\w+.*?)\) = (.*)', line)
+                  found = re.match(r'(\d+)\s+(?:[\d:.]+\s+)?execve\("([^"]*kareero-listing-host)", (\[.*?\]), (\[.*\]|0x\w+.*?)\) = (.*)', line)
                   if found:
                       pid, path, arguments, environment, result = found.groups()
                       receivers.add(pid)
@@ -525,8 +590,13 @@ jobs:
                       say("   receiver:", line[:700])
               say("receiver starts seen:", len(receivers))
 
+          def stored_answer():
+              return run("gdbus", "call", "--session", "--dest", "org.freedesktop.impl.portal.PermissionStore",
+                         "--object-path", "/org/freedesktop/impl/portal/PermissionStore", "--method",
+                         "org.freedesktop.impl.portal.PermissionStore.Lookup", "webextensions", HOST_NAME)
+
           def main():
-              faulthandler.dump_traceback_later(720, exit=True)
+              faulthandler.dump_traceback_later(780, exit=True)
               os.environ.update(DISPLAY=":99", XDG_CURRENT_DESKTOP="ubuntu:GNOME", XDG_SESSION_TYPE="x11",
                                 GNOME_ACCESSIBILITY="1")
               background(["Xvfb", ":99", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"], "xvfb.log")
@@ -546,11 +616,10 @@ jobs:
               offered = sorted(set(re.findall(r"org\.freedesktop\.portal\.\w+", interface())))
               say("portal interfaces:", " ".join(offered))
               say("WebExtensions portal offered:", "org.freedesktop.portal.WebExtensions" in offered)
-              tracer = subprocess.Popen(["sudo", "strace", "-f", "-v", "-s", "2000", "-e", "trace=execve,write,exit_group",
+              tracer = subprocess.Popen(["sudo", "strace", "-f", "-tt", "-v", "-s", "2000", "-e", "trace=execve,write,exit_group",
                                          "-o", str(TRIAL / "strace.log"), "-p", str(portal.pid)],
                                         stdout=open(TRIAL / "strace-own.log", "ab"), stderr=subprocess.STDOUT)
-              background(["node", str(EXTENSION / "tools/serve-listing-preview.mjs")], "server.log")
-              until("the invented listing page", lambda: urllib.request.urlopen(PAGE, timeout=2).status == 200)
+              say("stored answer of the desktop's question before any send:", stored_answer())
 
               snap = Browser("snap", "/snap/bin/firefox", HOME / "snap/firefox/common/trial-profile", 4444)
               control = Browser("control", str(HOME / "firefox-archive/firefox/firefox"), TRIAL / "control-profile", 4445)
@@ -560,17 +629,14 @@ jobs:
                       say(run(str(TRIAL / "trial_inbox"), str(DATA), "file"))
 
               say("==== evidence")
-              say("stored answer of the desktop's question:", run(
-                  "gdbus", "call", "--session", "--dest", "org.freedesktop.impl.portal.PermissionStore",
-                  "--object-path", "/org/freedesktop/impl/portal/PermissionStore", "--method",
-                  "org.freedesktop.impl.portal.PermissionStore.Lookup", "webextensions", HOST_NAME))
+              say("stored answer of the desktop's question:", stored_answer())
               for row in listing_rows():
                   say("inbox row:", json.dumps(row))
               subprocess.run(["sudo", "pkill", "-INT", "-x", "strace"])
               tracer.wait(timeout=20)
               receiver_trace()
               for name in ("portal.log", "portal-gtk.log", "snap-firefox.log", "control-firefox.log",
-                           "geckodriver.log", "strace-own.log"):
+                           "geckodriver.log", "strace-own.log", "server.log"):
                   path = TRIAL / name
                   lines = path.read_text(errors="replace").splitlines() if path.exists() else []
                   if name == "geckodriver.log":
@@ -586,7 +652,7 @@ jobs:
               for label, outcome in RESULTS.items():
                   say(label, "ARRIVED" if outcome["arrived"] else "DID NOT ARRIVE",
                       "| desktop question:", "yes, answered after %s s" % outcome.get("answered_after") if outcome["portal_question"] else "no")
-              complete = len(RESULTS) == 6 and all(v["arrived"] for v in RESULTS.values())
+              complete = len(RESULTS) == 8 and all(v["arrived"] for v in RESULTS.values())
               sys.exit(0 if complete else 1)
 
           main()
@@ -598,5 +664,4 @@ jobs:
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           # A Snap can only be started from within the session of its user.
           timeout 900 systemd-run --user --wait --pipe --collect --quiet --property=RuntimeMaxSec=840 \
-            -E HOME="$HOME" -E PATH="$PATH" -E EXTENSION_SOURCE="$GITHUB_WORKSPACE/browser-extension" \
-            python3 -u "$HOME/kareero-trial/trial.py"
+            -E HOME="$HOME" -E PATH="$PATH" python3 -u "$HOME/kareero-trial/trial.py"
