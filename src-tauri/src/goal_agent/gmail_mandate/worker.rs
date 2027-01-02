@@ -320,6 +320,10 @@ const PASSED_UNREAD: &str = "passedUnreadable";
 const SET_ASIDE: &str = "setAside";
 /// The reason of a check which could not read an old posting again.
 const VACANCY_UNREACHABLE: &str = "vacancy_unreachable";
+/// When this program last failed to read the posting of a vacancy of a profile.
+static FAILED_READS: Mutex<BTreeMap<(PathBuf, Uuid), i64>> = Mutex::new(BTreeMap::new());
+/// A posting is not read again sooner than this after a read which failed.
+const FAILED_READ_SECONDS: u64 = 60;
 /// The posting of a vacancy needs a recent read before it is sent from.
 const CHECK_NEEDED: &str = "vacancy_check_needed";
 
@@ -432,6 +436,7 @@ fn hold_failed(
             gmail_candidates::assessed_posting(root, &selected.review.class, assessment_id)
     {
         outcome["title"] = json!(posting.title);
+        outcome["employer"] = json!(posting.organization.unwrap_or(posting.identity.tenant));
     }
     // Neither of these two waits for anything at the vacancy.
     let waits = passed_by.is_none() && !matches!(reason, "campaign_changed" | "mandate_expired");
@@ -753,6 +758,13 @@ impl Ready {
                 }
             };
         }
+        // A repeated search can save a posting again after it was applied to. Of
+        // that one nobody is told that nothing was sent.
+        if history::already_applied(root, tx, &posting)? {
+            return self
+                .hold(tx, mandate, "duplicate_application", at)
+                .map(Some);
+        }
         let outcome =
             json!({"status":"held","assessmentId":self.assessment_id,"reason":reason,"at":at});
         mandate.cursor = mandate.cursor.max(self.cursor);
@@ -820,18 +832,39 @@ impl Ready {
                 return Ok(true);
             }
             let contact = self.contact(&source);
-            Ok(employer_exclusions::stopped_posting(root, db, &goal, &source, contact)?.is_some())
+            Ok(
+                employer_exclusions::stopped_posting(root, db, &goal, &source, contact)?.is_some()
+                    || history::already_applied(root, db, &source)?,
+            )
         })?;
         if passed_over != Some(false) {
             return Ok(());
         }
+        // The saved hold sets the delay. This one stands when it cannot be saved.
+        let vacancy = (root.to_path_buf(), self.assessment_id);
+        let failed = || FAILED_READS.lock().unwrap_or_else(PoisonError::into_inner);
+        if failed()
+            .get(&vacancy)
+            .is_some_and(|last| at.abs_diff(*last) < FAILED_READ_SECONDS)
+        {
+            return Err(AgentError::new(VACANCY_UNREACHABLE));
+        }
         let answer =
             campaign::source_check::check(root, class.campaign_id, self.assessment_id, clock, read)
-                .await
-                .map_err(|_| unavailable())?;
-        match answer["result"].as_str() {
-            Some("unchanged" | "changed" | "closed") => Ok(()),
-            _ => Err(AgentError::new(VACANCY_UNREACHABLE)),
+                .await;
+        match answer.as_ref().map(|answer| answer["result"].as_str()) {
+            Ok(Some("unchanged" | "changed" | "closed")) => {
+                failed().remove(&vacancy);
+                Ok(())
+            }
+            Ok(_) => {
+                failed().insert(vacancy, at);
+                Err(AgentError::new(VACANCY_UNREACHABLE))
+            }
+            Err(_) => {
+                failed().insert(vacancy, at);
+                Err(unavailable())
+            }
         }
     }
 
@@ -3252,6 +3285,46 @@ pub(crate) mod tests {
         campaign::source_check::save_answer(root, &identity, at, found);
     }
 
+    /// The same saved result once more under its own identifier, as a repeated
+    /// search saves a posting which it finds again.
+    fn save_again(root: &Path, assessment: Uuid) -> Uuid {
+        let again = Uuid::new_v4();
+        rusqlite::Connection::open(root.join("campaigns.sqlite3"))
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TEMP TABLE found AS SELECT * FROM requests WHERE id='{assessment}';
+                 UPDATE found SET id='{again}',receipt=replace(receipt,'{assessment}','{again}');
+                 INSERT INTO requests SELECT * FROM found;"
+            ))
+            .unwrap();
+        again
+    }
+
+    /// One turn for a saved result of a posting, and how often it was read.
+    async fn turn_for(
+        root: &Path,
+        approval: &str,
+        assessment_id: Uuid,
+        mail: &SyntheticMail,
+        at: i64,
+        answer: impl Fn() -> Reread,
+    ) -> (Value, usize) {
+        let ready = Ready {
+            mandate: saved_approval(root, approval),
+            cursor: 1_000_000,
+            assessment_id,
+        };
+        let reads = std::cell::Cell::new(0);
+        let read = |_| {
+            reads.set(reads.get() + 1);
+            std::future::ready(answer())
+        };
+        let turn = run_reading(root, &ready, mail, read, || at, |claim| Some(claim()))
+            .await
+            .unwrap();
+        (turn, reads.get())
+    }
+
     async fn an_old_read_is_made_again_before_sending(
         root: &Path,
         goal: Uuid,
@@ -3291,6 +3364,77 @@ pub(crate) mod tests {
             assert_eq!(reads, 1);
             assert_eq!(sent_to(&sent), ["cv@first.example.invalid"]);
             assert_eq!(row(root)["used"], 1);
+
+            // A repeated search finds the posting which may have been sent again:
+            // it is neither read nor named as one for which nothing was sent.
+            let later = at + 1000;
+            let again = save_again(root, first);
+            for (saved, answer) in [
+                (Found::Unchanged, unreachable_source as fn() -> Reread),
+                (Found::Closed, unchanged),
+                (Found::Changed, unchanged),
+            ] {
+                let old = if saved == Found::Unchanged {
+                    later - DAY - 60
+                } else {
+                    later
+                };
+                checked(root, old, saved);
+                let (turn, reads) = turn_for(root, approval, again, &sent, later, answer).await;
+                assert_eq!(turn["reason"], "duplicate_application", "{turn}");
+                assert_eq!(reads, 0);
+                let listed = row(root);
+                assert_eq!(listed["used"], 1);
+                assert!(
+                    listed["lastCheck"][SET_ASIDE]
+                        .as_array()
+                        .is_none_or(Vec::is_empty)
+                );
+            }
+            assert_eq!(sent_to(&sent).len(), 1);
+        }
+        {
+            // Passed by first and applied to afterwards: no longer listed as one
+            // for which nothing was sent.
+            let profile = old_profile();
+            let root = profile.path();
+            let sent = synthetic();
+            turn_reading(root, &sent, at, changed).await;
+            assert_eq!(
+                row(root)["lastCheck"][SET_ASIDE][0]["reason"],
+                "vacancy_changed"
+            );
+            let posting = history::posting_key("greenhouse:first-new-bakery", "57").unwrap();
+            Store::new(root)
+                .write_history(|tx| {
+                    tx.execute(
+                        "INSERT INTO submission_sources VALUES (?1,NULL,?2,?3,'mail',1)",
+                        params![posting, new_id(), goal.to_string()],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(row(root)["lastCheck"][SET_ASIDE], json!([]));
+            assert!(saved_approval(root, approval).last_check.unwrap()[SET_ASIDE][0].is_object());
+        }
+        {
+            // A hold which was not saved does not have the posting read at every turn.
+            let profile = old_profile();
+            let root = profile.path();
+            let ready = next_ready(root, at).unwrap().unwrap();
+            let reads = std::cell::Cell::new(0);
+            for (after, count) in [(0, 1), (30, 1), (60, 2)] {
+                let read = |_| {
+                    reads.set(reads.get() + 1);
+                    std::future::ready(unreachable_source())
+                };
+                let failed = ready
+                    .read_again_if_old(root, &|| at + after, read)
+                    .await
+                    .unwrap_err();
+                assert_eq!(failed.code, VACANCY_UNREACHABLE);
+                assert_eq!(reads.get(), count);
+            }
         }
         for (answer, reason) in [
             (changed as fn() -> Reread, "vacancy_changed"),

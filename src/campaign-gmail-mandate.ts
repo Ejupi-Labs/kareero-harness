@@ -45,7 +45,7 @@ type Mandate = {
   /** `waiting` says that the failed check keeps the approval at its vacancy. */
   lastCheck?: { reason?: string; at?: number; waiting?: boolean; passedUnreadable?: number;
     /** The vacancy whose posting could not be read again. */
-    title?: string;
+    title?: string; employer?: string;
     /** Vacancies passed by for a changed or closed posting, which a later check can bring back. */
     setAside?: { title: string; employer: string; reason: string; at: number }[] }; passedBy?: { title: string; employer: string; reason: string; exclusion?: string; at: number }[]; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
 };
@@ -93,8 +93,8 @@ const errors: Record<string, string> = {
   account_unavailable: 'The approved Gmail account could not be used. Check it under Settings, then revoke this approval and approve a new one if you signed in again.',
   connection_unavailable: 'Gmail is not connected. Connect it under Settings. A new sign-in needs a new approval.',
   candidate_outside_class: 'The vacancy or its application instructions fell outside this approval.',
-  vacancy_changed: 'The latest vacancy’s posting changed since Kareero read it. This approval sent nothing for it and passed it by.',
-  vacancy_closed: 'The official source no longer lists the latest vacancy. This approval sent nothing for it and passed it by.',
+  vacancy_changed: 'The latest vacancy’s posting changed since Kareero read it. Kareero sent nothing when it passed it by.',
+  vacancy_closed: 'The official source no longer lists the latest vacancy. Kareero sent nothing when it passed it by.',
   employer_has_specific_approval: 'This employer has a separate board approval and is outside this scope.',
   duplicate_application: 'An earlier application already covers this publication.',
   application_history_requires_review: 'A matching history entry needs review.',
@@ -164,7 +164,8 @@ function checkTrouble(reason: string, holds: boolean, nextAt: number): string | 
 /** A time which has passed is never named. */
 const nextTry = (nextAt: number) => nextAt * 1000 > Date.now() ? `at ${stamp(nextAt)}` : 'by itself';
 /** What to say of a check which keeps an approval waiting and has no account or document sentence of its own. */
-function failedCheck(check: NonNullable<Mandate['lastCheck']>, holds: boolean, nextAt: number, others: boolean): string {
+function failedCheck(check: NonNullable<Mandate['lastCheck']>, holds: boolean, nextAt: number, others: boolean,
+  anyDomain: boolean): string {
   const when = check.at ? `at ${stamp(check.at)}` : 'recorded last';
   if (check.reason === 'vacancy_unreadable') {
     return `Kareero could not read the saved record of the next vacancy at the check ${when}. That check sent nothing.`
@@ -174,7 +175,10 @@ function failedCheck(check: NonNullable<Mandate['lastCheck']>, holds: boolean, n
   if (check.reason === 'vacancy_unreachable') {
     return `Kareero could not read the posting of ${check.title ? `“${check.title}”` : 'the next vacancy'} again at the check ${when}. That check sent nothing.`
       + again
-      + (holds ? ' If this stays, check your internet connection, or use Check this vacancy again in the Campaign shortlist of this goal.' : '');
+      + (holds ? ' If this stays, check your internet connection, or use Check this vacancy again in the Campaign shortlist of this goal.'
+        // A posting can stay unreadable for good, and then only an exclusion goes past it.
+        + ` To go on without this vacancy, exclude ${check.employer ? `“${check.employer}”` : 'its employer'} under Excluded employers on the goal page.`
+        + (anyDomain ? ' This approval writes to any email domain, so it waits while an employer is excluded: revoke it and approve one with named domains.' : '') : '');
   }
   return `The check ${when} failed. That check sent nothing.` + again;
 }
@@ -714,7 +718,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       // Said only when it is true of every one of them: one which is expired, paused, used up or held does not send.
       const rest = saved.filter(other => other.id !== mandate.id && other.status !== 'revoked');
       const others = rest.length > 0 && !unreadable.length && rest.every(other => other.status === 'active');
-      const failed = (holds: boolean) => failedCheck(check!, holds, mandate.nextAt, others);
+      const failed = (holds: boolean) => failedCheck(check!, holds, mandate.nextAt, others,
+        draft.futureEmployers?.domains.length === 0);
       // An attempt which may have been sent stands above every statement that a check sent nothing.
       const setAside = Array.isArray(check?.setAside) ? check.setAside : [];
       if ((held !== null || check?.reason || check?.passedUnreadable || setAside.length) && mandate.attempts.some(attempt => ['uncertain', 'unreadable'].includes(attempt.status))) {
@@ -776,7 +781,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         for (const job of [...setAside].reverse()) passed.append(el('li', [job.title, job.employer,
           job.reason === 'vacancy_closed' ? 'no longer listed' : 'posting changed', stamp(job.at)].filter(Boolean).join(' · ')));
         entry.append(el('h4', 'Passed by because the posting changed or closed'), el('p',
-          'This approval sent nothing for these.' + (running || mandate.status === 'paused'
+          'Kareero sent nothing when it passed these by.' + (running || mandate.status === 'paused'
             ? ' It considers one again when a later check finds its posting unchanged. To check one, use Check this vacancy again in the Campaign shortlist of this goal.' : '')),
           passed);
         if (setAside.length >= 20) entry.append(el('p', 'Only the latest twenty are kept and listed here.'));

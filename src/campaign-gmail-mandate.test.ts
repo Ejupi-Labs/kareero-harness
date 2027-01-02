@@ -348,18 +348,18 @@ describe('A Gmail approval reads active only when it can send', () => {
     const shown = entries()[0].textContent!;
     expect(shown).toContain('Night baker · Harbour Ovens · posting changed');
     expect(shown).toContain('Day baker · North Mill · no longer listed');
-    expect(shown).toContain('The official source no longer lists the latest vacancy. This approval sent nothing for it and passed it by.');
+    expect(shown).toContain('The official source no longer lists the latest vacancy. Kareero sent nothing when it passed it by.');
     expect(shown).toContain('It considers one again when a later check finds its posting unchanged.');
     expect(shown).toContain('use Check this vacancy again in the Campaign shortlist of this goal.');
     expect(shown.indexOf('could not confirm whether an earlier application'))
-      .toBeLessThan(shown.indexOf('This approval sent nothing for these.'));
-    expect(entries()[1].textContent).toContain('This approval sent nothing for these.');
+      .toBeLessThan(shown.indexOf('Kareero sent nothing when it passed these by.'));
+    expect(entries()[1].textContent).toContain('Kareero sent nothing when it passed these by.');
     expect(entries()[1].textContent).not.toContain('considers one again');
   });
 
   it('says that a posting could not be read again, and what the person can do', async () => {
     const reason = 'vacancy_unreachable';
-    const lastCheck = { reason, waiting: true, at: 1_700_000_000, title: 'Night baker' };
+    const lastCheck = { reason, waiting: true, at: 1_700_000_000, title: 'Night baker', employer: 'Harbour Ovens' };
     const { entries } = mountSaved([{ status: 'held', holdReason: reason, lastCheck, nextAt: 1_999_999_999 },
       { status: 'not_running', lastCheck }]);
     await vi.waitFor(() => expect(entries()).toHaveLength(2));
@@ -367,9 +367,24 @@ describe('A Gmail approval reads active only when it can send', () => {
     expect(held).toContain('could not read the posting of “Night baker” again');
     expect(held).toContain('That check sent nothing. Kareero tries again at ');
     expect(held).toContain('check your internet connection, or use Check this vacancy again');
+    expect(held).toContain('To go on without this vacancy, exclude “Harbour Ovens” under Excluded employers on the goal page.');
     expect(held).not.toContain(reason);
     expect(entries()[1].textContent).toContain('could not read the posting of “Night baker” again');
     expect(entries()[1].textContent).not.toContain('tries again');
+    expect(held).not.toContain('any email domain');
+  });
+
+  it('says that an approval for any domain is replaced to go past an unreadable posting', async () => {
+    const reason = 'vacancy_unreachable';
+    const draft = { campaignId: approved.campaignId, campaignRevision: 1, tenant: '', mailbox: '', subject: 'Application',
+      body: 'Please find my CV attached.', document: cv, intervalMinutes: 15, maxAttempts: 2, expiresAt: 2000000000,
+      futureEmployers: { domains: [] } };
+    const { entries } = mountSaved([{ status: 'held', holdReason: reason, nextAt: 1_999_999_999,
+      lastCheck: { reason, waiting: true, at: 1_700_000_000 }, review: { id: 'review', class: approved, confirmedFacts: [],
+        accountLabel: account.label, documentBytes: 123, documentOrigin: 'provided', draft } }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(1));
+    expect(entries()[0].textContent).toContain('exclude its employer under Excluded employers on the goal page. '
+      + 'This approval writes to any email domain, so it waits while an employer is excluded: revoke it and approve one with named domains.');
   });
 
   it('says which exclusion a passed-by vacancy resembled and what can be done with it', async () => {

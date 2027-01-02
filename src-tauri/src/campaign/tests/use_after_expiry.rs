@@ -238,6 +238,42 @@ fn hold(vacancy: &Vacancy) -> Option<&'static str> {
     source_check::send_hold(vacancy.root(), vacancy.campaign, vacancy.assessment, now()).unwrap()
 }
 
+/// One search of a plan which finds the posting and reads it.
+async fn search_and_read(root: &Path, campaign: Uuid, at: i64) {
+    let attempt = run_due(
+        root,
+        RunDue { version: 1 },
+        worker::Mode::Manual,
+        || at,
+        accept,
+        |_| async {
+            completed(vec![Lead {
+                source_url: URL.into(),
+                title: "Synthetic bakery posting".into(),
+            }])
+        },
+    )
+    .await
+    .unwrap();
+    let input = stored(
+        &json!({"version":1,"campaignId":campaign,"operationId":attempt["operationId"],
+            "sourceUrl":URL,
+            "allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"]})
+        .to_string(),
+    )
+    .unwrap();
+    verify::execute(
+        root,
+        input,
+        || at,
+        |_| async {
+            verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(posting(CONTENT))))
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// A later search reads the posting again and leaves it unassessed.
 fn read_again(vacancy: &Vacancy, goal: Uuid, criteria: bool) -> Uuid {
     let root = vacancy.root();
@@ -248,42 +284,7 @@ fn read_again(vacancy: &Vacancy, goal: Uuid, criteria: bool) -> Uuid {
         plan.matching = None;
     }
     authorize_plan(root, plan, at);
-    tauri::async_runtime::block_on(async {
-        let attempt = run_due(
-            root,
-            RunDue { version: 1 },
-            worker::Mode::Manual,
-            || at,
-            accept,
-            |_| async {
-                completed(vec![Lead {
-                    source_url: URL.into(),
-                    title: "Synthetic bakery posting".into(),
-                }])
-            },
-        )
-        .await
-        .unwrap();
-        let input = stored(
-            &json!({"version":1,"campaignId":campaign,"operationId":attempt["operationId"],
-                "sourceUrl":URL,
-                "allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"]})
-            .to_string(),
-        )
-        .unwrap();
-        verify::execute(
-            root,
-            input,
-            || at,
-            |_| async {
-                verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(posting(
-                    CONTENT,
-                ))))
-            },
-        )
-        .await
-        .unwrap();
-    });
+    tauri::async_runtime::block_on(search_and_read(root, campaign, at));
     campaign
 }
 
@@ -364,6 +365,69 @@ fn a_newer_search_which_cannot_assess_now_says_what_it_needs() {
     assert!(reason().contains("that search is paused: choose Resume campaign"));
     change_control(root, newer, 1, 1, "revoke").unwrap();
     assert!(reason().contains("revoked before it assessed the posting, so start a new campaign"));
+}
+
+#[test]
+fn only_a_newer_read_of_the_same_campaign_takes_a_result_out_of_its_approval() {
+    for same_campaign in [true, false] {
+        let vacancy = found(DAY * 2);
+        let root = vacancy.root();
+        let class = gmail_candidates::Class {
+            goal_id: vacancy.goal,
+            campaign_id: vacancy.campaign,
+            revision: 1,
+            query: "part-time bakery".into(),
+            expires_at: now() + DAY,
+            matching: stored(&matching_plan("Weekly hours").to_string()).unwrap(),
+        };
+        let replaced = || gmail_candidates::replaced(root, &class, vacancy.assessment, now());
+        assert!(!replaced());
+        if same_campaign {
+            let mut input = review_plan(vacancy.goal, vacancy.campaign, "Weekly hours", now());
+            input.expected_revision = 1;
+            let pending = review(root, input, now(), accept).unwrap();
+            let input = Authorize {
+                version: 1,
+                request_id: Uuid::new_v4(),
+                campaign_id: vacancy.campaign,
+                expected_revision: 1,
+                review_digest: pending["reviewDigest"].as_str().unwrap().into(),
+            };
+            authorize(root, input, now(), accept).unwrap();
+            tauri::async_runtime::block_on(search_and_read(root, vacancy.campaign, now()));
+        } else {
+            read_again(&vacancy, vacancy.goal, false);
+        }
+        assert_eq!(replaced(), same_campaign);
+    }
+}
+
+#[test]
+fn a_changed_answer_of_another_program_is_not_replaced_by_an_unchanged_one() {
+    let vacancy = found(DAY * 2);
+    let (root, campaign, assessment) = (vacancy.root(), vacancy.campaign, vacancy.assessment);
+    let posting = crate::vacancy_assessment::official_observation::OfficialIdentity {
+        authority: "greenhouse".into(),
+        tenant: "synthetic".into(),
+        posting_id: "42".into(),
+    };
+    // Saved past the order of this program, as the other one saves it.
+    let reply = tauri::async_runtime::block_on(source_check::check(
+        root,
+        campaign,
+        assessment,
+        now,
+        |_| {
+            source_check::save_answer(root, &posting, now(), source_check::Found::Changed);
+            std::future::ready(read_of(CONTENT))
+        },
+    ))
+    .unwrap();
+    assert_eq!(reply["result"], "changed");
+    assert_eq!(hold(&vacancy), Some("vacancy_changed"));
+    // A check which starts afterwards is the newer answer.
+    assert_eq!(check(&vacancy, read_of(CONTENT))["result"], "unchanged");
+    assert_eq!(hold(&vacancy), None);
 }
 
 #[test]

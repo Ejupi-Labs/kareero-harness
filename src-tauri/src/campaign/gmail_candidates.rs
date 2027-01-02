@@ -157,6 +157,22 @@ pub(crate) fn assessed_posting(
     source_check::saved_posting(&tx, &assessment.binding)
 }
 
+/// Whether a newer search of the approval's campaign took the place of the saved
+/// result of a vacancy.
+pub(crate) fn replaced(root: &Path, approved: &Class, assessment_id: Uuid, at: i64) -> bool {
+    let read = || -> Result<bool> {
+        let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+        let tx = db.transaction().map_err(database_error)?;
+        let receipt = matching::read_receipt(&tx, approved.campaign_id, assessment_id)?;
+        Ok(
+            source_check::status_in(&tx, approved.campaign_id, assessment_id, at)?.replaced
+                && source_check::replaced_by(&tx, &receipt.assessment.binding)?
+                    == Some(approved.campaign_id),
+        )
+    };
+    read().unwrap_or(false)
+}
+
 /// The identifier which a saved value holds, if it holds one.
 fn saved_id(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<Uuid>> {
     Ok(row

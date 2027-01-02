@@ -582,19 +582,32 @@ pub(super) fn check_application(
 ) -> Result<(String, Option<String>)> {
     let posting = super::tools::posting_identity(source)?;
     let publication = owned_publication(source);
-    let [url, alias] = publication_aliases(publication.as_deref());
+    let [url, _] = publication_aliases(publication.as_deref());
     // Before any row is written and before anything personal leaves.
     employer_exclusions::check(root, tx, source, contact)?;
     store::ensure_history(tx)?;
-    check_delivery(tx, &posting, publication.as_deref())?;
-    let duplicate: bool = tx.query_row(
+    check_recorded(root, tx, &posting, publication.as_deref())?;
+    Ok((posting, url))
+}
+
+/// Refuse a posting to which an application is recorded, sent or possibly sent,
+/// by any way of applying.
+fn check_recorded(
+    root: &Path,
+    db: &Connection,
+    posting: &str,
+    publication: Option<&str>,
+) -> Result<()> {
+    let [url, alias] = publication_aliases(publication);
+    check_delivery(db, posting, publication)?;
+    let duplicate: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE posting_key=?1 OR url_key IN (?2,?3))",
         params![posting, url, alias], |row| row.get(0),
     )?;
     if duplicate {
         return Err(AgentError::new("duplicate_application"));
     }
-    if store::prior_delivery_from_sessions(tx, &posting)? {
+    if store::prior_delivery_from_sessions(db, posting)? {
         return Err(AgentError::new("duplicate_application"));
     }
     for legacy in crate::application_actions::prior_submission_sources(root).map_err(|code| {
@@ -613,7 +626,42 @@ pub(super) fn check_application(
             return Err(AgentError::new("duplicate_application"));
         }
     }
-    Ok((posting, url))
+    Ok(())
+}
+
+/// Whether an application to this official posting is already recorded, so that
+/// nobody may be told that nothing was sent to it.
+pub(super) fn already_applied(
+    root: &Path,
+    db: &Connection,
+    posting: &crate::vacancy_assessment::official_observation::OfficialObservation,
+) -> Result<bool> {
+    let identity = &posting.identity;
+    let key = posting_key(
+        &format!("{}:{}", identity.authority, identity.tenant),
+        &identity.posting_id,
+    )
+    .ok_or_else(|| AgentError::new("invalid_selection"))?;
+    let publication = if identity.authority == "greenhouse" {
+        format!(
+            "https://boards.greenhouse.io/{}/jobs/{}",
+            identity.tenant, identity.posting_id
+        )
+    } else {
+        posting.source_url.clone()
+    };
+    match check_recorded(root, db, &key, Some(&publication)) {
+        Ok(()) => Ok(false),
+        Err(error)
+            if matches!(
+                error.code,
+                "duplicate_application" | "application_history_requires_review"
+            ) =>
+        {
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) fn claim_application(

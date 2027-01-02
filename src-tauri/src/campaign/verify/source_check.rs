@@ -37,7 +37,7 @@ impl Found {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct LaterCheck {
     at: i64,
@@ -326,7 +326,7 @@ fn save_for_posting(
 /// The order in which the sources answered the checks of this process.
 static ANSWERS: AtomicU64 = AtomicU64::new(0);
 /// The latest answer saved for each posting of each workspace.
-static SAVED_ANSWERS: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+static SAVED_ANSWERS: Mutex<BTreeMap<String, (u64, LaterCheck)>> = Mutex::new(BTreeMap::new());
 
 /// Save one answer as a check of the person would, for every saved read.
 #[cfg(test)]
@@ -351,20 +351,19 @@ where
     F: Future<Output = Reread>,
 {
     ids(1, &[campaign_id, assessment_id])?;
-    let (selected, request) = {
+    let (selected, request, before) = {
         let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
         let tx = db.transaction().map_err(database_error)?;
         let selected = selected(&tx, campaign_id, assessment_id)?;
         GoalStore::new(root)
             .get_existing_goal(&selected.binding.goal_id.to_string())
             .map_err(|_| Error::GoalUnavailable)?;
-        let Some((request, _)) = saved_receipt(&tx, &selected.binding)?
-            .as_ref()
-            .and_then(reader)
-        else {
+        let receipt = saved_receipt(&tx, &selected.binding)?;
+        let Some((request, _)) = receipt.as_ref().and_then(reader) else {
             return reply(describe(&tx, &selected, clock())?, "unsupported");
         };
-        (selected, request)
+        let before = receipt.and_then(|row| row.later_check);
+        (selected, request, before)
     };
     let reread = read(request).await;
     // Taken as soon as the source answered: a save can be overtaken, this cannot.
@@ -393,11 +392,17 @@ where
     };
     let key = digest(&(root, posting))?;
     let mut saved = SAVED_ANSWERS.lock().map_err(|_| Error::StoreUnavailable)?;
+    // Another program saved that the posting changed or closed while this read was
+    // under way, and which answer the source gave last cannot be told.
+    let overtaken = found == Found::Unchanged
+        && pressed.later_check != before
+        && pressed.withdrawn().is_some()
+        && saved.get(&key).map(|(_, check)| *check) != pressed.later_check;
     // An answer which the source gave before the saved one says nothing new.
-    if saved.get(&key).is_none_or(|latest| *latest < answered) {
+    if !overtaken && saved.get(&key).is_none_or(|(latest, _)| *latest < answered) {
         save_for_posting(&tx, posting, at, against)?;
         tx.commit().map_err(database_error)?;
-        saved.insert(key, answered);
+        saved.insert(key, (answered, LaterCheck { at, found }));
     } else {
         drop(tx);
     }

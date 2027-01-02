@@ -1,6 +1,6 @@
 use super::{
     delivery::{self, Account, Mail},
-    employer_exclusions,
+    employer_exclusions, history,
     providers::Connections,
     store::{self, Store},
     types::{AgentError, Result, new_id, text, unavailable, uuid},
@@ -671,6 +671,43 @@ fn excluded_hold(
     }
 }
 
+/// The last check as a person reads it. A vacancy passed by for its posting is
+/// left out once an application to that posting is recorded, and once a newer
+/// search of the campaign replaced its result.
+fn shown_check(
+    root: &Path,
+    open: Option<&Connection>,
+    mandate: &Mandate,
+    at: i64,
+) -> Option<Value> {
+    let mut check = mandate.last_check.clone()?;
+    let class = &mandate.review.class;
+    let superseded = |entry: &Value| {
+        let Some(id) = entry["assessmentId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        else {
+            return false;
+        };
+        if gmail_candidates::replaced(root, class, id, at) {
+            return true;
+        }
+        // What cannot be read stays listed.
+        let Ok(Some(posting)) = gmail_candidates::assessed_posting(root, class, id) else {
+            return false;
+        };
+        let applied = |db: &Connection| history::already_applied(root, db, &posting);
+        match open {
+            Some(db) => applied(db).unwrap_or(false),
+            None => Store::new(root).read_history(applied).ok().flatten() == Some(true),
+        }
+    };
+    if let Some(entries) = check.get_mut("setAside").and_then(Value::as_array_mut) {
+        entries.retain(|entry| !superseded(entry));
+    }
+    Some(check)
+}
+
 fn view(
     root: &Path,
     open: Option<&Connection>,
@@ -682,7 +719,7 @@ fn view(
     json!({
         "id": mandate.id, "revision": mandate.revision, "status": status, "review": mandate.review,
         "authorizedAt": mandate.authorized_at, "used": mandate.used, "nextAt": mandate.next_at,
-        "lastCheck": mandate.last_check, "holdReason": hold,
+        "lastCheck": shown_check(root, open, mandate, at), "holdReason": hold,
         "employerReleased": mandate.employer_released,
         "passedBy": mandate.passed_by,
     })
