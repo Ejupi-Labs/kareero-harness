@@ -24,7 +24,9 @@ export type CvPhotoService = {
 };
 type Options = { service: CvPhotoService; active(): boolean; makeId(): string;
   onChange(value: CvPhotoState | null): void; onBusy(busy: boolean): void;
-  onRemovalSaid(generation: string): void };
+  onRemovalSaid(generation: string): void;
+  /** A change was asked for, which may answer the removal: nothing may be deleted for it. */
+  onRemovalWithdrawn(): void };
 type PendingChange = { generation: string | null; requestId: string; change: CvPhotoChange;
   initiator: HTMLButtonElement };
 
@@ -70,7 +72,7 @@ export function photoMetrics(photo: CvPhoto) {
 const stillKept = 'A photo you removed is still kept for this CV. Undo can bring it back. ' +
   'When you leave this page, Kareero deletes this copy.';
 /** The generation of a removal whose picture is still kept, which Undo can bring back. */
-export function keptRemoval(value: CvPhotoState | null) {
+function keptRemoval(value: CvPhotoState | null) {
   return value?.outcome === 'ready' && !value.photo && value.canUndo ? value.generation : null;
 }
 const madeEarlier = ' Any preview or file you already made with the earlier photo still contains it.';
@@ -468,6 +470,7 @@ export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => v
       status.textContent = 'Could not start the photo change. Try again.';
       return;
     }
+    options.onRemovalWithdrawn();
     pending = true;
     drag = null;
     status.textContent = 'Saving the photo choice…';
@@ -514,9 +517,11 @@ export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => v
       if (!unchanged) publish(observed);
       status.textContent = !observed ? 'Could not verify the saved photo. Check it before reviewing this CV.' :
         observed.outcome === 'missing' ? 'Replace the missing photo or continue without one before reviewing.' :
-        unchanged ? 'No photo change was recorded. Your previous choice is active.' :
-          'The saved photo choice changed. Review the current CV before saving.';
+        (unchanged ? 'No photo change was recorded. Your previous choice is active.' :
+          'The saved photo choice changed. Review the current CV before saving.') +
+          (keptRemoval(observed) !== null ? ' ' + stillKept : '');
       render();
+      if (observed) removalSaid(observed);
       const next = !unchanged || returnTo.closest('[hidden], [inert]') ? logicalControl() : returnTo;
       focusAfter(initiator, focused, next);
       return;

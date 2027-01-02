@@ -42,9 +42,10 @@ function editor(initial: CvPhotoState = off) {
   const onChange = vi.fn<(state: CvPhotoState | null) => void>();
   const onBusy = vi.fn<(busy: boolean) => void>();
   const onRemovalSaid = vi.fn<(generation: string) => void>();
+  const onRemovalWithdrawn = vi.fn<() => void>();
   let active = true;
   const close = mountCvPhotoEditor(host, { service, active: () => active, makeId: () => requestId, onChange, onBusy,
-    onRemovalSaid });
+    onRemovalSaid, onRemovalWithdrawn });
   closers.add(close);
   function button(label: string) {
     return [...host.querySelectorAll('button')].find(item => !item.closest('[hidden]') && item.textContent === label);
@@ -61,7 +62,7 @@ function editor(initial: CvPhotoState = off) {
   function frame() {
     return [...host.querySelectorAll('svg[viewBox]')].find(item => !item.closest('[hidden]'))?.getAttribute('viewBox');
   }
-  return { host, service, onChange, onBusy, onRemovalSaid, button, click, mode, frame,
+  return { host, service, onChange, onBusy, onRemovalSaid, onRemovalWithdrawn, button, click, mode, frame,
     retire() { active = false; close(); closers.delete(close); } };
 }
 
@@ -226,6 +227,20 @@ it('reports a removal after its sentence, also when a lost reply was checked', a
   f.click('Check photo change'); await settle();
   expect(f.host.querySelector('[role=status]')!.textContent).toBe(removedWords);
   expect(f.onRemovalSaid).toHaveBeenCalledExactlyOnceWith(nextGeneration);
+});
+
+it('withdraws a removal before a change is sent and reports it again only with its sentence', async () => {
+  const f = editor({ ...off, generation, canUndo: true }); await settle();
+  expect(f.onRemovalWithdrawn).not.toHaveBeenCalled();
+  f.click('Undo photo change');
+  expect(f.onRemovalWithdrawn).toHaveBeenCalledOnce();
+  expect(f.onRemovalWithdrawn.mock.invocationCallOrder[0]).toBeLessThan(f.service.change.mock.invocationCallOrder[0]);
+  await settle();
+  f.service.check.mockResolvedValueOnce(null);
+  f.click('Check photo change'); await settle();
+  expect(f.host.querySelector('[role=status]')!.textContent).toBe(
+    'No photo change was recorded. Your previous choice is active. ' + keptWords);
+  expect(f.onRemovalSaid.mock.calls).toEqual([[generation], [generation]]);
 });
 
 it('says after a checked replacement what the lost reply would have said', async () => {

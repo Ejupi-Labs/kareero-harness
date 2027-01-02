@@ -4,7 +4,7 @@ import type { SavedDocument } from './career-documents';
 import { contactCaption, isLaterVersion, laterVersionWords, markContactLine, twoColumnLines, type DocumentLine } from './document-lines';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl } from './workspace-focus';
 import { mountGraphicalFileDecision, type GraphicalFileReference } from './campaign-cv-graphical-action';
-import { keptRemoval, mountCvPhotoEditor, type CvPhotoState } from './campaign-cv-photo-editor';
+import { mountCvPhotoEditor, type CvPhotoState } from './campaign-cv-photo-editor';
 import type { PhotoDecision } from './native-cv-photo';
 import './campaign-cv-layout-editor.css';
 
@@ -60,7 +60,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   let generation = 0, pending = false, disposed = false;
   let releaseDecision: ReturnType<typeof mountGraphicalFileDecision> | undefined;
   let releasePhoto: (() => void) | undefined, photoBusy = false, filePending = false;
-  // The removal which the page has described, until Undo or another choice answers it.
+  // The removal which the page has described, until Undo or another change is asked for.
   let deleteRemoved: { generation: string; send(): void } | undefined;
   function retireDecision() {
     releaseDecision?.dispose();
@@ -324,6 +324,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       onRemovalSaid(generation) {
         if (owns()) deleteRemoved = { generation, send: () => photoService.finish(generation) };
       },
+      onRemovalWithdrawn() { deleteRemoved = undefined; },
       active: () => owns() && photoArea.parentElement === content,
       onBusy(busy) {
         if (!owns()) return;
@@ -332,7 +333,6 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       },
       onChange(value) {
         if (!owns()) return;
-        if (value && keptRemoval(value) !== deleteRemoved?.generation) deleteRemoved = undefined;
         showPhoto(value);
         if (value?.outcome === 'ready') {
           const photo: PhotoDecision = value.generation === null ? 'off' : { generation: value.generation, choice: value.photo };

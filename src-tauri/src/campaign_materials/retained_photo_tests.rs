@@ -1541,11 +1541,144 @@ fn another_connection_can_save_while_leftover_pictures_are_deleted() {
                 }
                 saved
             });
+            let started = Instant::now();
             retained_photo::clear_leftovers(&Reviews::default(), root);
+            // The other connection gets its turn after each picture.
+            assert!(started.elapsed() >= Duration::from_millis(4 * 150));
             done.store(true, std::sync::atomic::Ordering::Release);
             assert!(other.join().unwrap() > 1);
         });
         assert_eq!(kept_pictures(root).len(), 1);
         assert_eq!(editor.open(), current);
+    });
+}
+
+#[test]
+fn someone_who_comes_back_during_a_finished_removal_keeps_what_undo_returns_to() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let removed = remove(&editor, &confirm(&editor, &editor.open(), FIRST_PICTURE));
+        // A removal made by an earlier version has more than one picture to delete.
+        let bound = store(root, true).unwrap().unwrap();
+        for _ in 0..4 {
+            let added = bound
+                .db
+                .execute(
+                    "INSERT INTO cv_photo_assets(asset,draft,rgb)
+                     SELECT ?1,draft,rgb FROM cv_photo_assets LIMIT 1",
+                    [Uuid::new_v4().to_string()],
+                )
+                .unwrap();
+            assert_eq!(added, 1);
+        }
+        drop(bound);
+        std::thread::scope(|scope| {
+            let leaving = scope.spawn(|| finish(&editor, &removed).unwrap());
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while kept_pictures(root).len() == 5 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let returned = Editor {
+                reviews: &reviews,
+                root,
+                document: &input,
+                id: Uuid::new_v4(),
+            };
+            assert_eq!(returned.open(), removed);
+            leaving.join().unwrap();
+            let back = returned
+                .change(&removed, Uuid::new_v4(), json!({"kind":"undo"}))
+                .unwrap();
+            assert!(!back["photo"].is_null());
+        });
+    });
+}
+
+#[cfg(target_os = "linux")]
+const STARTED_LEFTOVERS: &str = "KAREERO_TEST_PHOTO_START_UP_PICTURES";
+
+/// The application start-up which the test below runs in a home of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn start_up_with_leftover_pictures_child() {
+    use tauri::Manager;
+    let Ok(expected) = std::env::var(STARTED_LEFTOVERS) else {
+        return;
+    };
+    let expected: i64 = expected.parse().unwrap();
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = "com.ejupilabs.kareero".into();
+    let mut app = tauri::test::mock_builder()
+        .manage(std::sync::Arc::new(Reviews::default()))
+        .build(context)
+        .unwrap();
+    crate::set_up(&mut app).unwrap();
+    let folder = app.path().app_local_data_dir().unwrap();
+    assert!(folder.starts_with(std::env::var_os("HOME").unwrap()));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let kept = read(&folder, |db| {
+            db.query_row("SELECT count(*) FROM cv_photo_assets", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(|_| Error::StoreUnavailable)
+        });
+        if matches!(kept, Ok(Some(count)) if count == expected) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "nothing cleared the leftovers");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_application_start_up_deletes_leftover_pictures() {
+    tauri::async_runtime::block_on(async {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("data").join("com.ejupilabs.kareero");
+        fs::create_dir_all(&root).unwrap();
+        let root = root.as_path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let current = confirm(&editor, &editor.open(), FIRST_PICTURE);
+        leave_behind(root, &current, b"an older picture. ");
+
+        let test = format!(
+            "{}::start_up_with_leftover_pictures_child",
+            module_path!().split_once("::").unwrap().1
+        );
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(STARTED_LEFTOVERS, "1")
+            .env("HOME", home.path())
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(kept_pictures(root), identities([&current]));
     });
 }

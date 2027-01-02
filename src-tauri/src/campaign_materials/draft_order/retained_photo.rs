@@ -479,10 +479,12 @@ fn delete_in_one_save(
 /// Delete what is kept for a removal. Without this, Undo keeps working and the
 /// next visit says again what is kept.
 fn finish_removal(
+    reviews: &Reviews,
     root: &Path,
-    input: &layout_preview::Input,
+    request: &Input,
     generation: Uuid,
 ) -> Result<(), Error> {
+    let input = &request.composition;
     // A visit without a removal or a picture to delete writes nothing.
     let removal = read_with_store(root, |db, _| {
         Ok(journal::load(db, input)?.is_removal(generation))
@@ -490,10 +492,26 @@ fn finish_removal(
     if removal != Some(true) {
         return Ok(());
     }
-    while delete_in_one_save(root, |db| journal::delete_removed(db, input, generation))? {
+    loop {
+        {
+            let desk = reviews
+                .photo_editor
+                .desk
+                .lock()
+                .map_err(|_| Error::StoreUnavailable)?;
+            // Someone who has already come back keeps what is left for now.
+            let returned = desk.editor.as_ref().is_some_and(|e| {
+                e.id != request.editor_id && e.input.draft_id() == input.draft_id()
+            });
+            if returned
+                || !delete_in_one_save(root, |db| journal::delete_removed(db, input, generation))?
+            {
+                return Ok(());
+            }
+        }
+        // An editor can open here, as the lock is free.
         std::thread::sleep(BETWEEN_DELETIONS);
     }
-    Ok(())
 }
 
 /// Delete the pictures which earlier versions left and nothing can read again.
@@ -571,13 +589,9 @@ pub(crate) fn handle(
             Ok(Value::Null)
         }
         Action::Finish { generation } => {
-            // Someone who has already come back keeps the picture for now.
-            let returned = desk.editor.as_ref().is_some_and(|e| {
-                e.id != input.editor_id && e.input.draft_id() == composition.draft_id()
-            });
-            if !returned {
-                finish_removal(root, composition, generation)?;
-            }
+            // The deletion takes the lock for one picture at a time.
+            drop(desk);
+            finish_removal(reviews, root, &input, generation)?;
             Ok(Value::Null)
         }
         action => {

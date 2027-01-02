@@ -627,6 +627,46 @@ it('deletes nothing on leaving after Undo brought the removed photo back', async
   expect(finished(f)).toEqual([]);
 });
 
+// The page opens with a kept removal and asks for Undo. Each kind of request gets one answer.
+async function undoOfKeptRemoval(answers: { change: () => Promise<unknown>; check?: () => Promise<unknown> }) {
+  const f = fileSequence();
+  const removed = { ...f.off, generation: fixtureId(964), canUndo: true };
+  f.photoCall.mockImplementation(async (_command, args) => {
+    const input = args?.input as { action: { kind: 'open' | 'change' | 'check' | 'retire' | 'finish' } };
+    const { kind } = input.action;
+    const result = kind === 'open' ? removed : kind === 'change' ? await answers.change() :
+      kind === 'check' ? await answers.check!() : null;
+    return { ...input, result };
+  });
+  f.start(); await flushRestore();
+  f.click('Undo photo change'); await flushRestore();
+  return f;
+}
+const refused = () => Promise.reject(Error('Synthetic refusal'));
+
+it('deletes nothing when the comparison is left while Undo is unanswered', async () => {
+  const f = await undoOfKeptRemoval({ change: () => new Promise(() => undefined) });
+  f.back();
+  expect(finished(f)).toEqual([]);
+});
+
+it.each(['before Check', 'after a failed Check'])('deletes nothing when the comparison is left %s of a refused Undo', async when => {
+  const f = await undoOfKeptRemoval({ change: refused, check: refused });
+  if (when === 'after a failed Check') { f.click('Check photo change'); await flushRestore(); }
+  f.back();
+  expect(finished(f)).toEqual([]);
+});
+
+it('says again what leaving deletes once Check finds that Undo changed nothing', async () => {
+  const f = await undoOfKeptRemoval({ change: refused, check: async () => null });
+  f.click('Check photo change'); await flushRestore();
+  expect(f.panel().textContent).toContain('No photo change was recorded. Your previous choice is active. ' +
+    'A photo you removed is still kept for this CV. Undo can bring it back. When you leave this page, Kareero deletes this copy.');
+  expect(finished(f)).toEqual([]);
+  f.back();
+  expect(finished(f)).toEqual([fixtureId(964)]);
+});
+
 it('withholds baseline bytes and graphical review while a native photo read is unconfirmed or missing', async () => {
   const f = fileSequence();
   let answer!: (result: unknown) => void; let request!: object;
