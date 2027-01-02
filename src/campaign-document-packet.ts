@@ -1,5 +1,5 @@
 import { laterVersionWords } from './document-lines';
-import { unreadableRecordNotice, type ListedDocument, type SavedDocument } from './career-documents';
+import { unreadableRecordWords, type ListedDocument, type SavedDocument } from './career-documents';
 import { personalLetterNotice } from './personal-letter-delivery';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { packetRoles, PacketChoices, samePacketDocument } from './campaign-packet-choices';
@@ -331,6 +331,7 @@ export function createCampaignPacket(options: Options) {
     let shown = packetFiles.get(operation.packetVersionId);
     if (!shown && read) {
       shown = mountPacketFileDescriptions(doc, { members: item.binding.members, contact: options.contactDetails,
+        prepare: !!options.onPrepareMaterial,
         read: () => read(structuredClone(operation)) });
       packetFiles.set(operation.packetVersionId, shown);
     } else {
@@ -368,8 +369,8 @@ export function createCampaignPacket(options: Options) {
     return shown;
   }
 
-  function unreadableRecordHint(doc: Document) {
-    const hint = doc.createElement('p'); hint.textContent = unreadableRecordNotice; return hint;
+  function unreadableRecordHint(doc: Document, words: string) {
+    const hint = doc.createElement('p'); hint.textContent = words; return hint;
   }
   function personalLetterHint(doc: Document) {
     const hint = doc.createElement('p'); hint.textContent = personalLetterNotice; return hint;
@@ -652,7 +653,8 @@ export function createCampaignPacket(options: Options) {
       };
       choice.append(check, name); row.append(choice);
       if ((d as ListedDocument).personalLetter) row.append(personalLetterHint(doc));
-      if ((d as ListedDocument).recordUnreadable) row.append(unreadableRecordHint(doc));
+      const unread = unreadableRecordWords(d as ListedDocument);
+      if (unread) row.append(unreadableRecordHint(doc, unread));
       if (conflict) {
         const warning = doc.createElement('p'); warning.id = prefix + 'warning-' + id;
         warning.textContent = 'Conflicting file details. Refresh documents and reviews.';

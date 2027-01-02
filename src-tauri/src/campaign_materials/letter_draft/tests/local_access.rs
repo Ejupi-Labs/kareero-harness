@@ -205,6 +205,26 @@ fn a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending() {
             described.kind == crate::campaign_materials::saved_file::PreparedKind::PersonalLetter
         );
         assert!(described.words.is_empty() && !described.changed_bytes);
+        let page = crate::campaign_document_packet::file_descriptions::describe_choice(
+            root,
+            fixture.scope,
+            fixture.request.assessment_id,
+            &fixture.request.selection,
+            &[crate::campaign_document_packet::Member {
+                role: crate::campaign_document_packet::Role::CoverLetter,
+                file_version_id: document.file_version_id.clone(),
+                filename: document.filename.clone(),
+                content_digest: document.content_digest.clone(),
+            }],
+        )
+        .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        let about = &page["files"][0];
+        assert_eq!(about["kind"], "personal_letter");
+        assert_eq!(about["reason"], "personal_letter");
+        assert_eq!(about["notAdded"], json!(["details"]));
+        assert_eq!(about["detailsChanged"], false);
+        assert_eq!(about["words"], json!([]));
         let refused = crate::goal_agent::material_claim_refusal(root, &files).unwrap();
         assert_eq!(refused.code, "personal_letter_not_delivered");
         assert_eq!(

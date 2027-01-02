@@ -12,7 +12,7 @@ import type { PacketMember } from './campaign-document-packet';
 
 const kinds = ['imported', 'cv', 'cover_letter', 'edited_cv', 'edited_letter', 'personal_letter', 'two_column_cv'] as const;
 const missing = { details: noDetailsWords, name: noNameWords, email_or_phone: noReachWords };
-const jobs = ['current', 'changed', 'unreadable'] as const;
+const jobs = ['current', 'changed', 'unreadable', 'model_unavailable'] as const;
 const reasons = {
   unreadable: 'Kareero could not read the record of this file. Try again.',
   later_version: laterVersionWords,
@@ -32,29 +32,40 @@ const ownWords = 'This file holds words you wrote. Kareero has not checked them 
 export const packetFileWords = {
   reading: 'Reading what these files hold…',
   failed: 'Kareero could not read what these files hold.',
-  jobChanged: 'The posting, its assessment or a fact it uses has changed. Assess the job again, then prepare the files again.',
+  jobChanged: 'The posting, its assessment or a fact it uses has changed since this packet was reviewed. For a new application, prepare the files again from a current assessment of the job.',
+  modelUnavailable: 'The connection to the AI model which assessed this job has changed or cannot be read, so Kareero cannot say whether these files are still current. Check your connections in Settings, then assess the job again.',
   jobUnreadable: 'Kareero could not read the saved job, so it cannot say whether these files are still current.',
   prepareAgain: 'To put your current details on a document, prepare it again and review a packet with the new file.',
-  savedDraft: 'An edited CV takes them in its saved draft, with Use my new contact details.',
+  noneSaved: 'You have no saved contact details now, so a document which you prepare again carries none.',
+  savedDraft: 'A CV from a saved CV draft takes new contact details there. Open the saved CV draft, choose Use my new contact details if it is offered, save the CV file and review a packet with it.',
+  savedDraftFromPacket: 'A CV from a saved CV draft takes new contact details there. Choose Prepare a document from confirmed facts, open the saved CV draft, choose Use my new contact details if it is offered, save the CV file and review a packet with it.',
+  readAgain: 'Kareero read these files again.',
   addInProfile: 'You can add them in Career profile, under Name and contact details.',
 };
 
 export type PacketFileDescription = {
   fileVersionId: string; filename: string; role: PacketMember['role']; kind?: typeof kinds[number];
-  notAdded: (keyof typeof missing)[]; detailsChanged: boolean; reason?: keyof typeof reasons; words: string[];
+  notAdded: (keyof typeof missing)[]; detailsChanged: boolean; savedDraft: boolean; reason?: keyof typeof reasons; words: string[];
 };
-export type PacketDescription = { job: typeof jobs[number]; detailsUnreadable: boolean; files: PacketFileDescription[] };
+export type PacketDescription = {
+  job: typeof jobs[number]; detailsUnreadable: boolean; savedNotAdded: (keyof typeof missing)[]; files: PacketFileDescription[];
+};
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+
+/** Files which a packet cannot take at all, so nothing is advised about their details. */
+const cannotJoin: PacketFileDescription['reason'][] = ['personal_letter', 'two_column_cv', 'edited_cv_for_this_job'];
+const isMissing = (value: unknown) => Array.isArray(value) && value.every(item => Object.hasOwn(missing, String(item)));
 
 /** Only an answer about exactly these files is an answer. */
 export function describesPacket(value: unknown, members: PacketMember[]): value is PacketDescription {
   if (!object(value) || !jobs.includes(value.job as PacketDescription['job']) ||
-      typeof value.detailsUnreadable !== 'boolean' || !Array.isArray(value.files) || value.files.length !== members.length) return false;
+      typeof value.detailsUnreadable !== 'boolean' || !isMissing(value.savedNotAdded) ||
+      !Array.isArray(value.files) || value.files.length !== members.length) return false;
   return value.files.every((file, index) => object(file) && file.fileVersionId === members[index].fileVersionId &&
     file.filename === members[index].filename && file.role === members[index].role &&
     (file.kind === undefined ? file.reason === 'unreadable' || file.reason === 'later_version' : kinds.includes(file.kind as typeof kinds[number])) &&
-    Array.isArray(file.notAdded) && file.notAdded.every(item => Object.hasOwn(missing, String(item))) &&
+    isMissing(file.notAdded) && typeof file.savedDraft === 'boolean' &&
     typeof file.detailsChanged === 'boolean' && (file.reason === undefined || Object.hasOwn(reasons, String(file.reason))) &&
     Array.isArray(file.words) && file.words.every(words => typeof words === 'string'));
 }
@@ -63,6 +74,8 @@ type Options = {
   members: PacketMember[];
   read(): Promise<unknown>;
   contact?: ContactAccess;
+  /** The page offers Prepare a document from confirmed facts. */
+  prepare?: boolean;
 };
 
 export function mountPacketFileDescriptions(doc: Document, options: Options) {
@@ -80,6 +93,8 @@ export function mountPacketFileDescriptions(doc: Document, options: Options) {
   const noticed = new Set<number>();
   let answer: PacketDescription | 'reading' | 'failed' = 'reading';
   let returnedWords = '';
+  /** These words held the focus or were asked for, so they never become empty. */
+  let attended = false;
   let ticket = 0;
   let disposed = false;
 
@@ -124,6 +139,7 @@ export function mountPacketFileDescriptions(doc: Document, options: Options) {
   function addDetails() {
     options.contact?.open?.(said => {
       if (disposed) return;
+      attended = true;
       returnedWords = said ?? '';
       draw();
       summary.focus();
@@ -131,6 +147,7 @@ export function mountPacketFileDescriptions(doc: Document, options: Options) {
     });
   }
   function again() {
+    attended = true;
     answer = 'reading';
     draw();
     void refresh();
@@ -141,22 +158,28 @@ export function mountPacketFileDescriptions(doc: Document, options: Options) {
     const retry = () => button('Check these files again', 'files-again', again);
     if (answer === 'reading') return [...nodes, line(packetFileWords.reading)];
     if (answer === 'failed') return [...nodes, line(packetFileWords.failed), retry()];
-    const { job, detailsUnreadable, files: described } = answer;
+    const { job, detailsUnreadable, savedNotAdded, files: described } = answer;
     if (job === 'changed') nodes.push(line(packetFileWords.jobChanged));
     if (job === 'unreadable') nodes.push(line(packetFileWords.jobUnreadable));
-    const inSavedDraft = (file: PacketFileDescription) => file.kind === 'edited_cv' || file.kind === 'two_column_cv';
-    const changed = described.filter(file => file.detailsChanged);
-    if (changed.some(file => !inSavedDraft(file))) nodes.push(line(packetFileWords.prepareAgain));
-    if (changed.some(inSavedDraft)) nodes.push(line(packetFileWords.savedDraft));
+    if (job === 'model_unavailable') nodes.push(line(packetFileWords.modelUnavailable));
+    const noneSaved = savedNotAdded.includes('details');
+    const changed = described.filter(file => file.detailsChanged && !cannotJoin.includes(file.reason));
+    if (changed.some(file => !file.savedDraft)) {
+      nodes.push(line(noneSaved ? packetFileWords.noneSaved : packetFileWords.prepareAgain));
+    }
+    if (changed.some(file => file.savedDraft)) {
+      nodes.push(line(options.prepare ? packetFileWords.savedDraftFromPacket : packetFileWords.savedDraft));
+    }
     if (detailsUnreadable) {
       nodes.push(line(detailsUnreadableWords));
       if (options.contact?.open) nodes.push(button('Open Career profile', 'files-profile', addDetails));
-    } else if (described.some(file => file.notAdded.length && !file.detailsChanged)) {
-      // Unchanged details do not hold what the document lacks either.
+    } else if (noneSaved && changed.length ||
+        described.some(file => file.notAdded.length && (!file.detailsChanged || savedNotAdded.length))) {
+      // Preparing alone cannot add what the saved details do not hold.
       nodes.push(options.contact?.open ? button('Add contact details', 'files-add', addDetails)
         : line(packetFileWords.addInProfile));
     }
-    if (job === 'unreadable' || described.some(file => file.reason === 'unreadable')) nodes.push(retry());
+    if (job === 'unreadable' || job === 'model_unavailable' || described.some(file => file.reason === 'unreadable')) nodes.push(retry());
     return nodes;
   }
 
@@ -167,7 +190,11 @@ export function mountPacketFileDescriptions(doc: Document, options: Options) {
     files.forEach((node, index) => {
       node.replaceChildren(...typeof answer === 'object' ? fileNodes(answer.files[index], index) : []);
     });
-    summary.replaceChildren(...summaryNodes());
+    if (held) attended = true;
+    const below = summaryNodes();
+    // Never leave the focus on words which say nothing.
+    if (!below.length && attended) below.push(line(packetFileWords.readAgain));
+    summary.replaceChildren(...below);
     summary.hidden = !summary.childElementCount;
     if (held) (summary.querySelector<HTMLElement>(`[data-packet-focus="${held}"]`) ?? summary).focus();
   }

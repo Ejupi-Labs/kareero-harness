@@ -1318,6 +1318,11 @@ fn take_over_at_commit(
     Ok(snapshot.view(root))
 }
 
+/// Whether a saved CV draft holds this review, as its original or a revision.
+pub(super) fn holds_revision(root: &Path, operation_id: Uuid) -> Result<bool, Error> {
+    Ok(read(root, |db| Ok(revision_in(db, operation_id)?.is_some()))?.unwrap_or(false))
+}
+
 fn draft_for_history(
     db: &Connection,
     anchor: &HistoryAnchor,

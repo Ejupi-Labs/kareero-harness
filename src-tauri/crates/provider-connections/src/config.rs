@@ -448,6 +448,15 @@ impl ProviderStore {
         Self::catalog_snapshot(path).map(|(statuses, _)| statuses)
     }
 
+    /// The saved model connection with this identity and generation, read as
+    /// `read_snapshot` reads. A missing catalog is not created.
+    pub fn read_connection(path: &Path, id: Uuid, generation: Uuid) -> Result<ProviderConnection> {
+        match Self::open_snapshot(path)? {
+            Some((store, 2)) => store.resolve(id, generation),
+            _ => Err(Failure::Disconnected),
+        }
+    }
+
     /// The saved Gmail account with this identity and generation, read as
     /// `read_snapshot` reads. No other record is read.
     pub fn read_gmail(path: &Path, id: Uuid, generation: Uuid) -> Result<GmailAccount> {

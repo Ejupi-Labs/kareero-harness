@@ -24,6 +24,8 @@ pub(crate) enum Job {
     Current,
     Changed,
     Unreadable,
+    /// An AI model assessed the job and its connection is not there any more.
+    ModelUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -73,6 +75,8 @@ pub(crate) struct File {
     pub(crate) kind: Option<FileKind>,
     pub(crate) not_added: Vec<NotAdded>,
     pub(crate) details_changed: bool,
+    /// The file comes from a saved CV draft, which takes new details there.
+    pub(crate) saved_draft: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<Reason>,
     pub(crate) words: Vec<String>,
@@ -83,6 +87,8 @@ pub(crate) struct File {
 pub(crate) struct Description {
     pub(crate) job: Job,
     pub(crate) details_unreadable: bool,
+    /// What a document prepared now would lack.
+    pub(crate) saved_not_added: Vec<NotAdded>,
     pub(crate) files: Vec<File>,
 }
 
@@ -145,6 +151,7 @@ fn describe(
                 kind: None,
                 not_added: Vec::new(),
                 details_changed: false,
+                saved_draft: false,
                 reason: None,
                 words: Vec::new(),
             };
@@ -155,6 +162,7 @@ fn describe(
                         job = Job::Unreadable;
                     }
                     answer.kind = Some(file_kind(prepared.kind));
+                    answer.saved_draft = prepared.saved_draft;
                     answer.not_added = not_added(prepared.contact_details.as_ref());
                     answer.details_changed = saved_details
                         .as_ref()
@@ -178,6 +186,9 @@ fn describe(
     Ok(Description {
         job,
         details_unreadable: saved_details.is_none(),
+        saved_not_added: saved_details
+            .as_ref()
+            .map_or_else(Vec::new, |saved| not_added(saved.as_ref())),
         files,
     })
 }
@@ -208,6 +219,7 @@ fn job_state(
     });
     match current {
         Ok(true) => Job::Current,
+        Err(Error::ConnectionUnavailable) => Job::ModelUnavailable,
         Err(Error::StoreUnavailable | Error::GoalUnavailable | Error::LaterVersion) => {
             Job::Unreadable
         }

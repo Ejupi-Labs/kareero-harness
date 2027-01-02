@@ -23,9 +23,14 @@ export type SavedDocument = Omit<InspectedDocument, 'token' | 'text' | 'format' 
 // Older clients and imported receipts may omit provenance. Only an explicit native
 // Generated list item can establish an origin lookup.
 // personalLetter marks a saved letter which Kareero cannot send, and
-// recordUnreadable a prepared file whose record Kareero cannot read.
-export type ListedDocument = SavedDocument & { origin?: 'generated' | 'provided'; personalLetter?: true; recordUnreadable?: true };
-export const unreadableRecordNotice = 'Kareero could not read the record of this file. Try again.';
+// recordUnreadable a prepared file whose record Kareero cannot read, and
+// recordLaterVersion one whose record a later version wrote.
+export type ListedDocument = SavedDocument & { origin?: 'generated' | 'provided'; personalLetter?: true; recordUnreadable?: true; recordLaterVersion?: true };
+/** What is said beside a listed file whose record cannot be read. */
+export function unreadableRecordWords(item: ListedDocument): string {
+  if (item.recordLaterVersion) return laterVersionWords;
+  return item.recordUnreadable ? 'Kareero could not read the record of this file. Try again.' : '';
+}
 export const savedDocumentFields = ['fileVersionId', 'filename', 'format', 'interpretation', 'contentDigest', 'byteLength', 'duplicateOf', 'parentVersionId'] as const;
 function sameListedDocument(actual: ListedDocument, expected: ListedDocument): boolean {
   return actual.origin === expected.origin && savedDocumentFields.every(key => actual[key] === expected[key]);
@@ -125,7 +130,7 @@ export function createCareerDocuments(options: Options) {
         const name = doc.createElement('p'); name.textContent = `${item.filename} · ${item.format === 'history_json' ? 'Application history' : item.format.toUpperCase()}${item.duplicateOf ? ' · same bytes as another saved version' : ''}`; row.append(name);
         const use = item.format === 'text' || item.format === 'markdown'
           ? item.interpretation === 'fact_candidate' ? heldTextUse : `Text source. ${textSourceUse}`
-          : item.personalLetter ? personalLetterNotice : item.recordUnreadable ? unreadableRecordNotice : '';
+          : item.personalLetter ? personalLetterNotice : unreadableRecordWords(item);
         if (use) { const hint = doc.createElement('p'); hint.className = 'hint'; hint.textContent = use; row.append(hint); }
         if (item.format === 'docx') {
           const version = doc.createElement('p'); version.className = 'hint'; version.textContent = `Version ${item.fileVersionId}`; row.append(version);

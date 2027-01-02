@@ -23,9 +23,9 @@ const receipt: PacketReceipt = { operation: { packetVersionId: id(8), reviewDige
 
 const about = (index: number, more: Partial<PacketFileDescription> = {}): PacketFileDescription => ({
   fileVersionId: members[index].fileVersionId, filename: members[index].filename, role: members[index].role,
-  kind: (['cv', 'cover_letter', 'imported'] as const)[index], notAdded: [], detailsChanged: false, words: [], ...more });
+  kind: (['cv', 'cover_letter', 'imported'] as const)[index], notAdded: [], detailsChanged: false, savedDraft: false, words: [], ...more });
 const answer = (files = [about(0), about(1), about(2)], more: Partial<PacketDescription> = {}): PacketDescription =>
-  ({ job: 'current', detailsUnreadable: false, files, ...more });
+  ({ job: 'current', detailsUnreadable: false, savedNotAdded: [], files, ...more });
 
 const words = {
   imported: 'Kareero does not check what this file contains.',
@@ -34,7 +34,9 @@ const words = {
   noReach: 'Kareero did not add an email or phone to this document.',
   changed: 'Your contact details changed after this document was prepared.',
   prepareAgain: 'To put your current details on a document, prepare it again and review a packet with the new file.',
-  savedDraft: 'An edited CV takes them in its saved draft, with Use my new contact details.',
+  noneSaved: 'You have no saved contact details now, so a document which you prepare again carries none.',
+  savedDraft: 'A CV from a saved CV draft takes new contact details there. Open the saved CV draft, choose Use my new contact details if it is offered, save the CV file and review a packet with it.',
+  readAgain: 'Kareero read these files again.',
   failed: 'Kareero could not read what these files hold.',
 };
 
@@ -45,6 +47,7 @@ const focusKey = () => (document.activeElement as HTMLElement | null)?.dataset.p
 const press = (key: string) => { const control = root.querySelector<HTMLButtonElement>(`[data-packet-focus="${key}"]`)!; control.focus(); control.click(); };
 const summary = () => root.querySelector<HTMLElement>('.packet-file-summary')!;
 const under = (index: number) => [...root.querySelectorAll('.packet-file-description')[index].querySelectorAll('p, li')].map(node => node.textContent);
+const focusShown = () => document.activeElement !== document.body && !document.activeElement!.closest('[hidden]');
 const below = () => [...summary().querySelectorAll('p, button')].map(node => node.textContent);
 const times = (sentence: string) => root.textContent!.split(sentence).length - 1;
 
@@ -69,7 +72,7 @@ afterEach(() => { controller?.dispose(); document.body.replaceChildren(); });
 describe('what Kareero says about the files of a packet', () => {
   it('says each sentence under its file, once below them, and before the ways to apply', async () => {
     const { read } = await open(answer([
-      about(0, { kind: 'edited_cv', detailsChanged: true, words: ['Kept invented wording.'] }),
+      about(0, { kind: 'edited_cv', savedDraft: true, detailsChanged: true, words: ['Kept invented wording.'] }),
       about(1, { notAdded: ['name', 'email_or_phone'] }),
       about(2),
     ]));
@@ -119,7 +122,10 @@ describe('what Kareero says about the files of a packet', () => {
 
   it('says that the job changed or cannot be read once, above the ways', async () => {
     await open(answer(undefined, { job: 'changed' }));
-    expect(below()).toEqual(['The posting, its assessment or a fact it uses has changed. Assess the job again, then prepare the files again.']);
+    expect(below()).toEqual(['The posting, its assessment or a fact it uses has changed since this packet was reviewed. For a new application, prepare the files again from a current assessment of the job.']);
+    controller.dispose();
+    await open(answer(undefined, { job: 'model_unavailable' }));
+    expect(below()).toEqual(['The connection to the AI model which assessed this job has changed or cannot be read, so Kareero cannot say whether these files are still current. Check your connections in Settings, then assess the job again.', 'Check these files again']);
     controller.dispose();
     await open(answer(undefined, { job: 'unreadable' }));
     expect(below()).toEqual(['Kareero could not read the saved job, so it cannot say whether these files are still current.', 'Check these files again']);
@@ -170,8 +176,55 @@ describe('what Kareero says about the files of a packet', () => {
     expect(document.activeElement).toBe(summary());
     await flush();
     expect(under(2)).toEqual([words.imported]);
+    expect(below()).toEqual([words.readAgain]);
     expect(document.activeElement).toBe(summary());
+    expect(focusShown()).toBeTruthy();
   });
+
+  it('keeps words under the focus when a return from the details leaves nothing to say', async () => {
+    let back: ((said?: string) => void) | undefined;
+    let current = answer(undefined, { detailsUnreadable: true });
+    await open(async () => current, { read: vi.fn(), open: returned => { back = returned; } });
+    press('files-profile');
+    current = answer();
+    back!(); await flush();
+    expect(below()).toEqual([words.readAgain]);
+    expect(document.activeElement).toBe(summary());
+    expect(focusShown()).toBeTruthy();
+  });
+
+  it('names the saved draft for a CV which was only reordered, and how to reach it', async () => {
+    await open(answer([about(0, { savedDraft: true, detailsChanged: true }), about(1), about(2)]));
+    expect(below()).toEqual([words.savedDraft]);
+    controller.dispose();
+    const service: CampaignPacketService = {
+      documents: vi.fn().mockResolvedValue({ outcome: 'available', value: { documents, nextBefore: null } }),
+      list: vi.fn().mockResolvedValue({ outcome: 'available', value: { packets: [receipt], nextBefore: null } }),
+      review: vi.fn(), present: vi.fn().mockResolvedValue({ outcome: 'available', value: receipt }), save: vi.fn(), check: vi.fn(),
+    };
+    controller = createCampaignPacket({ context, service, onBack: vi.fn(), onPrepareMaterial: vi.fn(),
+      files: async () => answer([about(0, { savedDraft: true, detailsChanged: true }), about(1), about(2)]) });
+    controller.mount(root); await flush();
+    press(`open-${receipt.operation.packetVersionId}`); await flush();
+    expect(below()).toEqual([words.savedDraft.replace('Open the saved', 'Choose Prepare a document from confirmed facts, open the saved')]);
+    expect(root.querySelector('[data-packet-focus="prepare-material"]')!.textContent).toBe('Prepare a document from confirmed facts');
+  });
+
+  it('offers to add what the saved details still lack, and says when none are saved', async () => {
+    const contact: ContactAccess = { read: vi.fn(), open: vi.fn() };
+    const lacking = about(0, { notAdded: ['name'], detailsChanged: true });
+    await open(answer([lacking, about(1), about(2)], { savedNotAdded: ['name'] }), contact);
+    expect(below()).toEqual([words.prepareAgain, 'Add contact details']);
+    controller.dispose();
+    await open(answer([about(0, { detailsChanged: true }), about(1), about(2)], { savedNotAdded: ['details'] }), contact);
+    expect(below()).toEqual([words.noneSaved, 'Add contact details']);
+  });
+
+  it.each(['personal_letter', 'two_column_cv', 'edited_cv_for_this_job'] as const)(
+    'gives no advice about the details of a file which a packet cannot take: %s', async reason => {
+      await open(answer([about(0, { reason, savedDraft: reason !== 'personal_letter', detailsChanged: true }), about(1), about(2)]));
+      expect(below()).toEqual([]);
+    });
 
   it('says beside a listed file that its record cannot be read', async () => {
     const service: CampaignPacketService = {
@@ -184,6 +237,11 @@ describe('what Kareero says about the files of a packet', () => {
     const rows = [...root.querySelectorAll('.packet-file')].map(row => row.textContent!);
     expect(rows[0]).toContain('Kareero could not read the record of this file. Try again.');
     expect(rows[1]).not.toContain('Kareero could not read');
+    controller.dispose();
+    vi.mocked(service.documents).mockResolvedValue({ outcome: 'available', value: { documents: [{ ...documents[0], recordLaterVersion: true } as SavedDocument], nextBefore: null } });
+    controller = createCampaignPacket({ context, service, onBack: vi.fn() });
+    controller.mount(root); await flush();
+    expect(root.querySelector('.packet-file')!.textContent).toContain('A newer version of Kareero saved this, so update Kareero to open it.');
   });
 
   it('keeps focus on its control through a refresh, which reads the answer again', async () => {

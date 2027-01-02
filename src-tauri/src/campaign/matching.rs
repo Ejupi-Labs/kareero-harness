@@ -343,11 +343,13 @@ pub(super) fn assess_guarded(
 }
 
 fn semantic_connection(root: &Path, policy: &Policy) -> Result<ProviderConnection> {
-    let store =
-        ProviderStore::open(&root.join(CATALOG)).map_err(|_| Error::ConnectionUnavailable)?;
-    let connection = store
-        .resolve(policy.connection_id, policy.connection_generation)
-        .map_err(|_| Error::ConnectionUnavailable)?;
+    // Read only: checking an assessed job neither creates nor changes the list.
+    let connection = ProviderStore::read_connection(
+        &root.join(CATALOG),
+        policy.connection_id,
+        policy.connection_generation,
+    )
+    .map_err(|_| Error::ConnectionUnavailable)?;
     if matches!(
         &connection.route,
         ProviderRoute::OpenAiApi { .. } | ProviderRoute::LocalServer { .. }

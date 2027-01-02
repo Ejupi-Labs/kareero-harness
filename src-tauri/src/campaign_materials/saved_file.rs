@@ -3,8 +3,10 @@
 //! record which cannot be read, and an operation which two kinds of record
 //! hold, are never taken for an ordinary file. Reading writes nothing.
 use super::{
-    Draft, Error, Kind, Operation, Request, Stored, draft_order::graphical_file, letter_draft,
-    lookup, prepared_letter, saved_document, storage_schema, store, validate_operation,
+    Draft, Error, Kind, Operation, Request, Stored,
+    draft_order::{self, graphical_file},
+    letter_draft, lookup, prepared_letter, saved_document, storage_schema, store,
+    validate_operation,
 };
 use crate::{
     career_documents::{DocumentOrigin, VerifiedMember},
@@ -42,6 +44,36 @@ pub(crate) fn holder_of(root: &Path, origin: &DocumentOrigin) -> Result<Option<H
         return Ok(None);
     };
     holder(root, &operation).map(Some)
+}
+
+/// As [`holder_of`], for a list of saved documents: the record of a prepared
+/// file is also read, so that one which cannot be read is marked. The list
+/// shows a personal letter by its mark and needs no more of it.
+pub(crate) fn readable_holder_of(
+    root: &Path,
+    origin: &DocumentOrigin,
+) -> Result<Option<Holder>, Error> {
+    let Some(operation) = operation_of(origin)? else {
+        return Ok(None);
+    };
+    let holder = holder(root, &operation)?;
+    match holder {
+        Holder::Review => {
+            reading_store(root, |db, _| {
+                super::lookup_review_row(db, &operation)?.ok_or(Error::StoreUnavailable)
+            })?;
+        }
+        Holder::EditedLetter => {
+            reading_store(root, |db, witness| {
+                letter_draft::file_claims::letter_of_file(db, witness, &operation)
+            })?;
+        }
+        Holder::TwoColumnCv => {
+            graphical_file::checked_draft(root, &operation)?;
+        }
+        Holder::Personal { .. } => {}
+    }
+    Ok(Some(holder))
 }
 
 fn operation_of(origin: &DocumentOrigin) -> Result<Option<Operation>, Error> {
@@ -130,6 +162,8 @@ pub(crate) struct Prepared {
     /// The saved file does not hold the bytes of its record.
     pub(crate) changed_bytes: bool,
     pub(crate) unfinished_save: bool,
+    /// It comes from a saved CV draft.
+    pub(crate) saved_draft: bool,
 }
 
 /// None for an imported file.
@@ -143,6 +177,8 @@ pub(crate) fn read(root: &Path, file: &VerifiedMember) -> Result<Option<Prepared
             let stored = lookup(root, &operation)?.ok_or(Error::StoreUnavailable)?;
             let mut prepared = from_draft(&stored.draft)?;
             with_original_facts(root, &stored.draft, &mut prepared)?;
+            prepared.saved_draft = stored.draft.request.kind == Kind::Cv
+                && draft_order::holds_revision(root, operation.operation_id)?;
             compare_file(root, &operation, &stored, file, &mut prepared)?;
             prepared
         }
@@ -175,6 +211,7 @@ pub(crate) fn read(root: &Path, file: &VerifiedMember) -> Result<Option<Prepared
             let (draft, bytes, saved) = graphical_file::checked_draft(root, &operation)?;
             let mut prepared = from_draft(&draft)?;
             prepared.kind = PreparedKind::TwoColumnCv;
+            prepared.saved_draft = true;
             with_original_facts(root, &draft, &mut prepared)?;
             prepared.changed_bytes = bytes != file.bytes;
             prepared.unfinished_save =
@@ -202,6 +239,7 @@ fn from_draft(draft: &Draft) -> Result<Prepared, Error> {
             .map_or_else(Vec::new, |wording| wording.words_in(&draft.paragraphs)),
         changed_bytes: false,
         unfinished_save: false,
+        saved_draft: false,
     })
 }
 

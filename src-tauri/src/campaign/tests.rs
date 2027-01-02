@@ -2239,6 +2239,42 @@ fn legacy_semantic_eligibility_reopens_for_history_but_cannot_adopt_or_claim() {
                 .unwrap(),
                 Some(assessment_id)
             );
+
+            // What the packet page says about the job of this assessment.
+            let selection: crate::vacancy_assessment::Selection =
+                serde_json::from_value(matching::adopt(root, get()).unwrap()["selection"].clone())
+                    .unwrap();
+            let job = || {
+                use crate::campaign_document_packet::{Member, Role, Scope, file_descriptions};
+                let file = Member {
+                    role: Role::Other,
+                    file_version_id: Uuid::new_v4().to_string(),
+                    filename: "synthetic.pdf".into(),
+                    content_digest: "a".repeat(64),
+                };
+                file_descriptions::describe_choice(
+                    root,
+                    Scope::Campaign(campaign_id),
+                    assessment_id,
+                    &selection,
+                    &[file],
+                )
+                .unwrap()
+                .job
+            };
+            assert_eq!(
+                job(),
+                crate::campaign_document_packet::file_descriptions::Job::Current
+            );
+            std::fs::remove_file(root.join(CATALOG)).unwrap();
+            assert_eq!(
+                job(),
+                crate::campaign_document_packet::file_descriptions::Job::ModelUnavailable
+            );
+            assert!(
+                !root.join(CATALOG).exists(),
+                "asking made a list of connections"
+            );
         }
     });
 }

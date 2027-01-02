@@ -39,6 +39,9 @@ struct CareerDocumentChoice {
     /// The record of this prepared file cannot be read.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     record_unreadable: bool,
+    /// The record of a prepared file comes from a later version.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    record_later_version: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -134,9 +137,11 @@ pub async fn list_career_documents(
                                 &file.content_digest,
                             )
                         });
+                    let later = matches!(personal, Some(Err(crate::campaign::Error::LaterVersion)));
                     CareerDocumentChoice {
                         personal_letter: matches!(personal, Some(Ok(true))),
-                        record_unreadable: matches!(personal, Some(Err(_))),
+                        record_unreadable: !later && matches!(personal, Some(Err(_))),
+                        record_later_version: later,
                         entry,
                         gmail_original_eligible,
                     }

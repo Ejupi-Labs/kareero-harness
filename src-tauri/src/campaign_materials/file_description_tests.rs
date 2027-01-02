@@ -215,6 +215,9 @@ fn every_kind_of_saved_file_is_described_by_its_own_record() {
 
         assert_eq!(answer.job, Job::Current);
         assert!(!answer.details_unreadable);
+        assert!(answer.saved_not_added.is_empty());
+        let drafts: Vec<_> = answer.files.iter().map(|file| file.saved_draft).collect();
+        assert_eq!(drafts, [false, false, false, true, false, true]);
         // The page reads these members and no others.
         let page = serde_json::to_value(&answer).unwrap();
         assert!(
@@ -222,12 +225,13 @@ fn every_kind_of_saved_file_is_described_by_its_own_record() {
                 == serde_json::json!({
                     "fileVersionId": provided.file_version_id, "filename": "synthetic.pdf",
                     "role": "other", "kind": "imported", "notAdded": [],
-                    "detailsChanged": false, "words": []
+                    "detailsChanged": false, "savedDraft": false, "words": []
                 }),
             "the members of a described file changed"
         );
         assert_eq!(page["job"], "current");
         assert_eq!(page["detailsUnreadable"], false);
+        assert_eq!(page["savedNotAdded"], serde_json::json!([]));
         assert_eq!(page["files"][4]["reason"], "edited_letter");
         assert_eq!(page["files"][4]["notAdded"], serde_json::json!(["details"]));
         let kinds: Vec<_> = answer.files.iter().map(|file| file.kind).collect();
@@ -297,6 +301,31 @@ fn every_kind_of_saved_file_is_described_by_its_own_record() {
             .map(|file| file.details_changed)
             .collect();
         assert_eq!(changed, [false, true, true, true, true, true]);
+        assert_eq!(
+            answer.saved_not_added,
+            [NotAdded::Name, NotAdded::EmailOrPhone]
+        );
+        // The same details again are no change, and none saved is said as such.
+        std::fs::remove_file(root.join("contact-details.json")).unwrap();
+        assert_eq!(
+            describe(root, &adoption, &members).saved_not_added,
+            [NotAdded::Details]
+        );
+        keep_details(root, &invented());
+        let changed: Vec<_> = describe(root, &adoption, &members)
+            .files
+            .iter()
+            .map(|file| file.details_changed)
+            .collect();
+        assert_eq!(changed, [false, false, true, false, true, false]);
+        std::fs::remove_file(root.join("contact-details.json")).unwrap();
+        keep_details(
+            root,
+            &Details {
+                place: Some("Invented Town".into()),
+                ..Details::default()
+            },
+        );
         let bare = block_of(&Details {
             place: Some("Invented Town".into()),
             ..Details::default()
@@ -367,7 +396,7 @@ fn a_changed_fact_a_wrong_use_and_an_unreadable_record_are_told_apart() {
             Some(Reason::WrongUse)
         );
 
-        // The two-column CV was made for another job.
+        // A two-column CV is refused as such, also one of another job.
         let other = describe(root, &adoption, &[member(packet::Role::Cv, &two_column)]);
         assert_eq!(other.files[0].kind, Some(FileKind::TwoColumnCv));
         assert_eq!(other.files[0].reason, Some(Reason::TwoColumnCv));
@@ -439,6 +468,140 @@ fn a_changed_fact_a_wrong_use_and_an_unreadable_record_are_told_apart() {
             assert_eq!(file.reason, Some(Reason::Unreadable));
         }
         assert_eq!(answer.files[2].kind, Some(FileKind::Imported));
+        // The list of saved documents marks it as well.
+        assert!(
+            crate::campaign_materials::is_personal_letter_document(
+                root,
+                &letter.file_version_id,
+                &letter.content_digest
+            )
+            .is_err()
+        );
+    });
+}
+
+#[test]
+fn a_reordered_cv_another_job_and_each_unusable_record_have_their_own_answer() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "43").await;
+        let elsewhere = draft_order_fixture::current_campaign(root, goal(root), "44").await;
+        let shared = fact(root, "Recorded invented totals.");
+        let cv_request = material(&adoption, Kind::Cv, vec![shared.clone()]);
+        let review = word_file(root, cv_request, Some(&block()));
+        let cv = document_of(root, &review);
+        let one = |file: &StoredDocument| [member(packet::Role::Cv, file)];
+        let listed = |file: &StoredDocument| {
+            crate::campaign_materials::is_personal_letter_document(
+                root,
+                &file.file_version_id,
+                &file.content_digest,
+            )
+        };
+        assert!(!describe(root, &adoption, &one(&cv)).files[0].saved_draft);
+        // The original of a saved CV draft belongs to it with nothing changed.
+        selected(root, &review);
+        let answer = describe(root, &adoption, &one(&cv));
+        assert_eq!(answer.files[0].kind, Some(FileKind::Cv));
+        assert!(answer.files[0].saved_draft);
+        assert_eq!(listed(&cv), Ok(false));
+
+        let other_review = word_file(
+            root,
+            material(&elsewhere, Kind::Cv, vec![shared.clone()]),
+            None,
+        );
+        let other = document_of(root, &other_review);
+        assert_eq!(
+            describe(root, &adoption, &one(&other)).files[0].reason,
+            Some(Reason::OtherJob)
+        );
+        let earlier = describe_choice(
+            root,
+            adoption.scope,
+            Uuid::new_v4(),
+            &adoption.selection,
+            &one(&cv),
+        )
+        .unwrap();
+        assert_eq!(earlier.job, Job::Changed);
+        assert_eq!(earlier.files[0].reason, Some(Reason::EarlierAssessment));
+
+        // A file which was admitted with other bytes than its record holds.
+        let reviews = Reviews::default();
+        let unsaved = reviews
+            .review_at_commit(
+                root,
+                material(
+                    &adoption,
+                    Kind::Cv,
+                    vec![fact(root, "Packed invented crates.")],
+                ),
+                None,
+                campaign::now,
+            )
+            .unwrap();
+        let bytes = lookup(root, &other_review.operation)
+            .unwrap()
+            .unwrap()
+            .bytes;
+        let inspected =
+            crate::career_documents::inspect(crate::campaign_materials::CV_FILENAME, bytes)
+                .unwrap();
+        let foreign = DocumentStore::new(root)
+            .import_generated(
+                &inspected,
+                &inspected.metadata().token,
+                &inspected.metadata().content_digest,
+                &unsaved.operation.operation_id.to_string(),
+                &unsaved.operation.review_digest,
+            )
+            .unwrap();
+        assert_eq!(
+            describe(root, &adoption, &one(&foreign)).files[0].reason,
+            Some(Reason::ChangedBytes)
+        );
+
+        let database =
+            rusqlite::Connection::open(root.join(crate::campaign_materials::FILE)).unwrap();
+        let change = |sql: &str| {
+            assert!(
+                database
+                    .execute(sql, [review.operation.operation_id.to_string()])
+                    .unwrap()
+                    == 1
+            );
+        };
+        change(
+            r#"UPDATE material_reviews SET record=replace(record,'"contactDetails":{"version":"1"','"contactDetails":{"version":"2"') WHERE operation=?1"#,
+        );
+        let answer = describe(root, &adoption, &one(&cv));
+        assert_eq!(answer.files[0].kind, None);
+        assert_eq!(answer.files[0].reason, Some(Reason::LaterVersion));
+        assert_eq!(listed(&cv), Err(Error::LaterVersion));
+        change("UPDATE material_reviews SET record='{\"a\":1}' WHERE operation=?1");
+        assert_eq!(listed(&cv), Err(Error::StoreUnavailable));
+
+        std::fs::write(root.join("campaigns.sqlite3"), b"damaged").unwrap();
+        assert_eq!(describe(root, &adoption, &one(&other)).job, Job::Unreadable);
+    });
+}
+
+#[test]
+fn a_save_which_was_not_finished_is_named() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "43").await;
+        let file = edited_cv(root, &adoption);
+        let database =
+            rusqlite::Connection::open(root.join(crate::campaign_materials::FILE)).unwrap();
+        database
+            .execute("UPDATE material_reviews SET save_attempted=0", [])
+            .unwrap();
+        let answer = describe(root, &adoption, &[member(packet::Role::Cv, &file)]);
+        assert_eq!(answer.files[0].reason, Some(Reason::UnfinishedSave));
     });
 }
 

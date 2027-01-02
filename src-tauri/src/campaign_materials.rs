@@ -251,8 +251,9 @@ pub(crate) enum Origin {
 }
 
 /// A saved letter drafted from a writing direction, or a file saved from a
-/// personal edit of one, which Kareero cannot send. An error is no answer: a
-/// record which cannot be read is never taken for an ordinary one.
+/// personal edit of one, which Kareero cannot send. The list of saved documents
+/// asks it of each prepared file. An error is no answer: a record which cannot
+/// be read is never taken for an ordinary one.
 pub(crate) fn is_personal_letter_document(
     root: &Path,
     file_version_id: &str,
@@ -261,7 +262,7 @@ pub(crate) fn is_personal_letter_document(
     let (_, origin) = DocumentStore::new(root)
         .document_operation(file_version_id, content_digest)
         .map_err(|_| Error::ReviewUnavailable)?;
-    Ok(saved_file::holder_of(root, &origin)?.is_some_and(|holder| holder.is_personal()))
+    Ok(saved_file::readable_holder_of(root, &origin)?.is_some_and(|holder| holder.is_personal()))
 }
 
 /// A separate origin lookup never upgrades an unobserved record into an import claim.
