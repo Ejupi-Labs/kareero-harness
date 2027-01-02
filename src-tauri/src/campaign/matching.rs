@@ -400,6 +400,7 @@ pub(super) async fn production_assessment_guarded(
     clock: impl Fn() -> i64,
     permit: Option<&super::advance::Permit>,
 ) -> Result<Value> {
+    provider_connections::end_stopped_saves(root);
     assess_semantic_guarded(
         root,
         input,

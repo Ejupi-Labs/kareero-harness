@@ -459,6 +459,8 @@ fn campaign_materials(
     packet: &MailPacketBinding,
     recipient: &str,
 ) -> Result<Materials> {
+    // The check of the job reads the connections and does not repair them.
+    provider_connections::end_stopped_saves(root);
     let check = |eligibility: &crate::vacancy_assessment::matching::Eligibility,
                  observation: &crate::vacancy_assessment::official_observation::OfficialObservation| {
             if eligibility.goal_id.to_string() != goal {

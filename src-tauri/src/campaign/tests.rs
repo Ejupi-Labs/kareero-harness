@@ -2266,6 +2266,50 @@ fn legacy_semantic_eligibility_reopens_for_history_but_cannot_adopt_or_claim() {
                 job(),
                 crate::campaign_document_packet::file_descriptions::Job::Current
             );
+            // A stopped save: the answer leaves it, and a packet review ends it.
+            let inspected = crate::career_documents::inspect(
+                "synthetic.pdf",
+                b"%PDF-1.7\nSynthetic file for this vacancy".to_vec(),
+            )
+            .unwrap();
+            let file = crate::career_documents::DocumentStore::new(root)
+                .import(
+                    &inspected,
+                    &inspected.metadata().token,
+                    &inspected.metadata().content_digest,
+                    "document",
+                    None,
+                    &Uuid::new_v4().to_string(),
+                )
+                .unwrap();
+            let journal = root.join(CATALOG).with_extension("sqlite3-journal");
+            crate::provider_connection_commands::tests::leave_a_stopped_connections_save(
+                &root.join(CATALOG),
+            );
+            assert_eq!(
+                job(),
+                crate::campaign_document_packet::file_descriptions::Job::ModelUnavailable
+            );
+            assert!(journal.exists(), "asking ended a save");
+            crate::campaign_document_packet::Reviews::default()
+                .review(
+                    root,
+                    campaign_id,
+                    assessment_id,
+                    &selection,
+                    &[crate::campaign_document_packet::Member {
+                        role: crate::campaign_document_packet::Role::Other,
+                        file_version_id: file.file_version_id.clone(),
+                        filename: file.filename.clone(),
+                        content_digest: file.content_digest.clone(),
+                    }],
+                )
+                .unwrap();
+            assert!(!journal.exists());
+            assert_eq!(
+                job(),
+                crate::campaign_document_packet::file_descriptions::Job::Current
+            );
             std::fs::remove_file(root.join(CATALOG)).unwrap();
             assert_eq!(
                 job(),

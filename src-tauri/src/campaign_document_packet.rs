@@ -924,6 +924,8 @@ impl Reviews {
         selection: &Selection,
         members: &[Member],
     ) -> Result<Receipt, Error> {
+        // The check of the job reads the connections and does not repair them.
+        provider_connections::end_stopped_saves(root);
         let receipt = with_material_scope(
             root,
             scope,
@@ -1030,6 +1032,7 @@ impl Reviews {
             return Err(Error::ReviewUnavailable);
         }
         let scope = reviewed.binding.scope()?;
+        provider_connections::end_stopped_saves(root);
         with_material_scope(
             root,
             scope,

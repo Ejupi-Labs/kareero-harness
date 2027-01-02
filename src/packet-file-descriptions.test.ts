@@ -125,7 +125,7 @@ describe('what Kareero says about the files of a packet', () => {
     expect(below()).toEqual(['The posting, its assessment or a fact it uses has changed since this packet was reviewed. For a new application, prepare the files again from a current assessment of the job.']);
     controller.dispose();
     await open(answer(undefined, { job: 'model_unavailable' }));
-    expect(below()).toEqual(['The connection to the AI model which assessed this job has changed or cannot be read, so Kareero cannot say whether these files are still current. Check your connections in Settings, then assess the job again.', 'Check these files again']);
+    expect(below()).toEqual(['The connection to the AI model which assessed this job has changed or cannot be read, so Kareero cannot say whether these files are still current. Check your connections in Settings, then assess the job again. If you removed or replaced that connection, assessing it again needs a new campaign which uses the new model.', 'Check these files again']);
     controller.dispose();
     await open(answer(undefined, { job: 'unreadable' }));
     expect(below()).toEqual(['Kareero could not read the saved job, so it cannot say whether these files are still current.', 'Check these files again']);

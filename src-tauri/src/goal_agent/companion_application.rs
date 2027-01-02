@@ -98,6 +98,8 @@ impl Binding {
             Ok(Some(code)) => return Err(AgentError::new(code)),
             Err(_) => return Err(AgentError::new("application_review_changed")),
         }
+        // The check of the job reads the connections and does not repair them.
+        provider_connections::end_stopped_saves(root);
         let inspection = campaign::application_channel::current_inspection(
             root,
             self.reference,

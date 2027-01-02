@@ -285,6 +285,35 @@ fn every_kind_of_saved_file_is_described_by_its_own_record() {
             assert!(answer.files[index].words.is_empty());
         }
 
+        // The list of saved documents marks a file whose record cannot be read,
+        // also an edited letter and a two-column CV, and no readable one.
+        let listed = |file: &StoredDocument| {
+            crate::campaign_materials::is_personal_letter_document(
+                root,
+                &file.file_version_id,
+                &file.content_digest,
+            )
+        };
+        assert!(listed(&changed_letter) == Ok(false));
+        assert!(listed(&two_column) == Ok(false));
+        let database =
+            rusqlite::Connection::open(root.join(crate::campaign_materials::FILE)).unwrap();
+        for (table, column, file) in [
+            ("letter_file_claims", "frozen", &changed_letter),
+            ("graphical_cv_reviews", "record", &two_column),
+        ] {
+            let kept: String = database
+                .query_row(&format!("SELECT {column} FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            let write = format!("UPDATE {table} SET {column}=?1");
+            database.execute(&write, ["{}"]).unwrap();
+            assert!(listed(file).is_err(), "an unreadable record was not marked");
+            database.execute(&write, [kept]).unwrap();
+            assert!(listed(file) == Ok(false));
+        }
+
         // Other details, of which the name and both ways to answer are gone.
         std::fs::remove_file(root.join("contact-details.json")).unwrap();
         keep_details(

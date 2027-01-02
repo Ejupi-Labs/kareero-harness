@@ -33,7 +33,7 @@ export const packetFileWords = {
   reading: 'Reading what these files hold…',
   failed: 'Kareero could not read what these files hold.',
   jobChanged: 'The posting, its assessment or a fact it uses has changed since this packet was reviewed. For a new application, prepare the files again from a current assessment of the job.',
-  modelUnavailable: 'The connection to the AI model which assessed this job has changed or cannot be read, so Kareero cannot say whether these files are still current. Check your connections in Settings, then assess the job again.',
+  modelUnavailable: 'The connection to the AI model which assessed this job has changed or cannot be read, so Kareero cannot say whether these files are still current. Check your connections in Settings, then assess the job again. If you removed or replaced that connection, assessing it again needs a new campaign which uses the new model.',
   jobUnreadable: 'Kareero could not read the saved job, so it cannot say whether these files are still current.',
   prepareAgain: 'To put your current details on a document, prepare it again and review a packet with the new file.',
   noneSaved: 'You have no saved contact details now, so a document which you prepare again carries none.',
