@@ -414,6 +414,8 @@ export function mountBrowserInbox(
     }, choose, defer);
   }
 
+  // Whether the last reading of the inbox failed.
+  let unread = false;
   // `after` is the choice on screen, or null when the screen shows none of the offered choices.
   async function load(action?: HTMLButtonElement, skipEarlier = false, after?: BrowserAssignment | null) {
     if (!live || busy) return;
@@ -427,6 +429,7 @@ export function mountBrowserInbox(
       const item = await api.pending();
       if (!live) return;
       if (item && !validBrowserListing(item)) throw new Error('Inconsistent listing');
+      unread = false;
       const offered = offeredChoices();
       const tied = item ? choicesFor(item) : [];
       const forWaiting = tied.filter(choice => offered.includes(choice)).at(-1) ?? tied.at(-1);
@@ -446,7 +449,10 @@ export function mountBrowserInbox(
       if (!live) return;
       review(choice.item, finish, { choice, read, anotherWaiting: Boolean(item) && !sharesIdentity(choice.item, item!) });
     } catch {
-      if (live) empty('Kareero could not read the inbox.');
+      // A start ends a save which was stopped while Kareero stayed open.
+      if (live) empty('Kareero could not read the inbox.'
+        + (unread ? ' If it still cannot be read, close Kareero and open it again.' : ''));
+      unread = true;
     } finally { busy = false; }
   }
   screen.show(title, '', {});
