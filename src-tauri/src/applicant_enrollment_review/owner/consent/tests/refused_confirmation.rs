@@ -144,7 +144,8 @@ fn a_repeated_confirmation_refuses_another_workspace() {
         SetupRefusal::Busy
     ));
     drop(busy);
-    fs::rename(&location, location.with_file_name("reviewed-workspace")).unwrap();
+    let reviewed = location.with_file_name("reviewed-workspace");
+    fs::rename(&location, &reviewed).unwrap();
     private_directory(&location);
     assert!(matches!(
         reviews.confirm_named_with_writing(&config, &location, id).0,
@@ -152,6 +153,9 @@ fn a_repeated_confirmation_refuses_another_workspace() {
     ));
     assert_eq!(fs::read_dir(&config).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&location).unwrap().count(), 0);
+    // The saved item of this account is expected where it was.
+    fs::remove_dir(&location).unwrap();
+    fs::rename(&reviewed, &location).unwrap();
 }
 
 #[test]
