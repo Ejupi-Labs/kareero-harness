@@ -294,16 +294,20 @@ jobs:
                   })()""")
 
               def move(self, x, y):
-                  shell(f"global._trialPointer.notify_absolute_motion(imports.gi.GLib.get_monotonic_time(), {float(x)}, {float(y)})")
-                  time.sleep(0.15)
-                  px, py = shell("global.get_pointer().slice(0, 2)")
-                  if abs(px - x) > 2 or abs(py - y) > 2:
-                      say("the pointer is at", (px, py), "instead of", (int(x), int(y)))
+                  # A first motion out of the top left corner is stopped at the edge, so the pointer is sent until it is there.
+                  for _ in range(4):
+                      shell(f"global._trialPointer.notify_absolute_motion(imports.gi.GLib.get_monotonic_time(), {float(x)}, {float(y)})")
+                      time.sleep(0.2)
+                      px, py = shell("global.get_pointer().slice(0, 2)")
+                      if abs(px - x) <= 2 and abs(py - y) <= 2:
+                          return
+                  raise RuntimeError(f"the pointer stays at {(px, py)} instead of {(int(x), int(y))}")
 
               def button(self, state):
                   shell(f"global._trialPointer.notify_button(imports.gi.GLib.get_monotonic_time(), imports.gi.Clutter.BUTTON_PRIMARY, imports.gi.Clutter.ButtonState.{state})")
 
               def click(self, x, y, what):
+                  close_shell_menu()
                   say(f"click {what} at {int(x)},{int(y)}")
                   self.move(x, y)
                   time.sleep(0.2)
@@ -320,6 +324,15 @@ jobs:
                       self.key(symbol, "PRESSED")
                   for symbol in reversed(symbols):
                       self.key(symbol, "RELEASED")
+
+
+          def close_shell_menu():
+              # A menu of the shell's own panel would take every later click and key. No step opens one on purpose.
+              if shell("Main.actionMode !== imports.gi.Shell.ActionMode.NORMAL") and not shell(DIALOG):
+                  say("the shell has a menu or an overview open; closing it with Escape")
+                  screenshot("shell menu open")
+                  INPUT.keys(ESCAPE)
+                  time.sleep(1)
 
 
           ESCAPE, SUPER, UP, CONTROL, SHIFT, Q, RETURN = 0xff1b, 0xffeb, 0xff52, 0xffe3, 0xffe1, 0x71, 0xff0d
@@ -434,8 +447,22 @@ jobs:
               return window[0] - frame[0] + x, window[1] - frame[1] + y
 
 
-          def centre(box):
-              return to_screen(box[0] + box[2] / 2, box[1] + box[3] / 2)
+          def popup_windows():
+              return [w for w in shell(SCREEN)["windows"] if w["type"] != 0 and "firefox" in (w["app"] or "").lower()]
+
+
+          def popup_point(state, box):
+              x, y = to_screen(box[0] + box[2] / 2, box[1] + box[3] / 2)
+              doc = state["box"]
+              dx, dy = to_screen(doc[0], doc[1])
+              for window in popup_windows():
+                  left, top, width, height = window["rect"]
+                  if abs(width - doc[2]) < 60 and abs(height - doc[3]) < 60:
+                      cx, cy = left + (width - doc[2]) / 2 - dx, top + (height - doc[3]) / 2 - dy
+                      if abs(cx) > 4 or abs(cy) > 4:
+                          say("the popup window is", window["rect"], "which moves the click by", (cx, cy))
+                          return x + cx, y + cy
+              return x, y
 
 
           # ---- WebDriver through geckodriver: loads the temporary add-on, opens the page, finds Firefox's own buttons
@@ -499,6 +526,7 @@ jobs:
                   say(self.name, "temporary add-on loaded:", added)
                   time.sleep(3)
                   self.driver.chrome("const { CustomizableUI } = window; CustomizableUI.addWidgetToArea(arguments[0], CustomizableUI.AREA_NAVBAR);", WIDGET)
+                  close_shell_menu()
                   INPUT.keys(SUPER, UP)
                   time.sleep(1)
                   self.driver.post("/url", {"url": PAGE})
@@ -541,6 +569,10 @@ jobs:
                       const box = document.getElementById(arguments[0]).getBoundingClientRect();
                       return [window.mozInnerScreenX + box.x + box.width / 2, window.mozInnerScreenY + box.y + box.height / 2];""", WIDGET)
                   INPUT.click(*to_screen(*spot), "the toolbar button of the add-on")
+                  time.sleep(1.5)
+                  say("under the pointer Firefox has:", self.driver.chrome(
+                      "return [...document.querySelectorAll(':hover')].map(n => n.id).filter(Boolean).slice(-3);"),
+                      "| popup windows the shell sees:", [w["rect"] for w in popup_windows()])
 
               def settled(self):
                   state = popup_state()
@@ -553,6 +585,17 @@ jobs:
                   if not popup_state():
                       self.toolbar_button()
                   try:
+                      try:
+                          until("the popup after a click", popup_state, 8)
+                      except RuntimeError:
+                          if desktop_question():
+                              raise
+                          say(self.name, "the click opened no popup; pressing the toolbar button through the accessibility tree")
+                          screenshot("click opened no popup")
+                          refresh()
+                          button = next(n for a in firefox_apps() for n, _ in walk(a)
+                                        if n.get_name() == "Kareero Listing Inbox" and "button" in n.get_role_name())
+                          Atspi.Action.do_action(button, 0)
                       state = until("the popup", self.settled, 15)
                   except RuntimeError:
                       dump_tree()
@@ -568,7 +611,14 @@ jobs:
                   say(f"{self.name} popup {when}: {state['text']} || controls: {shown}")
 
               def press(self, state, label):
-                  INPUT.click(*centre(state["controls"][label]["box"]), f"'{label}' in the popup")
+                  box, doc = state["controls"][label]["box"], state["box"]
+                  if not (doc[1] <= box[1] and box[1] + box[3] <= doc[1] + doc[3]):
+                      say(f"'{label}' is outside the visible part of the popup; scrolling to it", box, doc)
+                      Atspi.Component.scroll_to(state["controls"][label]["node"], Atspi.ScrollType.ANYWHERE)
+                      time.sleep(1)
+                      state = popup_state()
+                      say("now at", state["controls"][label]["box"], "in", state["box"])
+                  INPUT.click(*popup_point(state, state["controls"][label]["box"]), f"'{label}' in the popup")
 
               def close_popup(self):
                   if popup_state() and not desktop_question():
@@ -939,7 +989,8 @@ jobs:
               say("XDG_DATA_DIRS", os.environ["XDG_DATA_DIRS"])
               for setting in (("org.gnome.desktop.interface", "toolkit-accessibility", "true"),
                               ("org.gnome.shell", "welcome-dialog-last-shown-version", "'999'"),
-                              ("org.gnome.desktop.session", "idle-delay", "0")):
+                              ("org.gnome.desktop.session", "idle-delay", "0"),
+                              ("org.gnome.desktop.interface", "enable-hot-corners", "false")):
                   say("gsettings", *setting, run("gsettings", "set", *setting))
               run("systemctl", "--user", "stop", "xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service",
                   "xdg-desktop-portal-gnome.service")
@@ -956,6 +1007,7 @@ jobs:
               time.sleep(8)
               INPUT.keys(ESCAPE)  # a new session opens in the overview
               time.sleep(3)
+              INPUT.move(800, 500)
               say("the shell sees:", shell(SCREEN))
               screenshot("desktop")
               debug = {**os.environ, "G_MESSAGES_DEBUG": "all"}
