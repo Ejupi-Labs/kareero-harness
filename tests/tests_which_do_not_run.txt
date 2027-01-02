@@ -14,11 +14,13 @@ src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/writing
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_inspection_actor.rs::first_reservation_actor
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_inspection_actor.rs::inspection_actor
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_tests.rs::ordinary_publication_actor
+src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::controlled_actor
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::fresh_workspace_authority_is_issued_to_the_creator_and_requires_a_writer
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::materials_callback_holds_both_parents_and_refuses_observed_loss
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::materials_callback_requires_complete_birth_and_unchanged_control_inventory
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::materials_creator_actor
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::prospective_birth_and_cold_verification
+src-tauri/src/campaign_materials/original_export_processes.rs::controlled_actor
 src-tauri/src/campaign_materials/original_export_processes.rs::campaign_and_panta_retain_each_original_across_new_processes
 src-tauri/src/campaign_materials/original_export_processes.rs::earlier_files_and_an_exclusive_create_winner_do_not_become_originals
 src-tauri/src/campaign_materials/original_export_processes.rs::interrupted_materials_do_not_publish_or_repair_their_own_evidence
@@ -28,8 +30,8 @@ src-tauri/src/campaign_materials/original_export_processes.rs::replacements_and_
 tests/linux-saved-cv/reorder_actor.rs::reorder_writer_actor
 
 # Need the same kind of account. No program starts these. Run one by name on such an account
-# with cargo test -- --ignored --exact <name>; what has to be set up stands beside its ignore
-# reason in the source.
+# with cargo test --manifest-path src-tauri/Cargo.toml -p kareero --lib -- --ignored <name>;
+# what has to be set up stands beside its ignore reason in the source.
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_preparation.rs::disposable_parent_review_decline_creation_and_competing_names
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/ordinary_preparation.rs::disposable_parent_review_preserves_residue_after_withdrawal
 src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/workspace_birth/tests.rs::controlled_sync_and_close_uncertainty_never_continue
@@ -46,12 +48,49 @@ src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::fixed_child_
 src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::interrupted_first_publication_keeps_evidence_and_never_issues_completion
 src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::interrupted_passage_lock_is_preserved_and_proves_no_result
 src-tauri/src/saved_cv_inspection/native_custody/ordinary_tests.rs::primed_passage_ledger_is_read_only_without_an_inspection_start
-src-tauri/src/saved_cv_inspection/native_custody/recorded_result_tests.rs::result_move_is_non_replacing_and_never_uses_an_alternate_name
 src-tauri/src/saved_cv_inspection/native_custody/recorded_snapshot.rs::launch_witness_refuses_a_second_writer_and_an_identical_substitute
+
+# Needs the same kind of account on Linux ARM64: it is not built for another processor. Run it
+# there as the tests of the group above.
+src-tauri/src/saved_cv_inspection/native_custody/recorded_result_tests.rs::result_move_is_non_replacing_and_never_uses_an_alternate_name
 
 # Needs the same kind of account on Fedora ARM64 with the inspection packages, and
 # KAREERO_VERIFY_INSTALLED_INSPECTION_COMPONENTS set. No program starts it.
 src-tauri/src/saved_cv_inspection/installed_toolchain/fedora.rs::recognizes_the_expected_installed_members_without_launching_a_process
+
+# Seed or read the data of an installed package on a closed disposable Linux account named
+# kareero-company-draft, whose home is /var/lib/kareero-draft.<ten characters>/home. No program
+# in this repository sets up that account or starts them. The built library test program is run
+# there with <module>::<name> --exact --ignored --show-output --test-threads=1, and with no
+# other argument, where <module> is the module of the file from the crate root. Each needs
+# XDG_CONFIG_HOME set to $HOME/config and XDG_DATA_HOME to $HOME/.local/share. Run the seed test
+# first, with empty standard input: it prints KAREERO_COMPANY_FIXTURE and a text. The other four
+# read that text on standard input, with no line break after it. The history test reads it, one
+# line break and then the text which bind_installed_open_application_drafts prints after
+# KAREERO_COMPANY_ORIGINAL_DRAFTS.
+# Before the seed test, the installed program has to have set up the applicant's workspace, with
+# no goal and no CV saved, and be closed.
+# Between the seed and the other four, the installed program has to save, for the company at
+# https://alder.example/works and nothing for the other one: the private note "I spoke with the
+# workshop team."; then the introduction "I can help with shipment tracking." with the first CV
+# which the seed imported; then "I can coordinate a warehouse team." with the second. The draft
+# and bind tests read that state, with no comparison and no application recorded. The history
+# test needs, after bind, two reports on the first introduction, both without a date: applied,
+# then an interview. The priorities test needs two comparison changes saved after the
+# introductions: first the criteria "Publishes company information" (importance 3) and
+# "Predictable shifts" (team Platform, importance 2), then one judgment that the official company
+# passage supports the first. The history test allows no comparison and the priorities test does
+# not look at reports, so on one account run the history test before saving the comparison
+# changes, then the priorities test.
+src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::bind_installed_open_application_drafts
+src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::seed_installed_open_application_companies
+src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::verify_installed_company_priorities
+src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::verify_installed_open_application_drafts
+src-tauri/src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/writer/source_check/installed_draft.rs::verify_installed_open_application_history
+
+# Returns at once for the root account, which may write anywhere. The hosted Linux job runs it
+# as an ordinary user.
+src-tauri/src/goal_search.rs::refused_pre_authorization_open_leaves_review_retirable
 
 # Prepares the installed program's data. Run by hand by
 # tests/desktop-distribution/installed_campaign_cv_visit.py on a disposable Linux account.
@@ -86,36 +125,9 @@ src-tauri/src/saved_goal_entries/application_history/tests.rs::selected_namesake
 src-tauri/src/prior_application_history/tests.rs::a_new_skipped_assessment_retires_open_and_new_history_for_only_its_goal_below_the_read_limit
 src-tauri/src/prior_application_history/tests.rs::retain_public_postings_for_both_goals_before_comparing_application_history
 
-# Need a hand-arranged copy of controlled application attempts (matched profiles and their
-# inputs). No program in this repository writes that arrangement, so only the holder of such a
-# copy can run them.
-src-tauri/src/campaign_document_packet/original_history/tests.rs::a_busy_vacancy_cannot_release_an_earlier_choice
-src-tauri/src/campaign_document_packet/original_history/tests.rs::a_changed_reference_cannot_match_the_original_observed_packet
-src-tauri/src/campaign_document_packet/original_history/tests.rs::a_crossed_source_cannot_match_an_earlier_choice
-src-tauri/src/campaign_document_packet/original_history/tests.rs::a_missing_vacancy_cannot_release_an_earlier_choice
-src-tauri/src/campaign_document_packet/original_history/tests.rs::a_packet_replaced_after_serialization_withholds_the_prepared_page
-src-tauri/src/campaign_document_packet/original_history/tests.rs::a_reviewed_packet_is_never_lent_as_saved
-src-tauri/src/campaign_document_packet/original_history/tests.rs::accept_an_alias_of_the_same_posting_only
-src-tauri/src/campaign_document_packet/original_history/tests.rs::accept_only_a_whole_second_that_fits_the_saved_clock
-src-tauri/src/campaign_document_packet/original_history/tests.rs::changing_and_restoring_the_vacancy_after_serialization_invalidates_that_read
-src-tauri/src/campaign_document_packet/original_history/tests.rs::enforce_the_original_utf8_byte_limit_including_spaces
-src-tauri/src/campaign_document_packet/original_history/tests.rs::held_selection_and_namesakes_keep_their_own_history
-src-tauri/src/campaign_document_packet/original_history/tests.rs::incomplete_campaign_settlement_cannot_publish_an_accepted_receipt
-src-tauri/src/campaign_document_packet/original_history/tests.rs::invalid_current_or_previous_observations_cannot_supply_a_selection
-src-tauri/src/campaign_document_packet/original_history/tests.rs::keep_untrimmed_details_and_absent_optional_fields
-src-tauri/src/campaign_document_packet/original_history/tests.rs::keeps_both_originals_through_page_serialization
-src-tauri/src/campaign_document_packet/original_history/tests.rs::only_the_exact_matched_posting_requires_a_saved_packet
-src-tauri/src/campaign_document_packet/original_history/tests.rs::present_details_must_be_nonblank_and_well_formed
-src-tauri/src/campaign_document_packet/original_history/tests.rs::refuses_inconsistent_selection_and_incomplete_originals
-src-tauri/src/campaign_document_packet/original_history/tests.rs::require_the_same_instant_and_an_earlier_observation
-src-tauri/src/campaign_document_packet/original_history/tests.rs::restoring_the_original_name_does_not_revalidate_that_read
-src-tauri/src/campaign_document_packet/original_history/tests.rs::the_native_choice_matches_independent_observed_and_changed_evidence
-src-tauri/src/campaign_document_packet/original_history/tests.rs::the_packet_owner_cannot_make_history_wait
-src-tauri/src/campaign_document_packet/original_history/tests.rs::the_saved_record_bound_applies_before_decoding
-src-tauri/src/campaign_document_packet/original_history/tests.rs::the_saved_vacancy_remains_held_during_the_actual_page
-
 # Need the pinned offline Writer, Poppler and fonts on Linux ARM64. Run by hand on such a
-# computer with cargo test -- --ignored <name>. The two probes are started by other tests of
+# computer with cargo test --manifest-path src-tauri/Cargo.toml -p kareero --lib
+# -- --ignored <name>. The two probes are started by other tests of
 # this group.
 src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::refused_preflight_leaves_the_claimed_original_attempt_open
 src-tauri/src/campaign_materials/controlled_render_correction_tests.rs::saved_cv_decoded_inventory_must_match_at_sealing_publication_and_cold_readback
@@ -133,8 +145,9 @@ src-tauri/src/campaign_materials/saved_binding_tests.rs::saved_cv_writer_and_pop
 src-tauri/src/campaign_materials/saved_binding_tests.rs::saved_cv_writer_and_poppler_publish_exact_pages_and_recover_them_from_history
 
 # Write invented entries to the real system password store. Run by hand with
-# cargo test -- --ignored <name> in a disposable desktop session with an unlocked store; the
-# portal tests are for Windows.
+# cargo test --manifest-path src-tauri/Cargo.toml -p <package> --lib -- --ignored <name>
+# in a disposable desktop session with an unlocked store, where <package> is the crate's folder
+# for a test under src-tauri/crates and kareero otherwise; the portal tests are for Windows.
 src-tauri/crates/controlled-portal/src/windows.rs::generated_owned_credential_round_trips_and_is_removed
 src-tauri/crates/provider-connections/src/vault.rs::disposable_locked_store_removes_nothing
 src-tauri/crates/provider-connections/src/vault.rs::disposable_password_store_check
@@ -148,7 +161,9 @@ src-tauri/src/portal_credentials/tests.rs::manual_save_can_add_a_129th_account_a
 src-tauri/src/portal_credentials/tests.rs::owned_system_store_lifecycle_and_recovery
 src-tauri/src/portal_credentials/tests.rs::owned_system_store_recovers_written_slot_without_replacing_it
 
-# Need the provider's official command program in a new empty profile (Windows). Run by hand.
+# Need the provider's official command program in a new empty profile (Windows). Run by hand
+# with cargo test --manifest-path src-tauri/Cargo.toml -p provider-connections --lib
+# -- --ignored <name>.
 src-tauri/crates/provider-connections/src/copilot.rs::official_cli_without_credentials_refuses_before_session
 
 # Runs only where the provider's program is supported; elsewhere it returns early.
@@ -161,7 +176,8 @@ src-tauri/src/model_proposal_tests.rs::installed_model_proposes_cited_terms_from
 # virtual display.
 src-tauri/src/secret_entry.rs::the_window_answers_once_and_keeps_an_unusable_value_open
 
-# Writes sample Word files for a person to look at. Run by hand with cargo test -- --ignored.
+# Writes sample Word files for a person to look at. Run by hand with
+# cargo test --manifest-path src-tauri/Cargo.toml -p kareero --lib -- --ignored <name>.
 src-tauri/src/packet_tests.rs::retain_synthetic_word_documents
 
 # Needs the native test program built on the same computer. Run by hand with
@@ -205,10 +221,6 @@ tests/application-delivery/test_controlled_receiver.py::KAREERO_TEST_PACKET_BINA
 tests/application-delivery/test_controlled_receiver.py::local TLS fixture requires OpenSSL
 tests/retained-cv/test_qualify_retained_cv.py::pdftotext
 tests/retained-cv/test_qualify_retained_cv.py::portable platform refusal applies outside Windows
-
-# Ignored on Windows only; the hosted Linux job runs it. The saved CV was made on Linux, and
-# the app accepts an edited CV only if the Word file it makes again is the same byte for byte.
-src-tauri/src/campaign_materials/earlier_documents_tests.rs::an_edited_cv_and_letter_open_with_the_same_words
 
 # Ignored on Windows only; the hosted Linux job runs them. The kept stores were made on Linux and
 # hold Word files as Linux writes them, which name the kind of system which wrote them.

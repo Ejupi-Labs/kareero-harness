@@ -12,6 +12,7 @@ use std::{
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 pub(crate) mod graphical_cv;
+pub(crate) mod same_parts;
 pub(crate) mod with_contact_details;
 
 #[derive(Serialize, Debug)]

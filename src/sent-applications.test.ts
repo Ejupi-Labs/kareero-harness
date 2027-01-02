@@ -138,6 +138,30 @@ describe('sent applications under Today, Applications', () => {
     expect(document.activeElement?.textContent).toBe('Applications');
   });
 
+  it('names below a list what it leaves out', async () => {
+    const page = view(() => ({ ...rows, importedHistory: true, ownReports: true }));
+    await page.open();
+    const lines = [...page.root.querySelectorAll('.application-followup > p')].map(node => node.textContent);
+    expect(lines).toEqual(['Your imported application history is not part of this list.',
+      'Applications which you reported yourself are not part of this list.']);
+    expect(page.root.querySelectorAll('.application-list li')).toHaveLength(3);
+    await page.press('Open imported application history');
+    expect(document.activeElement?.textContent).toBe('Imported application history');
+  });
+
+  it('opens Settings from the imported history and returns to the list', async () => {
+    const page = view(() => ({ applications: [], unreadableGoals: [], importedHistory: true }));
+    await page.open();
+    await page.press('Open imported application history');
+    page.root.querySelector<HTMLButtonElement>('[data-action="settings"]')!.click();
+    await flush();
+    expect(document.activeElement?.textContent).toBe('Settings');
+    page.root.querySelector<HTMLButtonElement>('[data-action="back-settings"]')!.click();
+    await flush();
+    expect(page.main()).toContain('Your imported application history is not part of this list.');
+    expect(document.activeElement?.textContent).toBe('Applications');
+  });
+
   it('keeps the list beside a test portal history which cannot be read', async () => {
     const page = view(() => rows, undefined, { testPortalUnreadable: true });
     await page.open();

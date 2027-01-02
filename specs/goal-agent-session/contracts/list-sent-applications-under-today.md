@@ -13,6 +13,17 @@ When every Gmail and browser record was read, none is listed and no test portal 
 - An imported application history with at least one record which is not only a contact: the page says that it is not part of this list and offers **Open imported application history**, which opens Career documents with the focus on that history. Back from there returns to Applications.
 - Applications which I reported myself: the page says that they are not part of this list, and that to read one I go back to Today, open its goal and choose **Application history** beside the listing. Their records stay with their owner, so this page only asks whether a report file is there. A file which holds only withdrawn reports or an unfinished first save counts too.
 
+## Below a list
+
+When anything is listed, or something cannot be read, the same two records are named below the list, each in one short line, when there is one:
+
+- **Your imported application history is not part of this list.**, with **Open imported application history** as on the empty list.
+- **Applications which you reported yourself are not part of this list.**
+
+## Settings from Career documents
+
+Settings at the top opens Settings also from the Career documents page which was opened from Applications, as it does from other pages. Typed history drafts are asked about first. Back from that Settings page returns to Applications.
+
 ## What is listed
 
 | Application | Listed when | Confirmed when |
@@ -33,7 +44,7 @@ Each row has one button, with the words the packet pages use for the same places
 - An automatic approval: **Open Manage Gmail approvals** of that goal.
 - A browser form: **Open that browser form**. The browser form page of its saved documents opens, with **Back to applications**. When the saved documents cannot be read, the list stays and says that Kareero could not open that browser form. **Open Applications** on that page closes it and shows the list.
 
-Manage Gmail approvals shows at most the latest twenty revoked approvals of a goal and the latest twenty attempts of each approval. An older automatic application is still listed here, and the page which its button opens may not show it.
+Manage Gmail approvals shows the latest twenty revoked approvals of a goal, and also every revoked approval for one employer whose board is still held, however old. It shows the latest twenty attempts of each approval. An older automatic application is still listed here, and the page which its button opens may not show it.
 
 Because browser forms are now listed, the sentences which named a browser form as one which no list shows say that it is listed under Today, Applications.
 
@@ -51,4 +62,4 @@ Each offers **Try reading applications again**. The test portal attempts and thi
 
 ## Verification
 
-Native tests save, in two goals, a sent and an unconfirmed reviewed email, and check the rows, their states and that reading leaves every saved file as it was; they cover one unreadable goal, an unreadable history, an unreadable test portal history, the test portal with and without a pairing, the two records which the empty list names, an email which is being sent and an automatic attempt which was not sent. The journeys of an automatic approval and of a submitted browser form check that each appears with its state. Interface tests drive the list, each button, the focus after it, each unreadable case, the empty list with each of its sentences and **Open Applications** on a browser form page opened from the list.
+Native tests save, in two goals, a sent and an unconfirmed reviewed email, and check the rows, their states and that reading leaves every saved file as it was; they cover one unreadable goal, an unreadable history, an unreadable test portal history, the test portal with and without a pairing, the two records which the empty list names, an email which is being sent and an automatic attempt which was not sent. The journeys of an automatic approval and of a submitted browser form check that each appears with its state. Interface tests drive the list, each button, the focus after it, each unreadable case, the empty list with each of its sentences and **Open Applications** on a browser form page opened from the list, the two lines below a list, and Settings from the imported history and back.
