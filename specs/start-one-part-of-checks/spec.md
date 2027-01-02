@@ -13,7 +13,7 @@ A work branch usually changes one area, while a manual start of the Checks workf
 | `windows` | `windows-arm64`, `windows-script-tests` |
 | `accounts` | `applicant-account-programs`, `applicant-account-part`, `applicant-account` |
 | `interface` | `interface-tests-linux`, `every-test-is-run` |
-| `others` | `linux-installed-applicant`, `script-tests`, `retained-cv-tests`, `ordinary-saved-pages-arm64` |
+| `others` | `linux-installed-applicant`, `script-tests`, `retained-cv-files`, `retained-cv-tests`, `ordinary-saved-pages-arm64` |
 
 - A job which is not needed for a change is left out of a pull request or a push, and a push to main whose tree already passed leaves out every job, as [these rules](../run-checks-which-see-the-change/spec.md) say. A manual start is not narrowed by it.
 - When the account parts are not asked for, their closing job is skipped. When they are, it still always runs and fails unless every part succeeded.

@@ -9,7 +9,7 @@ Most of that build is the application's own code: its library test program alone
 - One job of a run, `applicant-account-programs`, builds the two test programs of the account parts: the ordinary one and the one with protected employer discovery. It checks the list of account cases before it builds, and the exact features of each program afterwards.
 - It hands each program to the later jobs of the same run as an artifact, kept for one day, and states its SHA-256 as an output of the job. The digest does not travel inside the artifact.
 - Each part takes only the program it runs and compares its SHA-256 with that output before it installs it. A missing or different digest fails the part.
-- It builds without debug information, which no account case reads, so the programs are smaller and quicker to build.
+- It builds without debug information, which no account case reads. The programs are smaller, are built faster and also start faster, which the account tests feel, because they start many processes and take the SHA-256 of the running program. Putting the debug information back costs time in every part, not only in the build.
 - The build job and the parts run on the same system image name, and the parts install the same system packages as before.
 
 ## What is not shared
@@ -22,7 +22,7 @@ Most of that build is the application's own code: its library test program alone
 
 - A manual start of the `accounts` part runs the build job and the parts, and needs no other part.
 - The parts run only after the build job succeeded. When it did not, they are skipped and their closing job fails.
-- Each download of system packages in the Checks workflow has a time limit of five minutes and is tried a second time. The installation from the downloaded files is never cut short.
+- Each download of system packages in the Checks workflow has a time limit of five minutes and is tried a second time. A package list which could not be read counts as a failed download of the lists. The installation from the downloaded files is never cut short.
 
 ## Acceptance and verification
 
@@ -41,3 +41,7 @@ Most of that build is the application's own code: its library test program alone
 The parts start later than before, because they wait for the build of both programs. A run therefore saves computer minutes more than waiting time. In one hosted run of each, the account jobs together took 111 minutes before and 42 after, and every part reported the same cases.
 
 A job which is run again by itself takes the program which its run built. Running the whole workflow again builds the programs again.
+
+The programs are kept for one day. A part which is started again after that day fails at the download, however often it is tried: the whole run is then started again.
+
+The time limit and the second try cover the Checks workflow only. The jobs of the Ubuntu desktop workflow which run for every pull request still install packages without them, so a hanging package mirror can hold a pull request up there.
