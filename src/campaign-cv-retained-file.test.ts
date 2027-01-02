@@ -665,9 +665,11 @@ it.each(entries)('saves and reopens separate Plain and two-column versions of th
       expect(words).toContain(paragraph.text);
       const readWords = () => [...comparison()!.querySelectorAll('.cv-layout-sheet [data-layout-paragraph]')]
         .map(row => row.textContent);
-      const open = () => {
+      const open = async () => {
         opener.focus();
         enter(); enter(false, 'Enter', 'keyup');
+        // The latest wording save is read before the layouts open.
+        await flushRestore();
         expect(comparison()).toBeTruthy();
         expect(comparison()!.contains(document.activeElement)).toBe(true);
         expect(comparison()!.textContent).toContain('Saved revision 3');
@@ -702,12 +704,13 @@ it.each(entries)('saves and reopens separate Plain and two-column versions of th
           byteLength: 4157, contentDigest: '8'.repeat(64), state: 'reviewed', document: null, origin: null } satisfies GraphicalReview;
       };
 
-      open();
+      await open();
       const graphical = [...comparison()!.querySelectorAll<HTMLInputElement>('input[type=radio]')]
         .find(radio => radio.labels?.[0]?.textContent?.trim() === 'Graphical')!;
       graphical.click();
       change('Section placement', '1');
-      expect(f.requests.slice(2)).toEqual(afterRecovery);
+      const latestWording = ['campaign_cv_wording', { action: 'latest', binding: next.binding }];
+      expect(f.requests.slice(2)).toEqual([...afterRecovery, latestWording]);
       await press('Preview layout');
       expect(readWords()).toEqual(words);
       expect(find('Save this document')).toBeUndefined();
@@ -805,11 +808,12 @@ it.each(entries)('saves and reopens separate Plain and two-column versions of th
       ]);
       back();
       const calls = [...f.requests];
-      open(); back();
-      expect(f.requests).toEqual(calls);
+      await open(); back();
+      expect(f.requests).toEqual([...calls, latestWording]);
       expect(reopened.call.mock.calls.slice(nativeCallsBeforeCompare).map(([name]) => name)).toEqual([
-        previewCommand, photoCommand, graphicalCommand, photoCommand,
+        'campaign_cv_wording', previewCommand, photoCommand, graphicalCommand, photoCommand,
         previewCommand, photoCommand, graphicalCommand, graphicalCommand, graphicalCommand, graphicalCommand, photoCommand,
+        'campaign_cv_wording',
       ]);
       const photos = commands(photoCommand) as { editorId: string }[];
       const first = photos[0].editorId, second = photos[2].editorId;
@@ -972,6 +976,7 @@ it.each(['before review', 'during review', 'between review and save', 'held and 
     const press = async (label: string) => { const node = button(label); expect(node).toBeTruthy(); node.focus(); node.click(); await flushRestore(); return node; };
     const actions = (kind: string) => graphical.mock.calls.map(([input]) => input).filter(input => input.kind === kind);
     cvControl(host, 'compare-layouts').click();
+    await flushRestore();
     const graphicalChoice = [...panel().querySelectorAll<HTMLInputElement>('input[type=radio]')]
       .find(node => node.labels?.[0]?.textContent?.trim() === 'Graphical')!;
     graphicalChoice.click(); await press('Preview layout');

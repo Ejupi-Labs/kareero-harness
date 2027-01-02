@@ -41,7 +41,7 @@ describe('contact details page', () => {
     await flush();
     expect([...host.querySelectorAll('input')].map(input => input.value)).toEqual(['', '', '', '', '', '', '']);
     expect(host.textContent).toContain('Your name and the ways an employer can reach you stay on this device.');
-    expect(host.textContent).not.toMatch(/\bCV\b|letter|document/iu);
+    expect(host.textContent).toContain('Kareero puts them on the CVs and letters it prepares from now on, so they go with each one you send. A field you leave empty is left off.');
     expect(focused()).toBe('heading');
     expect(page.unsaved()).toBe(false);
     expect(v.save).not.toHaveBeenCalled();

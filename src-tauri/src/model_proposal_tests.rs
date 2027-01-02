@@ -427,3 +427,21 @@ fn offered_phrases_observe_the_same_word_boundaries_as_returned_citations() {
         assert_eq!(labels.contains("3=ops 4=internship"), has_complete_phrase);
     }
 }
+
+#[test]
+fn no_role_proposal_request_holds_the_contact_details() {
+    let dir = profile();
+    crate::contact_details::marker::save(dir.path());
+    let mut replies = metadata("test-local");
+    replies.extend(metadata("test-local"));
+    replies.push(("/v1/chat/completions?autoload=false",json!({"model":"test-local","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":r#"{"choice":[2,2]}"#}}]})));
+    let (port, server) = serve(replies);
+    let model = runtime(ModelServer::new(port).unwrap().inspect()).unwrap();
+    store_choice(dir.path(), FIRST, model).unwrap();
+    let reviews = ModelReviews::default();
+    let review = reviews.prepare(dir.path(), FIRST, true).unwrap();
+    runtime(generate(dir.path(), &reviews, FIRST, &review.review_id)).unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    crate::contact_details::marker::assert_absent(&requests[0].to_string());
+}
