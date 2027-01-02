@@ -224,6 +224,40 @@ fn a_new_catalog_is_published_at_format_two_and_saves_durably() {
     assert_eq!((number(24), number(60)), (1, 2));
 }
 
+/// A process which starts holds a copy of the lock until its own program
+/// begins, so a busy lock is tried again for a short time.
+#[test]
+fn a_lock_which_is_held_for_a_moment_is_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    add(profile, "Candidate").unwrap();
+    let lock = || {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(folder(profile).join(LEASE))
+            .unwrap();
+        file.lock().unwrap();
+        file
+    };
+    let held = lock();
+    let released = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        drop(held);
+    });
+    assert!(Store::open(profile, true).is_ok(), "not waited for");
+    released.join().unwrap();
+
+    // One which stays held is refused, and nothing is changed.
+    let _held = lock();
+    let left = files(profile);
+    assert!(matches!(
+        Store::open(profile, true),
+        Err(Failure::Unavailable)
+    ));
+    assert!(files(profile) == left, "a refused opening wrote");
+}
+
 #[test]
 fn a_removed_password_leaves_no_bytes_in_the_catalog() {
     let dir = tempfile::tempdir().unwrap();

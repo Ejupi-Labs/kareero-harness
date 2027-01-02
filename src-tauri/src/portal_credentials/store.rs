@@ -11,10 +11,12 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DATABASE: &str = "credentials.sqlite3";
 const LEASE: &str = "credentials.lock";
+/// How long the tries to take a busy lock go on.
+const LEASE_WAIT: Duration = Duration::from_millis(500);
 const STORE: OrdinaryStore<'static> = OrdinaryStore {
     folder: "portal-credentials",
     file_name: DATABASE,
@@ -171,8 +173,20 @@ fn acquire(root: &Path) -> Result<(File, StoreFile)> {
     {
         return Err(Failure::Unavailable);
     }
-    handle.try_lock().map_err(|_| Failure::Unavailable)?;
-    Ok((handle, bound))
+    // A child process which is starting holds a copy of the lock for a moment.
+    let mut deadline = None;
+    loop {
+        match handle.try_lock() {
+            Ok(()) => return Ok((handle, bound)),
+            Err(fs::TryLockError::WouldBlock)
+                if Instant::now()
+                    < *deadline.get_or_insert_with(|| Instant::now() + LEASE_WAIT) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return Err(Failure::Unavailable),
+        }
+    }
 }
 
 impl Store {
