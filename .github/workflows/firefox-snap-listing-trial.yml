@@ -234,7 +234,7 @@ jobs:
                           "devtools.console.stdout.content": True,
                           "extensions.logging.enabled": True,
                       }.items()))
-                  env = {**os.environ, "MOZ_LOG": "NativeMessagingPortal:5,NativeMessaging:5"}
+                  env = {**os.environ, "MOZ_LOG": "NativeMessagingPortal:5,NativeMessaging:5", "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"}
                   self.process = background(
                       [self.binary, "--new-instance", "--profile", str(self.profile), "--marionette",
                        "-remote-allow-system-access"], self.log, env)
