@@ -149,6 +149,8 @@ pub(super) struct SeparateApplicantIntent {
     first_use_spent: AtomicBool,
     /// A confirmation of this review may have stored something.
     may_have_written: AtomicBool,
+    /// It may have created the control directory, and stored something in it.
+    may_have_created_control: AtomicBool,
     /// The admitted confirmation has returned and can no longer commit.
     returned: AtomicBool,
     /// Why that confirmation was refused, as far as it is known.
@@ -241,6 +243,7 @@ impl SeparateApplicantIntent {
             writing_root: Mutex::new(None),
             first_use_spent: AtomicBool::new(false),
             may_have_written: AtomicBool::new(false),
+            may_have_created_control: AtomicBool::new(false),
             returned: AtomicBool::new(false),
             refused_by: Mutex::new(None),
             stored_nothing: Mutex::new(None),
@@ -281,11 +284,11 @@ impl SeparateApplicantIntent {
         Some(cause)
     }
 
-    /// Whether the returned confirmation wrote nothing and yet a setup is
-    /// stored, which another owner must then have made.
+    /// Whether the returned confirmation wrote nothing into a control
+    /// directory and yet one is there, which another owner must then have made.
     fn set_up_elsewhere(&self, config: &Path) -> bool {
         self.returned_unsettled()
-            && !self.may_have_written.load(Ordering::Acquire)
+            && !self.may_have_created_control.load(Ordering::Acquire)
             && matches!(enrollment_directory_recorded(config), Ok(true))
     }
 }
@@ -619,6 +622,13 @@ impl HeldApplicantReview for NamedRegistryPreparation<'_, '_> {
             .proposal
             .intent
             .may_have_written
+            .store(true, Ordering::Release);
+    }
+    fn note_control_directory_creation(&self) {
+        self.confirmation
+            .proposal
+            .intent
+            .may_have_created_control
             .store(true, Ordering::Release);
     }
     fn hold_published_effect(
@@ -1166,7 +1176,12 @@ impl ApplicantSetupReviews {
                 return NamedEnrollmentResult::NotSetUp { review_id, cause };
             }
             return match enrollment_directory_recorded(config) {
-                Ok(true) if original.intent.may_have_written.load(Ordering::Acquire) => {
+                Ok(true)
+                    if original
+                        .intent
+                        .may_have_created_control
+                        .load(Ordering::Acquire) =>
+                {
                     NamedEnrollmentResult::Unfinished { review_id }
                 }
                 Ok(true) => NamedEnrollmentResult::Held,

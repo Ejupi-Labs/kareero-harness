@@ -26,6 +26,8 @@ mod unused_pages;
 use journal::Snapshot;
 pub(super) use recipe::{Decision, Evidence};
 use recipe::{Mode, Photo, Square, StoredPhoto};
+#[cfg(test)]
+pub(crate) use unused_pages::answer_free_room;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -494,13 +496,25 @@ fn fill_unused_pages(reviews: &Reviews, root: &Path) -> Result<(), Error> {
     if read_with_store(root, |db, _| unused_pages::wanted(db))? != Some(true) {
         return Ok(());
     }
-    for step in [unused_pages::fill, unused_pages::remove_one] {
-        while in_one_save(root, step)? {
-            std::thread::sleep(BETWEEN_SAVES);
+    // The rows which were added leave again, also when no more could be.
+    let filled = save_until_done(root, |db| unused_pages::fill(db, root));
+    save_until_done(root, unused_pages::remove_one)?;
+    filled
+}
+
+/// Saves of the same kind, until one tells that no other follows.
+fn save_until_done(
+    root: &Path,
+    step: impl Fn(&Connection) -> Result<bool, Error>,
+) -> Result<(), Error> {
+    let result = loop {
+        match in_one_save(root, &step) {
+            Ok(true) => std::thread::sleep(BETWEEN_SAVES),
+            other => break other.map(drop),
         }
-        std::thread::sleep(BETWEEN_SAVES);
-    }
-    Ok(())
+    };
+    std::thread::sleep(BETWEEN_SAVES);
+    result
 }
 
 /// Delete what is kept for a removal. Without this, Undo keeps working and the

@@ -540,6 +540,7 @@ ENROLLMENT_ACCOUNT = {
         "restoring_a_substituted_pair_at_the_binding_header_cut_cannot_settle",
     ),
     "applicant_enrollment_review::owner::consent::tests::refused_confirmation::": (
+        "a_confirmation_which_made_only_the_application_folder_is_held_by_another_setup",
         "a_held_lock_stores_nothing_and_the_review_can_be_confirmed_or_replaced",
         "a_refused_file_watch_stores_nothing_and_the_same_review_can_be_confirmed",
         "a_refused_review_claims_nothing_after_another_owner_set_up",
@@ -547,6 +548,7 @@ ENROLLMENT_ACCOUNT = {
         "a_setup_made_between_admission_and_lock_holds_the_other_review",
         "check_confirms_an_unanswered_enrollment_without_preparing_writing_storage",
         "check_finds_nothing_stored_after_only_the_application_folder_was_made",
+        "check_holds_after_another_owner_set_up_beyond_the_application_folder",
         "check_says_unfinished_after_a_refusal_which_followed_the_first_write",
     ),
     SETTLEMENT: (

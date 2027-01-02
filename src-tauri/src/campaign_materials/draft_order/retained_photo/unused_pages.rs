@@ -4,10 +4,13 @@
 use super::Error;
 use crate::{campaign_materials::storage_schema, sqlite_header};
 use rusqlite::{Connection, params};
+use std::path::Path;
 use uuid::Uuid;
 
 /// The most one save fills.
 const PORTION: i64 = 8 * 1024 * 1024;
+/// What one save fills on a disk without room for that.
+const SMALL_PORTION: i64 = 1024 * 1024;
 /// Stands where a photo row names its CV, so no CV owns a row of zeros.
 const FILLING: &str = "blank";
 
@@ -92,8 +95,79 @@ fn bytes_for(db: &Connection, pages: i64) -> Result<i64, Error> {
     Ok(pages.saturating_mul(size - 4).max(size))
 }
 
-/// One save which fills unused pages. Tells whether another one follows.
-pub(super) fn fill(db: &Connection) -> Result<bool, Error> {
+#[cfg(test)]
+thread_local! {
+    /// What a test says the disk has free, one answer for each question. The
+    /// last one stays.
+    static ANSWERS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn answer_free_room(answers: &[u64]) {
+    ANSWERS.with_borrow_mut(|kept| *kept = answers.to_vec());
+}
+
+/// The bytes which the disk of this folder still takes from this account.
+fn free_room(folder: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(answer) = ANSWERS.with_borrow_mut(|kept| {
+        if kept.len() > 1 {
+            Some(kept.remove(0))
+        } else {
+            kept.first().copied()
+        }
+    }) {
+        return Some(answer);
+    }
+    system_free_room(folder)
+}
+
+#[cfg(unix)]
+fn system_free_room(folder: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut found = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: the path ends with a zero byte and the answer has its place.
+    if unsafe { libc::statvfs(path.as_ptr(), found.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded, so it filled the answer.
+    let found = unsafe { found.assume_init() };
+    // The two numbers are narrower on some systems.
+    #[allow(clippy::unnecessary_cast)]
+    Some((found.f_bavail as u64).saturating_mul(found.f_frsize as u64))
+}
+
+#[cfg(windows)]
+fn system_free_room(folder: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut room = 0;
+    // SAFETY: the path ends with a zero and only the first number is asked for.
+    let found = unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut room,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (found != 0).then_some(room)
+}
+
+/// Taking a row out again first keeps a copy of it in the save journal, so a
+/// portion is added only when the disk has room for twice its size.
+fn portion_with_room(folder: &Path) -> Option<i64> {
+    let room = free_room(folder)?;
+    [PORTION, SMALL_PORTION]
+        .into_iter()
+        .find(|portion| room >= 2 * portion.unsigned_abs())
+}
+
+/// One save which fills unused pages of the store in `folder`. Tells whether
+/// another one follows, and fails when the disk has no room for one.
+pub(super) fn fill(db: &Connection, folder: &Path) -> Result<bool, Error> {
     let unused = number(db, "freelist_count")?;
     if unused == 0 {
         return Ok(false);
@@ -118,12 +192,13 @@ pub(super) fn fill(db: &Connection) -> Result<bool, Error> {
         execute("DROP TABLE cv_unused_pages")?;
         return Ok(false);
     }
+    let portion = portion_with_room(folder).ok_or(Error::StoreUnavailable)?;
     db.execute(
         "INSERT INTO cv_photo_assets(asset,draft,rgb) VALUES(?1,?2,zeroblob(?3))",
         params![
             Uuid::new_v4().to_string(),
             FILLING,
-            bytes_for(db, unused)?.min(PORTION)
+            bytes_for(db, unused)?.min(portion)
         ],
     )
     .map_err(|_| Error::StoreUnavailable)?;

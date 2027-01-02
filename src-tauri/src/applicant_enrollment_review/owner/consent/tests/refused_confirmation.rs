@@ -322,3 +322,47 @@ fn a_setup_made_between_admission_and_lock_holds_the_other_review() {
     assert!(matches!(result, NamedEnrollmentResult::Held) && setup.is_none());
     assert_held(&first, &location, &config, id);
 }
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn check_holds_after_another_owner_set_up_beyond_the_application_folder() {
+    let (location, config) = isolated_application_paths();
+    assert!(!config.exists());
+    let first = ApplicantSetupReviews::default();
+    let second = ApplicantSetupReviews::default();
+    let (_, id) = begin_for_writing(&first, &location, &config);
+    let mut busy = None;
+    let (result, _) = first.confirm_named_with_fresh_proof(&config, &location, id, true, |cut| {
+        if cut == Cut::BeforeControlDirectory {
+            busy = Some(hold_lock(&config));
+        }
+    });
+    drop(busy);
+    assert!(matches!(result, NamedEnrollmentResult::Pending { .. }));
+    assert!(refused(
+        first.check_named(&config, &location, id),
+        SetupRefusal::Busy
+    ));
+    let (_, other) = begin_for_writing(&second, &location, &config);
+    assert_confirms(&second, &location, &config, other);
+    assert_held(&first, &location, &config, id);
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn a_confirmation_which_made_only_the_application_folder_is_held_by_another_setup() {
+    let (location, config) = isolated_application_paths();
+    assert!(!config.exists());
+    let first = ApplicantSetupReviews::default();
+    let second = ApplicantSetupReviews::default();
+    let (_, id) = begin_for_writing(&first, &location, &config);
+    let (result, setup) =
+        first.confirm_named_with_fresh_proof(&config, &location, id, true, |cut| {
+            if cut == Cut::BeforeControlDirectory {
+                let (_, other) = begin_for_writing(&second, &location, &config);
+                assert_confirms(&second, &location, &config, other);
+            }
+        });
+    assert!(matches!(result, NamedEnrollmentResult::Held) && setup.is_none());
+    assert_held(&first, &location, &config, id);
+}

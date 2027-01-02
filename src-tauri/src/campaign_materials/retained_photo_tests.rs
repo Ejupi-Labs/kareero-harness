@@ -1424,6 +1424,132 @@ fn many_unused_pages_are_filled_in_several_saves_and_the_filling_leaves_again() 
     });
 }
 
+/// The rows which a filling added and did not take out again.
+fn rows_of_zeros(root: &Path) -> u32 {
+    let db = rusqlite::Connection::open(root.join(crate::campaign_materials::FILE)).unwrap();
+    db.query_row(
+        "SELECT count(*) FROM cv_photo_assets WHERE draft='blank'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_start_takes_out_the_rows_of_a_stopped_filling_when_nothing_else_is_left_to_fill() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let current = confirm(&editor, &editor.open(), FIRST_PICTURE);
+        let bound = store(root, true).unwrap().unwrap();
+        bound
+            .db
+            .execute(
+                "INSERT INTO cv_photo_assets(asset,draft,rgb) VALUES(?1,'blank',zeroblob(9000))",
+                [Uuid::new_v4().to_string()],
+            )
+            .unwrap();
+        drop(bound);
+        assert_eq!(rows_of_zeros(root), 1);
+        retained_photo::clear_leftovers(&Reviews::default(), root);
+        assert_eq!(rows_of_zeros(root), 0);
+        assert_eq!(kept_pictures(root).len(), 1);
+        assert_eq!(editor.open(), current);
+    });
+}
+
+#[test]
+fn a_filling_takes_small_portions_with_little_room_and_waits_without_room() {
+    const MB: u64 = 1024 * 1024;
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        confirm(&editor, &editor.open(), FIRST_PICTURE);
+        leave_unused_pages(root, b"never saved. ", 4 * 1024 * 1024, false);
+        let start = || retained_photo::clear_leftovers(&Reviews::default(), root);
+
+        // Less than twice the small portion: nothing is added.
+        retained_photo::answer_free_room(&[2 * MB - 1]);
+        let before = saves(root);
+        start();
+        assert_eq!(saves(root), before);
+        assert_eq!(rows_of_zeros(root), 0);
+        assert!(holds_pixels(root, b"never saved. "));
+
+        // The room ends after one portion, which leaves again.
+        retained_photo::answer_free_room(&[2 * MB, 0]);
+        start();
+        assert_eq!(saves(root), before + 2);
+        assert_eq!(rows_of_zeros(root), 0);
+        assert!(holds_pixels(root, b"never saved. "));
+
+        retained_photo::answer_free_room(&[3 * MB]);
+        let before = saves(root);
+        start();
+        // At least three portions of 1 MB, and one save for each row which leaves.
+        assert!(saves(root) >= before + 6);
+        assert_eq!(rows_of_zeros(root), 0);
+        assert!(!holds_pixels(root, b"never saved. "));
+        retained_photo::answer_free_room(&[]);
+    });
+}
+
+#[test]
+fn a_filling_which_had_to_wait_follows_the_next_change() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let current = confirm(&editor, &editor.open(), FIRST_PICTURE);
+        leave_unused_pages(root, b"never saved. ", 4 * 1024 * 1024, false);
+        retained_photo::answer_free_room(&[0]);
+        // A change which names an edit that does not exist is refused.
+        let unknown = json!({"generation":Uuid::new_v4()});
+        assert!(
+            editor
+                .change(&unknown, Uuid::new_v4(), json!({"kind":"remove"}))
+                .is_err()
+        );
+        assert!(holds_pixels(root, b"never saved. "));
+        retained_photo::answer_free_room(&[]);
+        remove(&editor, &current);
+        assert!(!holds_pixels(root, b"never saved. "));
+        assert_eq!(rows_of_zeros(root), 0);
+    });
+}
+
 #[test]
 fn a_photo_change_leaves_the_older_pictures_of_an_earlier_version_to_the_clean_up() {
     tauri::async_runtime::block_on(async {

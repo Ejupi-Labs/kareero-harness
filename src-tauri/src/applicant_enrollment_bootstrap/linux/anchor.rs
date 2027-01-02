@@ -73,6 +73,9 @@ pub(crate) trait HeldApplicantReview {
     /// The next step may create the first missing folder of the control route.
     /// Until this is told, the confirmation has stored nothing.
     fn note_first_write(&self) {}
+    /// The next step may create the control directory. Until this is told, the
+    /// confirmation has written nothing into one.
+    fn note_control_directory_creation(&self) {}
     fn hold_control_publication(&self) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
         Some(Box::new(()))
     }
@@ -901,7 +904,11 @@ fn hold_below_home<'a>(
         allow_new,
         preprovisioned_workspace,
         scope.as_ref(),
-        &mut claim,
+        &mut || {
+            claim()?;
+            scope.note_control_directory_creation();
+            Ok(())
+        },
     )?;
     path.recheck()?;
     scope.observe_original(path.last(), false)?;
