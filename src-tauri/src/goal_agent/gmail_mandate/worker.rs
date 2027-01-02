@@ -3315,7 +3315,7 @@ pub(crate) mod tests {
             // The next vacancy is served, and the one passed by is not read again.
             let ready = next_ready(root, at).unwrap().unwrap();
             assert_eq!(ready.assessment_id, second);
-            let (turn, reads) = turn_reading(root, &sent, at, || unreachable_source()).await;
+            let (turn, reads) = turn_reading(root, &sent, at, unreachable_source).await;
             assert_eq!(turn["status"], "uncertain", "{turn}");
             assert_eq!(reads, 0);
             // The list survives the later check, and the one on it is not served
@@ -3332,7 +3332,7 @@ pub(crate) mod tests {
                 next_ready(root, later).unwrap().unwrap().assessment_id,
                 first
             );
-            let (turn, reads) = turn_reading(root, &sent, later, || unreachable_source()).await;
+            let (turn, reads) = turn_reading(root, &sent, later, unreachable_source).await;
             assert_eq!(turn["status"], "connector_accepted", "{turn}");
             assert_eq!(reads, 0);
             assert_eq!(
