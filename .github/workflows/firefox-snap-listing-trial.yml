@@ -33,7 +33,7 @@ jobs:
           echo '--- snaps before'; snap list || true
           echo '--- browsers before'; command -v firefox || true; dpkg -l 'firefox*' 2>/dev/null | grep '^ii' || true
           bash tools/install_packages.sh xvfb openbox xdotool dbus-user-session xdg-desktop-portal xdg-desktop-portal-gtk \
-            at-spi2-core python3-gi gir1.2-atspi-2.0 strace build-essential
+            at-spi2-core python3-gi gir1.2-atspi-2.0 strace build-essential x11-utils
           snap list firefox >/dev/null 2>&1 || sudo snap install firefox
           echo '--- versions'
           snap version
