@@ -487,10 +487,11 @@ def firefox_version(folder):
 
 def ordinary_copy(browser, system):
     """The folder of a copy which is not in a sandbox, and the folder of a
-    Firefox which is too old for the add-on. Either can be None."""
+    Firefox which is too old for the add-on. Either can be None. A file which
+    cannot be looked at is not there: this never stops a command."""
     if browser != "firefox":
         programs = (system / name for name in CHROMIUM_PROGRAMS[browser])
-        return next((program.parent for program in programs if program.is_file()), None), None
+        return next((program.parent for program in programs if os.path.isfile(program)), None), None
     folders = [library.parent for pattern in ("usr/lib*/firefox*/libxul.so", "opt/firefox*/libxul.so")
                for library in sorted(system.glob(pattern))]
     # Mozilla's archive can be anywhere. Its guide links the program into PATH.
@@ -498,7 +499,7 @@ def ordinary_copy(browser, system):
         program = shutil.which(command)
         if program:
             folder = Path(os.path.realpath(program)).parent
-            if (folder / "libxul.so").is_file():
+            if os.path.isfile(folder / "libxul.so"):
                 folders.append(folder)
     old = None
     for folder in folders:
