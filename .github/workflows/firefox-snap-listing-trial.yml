@@ -1,0 +1,596 @@
+name: Firefox Snap listing trial
+
+# Temporary. It answers one question: does a listing sent from the Firefox Snap of
+# Ubuntu arrive in the Browser inbox? All listing data is invented.
+on:
+  push:
+    branches: [check/firefox-snap-trial]
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    name: Send invented listings from the Firefox Snap
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          repository: Ejupi-Labs/kareero-browser-extension
+          ref: be8540701b43b7d140137d358da29d48a69cf518
+          path: browser-extension
+      - name: Record the computer and install what a desktop session needs
+        run: |
+          cat /etc/os-release; uname -srm
+          echo '--- snaps before'; snap list || true
+          echo '--- browsers before'; command -v firefox || true; dpkg -l 'firefox*' 2>/dev/null | grep '^ii' || true
+          bash tools/install_packages.sh xvfb openbox xdotool dbus-user-session xdg-desktop-portal xdg-desktop-portal-gtk \
+            at-spi2-core python3-gi gir1.2-atspi-2.0 strace build-essential
+          snap list firefox >/dev/null 2>&1 || sudo snap install firefox
+          echo '--- versions'
+          snap version
+          snap list firefox
+          snap connections firefox | grep -E 'desktop|home|Interface' || true
+          dpkg-query -W -f='${Package} ${Version}\n' xdg-desktop-portal 'xdg-desktop-portal-*' xdg-permission-store xdg-document-portal 2>/dev/null | sort -u
+          grep -l . /usr/share/xdg-desktop-portal/portals/*.portal
+      - name: Build the receiver and the paired add-on, and pair Firefox with the real tool
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          (cd src-tauri && cargo build --locked -p listing-inbox --bin kareero-listing-host)
+          # Reads and files the waiting listing with the crate's own code. Only this run has it.
+          mkdir -p src-tauri/crates/listing-inbox/examples
+          cat > src-tauri/crates/listing-inbox/examples/trial_inbox.rs <<'RUST'
+          use listing_inbox::Inbox;
+
+          fn main() {
+              let mut arguments = std::env::args().skip(1);
+              let inbox = Inbox::new(arguments.next().expect("data folder"));
+              let file = arguments.next().as_deref() == Some("file");
+              match inbox.pending().expect("read the inbox") {
+                  None => println!("waiting: none"),
+                  Some(saved) => {
+                      println!("waiting: {}", serde_json::to_string(&saved).expect("json"));
+                      if file {
+                          inbox
+                              .assign(
+                                  &saved.commit_receipt_id,
+                                  &saved.operation_id,
+                                  &saved.payload_sha256,
+                                  "00000000-0000-4000-8000-000000000001",
+                              )
+                              .expect("file the listing under an invented goal");
+                          println!("filed under an invented goal");
+                      }
+                  }
+              }
+          }
+          RUST
+          (cd src-tauri && cargo build --locked -p listing-inbox --example trial_inbox)
+          mkdir -p "$HOME/kareero-trial"
+          cp src-tauri/target/debug/examples/trial_inbox "$HOME/kareero-trial/trial_inbox"
+          pwsh -NoProfile -File browser-extension/tools/package.ps1 -OutputDirectory "$HOME/kareero-trial/packages" -FirefoxDelivery
+          sha256sum "$HOME/kareero-trial/packages/kareero-firefox-paired.xpi" src-tauri/target/debug/kareero-listing-host
+          ls -ld "$HOME" "$HOME/.mozilla" "$HOME/.local" "$HOME/.local/share" 2>/dev/null || true
+          python3 tools/pair_listing_browser.py install --browser firefox --host "$PWD/src-tauri/target/debug/kareero-listing-host"
+          cat "$HOME/.mozilla/native-messaging-hosts/com.ejupilabs.kareero.listing.json"
+          ls -l "$HOME/.local/share/com.ejupilabs.kareero" "$HOME/.local/share/com.ejupilabs.kareero/native-messaging"
+      - name: Fetch the ordinary Firefox used as the control
+        run: |
+          version=$(snap list firefox | awk 'NR==2 {print $2}' | sed 's/-[0-9]*$//')
+          echo "control version: $version"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/firefox.tar.xz" \
+            "https://ftp.mozilla.org/pub/firefox/releases/$version/linux-x86_64/en-US/firefox-$version.tar.xz"
+          mkdir -p "$HOME/firefox-archive" && tar -xJf "$RUNNER_TEMP/firefox.tar.xz" -C "$HOME/firefox-archive"
+          "$HOME/firefox-archive/firefox/firefox" --version
+      - name: Send listings in a desktop session with the portal running
+        run: |
+          cat > "$HOME/kareero-trial/trial.py" <<'PYTHON'
+          import json, os, re, shutil, socket, sqlite3, subprocess, sys, time, traceback, urllib.request
+          from pathlib import Path
+
+          HOME = Path(os.environ["HOME"])
+          TRIAL = HOME / "kareero-trial"
+          EXTENSION = Path(os.environ["EXTENSION_SOURCE"])
+          DATA = HOME / ".local/share/com.ejupilabs.kareero"
+          DATABASE = DATA / "browser-listings.sqlite3"
+          PAGE = "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1"
+          WIDGET = "listing-inbox_kareero_org-browser-action"
+          HOST_NAME = "com.ejupilabs.kareero.listing"
+          RESULTS = {}
+          STARTED = time.monotonic()
+
+          def say(*parts):
+              print(f"[{time.monotonic() - STARTED:7.1f}]", *parts, flush=True)
+
+          def run(*command, check=False):
+              done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+              if check and done.returncode:
+                  raise RuntimeError(f"{command}: {done.stderr}")
+              return (done.stdout + done.stderr).strip()
+
+          def background(command, log, env=None):
+              return subprocess.Popen(command, stdout=open(TRIAL / log, "ab"), stderr=subprocess.STDOUT,
+                                      env=env or os.environ.copy(), start_new_session=True)
+
+          def until(what, probe, seconds=30, every=0.5):
+              end = time.monotonic() + seconds
+              while True:
+                  try:
+                      found = probe()
+                  except Exception as error:
+                      found, last = None, error
+                  else:
+                      last = None
+                  if found:
+                      return found
+                  if time.monotonic() > end:
+                      raise RuntimeError(f"Timed out waiting for {what}. {last or ''}")
+                  time.sleep(every)
+
+          # ---- WebDriver through geckodriver, attached to a browser which is already running
+
+          class Driver:
+              def __init__(self, port):
+                  self.base = f"http://127.0.0.1:{port}"
+                  self.process = background(
+                      ["/snap/firefox/current/usr/lib/firefox/geckodriver", "--port", str(port),
+                       "--connect-existing", "--marionette-port", "2828", "--allow-system-access"],
+                      "geckodriver.log")
+                  until("geckodriver", lambda: self.call("GET", "/status"))
+                  self.session = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {}}})["sessionId"]
+
+              def call(self, method, path, body=None):
+                  request = urllib.request.Request(
+                      self.base + path, method=method, headers={"Content-Type": "application/json"},
+                      data=None if body is None else json.dumps(body).encode())
+                  try:
+                      with urllib.request.urlopen(request, timeout=90) as reply:
+                          return json.load(reply)["value"]
+                  except urllib.error.HTTPError as error:
+                      raise RuntimeError(error.read().decode()[:600]) from None
+
+              def post(self, path, body):
+                  return self.call("POST", f"/session/{self.session}{path}", body)
+
+              def chrome(self, script, *args, asynchronous=False):
+                  self.post("/moz/context", {"context": "chrome"})
+                  try:
+                      return self.post("/execute/async" if asynchronous else "/execute/sync",
+                                       {"script": script, "args": list(args)})
+                  finally:
+                      self.post("/moz/context", {"context": "content"})
+
+          def click(x, y, what):
+              say(f"click {what} at {int(x)},{int(y)}")
+              run("xdotool", "mousemove", str(int(x)), str(int(y)))
+              time.sleep(0.2)
+              run("xdotool", "click", "1")
+
+          POPUP_STATE = r"""
+              const [code, done] = arguments;
+              const browser = [...document.querySelectorAll("browser")].find(
+                  b => b.currentURI && b.currentURI.spec.endsWith("/popup.html") && b.getBoundingClientRect().width > 0);
+              if (!browser) { done(null); return; }
+              const manager = browser.messageManager;
+              const name = "trial:" + Math.random();
+              const listener = message => { manager.removeMessageListener(name, listener); done(message.data); };
+              manager.addMessageListener(name, listener);
+              manager.loadFrameScript("data:,(" + encodeURIComponent(code) + ")(" + encodeURIComponent(JSON.stringify(name)) + ")", false);
+          """
+
+          FRAME = r"""(name => {
+              const doc = content.document;
+              const buttons = {};
+              for (const button of doc.querySelectorAll("button")) {
+                  const box = button.getBoundingClientRect();
+                  buttons[button.id] = {
+                      x: content.mozInnerScreenX + box.x + box.width / 2,
+                      y: content.mozInnerScreenY + box.y + box.height / 2,
+                      shown: box.width > 0 && box.height > 0, disabled: button.disabled, label: button.textContent.trim()};
+              }
+              sendAsyncMessage(name, {buttons, text: doc.body ? doc.body.innerText : ""});
+          })"""
+
+          NATIVE_PROBE = r"""(name => {
+              const api = content.wrappedJSObject.browser;
+              const request = new content.wrappedJSObject.Object();
+              request.version = 1; request.kind = "LISTING_SUPPORT"; request.exchangeId = content.crypto.randomUUID();
+              try {
+                  api.runtime.sendNativeMessage("com.ejupilabs.kareero.listing", request).then(
+                      reply => sendAsyncMessage(name, {reply: JSON.stringify(reply)}),
+                      error => sendAsyncMessage(name, {error: String(error && error.message)}));
+              } catch (error) { sendAsyncMessage(name, {thrown: String(error)}); }
+          })"""
+
+          class Browser:
+              def __init__(self, name, binary, profile, port):
+                  self.name, self.binary, self.profile, self.port = name, binary, profile, port
+                  self.log = f"{name}-firefox.log"
+
+              def start(self):
+                  self.profile.mkdir(parents=True, exist_ok=True)
+                  (self.profile / "user.js").write_text("".join(
+                      f'user_pref("{key}", {json.dumps(value)});\n' for key, value in {
+                          "browser.aboutwelcome.enabled": False,
+                          "startup.homepage_welcome_url": "about:blank",
+                          "browser.shell.checkDefaultBrowser": False,
+                          "datareporting.policy.dataSubmissionEnabled": False,
+                          "trailhead.firstrun.didSeeAboutWelcome": True,
+                          "termsofuse.bypassNotification": True,
+                          "remote.prefs.recommended": False,
+                          # Lets the trial read the popup and place real clicks on its buttons.
+                          "security.allow_parent_unrestricted_js_loads": True,
+                          "devtools.console.stdout.content": True,
+                          "extensions.logging.enabled": True,
+                      }.items()))
+                  env = {**os.environ, "MOZ_LOG": "NativeMessagingPortal:5,NativeMessaging:5"}
+                  self.process = background(
+                      [self.binary, "--new-instance", "--profile", str(self.profile), "--marionette",
+                       "-remote-allow-system-access"], self.log, env)
+                  until(f"{self.name} to listen", lambda: socket.create_connection(("127.0.0.1", 2828), 1), 90, 1)
+                  self.describe_process()
+                  self.driver = Driver(self.port)
+                  prefs = self.driver.chrome("""
+                      return Object.fromEntries(["widget.use-xdg-desktop-portal.native-messaging",
+                          "widget.use-xdg-desktop-portal.native-messaging-proxy"].map(
+                          n => [n, Services.prefs.getPrefType(n) ? Services.prefs.getIntPref(n) : "absent"]));""")
+                  say(self.name, "version", self.driver.chrome("return Services.appinfo.version + ' ' + Services.appinfo.appBuildID"),
+                      "portal preferences", prefs)
+                  added = self.driver.post("/moz/addon/install",
+                                           {"path": str(TRIAL / "packages/kareero-firefox-paired.xpi"), "temporary": True})
+                  say(self.name, "temporary add-on loaded:", added)
+                  time.sleep(3)
+                  self.driver.chrome("""
+                      const { CustomizableUI } = window;
+                      CustomizableUI.addWidgetToArea(arguments[0], CustomizableUI.AREA_NAVBAR);
+                      window.resizeTo(1300, 900); window.moveTo(0, 0);""", WIDGET)
+                  self.driver.post("/url", {"url": PAGE})
+                  time.sleep(2)
+
+              def processes(self):
+                  found = []
+                  for entry in Path("/proc").iterdir():
+                      if not entry.name.isdigit():
+                          continue
+                      try:
+                          command = (entry / "cmdline").read_bytes().split(b"\0")
+                      except OSError:
+                          continue
+                      if str(self.profile).encode() in command:
+                          found.append(int(entry.name))
+                  return sorted(found)
+
+              def describe_process(self):
+                  for pid in self.processes()[:1]:
+                      proc = Path("/proc") / str(pid)
+                      say(self.name, "pid", pid, "exe", os.readlink(proc / "exe"))
+                      say(self.name, "cgroup", (proc / "cgroup").read_text().strip())
+                      say(self.name, "apparmor", (proc / "attr/current").read_text().strip("\0\n"))
+
+              def popup(self, code=FRAME):
+                  return self.driver.chrome(POPUP_STATE, code, asynchronous=True)
+
+              def open_popup(self):
+                  if not self.popup():
+                      spot = self.driver.chrome("""
+                          const node = document.getElementById(arguments[0]);
+                          const box = node.getBoundingClientRect();
+                          return [window.mozInnerScreenX + box.x + box.width / 2, window.mozInnerScreenY + box.y + box.height / 2];""", WIDGET)
+                      click(*spot, "the toolbar button of the add-on")
+                  state = until("the popup", lambda: self.settled(), 20)
+                  return state
+
+              def settled(self):
+                  state = self.popup()
+                  if not state or "read" not in state["buttons"] or "Checking Firefox delivery permission" in state["text"]:
+                      return None
+                  return state
+
+              def show(self, state, when):
+                  shown = [f"{b['label']}{' (disabled)' if b['disabled'] else ''}" for b in state["buttons"].values() if b["shown"]]
+                  say(f"{self.name} popup {when}: {' | '.join(l for l in state['text'].splitlines() if l.strip())} || buttons: {shown}")
+
+              def press(self, state, button):
+                  target = state["buttons"][button]
+                  click(target["x"], target["y"], f"'{target['label']}'")
+
+              def can_press(self, state, button):
+                  target = state["buttons"].get(button)
+                  return bool(target and target["shown"] and not target["disabled"])
+
+              def read_listing(self):
+                  state = self.open_popup()
+                  button = "read" if self.can_press(state, "read") else "read-again"
+                  self.press(state, button)
+                  def ready():
+                      current = self.settled()
+                      return current and "Research Associate, Materials" in current["text"] and current
+                  state = until("the preview", ready, 30)
+                  time.sleep(1.5)
+                  state = self.settled()
+                  self.show(state, "after Read")
+                  return state
+
+              def allow_delivery(self, state):
+                  self.press(state, "allow-local-delivery")
+                  def doorhanger():
+                      return self.driver.chrome("""
+                          const button = [...document.querySelectorAll("popupnotification")]
+                              .filter(n => n.getBoundingClientRect().width > 0)
+                              .map(n => n.button).find(Boolean);
+                          if (!button) return null;
+                          const box = button.getBoundingClientRect();
+                          const note = button.closest("popupnotification") || button.parentNode;
+                          return {x: window.mozInnerScreenX + box.x + box.width / 2, y: window.mozInnerScreenY + box.y + box.height / 2,
+                                  label: button.label || button.textContent, text: note.textContent.trim().slice(0, 400),
+                                  id: note.id};""")
+                  found = until("Firefox's permission question", doorhanger, 20)
+                  say(self.name, "Firefox asks:", found["id"], "|", found["text"], "| button:", found["label"])
+                  time.sleep(1.5)
+                  click(found["x"], found["y"], "Firefox's " + str(found["label"]))
+                  time.sleep(2)
+
+          # ---- the question of the desktop, answered in the real dialog
+
+          def portal_dialog():
+              import gi
+              gi.require_version("Atspi", "2.0")
+              from gi.repository import Atspi
+              desktop = Atspi.get_desktop(0)
+              for index in range(desktop.get_child_count()):
+                  application = desktop.get_child_at_index(index)
+                  if not application or "portal" not in (application.get_name() or ""):
+                      continue
+                  words, buttons, stack = [], {}, [application]
+                  while stack:
+                      node = stack.pop()
+                      if not node:
+                          continue
+                      name, role = node.get_name() or "", node.get_role_name()
+                      if name and node.get_state_set().contains(Atspi.StateType.SHOWING):
+                          words.append(f"{role}: {name}")
+                          if role in ("button", "push button"):
+                              box = node.get_extents(Atspi.CoordType.SCREEN)
+                              buttons[name] = (box.x + box.width / 2, box.y + box.height / 2)
+                      stack.extend(node.get_child_at_index(i) for i in range(node.get_child_count()))
+                  if buttons:
+                      return words, buttons
+              return None
+
+          def listing_rows():
+              if not DATABASE.exists():
+                  return []
+              database = sqlite3.connect(f"file:{DATABASE}?mode=ro", uri=True)
+              try:
+                  return database.execute(
+                      "SELECT o.origin, o.operation, l.receipt, l.goal_id, CAST(l.payload AS TEXT) "
+                      "FROM listings l JOIN operations o USING(receipt) ORDER BY l.rowid").fetchall()
+              finally:
+                  database.close()
+
+          def send_one(browser, label):
+              say(f"==== {label}")
+              before = listing_rows()
+              outcome = {"arrived": False, "portal_question": None, "popup": []}
+              RESULTS[label] = outcome
+              state = browser.read_listing()
+              if browser.can_press(state, "allow-local-delivery"):
+                  browser.allow_delivery(state)
+                  state = browser.read_listing()
+              for attempt in range(4):
+                  if browser.can_press(state, "send"):
+                      break
+                  if not browser.can_press(state, "check"):
+                      raise RuntimeError("The popup offers neither Send nor Check.")
+                  browser.press(state, "check")
+                  time.sleep(6)
+                  state = browser.open_popup()
+                  browser.show(state, "after Check")
+                  if not browser.can_press(state, "send") and browser.can_press(state, "read-again"):
+                      state = browser.read_listing()
+              else:
+                  raise RuntimeError("Send never became available.")
+              browser.press(state, "send")
+              sent = time.monotonic()
+              last, steady = None, 0
+              while time.monotonic() - sent < 40:
+                  dialog = None
+                  try:
+                      dialog = portal_dialog()
+                  except Exception as error:
+                      say("accessibility tree not readable:", error)
+                  if dialog and "Allow" in dialog[1]:
+                      words, buttons = dialog
+                      outcome["portal_question"] = words
+                      say("the desktop asks:", " / ".join(words))
+                      time.sleep(3)
+                      click(*buttons["Allow"], "Allow in the desktop's dialog")
+                      outcome["answered_after"] = round(time.monotonic() - sent, 1)
+                      time.sleep(5)
+                      break
+                  current = browser.popup()
+                  text = current["text"] if current else "(popup closed)"
+                  steady = steady + 1 if text == last else 0
+                  last = text
+                  if steady >= 12 and "Sending" not in text:
+                      break
+                  time.sleep(0.5)
+              time.sleep(2)
+              current = browser.popup()
+              if current:
+                  browser.show(current, "after Send")
+                  outcome["popup"].append(current["text"])
+              else:
+                  say(browser.name, "popup is closed after Send")
+              state = browser.open_popup()
+              browser.show(state, "opened again")
+              outcome["popup"].append(state["text"])
+              if browser.can_press(state, "check"):
+                  browser.press(state, "check")
+                  time.sleep(6)
+                  state = browser.open_popup()
+                  browser.show(state, "after Check review status")
+                  outcome["popup"].append(state["text"])
+              rows = listing_rows()
+              say("inbox rows before", len(before), "after", len(rows))
+              if len(rows) > len(before):
+                  outcome["arrived"] = True
+                  say("new row (origin, operation, receipt, goal, payload):", json.dumps(rows[-1]))
+                  say(run(str(TRIAL / "trial_inbox"), str(DATA), "file", check=True))
+              else:
+                  say(run(str(TRIAL / "trial_inbox"), str(DATA), check=True) if DATABASE.exists() else "no inbox file")
+              run("xdotool", "key", "Escape")
+              time.sleep(1)
+
+          def console(browser):
+              messages = browser.driver.chrome("""
+                  return Services.console.getMessageArray().map(m => (m.message || String(m.wrappedJSObject && m.wrappedJSObject.arguments) || "").slice(0, 400))
+                      .filter(t => /native|portal|kareero|listing/i.test(t)).slice(-40);""")
+              say(f"{browser.name} browser console (filtered):")
+              for message in messages:
+                  print("   ", message)
+
+          def close_browser(browser):
+              browser.driver.process.terminate()
+              run("xdotool", "search", "--name", "Mozilla Firefox", "windowactivate", "--sync")
+              run("xdotool", "key", "ctrl+q")
+              try:
+                  until("the browser to close", lambda: not browser.processes(), 25, 1)
+              except RuntimeError:
+                  say("Ctrl+Q did not close it; ending its processes")
+                  for pid in browser.processes():
+                      os.kill(pid, 15)
+                  until("the browser to end", lambda: not browser.processes(), 25, 1)
+              say(browser.name, "closed")
+              time.sleep(2)
+
+          def trial(browser):
+              try:
+                  browser.start()
+                  send_one(browser, f"{browser.name}: first listing")
+                  send_one(browser, f"{browser.name}: second listing")
+                  console(browser)
+                  close_browser(browser)
+                  browser.start()
+                  send_one(browser, f"{browser.name}: third listing, after the browser was started again")
+              except Exception:
+                  say(f"{browser.name}: a step failed")
+                  traceback.print_exc()
+                  try:
+                      state = browser.popup()
+                      say("popup now:", state and state["text"])
+                      say("desktop dialog now:", portal_dialog())
+                  except Exception as error:
+                      say("no further state:", error)
+              try:
+                  if not all(v["arrived"] for k, v in RESULTS.items() if k.startswith(browser.name)) or \
+                          sum(k.startswith(browser.name) for k in RESULTS) < 3:
+                      browser.open_popup()
+                      say("direct connection probe from the add-on's popup:", browser.popup(NATIVE_PROBE))
+                      time.sleep(3)
+                  console(browser)
+                  close_browser(browser)
+              except Exception as error:
+                  say("closing failed:", error)
+                  for pid in browser.processes():
+                      os.kill(pid, 9)
+
+          def receiver_trace():
+              trace = TRIAL / "strace.log"
+              if not trace.exists():
+                  say("no trace of the portal")
+                  return
+              lines = trace.read_text(errors="replace").splitlines()
+              receivers = set()
+              for line in lines:
+                  found = re.match(r'(\d+)\s+execve\("([^"]*kareero-listing-host)", (\[.*?\]), (\[.*\]|0x\w+.*?)\) = (.*)', line)
+                  if found:
+                      pid, path, arguments, environment, result = found.groups()
+                      receivers.add(pid)
+                      names = re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)=', environment)
+                      say(f"receiver started by a child of the portal: pid {pid} path {path} arguments {arguments} result {result}")
+                      say("   environment names:", " ".join(sorted(names)))
+                  elif re.match(r"(\d+)\s", line) and line.split()[0] in receivers and ("write(1," in line or "write(2," in line or "+++" in line):
+                      say("   receiver:", line[:700])
+              say("receiver starts seen:", len(receivers))
+
+          def main():
+              os.environ.update(DISPLAY=":99", XDG_CURRENT_DESKTOP="ubuntu:GNOME", XDG_SESSION_TYPE="x11",
+                                GNOME_ACCESSIBILITY="1")
+              background(["Xvfb", ":99", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"], "xvfb.log")
+              until("the display", lambda: "dimensions" in run("xdpyinfo"), 20)
+              background(["openbox"], "openbox.log")
+              run("dbus-update-activation-environment", "--systemd", "DISPLAY", "XDG_CURRENT_DESKTOP",
+                  "XDG_SESSION_TYPE", "GNOME_ACCESSIBILITY", check=True)
+              run("gsettings", "set", "org.gnome.desktop.interface", "toolkit-accessibility", "true")
+              run("systemctl", "--user", "stop", "xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service")
+              debug = {**os.environ, "G_MESSAGES_DEBUG": "all"}
+              background(["/usr/libexec/xdg-desktop-portal-gtk", "--verbose"], "portal-gtk.log", debug)
+              time.sleep(2)
+              portal = background(["/usr/libexec/xdg-desktop-portal", "--verbose", "--replace"], "portal.log", debug)
+              interface = lambda: run("busctl", "--user", "introspect", "org.freedesktop.portal.Desktop",
+                                      "/org/freedesktop/portal/desktop")
+              until("the portal", lambda: "org.freedesktop.portal." in interface(), 40, 1)
+              offered = sorted(set(re.findall(r"org\.freedesktop\.portal\.\w+", interface())))
+              say("portal interfaces:", " ".join(offered))
+              say("WebExtensions portal offered:", "org.freedesktop.portal.WebExtensions" in offered)
+              tracer = subprocess.Popen(["sudo", "strace", "-f", "-v", "-s", "2000", "-e", "trace=execve,write,exit_group",
+                                         "-o", str(TRIAL / "strace.log"), "-p", str(portal.pid)],
+                                        stdout=open(TRIAL / "strace-own.log", "ab"), stderr=subprocess.STDOUT)
+              background(["node", str(EXTENSION / "tools/serve-listing-preview.mjs")], "server.log")
+              until("the invented listing page", lambda: urllib.request.urlopen(PAGE, timeout=2).status == 200)
+
+              snap = Browser("snap", "/snap/bin/firefox", HOME / "snap/firefox/common/trial-profile", 4444)
+              control = Browser("control", str(HOME / "firefox-archive/firefox/firefox"), TRIAL / "control-profile", 4445)
+              for browser in (snap, control):
+                  trial(browser)
+                  if DATABASE.exists():
+                      say(run(str(TRIAL / "trial_inbox"), str(DATA), "file"))
+
+              say("==== evidence")
+              say("stored answer of the desktop's question:", run(
+                  "gdbus", "call", "--session", "--dest", "org.freedesktop.impl.portal.PermissionStore",
+                  "--object-path", "/org/freedesktop/impl/portal/PermissionStore", "--method",
+                  "org.freedesktop.impl.portal.PermissionStore.Lookup", "webextensions", HOST_NAME))
+              for row in listing_rows():
+                  say("inbox row:", json.dumps(row))
+              subprocess.run(["sudo", "pkill", "-INT", "-x", "strace"])
+              tracer.wait(timeout=20)
+              receiver_trace()
+              for name in ("portal.log", "portal-gtk.log", "snap-firefox.log", "control-firefox.log",
+                           "geckodriver.log", "strace-own.log"):
+                  path = TRIAL / name
+                  lines = path.read_text(errors="replace").splitlines() if path.exists() else []
+                  if name == "geckodriver.log":
+                      lines = [l for l in lines if "WARN" in l or "ERROR" in l or "INFO" in l]
+                  print(f"::group::{name} ({len(lines)} lines, at most the last 300)")
+                  print("\n".join(l[:600] for l in lines[-300:]))
+                  print("::endgroup::", flush=True)
+              denied = [l for l in run("sudo", "dmesg").splitlines() if "DENIED" in l and ("firefox" in l or "kareero" in l or "portal" in l)]
+              say("AppArmor denials which name Firefox, the portal or Kareero:", len(denied))
+              for line in denied[-30:]:
+                  print("   ", line[:500])
+              say("==== summary")
+              for label, outcome in RESULTS.items():
+                  say(label, "ARRIVED" if outcome["arrived"] else "DID NOT ARRIVE",
+                      "| desktop question:", "yes, answered after %s s" % outcome.get("answered_after") if outcome["portal_question"] else "no")
+              complete = len(RESULTS) == 6 and all(v["arrived"] for v in RESULTS.values())
+              sys.exit(0 if complete else 1)
+
+          main()
+          PYTHON
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          until [ -S "$XDG_RUNTIME_DIR/bus" ]; do sleep 1; done
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          # A Snap can only be started from within the session of its user.
+          systemd-run --user --wait --pipe --collect --quiet \
+            -E HOME="$HOME" -E PATH="$PATH" -E EXTENSION_SOURCE="$GITHUB_WORKSPACE/browser-extension" \
+            python3 -u "$HOME/kareero-trial/trial.py"
