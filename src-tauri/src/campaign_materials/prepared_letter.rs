@@ -356,7 +356,7 @@ pub(crate) fn with_originals<T>(
     operations: &[&Operation],
     use_accesses: impl FnOnce(&Originals<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     applicant_checks::count();
     let config = config.ok_or(Error::ReviewUnavailable)?;
     // The store is closed again before the applicant is checked: the callback
@@ -425,19 +425,6 @@ pub(crate) fn with_originals<T>(
             .collect();
         use_accesses(&accesses)
     })
-}
-
-/// How often this thread checked an applicant for a read of several letters.
-#[cfg(test)]
-pub(crate) mod applicant_checks {
-    use std::cell::Cell;
-    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
-    pub(super) fn count() {
-        COUNT.with(|count| count.set(count.get() + 1));
-    }
-    pub(crate) fn taken() -> usize {
-        COUNT.with(Cell::take)
-    }
 }
 
 /// Check the recorded operation before asking which direction is current.
@@ -952,6 +939,19 @@ pub(crate) fn save(
         access.recheck()?;
         import_frozen(root, operation, retained)
     })
+}
+
+/// How often this thread checked an applicant for a read of several letters.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod applicant_checks {
+    use std::cell::Cell;
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+    pub(super) fn count() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+    pub(crate) fn taken() -> usize {
+        COUNT.with(Cell::take)
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
